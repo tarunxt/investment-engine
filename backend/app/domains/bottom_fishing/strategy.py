@@ -11,6 +11,11 @@ def clamp(value):
     return max(0.0, min(1.0, value))
 
 
+def breakout_levels(bars, tick):
+    highs = [bar["high"] for bar in bars[-3:]]
+    return dict(breakout=round(max(highs) + tick, 6), breakout_highs=highs, tick=tick)
+
+
 def support_metrics(bars):
     low = min(b["low"] for b in bars)
     high = max(b["high"] for b in bars)
@@ -34,8 +39,7 @@ def support(bars, tick, metrics=None):
         return None
     return dict(low=low, high=high, width=width, bounce=(peak-low)/width,
                 touches=[bars[k]["as_of"][:10] for k in (i,j)], turnover=turnover,
-                breakout=round(max(b["high"] for b in bars[-3:]) + tick, 6),
-                tick=tick, previous=bars[-1]["close"], stop=low-.1*width, target=high-.1*width)
+                **breakout_levels(bars, tick), previous=bars[-1]["close"], stop=low-.1*width, target=high-.1*width)
 
 
 def fundamental_factors(facts):
@@ -56,7 +60,7 @@ def evaluate(setup, price, previous, benchmark_return, facts, weights):
     risk = price*(1+COST) - setup["stop"]*(1-COST)
     reward = setup["target"]*(1-COST) - price*(1+COST)
     maximum = (setup["target"] + 2*setup["stop"])*(1-COST)/(3*(1+COST))
-    result = dict(price=price, stop=setup["stop"], target=setup["target"], breakout=setup["breakout"],
+    result = dict(price=price, stop=setup["stop"], target=setup["target"], breakout=setup["breakout"], previous_close=previous,
                   max_buy=round(floor(maximum/setup["tick"])*setup["tick"], 6), risk=risk,
                   rr=round(reward/risk, 4) if risk > 0 else None)
     if setup.get("invalid"):
@@ -86,14 +90,17 @@ def evaluate(setup, price, previous, benchmark_return, facts, weights):
     return dict(result, score=score, points=points, reason=reason, financials=facts)
 
 
-def quantity(capital, positions, pending, price, risk, realized=0):
+def quantity(capital, positions, pending, price, risk, realized=0, *, evidence=None):
     exposure = [*positions.values(), *pending.values()]
     reserved = sum(p["qty"]*p["risk"] for p in exposure)
     cash = capital + realized - sum(p["qty"]*p["price"]*(1+COST) for p in exposure)
     if risk <= 0 or price <= 0:
         return 0
-    return max(0, floor(min(10_000/price, cash/(price*(1+COST)), capital*.005/risk,
-                            (capital*.015-reserved)/risk)))
+    limits = dict(order_cap=10_000/price, cash_cap=cash/(price*(1+COST)),
+                  trade_risk_cap=capital*.005/risk, portfolio_risk_cap=(capital*.015-reserved)/risk)
+    if evidence is not None:
+        evidence.update(capital=capital, cash=cash, reserved_risk=reserved, **limits)
+    return max(0, floor(min(limits.values())))
 
 
 def exit_fill(position, bar, time_exit):

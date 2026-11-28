@@ -1,4 +1,6 @@
 import {ActionablesResult} from "./ActionablesResult";
+import {useValueCalculation} from "./ValueCalculation";
+import {decisionFields} from "./valueCalculations";
 import {ScoreCalculation} from "./ScoreCalculation";
 import Link from "next/link";
 import {useState} from "react";
@@ -15,6 +17,7 @@ export function Table({headers,rows,empty}:{headers:string[]; rows:{key:string;c
 }
 
 export function Decisions({output}:{output:Output}) {
+  const calculation = useValueCalculation(output);
   const {state} = output;
   const rows = state.rows ?? [];
   const entries = rows.filter(r=>r.qty);
@@ -24,8 +27,9 @@ export function Decisions({output}:{output:Output}) {
     <ActionablesResult state={state}/>
     {state.error && <p role="alert" className="text-sm text-red-700">{state.error}</p>}
     <Table headers={["Stock","Decision","Score /100","Price ₹","Breakout ₹","Max buy ₹","Qty","Amount ₹","Stop ₹","Target ₹","Net R/R"]}
-      rows={rows.map(r=>({key:r.symbol,cells:[<TradingViewSymbolLink key="stock" symbol={r.symbol}/>,r.reason,<ScoreCalculation key="score" row={r} output={output}/>,num(r.price),num(r.breakout),num(r.max_buy),num(r.qty),num(r.qty && r.price ? r.qty*r.price : undefined),num(r.stop),num(r.target),num(r.rr)]}))}
+      rows={rows.map(r=>({key:r.symbol,cells:[<TradingViewSymbolLink key="stock" symbol={r.symbol}/>,calculation.button(r,"reason"),<ScoreCalculation key="score" row={r} output={output}/>,...decisionFields.map(field => calculation.button(r,field))]}))}
       empty={state.status === "failed" ? "No final basket was produced by this run." : state.at ? "No entry qualified in this run." : "Awaiting the first completed run."}/>
+    {calculation.popup()}
   </div>;
 }
 
@@ -130,10 +134,11 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
 }
 
 export function StockFlow({output}:{output:Output}) {
+  const calculation = useValueCalculation(output);
   const s=output.state, rows=new Map((s.rows??[]).map(r=>[r.symbol,r]));
   const symbols=Array.from(new Set([...Object.keys(s.setups??{}),...rows.keys()]));
   return <><p>{num(s.sync?.covered)} histories synced · {symbols.length} discovered · {Array.from(rows.values()).filter(r=>r.score!=null).length} scored</p>
     <Table headers={["Stock","Screen (IST)","Score /100","Stage 4 decision","Qty"]} empty="No stocks have progressed through the screen." rows={symbols.map(k=>{
-      const row=rows.get(k);return {key:k,cells:[<TradingViewSymbolLink key="stock" symbol={k}/>,date(s.setups?.[k]?.discovered),row?<ScoreCalculation key="score" row={row} output={output}/>:"—",row?.reason??"Outside selected scorecard inputs",num(row?.qty)]};
-    })}/></>;
+      const row=rows.get(k);return {key:k,cells:[<TradingViewSymbolLink key="stock" symbol={k}/>,date(s.setups?.[k]?.discovered),row?<ScoreCalculation key="score" row={row} output={output}/>:"—",row?calculation.button(row,"reason"):"Outside selected scorecard inputs",row?calculation.button(row,"qty"):"—"]};
+    })}/>{calculation.popup()}</>;
 }

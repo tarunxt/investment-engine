@@ -103,7 +103,8 @@ def size_entries(state, settings, stamp, *, preview=False):
             missing = [field for field in ("price", "risk") if row.get(field) is None]
             row["reason"] = "Missing sizing input: " + ", ".join(missing)
         else:
-            qty = quantity(settings["capital"],positions,reservations,row["price"],row["risk"],state["realized"])
+            qty = quantity(settings["capital"],positions,reservations,row["price"],row["risk"],state["realized"],
+                           evidence=row.setdefault("sizing", {}))
             if qty:
                 reservations[k] = dict(price=row["price"], risk=row["risk"], qty=qty)
                 if preview:

@@ -8,8 +8,9 @@ export const titles = {sync:"Sync Kite portfolio", screen:"Bottom Fishing Screen
 export const labels: Record<string,string> = {bounce:"Support bounce", proximity:"Floor proximity", strength:"Relative strength", recovery:"Recovery", roce:"ROCE", sales:"Sales growth", profit:"Profit growth", leverage:"Debt / equity"};
 export type Discovery={lookback:number;min_touches:number;touch_gap:number;minimum:number;formulas:Record<string,string>};
 export type Settings = {discovery?:Discovery;screen_query?:string; latest_results?:boolean; inputs:string[]; capital:number; weights:Record<string,number>};
-export type Row = {symbol:string; sources:string[]; discovered?:string; score?:number; price?:number; breakout?:number; max_buy?:number; stop?:number; target?:number; rr?:number; risk?:number; qty?:number; reason:string; points?:Record<string,number>};
-type Setup = {discovered:string; discovery:number; low:number; high:number; invalid?:boolean};
+type Sizing = {capital:number;cash:number;reserved_risk:number;order_cap:number;cash_cap:number;trade_risk_cap:number;portfolio_risk_cap:number};
+export type Row = {previous_close?:number|null; sizing?:Sizing; symbol:string; sources:string[]; discovered?:string; score?:number; price?:number; breakout?:number; max_buy?:number; stop?:number; target?:number; rr?:number; risk?:number; qty?:number; reason:string; points?:Record<string,number>};
+type Setup = {tick?:number; breakout_highs?:number[]; discovered:string; discovery:number; low:number; high:number; invalid?:boolean};
 type Coverage = {at:string; universe:number; covered:number; patterns?:number; current_candles?:number; query_passed?:number; query_excluded?:number; query_missing?:number};
 type KiteHolding = {tradingsymbol:string; exchange:string; quantity:number; average_price:number;
   last_price:number; invested_value:number; market_value:number; pnl:number; day_change_percentage?:number};
