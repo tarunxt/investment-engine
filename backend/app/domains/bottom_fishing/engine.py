@@ -99,6 +99,9 @@ def size_entries(state, settings, stamp, *, preview=False):
             row["reason"] = "Awaiting complete corporate-action coverage"
         elif not preview and not time(9,30)<=stamp.time()<=time(14,45):
             row["reason"] = "Outside entry window"
+        elif row.get("price") is None or row.get("risk") is None:
+            missing = [field for field in ("price", "risk") if row.get(field) is None]
+            row["reason"] = "Missing sizing input: " + ", ".join(missing)
         else:
             qty = quantity(settings["capital"],positions,reservations,row["price"],row["risk"],state["realized"])
             if qty:

@@ -15,6 +15,7 @@ from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
 from app.domains.zerodha.upstox_quotes import configured_for
 from . import columns, market, store, score_inputs
 
+from .actionables import summarize
 from .discovery import Discovery, proximity
 from .engine import paper_cycle, roll, size_entries
 from .worker import INDIA, collect_evidence, prepared_market
@@ -220,6 +221,9 @@ async def execute_review(sessions, owner, request_id):
             await checkpoint("actionables")
             phase = "final actionables"
             size_entries(state,settings,stamp,preview=True)
+            state["actionables"] = summarize(state["rows"])
+            if state["actionables"]["status"] == "partial":
+                state["status"] = "partial"
     except Exception as exc:
         log.exception("Bottom Fishing review failed for request %s", request_id)
         if isinstance(exc, httpx.HTTPStatusError):
@@ -228,6 +232,8 @@ async def execute_review(sessions, owner, request_id):
             reason = str(exc)[:180]
         else:
             reason = type(exc).__name__
+        if phase == "final actionables":
+            state["actionables"] = {"status": "failed"}
         state.update(status="failed", error=f"Review stopped during {phase}: {reason}")
     await checkpoint(finish=True)
 

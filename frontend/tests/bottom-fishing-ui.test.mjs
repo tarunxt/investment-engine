@@ -28,7 +28,12 @@ const mocks = {
     }
     if (location.search.includes("failed-sync")) {
       data.manual={id:51,status:"failed",stage:"sync",error:"Connect Kite and retry."};
-      data.review={request_id:42,mode:"Manual review",state:{status:"failed",error:"Previous review failed."}};
+      Object.assign(state,{status:"completed",error:"Previous review failed."});
+    }
+    if (location.search.includes("no-saved-sync")) {
+      data.manual={id:42,status:"partial",stage:"actionables"};
+      delete state.kite_sync;
+      Object.assign(state,{status:"partial",sync:{at:cutoff,covered:8}});
     }
     if (empty) {
       data.manual={id:50,status:"failed",stage:"screen"};
@@ -37,6 +42,13 @@ const mocks = {
     const catalog={catalog:[["Sales","most_used annual_pl","Recent","Sales"],["Industry PE","ratios","Recent","Ind PE"],["Volume","price","Recent","Volume"]],defaults:["Sales"],names:JSON.parse(sessionStorage.getItem("bfsColumns")??'["Sales"]'),version:1};
     data.columns={names:catalog.names,version:1,session:"2026-11-26",imported:{}};
     Object.assign(data.live.state.original_results.rows[0],{columns:{Sales:12345,Volume:56789},universe:true,liquidity:true,touches:true});
+    if (location.search.includes("stage4-")) {
+      const blocked = location.search.includes("stage4-missing") ? [{symbol:"NSE:MISSING",reason:"Missing current closed candle"}] : [];
+      state.rows = Array.from({length:9},(_,i)=>({...row,symbol:"NSE:T"+i,qty:undefined,reason:i?"Score below 70":"Closing score only"}));
+      state.rows.push(...blocked);
+      Object.assign(state,{status:"partial",screen_status:"partial",original_results:{complete:false,unknown:1879,rows:[]},
+        actionables:{status:blocked.length?"partial":"completed",evaluated:9,sized:0,blocked}});
+    }
     let selected;
     const inputState=()=>({version:selected===undefined?0:1,groups:[{id:"bottom",name:"Bottom Fishing Screen",runs:[{id:45,at:cutoff,status:"completed",count:1}],pinned_older:[],latest:[45],selected:selected??[45],automatic:selected===undefined}]});
     export const apiService={
@@ -82,7 +94,10 @@ try {
     assert.equal(await trigger.evaluate(button=>button===document.activeElement),true);
   }
   await page.goto(root+"?partial-tiles");
-  await assertTileError("Sync Kite portfolio",["Kite portfolio synced.","Query evidence missing for 4 listings.","Run #42"]);
+  const syncTile = tile("Sync Kite portfolio");
+  await page.getByText("Latest manual run · partial",{exact:true}).waitFor();
+  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"completed");
+  assert.equal(await syncTile.getByText("Error",{exact:true}).count(),0);
   await assertTileError("Bottom Fishing Screen",["Daily history unavailable (ReadTimeout).","Query evidence missing for 7 listings."],"Run #42");
   await assertTileError("Bottom Fishing Actionables",["The final basket used","Query evidence missing for 4 listings."],"Daily history unavailable");
   assert.equal(await tile("Bottom Fishing Scorecard").getByText("Error",{exact:true}).count(),0);
@@ -91,7 +106,27 @@ try {
   assert.equal(await tile("Bottom Fishing Screen").getByText("Error",{exact:true}).count(),0);
   await page.goto(root+"?failed-sync");
   await assertTileError("Sync Kite portfolio",["Connect Kite and retry.","Run #51"],"Previous review failed.");
+  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"failed");
+  assert.equal(await syncTile.getByRole("definition").first().innerText(),"—");
+  await page.goto(root+"?no-saved-sync");
+  await page.getByText("Latest manual run · partial",{exact:true}).waitFor();
+  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"idle");
   console.log("PASS Bottom Fishing partial and failed tile diagnostics, run attribution and dialog focus");
+  for (const outcome of ["complete","missing"]) {
+    await page.goto(root+"?stage4-"+outcome);
+    const tile = page.getByRole("article").filter({hasText:"Bottom Fishing Actionables"});
+    const partial = outcome === "missing";
+    await tile.getByRole("img",{name:partial?"partial":"completed",exact:true}).waitFor();
+    await tile.getByText((partial?"Partial":"Completed")+" · 9 evaluated · 0 sized",{exact:true}).waitFor();
+    await tile.getByText("Screener coverage partial · 1,879 awaiting evidence").waitFor();
+    if (partial) {
+      await tile.getByText("NSE:MISSING · Missing current closed candle",{exact:true}).waitFor();
+      await assertTileError("Bottom Fishing Actionables",["NSE:MISSING · Missing current closed candle"],"Manual run partially completed");
+    } else {
+      assert.equal(await tile.getByText("Error",{exact:true}).count(),0);
+    }
+  }
+  console.log("PASS actionable status, zero-entry close, upstream warning and missing sizing evidence");
   await page.goto(root);
   await page.getByRole("heading",{name:"Bottom fishing",exact:true}).waitFor();
   assert.equal(await page.locator("article").count(),4);
