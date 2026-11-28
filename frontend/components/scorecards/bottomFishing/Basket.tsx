@@ -1,4 +1,5 @@
 "use client";
+import {ActionablesResult} from "./ActionablesResult";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import {useState} from "react";
 import {createPortal} from "react-dom";
@@ -77,7 +78,7 @@ export function Basket({output,owner,onClose}:{output:Output;owner:number;onClos
                 <p className="mt-1 text-xs text-slate-600">Market data {date(state.market_as_of ?? state.at)} IST</p>
               </section>
             </div>
-            {state.status === "partial" && <p className="mb-3 text-sm text-amber-800">Partial coverage. Decisions use the available market data.</p>}
+            <ActionablesResult state={state}/>
             {state.error && <p role="alert" className="mb-3 text-sm text-red-700">{state.error}</p>}
             <h4 className="mb-2 text-lg font-bold text-slate-900">Basket decisions</h4>
           </div>

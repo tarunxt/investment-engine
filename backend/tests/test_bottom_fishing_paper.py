@@ -175,11 +175,16 @@ async def test_legacy_queue_runs_all_four_stages_once_and_freezes_review(monkeyp
     async with sessions() as db:
         data = await store.snapshot(db,owner.id)
         assert data["manual"]["status"] == "completed"
+        receipt = data["review"]["state"]["actionables"]
+        assert receipt == dict(status="completed", evaluated=1, sized=0, blocked=[])
+        record = await store.latest(db, owner.id, store.REVIEW, {})
+        assert record[1]["state"]["actionables"] == receipt
         assert data["review"]["state"]["kite_sync"]["holdings_count"] == 7
         assert data["state"] == {} and data["review"]["state"]["rows"][0]["score"] is not None
         assert data["review"]["state"]["pending"] == {} and not data["review"]["state"]["positions"]
         history = await store.history(None,db,owner)
         assert len(history["items"]) == 1
+        assert history["items"][0]["actionables_status"] == "completed"
         key = history["items"][0]["id"]
         assert (await store.history_record(key,db,owner))["request_id"] == request_id
         with pytest.raises(HTTPException) as denied:
@@ -272,3 +277,23 @@ async def test_old_kite_review_restores_only_its_owners_exact_capture():
             if matches:
                 assert kite["holdings"] == [{"tradingsymbol":"TEST"}]
     await engine.dispose()
+
+
+def test_actionables_observe_final_decisions_and_preserve_legacy_snapshots():
+    from app.domains.bottom_fishing.actionables import saved_summary
+    from app.domains.bottom_fishing.engine import size_entries
+
+    state = dict(roll({}, T), at=T.isoformat(), status="partial", screen_status="partial")
+    state["rows"] = [dict(symbol=f"NSE:T{i}", reason="Score below 70") for i in range(8)]
+    state["rows"].append(dict(symbol="NSE:TENNIND", reason="Closing score only", score=70.72))
+    assert saved_summary(state) == dict(status="completed", evaluated=9, sized=0, blocked=[])
+    state["rows"].append(dict(symbol="NSE:A", reason="Qualified", price=100))
+    state["rows"].append(dict(symbol="NSE:B", reason="Missing current closed candle"))
+    size_entries(state, Settings().model_dump(), T, preview=True)
+    assert saved_summary(state) == dict(status="partial", evaluated=9, sized=0, blocked=[
+        dict(symbol="NSE:A", reason="Missing sizing input: risk"),
+        dict(symbol="NSE:B", reason="Missing current closed candle")])
+    assert saved_summary(dict(state, rows=[])) == dict(status="completed", evaluated=0, sized=0, blocked=[])
+    assert saved_summary(dict(state, status="failed")) is None
+    assert saved_summary({"at":T.isoformat(), "status":"partial"}) is None
+    assert "actionables" not in state
