@@ -163,7 +163,9 @@ async def price_facts(client, cache, guard, instrument, stamp, calendar, session
     if official_close and official_close["day"] == end and not (days.get(end) or [None])[0]:
         days[end] = [official_close["price"], official_close.get("quote_volume", session_volume)]
     data=price_columns(days,end)
-    if data and "DMA 200" in data and "Volume 1year average" in data:
+    all_history = {"Volume", "DMA 50", "DMA 50 previous day", "DMA 200", "DMA 200 previous day",
+                   "Volume 1week average", "Volume 1month average", "Volume 1year average"}
+    if all_history <= data.keys():
         await cache.set(key,json.dumps(data),ex=172800)
     return data
 

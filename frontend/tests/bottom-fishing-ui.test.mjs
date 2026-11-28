@@ -23,10 +23,6 @@ const mocks = {
         original_results:{rows:[],complete:false,unknown:4}});
       Object.assign(data.live.state.original_results,{complete:false,unknown:7,error:"Daily history unavailable (ReadTimeout)."});
     }
-    if (location.search.includes("zero-sized")) {
-      data.manual={id:42,status:"partial",stage:"actionables"};
-      Object.assign(state,{status:"partial",screen_status:"partial",score_status:"completed",rows:[]});
-    }
     if (location.search.includes("partial-scores")) {
       Object.assign(data.live.state,{screen_status:"completed",score_status:"partial",rows:state.rows});
     }
@@ -225,12 +221,6 @@ try {
   await calculation.getByText("20 + 15 + 15 + 0 + 12 + 9 + 0 + 8 ≈ 79.00 / 100").waitFor();
   await page.keyboard.press("Escape");
   await calculation.waitFor({state:"hidden"});
-  await page.goto(root+"?zero-sized");
-  const finalTile=tile("Bottom Fishing Actionables");
-  await finalTile.getByRole("img",{name:"completed",exact:true}).waitFor();
-  await finalTile.getByText("Sizing complete · Screen coverage partial").waitFor();
-  assert.equal(await finalTile.getByRole("button",{name:/Show error details/}).count(),0);
-  console.log("PASS zero-entry sizing is complete with separate partial screen coverage");
   console.log("PASS cloud scorecard on the board and stage page, including zero candidates after a failed manual review");
   console.log("PASS editable Stage 2 Inputs, checkbox, versioned save and live results");
   console.log("PASS immediate analysis request, review basket, four stage menus, settings, saved outputs, stock flow and frozen scorecard history");

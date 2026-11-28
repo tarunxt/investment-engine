@@ -20,8 +20,7 @@ export function Decisions({output}:{output:Output}) {
   const amount = entries.reduce((sum,r)=>sum+(r.qty??0)*(r.price??0),0);
   return <div className="space-y-3">
     <p className="text-sm">{entries.length} sized entries · Total ₹{num(amount)} · Market data {date(state.market_as_of ?? state.at)} IST</p>
-    {state.screen_status === "partial" && <p className="text-sm text-amber-800">Screen coverage partial. Sizing covers the candidates evaluated in this run.</p>}
-    {(state.sizing_status === "partial" || state.status === "partial" && !state.screen_status) && <p className="text-sm text-amber-800">Some decisions have incomplete evidence.</p>}
+    {state.status === "partial" && <p className="text-sm text-amber-800">Partial coverage. Decisions use only the available market data.</p>}
     {state.error && <p role="alert" className="text-sm text-red-700">{state.error}</p>}
     <Table headers={["Stock","Decision","Score /100","Price ₹","Breakout ₹","Max buy ₹","Qty","Amount ₹","Stop ₹","Target ₹","Net R/R"]}
       rows={rows.map(r=>({key:r.symbol,cells:[<TradingViewSymbolLink key="stock" symbol={r.symbol}/>,r.reason,<ScoreCalculation key="score" row={r} output={output}/>,num(r.price),num(r.breakout),num(r.max_buy),num(r.qty),num(r.qty && r.price ? r.qty*r.price : undefined),num(r.stop),num(r.target),num(r.rr)]}))}

@@ -118,7 +118,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
         else:
             eligible.append(key)
     stocks = eligible
-    needs_quotes = [instruments[k] for k in stocks if not {"price", *(fields & {"day_return"})} <= previous_inputs[k].get("values", {}).keys()]
+    quote_fields = {"price"} | (fields & {"day_return"})
+    needs_quotes = [instruments[k] for k in stocks if not quote_fields <= previous_inputs[k].get("values", {}).keys()]
     at_close = calendar.get(stamp.date().isoformat()) == stamp.isoformat()
     prices = {}
     if at_close and needs_quotes:

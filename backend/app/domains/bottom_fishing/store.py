@@ -271,8 +271,6 @@ async def history(before: int | None = Query(default=None, gt=0), db=Depends(get
                           kite_captured_at=(state.get("kite_sync") or {}).get("captured_at"),
                           kite_holdings=(state.get("kite_sync") or {}).get("holdings_count"),
                           screen_status=state.get("screen_status"), score_status=state.get("score_status"),
-                          sizing_status=(state.get("sizing_status") or ("partial" if any(r.get("reason", "").startswith("Missing ") for r in state["rows"]) else "completed")
-                                         if action == REVIEW and state.get("status") in ("partial", "completed") and state.get("at") and isinstance(state.get("rows"), list) else None),
                           status=state.get("status"), scored=sum(r.get("score") is not None for r in state.get("rows", [])),
                           candidates=len(state.get("setups", {})), entries=sum(bool(r.get("qty")) for r in state.get("rows", []))))
     return dict(items=items, next_before=items[-1]["id"] if len(records)>20 else None)

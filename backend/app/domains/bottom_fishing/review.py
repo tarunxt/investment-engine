@@ -220,8 +220,6 @@ async def execute_review(sessions, owner, request_id):
             await checkpoint("actionables")
             phase = "final actionables"
             size_entries(state,settings,stamp,preview=True)
-            missing = any(row.get("reason", "").startswith("Missing ") for row in state["rows"])
-            state["sizing_status"] = "partial" if missing else "completed"
     except Exception as exc:
         log.exception("Bottom Fishing review failed for request %s", request_id)
         if isinstance(exc, httpx.HTTPStatusError):
