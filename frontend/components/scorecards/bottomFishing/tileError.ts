@@ -45,10 +45,9 @@ export function tileError(stage: Stage, info: StageInfo, output: Output, failedJ
       if (row.reason?.startsWith("Missing ")) issues.push(`${row.symbol} · ${row.reason}`);
     }
   }
-  const reviewWarning = stage === "sync" || stage === "actionables";
+  const reviewWarning = stage === "actionables";
   const value = reviewWarning ? "Manual run partially completed" : issues[0] || (stage === "screen" ? "Incomplete screen data" : "Incomplete scores");
-  const context = stage === "sync" && state.kite_sync ? "Kite portfolio synced. The warning applies to the overall manual run."
-    : stage === "actionables" ? "The final basket used the available results from a partial manual run." : "";
+  const context = reviewWarning ? "The final basket used the available results from a partial manual run." : "";
   if (!issues.length) issues.push("The saved output records partial coverage without a more specific reason.");
   return { label: "Error", value, detail: [context, ...issues].filter(Boolean).join("\n") };
 }
