@@ -201,6 +201,7 @@ def recovery_http_allowed(method, path):
             return True
         if path in {
             "/runs/scorecards/india/bottom-fishing/inputs", "/runs/scorecards/india/bottom-fishing/run",
+            "/runs/scorecards/india/bottom-fishing/screen/closing-export",
             "/runs/scorecards/india/bottom-fishing/columns", "/runs/scorecards/india/bottom-fishing/columns/import",
         }:
             return True
