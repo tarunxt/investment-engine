@@ -96,7 +96,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         for row in previous.get("rows", []):
             key = row["symbol"]
             isin = previous.get("setups", {}).get(key, {}).get("isin")
-            if isin and instruments.get(key) == "NSE_EQ|" + isin and row.get("financials"):
+            if (isin and instruments.get(key) == "NSE_EQ|" + isin and row.get("financials")
+                    and not fundamental_factors(row["financials"])[1]):
                 facts[key] = row["financials"]
 
     async def get_facts(key):

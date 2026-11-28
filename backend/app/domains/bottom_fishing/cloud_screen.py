@@ -173,6 +173,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             await asyncio.gather(*(warm_issuer(*item) for item in warm))
     except TimeoutError:
         pass
+    # Keep time for classifying and saving the remaining listings if a provider stalls.
+    evidence_deadline = asyncio.get_running_loop().time() + 55
     archive_requests = 0
     history_requests = 0
     for k, cache_key, raw in zip(stocks,facts_keys,cached):
@@ -185,7 +187,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             for field, value in published.items():
                 values.setdefault(field, value)
             matched = evaluate(root,values)
-        if (matched is None and at_close and archive_requests < 30 and
+        can_fetch = asyncio.get_running_loop().time() < evidence_deadline
+        if (can_fetch and matched is None and at_close and archive_requests < 30 and
                 (not values.get("price") or ("day_return" in fields and "day_return" not in values))):
             archive_requests += 1
             try:
@@ -194,7 +197,7 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             except (httpx.HTTPError, ValueError, KeyError):
                 pass
             matched = evaluate(root, values)
-        if matched is None and "price" in values and fields & {"macd","previous_macd"}:
+        if can_fetch and matched is None and "price" in values and fields & {"macd","previous_macd"}:
             unavailable_key = f"bottom:cloud:history-missing:{instruments[k]}:{last_session}"
             cached_history = await cache.exists(f"bottom:query-closes:v1:{instruments[k]}:{last_session}")
             if not await cache.exists(unavailable_key) and (cached_history or history_requests < 30):

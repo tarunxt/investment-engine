@@ -84,11 +84,11 @@ async def review_cloud_score(sessions, owner, version, settings, client, cache, 
     prior = latest.get("state", {}) if latest.get("version") == version else {}
     matching = [item["state"] for item in (latest, review) if item and item.get("version") == version
                 and item["state"].get("market_as_of") == stamp.isoformat()
-                and (item["state"].get("scorecard_inputs") or {}).get("fingerprint") == fingerprint
                 and item["state"].get("score_status") and item["state"].get("original_results", {}).get("source") == "Cred-X cloud"]
     if matching:
         prior = max(matching, key=lambda state: (state.get("original_results") or {}).get("at", ""))
-        if prior is latest.get("state") and prior.get("status") == "completed":
+        same_inputs = (prior.get("scorecard_inputs") or {}).get("fingerprint") == fingerprint
+        if same_inputs and prior is latest.get("state") and prior.get("status") == "completed":
             return prior
     spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
     if not prior and portfolio.get("screen_query") == spec:
