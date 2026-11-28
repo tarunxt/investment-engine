@@ -145,6 +145,19 @@ async def test_cloud_refresh_persists_pair_once_and_manual_reuses_only_exact_res
         await db.commit()
     await cloud_screen.refresh(sessions, 5)
     assert scan.await_count == 2
+    async with sessions() as db:
+        evidence = store.closing_export.Import(session=close.date(), version=version,
+            query=settings["screen_query"], latest=False, total=1, csv_text="NSE Code,Name\nA,Example")
+        receipt = await store.import_closing_export(evidence, db, owner)
+    scan.return_value = dict(market_as_of=close.isoformat(), status="completed", screen_status="completed",
+                             score_status="completed", rows=[])
+    await cloud_screen.refresh(sessions, 5)
+    await cloud_screen.refresh(sessions, 5)
+    assert scan.await_count == 3
+    assert scan.await_args.args[3]["closing_export"]["companies"] == {"A":"Example"}
+    async with sessions() as db:
+        _, saved = await store.latest(db, 5, store.LIVE, {})
+        assert saved["closing_export_id"] == receipt["id"]
     await engine.dispose()
 
 

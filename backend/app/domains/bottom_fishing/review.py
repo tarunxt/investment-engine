@@ -81,6 +81,7 @@ async def review_cloud_score(sessions, owner, version, settings, client, cache, 
         _, latest = await store.latest(db, owner, store.LIVE, {})
         _, review = await store.latest(db, owner, store.REVIEW, {})
         _, names = await store.latest(db, owner, columns.PREF, columns.DEFAULT)
+        export_id, export = await store.closing_input(db, owner, settings, stamp, calendar)
     fingerprint = (settings.get("score_inputs") or {}).get("fingerprint")
     prior = latest.get("state", {}) if latest.get("version") == version else {}
     matching = [item["state"] for item in (latest, review) if item and item.get("version") == version
@@ -89,12 +90,13 @@ async def review_cloud_score(sessions, owner, version, settings, client, cache, 
     if matching:
         prior = max(matching, key=lambda state: (state.get("original_results") or {}).get("at", ""))
         same_inputs = (prior.get("scorecard_inputs") or {}).get("fingerprint") == fingerprint
-        if same_inputs and prior is latest.get("state") and prior.get("status") == "completed":
+        if (same_inputs and prior is latest.get("state") and prior.get("status") == "completed"
+                and latest.get("closing_export_id", 0) == export_id):
             return prior
     spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
     if not prior and portfolio.get("screen_query") == spec:
         prior = portfolio
-    return await scan(client, cache, owner, {**settings, "column_names": names}, stamp, calendar, prior, background_display=True)
+    return await scan(client, cache, owner, {**settings, "column_names": names, "closing_export": export}, stamp, calendar, prior, background_display=True)
 
 
 async def review_screen(client, cache, owner, settings, stamp, calendar, state, report):

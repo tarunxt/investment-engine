@@ -17,7 +17,7 @@ from app.domains.zerodha.upstox_quotes import build_quote_request, configured_fo
 from . import market, store, score_inputs, columns, display_worker
 from .discovery import Discovery, INDEX_SIZES
 from .cloud_score import finish_screen
-from . import closing_scores, query_coverage
+from . import closing_export, closing_scores, query_coverage
 from .issuer import issuer
 from .query import compile_query, evaluate
 from .query_evidence import closing_quote, exchange_close, daily_closes, macd
@@ -107,6 +107,14 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
         raise ValueError("No verified equity listings available")
     instruments = {k:k[:3]+"_EQ|"+master[k]["isin"] for k in stocks}
     guard = QuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-cloud", [])
+    export = settings.get("closing_export")
+    if (export and export["session"] == stamp.date().isoformat()
+            and calendar.get(export["session"]) == stamp.isoformat() and closing_export.same_query(export, settings)):
+        report = closing_export.reconcile(export, master, stocks, prior, rules)
+        report.update(source="Cred-X cloud", at=datetime.now(INDIA).isoformat())
+        if market.BENCH in master:
+            instruments[market.BENCH] = "NSE_EQ|" + master[market.BENCH]["isin"]
+        return report, instruments, guard
     matches, pending, work, size = query_coverage.workset(set(stocks), master, prior or {})
     # Batches rotate by moving unresolved items to the back of the receipt.
     previous_inputs = {key: pending.pop(key, {}) for key in work}
@@ -255,13 +263,22 @@ async def refresh(sessions,owner):
         token = uuid4().hex
         saved = previous.get("state", {})
         final_candle = calendar.get(stamp.date().isoformat()) == stamp.isoformat() and now >= stamp
-        if (previous.get("version") == version and previous.get("column_version") == column_version
+        async with sessions() as db:
+            export_id, export = await store.closing_input(db, owner, settings, stamp, calendar)
+        if export_id:
+            slot += f":export:{export_id}"
+        recovery_round = 0
+        if (previous.get("closing_export_id", 0) == export_id and previous.get("version") == version and previous.get("column_version") == column_version
                 and previous.get("input_fingerprint", "") == fingerprint
                 and saved.get("market_as_of") == stamp.isoformat()):
             if final_candle and previous.get("final_candle_attempt"):
-                if now.date() == stamp.date():
-                    await closing_scores.recover(sessions, owner, previous_id, previous, cache)
-                return
+                # Retry a transient discovery failure on an imported close. Preserve
+                # the final-candle score recovery once the screen has settled.
+                recovery_round = previous.get("closing_screen_retries", 0) + 1
+                if not export or saved.get("screen_status") == "completed" or recovery_round > 3:
+                    if now.date() == stamp.date():
+                        await closing_scores.recover(sessions, owner, previous_id, previous, cache)
+                    return
             if saved.get("score_status") and saved.get("status") == "completed":
                 return
         if await cache.exists(slot) or not await cache.set(lease,token,nx=True,ex=390):
@@ -270,11 +287,14 @@ async def refresh(sessions,owner):
                      market_as_of=stamp.isoformat())
         try:
             try:
-                state = await scan(client, cache, owner, {**store.Settings.model_validate(settings).model_dump(), "score_inputs": inputs, "column_names":display_names},
+                state = await scan(client, cache, owner, {**store.Settings.model_validate(settings).model_dump(), "score_inputs": inputs, "column_names":display_names, "closing_export": export},
                                    stamp, calendar, previous.get("state") if previous.get("version") == version else None,
                                    background_display=True)
             except Exception as exc:
                 log.exception("Cloud BFS scan failed")
+                if recovery_round and saved.get("original_results"):
+                    await cache.set(slot, "1", ex=300)
+                    return
                 state.update(status="failed",error=f"Cloud refresh failed ({type(exc).__name__}).")
             async with sessions() as db:
                 await store.lock(db,owner)
@@ -286,10 +306,12 @@ async def refresh(sessions,owner):
                 if (latest_inputs["fingerprint"] if latest_inputs else "") != fingerprint:
                     return
                 latest_id, _ = await latest(db,owner,LIVE,{})
-                if latest_id != previous_id:
+                current_export_id, _ = await store.closing_input(db, owner, settings, stamp, calendar)
+                if latest_id != previous_id or current_export_id != export_id:
                     return
                 output = dict(mode="Cloud screen",version=version,input_fingerprint=fingerprint,settings=settings,state=state,
-                              column_version=column_version, final_candle_attempt=final_candle,
+                              column_version=column_version, closing_export_id=export_id, closing_screen_retries=recovery_round,
+                              final_candle_attempt=final_candle,
                               finished_at=datetime.now(INDIA).isoformat())
                 store.append(db,owner,LIVE,output)
                 await db.commit()

@@ -1,3 +1,4 @@
+import {ClosingExport} from "./ClosingExport";
 import {ActionablesResult} from "./ActionablesResult";
 import {useValueCalculation} from "./ValueCalculation";
 import {decisionFields} from "./valueCalculations";
@@ -48,6 +49,7 @@ export function CloudResults({output,model}:{output?:Output|null;model:Model}) {
     {[5,4,3,2].map(n=><option key={n} value={n}>{thresholdName(n)}</option>)}</select>;
   const current=output && (!output.version || output.version===data?.version);
   return <><Link className="inline-block rounded-full border border-indigo-200 px-4 py-2 text-sm font-semibold text-indigo-800" href={route+"/screen?view=columns"}>Edit Columns</Link>
+    {data && <ClosingExport model={model} data={data}/>}
     {error&&<p role="alert">{error}</p>}
     {current && output?.state.original_results ? <StageOutput stage="screen" output={output} model={model} chooser={chooser} liveScreen/> :
       <>{chooser}{current && output?.state.setups ? <StageOutput stage="screen" output={output} liveScreen/> : <p role="status">Waiting for cloud results for the current saved query.</p>}</>}
@@ -88,7 +90,8 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
       {query && <details><summary>Query used in this run</summary><pre className="whitespace-pre-wrap">{query}</pre></details>}
       {state.error && <p role="alert">{state.error}</p>}
       {report ? <>
-        {cloud ? <p>{report.rows.length} confirmed query matches across {num(report.universe_size)} listings · {num(report.unknown)} awaiting evidence · Cloud scan {date(report.at)} IST</p>
+        {report.closing_export ? <p>{report.closing_export.total} Screener results for {report.closing_export.session} · {report.rows.length} matched to the BFS universe · {report.closing_export.excluded.length} outside the universe · {report.closing_export.unresolved.length} unresolved listing identities</p>
+          : cloud ? <p>{report.rows.length} confirmed query matches across {num(report.universe_size)} listings · {num(report.unknown)} awaiting evidence · Cloud scan {date(report.at)} IST</p>
           : <p>{report.rows.length} of {num(report.total)} original matches captured · {report.source ?? "Screener.in"} · {date(report.at)} IST</p>}
         <p>{report.rows.filter(qualified).length} qualified under {label}{state.market_as_of && <> · Candle cutoff {date(state.market_as_of)} IST</>}</p>
         {report.discovery_undecided != null && report.discovery_undecided > 0 && <p>{num(report.discovery_undecided)} confirmed matches still need evidence to decide discovery eligibility.</p>}

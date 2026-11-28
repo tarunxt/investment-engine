@@ -55,7 +55,7 @@ const mocks = {
     const inputState=()=>({version:selected===undefined?0:1,groups:[{id:"bottom",name:"Bottom Fishing Screen",runs:[{id:45,at:cutoff,status:"completed",count:1}],pinned_older:[],latest:[45],selected:selected??[45],automatic:selected===undefined}]});
     export const apiService={
       get:async path=>path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
-      post:async (path,v)=>{if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;data.manual={id:46,status:"queued"};return data.manual;}
+      post:async (path,v)=>{if(path.endsWith("/screen/closing-export")){window.closingExport=v;return {total:v.total};}if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;data.manual={id:46,status:"queued"};return data.manual;}
         data.settings=v;data.version++;return {...data};}
     };`,
 };
@@ -290,6 +290,17 @@ try {
   await page.getByRole("combobox",{name:"Minimum discovery filters to pass"}).selectOption("3");
   await page.getByText("✓ Qualified (3/5)").waitFor();
   assert.equal(await page.evaluate(()=>window.savedRules.minimum),3);
+  await page.getByText("Import closing Screener results",{exact:true}).click();
+  await page.getByLabel("Trading date of export").fill("2026-11-26");
+  await page.getByLabel("Result count shown by Screener").fill("1");
+  await page.getByLabel("Query used for the export").fill("Current price > 10");
+  await page.getByLabel("Full closing CSV (NSE Code and Name)").fill("NSE Code,Name\nTEST,Test");
+  await page.getByRole("button",{name:"Import closing results"}).click();
+  await page.getByText("Saved 1 source results.",{exact:false}).waitFor();
+  const closingExport = await page.evaluate(()=>window.closingExport);
+  assert.equal(closingExport.session,"2026-11-26");
+  assert.equal(closingExport.latest,false);
+  assert.equal(closingExport.total,1);
   await page.getByRole("link",{name:"Edit Columns"}).click();
   await page.getByRole("button",{name:"Price",exact:true}).click();
   await page.getByRole("checkbox",{name:"Volume",exact:true}).check();

@@ -1,4 +1,5 @@
 """Account-owned settings and immutable paper-cycle snapshots in the existing audit ledger."""
+import csv
 import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -12,7 +13,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.infrastructure.database.session import get_async_db
 from .actionables import saved_summary
 from .strategy import WEIGHTS
-from . import columns
+from . import closing_export, columns
 from .discovery import Discovery
 from .query import FIELDS, compile_query
 
@@ -189,6 +190,40 @@ async def request_run(request: Request, db=Depends(get_async_db), user=Depends(g
 @router.get("")
 async def read(db=Depends(get_async_db), user=Depends(get_current_user)):
     return await snapshot(db,user.id)
+
+
+async def closing_input(db, owner, settings, stamp, calendar):
+    day = stamp.date().isoformat()
+    if calendar.get(day) == stamp.isoformat():
+        key, export = await latest(db, owner, closing_export.ledger_key(day), {})
+        if closing_export.same_query(export, settings):
+            return key, export
+    return 0, None
+
+
+@router.post("/screen/closing-export")
+async def import_closing_export(body: closing_export.Import, db=Depends(get_async_db), user=Depends(get_current_user)):
+    try:
+        evidence = closing_export.parse(body)
+    except (ValueError, csv.Error) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    await lock(db, user.id)
+    version, settings = await latest(db, user.id, CONFIG, {})
+    if version != body.version or not closing_export.same_query(evidence, settings):
+        raise HTTPException(409, "The source query and quarter setting must match the current saved screen.")
+    _, live = await latest(db, user.id, LIVE, {})
+    cutoff = (live.get("state") or {}).get("market_as_of", "")
+    if not live.get("final_candle_attempt") or cutoff[:10] != evidence["session"]:
+        raise HTTPException(409, "Choose the trading date of the latest completed closing screen.")
+    action = closing_export.ledger_key(evidence["session"])
+    previous_id, previous = await latest(db, user.id, action, {})
+    if evidence == previous:
+        return dict(id=previous_id, total=evidence["total"])
+    receipt = append(db, user.id, action, evidence)
+    await db.flush()
+    result = dict(id=receipt.id, total=evidence["total"])
+    await db.commit()
+    return result
 
 
 @router.get("/columns")
