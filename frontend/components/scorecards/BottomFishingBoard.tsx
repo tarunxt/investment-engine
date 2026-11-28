@@ -6,6 +6,8 @@ import {WorkflowTileMenu,type TileAction} from "@/components/shared/WorkflowTile
 import {WorkflowBasketButton} from "@/components/shared/WorkflowBasketButton";
 import {SavedOutputDialog} from "@/components/shared/SavedOutputDialog";
 import {StageStatusIcon,getStageLedgerTone,stageTileBorder,type StageInfo} from "@/components/shared/WorkflowStageTile";
+import {StageErrorDetails} from "@/components/shared/StageErrorDetails";
+import {tileError} from "./bottomFishing/tileError";
 import {Button} from "@/components/ui/button";
 import {useAuth} from "@/hooks/useAuth";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
@@ -62,6 +64,9 @@ function Board({owner}:{owner:WorkflowOwner}){
       const info:StageInfo=isCloudStage?{state:liveStatus==="failed"?"failed":liveStatus?"completed":"idle",runStatus:liveStatus==="partial"?"partial":undefined}:active?{state:manual?.status==="queued"||i>currentStage?"queued":i===currentStage?"running":"completed"}
         :manual?.status==="failed"&&currentStage>=0?{state:i===currentStage?"failed":i<currentStage?"completed":"idle"}
         :{state:dates[i]?"completed":"idle",runStatus:state.status==="partial"?"partial":undefined};
+      const source = (stage === "screen" ? screen : stage === "score" ? score : output) ?? output;
+      const failedJob = !isCloudStage && manual?.status === "failed" && manual.stage === stage ? manual : undefined;
+      const errorRow = tileError(stage, info, source, failedJob);
       const title=titles[stage];
       const Icon=expanded[stage]?Minimize2:Maximize2;
       const dialogAction=(section:Section):TileAction=>({label:section,onSelect:()=>setSelection({stage,section})});
@@ -76,7 +81,13 @@ function Board({owner}:{owner:WorkflowOwner}){
               onClick={()=>setExpanded(v=>({...v,[stage]:!v[stage]}))} className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80"><Icon className="size-4"/></button>
               <WorkflowTileMenu title={title} actions={actions}/></div></div>
           <dl className="mt-2 text-xs"><div className="flex justify-between gap-2"><dt>{stage==="sync"&&kite?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
-            <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div></dl>
+            <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div>
+            {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-red-700">
+              <dt className="font-semibold">{errorRow.label}</dt>
+              <dd className="flex min-w-0 items-center gap-1 text-right"><span className="line-clamp-2 break-words">{errorRow.value}</span> <StageErrorDetails stageLabel={title}
+                info={{...info,lastRunId:failedJob?.id ?? source.request_id}} row={errorRow}/></dd>
+            </div>}
+          </dl>
           {expanded[stage]&&<p className="mt-2 text-xs">{details[i]}</p>}
         </article>
         {stage==="screen" && <ScreenerLane strategy="bfs"/>}

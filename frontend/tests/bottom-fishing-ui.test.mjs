@@ -17,6 +17,19 @@ const mocks = {
     Object.assign(data.live.state,{screen_status:"partial",score_status:"completed",scored_at:cutoff,at:cutoff,
       market_as_of:cutoff,rows:empty?[]:[{...row,score:79,points:{bounce:20,proximity:15,strength:15,recovery:0,roce:12,sales:9,profit:0,leverage:8},qty:undefined,reason:"Waiting for fresh breakout"}],
       setups:empty?{}:state.setups});
+    if (location.search.includes("partial-tiles")) {
+      data.manual={id:42,status:"partial",stage:"actionables"};
+      Object.assign(state,{status:"partial",screen_status:"partial",score_status:"completed",
+        original_results:{rows:[],complete:false,unknown:4}});
+      Object.assign(data.live.state.original_results,{complete:false,unknown:7,error:"Daily history unavailable (ReadTimeout)."});
+    }
+    if (location.search.includes("partial-scores")) {
+      Object.assign(data.live.state,{screen_status:"completed",score_status:"partial",rows:state.rows});
+    }
+    if (location.search.includes("failed-sync")) {
+      data.manual={id:51,status:"failed",stage:"sync",error:"Connect Kite and retry."};
+      data.review={request_id:42,mode:"Manual review",state:{status:"failed",error:"Previous review failed."}};
+    }
     if (empty) {
       data.manual={id:50,status:"failed",stage:"screen"};
       data.review={mode:"Manual review",state:{status:"failed",error:"ReadTimeout"}};
@@ -55,6 +68,30 @@ try {
   const page=await browser.newPage();
   page.on("pageerror",error=>console.error(error.message));
   const root="http://127.0.0.1:"+server.address().port;
+  const tile = title => page.getByRole("article").filter({has:page.getByRole("heading",{name:new RegExp(title)})});
+  async function assertTileError(title, expected, excluded) {
+    const card = tile(title);
+    await card.getByText("Error",{exact:true}).waitFor();
+    const trigger = card.getByRole("button",{name:"Show error details for "+title});
+    await trigger.click();
+    const dialog = page.getByRole("dialog",{name:title+" · Error details"});
+    for (const text of expected) await dialog.getByText(text,{exact:false}).waitFor();
+    if (excluded) assert.equal(await dialog.getByText(excluded,{exact:false}).count(),0);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    assert.equal(await trigger.evaluate(button=>button===document.activeElement),true);
+  }
+  await page.goto(root+"?partial-tiles");
+  await assertTileError("Sync Kite portfolio",["Kite portfolio synced.","Query evidence missing for 4 listings.","Run #42"]);
+  await assertTileError("Bottom Fishing Screen",["Daily history unavailable (ReadTimeout).","Query evidence missing for 7 listings."],"Run #42");
+  await assertTileError("Bottom Fishing Actionables",["The final basket used","Query evidence missing for 4 listings."],"Daily history unavailable");
+  assert.equal(await tile("Bottom Fishing Scorecard").getByText("Error",{exact:true}).count(),0);
+  await page.goto(root+"?partial-scores");
+  await assertTileError("Bottom Fishing Scorecard",["NSE:MISSING · Missing current closed candle"],"Score below 70");
+  assert.equal(await tile("Bottom Fishing Screen").getByText("Error",{exact:true}).count(),0);
+  await page.goto(root+"?failed-sync");
+  await assertTileError("Sync Kite portfolio",["Connect Kite and retry.","Run #51"],"Previous review failed.");
+  console.log("PASS Bottom Fishing partial and failed tile diagnostics, run attribution and dialog focus");
   await page.goto(root);
   await page.getByRole("heading",{name:"Bottom fishing",exact:true}).waitFor();
   assert.equal(await page.locator("article").count(),4);
