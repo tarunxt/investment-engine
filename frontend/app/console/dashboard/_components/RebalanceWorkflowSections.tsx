@@ -6755,12 +6755,7 @@ ${zerodhaExecutionMode === "direct_market"
     (
       portfolio: WorkflowPortfolio,
       stage: WorkflowStageKey,
-      info?: StageInfo,
     ) => {
-      if (info?.state === "failed" && info.error) {
-        window.alert(info.error);
-        return;
-      }
       const zerodha = portfolio === "zerodha";
       const hrefByStage: Record<WorkflowStageKey, string> = {
         pairwise: URLs.routes.console.dashboard(),
@@ -7790,6 +7785,9 @@ ${zerodhaExecutionMode === "direct_market"
       if (tab && sequence) setCardEvidence({market:section.portfolio, card, sequence, tab});
       else router.push(scorecardHref(section.portfolio, card, sequence, tab));
     };
+    const openStage = (stage: WorkflowStageKey) => isCard(stage)
+      ? openCard(stage)
+      : navigateForStage(section.portfolio, stage);
     const finalStage = states[section.portfolio].actionables;
     const basketRevision = section.portfolio === "zerodha" ? scoreRevision : usRevision;
     const preparedOrders = section.portfolio === "zerodha" ? zerodhaBasketOrders : indmoneyBasketOrders;
@@ -8028,7 +8026,7 @@ ${zerodhaExecutionMode === "direct_market"
           </div>
         )}
 
-        <WorkflowStageLedger scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
+        <WorkflowStageLedger onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
           customTiles={section.portfolio==="zerodha" ? <CustomBoardTiles board={indiaBoard} issue={boardIssue} reload={reloadBoard}
             client={apiService} status={customStatus} selectable={specificMode.zerodha && !isBusy} selected={customSelection}
             toggle={id=>setCustomSelection(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
@@ -8047,12 +8045,7 @@ ${zerodhaExecutionMode === "direct_market"
               onClick={
                 specificMode[section.portfolio] && !isBusy
                   ? () => toggleStageSelection(section.portfolio, stage)
-                  : () =>
-                      isCard(stage) ? openCard(stage) : navigateForStage(
-                        section.portfolio,
-                        stage,
-                        states[section.portfolio][stage],
-                      )
+                  : () => openStage(stage)
               }
               onInfoClick={stage !== "sync" && stage !== "actionables"
                   ? () => void showStageLlmInfo(section.portfolio, stage)

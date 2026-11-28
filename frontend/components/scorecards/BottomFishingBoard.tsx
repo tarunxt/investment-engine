@@ -3,7 +3,7 @@ import {ActionablesResult} from "./bottomFishing/ActionablesResult";
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import {useState,useSyncExternalStore} from "react";
 import {Maximize2,Minimize2,Play} from "lucide-react";
-import {WorkflowTileMenu,type TileAction} from "@/components/shared/WorkflowTileMenu";
+import {WorkflowTileHeader,type TileAction} from "@/components/shared/WorkflowTileMenu";
 import {WorkflowBasketButton} from "@/components/shared/WorkflowBasketButton";
 import {SavedOutputDialog} from "@/components/shared/SavedOutputDialog";
 import {StageStatusIcon,getStageLedgerTone,stageTileBorder,type StageInfo} from "@/components/shared/WorkflowStageTile";
@@ -81,18 +81,18 @@ function Board({owner}:{owner:WorkflowOwner}){
       const failedJob = !isCloudStage && manual?.status === "failed" && manual.stage === stage ? manual : undefined;
       const errorRow = tileError(stage, info, source, failedJob);
       const title=titles[stage];
+      const stageHref=route+"/"+stage;
       const Icon=expanded[stage]?Minimize2:Maximize2;
       const dialogAction=(section:Section):TileAction=>({label:section,onSelect:()=>setSelection({stage,section})});
       const actions:TileAction[]=[dialogAction("Inputs"),...(stage==="score"?[dialogAction("Weights")]:[]),dialogAction(stage==="screen"?"Live results":"Saved output"),dialogAction("Stock Flow"),
-        {label:"History",href:route+"/"+stage+"?view=history"},...(stage==="score"?[{label:"Scorecard history",href:route+"/score?view=scorecard-history"}]:[]),
-        {label:"Open stage",href:route+"/"+stage}];
+        {label:"History",href:stageHref+"?view=history"},...(stage==="score"?[{label:"Scorecard history",href:route+"/score?view=scorecard-history"}]:[])];
       return <section key={stage} className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-3">
         <h3 className="mb-3 font-semibold">{i+1} · {headings[i]}</h3>
         <article className={`rounded-lg p-3 ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
-          <div className="flex items-start justify-between gap-2"><h4 className="min-w-0 font-semibold">{title}<StageStatusIcon info={info}/></h4>
-            <div className="flex shrink-0 items-center"><button aria-label={`Toggle ${title} details`} aria-expanded={!!expanded[stage]}
+          <WorkflowTileHeader title={title} status={<StageStatusIcon info={info}/>} openStage={{href:stageHref}} actions={actions}>
+            <button type="button" aria-label={`Toggle ${title} details`} aria-expanded={!!expanded[stage]}
               onClick={()=>setExpanded(v=>({...v,[stage]:!v[stage]}))} className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80"><Icon className="size-4"/></button>
-              <WorkflowTileMenu title={title} actions={actions}/></div></div>
+          </WorkflowTileHeader>
           <dl className="mt-2 text-xs"><div className="flex justify-between gap-2"><dt>{stage==="sync"?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
             <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div>
             {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-red-700">
