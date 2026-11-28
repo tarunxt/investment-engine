@@ -12,6 +12,8 @@ const mocks = {
   "@/services/api": `const row={symbol:"NSE:TEST",score:82,price:100,qty:2,stop:96,target:111,rr:2.2,reason:"Proposed buy",sources:["bottom"]};
     const state={kite_sync:{captured_at:"2026-11-25T15:30:00+05:30",holdings_count:1,holdings:[{exchange:"NSE",tradingsymbol:"TEST",quantity:11,average_price:20,last_price:22,invested_value:220,market_value:242,pnl:22}]},at:"2026-11-25T15:30:00+05:30",rows:[row,{...row,symbol:"NSE:WATCH",qty:undefined,score:67.57,price:222,target:235.3,reason:"Score below 70"},{...row,symbol:"NSE:MISSING",qty:undefined,score:undefined,price:undefined,target:undefined,reason:"Missing current closed candle"}],positions:{},setups:{"NSE:TEST":{discovered:"2026-11-25T15:30:00+05:30",discovery:99}}};
     const data={live:{mode:"Cloud screen",state:{status:"completed",original_results:{rows:[{symbol:"TEST",name:"Test",exchange:"NSE"}],universe_size:1,unknown:0}}},version:0,settings:{screen_query:"Current price > 10",latest_results:false,inputs:["bottom"],capital:100000,weights:{bounce:20,proximity:15,strength:15,recovery:10,roce:12,sales:10,profit:10,leverage:8}},state:{},review:{request_id:42,mode:"Manual review",state}};
+    state.rows.push({symbol:"NSE:TENNIND",sources:["bottom"],score:70.72,price:449.75,breakout:459,max_buy:434.1,stop:411.91,target:483.81,rr:.8137,reason:"Closing score only"});
+    state.setups["NSE:TENNIND"]={low:419.10,high:491,tick:.05,breakout_highs:[455,458.95,457]};
     const cutoff="2026-11-26T15:30:00+05:30";
     const empty = location.search.includes("empty-cloud");
     Object.assign(data.live.state,{screen_status:"partial",score_status:"completed",scored_at:cutoff,at:cutoff,
@@ -146,19 +148,48 @@ try {
   assert.equal(await basket.getByRole("columnheader",{name:"Stop ₹"}).count(),1);
   assert.equal(await basket.getByRole("columnheader",{name:"Amount ₹"}).count(),1);
   assert.equal(await basket.getByRole("button",{name:/place order/i}).count(),0);
+  async function checkCalculation(scope, field, symbol, expected) {
+    const name = field+" calculation for "+symbol;
+    const opener = scope.getByRole("button",{name,exact:true});
+    await opener.click();
+    const detail = page.getByRole("dialog",{name,exact:true});
+    for (const step of expected) await detail.getByText(step,{exact:false}).first().waitFor();
+    await page.keyboard.press("Escape");
+    await detail.waitFor({state:"hidden"});
+    assert.equal(await opener.evaluate(el=>el===document.activeElement),true);
+  }
+  for (const [field,expected] of Object.entries({
+    Score:["Saved total 70.72"],"Buy price":["Observed close = ₹449.75"],
+    Breakout:["max(455, 458.95, 457)"],"Max buy":["434.13664"],Amount:["0 shares selected"],
+    Stop:["₹71.9"],Target:["₹71.9"],Return:["7.57%"],"Net R/R":["39.56332","32.19288"]
+  })) await checkCalculation(basket,field,"NSE:TENNIND",expected);
+  const zeroQty = basket.getByRole("textbox",{name:"NSE:TENNIND preview Qty"});
+  await zeroQty.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog",{name:"Qty calculation for NSE:TENNIND"}).getByText("Basket preview quantity = 0 shares.").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await zeroQty.evaluate(el=>el===document.activeElement),true);
   const decisionTable=basket.getByRole("table",{name:"Bottom Fishing basket decisions"});
   const priced=decisionTable.getByRole("row").filter({hasText:"NSE:WATCH"});
   const qty=priced.getByRole("textbox",{name:"NSE:WATCH preview Qty"});
   assert.equal(await qty.inputValue(),"0");
-  await priced.getByRole("cell",{name:"₹0.00",exact:true}).waitFor();
-  await priced.getByRole("cell",{name:"5.99%",exact:true}).waitFor();
+  await priced.getByText("₹0.00",{exact:true}).waitFor();
+  await priced.getByText("5.99%",{exact:true}).waitFor();
   await priced.getByRole("button",{name:"Increase NSE:WATCH draft Units"}).click();
-  await priced.getByRole("cell",{name:"₹222.00",exact:true}).waitFor();
+  await priced.getByText("₹222.00",{exact:true}).waitFor();
   await qty.fill("10");
-  await priced.getByRole("cell",{name:"₹2,220.00",exact:true}).waitFor();
+  await priced.getByText("₹2,220.00",{exact:true}).waitFor();
   assert.equal(await basket.getByLabel("Preview basket amount").innerText(),"₹2,420.00");
   await priced.getByRole("button",{name:"Decrease NSE:WATCH draft Units"}).click();
   assert.equal(await qty.inputValue(),"9");
+  await qty.click();
+  const qtyDetail = page.getByRole("dialog",{name:"Qty calculation for NSE:WATCH"});
+  await qtyDetail.getByText("Edited preview quantity = 9 shares.").waitFor();
+  await qtyDetail.getByLabel("Edit preview quantity").fill("7");
+  await page.keyboard.press("Escape");
+  assert.equal(await qty.inputValue(),"7");
+  await checkCalculation(priced,"Amount","NSE:WATCH",["7 × ₹222 = ₹1,554"]);
+  await checkCalculation(priced,"Return","NSE:WATCH",["5.99%"]);
   await priced.getByText("Score below 70").waitFor();
   const missing=decisionTable.getByRole("row").filter({hasText:"NSE:MISSING"});
   await missing.getByRole("textbox").fill("1");
@@ -213,6 +244,16 @@ try {
   await page.goto(root+"/console/zerodha/bottom-fishing/screen?record=46");
   await page.getByRole("heading",{name:"Saved query matches",exact:true}).waitFor();
   assert.equal(await page.getByRole("heading",{name:"Live query matches",exact:true}).count(),0);
+  await page.goto(root+"/console/zerodha/bottom-fishing/actionables?record=45");
+  for (const [field,expected] of Object.entries({
+    Price:["Observed close = ₹449.75"],Breakout:["max(455, 458.95, 457) + 0.05 = ₹459"],
+    "Max buy":["434.13664","₹0.05 tick"],Qty:["Closing score only","No strategy quantity was assigned"],
+    Amount:["No strategy quantity was assigned"],Stop:["419.1 − 0.10 × ₹71.9"],Target:["491 − 0.10 × ₹71.9"],
+    "Net R/R":["32.19288","39.56332"], Decision:["Closing score only"]
+  })) await checkCalculation(page,field,"NSE:TENNIND",expected);
+  await checkCalculation(page,"Qty","NSE:TEST",["Strategy quantity = 2","did not save"]);
+  await checkCalculation(page,"Price","NSE:MISSING",["Missing current closed candle"]);
+  console.log("PASS individual calculations, archived inputs, missing data, draft edits and focus restoration");
   for(const stage of ["screen","score","actionables"]){
     await page.goto(root+"/console/zerodha/bottom-fishing/"+stage+"?view=stock-flow");
     await verifyChart(page);

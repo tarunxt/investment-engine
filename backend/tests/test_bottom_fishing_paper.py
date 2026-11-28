@@ -38,6 +38,8 @@ def test_source_isolation_and_morning_setup_survives_recovery():
     with pytest.raises(ValidationError):
         Settings(inputs=["swing"])
     s=cycle(roll({},T),T,101,102,scan={"covered":500})
+    assert s["setups"]["NSE:A"]["breakout_highs"] == [108,108,108]
+    assert s["rows"][0]["previous_close"] == 102
     assert s["setups"]["NSE:A"]["discovery"]==101
     later=T.replace(hour=13,minute=15)
     s=cycle(s,later,105,104,scan={"covered":500})
@@ -94,6 +96,11 @@ def test_closed_market_cutoff_and_proposal_preserve_paper_account():
     before = deepcopy(state)
     size_entries(state, Settings().model_dump(), T.replace(hour=15,minute=30), preview=True)
     assert state["rows"][0]["reason"] == "Proposed buy" and state["rows"][0]["qty"] > 0
+    caps = state["rows"][0]["sizing"]
+    assert caps["cash"] == pytest.approx(100_000 - 2*100*1.002)
+    assert caps["reserved_risk"] == 10
+    assert caps["portfolio_risk_cap"] == (1_500-10)/5
+    assert state["rows"][0]["qty"] == int(min(caps[k] for k in ("order_cap","cash_cap","trade_risk_cap","portfolio_risk_cap")))
     for key in ("positions", "pending", "seen", "realized", "closed"):
         assert state[key] == before[key]
 

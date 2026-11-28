@@ -5,6 +5,7 @@ from statistics import mean, median
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .query import compile_expression, evaluate
+from .strategy import breakout_levels
 
 FLAGS = ("universe", "liquidity", "touches", "rebound", "proximity")
 INDEX_SIZES = (50, 100, 200, 500)
@@ -111,7 +112,7 @@ def daily_pattern(bars, tick, isin, membership, rules):
         return row, None
     pattern = dict(low=low, high=high, width=width, bounce=(peak-low)/width,
                    touches=[bars[i]["as_of"][:10] for i in spaced], turnover=turnover,
-                   breakout=round(max(b["high"] for b in bars[-3:]) + tick, 6), tick=tick,
+                   **breakout_levels(bars, tick),
                    previous=bars[-1]["close"], stop=low-.1*width, target=high-.1*width,
                    member=membership, isin=isin, discovery_flags=flags, minimum=rules.minimum,
                    close_formula=rules.formulas["proximity"])

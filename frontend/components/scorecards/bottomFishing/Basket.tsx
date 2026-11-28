@@ -10,27 +10,28 @@ import {BasketResizeHandles} from "@/components/BasketResizeHandles";
 import {useReviewDialog} from "@/hooks/useReviewDialog";
 import {formatBasketDisplayCurrency as money} from "@/lib/basketDisplayCalculations";
 import {editableDraftAmount} from "@/lib/basketEditableDraft";
-import {date, num, type Output} from "./model";
+import {date, type Output, type Row} from "./model";
+import {useValueCalculation} from "./ValueCalculation";
+import {ScoreCalculation} from "./ScoreCalculation";
 
 const columns = ["Stock", "Decision", "Score /100", "Buy price ₹", "Breakout ₹", "Max buy ₹",
   "Qty", "Amount ₹", "Stop ₹", "Target ₹", "Return", "Net R/R"];
 
-function potentialReturn(price?: number, target?: number) {
-  if (price == null || target == null || !Number.isFinite(price) || !Number.isFinite(target) || price <= 0 || target <= 0) return "—";
-  return ((target - price) / price).toLocaleString("en-IN", {style:"percent", minimumFractionDigits:2, maximumFractionDigits:2});
-}
-
 export function Basket({output,owner,onClose}:{output:Output;owner:number;onClose:()=>void}) {
   const dialog = useReviewDialog<HTMLDivElement>(true, onClose);
   const [edits, setEdits] = useState<Record<string, string>>({});
+  const draftFor = (row:Row) => ({
+    quantity:Number(edits[row.symbol] ?? row.qty ?? 0), edited:edits[row.symbol] !== undefined,
+  });
+  const calculation = useValueCalculation(output,draftFor);
   const {state} = output;
   const rows = (state.rows ?? []).map(row => {
     const strategyQty = row.qty ?? 0;
-    const qty = Number(edits[row.symbol] ?? strategyQty);
-    return {...row, strategyQty, qty, amount:qty === 0 ? 0 : editableDraftAmount(qty, row.price ?? null)};
+    const qty = draftFor(row).quantity;
+    return {stock:row, strategyQty, qty, amount:qty === 0 ? 0 : editableDraftAmount(qty, row.price ?? null)};
   });
   const total = (draft: boolean) => rows.reduce<number | null>((sum, row) => {
-    const amount = draft ? row.amount : row.strategyQty === 0 ? 0 : editableDraftAmount(row.strategyQty, row.price ?? null);
+    const amount = draft ? row.amount : row.strategyQty === 0 ? 0 : editableDraftAmount(row.strategyQty, row.stock.price ?? null);
     return sum == null || amount == null ? null : sum + amount;
   }, 0);
   const selected = total(true);
@@ -87,21 +88,22 @@ export function Basket({output,owner,onClose}:{output:Output;owner:number;onClos
               <thead><tr>{columns.map(column => <th scope="col" className="whitespace-nowrap" key={column}
                 title={column === "Return" ? "(Target − Buy price) / Buy price, before fees" : undefined}>{column}</th>)}</tr></thead>
               <tbody>
-                {rows.map(row => <tr key={row.symbol} className="whitespace-nowrap bg-white text-slate-700">
+                {rows.map(({stock:row,strategyQty,qty}) => <tr key={row.symbol} className="whitespace-nowrap bg-white text-slate-700">
                   <td className="font-bold text-slate-950"><TradingViewSymbolLink symbol={row.symbol} /></td>
-                  <td><span className={'rounded-full px-3 py-1 text-xs font-bold ' + (row.strategyQty > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700')}>{row.reason}</span></td>
-                  <td className="font-semibold text-slate-800">{num(row.score)}</td>
-                  <td>{num(row.price)}</td><td>{num(row.breakout)}</td><td>{num(row.max_buy)}</td>
-                  <td><BasketDraftUnits symbol={row.symbol} action="Buy" units={row.qty}
+                  <td><span className={'rounded-full px-3 py-1 text-xs font-bold ' + (strategyQty > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700')}>{calculation.button(row,"reason")}</span></td>
+                  <td className="font-semibold text-slate-800"><ScoreCalculation row={row} output={output}/></td>
+                  {(["price","breakout","max_buy"] as const).map(field=><td key={field}>{calculation.button(row,field)}</td>)}
+                  <td><BasketDraftUnits symbol={row.symbol} action="Buy" units={qty}
                     onChange={value => changeQty(row.symbol, String(value))}>
                     <input aria-label={row.symbol + " preview Qty"} inputMode="numeric" pattern="[0-9]*" autoComplete="off"
                       className="w-16 bg-transparent py-2 text-center text-inherit focus-visible:outline-blue-600"
-                      value={edits[row.symbol] ?? row.strategyQty} onFocus={event => event.currentTarget.select()}
+                      aria-haspopup="dialog" title="View quantity calculation" onClick={()=>calculation.open(row,"qty")}
+                      onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();calculation.open(row,"qty");}}}
+                      value={edits[row.symbol] ?? strategyQty} onFocus={event => event.currentTarget.select()}
                       onChange={event => changeQty(row.symbol, event.target.value)}
-                      onBlur={() => { if (edits[row.symbol] !== undefined) changeQty(row.symbol, String(row.qty)); }}/>
+                      onBlur={() => { if (edits[row.symbol] !== undefined) changeQty(row.symbol, String(qty)); }}/>
                   </BasketDraftUnits></td>
-                  <td>{money(row.amount)}</td><td>{num(row.stop)}</td><td>{num(row.target)}</td>
-                  <td>{potentialReturn(row.price, row.target)}</td><td>{num(row.rr)}</td>
+                  {(["amount","stop","target","potentialReturn","rr"] as const).map(field=><td key={field}>{calculation.button(row,field)}</td>)}
                 </tr>)}
                 {!rows.length && <tr><td colSpan={columns.length} className="text-slate-500">{state.error ? "No final basket was produced." : state.at ? "No entry qualified in this run." : "Awaiting the first completed run."}</td></tr>}
               </tbody>
@@ -114,5 +116,11 @@ export function Basket({output,owner,onClose}:{output:Output;owner:number;onClos
             disabled={!Object.keys(edits).length} onClick={() => { dialog.ref.current?.focus(); setEdits({}); }}>Reset quantities</button>
         </footer>
       </div>
+      {calculation.popup(row=><label className="mt-4 flex items-center gap-3 font-semibold">
+        Edit preview quantity
+        <input inputMode="numeric" pattern="[0-9]*" className="w-24 rounded border px-2 py-1"
+          value={edits[row.symbol] ?? row.qty ?? 0} onFocus={event=>event.currentTarget.select()}
+          onChange={event=>changeQty(row.symbol,event.target.value)}/>
+      </label>)}
     </div></div>, document.body);
 }
