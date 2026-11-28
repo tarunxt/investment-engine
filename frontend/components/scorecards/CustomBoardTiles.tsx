@@ -1,6 +1,5 @@
 "use client";
-import { WorkflowTileMenu } from "@/components/shared/WorkflowTileMenu";
-import Link from "next/link";
+import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
 import { useState } from "react";
 import { libraryPath, type Board } from "@/lib/scorecardBoard";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
@@ -18,8 +17,9 @@ export function CustomBoardTiles({board,issue,reload,client,status,selectable,se
   if (!board.enabled.length) return <p className="mb-3 text-sm text-slate-600">Add your first scorecard to Stage 3.</p>;
   return <>{board.custom.map(d=>{
     const last=board.latest?.[d.id];
+    const stageHref=libraryPath+"/"+d.id;
     return <article key={d.id} className="mb-3 space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
-      <div className="flex items-center justify-between"><h4 className="font-semibold"><Link className="hover:underline" href={libraryPath+"/"+d.id}>{d.name}</Link></h4><WorkflowTileMenu title={d.name} actions={[{label:"Inputs",href:libraryPath+"/"+d.id+"#inputs"},{label:"Open stage",href:libraryPath+"/"+d.id}]}/></div>
+      <WorkflowTileHeader title={d.name} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
       <p>{d.summary}</p><p>{board.weights[d.id]}% weight · {status[d.id] ?? last?.status ?? "Ready for first run"}</p>
       {selectable&&<label className="block"><input type="checkbox" checked={selected.includes(d.id)} onChange={()=>toggle(d.id)}/> Select for next run</label>}
       {last&&<button type="button" className="text-indigo-700 underline" onClick={async()=>{

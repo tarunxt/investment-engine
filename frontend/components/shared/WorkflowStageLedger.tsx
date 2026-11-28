@@ -5,7 +5,7 @@ import { Maximize2, Minimize2 } from "lucide-react";
 import type { RankedListing } from "@/lib/workflowScorecardRanking";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
 import { WorkflowBasketButton } from "./WorkflowBasketButton";
-import { WorkflowTileMenu, type TileAction } from "./WorkflowTileMenu";
+import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction } from "./WorkflowTileMenu";
 import { StageErrorDetails } from "./StageErrorDetails";
 import { StageStatusIcon, stageTileBorder, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
 
@@ -81,7 +81,7 @@ export function WorkflowStageLedgerViews({ market, view, onChange, portfolioOnly
 const control = "inline-flex min-h-9 items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2";
 
 /** Presentation adapter: the workflow continues to own every value and callback. */
-export function WorkflowStageLedger({ children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, market, active = false, basketReady = false, board = false, scorecardBoard, customTiles }: {
+export function WorkflowStageLedger({ children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, customTiles }: {
   children: ReactElement<Stage>[];
   enabled: boolean;
   basketReady?: boolean;
@@ -94,6 +94,7 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
   historyHref: string;
   onStockFlowClick: () => void;
   onManageSource?: () => void;
+  onOpenStage?: (stage: Stage["stage"]) => void;
   onManageCard?: (card: CardKey) => void;
 }) {
   const [selectedStage, setSelectedStage] = useState("sync");
@@ -126,25 +127,24 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
       actions.push({label:"Scorecard history",href:scorecardHref(market,card)});
       if (onManageCard) actions.push({label:"Scorecard controls",onSelect:() => onManageCard(card)});
     }
-    if (!item.selectable && item.onClick) actions.push({ label: "Open stage", onSelect: item.onClick });
     return actions;
   };
-  const tileHeader = (key: string, title: string, actions: TileAction[], info: Stage["info"]) => {
+  const stageDestination = (item: Stage): StageDestination | undefined => {
+    if (onOpenStage) return { onSelect: () => onOpenStage(item.stage) };
+    if (!item.selectable && item.onClick) return { onSelect: item.onClick };
+  };
+  const tileHeader = (key: string, title: string, actions: TileAction[], info: Stage["info"], openStage: StageDestination | undefined) => {
     const expanded = Boolean(expandedTiles[key]);
     const toggleLabel = `${expanded ? "Minimise" : "Expand"} ${title} details`;
     const Icon = expanded ? Minimize2 : Maximize2;
-    return <div className="flex items-start justify-between gap-2">
-      <h4 className="min-w-0 font-semibold">{title}<StageStatusIcon info={info} /></h4>
-      <div className="flex shrink-0 items-center">
+    return <WorkflowTileHeader title={title} status={<StageStatusIcon info={info} />} openStage={openStage} actions={actions}>
         {market === "zerodha" && <button type="button" aria-label={toggleLabel} title={toggleLabel}
           aria-expanded={expanded} aria-controls={`${detailId}-${key}`}
           onClick={() => setExpandedTiles(previous => ({ ...previous, [key]: !previous[key] }))}
           className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-indigo-600">
           <Icon aria-hidden="true" className="size-4" />
         </button>}
-        <WorkflowTileMenu title={title} actions={actions} />
-      </div>
-    </div>;
+    </WorkflowTileHeader>;
   };
   if (board && view === "ledger") {
     const rebalance = stages.find(item => item.stage === "rebalance")?.info;
@@ -176,7 +176,7 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
           if (item.onSyncNowClick) actions.push({ label: "Sync Now", onSelect: item.onSyncNowClick });
           return <div key={key} className="mb-3">
             <article className={`rounded-lg p-3 ${stageTileBorder(item.info, "border border-slate-200")} ${getStageLedgerTone(item.info)}`}>
-              {tileHeader(key, title, actions, item.info)}
+              {tileHeader(key, title, actions, item.info, stageDestination(item))}
               {item.selectable && <label className="text-xs"><input type="checkbox" checked={Boolean(item.selected)} onChange={item.onClick} /> Select for next run</label>}
               <div id={`${detailId}-${key}`}>
                 {!upcoming && <>{label && <p className="text-xs">{label}</p>}
@@ -206,7 +206,7 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
               {item.placeOrderLabel ?? "Place Order"}
             </WorkflowBasketButton>}
             {item.stage === "swing" && <div className="mt-2 rounded-lg border p-3 text-sm">
-              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], (market === "zerodha" ? item.info.sourceRevision != null : item.info.recommendedStocks != null) ? {state:"completed"} : { state: "idle" })}
+              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], (market === "zerodha" ? item.info.sourceRevision != null : item.info.recommendedStocks != null) ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
                 <p>{mergeSummary(item.info, market === "zerodha", Boolean(expandedTiles.merge))}</p>
                 {market === "zerodha" && expandedTiles.merge && <p className="text-xs">Swing listings · {item.info.recommendedStocks ?? "Not available"}</p>}
@@ -279,7 +279,7 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
           selected.info.jobId ? `Job #${selected.info.jobId}` : null,
         ].filter((value): value is string => Boolean(value))).map((reference, index) => <li key={index}>{reference}</li>)}
       </ul>
-      <div className="mt-3 flex flex-wrap gap-1">{evidenceActions(selected).map(action => "href" in action
+      <div className="mt-3 flex flex-wrap gap-1">{stageMenuActions(evidenceActions(selected), stageDestination(selected)).map(action => "href" in action
         ? <Link key={action.label} className={control} href={action.href}>{action.label}</Link>
         : <button key={action.label} type="button" className={control} onClick={action.onSelect}>{action.label}</button>)}</div>
     </section> : null}

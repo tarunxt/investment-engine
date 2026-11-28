@@ -132,6 +132,23 @@ try {
   await page.goto(root);
   await page.getByRole("heading",{name:"Bottom fishing",exact:true}).waitFor();
   assert.equal(await page.locator("article").count(),4);
+  for (const [stage, title] of Object.entries({
+    sync:"Sync Kite portfolio", screen:"Bottom Fishing Screen", score:"Bottom Fishing Scorecard", actionables:"Bottom Fishing Actionables",
+  })) {
+    const card = tile(title);
+    const link = card.getByRole("heading").getByRole("link");
+    const path = "/console/zerodha/bottom-fishing/"+stage;
+    await card.getByRole("button",{name:title+" actions"}).click();
+    assert.equal(await page.getByRole("menuitem",{name:"Open stage",exact:true}).getAttribute("href"),path);
+    await page.keyboard.press("Escape");
+    assert.equal(await link.getAttribute("href"),path);
+    if (stage === "screen") await link.getByRole("img").click();
+    else await link.press("Enter");
+    await page.waitForURL(root+path);
+    await page.getByRole("heading",{level:1,name:title,exact:true}).waitFor();
+    await page.goBack();
+  }
+  console.log("PASS all four BFS title links open their menu destination by keyboard or status-icon click");
   const run=page.getByRole("button",{name:"Run Bottom fishing"});
   await run.click();
   await page.getByText(/Queued for immediate analysis/).waitFor();

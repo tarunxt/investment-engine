@@ -1,11 +1,41 @@
 "use client";
 
 import Link from "next/link";
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 
-export type TileAction = { label: string; onSelect: () => void } | { label: string; href: string };
+export type StageDestination = { onSelect: () => void } | { href: string };
+export type TileAction = StageDestination & { label: string };
+
+export function stageMenuActions(actions: TileAction[], openStage: StageDestination | undefined): TileAction[] {
+  return openStage ? [...actions, { label: "Open stage", ...openStage }] : actions;
+}
+
+// A stage supplies its destination once, for both the heading and its menu item.
+export function WorkflowTileHeader({ title, status, openStage, actions, children }: {
+  title: string;
+  status?: ReactNode;
+  openStage: StageDestination | undefined;
+  actions: TileAction[];
+  children?: ReactNode;
+}) {
+  const label = <>{title}{status}</>;
+  const titleClass = "cursor-pointer rounded-sm text-left underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-indigo-600";
+  let heading = label;
+  if (openStage) {
+    heading = "href" in openStage
+      ? <Link href={openStage.href} className={titleClass}>{label}</Link>
+      : <button type="button" onClick={openStage.onSelect} className={titleClass}>{label}</button>;
+  }
+  return <div className="flex items-start justify-between gap-2">
+    <h4 className="min-w-0 font-semibold">{heading}</h4>
+    <div className="flex shrink-0 items-center">
+      {children}
+      <WorkflowTileMenu title={title} actions={stageMenuActions(actions, openStage)} />
+    </div>
+  </div>;
+}
 
 export function WorkflowTileMenu({ title, actions }: { title: string; actions: TileAction[] }) {
   const trigger = useRef<HTMLButtonElement>(null);

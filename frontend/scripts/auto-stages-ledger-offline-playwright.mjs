@@ -54,7 +54,7 @@ try {
  <label className="mb-3 block text-xs">Fixture state <select value={state} onChange={e=>setState(e.target.value)}>{['loaded','loading','empty','failed','stale','zero','selection','derived','recovered'].map(s=><option key={s}>{s}</option>)}</select></label>
  <article className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4"><div className="flex justify-between gap-3"><div><h2 className="text-xl font-bold text-slate-950">Run {market==='India'?'Zerodha':'Indmoney'} Auto-Rebalance</h2><p className="mt-2 text-sm">Last run: {state==='empty'?'n/a':'30 Oct 19:43'}</p></div><section aria-label="Run controls"><h3 className="text-sm font-semibold">Run controls</h3><ZerodhaRunGate getStatus={getStatus} connect={connect} disabled={false}><button className="mt-2 rounded-lg bg-indigo-700 px-4 py-2 text-white" onClick={call('run')}>Run</button></ZerodhaRunGate></section></div>
  <div data-palette-tiles hidden={!new URLSearchParams(location.search).has('palette')}>{stages}</div>
- <WorkflowStageLedger board={new URLSearchParams(location.search).has("board")} enabled view={view} market={market==='India'?'zerodha':'indmoneyUs'} historyHref="#history" onStockFlowClick={call('flow')}>{stages}</WorkflowStageLedger>
+ <WorkflowStageLedger board={new URLSearchParams(location.search).has("board")} enabled view={view} market={market==='India'?'zerodha':'indmoneyUs'} historyHref="#history" onOpenStage={stage=>call('open:'+stage)()} onManageSource={call('open:source')} onStockFlowClick={call('flow')}>{stages}</WorkflowStageLedger>
  <footer className="mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm">Cumulative LLM time: 00:08:39 · Total cost incurred in last Auto-rebalance: n/a</footer></article><p id="history">Offline fixture history destination</p></main>;
  }
  createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -106,6 +106,21 @@ try {
  assert.equal(await board.locator('section').count(),4);
  assert.equal(await board.getByRole('button',{name:/ actions$/}).count(),8);
  assert.equal(await page.getByRole('menuitem').count(),0);
+ for (const heading of await board.getByRole('heading',{level:4}).all()) {
+   const title = heading.getByRole('button');
+   await title.press('Enter');
+   const destination = await page.evaluate(()=>window.actions.at(-1));
+   assert.match(destination,/^open:/);
+   await heading.locator('..').getByRole('button',{name:/ actions$/}).click();
+   await page.getByRole('menuitem',{name:'Open stage',exact:true}).click();
+   assert.equal(await page.evaluate(()=>window.actions.at(-1)),destination);
+ }
+ await page.getByLabel('Fixture state').selectOption('selection');
+ const swingTile=board.locator('article').filter({has:page.getByRole('heading',{name:/Swing Scan/})});
+ await swingTile.getByRole('heading').getByRole('img').click();
+ assert.equal(await page.evaluate(()=>window.actions.at(-1)),'open:swing');
+ assert.equal(await swingTile.getByRole('checkbox').isChecked(),false);
+ await page.getByLabel('Fixture state').selectOption('loaded');
  await board.getByRole('button',{name:'Swing Scan actions',exact:true}).focus();
  await page.keyboard.press('Enter');
  assert.deepEqual(await page.getByRole('menuitem').allTextContents(),['Inputs','Models','Prompt','Saved output','Duration','Stock Flow','History','Open stage']);
