@@ -12,8 +12,15 @@ function screenIssues(state: State): string[] {
     issues.push("The saved query result set is incomplete.");
   }
   if (state.screen_status === "partial" && report) {
-    const incomplete = report.rows.filter(row => row.exchange === "NSE" && filterKeys.some(key => row[key] == null));
-    if (incomplete.length) issues.push(`Discovery filter data missing for ${incomplete.length} NSE matches.`);
+    const minimum = report.minimum ?? 5;
+    const undecided = report.discovery_undecided ?? report.rows.filter(row => {
+      const passed = filterKeys.filter(key => row[key] === true).length;
+      return passed < minimum && passed + filterKeys.filter(key => row[key] == null).length >= minimum;
+    }).length;
+    if (undecided) issues.push(`Discovery eligibility needs more evidence for ${undecided} matches.`);
+    for (const [field, count] of Object.entries(report.missing_counts ?? {})) {
+      issues.push(`${field} missing for ${count} listings.`);
+    }
   }
   const coverage = state.sync;
   if (!state.screen_status && coverage) {

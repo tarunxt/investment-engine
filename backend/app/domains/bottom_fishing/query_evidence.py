@@ -1,5 +1,8 @@
 """Read-only market and issuer evidence for the editable Stage 2 query."""
+import csv
+import io
 import json
+import zipfile
 import math
 import os
 from datetime import datetime, timedelta
@@ -57,6 +60,81 @@ async def daily_closes(client,cache,guard,instrument,stamp,last_session):
     closes = [prices[d] for d in sorted(prices)]
     await cache.set(key,json.dumps(closes),ex=86400)
     return closes
+
+
+def archive_quotes(payload, venue, day):
+    from .column_facts import number
+    result = {}
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        files = [f for f in archive.infolist() if f.filename.lower().endswith(".csv") and f.file_size <= 16_000_000]
+        if len(files) != 1:
+            raise ValueError("Unexpected exchange archive")
+        with archive.open(files[0]) as raw:
+            for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig")):
+                if row.get("TradDt") != day or venue == "NSE" and row.get("SctySrs") != "EQ":
+                    continue
+                isin, price = row.get("ISIN"), number(row.get("ClsPric"))
+                if not isin or price is None or price <= 0:
+                    continue
+                key = venue + "_EQ|" + isin
+                if key in result:
+                    result[key] = None  # Multiple series must not be paired by ISIN alone.
+                    continue
+                values = {"price": price}
+                reference = number(row.get("PrvsClsgPric"))
+                if reference is not None and reference > 0:
+                    values["day_return"] = 100 * (price / reference - 1)
+                volume = number(row.get("TtlTradgVol"))
+                if volume is not None and volume >= 0:
+                    values["quote_volume"] = volume
+                result[key] = values
+    return {k: v for k, v in result.items() if v}
+
+
+async def exchange_close(client, cache, venue, day):
+    from . import market
+    key = f"bottom:query:official-close:v1:{venue}:{day}"
+    cached = await cache.get(key)
+    if cached:
+        return json.loads(cached)
+    url = market.archive_url(venue, day)
+    try:
+        raw = await market.download(client, url) if venue == "BSE" else await market.archive_download(
+            client, url.replace("nsearchives.", "archives."), url)
+        result = await asyncio.to_thread(archive_quotes, raw, venue, day)
+    except (httpx.HTTPError, ValueError, TimeoutError, zipfile.BadZipFile):
+        await cache.set(key, "{}", ex=120)
+        return {}
+    if result:
+        await cache.set(key, json.dumps(result), ex=3*86400)
+    return result
+
+
+async def closing_quote(client, cache, guard, instrument, day, previous_day):
+    """Recover the actual closing session and preceding close from the same listing."""
+    from .columns import parse_candles
+    key = f"bottom:query:closing-quote:{instrument}:{previous_day}:{day}"
+    stored = await cache.get(key)
+    if stored:
+        return json.loads(stored)
+    if not await guard.admit():
+        return {}
+    url = f"https://api.upstox.com/v3/historical-candle/{quote(instrument,safe='')}/days/1/{day}/{previous_day}"
+    response = await client.get(url, headers={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]})
+    if response.status_code == 429:
+        await guard.backoff(response.headers.get("Retry-After"))
+    response.raise_for_status()
+    bars = parse_candles(response.json(), previous_day, day)
+    if day not in bars:
+        return {}
+    close, volume = bars[day]
+    values = {"price": close}
+    if volume is not None:
+        values["quote_volume"] = volume
+    if previous_day in bars:
+        values["day_return"] = 100 * (close / bars[previous_day][0] - 1)
+        await cache.set(key, json.dumps(values), ex=3*86400)
+    return values
 
 
 async def apply_screen(client,cache,guard,settings,stamp,calendar,levels,series,state,coverage):

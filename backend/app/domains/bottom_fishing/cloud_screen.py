@@ -17,15 +17,16 @@ from app.domains.zerodha.upstox_quotes import build_quote_request, configured_fo
 from . import market, store, score_inputs, columns, display_worker
 from .discovery import Discovery, INDEX_SIZES
 from .cloud_score import finish_screen
-from . import closing_scores
+from . import closing_scores, query_coverage
 from .issuer import issuer
 from .query import compile_query, evaluate
-from .query_evidence import daily_closes, macd
+from .query_evidence import closing_quote, exchange_close, daily_closes, macd
 from .review import candle_cutoff
 from .worker import INDIA, owners
 
 log = logging.getLogger(__name__)
 LIVE = store.LIVE
+LABEL_FIELDS = set(query_coverage.LABELS)
 
 
 def listings(master):
@@ -60,9 +61,11 @@ async def quotes(client, guard, keys, stamp):
                 continue
             traded = datetime.fromtimestamp(float(q["last_trade_time"])/1000, INDIA)
             price = q.get("last_price")
-            if traded.date()!=stamp.date() or not isinstance(price,(int,float)) or not math.isfinite(price) or price<=0:
+            now = datetime.now(INDIA)
+            live_sample = 0 <= (now - stamp).total_seconds() < 300 and traded <= now
+            if traded.date()!=stamp.date() or (traded > stamp and not live_sample) or not isinstance(price,(int,float)) or not math.isfinite(price) or price<=0:
                 continue
-            values = {"price":price}
+            values = {"price":price, "quote_observed_at":traded.isoformat()}
             volume=q.get("volume")
             if isinstance(volume,(int,float)) and math.isfinite(volume) and volume>=0:
                 values["quote_volume"]=volume
@@ -75,7 +78,11 @@ async def quotes(client, guard, keys, stamp):
 
 async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *, background_display=False):
     async with asyncio.timeout(235):
-        report, instruments, guard = await query_matches(client, cache, owner, settings, stamp, calendar)
+        prior = previous or {}
+        spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
+        receipt = prior.get("original_results") if (prior.get("market_as_of") == stamp.isoformat()
+                  and prior.get("screen_query") == spec and (prior.get("original_results") or {}).get("source") == "Cred-X cloud") else None
+        report, instruments, guard = await query_matches(client, cache, owner, settings, stamp, calendar, receipt)
     state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous or {})
     if not background_display:
         try:
@@ -90,7 +97,7 @@ async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *
     return state
 
 
-async def query_matches(client, cache, owner, settings, stamp, calendar):
+async def query_matches(client, cache, owner, settings, stamp, calendar, prior=None):
     rules = Discovery.model_validate(settings.get("discovery", {}))
     root = compile_query(settings["screen_query"])
     fields = {n.id[1:] for n in ast.walk(root) if isinstance(n,ast.Name)}
@@ -100,18 +107,54 @@ async def query_matches(client, cache, owner, settings, stamp, calendar):
         raise ValueError("No verified equity listings available")
     instruments = {k:k[:3]+"_EQ|"+master[k]["isin"] for k in stocks}
     guard = QuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-cloud", [])
-    prices = await quotes(client,guard,list(instruments.values()),stamp)
-    report = dict(at=datetime.now(INDIA).isoformat(), source="Cred-X cloud", rows=[], universe_size=len(stocks),
+    matches, pending, work, size = query_coverage.workset(set(stocks), master, prior or {})
+    # Batches rotate by moving unresolved items to the back of the receipt.
+    previous_inputs = {key: pending.pop(key, {}) for key in work}
+    eligible = []
+    for key in work:
+        record = previous_inputs[key]
+        if key not in instruments or (record and record["isin"] != master[key]["isin"]):
+            pending[key] = {**record, "missing": ["Listing identity"]}
+        else:
+            eligible.append(key)
+    stocks = eligible
+    quote_fields = {"price"} | (fields & {"day_return"})
+    needs_quotes = [instruments[k] for k in stocks if not quote_fields <= previous_inputs[k].get("values", {}).keys()]
+    at_close = calendar.get(stamp.date().isoformat()) == stamp.isoformat()
+    prices = {}
+    if at_close and needs_quotes:
+        for archived in await asyncio.gather(*(exchange_close(client, cache, venue, stamp.date().isoformat())
+                                               for venue in sorted({k[:3] for k in needs_quotes}))):
+            prices.update(archived)
+    missing_quotes = [key for key in needs_quotes if key not in prices]
+    if missing_quotes:
+        try:
+            prices.update(await quotes(client, guard, missing_quotes, stamp))
+        except (httpx.HTTPError, TimeoutError):
+            log.warning("Incomplete quotes for BFS cutoff %s", stamp)
+    report = dict(at=datetime.now(INDIA).isoformat(), source="Cred-X cloud", rows=matches, universe_size=size,
                   unknown=0, complete=False)
     last_session = max(d for d in calendar if d<stamp.date().isoformat())
     quarter = (stamp.replace(month=(stamp.month-1)//3*3+1,day=1)-timedelta(days=1)).strftime("%b %Y")
     facts_needed = settings.get("latest_results") or fields-{"price","day_return","macd","previous_macd"}
     facts_keys = ["bottom:cloud:issuer:"+master[k]["isin"] for k in stocks]
-    cached = await cache.mget(facts_keys) if facts_needed else [None]*len(stocks)
+    # Undated company pages cannot establish historical fundamentals on a later day.
+    live_window = 0 <= (datetime.now(INDIA) - stamp).total_seconds() < 300
+    def as_of(raw):
+        if not raw:
+            return {}
+        obs = json.loads(raw)
+        recorded = obs.get("_observed_at")
+        if recorded and (datetime.fromisoformat(recorded) <= stamp or live_window):
+            return obs
+        return obs if live_window and not recorded else {}
+
+    cached = await cache.mget(facts_keys) if facts_needed and stocks else [None]*len(stocks)
     # Cold data is filled in bounded batches; unresolved companies are counted.
     # Cache failures briefly so one missing issuer cannot starve later listings.
     warm = [(k,key,i) for i,(k,key,raw) in enumerate(zip(stocks,facts_keys,cached))
-            if facts_needed and raw is None and evaluate(root,prices.get(instruments[k],{})) is not False][:40]
+            if facts_needed and live_window and raw is None
+            and evaluate(root, {**previous_inputs[k].get("values", {}), **prices.get(instruments[k], {})}) is not False][:40]
     gate = asyncio.Semaphore(3)
     async def warm_issuer(k,key,i):
         async with gate:
@@ -120,51 +163,71 @@ async def query_matches(client, cache, owner, settings, stamp, calendar):
                 fields,_ = await issuer(client,cache,issuer_key)
             except (httpx.HTTPError, ValueError, KeyError, IndexError):
                 fields = {}
-            cached[i] = json.dumps({k:v for k,v in fields.items() if k!="display"})
+            observed = {k: v for k, v in fields.items() if k in LABEL_FIELDS}
+            if observed:
+                observed["_observed_at"] = datetime.now(INDIA).isoformat()
+            cached[i] = json.dumps(observed)
             await cache.set(key,cached[i],ex=86400 if fields else 1800)
     try:
         async with asyncio.timeout(80):
             await asyncio.gather(*(warm_issuer(*item) for item in warm))
     except TimeoutError:
         pass
+    # Keep time for classifying and saving the remaining listings if a provider stalls.
+    evidence_deadline = asyncio.get_running_loop().time() + 55
+    archive_requests = 0
     history_requests = 0
     for k, cache_key, raw in zip(stocks,facts_keys,cached):
-        values = dict(prices.get(instruments[k],{}))
+        values = dict(previous_inputs[k].get("values", {}))
+        for field, value in prices.get(instruments[k], {}).items():
+            values.setdefault(field, value)
         matched = evaluate(root, values)
         if matched is not False and facts_needed:
-            published = json.loads(raw) if raw else {}
-            values.update(published)
+            published = as_of(raw)
+            for field, value in published.items():
+                values.setdefault(field, value)
             matched = evaluate(root,values)
-        if matched is None and "price" in values and fields & {"macd","previous_macd"} and (not facts_needed or published):
-            unavailable_key = f"bottom:cloud:history-missing:{instruments[k]}:{last_session}"
-            if await cache.exists(unavailable_key):
-                report["unknown"] += 1
-                continue
-            cached_history = await cache.exists(f"bottom:query-closes:v1:{instruments[k]}:{last_session}")
-            if not cached_history and history_requests>=30:
-                report["unknown"] += 1
-                continue
-            history_requests += int(not cached_history)
+        can_fetch = asyncio.get_running_loop().time() < evidence_deadline
+        if (can_fetch and matched is None and at_close and archive_requests < 30 and
+                (not values.get("price") or ("day_return" in fields and "day_return" not in values))):
+            archive_requests += 1
             try:
-                history = await daily_closes(client,cache,guard,instruments[k],stamp,last_session)
-                values.update(macd(history, values["price"]))
-                if not history:
+                values.update(await closing_quote(client, cache, guard, instruments[k],
+                                                  stamp.date().isoformat(), last_session))
+            except (httpx.HTTPError, ValueError, KeyError):
+                pass
+            matched = evaluate(root, values)
+        if can_fetch and matched is None and "price" in values and fields & {"macd","previous_macd"}:
+            unavailable_key = f"bottom:cloud:history-missing:{instruments[k]}:{last_session}"
+            cached_history = await cache.exists(f"bottom:query-closes:v1:{instruments[k]}:{last_session}")
+            if not await cache.exists(unavailable_key) and (cached_history or history_requests < 30):
+                history_requests += int(not cached_history)
+                try:
+                    history = await daily_closes(client,cache,guard,instruments[k],stamp,last_session)
+                    values.update(macd(history, values["price"]))
+                    if not history:
+                        await cache.set(unavailable_key,"1",ex=900)
+                except (httpx.HTTPError, KeyError, ValueError):
                     await cache.set(unavailable_key,"1",ex=900)
-            except (httpx.HTTPError, KeyError, ValueError):
-                await cache.set(unavailable_key,"1",ex=900)
             matched = evaluate(root,values)
         if settings.get("latest_results") and matched is not False and values.get("quarter")!=quarter:
             matched = False if values.get("quarter") else None
         if matched is None:
-            report["unknown"] += 1
+            pending[k] = {
+                "isin": master[k]["isin"],
+                "missing": query_coverage.missing_inputs(fields, values, settings.get("latest_results")),
+                "values": {field: values[field] for field in (fields | {"quarter", "price", "quote_volume", "quote_observed_at"})
+                           if values.get(field) is not None},
+            }
         if matched is True:
             report["rows"].append(dict(symbol=k.split(":",1)[1], exchange=k[:3], name=master[k]["name"] or k,
-                                       isin=master[k]["isin"], exchange_token=master[k].get("exchange_token"),
+                                       isin=master[k]["isin"], listed_on=master[k].get("listed_on"), exchange_token=master[k].get("exchange_token"),
                                        session_volume=values.get("quote_volume"),
                                        columns={label:values[field] for field,label in (("price","Current price"),("day_return","Return over 1day"),("cap","Market Capitalization"),("roce","Return on capital employed"),("macd","MACD"),("previous_macd","MACD Previous Day")) if values.get(field) is not None},
                                        **({"universe":rules.check("universe",**{f"nifty_{n}_member":0 for n in INDEX_SIZES},nse_equity=0,isin_match=1)} if k.startswith("BSE:") else {})))
-    report["total"] = len(report["rows"])
-    report["complete"] = not report["unknown"]
+    if prior and "pending_inputs" not in prior and prior.get("unknown"):
+        report["rebuilt_from_legacy_unknown"] = prior["unknown"]
+    query_coverage.summarize(report, pending)
     benchmark = master.get(market.BENCH)
     if benchmark:
         instruments[market.BENCH] = "NSE_EQ|" + benchmark["isin"]
