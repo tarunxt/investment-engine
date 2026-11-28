@@ -10,6 +10,7 @@ from sqlalchemy import select, func
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog, User
 from app.infrastructure.database.session import get_async_db
+from .actionables import saved_summary
 from .strategy import WEIGHTS
 from . import columns
 from .discovery import Discovery
@@ -98,12 +99,22 @@ async def restore_kite_details(db, owner, review):
                     holdings_pnl=row.holdings_pnl, available_margin=row.available_margin)
 
 
+async def restore_review_details(db, owner, review):
+    if review is None:
+        return
+    state = review["state"]
+    summary = saved_summary(state)
+    if summary is not None:
+        state["actionables"] = summary
+    await restore_kite_details(db, owner, review)
+
+
 async def snapshot(db, owner, *, include_review=True):
     version, settings = await latest(db,owner,CONFIG,Settings().model_dump())
     _, state = await latest(db,owner,CYCLE,{})
     manual_id, manual = await latest(db,owner,MANUAL,{})
     _, review = await latest(db,owner,REVIEW,None) if include_review else (0,None)
-    await restore_kite_details(db, owner, review)
+    await restore_review_details(db, owner, review)
     live = None
     if include_review:
         _, saved_live = await latest(db,owner,LIVE,{})
@@ -258,7 +269,8 @@ async def history(before: int | None = Query(default=None, gt=0), db=Depends(get
     for key, action, details in records[:20]:
         data = json.loads(details)
         state = data if action == CYCLE else data["state"]
-        items.append(dict(id=key, mode="Paper cycle" if action == CYCLE else data.get("mode","Manual review"),
+        actionables = saved_summary(state) if action == REVIEW else None
+        items.append(dict(actionables_status=actionables["status"] if actionables else None, id=key, mode="Paper cycle" if action == CYCLE else data.get("mode","Manual review"),
                           at=data.get("finished_at") or (state.get("attempt") if state.get("status") == "failed" else None) or state.get("at"),
                           kite_captured_at=(state.get("kite_sync") or {}).get("captured_at"),
                           kite_holdings=(state.get("kite_sync") or {}).get("holdings_count"),
@@ -276,5 +288,5 @@ async def history_record(record_id:int, db=Depends(get_async_db), user=Depends(g
         raise HTTPException(404, "Saved run unavailable")
     data = json.loads(record.details)
     if record.action == REVIEW:
-        await restore_kite_details(db, user.id, data)
+        await restore_review_details(db, user.id, data)
     return data if record.action != CYCLE else dict(state=data, mode="Paper cycle")

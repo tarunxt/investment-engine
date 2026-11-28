@@ -37,6 +37,11 @@ export function tileError(stage: Stage, info: StageInfo, output: Output, failedJ
     return { label: "Error", value: reason || "Stage failed", detail: reason || "This stage failed without a saved error message." };
   }
 
+  if (stage === "actionables" && state.actionables?.status === "partial") {
+    const blockers = state.actionables.blocked.map(row => `${row.symbol} · ${row.reason}`);
+    return {label:"Error", value:blockers[0] ?? "Incomplete sizing decisions", detail:blockers.join("\n")};
+  }
+
   const issues: string[] = [];
   if (state.error) issues.push(state.error);
   if (stage !== "score" && state.screen_status !== "completed") issues.push(...screenIssues(state));

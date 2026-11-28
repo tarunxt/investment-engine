@@ -1,4 +1,5 @@
 "use client";
+import {ActionablesResult} from "./bottomFishing/ActionablesResult";
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import {useState,useSyncExternalStore} from "react";
 import {Maximize2,Minimize2,Play} from "lucide-react";
@@ -61,9 +62,10 @@ function Board({owner}:{owner:WorkflowOwner}){
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{stages.map((stage,i)=>{
       const liveStatus=stage==="screen" ? screen?.state.screen_status ?? screen?.state.status : score?.state.score_status;
       const isCloudStage=stage==="screen" || (stage==="score" && (score?.state.score_status || score?.mode==="Cloud screen"));
+      const savedStatus = stage === "actionables" ? state.actionables?.status ?? state.status : state.status;
       const info:StageInfo=isCloudStage?{state:liveStatus==="failed"?"failed":liveStatus?"completed":"idle",runStatus:liveStatus==="partial"?"partial":undefined}:active?{state:manual?.status==="queued"||i>currentStage?"queued":i===currentStage?"running":"completed"}
         :manual?.status==="failed"&&currentStage>=0?{state:i===currentStage?"failed":i<currentStage?"completed":"idle"}
-        :{state:dates[i]?"completed":"idle",runStatus:state.status==="partial"?"partial":undefined};
+        :{state:stage==="actionables" && savedStatus==="failed"?"failed":dates[i]?"completed":"idle",runStatus:savedStatus==="partial"?"partial":undefined};
       const source = (stage === "screen" ? screen : stage === "score" ? score : output) ?? output;
       const failedJob = !isCloudStage && manual?.status === "failed" && manual.stage === stage ? manual : undefined;
       const errorRow = tileError(stage, info, source, failedJob);
@@ -88,6 +90,7 @@ function Board({owner}:{owner:WorkflowOwner}){
                 info={{...info,lastRunId:failedJob?.id ?? source.request_id}} row={errorRow}/></dd>
             </div>}
           </dl>
+          {stage==="actionables" && !active && manual?.status!=="failed" && <ActionablesResult state={state}/>}
           {expanded[stage]&&<p className="mt-2 text-xs">{details[i]}</p>}
         </article>
         {stage==="screen" && <ScreenerLane strategy="bfs"/>}
