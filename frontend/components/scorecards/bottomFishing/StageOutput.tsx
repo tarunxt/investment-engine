@@ -20,7 +20,8 @@ export function Decisions({output}:{output:Output}) {
   const amount = entries.reduce((sum,r)=>sum+(r.qty??0)*(r.price??0),0);
   return <div className="space-y-3">
     <p className="text-sm">{entries.length} sized entries · Total ₹{num(amount)} · Market data {date(state.market_as_of ?? state.at)} IST</p>
-    {state.status === "partial" && <p className="text-sm text-amber-800">Partial coverage. Decisions use only the available market data.</p>}
+    {state.screen_status === "partial" && <p className="text-sm text-amber-800">Screen coverage partial. Sizing covers the candidates evaluated in this run.</p>}
+    {(state.sizing_status === "partial" || state.status === "partial" && !state.screen_status) && <p className="text-sm text-amber-800">Some decisions have incomplete evidence.</p>}
     {state.error && <p role="alert" className="text-sm text-red-700">{state.error}</p>}
     <Table headers={["Stock","Decision","Score /100","Price ₹","Breakout ₹","Max buy ₹","Qty","Amount ₹","Stop ₹","Target ₹","Net R/R"]}
       rows={rows.map(r=>({key:r.symbol,cells:[<TradingViewSymbolLink key="stock" symbol={r.symbol}/>,r.reason,<ScoreCalculation key="score" row={r} output={output}/>,num(r.price),num(r.breakout),num(r.max_buy),num(r.qty),num(r.qty && r.price ? r.qty*r.price : undefined),num(r.stop),num(r.target),num(r.rr)]}))}
@@ -86,6 +87,12 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
         {cloud ? <p>{report.rows.length} confirmed query matches across {num(report.universe_size)} listings · {num(report.unknown)} awaiting evidence · Cloud scan {date(report.at)} IST</p>
           : <p>{report.rows.length} of {num(report.total)} original matches captured · {report.source ?? "Screener.in"} · {date(report.at)} IST</p>}
         <p>{report.rows.filter(qualified).length} qualified under {label}{state.market_as_of && <> · Candle cutoff {date(state.market_as_of)} IST</>}</p>
+        {report.discovery_undecided != null && report.discovery_undecided > 0 && <p>{num(report.discovery_undecided)} confirmed matches still need evidence to decide discovery eligibility.</p>}
+        {report.missing_counts && Object.keys(report.missing_counts).length > 0 && <details>
+          <summary>Missing query evidence</summary>
+          <ul>{Object.entries(report.missing_counts).sort((a,b)=>b[1]-a[1]).map(([field,count])=><li key={field}>{field} · {num(count)} listings</li>)}</ul>
+          <ul>{Object.entries(report.pending_sample ?? Object.fromEntries(Object.entries(report.pending_inputs ?? {}).slice(0,12).map(([k,v])=>[k,v.missing]))).map(([listing,fields])=><li key={listing}>{listing} · {fields.join(", ")}</li>)}</ul>
+        </details>}
         {report.error && <p role="alert">{report.error}</p>}
         <ScorecardTable columns={["Company","Symbol","Universe","Liquidity","Support touches","Rebound","Discovery price",label,...names]} headerContent={chooser?{[label]:chooser}:undefined}
           rows={report.rows.map(row=>{
@@ -98,7 +105,7 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
               ...names.map(name=>{const native=imported?.[key]?.[name];const v=native??row.columns?.[name];
                 const source=native!=null?"Screener CSV":name.startsWith("Volume")||name.includes("DMA")?(row.exchange??"NSE")+" listing · Upstox":"Issuer or exchange observation";
                 const status=row.column_status?.[name];
-                const missing=status==="ready"?"Unavailable from source":status==="retry"?"Retry scheduled":status==="loading"?"Loading":num(undefined);
+                const missing=status==="insufficient_history"?"Insufficient listing history":status==="missing_price"?"Current price unavailable":status==="ready"?"Unavailable from source":status==="retry"?"Retry scheduled":status==="loading"?"Loading":num(undefined);
                 const detail=native==null && source==="Issuer or exchange observation" && row.issuer_observed_at
                   ? [source,row.issuer_quarter,date(row.issuer_observed_at)+" IST"].filter(Boolean).join(" · ") : source;
                 return <span key={name} title={v==null?missing:detail}>{v==null?missing:num(v)}</span>;})]};

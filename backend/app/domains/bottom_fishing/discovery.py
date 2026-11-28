@@ -63,6 +63,12 @@ def passed(flags, minimum):
     return sum(flags.get(key) is True for key in FLAGS) >= minimum
 
 
+def undecided(flags, minimum):
+    passes = sum(flags.get(key) is True for key in FLAGS)
+    unknown = sum(flags.get(key) is None for key in FLAGS)
+    return passes < minimum <= passes + unknown
+
+
 def at_close(pattern, price):
     if "discovery_flags" not in pattern:
         return bool(pattern.get("member") and pattern["low"] <= price <= pattern["low"] + .15*pattern["width"])

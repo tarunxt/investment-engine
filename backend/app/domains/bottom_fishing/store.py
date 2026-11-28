@@ -104,24 +104,32 @@ async def snapshot(db, owner, *, include_review=True):
     manual_id, manual = await latest(db,owner,MANUAL,{})
     _, review = await latest(db,owner,REVIEW,None) if include_review else (0,None)
     await restore_kite_details(db, owner, review)
+    column_version, names = await latest(db,owner,columns.PREF,columns.DEFAULT)
     live = None
     if include_review:
         _, saved_live = await latest(db,owner,LIVE,{})
-        if saved_live.get("version")==version:
+        if saved_live.get("version") == version:
             live = saved_live
-            report = live.get("state", {}).get("original_results")
-            stamp = live.get("state", {}).get("market_as_of")
-            if report and stamp:
-                from redis.exceptions import RedisError
-                from app.domains.zerodha.upstox_quote_guard import redis_client
-                from .display_worker import overlay
+        from redis.exceptions import RedisError
+        from app.domains.zerodha.upstox_quote_guard import redis_client
+        from .display_worker import overlay
+        for output in (live, review):
+            state_out = (output or {}).get("state", {})
+            report = state_out.get("original_results")
+            stamp = state_out.get("market_as_of")
+            if report:
+                # Full evidence stays in the saved history. Keep dashboard polling small.
+                pending = report.pop("pending_inputs", None)
+                if pending:
+                    report["pending_sample"] = {k: v["missing"] for k, v in list(pending.items())[:12]}
+            if report and stamp and output.get("version") == version and report.get("source") == "Cred-X cloud":
+                report["column_names"] = names
                 try:
                     async with redis_client() as cache:
                         await overlay(cache, report, stamp)
                 except (RedisError, OSError):
                     import logging
-                    logging.getLogger(__name__).exception("Live display cache unavailable")
-    column_version, names = await latest(db,owner,columns.PREF,columns.DEFAULT)
+                    logging.getLogger(__name__).exception("Screen display cache unavailable")
     session = ((live or review or {}).get("state",{}).get("market_as_of") or "")[:10]
     _, imported = await latest(db,owner,columns.IMPORT+session,{}) if session else (0,{})
     return dict(columns=dict(version=column_version,names=names,session=session,imported=imported), live=live, review=review, version=version, settings=Settings.model_validate(settings).model_dump(),
@@ -263,6 +271,8 @@ async def history(before: int | None = Query(default=None, gt=0), db=Depends(get
                           kite_captured_at=(state.get("kite_sync") or {}).get("captured_at"),
                           kite_holdings=(state.get("kite_sync") or {}).get("holdings_count"),
                           screen_status=state.get("screen_status"), score_status=state.get("score_status"),
+                          sizing_status=(state.get("sizing_status") or ("partial" if any(r.get("reason", "").startswith("Missing ") for r in state["rows"]) else "completed")
+                                         if action == REVIEW and state.get("status") in ("partial", "completed") and state.get("at") and isinstance(state.get("rows"), list) else None),
                           status=state.get("status"), scored=sum(r.get("score") is not None for r in state.get("rows", [])),
                           candidates=len(state.get("setups", {})), entries=sum(bool(r.get("qty")) for r in state.get("rows", []))))
     return dict(items=items, next_before=items[-1]["id"] if len(records)>20 else None)

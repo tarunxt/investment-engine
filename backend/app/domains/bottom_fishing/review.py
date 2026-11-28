@@ -13,7 +13,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.scorecards.technical_sources import session_calendar
 from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
 from app.domains.zerodha.upstox_quotes import configured_for
-from . import market, store, score_inputs
+from . import columns, market, store, score_inputs
 
 from .discovery import Discovery, proximity
 from .engine import paper_cycle, roll, size_entries
@@ -78,14 +78,22 @@ async def review_cloud_score(sessions, owner, version, settings, client, cache, 
 
     async with sessions() as db:
         _, latest = await store.latest(db, owner, store.LIVE, {})
+        _, review = await store.latest(db, owner, store.REVIEW, {})
+        _, names = await store.latest(db, owner, columns.PREF, columns.DEFAULT)
+    fingerprint = (settings.get("score_inputs") or {}).get("fingerprint")
     prior = latest.get("state", {}) if latest.get("version") == version else {}
-    if (prior.get("market_as_of") == stamp.isoformat() and prior.get("score_status") and
-            (prior.get("scorecard_inputs") or {}).get("fingerprint") == (settings.get("score_inputs") or {}).get("fingerprint")):
-        return prior
+    matching = [item["state"] for item in (latest, review) if item and item.get("version") == version
+                and item["state"].get("market_as_of") == stamp.isoformat()
+                and (item["state"].get("scorecard_inputs") or {}).get("fingerprint") == fingerprint
+                and item["state"].get("score_status") and item["state"].get("original_results", {}).get("source") == "Cred-X cloud"]
+    if matching:
+        prior = max(matching, key=lambda state: (state.get("original_results") or {}).get("at", ""))
+        if prior is latest.get("state") and prior.get("status") == "completed":
+            return prior
     spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
     if not prior and portfolio.get("screen_query") == spec:
         prior = portfolio
-    return await scan(client, cache, owner, settings, stamp, calendar, prior)
+    return await scan(client, cache, owner, {**settings, "column_names": names}, stamp, calendar, prior, background_display=True)
 
 
 async def review_screen(client, cache, owner, settings, stamp, calendar, state, report):
@@ -212,6 +220,8 @@ async def execute_review(sessions, owner, request_id):
             await checkpoint("actionables")
             phase = "final actionables"
             size_entries(state,settings,stamp,preview=True)
+            missing = any(row.get("reason", "").startswith("Missing ") for row in state["rows"])
+            state["sizing_status"] = "partial" if missing else "completed"
     except Exception as exc:
         log.exception("Bottom Fishing review failed for request %s", request_id)
         if isinstance(exc, httpx.HTTPStatusError):

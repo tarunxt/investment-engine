@@ -7,7 +7,7 @@ import httpx
 from . import market, score_inputs
 from .strategy import fundamental_factors, clamp
 from .engine import paper_cycle, roll
-from .discovery import FLAGS as FILTERS, Discovery, passed, proximity
+from .discovery import Discovery, passed, proximity, undecided
 
 
 async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous):
@@ -65,7 +65,7 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
             except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
                 coverage["benchmark_close_error"] = type(exc).__name__
 
-    prioritized = sorted((k for k, row in rows.items() if "low" in row or k in state["setups"]),
+    prioritized = sorted((k for k, row in rows.items() if k in state["setups"] or "low" in row and (passed(row, rules.minimum) or undecided(row, rules.minimum))),
                          key=lambda k: (k not in state["setups"], k not in levels))
     try:
         async with asyncio.timeout(25):
@@ -89,9 +89,15 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     selected = {k: levels[k] for k in qualified if k in levels}
     # A selected listing with a viable daily pattern still needs its closed candle
     # before the final discovery filter can decide. Keep it visible without qualifying it.
-    awaiting_candle = {key for key in allowed if key in levels and key not in series}
+    awaiting_candle = {key for key in allowed if key in levels and key not in series and (key in qualified or undecided(rows[key], rules.minimum))}
     candidates = qualified | set(state["setups"])
     facts = {}
+    if previous.get("market_as_of") == cutoff:
+        for row in previous.get("rows", []):
+            key = row["symbol"]
+            isin = previous.get("setups", {}).get(key, {}).get("isin")
+            if isin and instruments.get(key) == "NSE_EQ|" + isin and row.get("financials"):
+                facts[key] = row["financials"]
 
     async def get_facts(key):
         try:
@@ -104,7 +110,7 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     if candidates and "bottom" in effective_settings["inputs"]:
         try:
             async with asyncio.timeout(35):
-                await asyncio.gather(*(get_facts(k) for k in candidates if k in series or k in levels or k in state["setups"]))
+                await asyncio.gather(*(get_facts(k) for k in candidates if k not in facts and (k in series or k in levels or k in state["setups"])))
         except TimeoutError:
             pass  # Keep individual results already received.
 
@@ -130,8 +136,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
                          for field,value in factors.items()}
     score_inputs.record_inputs(state, settings, native)
     incomplete = any(row["reason"].startswith("Missing ") for row in state["rows"])
-    screen_partial = (not report["complete"] or bool(report.get("error")) or
-                      any(any(row.get(flag) is None for flag in FILTERS) for key,row in rows.items() if key in native))
+    report["discovery_undecided"] = sum(undecided(row, rules.minimum) for row in report["rows"] if row.get("identity_matches") is not False)
+    screen_partial = not report["complete"] or bool(report["discovery_undecided"]) or bool(report.get("error"))
     state.update(discovery=rules.model_dump(), market_as_of=cutoff, original_results=report, sync=dict(at=cutoff, **coverage),
                  screen_query=dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False)),
                  screen_status="partial" if screen_partial else "completed",

@@ -121,10 +121,10 @@ def parse_candles(payload, first, end):
     return rows
 
 
-async def price_facts(client, cache, guard, instrument, stamp, calendar, session_volume=None):
+async def price_facts(client, cache, guard, instrument, stamp, calendar, session_volume=None, *, official_close=None):
     end = max(day for day,close in calendar.items() if day < stamp.date().isoformat() or
               day == stamp.date().isoformat() and close and datetime.fromisoformat(close)<=stamp)
-    key=f"bottom:display:prices:v2:{instrument}:{end}"
+    key=f"bottom:display:prices:v3:{instrument}:{end}"
     raw=await cache.get(key)
     if raw:
         return json.loads(raw)
@@ -141,13 +141,13 @@ async def price_facts(client, cache, guard, instrument, stamp, calendar, session
         response.raise_for_status()
         return parse_candles(response.json(),start,until)
 
-    history_key=f"bottom:display:daily:{instrument}:{history_end}"
+    history_key=f"bottom:display:daily-range:v1:{instrument}:{history_end}"
     past=await cache.get(history_key)
     days=json.loads(past) if past else {}
     if not days:
         start=(date.fromisoformat(end)-timedelta(days=380)).isoformat()
         days=await candles(f"{token}/days/1/{end}/{start}",start,end)
-        if history_end in days:
+        if history_end in days and len(days) >= 201 and min(days) <= (date.fromisoformat(end)-timedelta(days=365)).isoformat():
             await cache.set(history_key,json.dumps({d:v for d,v in days.items() if d<=history_end}),ex=172800)
     if same_day and history_end in days and end not in days:
         from app.domains.scorecards.research import INDIA
@@ -160,6 +160,8 @@ async def price_facts(client, cache, guard, instrument, stamp, calendar, session
         # The full quote includes cumulative day volume from the same venue and session.
         if end not in days and session_volume is not None:
             days[end]=[None,session_volume]
+    if official_close and official_close["day"] == end and not (days.get(end) or [None])[0]:
+        days[end] = [official_close["price"], official_close.get("quote_volume", session_volume)]
     data=price_columns(days,end)
     if data and "DMA 200" in data and "Volume 1year average" in data:
         await cache.set(key,json.dumps(data),ex=172800)

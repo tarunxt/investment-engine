@@ -11,7 +11,7 @@ import {tileError} from "./bottomFishing/tileError";
 import {Button} from "@/components/ui/button";
 import {useAuth} from "@/hooks/useAuth";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
-import {date,stageOutput,latestOutput,route,stages,titles,type Stage} from "./bottomFishing/model";
+import {date,sizingStatus,stageOutput,latestOutput,route,stages,titles,type Stage} from "./bottomFishing/model";
 import {useBottomFishing} from "./bottomFishing/useBottomFishing";
 import {Inputs} from "./bottomFishing/Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./bottomFishing/StageOutput";
@@ -63,7 +63,7 @@ function Board({owner}:{owner:WorkflowOwner}){
       const isCloudStage=stage==="screen" || (stage==="score" && (score?.state.score_status || score?.mode==="Cloud screen"));
       const info:StageInfo=isCloudStage?{state:liveStatus==="failed"?"failed":liveStatus?"completed":"idle",runStatus:liveStatus==="partial"?"partial":undefined}:active?{state:manual?.status==="queued"||i>currentStage?"queued":i===currentStage?"running":"completed"}
         :manual?.status==="failed"&&currentStage>=0?{state:i===currentStage?"failed":i<currentStage?"completed":"idle"}
-        :{state:dates[i]?"completed":"idle",runStatus:state.status==="partial"?"partial":undefined};
+        :{state:dates[i]?"completed":"idle",runStatus:(stage==="actionables"?sizingStatus(output):state.status)==="partial"?"partial":undefined};
       const source = (stage === "screen" ? screen : stage === "score" ? score : output) ?? output;
       const failedJob = !isCloudStage && manual?.status === "failed" && manual.stage === stage ? manual : undefined;
       const errorRow = tileError(stage, info, source, failedJob);
@@ -88,6 +88,8 @@ function Board({owner}:{owner:WorkflowOwner}){
                 info={{...info,lastRunId:failedJob?.id ?? source.request_id}} row={errorRow}/></dd>
             </div>}
           </dl>
+          {stage==="actionables" && !active && state.screen_status==="partial" && sizingStatus(output)==="completed" &&
+            <p className="mt-2 text-xs text-slate-700">Sizing complete · Screen coverage partial</p>}
           {expanded[stage]&&<p className="mt-2 text-xs">{details[i]}</p>}
         </article>
         {stage==="screen" && <ScreenerLane strategy="bfs"/>}

@@ -3,7 +3,7 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import date, datetime
 from uuid import uuid4
 
 import httpx
@@ -11,6 +11,7 @@ import httpx
 from app.domains.zerodha.upstox_quote_guard import QuoteGuard, RELEASE, redis_client
 from . import columns, market, screen_ratios
 from .issuer import issuer
+from app.domains.scorecards.rebalance_filings import published
 
 log = logging.getLogger(__name__)
 CANONICAL = {name.casefold(): name for name in columns.NAMES}
@@ -21,7 +22,7 @@ HISTORY = {"Volume", "CMP by 200 DMA", *(f"Volume {span} average" for span in ("
 def keys(row, session, history_day):
     identity = f"{row['exchange']}:{row['symbol']}:{row.get('isin') or row.get('exchange_token') or ''}"
     base = f"bottom:display:v3:{identity}"
-    return f"{base}:issuer:{session}", f"{base}:history:{history_day}", f"{base}:last-issuer"
+    return f"{base}:issuer:{session}", f"{base}:history:v4:{history_day}", f"{base}:last-issuer"
 
 
 async def overlay(cache, report, stamp):
@@ -47,6 +48,11 @@ async def overlay(cache, report, stamp):
             values["CMP by 200 DMA"] = cmp_dma
         row["column_status"] = {name: (history if name in HISTORY else financial).get("status", "loading")
                                 for name in report.get("column_names", columns.DEFAULT) if name not in values}
+        for name in row["column_status"].keys() & HISTORY:
+            dependency = "DMA 200" if name == "CMP by 200 DMA" else name
+            row["column_status"][name] = history.get("metric_status", {}).get(dependency, "loading")
+            if name == "CMP by 200 DMA" and dependency in values:
+                row["column_status"][name] = "missing_price"
         pat_basis = None
         for offset, metric in enumerate(screen_ratios.METRICS):
             if metric in values or metric not in row["column_status"]:
@@ -99,11 +105,75 @@ async def resolve(cache, key, fetch, *, session, last=None):
         await cache.eval(RELEASE, 1, lease, token)
 
 
+def history_too_short(name, listed_on, day):
+    since = published(listed_on)
+    if since is None:
+        return False
+    age = (date.fromisoformat(day[:10]) - since.date()).days
+    if name.startswith("DMA "):
+        minimum = int(name.split()[1]) - 1 + int(name.endswith("previous day"))
+    else:
+        minimum = {"Volume 1week average": 7, "Volume 1month average": 30,
+                   "Volume 1year average": 365}.get(name, 0)
+    return 0 <= age < minimum
+
+
+async def resolve_history(cache, key, fetch, names, listed_on, day):
+    required = set(names) & HISTORY
+    if "CMP by 200 DMA" in required:
+        required.remove("CMP by 200 DMA")
+        required.add("DMA 200")
+    if not required:
+        return
+    raw = await cache.get(key)
+    record = json.loads(raw) if raw else {}
+    values = record.get("values", {})
+    metric_status = record.get("metric_status", {})
+    missing = required - values.keys()
+    if not missing or all(metric_status.get(n) == "insufficient_history" for n in missing):
+        return
+    if await cache.exists(key + ":retry"):
+        return
+    token = uuid4().hex
+    if not await cache.set(key + ":lock", token, nx=True, ex=90):
+        return
+    try:
+        # Merge with any result committed between the first read and our lease.
+        raw = await cache.get(key)
+        record = json.loads(raw) if raw else {}
+        values = record.get("values", {})
+        metric_status = record.get("metric_status", {})
+        if required <= values.keys() or await cache.exists(key + ":retry"):
+            return
+        try:
+            async with asyncio.timeout(45):
+                found, _ = await fetch()
+            values.update(found)
+        except (httpx.HTTPError, KeyError, ValueError, IndexError, TimeoutError):
+            log.warning("Price history lookup will retry for %s", key)
+        missing = required - values.keys()
+        for name in missing:
+            metric_status[name] = "insufficient_history" if history_too_short(name, listed_on, day) else "retry"
+        record = dict(values=values, metric_status=metric_status)
+        async with cache.pipeline(transaction=True) as pipe:
+            pipe.set(key, json.dumps(record, allow_nan=False), ex=3*86400)
+            if any(metric_status[n] == "retry" for n in missing):
+                pipe.set(key + ":retry", "1", ex=120)
+            await pipe.execute()
+    finally:
+        await cache.eval(RELEASE, 1, key + ":lock", token)
+
+
 async def fill(sessions, owner):
     from . import store
     async with sessions() as db:
+        version, _ = await store.latest(db, owner, store.CONFIG, {})
+        _, names = await store.latest(db, owner, columns.PREF, columns.DEFAULT)
         _, live = await store.latest(db, owner, store.LIVE, {})
-    state = live.get("state", {})
+        _, review = await store.latest(db, owner, store.REVIEW, {})
+    candidates = [o["state"] for o in (live, review) if o.get("version") == version
+                  and (o.get("state", {}).get("original_results") or {}).get("source") == "Cred-X cloud"]
+    state = max(candidates, key=lambda s: (s.get("market_as_of", ""), s["original_results"].get("at", "")), default={})
     report = state.get("original_results", {})
     if not report.get("rows") or not state.get("market_as_of"):
         return
@@ -119,6 +189,8 @@ async def fill(sessions, owner):
             log.warning("Display history calendar unavailable", exc_info=True)
             calendar = {}
 
+        archives = {}
+
         async def project(row):
             async with gate:
                 finance_key, price_key, last = keys(row, session, report.get("history_day", stamp.isoformat()))
@@ -133,8 +205,15 @@ async def fill(sessions, owner):
                     if not calendar:
                         raise ValueError("Session calendar unavailable")
                     instrument = f"{row['exchange']}_EQ|{row['isin']}"
+                    from .query_evidence import exchange_close
+                    day = max(d for d, close in calendar.items() if close and datetime.fromisoformat(close) <= stamp)
+                    venue = row["exchange"]
+                    if venue not in archives:
+                        archives[venue] = asyncio.create_task(exchange_close(client, cache, venue, day))
+                    official = (await asyncio.shield(archives[venue])).get(instrument)
                     values = await columns.price_facts(client, cache, guard, instrument, stamp, calendar,
-                                                       row.get("session_volume"))
+                                                       row.get("session_volume"),
+                                                       official_close=dict(official, day=day) if official else None)
                     if not values:
                         raise ValueError("Price history unavailable")
                     return values, None
@@ -150,7 +229,8 @@ async def fill(sessions, owner):
                     await resolve(cache, finance_key + ":" + metric, fetch, session=session)
 
                 await asyncio.gather(resolve(cache, finance_key, financials, session=session, last=last),
-                                     resolve(cache, price_key, prices, session=session))
+                                     resolve_history(cache, price_key, prices, names, row.get("listed_on"),
+                                                     report.get("history_day", session)))
                 for metric in screen_ratios.METRICS:
                     await named_ratio(metric)
 

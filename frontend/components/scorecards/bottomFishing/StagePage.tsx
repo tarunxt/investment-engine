@@ -3,7 +3,7 @@ import Link from "next/link";
 import {useEffect,useState,useSyncExternalStore} from "react";
 import {useAuth} from "@/hooks/useAuth";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
-import {apiPath,date,stageOutput,latestOutput,route,stages,titles,type Output,type Stage} from "./model";
+import {apiPath,date,sizingStatus,stageOutput,latestOutput,route,stages,titles,type Output,type Stage} from "./model";
 import {useBottomFishing} from "./useBottomFishing";
 import {History} from "./History";
 import {Status, scorecardPanel, scorecardHeader, scorecardPage, scorecardBreadcrumbs, scorecardTab} from "../ScorecardPresentation";
@@ -59,7 +59,7 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
       !data||!output ? (!issue&&<p role="status" className="text-sm text-indigo-700">Loading saved output…</p>) :
       (stage?[stage]:stages).map(id=>{
         const shown = record ? output : stageOutput(data,id);
-        const status = id==="score" ? shown.state.score_status ?? (shown.mode==="Cloud screen" ? undefined : shown.state.status) : id==="screen" ? shown.state.screen_status ?? shown.state.status : shown.state.status;
+        const status = id==="score" ? shown.state.score_status ?? (shown.mode==="Cloud screen" ? undefined : shown.state.status) : id==="screen" ? shown.state.screen_status ?? shown.state.status : id==="actionables" ? sizingStatus(shown) : shown.state.status;
         return <section id={id} key={id} className="min-w-0 space-y-4">
         {!stage && <h2 className="text-lg font-semibold">{titles[id]}</h2>}
         {currentView==="inputs"||currentView==="weights" ? (record ? <div className={scorecardPanel}>
