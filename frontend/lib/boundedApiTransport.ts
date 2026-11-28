@@ -220,7 +220,10 @@ export async function executeBoundedApiRequest({
     let authenticationRefreshed = false;
     while (true) {
       const remainingMs = totalBudgetMs - (clock.now() - startedAt);
-      if (remainingMs <= 0) throw new ApiTransportDeadlineError();
+      if (remainingMs <= 0) {
+        if (lease === "probe") circuit.recordFailure(candidate, lease, clock.now());
+        throw new ApiTransportDeadlineError();
+      }
       const attemptBudgetMs =
         candidate.stage === "primary" && eligibleCandidates.length > 1
           ? Math.min(primaryAttemptBudgetMs, remainingMs)
@@ -239,6 +242,8 @@ export async function executeBoundedApiRequest({
           callerSignal?.aborted ||
           (error instanceof Error && error.name === "AbortError")
         ) {
+          // An interrupted recovery probe must leave the origin eligible for a later probe.
+          if (lease === "probe") circuit.recordFailure(candidate, lease, clock.now());
           throw error;
         }
         circuit.recordFailure(candidate, lease, clock.now());

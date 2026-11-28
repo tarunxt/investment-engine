@@ -240,6 +240,44 @@ test("a failed half-open authentication refresh releases and reopens the probe",
   assert.equal(circuit.snapshot(direct).probeInFlight, false);
 });
 
+test("cancelling a half-open read allows a later request to recover the origin", async () => {
+  const circuit = new ApiOriginCircuitBreaker(1, 100);
+  const clock = new FakeClock();
+  circuit.recordFailure(direct, "normal", clock.now());
+  clock.advance(100);
+  const caller = new AbortController();
+  await assert.rejects(executeBoundedApiRequest(baseOptions({
+    candidates: [direct], circuit, clock, callerSignal: caller.signal,
+    fetchCandidate: async () => {
+      caller.abort();
+      throw new DOMException("client went away", "AbortError");
+    },
+  })), { name: "AbortError" });
+
+  clock.advance(100);
+  const result = await executeBoundedApiRequest(baseOptions({
+    candidates: [direct], circuit, clock, fetchCandidate: async () => response(),
+  }));
+  assert.equal(result.response.status, 200);
+  assert.equal(circuit.snapshot(direct).phase, "closed");
+});
+
+test("an exhausted deadline after refresh cannot strand a half-open probe", async () => {
+  const circuit = new ApiOriginCircuitBreaker(1, 100);
+  const clock = new FakeClock();
+  circuit.recordFailure(direct, "normal", clock.now());
+  clock.advance(100);
+  await assert.rejects(executeBoundedApiRequest(baseOptions({
+    candidates: [direct], circuit, clock, totalBudgetMs: 50,
+    fetchCandidate: async () => response(401),
+    refreshAuthentication: async () => { clock.advance(50); },
+  })), ApiTransportDeadlineError);
+
+  assert.equal(circuit.snapshot(direct).phase, "open");
+  clock.advance(100);
+  assert.equal(circuit.acquire(direct, clock.now()), "probe");
+});
+
 test("primary and fallback share one absolute logical deadline", async () => {
   const clock = new FakeClock();
   await assert.rejects(
