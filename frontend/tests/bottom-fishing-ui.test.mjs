@@ -28,7 +28,12 @@ const mocks = {
     }
     if (location.search.includes("failed-sync")) {
       data.manual={id:51,status:"failed",stage:"sync",error:"Connect Kite and retry."};
-      data.review={request_id:42,mode:"Manual review",state:{status:"failed",error:"Previous review failed."}};
+      Object.assign(state,{status:"completed",error:"Previous review failed."});
+    }
+    if (location.search.includes("no-saved-sync")) {
+      data.manual={id:42,status:"partial",stage:"actionables"};
+      delete state.kite_sync;
+      Object.assign(state,{status:"partial",sync:{at:cutoff,covered:8}});
     }
     if (empty) {
       data.manual={id:50,status:"failed",stage:"screen"};
@@ -89,7 +94,10 @@ try {
     assert.equal(await trigger.evaluate(button=>button===document.activeElement),true);
   }
   await page.goto(root+"?partial-tiles");
-  await assertTileError("Sync Kite portfolio",["Kite portfolio synced.","Query evidence missing for 4 listings.","Run #42"]);
+  const syncTile = tile("Sync Kite portfolio");
+  await page.getByText("Latest manual run · partial",{exact:true}).waitFor();
+  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"completed");
+  assert.equal(await syncTile.getByText("Error",{exact:true}).count(),0);
   await assertTileError("Bottom Fishing Screen",["Daily history unavailable (ReadTimeout).","Query evidence missing for 7 listings."],"Run #42");
   await assertTileError("Bottom Fishing Actionables",["The final basket used","Query evidence missing for 4 listings."],"Daily history unavailable");
   assert.equal(await tile("Bottom Fishing Scorecard").getByText("Error",{exact:true}).count(),0);
@@ -98,6 +106,11 @@ try {
   assert.equal(await tile("Bottom Fishing Screen").getByText("Error",{exact:true}).count(),0);
   await page.goto(root+"?failed-sync");
   await assertTileError("Sync Kite portfolio",["Connect Kite and retry.","Run #51"],"Previous review failed.");
+  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"failed");
+  assert.equal(await syncTile.getByRole("definition").first().innerText(),"—");
+  await page.goto(root+"?no-saved-sync");
+  await page.getByText("Latest manual run · partial",{exact:true}).waitFor();
+  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"idle");
   console.log("PASS Bottom Fishing partial and failed tile diagnostics, run attribution and dialog focus");
   for (const outcome of ["complete","missing"]) {
     await page.goto(root+"?stage4-"+outcome);
