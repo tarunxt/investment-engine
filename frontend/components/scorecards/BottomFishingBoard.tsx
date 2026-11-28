@@ -11,7 +11,7 @@ import {tileError} from "./bottomFishing/tileError";
 import {Button} from "@/components/ui/button";
 import {useAuth} from "@/hooks/useAuth";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
-import {date,stageOutput,latestOutput,route,stages,titles,type Stage} from "./bottomFishing/model";
+import {date,stageOutput,latestOutput,route,stages,titles,type Manual,type Stage} from "./bottomFishing/model";
 import {useBottomFishing} from "./bottomFishing/useBottomFishing";
 import {Inputs} from "./bottomFishing/Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./bottomFishing/StageOutput";
@@ -22,6 +22,15 @@ type Selection = {stage:Stage;section:Section};
 const headings = ["Sync portfolio","Screeners","Scorecards","Final Actionables"];
 const details = ["Sync Kite holdings, positions and margins for the connected account.","Screen against the prior 20 completed NSE sessions.","Eight technical and fundamental factors total 100 points.","Review entry decisions, quantities, stops and targets."];
 const viewNames = {"Live results":"","Inputs":"inputs","Weights":"weights","Stock Flow":"stock-flow","Saved output":""};
+
+function kiteSyncInfo(manual: Manual | undefined, capturedAt?: string): StageInfo {
+  if (capturedAt) return {state:"completed"};
+  if (manual?.status === "queued") return {state:"queued"};
+  if (manual?.stage === "sync" && (manual.status === "running" || manual.status === "failed")) {
+    return {state:manual.status};
+  }
+  return {state:"idle"};
+}
 
 export function BottomFishingBoard(){
   const {user}=useAuth();
@@ -37,13 +46,14 @@ function Board({owner}:{owner:WorkflowOwner}){
   const [expanded,setExpanded]=useState<Partial<Record<Stage,boolean>>>({});
   const [selection,setSelection]=useState<Selection|null>(null);
   const [basket,setBasket]=useState(false);
-  const kite=active?manual?.kite_sync:state.kite_sync;
+  const sameReview = !manual || manual.id === output.request_id;
+  const kite = manual?.kite_sync ?? (sameReview ? state.kite_sync : undefined);
   const screen=data && stageOutput(data,"screen");
   const score=data && stageOutput(data,"score");
   const selected=selection && data ? stageOutput(data,selection.stage) : output;
-  const dates=[kite?.captured_at??(!active?state.sync?.at:undefined),screen?.state.market_as_of,score?.state.at,state.at];
+  const dates=[kite?.captured_at,screen?.state.market_as_of,score?.state.at,state.at];
   const metrics=[
-    [kite?"Kite holdings":"Histories synced",kite?kite.holdings_count:state.sync?.covered],["Query matches",screen?.state.original_results?.rows.length],
+    ["Kite holdings",kite?.holdings_count],["Query matches",screen?.state.original_results?.rows.length],
     ["Scored listings",score?.state.rows?.filter(r=>r.score!=null).length],["Sized entries",state.rows?.filter(r=>r.qty).length]
   ];
   const currentStage=manual?.stage?stages.indexOf(manual.stage):-1;
@@ -61,7 +71,8 @@ function Board({owner}:{owner:WorkflowOwner}){
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{stages.map((stage,i)=>{
       const liveStatus=stage==="screen" ? screen?.state.screen_status ?? screen?.state.status : score?.state.score_status;
       const isCloudStage=stage==="screen" || (stage==="score" && (score?.state.score_status || score?.mode==="Cloud screen"));
-      const info:StageInfo=isCloudStage?{state:liveStatus==="failed"?"failed":liveStatus?"completed":"idle",runStatus:liveStatus==="partial"?"partial":undefined}:active?{state:manual?.status==="queued"||i>currentStage?"queued":i===currentStage?"running":"completed"}
+      const info:StageInfo=stage==="sync"?kiteSyncInfo(manual,kite?.captured_at)
+        :isCloudStage?{state:liveStatus==="failed"?"failed":liveStatus?"completed":"idle",runStatus:liveStatus==="partial"?"partial":undefined}:active?{state:manual?.status==="queued"||i>currentStage?"queued":i===currentStage?"running":"completed"}
         :manual?.status==="failed"&&currentStage>=0?{state:i===currentStage?"failed":i<currentStage?"completed":"idle"}
         :{state:dates[i]?"completed":"idle",runStatus:state.status==="partial"?"partial":undefined};
       const source = (stage === "screen" ? screen : stage === "score" ? score : output) ?? output;
@@ -80,7 +91,7 @@ function Board({owner}:{owner:WorkflowOwner}){
             <div className="flex shrink-0 items-center"><button aria-label={`Toggle ${title} details`} aria-expanded={!!expanded[stage]}
               onClick={()=>setExpanded(v=>({...v,[stage]:!v[stage]}))} className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80"><Icon className="size-4"/></button>
               <WorkflowTileMenu title={title} actions={actions}/></div></div>
-          <dl className="mt-2 text-xs"><div className="flex justify-between gap-2"><dt>{stage==="sync"&&kite?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
+          <dl className="mt-2 text-xs"><div className="flex justify-between gap-2"><dt>{stage==="sync"?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
             <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div>
             {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-red-700">
               <dt className="font-semibold">{errorRow.label}</dt>
