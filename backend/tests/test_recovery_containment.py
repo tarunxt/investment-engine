@@ -33,7 +33,7 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from app.domains.auth import dependencies as auth
-    from app.domains.scorecards import workflow_screeners, router as scorecards
+    from app.domains.scorecards import screener_inputs, workflow_screeners, router as scorecards  # register input routes
     from app.infrastructure.database.session import get_async_db
 
     app = FastAPI()
@@ -68,6 +68,10 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
         assert {g["id"]: g["automatic"] for g in groups} == {"swing": True, "bottom": False}
         assert (await client.get(root + "/inputs/og/threats")).json()["groups"][1]["automatic"]
         assert (await client.post("/runs/scorecards/india/revisions/999/refresh-screeners")).status_code == 404
+        monkeypatch.setattr("app.domains.scorecards.screener_runs.configured_for",lambda *_:True)
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7,username="owner")
+        custom_key = "custom-" + "a" * 32
+        assert (await client.post(root + "/bfs/" + custom_key + "/run")).status_code == 409
         for path in (root + "/custom-" + "a" * 32 + "/run", root + "/inputs/bfs/rebalance",
                      selection + "/run", root + "/workflow/0", workflow_url + "/run", "/runs/scorecards/us/screeners"):
             assert (await client.post(path)).json()["code"] == "RECOVERY_CONTAINMENT"
