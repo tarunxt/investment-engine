@@ -138,6 +138,14 @@ export default function PortfolioDistributions({
       )
       .join(" · ");
   const mobileScope = scopes.includes(mobile) ? mobile : "combined";
+  const actionIssue = (scope: Scope) =>
+    markets.some(
+      (m) =>
+        (scope === "combined" || scope === m) &&
+        data[m]?.action_state === "unavailable",
+    )
+      ? "Action history temporarily unavailable. Refresh board to retry."
+      : null;
   const common = { visible, cash, basis, style };
   const regionSlices: Slice[] = markets.map((m) => ({
     label: marketNames[m],
@@ -379,7 +387,10 @@ export default function PortfolioDistributions({
                   scope={scope}
                   family={f}
                   slices={breakdown(f, selected(scope), top, cash)}
-                  error={problem(scope)}
+                  error={
+                    problem(scope) ||
+                    (f === "action" ? actionIssue(scope) : null)
+                  }
                   dates={
                     dates(scope) +
                     (f === "action"
