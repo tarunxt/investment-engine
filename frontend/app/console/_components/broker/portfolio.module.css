@@ -1,0 +1,344 @@
+.board {
+  --broker-accent: #409b96;
+  --surface: #fff;
+  --border: #d3dede;
+  --text: #192e3f;
+  --muted: #4e666d;
+  padding: clamp(12px, 2vw, 26px);
+  background: #f3f5fd;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.board[data-market="us"] {
+  --broker-accent: #9580c5;
+}
+.board h2,
+.board h3 {
+  margin: 0;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.board h2 {
+  font-size: 1.3rem;
+}
+.board h3 {
+  font-size: 1.06rem;
+}
+.board p,
+.board small {
+  color: var(--muted);
+}
+.board p {
+  font-size: 0.86rem;
+}
+.board small {
+  display: block;
+  font-size: 0.76rem;
+}
+.board button,
+.board select,
+.board input {
+  font: inherit;
+}
+.board button {
+  cursor: pointer;
+}
+.board button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+.board button:focus-visible,
+.board input:focus-visible,
+.board select:focus-visible,
+.chart circle:focus-visible {
+  outline: 3px solid #8066c9;
+  outline-offset: 2px;
+}
+.tools,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tools {
+  justify-content: space-between;
+  margin: 0 0 12px;
+}
+.tools label {
+  font-size: 0.83rem;
+}
+.tools select,
+.tools input,
+.tools > button,
+.actions > button,
+.card > button {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 0.83rem;
+  color: var(--text);
+}
+.actions .primary {
+  background: #ffc338;
+  color: #192e3f;
+  font-weight: 700;
+}
+.tabs {
+  display: flex !important;
+  justify-content: flex-start !important;
+  overflow-x: auto;
+  width: 100%;
+  height: auto !important;
+  max-width: 100%;
+  gap: 4px;
+  background: transparent !important;
+  margin-bottom: 12px;
+}
+.tabs button {
+  flex: 0 0 auto;
+  min-height: 36px;
+  border-radius: 6px;
+  padding: 7px 12px;
+  background: #e7e9fa;
+  color: #34374b;
+}
+.tabs button[data-state="active"] {
+  background: #6234ba;
+  color: white;
+}
+.stack {
+  display: grid;
+  gap: 14px;
+}
+.hero {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  align-items: center;
+  gap: 15px;
+  border-radius: 12px;
+  background: #193e48;
+  color: white;
+  padding: clamp(16px, 2.5vw, 30px);
+}
+.hero > div:first-child > strong {
+  display: block;
+  font-size: clamp(1.75rem, 3vw, 2.75rem);
+  letter-spacing: -0.045em;
+  overflow-wrap: anywhere;
+}
+.hero > div:first-child p,
+.hero > div:first-child small {
+  color: #d2e6e4;
+}
+.hero > article {
+  color: #192e3f;
+}
+.composition,
+.card {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  color: var(--text);
+  min-width: 0;
+  padding: 14px;
+}
+.composition {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.ring {
+  width: clamp(60px, 7vw, 106px);
+  aspect-ratio: 1;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+}
+.ring:after {
+  content: "";
+  width: 65%;
+  height: 65%;
+  border-radius: 50%;
+  background: var(--surface);
+}
+.board table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.84rem;
+}
+.board th,
+.board td {
+  text-align: right;
+  padding: 7px 5px;
+  border-bottom: 1px solid var(--border);
+}
+.board th:first-child,
+.board td:first-child {
+  text-align: left;
+}
+.board th {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.board summary {
+  cursor: pointer;
+  margin-top: 10px;
+}
+.card h3 {
+  margin-bottom: 9px;
+}
+.metrics,
+.grid {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.metrics b {
+  font-size: clamp(1.05rem, 2vw, 1.45rem);
+  display: block;
+}
+.grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.chart {
+  width: 100%;
+  color: var(--muted);
+}
+.chart text {
+  fill: currentColor;
+  font-size: 12px;
+}
+.chart circle {
+  cursor: pointer;
+}
+.scroll {
+  overflow: auto;
+}
+.notice {
+  border-left: 3px solid #cfad56;
+  background: #fff6df;
+  color: #523f16 !important;
+  text-align: left;
+  padding: 9px 12px;
+}
+.movers > button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(75px, 1fr) 2fr minmax(86px, 1fr);
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  font-size: 0.85rem;
+  padding: 6px 0;
+}
+.movers strong {
+  text-align: right;
+}
+.movers i {
+  position: relative;
+  height: 15px;
+  background: linear-gradient(
+    90deg,
+    transparent 49.8%,
+    var(--border) 50%,
+    transparent 50.2%
+  );
+}
+.movers b {
+  position: absolute;
+  top: 2px;
+  height: 11px;
+  border-radius: 2px;
+}
+.expand,
+.mobileDetails {
+  display: none;
+}
+:global(.dark) .board {
+  --surface: #21313b;
+  --border: #435761;
+  --text: #eff5f5;
+  --muted: #c0ced0;
+  background: #172832;
+  color: var(--text);
+}
+@media (max-width: 1023px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hero,
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 639px) {
+  .board {
+    padding: 10px;
+  }
+  .board button,
+  .board select,
+  .board summary {
+    min-height: 44px;
+  }
+  .tabs button {
+    padding: 6px 9px;
+  }
+  .metrics {
+    order: 2;
+  }
+  .stack > .grid {
+    order: 1;
+  }
+  .stack > .card,
+  .stack > .notice {
+    order: 3;
+  }
+  .composition {
+    flex-wrap: wrap;
+  }
+  .ring {
+    display: none;
+  }
+  .holdings
+    [data-col]:not([data-col="symbol"]):not([data-col="value"]):not(
+      [data-col="pnl"]
+    ) {
+    display: none;
+  }
+  .expand,
+  .mobileDetails {
+    display: block;
+  }
+  .mobileDetails div {
+    display: flex;
+    gap: 8px;
+  }
+  .board td,
+  .board th {
+    padding: 6px 3px;
+  }
+  .card {
+    padding: 10px;
+  }
+  .tools select {
+    max-width: 100%;
+  }
+  .tools label {
+    min-width: 0;
+  }
+  .chart text {
+    font-size: 16px;
+  }
+}
+.board [data-slot="tabs"] { flex-direction: column; min-width: 0; }
+.board [role="tabpanel"][hidden] { display: none; }
+.board [role="tabpanel"] { min-width: 0; }

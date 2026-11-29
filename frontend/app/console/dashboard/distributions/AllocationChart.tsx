@@ -4,7 +4,7 @@ import { Dialog } from "radix-ui";
 import {
   ist,
   marketNames,
-  money,
+  money as dashboardMoney,
   percent,
   sourceDetail,
   sum,
@@ -27,6 +27,8 @@ type Props = {
   cash: boolean;
   error?: string | null;
   dates: string;
+  currency?: "india" | "us";
+  onHolding?: (symbol: string) => void;
   controls?: React.ReactNode;
 };
 export function AllocationChart({
@@ -40,10 +42,15 @@ export function AllocationChart({
   cash,
   error,
   dates,
+  currency,
+  onHolding,
   controls,
 }: Props) {
   const [hover, setHover] = useState<string | null>(null),
     [detail, setDetail] = useState<string | null>(null);
+  const money = (n: number, shown: boolean) => currency && shown
+    ? new Intl.NumberFormat(currency === "india" ? "en-IN" : "en-US", {style:"currency",currency:currency === "india" ? "INR" : "USD"}).format(n)
+    : dashboardMoney(n, shown);
   const total = slices.reduce((n, v) => n + v.amount, 0);
   const chosen = slices.find((v) => v.label === detail),
     active = slices.find((v) => v.label === hover);
@@ -168,7 +175,7 @@ export function AllocationChart({
               <thead>
                 <tr>
                   <th>Category</th>
-                  <th>₹ Lacs</th>
+                  <th>{currency ? (currency === "india" ? "INR" : "USD") : "₹ Lacs"}</th>
                   <th>Share</th>
                 </tr>
               </thead>
@@ -240,7 +247,7 @@ export function AllocationChart({
               {chosen?.items.map((p, i) => (
                 <div className={s.detail} key={i}>
                   <b>
-                    {p.holding?.listing ?? "Cash"} · {marketNames[p.market]}
+                    {onHolding && p.holding ? <button onClick={() => { setDetail(null); onHolding(p.holding!.symbol); }}>{p.holding.listing}</button> : p.holding?.listing ?? "Cash"} · {marketNames[p.market]}
                   </b>
                   <strong>{money(p.value, visible)}</strong>
                   <small>

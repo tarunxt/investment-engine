@@ -1,7 +1,8 @@
 'use client';
 
 import { BrokerPortfolioTabs } from '@/app/console/_components/BrokerPortfolioTabs';
-import { useCallback, useEffect, useState } from 'react';
+import { AuthContext } from '@/hooks/useAuth';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import { IndMoneyUsSnapshotWorkspace } from './_components/IndMoneyUsSnapshotWorkspace';
 import { apiService, APIError } from '@/services/api';
@@ -18,6 +19,12 @@ function normalizeError(error: unknown) {
 }
 
 export default function IndMoneyUsPage() {
+  const owner = useContext(AuthContext)?.user?.id;
+  return <UsPortfolioPage key={owner ?? 'session'}/>;
+}
+function UsPortfolioPage() {
+  const selectedRef = useRef<number | null>(null);
+  const detailRequest = useRef(0);
   const [overview, setOverview] = useState<IndMoneyUsPortfolioOverviewResponse | null>(null);
   const [selectedSnapshot, setSelectedSnapshot] = useState<IndMoneyUsPortfolioSnapshotDetail | null>(null);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
@@ -34,16 +41,19 @@ export default function IndMoneyUsPage() {
     ) => {
       setOverview(nextOverview);
 
+      const selectedSnapshotId = selectedRef.current;
       const availableIds = new Set(nextOverview.history.map((snapshot) => snapshot.id));
       if (preferredSnapshot) {
         setSelectedSnapshot(preferredSnapshot);
+        selectedRef.current = preferredSnapshot.id;
         setSelectedSnapshotId(preferredSnapshot.id);
         return;
       }
 
       if (!selectedSnapshotId || !availableIds.has(selectedSnapshotId)) {
         setSelectedSnapshot(nextOverview.latest);
-        setSelectedSnapshotId(nextOverview.latest?.id ?? null);
+        selectedRef.current = nextOverview.latest?.id ?? null;
+        setSelectedSnapshotId(selectedRef.current);
         return;
       }
 
@@ -51,7 +61,7 @@ export default function IndMoneyUsPage() {
         setSelectedSnapshot(nextOverview.latest);
       }
     },
-    [selectedSnapshotId],
+    [],
   );
 
   useEffect(() => {
@@ -86,22 +96,28 @@ export default function IndMoneyUsPage() {
         return;
       }
 
+      const request = ++detailRequest.current;
       setSelecting(true);
       setLoadError(null);
-      setSelectedSnapshotId(snapshotId);
+
 
       try {
         if (overview?.latest?.id === snapshotId && overview.latest) {
+          selectedRef.current = snapshotId;
+          setSelectedSnapshotId(snapshotId);
           setSelectedSnapshot(overview.latest);
           return;
         }
 
         const snapshot = await apiService.indmoneyUsPortfolioSnapshot(snapshotId);
+        if (request !== detailRequest.current) return;
+        selectedRef.current = snapshotId;
+        setSelectedSnapshotId(snapshotId);
         setSelectedSnapshot(snapshot);
       } catch (error) {
-        setLoadError(normalizeError(error));
+        if (request === detailRequest.current) setLoadError(normalizeError(error));
       } finally {
-        setSelecting(false);
+        if (request === detailRequest.current) setSelecting(false);
       }
     },
     [overview, selectedSnapshot, selectedSnapshotId],
