@@ -59,13 +59,20 @@ def test_publish_retry_read_archive_and_conflict(tmp_path, monkeypatch):
     raw = json.dumps(edition()).encode()
     expected = hashlib.sha256(raw).hexdigest()
     async def authorized(day):
-        assert day == date(2024, 6, 8)
+        assert day in ("2024-06-08", "2024-06-08.early")
         return expected
     monkeypatch.setattr(api, "authorized_digest", authorized)
     with TestClient(app) as client:
         url = "/market-reviews"
         assert client.get(url).status_code == 401
         assert client.post(url+"/publish", content=raw+b" ").status_code == 403
+        early = json.dumps({**edition(), "cutoff": "2024-06-08T02:00:00+05:30", "bias": "Cautious"}).encode()
+        expected_daily = expected
+        expected = hashlib.sha256(early).hexdigest()
+        assert client.post(url+"/publish", content=early).status_code == 200
+        assert client.get(url+"/receipts/2024-06-08").status_code == 404
+        assert client.get(url+"/receipts/2024-06-08?slot=early").json()["sha256"] == expected
+        expected = expected_daily
         posted = client.post(url+"/publish", content=raw)
         assert posted.status_code == 200, posted.text
         assert client.post(url+"/publish", content=raw).json() == posted.json()
@@ -73,6 +80,8 @@ def test_publish_retry_read_archive_and_conflict(tmp_path, monkeypatch):
         assert client.get(url+"/receipts/2024-06-08").json()["sha256"] == expected
         assert client.post(url+"/publish", content=b"x"*(api.MAX_BYTES+1)).status_code == 413
         app.dependency_overrides[api.get_current_user] = lambda: object()
+        assert client.get(url+"/2024-06-08?slot=early").json()["edition"]["bias"] == "Cautious"
+        assert client.get(url+"/2024-06-08").json()["edition"]["bias"] == "Neutral"
         assert len(client.get(url+"?q=nifty").json()) == 1
         assert client.get(url+"?q=namemissing").json() == []
         assert client.get(url+"/2024-06-08").json()["edition"]["sections"] == edition()["sections"]

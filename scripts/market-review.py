@@ -10,18 +10,18 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from app.domains.dashboard.market_review_schema import COLUMNS, DASHBOARD, INDICES, SECTORS, Edition
+from app.domains.dashboard.market_review_schema import COLUMNS, DASHBOARD, INDICES, SECTORS, IST, Edition
 
 BASE = "https://api.cred-x.in/dashboard/market-reviews"
 
 
-def send(raw, day, digest):
+def send(raw, day, digest, slot):
     request = Request(BASE + "/publish", raw, {"Content-Type": "application/json"}, method="POST")
     for attempt in range(7):
         try:
             with urlopen(request, timeout=25) as response:
                 posted = json.load(response)
-            with urlopen(f"{BASE}/receipts/{day}", timeout=15) as response:
+            with urlopen(f"{BASE}/receipts/{day}?slot={slot}", timeout=15) as response:
                 observed = json.load(response)
             if any(r["sha256"] != digest or r["date"] != day for r in (posted, observed)):
                 raise ValueError("The stored receipt differs from the submitted edition")
@@ -53,9 +53,11 @@ def main():
     if report.cutoff > datetime.now(timezone.utc):
         parser.error("Cutoff is in the future")
     day, digest = report.date.isoformat(), hashlib.sha256(raw).hexdigest()
-    result = {"date": day, "sha256": digest}
+    slot = "early" if report.cutoff.astimezone(IST).hour < 6 else "daily"
+    suffix = ".early" if slot == "early" else ""
+    result = {"date": day, "sha256": digest, "slot": slot, "receipt_file": f"receipts/{day}{suffix}.sha256"}
     if args.action == "publish":
-        result = send(raw, day, digest)
+        result = send(raw, day, digest, slot)
     print(json.dumps(result))
 
 
