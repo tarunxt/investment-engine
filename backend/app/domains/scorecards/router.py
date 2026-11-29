@@ -1,6 +1,6 @@
 import asyncio
 from typing import Literal
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -116,6 +116,49 @@ async def scorecard_board(db:AsyncSession=Depends(get_async_db),user:User=Depend
 @router.post("/india/board")
 async def update_board(body:board.BoardChange,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     return await board.present(db, user.id, await board.save_board(db, user.id, body))
+
+
+class RefreshWeights(board.BoardChange):
+    expected_final_id: int | None = Field(default=None, gt=0)
+
+
+@router.post("/india/board/refresh")
+async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user)):
+    updated = await board.save_board(db, user.id, body, commit=False)
+    latest = await storage.latest_final(db, user.id, "india")
+    final = None
+    if latest:
+        previous = latest.result_json
+        # Serialize with Stage 4 and evidence recovery before reading the pinned outputs.
+        w = await workflow(db, user.id, "india", previous["sequence"])
+        latest = await storage.latest_final(db, user.id, "india")
+        if latest.row.workflow_id != w.id or body.expected_final_id not in (None, latest.id):
+            raise HTTPException(409, "A newer final is available. Reopen the current basket before refreshing.")
+        previous = latest.result_json
+        weights = {**dict.fromkeys(CARDS, 0), **updated["weights"]}
+        request = Finalize(sequence=w.sequence, attempts=previous["attempts"],
+                           **{**previous["policy"], "weights": weights})
+        final = await build_final("india", previous["revision_id"], request, db, user, board_version=updated["version"])
+        # Verify the same publication read by the basket's allocation history.
+        from app.domains.runs.workflow_final_history import workflow_final_history
+        end = datetime.now(timezone.utc)
+        symbols = {row["listing"].split(":", 1)[1] for row in final["rows"]}
+        observations, truncated = await db.run_sync(lambda session: workflow_final_history(
+            session, user.id, symbols, end-timedelta(days=5), end))
+        actual = {f"{r['exchange']}:{r['symbol']}": r["score"] for r in observations if r["sequence"] == w.sequence}
+        expected = {r["listing"]: r["final"] for r in final["rows"] if r["final"] is not None}
+        if truncated or actual != expected:
+            raise HTTPException(409, "Basket history could not verify the recalculated final scores. Refresh was rolled back.")
+        stage = await db.scalar(select(Stage).where(Stage.workflow_id == w.id, Stage.stage == "actionables").with_for_update())
+        summary = stage.summary_json if stage and stage.summary_json else {}
+        frozen = summary.get("frozen_final") or {}
+        if frozen.get("schema") == final["schema"]:
+            stage.summary_json = {**summary, "frozen_final": {**frozen, "final_id": final["id"]}}
+    elif body.expected_final_id is not None:
+        raise HTTPException(409, "This workflow final is no longer available.")
+    response = {"board": await board.present(db, user.id, updated), "final": final}
+    await db.commit()
+    return response
 
 
 @router.get("/india/methodology/{card}")
@@ -883,6 +926,12 @@ async def saved_final(portfolio:Portfolio,final_id:int,db:AsyncSession=Depends(g
 
 @router.post("/{portfolio}/revisions/{revision_id}/final")
 async def finalize(portfolio:Portfolio,revision_id:int,body:Finalize,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    out = await build_final(portfolio, revision_id, body, db, user)
+    await db.commit()
+    return out
+
+
+async def build_final(portfolio, revision_id, body, db, user, *, board_version=None):
     w=await workflow(db,user.id,portfolio,body.sequence)
     rev=await owned(db,user.id,portfolio,"revision",revision_id)
     try:
@@ -912,6 +961,8 @@ async def finalize(portfolio:Portfolio,revision_id:int,body:Finalize,db:AsyncSes
     if body.compare_with is not None:
         return {"comparison":compare_formula(rows,outputs,body.compare_with)}
     key=digest([rev.digest,attempts,cfg])
+    if board_version is not None:
+        key = digest([key, "board", board_version])
     item=await storage.by_key(db,"final",key,workflow_id=w.id,revision_id=rev.id)
     if item and body.include_recoveries and item.result_json["rows"] != rows:
         # A corrected calculation is a separate immutable final even when source IDs match.
@@ -923,7 +974,6 @@ async def finalize(portfolio:Portfolio,revision_id:int,body:Finalize,db:AsyncSes
                 "rows":rows}
         item=await storage.append(db,w.id,"final",key,{"digest":key,"result":result},revision_id=rev.id)
     out={"id":item.id,"updated_at":item.row.created_at.replace(tzinfo=timezone.utc),**item.result_json}
-    await db.commit()
     return out
 
 

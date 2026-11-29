@@ -1,23 +1,28 @@
 import { URLs } from "./urls";
 import type { apiService } from "@/services/api";
 import type { ProviderModelTarget } from "@/types/api";
-import type { CardKey, CardWeights } from "./independentScorecards";
+import type { CardFinal, CardKey, CardWeights } from "./independentScorecards";
 
 export const libraryPath = "/console/zerodha/scorecards/library";
 export const boardPath = "/console/zerodha#india-workflow";
 export const boardChanged = "zerodha-scorecard-board-changed";
+export function notifyWeightRefresh(owner:number, version:number, sequence?:number) {
+  window.dispatchEvent(new Event(boardChanged));
+  try { localStorage.setItem(boardChanged+":"+owner,JSON.stringify({version,sequence})); } catch { /* Storage may be disabled. */ }
+}
 export const sourceLabels = {listings:"Listing identity and price", positions:"Holdings and position sizes", swing:"Stage 2 Swing evidence"};
 export type SourceKey = keyof typeof sourceLabels;
 export type Intro = {id:string; name:string; summary:string};
 export type Method = Intro & {inputs:string; prompt:string; columns:string[]};
 export type Definition = Method & {sources:SourceKey[]; target:ProviderModelTarget};
-export type Board = {latest?:Record<string,{id:number;sequence:number;status:string;quality?:string}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
+export type Board = {latest?:Record<string,{id:number;sequence:number;status:string;quality?:string;started_at?:string;duration_seconds?:number;error?:string;assessed?:number;expected?:number}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
 export type Change = {version:number; add?:string; definition?:Definition; weights:Record<string,number>};
 export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
   const base = URLs.runs.list()+"/scorecards/india";
   return {
     read:()=>client.get<Board>(base+"/board"),
     save:(change:Change)=>client.post<Board>(base+"/board",change),
+    refresh:(change:Change, expectedFinalId?:number)=>client.post<{board:Board;final:CardFinal|null}>(base+"/board/refresh",{...change,expected_final_id:expectedFinalId}),
     method:(id:string)=>client.get<Method>(base+"/methodology/"+encodeURIComponent(id)),
     start:(revision:number,id:string,sequence:number,version:number)=>client.post<{id:number;run_id:number|null}>(base+"/revisions/"+revision+"/custom/"+id+"/start",{sequence, board_version:version}),
   };

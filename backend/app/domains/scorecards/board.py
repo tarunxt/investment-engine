@@ -1,5 +1,6 @@
 """Account-owned Stage 3 membership, using the same preference ledger as workflow models."""
 import json
+from datetime import timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -90,7 +91,7 @@ async def read_board(db, owner, portfolio="india"):
     return {"version": 0, "enabled": list(CARDS) if seen else [], "weights": weights, "custom": []}
 
 
-async def save_board(db, owner, change):
+async def save_board(db, owner, change, *, commit=True):
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
     board = await read_board(db, owner)
     if change.version != board["version"]:
@@ -112,7 +113,8 @@ async def save_board(db, owner, change):
     db.add(entry)
     await db.flush()
     version = entry.id
-    await db.commit()
+    if commit:
+        await db.commit()
     return {"version": version, **data}
 
 
@@ -159,12 +161,20 @@ async def present(db, owner, board):
         from sqlalchemy import func
         ids = select(func.max(stage.id)).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == "india",
             storage.of_kind("attempt"), card.in_(extra)).group_by(card)
-        rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.summary_json["result"]["scored"].as_integer(), stage.summary_json["result"]["rows"]).join(Workflow).where(stage.id.in_(ids)))
-        for key, i, seq, status, scored, saved in rows:
+        rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.created_at, stage.updated_at, stage.summary_json["result"]["error"].as_string(), stage.summary_json["result"]["rows"]).join(Workflow).where(stage.id.in_(ids)))
+        for key, i, seq, status, started, updated_at, error, saved in rows:
             entry = {"id": i, "sequence": seq, "status": status}
+            if key == "bottom":
+                entry["started_at"] = started.replace(tzinfo=timezone.utc).isoformat()
+                if isinstance(saved, list):
+                    entry["duration_seconds"] = max(0, round((updated_at-started).total_seconds()))
+                if error:
+                    entry["error"] = error
             if isinstance(saved, list):
                 complete = sum(row.get("score") is not None and row.get("coverage") == "Complete" for row in saved)
                 assessed = sum(row.get("score") is not None for row in saved)
+                entry["assessed"] = assessed
+                entry["expected"] = len(saved)
                 entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
             latest[key] = entry
 

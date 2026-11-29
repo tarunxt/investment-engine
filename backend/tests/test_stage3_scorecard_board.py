@@ -164,3 +164,33 @@ async def test_bottom_fishing_install_runs_native_score_once_and_can_feed_final(
         final=await router.finalize("india",output["revision_id"],router.Finalize(sequence=42,weights=weights,attempts={"bottom":output["id"]}),db,owner)
         assert final["rows"][0]["final"]==75 and final["rows"][1]["final"] is None
     evaluate.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_refresh_weights_republishes_pinned_final_and_verifies_basket(audit_db):
+    owner = SimpleNamespace(id=7)
+    stocks = [{"listing":"NSE:A", "units":2, "settled":2}]
+    async with audit_db.sessions() as db:
+        rev = await storage.append(db,7001,"revision","weights-edit",{"digest":"test","manifest":{"stocks":stocks}})
+        attempts = {}
+        for card, score in [("technical",20), ("threats",80)]:
+            output = {"rows":[{"listing":"NSE:A","score":score,"coverage":"Complete"}]}
+            attempt = await storage.append(db,7001,"attempt",card,{"card":card,"result":output},revision_id=rev.id)
+            attempts[card] = attempt.id
+        old = {"rebalance":0,"technical":100,"threats":0,"pairwise":0}
+        original = await router.finalize("india",rev.id,router.Finalize(sequence=42,weights=old,attempts=attempts),db,owner)
+        version = 0
+        prior = original
+        for weights, expected in [({**old,"technical":25,"threats":75},65), (old,20)]:
+            refreshed = await router.refresh_weights(router.RefreshWeights(version=version, weights=weights, expected_final_id=prior["id"]),db,owner)
+            version = refreshed["board"]["version"]
+            current = refreshed["final"]
+            assert current["attempts"] == attempts and current["id"] > prior["id"]
+            assert current["rows"][0]["final"] == expected
+            assert (await router.latest_final("india",42,db,owner))["id"] == current["id"]
+            prior = current
+        with pytest.raises(HTTPException,match="newer final"):
+            await router.refresh_weights(router.RefreshWeights(version=version, weights=old, expected_final_id=original["id"]),db,owner)
+        await db.rollback()
+        assert (await board.read_board(db,7))["version"] == version
+        assert (await router.saved_final("india",original["id"],db,owner))["rows"][0]["final"] == 20

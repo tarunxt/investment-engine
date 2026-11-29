@@ -10,7 +10,7 @@ import { TechnicalStockScores } from "./TechnicalStockScores";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
 import { apiService } from "@/services/api";
-import { boardApi, cardLabel, type Board } from "@/lib/scorecardBoard";
+import { boardApi, boardChanged, cardLabel, type Board } from "@/lib/scorecardBoard";
 import { scorecardApi, cards, isCard, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
 import { getCompatibleTargets, usesSingleScorecardJob, resolveStageModelKeys, type StageModelPreferences } from "@/lib/workflowStageModels";
 import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
@@ -56,6 +56,13 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const requestGuard=useRef(false);
   const pendingStarts=useRef(new Map<string,string>());
   const selectedOutput=useRef<number|null>(initialAttempt ?? null);
+  useEffect(()=>{
+    if(broker!=="india") return;
+    const refresh=()=>setVersion(n=>n+1);
+    const external=(event:StorageEvent)=>{if(event.key===boardChanged+":"+owner?.id) refresh();};
+    window.addEventListener(boardChanged,refresh);window.addEventListener("storage",external);
+    return ()=>{window.removeEventListener(boardChanged,refresh);window.removeEventListener("storage",external);};
+  },[broker,owner]);
   useEffect(()=>{const el=dialog.current;el?.showModal();return()=>el?.close();},[]);
   useEffect(()=>{let active=true; void (async()=>{
     const values=await Promise.all([api.list(),client.getWorkflowModels(),client.getProviders({}),api.savedPolicy(),broker==="india"?boardApi(client).read():null]);

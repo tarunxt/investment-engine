@@ -10,9 +10,9 @@ export type BasketMetricSummary = {
   metrics: { label: string; value: string }[];
   notice: string; warning?: boolean; status?: "loading" | "error";
 };
-function ModalLayer({ title, eyebrow, onClose, children, footer, footerExtra, tools, covered = false, details = false, wide = false }: {
+export function CredxPopup({ title, eyebrow, onClose, children, footer, footerExtra, tools, footerNote = "Display only · Orders unchanged", covered = false, details = false, wide = false }: {
   title: string; eyebrow: string; onClose: () => void; children: ReactNode;
-  footer: ReactNode; footerExtra?: ReactNode; tools?: ReactNode; covered?: boolean; details?: boolean; wide?: boolean;
+  footer: ReactNode; footerNote?: ReactNode; footerExtra?: ReactNode; tools?: ReactNode; covered?: boolean; details?: boolean; wide?: boolean;
 }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -47,7 +47,7 @@ function ModalLayer({ title, eyebrow, onClose, children, footer, footerExtra, to
         <div className={styles.body}>{children}</div>
         <BasketResizeHandles panelRef={panel} label={title} />
         <footer className={`${styles.footer} ${footerExtra ? styles.footerWithExtra : ""}`}>
-          <div className={styles.footerMain}><span>Display only · Orders unchanged</span>{footer}</div>
+          <div className={styles.footerMain}><span>{footerNote}</span>{footer}</div>
           {footerExtra ? <div className={styles.footerExtra}>{footerExtra}</div> : null}
         </footer>
       </section>
@@ -60,7 +60,7 @@ export function BasketMetricPopup({ title, eyebrow, summary, children, onClose, 
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   return <>
-    <ModalLayer title={title} eyebrow={eyebrow} onClose={onClose} covered={detailsOpen} wide={wide}
+    <CredxPopup title={title} eyebrow={eyebrow} onClose={onClose} covered={detailsOpen} wide={wide}
       tools={<button type="button" className={`${styles.iconButton} ${styles.menuButton}`} aria-label="Calculation details" title="Calculation details" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(true)}><Menu size={21} aria-hidden="true" /></button>}
       footer={<button type="button" className={styles.button} onClick={onClose}>Done</button>}>
       <div className={styles.hero} aria-live="polite">
@@ -69,13 +69,13 @@ export function BasketMetricPopup({ title, eyebrow, summary, children, onClose, 
       <dl className={styles.metrics}>{summary.metrics.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
       <p className={`${styles.notice} ${summary.warning ? styles.warning : ""}`} role={summary.status === "error" ? "alert" : summary.status === "loading" ? "status" : undefined}>{summary.notice}</p>
       {calculation && <div className={styles.calculation}>{calculation}</div>}
-    </ModalLayer>
-    {detailsOpen && <ModalLayer title="Behind the number" eyebrow={`${eyebrow} / ${title}`} details onClose={() => setDetailsOpen(false)}
+    </CredxPopup>
+    {detailsOpen && <CredxPopup title="Behind the number" eyebrow={`${eyebrow} / ${title}`} details onClose={() => setDetailsOpen(false)}
       footer={<button type="button" className={styles.button} onClick={() => setDetailsOpen(false)}><ArrowLeft size={16} aria-hidden="true" />Back to summary</button>}>
       <div className={styles.detailHeading}>Calculation & source history</div>
       <div className={styles.details}>{children}</div>
-    </ModalLayer>}
+    </CredxPopup>}
   </>;
 }
 
-export { ModalLayer as BasketModalLayer };
+export { CredxPopup as BasketModalLayer };
