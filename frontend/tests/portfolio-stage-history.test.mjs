@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
@@ -25,7 +25,10 @@ function load(path, overrides = {}) {
   };
   new Function('require', 'module', 'exports', code)(name => {
     if (name in stubs) return stubs[name];
-    if (name.startsWith('./')) return load(path.slice(0, path.lastIndexOf('/') + 1) + name.slice(2) + '.tsx');
+    if (name.startsWith('./')) {
+      const target = path.slice(0, path.lastIndexOf('/') + 1) + name.slice(2);
+      return load(target + (existsSync(new URL(target+'.ts',root)) ? '.ts' : '.tsx'));
+    }
     if (name.startsWith('@/')) {
       const suffix = ['.ts', '.tsx'].find(ext => { try { readFileSync(new URL(name.slice(2) + ext, root)); return true; } catch { return false; } });
       return load(name.slice(2) + suffix);
@@ -84,8 +87,8 @@ test('both portfolios render shared tiles, missing stages, historical counts and
   for (const portfolio of ['india', 'indmoney_us']) {
     const item = group(portfolio, 211, { stages: [stage('rebalance', { run_id: 9 }), stage('threats', { job_id: 19, status: 'failed', error_message: 'saved timeout' })] });
     const html = renderToStaticMarkup(React.createElement(PortfolioWorkflowHistoryCard, { group: item, runs: [run(8, portfolio), run(9, portfolio), run(10, portfolio === 'india' ? 'indmoney_us' : 'india')], onOpen() {} }));
-    assert.equal((html.match(/<tr/g) || []).length, 7);
-    assert.equal((html.match(/Not recorded/g) || []).length, 4);
+    assert.equal((html.match(/<tr/g) || []).length, shared.STAGE_ORDER.length + 1);
+    assert.equal((html.match(/Not recorded/g) || []).length, shared.STAGE_ORDER.length - 2);
     assert.match(html, /<td[^>]*>7<\/td>/);
     assert.match(html, /30 Oct|20 Oct/);
     assert.match(html, /Run #8/); assert.match(html, /Run #9/); assert.doesNotMatch(html, /Run #10/);
@@ -98,8 +101,8 @@ test('both portfolios render shared tiles, missing stages, historical counts and
   const workflow = readFileSync(new URL('app/console/dashboard/_components/RebalanceWorkflowSections.tsx', root), 'utf8');
   assert.match(workflow, /import .*WorkflowStageTile.*from "@\/components\/shared\/WorkflowStageTile"/);
   assert.doesNotMatch(workflow, /function WorkflowStageTile/);
-  assert.match(workflow, /<WorkflowStageLedger\b[^>]*\benabled=\{stageLedger\}/);
-  assert.match(workflow, /<WorkflowStageLedger\b[^>]*\bmarket=\{section.portfolio\}/);
+  assert.match(workflow, /<WorkflowStageLedger\b[\s\S]*?\benabled=\{stageLedger\}/);
+  assert.match(workflow, /<WorkflowStageLedger\b[\s\S]*?\bmarket=\{section.portfolio\}/);
   const ledger = readFileSync(new URL('components/shared/WorkflowStageLedger.tsx', root), 'utf8');
   assert.match(ledger, /if \(!enabled\) return <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">\{children\}<\/div>/);
 });
@@ -118,7 +121,7 @@ test('historical stage actions open exact saved runs and group diagnostics, with
     swing.onClick(); swing.onPromptClick(); swing.onOutputClick();
     assert.deepEqual(paths, Array(3).fill(`/console/${portfolio === 'india' ? 'zerodha' : 'indmoney-us'}-swing-run/42`));
     tiles.find(tile => tile.stage === 'threats').onOutputClick();
-    assert.equal(paths.at(-1), `/console/auto-rebalance-runs/${portfolio === 'india' ? 'zerodha' : 'indmoneyUs'}/8`);
+    assert.equal(paths.at(-1), `/console/${portfolio === 'india' ? 'zerodha' : 'indmoney-us'}/scorecards/threats/8?tab=output`);
     const missing = tiles.find(tile => tile.stage === 'technical');
     assert.equal(missing.onClick, undefined);
     assert.equal(missing.onOutputClick, undefined);
@@ -141,7 +144,7 @@ test('history loader fetches every bounded page and propagates failure instead o
   await assert.rejects(out.loadWorkflowHistory('india'), /saved history unavailable/);
 });
 
-test('desktop and narrow layouts expose six ledger rows without clipping; workflow retains 2x3', async () => {
+test('desktop and narrow layouts expose every ledger row without clipping', async () => {
   const css = await postcss([tailwind({ base: new URL('../', import.meta.url).pathname })]).process('@import "tailwindcss";', { from: new URL('app/globals.css', root).pathname });
   const history = renderToStaticMarkup(React.createElement(PortfolioWorkflowHistoryCard, { group: group('indmoney_us', 120, { status: 'completed' }), runs: [], initialView: 'evidence', onOpen() {} }));
   const original = renderToStaticMarkup(React.createElement('div', { id: 'original', className: 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3' }, shared.STAGE_ORDER.map(key => React.createElement(shared.WorkflowStageTile, { key, stage: key, info: model.historicalStageInfo(stage(key)), now: Date.parse(timestamp) }))));
@@ -155,7 +158,7 @@ test('desktop and narrow layouts expose six ledger rows without clipping; workfl
       await page.screenshot({ path: `/tmp/runs-partial-${width}.png`, fullPage: true });
       assert.match(await page.locator('section').innerText(), /Finished with partial results/);
       const boxes = await page.locator('section tbody tr').evaluateAll(nodes => nodes.map(n => ({ top: n.offsetTop, width: n.getBoundingClientRect().width })));
-      assert.equal(new Set(boxes.map(box => box.top)).size, 6);
+      assert.equal(new Set(boxes.map(box => box.top)).size, shared.STAGE_ORDER.length);
       assert.ok(boxes.every(box => box.width <= Math.max(680, width)));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       const region = page.getByRole('region', { name: /stage evidence/ });
@@ -167,7 +170,7 @@ test('desktop and narrow layouts expose six ledger rows without clipping; workfl
       await page.keyboard.press('Tab');
       assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label') || ''), /error details/);
       if (width === 1920) {
-        assert.equal(new Set(await page.locator('#original article').evaluateAll(nodes => nodes.map(n => n.offsetTop))).size, 2);
+        assert.equal(new Set(await page.locator('#original article').evaluateAll(nodes => nodes.map(n => n.offsetTop))).size, Math.ceil(shared.STAGE_ORDER.length/3));
       }
     }
   } finally { await browser.close(); }
@@ -203,7 +206,7 @@ test('run completeness reflects saved stages across both markets without changin
     const html = renderToStaticMarkup(React.createElement(PortfolioWorkflowHistoryCard, { group: partial, runs: [], onOpen() {} }));
     assert.match(html, /Finished with partial results/);
     assert.match(html, /Execution: completed/);
-    assert.match(html, /LLM output partial/);
+    assert.match(html, /Partial output · cause unrecorded/);
     assert.deepEqual(full, before);
   }
 });

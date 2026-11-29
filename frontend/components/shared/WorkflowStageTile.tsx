@@ -1,5 +1,6 @@
 "use client";
 
+import { stageDiagnostic, diagnosticColors } from "@/lib/stageDiagnostic";
 import { technicalReason } from "@/lib/technicalReason";
 
 import { useState, useCallback, type SVGProps } from "react";
@@ -62,6 +63,7 @@ export type StageInfo = StageCost & {
   totalLlms?: number | null;
   recommendedStocks?: number | null;
   commonStocks?: number | null;
+  finalSources?: Record<string, number | null>;
   finalSummary?: import("@/lib/independentScorecards").FinalCounts;
   rebalanceInputs?: number | null;
   sourceRevision?: number;
@@ -322,9 +324,12 @@ export function getStageOutcome(info: StageInfo) {
     const {status}=info.threatCounts;
     return status==="completed" ? "completed" : status==="unassessed" ? "unassessed" : "partial";
   }
+  if (info.finalSummary && info.state !== "failed" && info.finalSummary.assessed > 0) {
+    return info.finalSummary.complete === info.finalSummary.assessed ? "completed" : "partial";
+  }
   if (info.published) {
     const t=info.published.technical_counts;
-    if(t) return t.complete===t.expected ? "completed" : t.complete||t.provisional ? "partial" : "unassessed";
+    if(t) return t.expected>0 && t.complete===t.expected ? "completed" : t.complete||t.provisional ? "partial" : "unassessed";
     if (info.published.counts) {
       const c=info.published.counts;
       return !c.assessed ? "unassessed" : c.complete===info.published.expected ? "completed" : "partial";
@@ -339,7 +344,7 @@ export function getStageOutcome(info: StageInfo) {
   if (status === "stale") return "stale";
   if (hasStagePartialOutput(info)) return "partial";
   if (info.evidence?.kind === "derived") return "derived";
-  if (status.startsWith("using ") || status === "skipped") return "skipped";
+  if (status.startsWith("using ") || status === "stage not selected" || status === "stage 4 not selected" || status === "skipped") return "skipped";
   if (status === "interrupted before launch") return "paused";
   if (status.startsWith("paused")) return "paused";
   if (["pending", "queued"].includes(status)) return "queued";
@@ -350,36 +355,31 @@ export function getStageOutcome(info: StageInfo) {
 
 export function getStageLedgerTone(info: StageInfo) {
   const outcome = getStageOutcome(info);
-  if (outcome === "partial" || outcome === "unassessed" || outcome === "unconfirmed" || outcome === "stale") return "bg-amber-50";
+  const diagnostic = stageDiagnostic(info, outcome);
+  if (diagnostic) return diagnosticColors[diagnostic.family].fill;
   if (outcome === "derived" || outcome === "paused" || outcome === "skipped") return getStageBackgroundClass("idle");
-  return getStageBackgroundClass(outcome);
+  return getStageBackgroundClass(outcome === "completed" || outcome === "running" || outcome === "queued" || outcome === "failed" ? outcome : "idle");
 }
 
 export function stageTileBorder(info: StageInfo, fallback: string) {
   const outcome = getStageOutcome(info);
-  if (info.published?.pair_counts && info.published.run_id==null) return fallback;
-  return outcome === "partial" || (outcome === "unassessed" && hasStagePartialOutput(info))
-    ? "border-2 border-red-500" : fallback;
+  const diagnostic = stageDiagnostic(info, outcome);
+  return diagnostic ? `border border-[var(--border)] border-l-4 ${diagnosticColors[diagnostic.family].border}` : fallback;
 }
 
 export function StageStatusIcon({ info }: { info: StageInfo }) {
   const outcome = getStageOutcome(info);
-  if (outcome === "running") return <span className="ml-1 inline-flex items-center gap-1 align-middle text-xs">
-    <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> (Running)
+  const diagnostic = stageDiagnostic(info, outcome);
+  if (diagnostic) return <span role="img" aria-label={outcome + " · " + diagnostic.label} className={`ml-1 inline-flex items-center gap-1 align-middle text-xs font-medium ${diagnosticColors[diagnostic.family].text}`}>
+    {diagnostic.spinning ? <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin"/> : <span aria-hidden="true">{diagnostic.icon}</span>}
+    {diagnostic.label}
   </span>;
-  const recovering=info.published?.technical_recovery?.state;
-  if(recovering==="scheduled"||recovering==="recovering") return <span className="ml-1 text-xs" title="Model work has settled. The evidence worker is retrying missing market inputs for the technical scores.">⏳ Recovering evidence</span>;
-  const pair=info.published?.pair_counts;
-  if (pair && info.published?.run_id==null && outcome!=="queued" && pair.judged<pair.expected) {
-    const phase=info.published?.recovery?.phase;
-    return <span className="ml-1 inline-block align-middle text-xs font-medium">{phase==="judging blocked" ? "Judging blocked" : phase==="needs attention" || phase==="evidence recovery exhausted" ? "Needs attention" : pair.eligible>pair.judged ? "Awaiting judgments" : pair.ready<pair.listings ? "Waiting for market evidence" : "Awaiting judgments"}</span>;
-  }
-  const symbols = {
-    completed: "✅", failed: "❌", partial: "⚠️✅", stale: "⚠️", unconfirmed: "⚠️", unassessed: "Unassessed", queued: "⏳",
-    derived: "ℹ️", skipped: "⏭️", paused: "⏸️", idle: "Idle",
-  };
+  if (outcome === "running") return <span className="ml-1 inline-flex items-center gap-1 align-middle text-xs">
+    <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> (Running)
+  </span>;
   const description = info.published ? `Output #${info.published.output_id} · ${info.published.covered}/${info.published.expected} covered` : info.runStatus || outcome;
-  return <span role="img" aria-label={outcome} title={description} className="ml-1 inline-block align-middle text-xs">{symbols[outcome]}</span>;
+  const symbols: Partial<Record<typeof outcome, string>> = {completed:"✅", queued:"⏳", derived:"ⓘ", idle:"Idle"};
+  return <span role="img" aria-label={outcome} title={description} className="ml-1 inline-block align-middle text-xs">{symbols[outcome] ?? outcome}</span>;
 }
 
 export function hasStagePartialOutput(info: StageInfo) {
@@ -391,26 +391,35 @@ export function hasStagePartialOutput(info: StageInfo) {
 export function getStageTileError(info: StageInfo): StageTileRow {
   const error = getTileErrorDetail(info.error);
   const t=info.published?.technical_counts;
+  const output = info.published;
+  if (output?.leading_factor && output.counts && output.counts.complete < output.expected) {
+    const counts = output.counts;
+    return {label:"Assessment", value:stageDiagnostic(info, getStageOutcome(info))?.label ?? "Factor evidence missing",
+      detail:[`Output #${output.output_id} · ${counts.complete} complete · ${counts.provisional} provisional · ${counts.unassessed} unassessed.`,
+        `${output.leading_factor} missing for ${output.affected ?? "unknown number of"} listings. Open the stage for the factor checklist by listing.`, error, info.partialNotice].filter(Boolean).join("\n"),
+      errorDetails:info.errorDetails};
+  }
   if(t && (!error||/partial/i.test(error))) {
     const work=info.published?.technical_recovery;
     const pending=Object.entries(work?.pending??{}).map(([k,v])=>k+" · "+technicalReason(v.reason)).join("\n");
     const identities=Object.values(work?.pending??{}).filter(v=>v.reason.includes("Exact venue instrument unavailable")).length;
-    return {label:"Evidence status",value:t.complete===t.expected?"Complete":identities?`${identities} listing ${identities===1?"identity":"identities"} unresolved`:work?.state==="exhausted"?"Retries exhausted":
-      work?.state==="scheduled"||work?.state==="recovering"?"Recovering evidence":"Missing verified evidence",
+    return {label:"Evidence status",value:t.expected>0 && t.complete===t.expected?"Complete":identities?`${identities} listing ${identities===1?"identity":"identities"} unresolved`:work?.state==="exhausted"?"Retries exhausted":
+      work?.state==="scheduled"?"Evidence retry scheduled":work?.state==="recovering"?"Recovering evidence":"Missing verified evidence",
       detail:pending||(t.complete<t.expected?"Open Saved stock scores for individual evidence and recovery controls.":null)};
   }
   if (!error && info.threatCounts) {
     const t=info.threatCounts;
     const cause=t.scored<t.expected ? "Insufficient verified risk categories" : t.complete<t.expected ? "Some risk categories unresolved" : "Unresolved validation errors";
     return {label:"Assessment",value:t.status==="completed"?"Complete":cause,detail:t.status==="completed"?null:
-      `${t.scored}/${t.expected} listings meet the three-category threshold. ${t.complete}/${t.expected} have all eight categories resolved.`};
+      `${t.scored}/${t.expected} listings meet the three-category threshold. ${t.complete}/${t.expected} have all eight categories resolved.\n${t.returned} listing rows returned.${t.diagnostics ? ` ${t.diagnostics.usable ?? "Unknown"} listings with usable evidence, ${t.diagnostics.scoreable} with sources for three or more categories. ${t.diagnostics.confidence_rejected} confidence rejections.` : ""} Open the stage to inspect category assessments and sources.`};
   }
   const partial = info.partialNotice?.trim() ? info.partialNotice :
     info.runStatus === "partial" || (info.partialLlms ?? 0) > 0
       ? `Recorded partial output${info.partialLlms != null ? `: ${info.partialLlms} partial LLM responses` : ""}.` : null;
   const detail = [error, partial && partial !== error ? partial : null].filter(Boolean).join("\n\n") ||
     (info.errorDetails?.length ? info.errorDetails.map(item => item.message).join("\n\n") : null);
-  return { label: "Error", value: error ? formatBriefTileError(error) : partial ? "LLM output partial" : detail ? "Stage execution failed" : "-", detail, errorDetails: info.errorDetails };
+  const diagnostic = detail && stageDiagnostic(info, getStageOutcome(info));
+  return { label: "Error", value: diagnostic ? diagnostic.label : error ? formatBriefTileError(error) : partial ? "Partial output · cause unrecorded" : detail ? "Stage execution failed" : "-", detail, errorDetails: info.errorDetails };
 }
 
 function stageErrorRows(info: StageInfo): StageTileRow[] {
@@ -486,6 +495,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       {label:"Score quality",value:`${info.published.counts.complete} complete · ${info.published.counts.provisional} provisional · ${info.published.counts.unassessed} unassessed`},
       {label:info.published.counts.provisional ? "Provisional actions" : "Actions",value:Object.entries(info.published.actions ?? {}).map(([k,v])=>`${k} ${v}`).join(" · ")||"—"},
     ] : [{ label: "Stocks recommended", value: formatRecommendedStockProgress(info) }]),
+    ...(info.exportStatus && /failed|partial/i.test(info.exportStatus) ? [{label:"Sheets export",value:info.exportStatus}] : []),
     ...(stage === "rebalance" && info.published ? [{label:"Recorded phase times",value:
       Object.entries(info.published.phase_seconds ?? {}).map(([phase,seconds])=>
         `${({sources:"Evidence collection",model:"Initial model calls",retry:"Retry calls"} as Record<string,string>)[phase]} ${seconds}s`
@@ -497,7 +507,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       ? [{label:"Coverage issue",value:`${pairs.eligible-pairs.judged} ready · ${pairs.one_missing+pairs.both_missing} blocked · ${pairs.judged} judged`,detail:info.published?.recovery?.error ?? "Open Scorecard controls for the missing listings."}]
       : evidenceOnly && pairs ? [{label:"Assessment",value:pairs.judged<pairs.expected ? "Awaiting judgments" : pairs.expected ? "All pairs judged" : "No pairs assigned"}]
       : evidenceOnly && info.threatCounts ? [{label:"Assessment",value:info.threatCounts.scored ? "Saved risk assessments" : "No consolidated scores yet · see category evidence"}]
-      : evidenceOnly && info.published?.counts ? [{label:"Assessment",value:info.published.covered ? "Saved factor scores" : "No verified factor scores recorded"}] : stageErrorRows(info)),
+      : evidenceOnly && info.published?.counts && !info.published.leading_factor ? [{label:"Assessment",value:info.published.covered ? "Saved factor scores" : "No verified factor scores recorded"}] : stageErrorRows(info)),
   ];
 }
 
@@ -508,12 +518,13 @@ export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
       {label:"Rebalance inputs",value:info.finalSummary.rebalance_output ? `${info.finalSummary.rebalance_inputs ?? "—"} listings · Output #${info.finalSummary.rebalance_output}` : "No Rebalance output selected"},
       ...(info.finalSummary.pairwise && info.finalSummary.pairwise.judged<info.finalSummary.pairwise.expected ? [{label:"Pairwise input",value:`Pending · ${info.finalSummary.pairwise.judged}/${info.finalSummary.pairwise.expected} judged in #${info.finalSummary.pairwise.used}${info.finalSummary.pairwise.completed_output ? " · completed output #"+info.finalSummary.pairwise.completed_output+" available for recalculation" : ""}`}] : []),
       ...(info.finalSummary.scored!=null ? [{label:"Listings with a final score",value:`${info.finalSummary.scored}/${info.finalSummary.assessed}`}] : []),
+      ...(info.finalSources ? [{label:"Saved inputs",value:`Final #${info.finalSummary.id}`,detail:Object.entries(info.finalSources).map(([card,id]) => `${card} · ${id == null ? "No output selected" : "Output #"+id}`).join("\n")}] : []),
       {label:"Fully assessed",value:`${info.finalSummary.complete}/${info.finalSummary.assessed}`},
       {label:"Eligibility",value:`${info.finalSummary.eligible} trade-eligible · ${info.finalSummary.holds} Hold · ${info.finalSummary.blocked} blocked`},
     ] : [{ label: "Rebalance inputs", value: info.rebalanceInputs?.toString() ?? "n/a" }]),
     { label: "Stocks recommended", value: info.recommendedStocks?.toString() ?? "n/a" },
     ...(info.finalSummary && info.finalSummary.complete < info.finalSummary.assessed && (!getTileErrorDetail(info.error) || /partial/i.test(info.error ?? "")) ?
-      [{label:"Assessment",value:"Incomplete scorecard inputs",detail:"Open Final Actionables to inspect saved scores or update this final using recovered outputs."}] : stageErrorRows(info)),
+      [{label:"Assessment",value:info.finalSummary.rebalance_output == null ? "Rebalance input missing" : "Incomplete scorecard inputs",detail:`Final #${info.finalSummary.id} · ${info.finalSummary.complete}/${info.finalSummary.assessed} fully assessed. Open Final Actionables to inspect the frozen inputs and individual scores.`}] : stageErrorRows(info)),
   ];
 }
 

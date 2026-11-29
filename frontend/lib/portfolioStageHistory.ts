@@ -64,6 +64,7 @@ export function portfolioResultCompleteness(group: AutoRebalanceHistoryItemRespo
     Boolean(stage.partialNotice?.trim()) || Boolean(stage.error?.trim()) || stage.state === 'failed');
   if (partial) return { label: 'Finished with partial results', complete: false };
   const keys = ['sync', 'threats', 'swing', 'rebalance', 'technical', 'actionables'];
+  if (group.stages.some(stage => stage.stage === 'pairwise')) keys.push('pairwise');
   const complete = group.stages.length === keys.length && !group.error_message?.trim() && keys.every(key => {
     const recorded = group.stages.filter(stage => stage.stage === key);
     if (recorded.length !== 1) return false;

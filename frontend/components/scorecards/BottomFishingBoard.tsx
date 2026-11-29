@@ -80,6 +80,7 @@ function Board({owner}:{owner:WorkflowOwner}){
       const source = (stage === "screen" ? screen : stage === "score" ? score : output) ?? output;
       const failedJob = !isCloudStage && manual?.status === "failed" && manual.stage === stage ? manual : undefined;
       const errorRow = tileError(stage, info, source, failedJob);
+      const tileInfo = errorRow ? {...info, error:[errorRow.value, errorRow.detail].filter(Boolean).join("\n")} : info;
       const title=titles[stage];
       const stageHref=route+"/"+stage;
       const Icon=expanded[stage]?Minimize2:Maximize2;
@@ -88,18 +89,18 @@ function Board({owner}:{owner:WorkflowOwner}){
         {label:"History",href:stageHref+"?view=history"},...(stage==="score"?[{label:"Scorecard history",href:route+"/score?view=scorecard-history"}]:[])];
       return <section key={stage} className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-3">
         <h3 className="mb-3 font-semibold">{i+1} · {headings[i]}</h3>
-        <article className={`rounded-lg p-3 ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
-          <WorkflowTileHeader title={title} status={<StageStatusIcon info={info}/>} openStage={{href:stageHref}} actions={actions}>
+        <article className={`rounded-lg p-3 ${stageTileBorder(tileInfo,"border border-slate-200")} ${getStageLedgerTone(tileInfo)}`}>
+          <WorkflowTileHeader title={title} status={<StageStatusIcon info={tileInfo}/>} openStage={{href:stageHref}} actions={actions}>
             <button type="button" aria-label={`Toggle ${title} details`} aria-expanded={!!expanded[stage]}
               onClick={()=>setExpanded(v=>({...v,[stage]:!v[stage]}))} className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80"><Icon className="size-4"/></button>
           </WorkflowTileHeader>
           <dl className="mt-2 text-xs"><div className="flex justify-between gap-2"><dt>{stage==="sync"?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
             <div className="flex justify-between gap-2"><dt>Last run (IST)</dt><dd>{date(data ? stageLastRun(data,stage) : undefined)}</dd></div>
             <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div>
-            {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-red-700">
+            {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-slate-700">
               <dt className="font-semibold">{errorRow.label}</dt>
               <dd className="flex min-w-0 items-center gap-1 text-right"><span className="line-clamp-2 break-words">{errorRow.value}</span> <StageErrorDetails stageLabel={title}
-                info={{...info,lastRunId:failedJob?.id ?? source.request_id}} row={errorRow}/></dd>
+                info={{...tileInfo,lastRunId:failedJob?.id ?? source.request_id}} row={errorRow}/></dd>
             </div>}
           </dl>
           {stage==="actionables" && !active && manual?.status!=="failed" && <ActionablesResult state={state}/>}

@@ -19,7 +19,7 @@ export function migratedPolicy(config: ScoreMatrixFormulaConfig): CardPolicy {
 export type VerifiedListing = {symbol:string;venue:string;security_id:string;share_class:string;source_url:string};
 export type StockInput = {listing:string;name:string;origin:string;units:number|null};
 export type SourceRevision = {id:number;sequence:number;created_at:string};
-export type RebalanceReadiness = {ready:number;provisional:number;awaiting:number;repairable?:number;rows:{
+export type RebalanceReadiness = {leading_factor?:string;affected?:number;ready:number;provisional:number;awaiting:number;repairable?:number;rows:{
   listing:string;verified_listing:string;state:"ready"|"provisional"|"awaiting";sessions:Record<string,number>;missing:Record<string,string>}[]};
 export type RebalanceCounts = {assessed:number; complete:number; provisional:number; unassessed:number};
 export type RebalanceAudit = {weights:Record<string,number>; coverage:RebalanceCounts; actions:Record<string,number>;

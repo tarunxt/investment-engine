@@ -750,14 +750,18 @@ async function retryWorkflowRead<T>(
   read: () => Promise<T>,
   label: string,
   shouldStop?: () => boolean,
+  onConfirmationChange?: (waiting: boolean) => void,
 ): Promise<T> {
   let consecutiveFailures = 0;
   while (true) {
     if (shouldStop?.()) throw new Error("Auto-rebalance flow was cancelled by user.");
     try {
-      return await read();
+      const result = await read();
+      if (consecutiveFailures) onConfirmationChange?.(false);
+      return result;
     } catch (error) {
       if (!isTransientWorkflowReadError(error)) throw error;
+      if (!consecutiveFailures) onConfirmationChange?.(true);
       consecutiveFailures += 1;
       const delayMs = Math.min(15_000, 1_000 * 2 ** Math.min(consecutiveFailures, 4));
       console.warn(
@@ -5774,7 +5778,9 @@ ${zerodhaExecutionMode === "direct_market"
       }
       if(portfolio==="zerodha" && saved?.final_summary){
         const f=saved.final_summary;
-        Object.assign(nextByPortfolio.zerodha.actionables,{finalSummary:f,rebalanceInputs:f.rebalance_inputs,recommendedStocks:f.eligible});
+        const finalSources = Object.fromEntries(Object.entries(saved.cards)
+          .filter(([,out]) => out.final_id === f.id).map(([card,out]) => [card,out.used_output_id]));
+        Object.assign(nextByPortfolio.zerodha.actionables,{finalSummary:f,finalSources,rebalanceInputs:f.rebalance_inputs,recommendedStocks:f.eligible});
       }
       for(const card of ["technical","pairwise","rebalance","threats"] as const){
         const output=saved?.cards[card];
@@ -7366,12 +7372,15 @@ ${zerodhaExecutionMode === "direct_market"
               const scoreSupported = broker === "india" && card === "rebalance" && scoreSupportedFactors;
               const budget = broker === "india" && card === "pairwise" && pairPlanningBudget !== "" ? Number(pairPlanningBudget) : null;
               const stopped = () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner);
+              const confirming = (waiting:boolean) => {
+                if (!stopped()) updateStage(portfolio,card,{runStatus:waiting ? "confirming execution" : "processing"});
+              };
               let queued=await retryWorkflowRead(() => api.start(source.id,card,{sequence, request_key:"workflow-"+sequence,targets:targets[card] ?? [],
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
                 ...(broker === "india" && card === "pairwise" ? {pair_mode:pairSchedule} : {}),
-                ...(budget !== null ? {estimated_budget_inr:budget} : {})}), card+" start confirmation", stopped);
+                ...(budget !== null ? {estimated_budget_inr:budget} : {})}), card+" start confirmation", stopped,confirming);
               let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,queued.scoring_version===3 || card==="pairwise");
-              let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped);
+              let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped,confirming);
               if (card==="rebalance" && portfolio==="zerodha" && result.rebalance_readiness && result.status!=="completed" &&
                   (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !stopIfRequested()) {
                 // The preflight can finish after the initial cohort. Score only newly ready listings.
@@ -7396,7 +7405,7 @@ ${zerodhaExecutionMode === "direct_market"
               while (["pending", "processing"].includes(result.status)) {
                 if (stopped()) return;
                 await sleep(POLL_INTERVAL_MS);
-                result = await retryWorkflowRead(() => api.result(queued.id), card + " saved output", stopped);
+                result = await retryWorkflowRead(() => api.result(queued.id), card + " saved output", stopped,confirming);
               }
               chosen[card]=result.id;
               await markCompleted(portfolio,card,{...(run?{...summarizeRun(run),...getRunProgress(run),lastRunId:run.id}:{totalLlms:0,completedLlms:0}),
@@ -7408,7 +7417,8 @@ ${zerodhaExecutionMode === "direct_market"
                   technical_recovery:result.recovery && "state" in result.recovery ? result.recovery : undefined,used_output_id:null,final_id:null}} : {}),
                 ...(result.pair_counts ? {published:{output_id:queued.id,run_id:queued.run_id,covered:result.pair_counts.judged,expected:result.pair_counts.expected,pair_counts:result.pair_counts,used_output_id:null,final_id:null}} : {}),
                 ...(result.rebalance_audit?{published:{output_id:result.id,run_id:run?.id??null,covered:result.rebalance_audit.coverage.assessed,
-                  expected:result.rows.length,used_output_id:null,final_id:null,counts:result.rebalance_audit.coverage,actions:result.rebalance_audit.actions}}:{}),
+                  expected:result.rows.length,used_output_id:null,final_id:null,counts:result.rebalance_audit.coverage,actions:result.rebalance_audit.actions,
+                  leading_factor:result.rebalance_readiness?.leading_factor,affected:result.rebalance_readiness?.affected}}:{}),
                 finalInputs:{stage2_revision:source.id,attempt:result.id}});
             } catch (error) {
               if (cancelRequestedRef.current) throw error;
@@ -7454,7 +7464,7 @@ ${zerodhaExecutionMode === "direct_market"
             const saved=await markCompleted(portfolio,"actionables",{runStatus: final.rows.every(row => row.status === "Complete") ? "saved calculation" : "partial",
               partialNotice: final.rows.some(row => row.status !== "Complete") ? `Final saved with ${final.rows.filter(row => row.status === "Complete").length}/${final.rows.length} complete listings.` : undefined,
               recommendedStocks:final.rows.filter(row=>row.status==="Complete" && row.action!==null && row.action!=="Hold" && (row.suggested_units??0)>0).length,
-              ...(finalSummary?{finalSummary,rebalanceInputs:finalSummary.rebalance_inputs,recommendedStocks:finalSummary.eligible}:{}),
+              ...(finalSummary?{finalSummary,finalSources:final.attempts,rebalanceInputs:finalSummary.rebalance_inputs,recommendedStocks:finalSummary.eligible}:{}),
               frozenFinal:{schema:final.schema,final_id:final.id,workflow_sequence:sequence}});
             if (saved?.saved===false && /Final calculation could not be verified/i.test(saved.error)) throw new Error(saved.error);
             window.dispatchEvent(new CustomEvent("final-actionables-refresh",{detail:{market,completedAt:new Date().toISOString()}}));
