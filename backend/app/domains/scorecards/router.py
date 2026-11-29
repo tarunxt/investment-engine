@@ -250,7 +250,7 @@ async def detail(portfolio:Portfolio,revision_id:int,db:AsyncSession=Depends(get
         storage.of_kind("attempt",rev.id)).order_by(Stage.id.desc()))).all()
     finals=(await db.execute(select(Stage.id,Stage.summary_json["digest"].as_string()).where(
         storage.of_kind("final",rev.id)).order_by(Stage.id.desc()))).all()
-    return {"id":rev.id,"manifest":rev.manifest,"digest":rev.digest,"attempts":[{"id":i,"card":c,"run_id":r,"terminal":status in ("completed","partial","unassessed")} for i,c,r,status in attempts],
+    return {"id":rev.id,"manifest":rev.manifest,"digest":rev.digest,"attempts":[{"id":i,"card":c,"run_id":r,**({} if status in ("completed","partial","unassessed") else {"terminal":False})} for i,c,r,status in attempts],
             "finals":[{"id":i,"digest":d} for i,d in finals],"default_weights":DEFAULT_WEIGHTS}
 
 
