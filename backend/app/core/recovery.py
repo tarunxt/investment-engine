@@ -169,6 +169,15 @@ def recovery_http_allowed(method, path):
         "/dashboard/distributions/india", "/dashboard/distributions/us",
     }:
         return True
+    if method in {"GET", "HEAD"} and (
+        path == "/dashboard/market-reviews" or re.fullmatch(
+            r"/dashboard/market-reviews/(?:receipts/)?[0-9]{4}-[0-9]{2}-[0-9]{2}", path
+        )
+    ):
+        return True
+    if method == "POST" and path == "/dashboard/market-reviews/publish":
+        # Digest-authorized editorial archive. No execution, portfolio or broker side effects.
+        return True
     if manual_zerodha_orders_enabled():
         if method == "POST" and path in MANUAL_ZERODHA_ORDER_PATHS:
             return True

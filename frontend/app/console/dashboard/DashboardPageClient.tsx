@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Info, RefreshCw } from "lucide-react";
+import { Eye, EyeOff, Info, RefreshCw, Star } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -36,6 +36,8 @@ import {
   type Fx,
   type Source,
 } from "./_components/dashboardBalances";
+
+const MarketReview = dynamic(() => import("./market-review/MarketReview"));
 
 const PortfolioDistributions = dynamic(
   () => import("./distributions/PortfolioDistributions"),
@@ -118,6 +120,28 @@ function Board({
   const [refreshingFx, setRefreshingFx] = useState(false);
   const [distributionRefresh, setDistributionRefresh] = useState(0);
   const [tab, setTab] = useState("overview");
+  useEffect(() => {
+    const sync = () =>
+      setTab(
+        new URLSearchParams(window.location.search).get("tab") ===
+          "market-review"
+          ? "market-review"
+          : "overview",
+      );
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+  const changeTab = (value: string) => {
+    setTab(value);
+    const url = new URL(window.location.href);
+    if (value === "market-review") url.searchParams.set("tab", value);
+    else {
+      url.searchParams.delete("tab");
+      url.searchParams.delete("date");
+    }
+    window.history.replaceState(window.history.state, "", url);
+  };
   const hasDistributions =
     process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS !== "false" &&
     (sources.includes("zerodha") || sources.includes("indmoney"));
@@ -294,7 +318,7 @@ function Board({
       <p className="mb-4 mt-1 text-sm text-slate-600">
         Portfolio overview · Saved snapshots
       </p>
-      <Tabs value={tab} onValueChange={setTab} className="gap-3">
+      <Tabs value={tab} onValueChange={changeTab} className="gap-3">
         <TabsList
           aria-label="Portfolio overview details"
           className="flex h-auto w-fit max-w-full flex-wrap justify-start gap-1 bg-transparent p-0"
@@ -304,6 +328,7 @@ function Board({
             ...(hasDistributions ? [["distributions", "Distributions"]] : []),
             ["sources", "Sources and freshness"],
             ["refresh", "Refresh behaviour"],
+            ["market-review", "Today’s Market Review"],
           ].map(([id, label]) => (
             <TabsTrigger
               key={id}
@@ -311,10 +336,21 @@ function Board({
               className="rounded-lg bg-indigo-100 px-3 py-2 text-xs normal-case tracking-normal text-slate-700 data-active:bg-violet-700 data-active:text-white"
             >
               {label}
+              {id === "market-review" && (
+                <Star
+                  aria-hidden="true"
+                  className="size-3 self-start fill-amber-300 text-amber-500"
+                />
+              )}
             </TabsTrigger>
           ))}
         </TabsList>
-        {needsFx && (
+        {tab === "market-review" && (
+          <TabsContent value="market-review">
+            <MarketReview />
+          </TabsContent>
+        )}
+        {tab !== "market-review" && needsFx && (
           <p
             className="rounded-xl border border-indigo-100 bg-white px-4 py-2 text-xs"
             data-fx-status={
@@ -328,35 +364,37 @@ function Board({
                 : "USD/INR unavailable · USD balances shown in dollars"}
           </p>
         )}
-        <div className="flex items-center gap-3">
-          <Button
-            type="button"
-            disabled={busy || !sources.length}
-            onClick={() => {
-              setDistributionRefresh((n) => n + 1);
-              for (const source of sources) void refreshRow(source, true);
-              void refreshFx();
-            }}
-            className="bg-amber-400 text-slate-950 hover:bg-amber-300"
-          >
-            <RefreshCw className={busy ? "size-4 animate-spin" : "size-4"} />{" "}
-            Refresh Board
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            aria-label={
-              showNumbers
-                ? "Hide investment numbers"
-                : "Show investment numbers"
-            }
-            aria-pressed={showNumbers}
-            onClick={() => setShowNumbers(!showNumbers)}
-          >
-            {showNumbers ? <EyeOff /> : <Eye />}
-          </Button>
-        </div>
+        {tab !== "market-review" && (
+          <div className="flex items-center gap-3">
+            <Button
+              type="button"
+              disabled={busy || !sources.length}
+              onClick={() => {
+                setDistributionRefresh((n) => n + 1);
+                for (const source of sources) void refreshRow(source, true);
+                void refreshFx();
+              }}
+              className="bg-amber-400 text-slate-950 hover:bg-amber-300"
+            >
+              <RefreshCw className={busy ? "size-4 animate-spin" : "size-4"} />{" "}
+              Refresh Board
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={
+                showNumbers
+                  ? "Hide investment numbers"
+                  : "Show investment numbers"
+              }
+              aria-pressed={showNumbers}
+              onClick={() => setShowNumbers(!showNumbers)}
+            >
+              {showNumbers ? <EyeOff /> : <Eye />}
+            </Button>
+          </div>
+        )}
         {hasDistributions && (
           <TabsContent value="distributions">
             <PortfolioDistributions

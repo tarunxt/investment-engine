@@ -12,10 +12,12 @@ from app.domains.auth.sidebar_visibility import editor_settings, effective_ids
 from app.domains.polymarket.access import user_can_access_singleton_bullpen_runtime
 from app.domains.dashboard.schemas import DashboardFxRate, DashboardSummaryResponse
 from app.domains.dashboard.service import build_dashboard_summary, load_dashboard_fx
+from app.domains.dashboard.market_reviews import router as market_review_router
 from app.domains.dashboard.distributions import Market, load_distribution
 from app.infrastructure.database.session import get_async_db
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+router.include_router(market_review_router)
 
 
 @router.get("/fx", response_model=DashboardFxRate)

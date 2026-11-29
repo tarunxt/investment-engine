@@ -1,0 +1,550 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { URLs } from "@/lib/urls";
+import { apiService } from "@/services/api";
+import styles from "./review.module.css";
+
+type Row = { cells: string[]; sources: number[] };
+type Source = { title: string; url: string; publisher: string; as_of: string };
+type Edition = {
+  date: string;
+  session: string;
+  cutoff: string;
+  bias: string;
+  character: string;
+  participation: string;
+  fact: string;
+  expectation: string;
+  inference: string;
+  breadth: {
+    scope: string;
+    advances: number | null;
+    declines: number | null;
+    sources: number[];
+  };
+  sources: Source[];
+  sections: Record<string, Row[]>;
+};
+type Detail = {
+  edition: Edition;
+  published_at: string;
+  columns: Record<string, string[]>;
+};
+type Entry = { date: string; bias: string; character: string };
+const titles: Record<string, string> = {
+  indices: "Previous session",
+  flows: "Institutional flows",
+  macro: "Macro & policy",
+  global: "Global cues",
+  events: "Event calendar",
+  levels: "Index levels · inference",
+  sectors: "Sector map",
+  stocks: "Stock-specific catalysts",
+  situations: "Special situations",
+  derivatives: "Derivatives",
+  risks: "Ranked risks",
+  watchlist: "Watchlist",
+  dashboard: "Final dashboard",
+};
+const dateFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const istToday = () => dateFormat.format(new Date());
+const stamp = (value: string) =>
+  new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value)) + " IST";
+const dayLabel = (value: string) =>
+  new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+  }).format(new Date(value + "T12:00:00+05:30"));
+const tone = (value: string) =>
+  /^(Strong Positive|Positive|Bullish)$/i.test(value)
+    ? styles.positive
+    : /^(Negative|Bearish)$/i.test(value)
+      ? styles.negative
+      : value === "Cautious"
+        ? styles.caution
+        : styles.neutral;
+function Sources({ ids }: { ids: number[] }) {
+  return (
+    <span className={styles.refs}>
+      {ids.map((n) => (
+        <a key={n} href={"#review-source-" + n} aria-label={"Source " + n}>
+          {n}
+        </a>
+      ))}
+    </span>
+  );
+}
+function Table({
+  name,
+  rows,
+  columns,
+}: {
+  name: string;
+  rows: Row[];
+  columns: string[];
+}) {
+  return (
+    <section className={styles.panel} id={"review-" + name}>
+      {titles[name] && <h3>{titles[name]}</h3>}
+      <div className={styles.scroll}>
+        <table>
+          <thead>
+            <tr>
+              {name === "risks" && <th>Rank</th>}
+              {columns.map((h) => (
+                <th key={h} scope="col">
+                  {h}
+                </th>
+              ))}
+              <th>Sources</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, i) => (
+              <tr key={i}>
+                {name === "risks" && <td>{i + 1}</td>}
+                {row.cells.map((v, j) =>
+                  j === 0 ? (
+                    <th scope="row" key={j}>
+                      {v}
+                    </th>
+                  ) : (
+                    <td key={j}>
+                      {(name === "sectors" && j === 1) ||
+                      (name === "stocks" && j === 3) ||
+                      (name === "watchlist" && j === 2) ? (
+                        <span className={tone(v)}>{v}</span>
+                      ) : (
+                        v
+                      )}
+                    </td>
+                  ),
+                )}
+                <td>
+                  <Sources ids={row.sources} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+function Charts({ e }: { e: Edition }) {
+  const points = e.sections.indices.map((row) => {
+    const raw = row.cells[2].replace("−", "-").replace(/%$/, "").trim();
+    return { row, n: /^[+-]?\d+(\.\d+)?$/.test(raw) ? Number(raw) : null };
+  });
+  const max = Math.max(...points.map((p) => Math.abs(p.n ?? 0)), 0.01);
+  const { advances, declines, scope, sources } = e.breadth;
+  return (
+    <div className={styles.pair}>
+      <section className={styles.panel}>
+        <h3>Index performance</h3>
+        <small>Daily return · {dayLabel(e.session)}</small>
+        {points.map(({ row, n }) => (
+          <div key={row.cells[0]} className={styles.move}>
+            <b>{row.cells[0]}</b>
+            <div className={styles.axis}>
+              {n !== null && (
+                <i
+                  style={{
+                    [n < 0 ? "right" : "left"]: "50%",
+                    width: (Math.abs(n) / max) * 48 + "%",
+                    background: n < 0 ? "#b75458" : "#218478",
+                  }}
+                />
+              )}
+            </div>
+            <strong>{row.cells[2]}</strong>
+          </div>
+        ))}
+      </section>
+      <section className={styles.panel}>
+        <h3>Market participation</h3>
+        <small>
+          {scope} <Sources ids={sources} />
+        </small>
+        {advances !== null && declines !== null && advances + declines > 0 && (
+          <div className={styles.breadth}>
+            <i
+              style={{ width: (advances / (advances + declines)) * 100 + "%" }}
+            />
+          </div>
+        )}
+        <p>
+          <b>{advances?.toLocaleString("en-IN") ?? "Unavailable"}</b> advanced ·{" "}
+          <b>{declines?.toLocaleString("en-IN") ?? "Unavailable"}</b> declined
+        </p>
+        <p>{e.participation}</p>
+      </section>
+    </div>
+  );
+}
+function Report({ data }: { data: Detail }) {
+  const [view, setView] = useState("Charts"),
+    [filter, setFilter] = useState("");
+  const e = data.edition,
+    levels = e.sections.dashboard;
+  const keys =
+    view === "Events"
+      ? [
+          "events",
+          "global",
+          "stocks",
+          "situations",
+          "risks",
+          "watchlist",
+          "derivatives",
+          "levels",
+          "indices",
+          "flows",
+          "macro",
+          "sectors",
+          "dashboard",
+        ]
+      : Object.keys(titles);
+  return (
+    <>
+      <div className={styles.hero}>
+        <div>
+          <small>MARKET VIEW · INFERENCE</small>
+          <h2>{e.bias}</h2>
+          <p>{e.character}</p>
+        </div>
+        {["Nifty level", "Bank Nifty level", "Macro variable"].map((name) => (
+          <div key={name}>
+            <small>{name}</small>
+            <strong>{levels.find((r) => r.cells[0] === name)?.cells[1]}</strong>
+          </div>
+        ))}
+      </div>
+      <div className={styles.meta}>
+        Edition {dayLabel(e.date)} · Cutoff {stamp(e.cutoff)} · Cash session{" "}
+        {dayLabel(e.session)} · Published {stamp(data.published_at)}
+      </div>
+      <div className={styles.controls} aria-label="Report layout">
+        {["Charts", "Tables", "Events"].map((x) => (
+          <button key={x} aria-pressed={view === x} onClick={() => setView(x)}>
+            {x}
+          </button>
+        ))}
+      </div>
+      {view === "Charts" && <Charts e={e} />}
+      {view === "Events" && (
+        <section className={styles.panel}>
+          <h3>Events that can change the view</h3>
+          <ol className={styles.events}>
+            {e.sections.events.map(({ cells, sources }, i) => (
+              <li key={i}>
+                <small>
+                  {cells[0]} · {cells[3]}
+                </small>
+                <strong>{cells[1]}</strong>
+                <p>
+                  {cells[2]} <Sources ids={sources} />
+                </p>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+      <div className={styles.trio}>
+        {[
+          ["Fact", e.fact],
+          ["Market expectation", e.expectation],
+          ["Inference", e.inference],
+        ].map(([k, v]) => (
+          <article key={k}>
+            <small>{k}</small>
+            <p>{v}</p>
+          </article>
+        ))}
+      </div>
+      <nav aria-label="Report sections" className={styles.nav}>
+        {keys.map((k) => (
+          <a key={k} href={"#review-" + k}>
+            {titles[k]}
+          </a>
+        ))}
+        <a href="#review-sources">Sources</a>
+      </nav>
+      {keys.map((k) =>
+        k === "sectors" ? (
+          <section className={styles.panel} key={k} id="review-sectors">
+            <h3>Sector map</h3>
+            <label>
+              Rating{" "}
+              <select
+                value={filter}
+                onChange={(ev) => setFilter(ev.target.value)}
+              >
+                {[
+                  "",
+                  "Strong Positive",
+                  "Positive",
+                  "Neutral",
+                  "Cautious",
+                  "Negative",
+                ].map((s) => (
+                  <option key={s} value={s}>
+                    {s || "All sectors"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {view === "Charts" ? (
+              <div className={styles.grid}>
+                {e.sections.sectors
+                  .filter((r) => !filter || r.cells[1] === filter)
+                  .map((r) => (
+                    <details key={r.cells[0]}>
+                      <summary>
+                        <b>{r.cells[0]}</b>{" "}
+                        <span className={tone(r.cells[1])}>{r.cells[1]}</span>
+                      </summary>
+                      <p>{r.cells[2]}</p>
+                      <p>
+                        <b>Risk</b> {r.cells[3]}
+                      </p>
+                      <p>
+                        {r.cells[4]} <Sources ids={r.sources} />
+                      </p>
+                    </details>
+                  ))}
+              </div>
+            ) : (
+              <Table
+                name="sector-details"
+                rows={e.sections.sectors.filter(
+                  (r) => !filter || r.cells[1] === filter,
+                )}
+                columns={data.columns.sectors}
+              />
+            )}
+            {filter &&
+              !e.sections.sectors.some((r) => r.cells[1] === filter) && (
+                <p>No sectors carry this rating.</p>
+              )}
+          </section>
+        ) : (
+          <Table
+            key={k}
+            name={k}
+            rows={e.sections[k]}
+            columns={data.columns[k]}
+          />
+        ),
+      )}
+      <section id="review-sources" className={styles.panel}>
+        <h3>Sources &amp; freshness</h3>
+        <ol>
+          {e.sources.map((s, i) => (
+            <li key={i} id={"review-source-" + (i + 1)}>
+              <a href={s.url} target="_blank" rel="noreferrer">
+                {s.publisher} · {s.title}
+              </a>{" "}
+              <small>{s.as_of}</small>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </>
+  );
+}
+export default function MarketReview() {
+  const [today, setToday] = useState(istToday),
+    [chosen, setChosen] = useState(""),
+    [history, setHistory] = useState(false);
+  const [query, setQuery] = useState(""),
+    [entries, setEntries] = useState<Entry[]>([]),
+    [matches, setMatches] = useState<Entry[]>([]);
+  const [detail, setDetail] = useState<Detail | null>(null),
+    [error, setError] = useState(""),
+    [loading, setLoading] = useState(true);
+  const [searchError, setSearchError] = useState(false),
+    [retry, setRetry] = useState(0);
+  const day = chosen || today,
+    base = URLs.dashboard.marketReviews();
+  useEffect(() => {
+    const read = () => {
+      const date = new URLSearchParams(location.search).get("date") || "";
+      setChosen(/^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "");
+    };
+    read();
+    window.addEventListener("popstate", read);
+    const timer = setInterval(() => {
+      setToday(istToday());
+      setRetry((n) => n + 1);
+    }, 60000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("popstate", read);
+    };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    const read = async () => {
+      const list = await apiService.get<Entry[]>(base, { cache: "no-store" });
+      if (!active) return;
+      setEntries(list);
+      const saved = list.some((r) => r.date === day)
+        ? await apiService.get<Detail>(base + "/" + day, { cache: "no-store" })
+        : null;
+      if (active) setDetail(saved);
+    };
+    read()
+      .catch(() => {
+        if (active) setError("Couldn’t load the market review. Please retry.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [base, day, retry]);
+  useEffect(() => {
+    let active = true;
+    setSearchError(false);
+    if (!query.trim()) {
+      setMatches(entries);
+      return;
+    }
+    setMatches([]);
+    const timer = setTimeout(() => {
+      apiService
+        .get<Entry[]>(base + "?q=" + encodeURIComponent(query.trim()), {
+          cache: "no-store",
+        })
+        .then((list) => {
+          if (active) setMatches(list);
+        })
+        .catch(() => {
+          if (active) setSearchError(true);
+        });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [query, entries, base]);
+  function choose(date: string) {
+    setChosen(date === today ? "" : date);
+    setHistory(false);
+    setError("");
+    const url = new URL(location.href);
+    url.searchParams.set("tab", "market-review");
+    if (date === today) url.searchParams.delete("date");
+    else url.searchParams.set("date", date);
+    window.history.pushState(window.history.state, "", url);
+  }
+  const previous = entries.find((r) => r.date < day),
+    next = entries.filter((r) => r.date > day).at(-1);
+  return (
+    <div className={styles.review}>
+      <header>
+        <h2>
+          {history
+            ? "Market review history"
+            : day === today
+              ? "Today’s Market Review"
+              : "Archived market review"}
+        </h2>
+        <div className={styles.controls}>
+          <button onClick={() => choose(today)}>Today</button>
+          <button
+            disabled={!previous}
+            onClick={() => previous && choose(previous.date)}
+          >
+            Previous
+          </button>
+          <button disabled={!next} onClick={() => next && choose(next.date)}>
+            Next
+          </button>
+          <button aria-pressed={history} onClick={() => setHistory(!history)}>
+            Report history
+          </button>
+          <label>
+            Edition{" "}
+            <input
+              type="date"
+              value={day}
+              max={today}
+              onChange={(ev) => ev.target.value && choose(ev.target.value)}
+            />
+          </label>
+        </div>
+      </header>
+      {error ? (
+        <p role="alert">
+          {error} <button onClick={() => setRetry((n) => n + 1)}>Retry</button>
+        </p>
+      ) : history ? (
+        <section className={styles.panel}>
+          <label>
+            Search saved reports{" "}
+            <input
+              value={query}
+              maxLength={100}
+              placeholder="Date, stock or theme"
+              onChange={(ev) => setQuery(ev.target.value)}
+            />
+          </label>
+          {searchError ? (
+            <p role="alert">
+              Couldn’t search reports. Change the query to retry.
+            </p>
+          ) : (
+            <ul>
+              {matches.map((r) => (
+                <li key={r.date}>
+                  <button onClick={() => choose(r.date)}>
+                    {dayLabel(r.date)}
+                  </button>{" "}
+                  <span className={tone(r.bias)}>{r.bias}</span> {r.character}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!loading && !matches.length && !searchError && (
+            <p>No matching editions.</p>
+          )}
+        </section>
+      ) : detail?.edition.date === day ? (
+        <Report key={day} data={detail} />
+      ) : loading ? (
+        <p role="status">Loading edition…</p>
+      ) : (
+        <section className={styles.panel}>
+          <h3>
+            {day === today
+              ? "Awaiting today’s edition"
+              : "No edition for this date"}
+          </h3>
+          <p>
+            {day === today
+              ? "Research starts at 06:00 IST. The report appears here after publication."
+              : dayLabel(day)}
+          </p>
+          <button onClick={() => setHistory(true)}>
+            View previous reports
+          </button>
+        </section>
+      )}
+    </div>
+  );
+}
