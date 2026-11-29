@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 
@@ -346,7 +347,7 @@ export function TrackedTradersTable({
         </div>
       </div>
       <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-        <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
           <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
             <tr>
               {sortHeader("trader", "Trader")}
@@ -428,7 +429,7 @@ export function TrackedTradersTable({
               })
             )}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
       {sortedTraders.length > TRACKED_TRADERS_PAGE_SIZE ? (
         <div className="flex items-center justify-end gap-3 text-sm text-slate-500">
@@ -465,7 +466,7 @@ export function ManualWalletsTable({
 }) {
   return (
     <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-      <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+      <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
         <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
           <tr>
             <th className="px-4 py-3">Wallet</th>
@@ -508,7 +509,7 @@ export function ManualWalletsTable({
             ))
           )}
         </tbody>
-      </table>
+      </SortableDataTable>
     </div>
   );
 }
@@ -561,7 +562,7 @@ export function TrackedAccountsTable({
   return (
     <div className="space-y-3">
       <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-        <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
           <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
             <tr>
               <th className="px-4 py-3">Tracked account</th>
@@ -798,7 +799,7 @@ export function TrackedAccountsTable({
               </td>
             </tr>
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
       {accounts.length > TRACKED_ACCOUNTS_PAGE_SIZE ? (
         <div className="flex flex-wrap items-center justify-end gap-3 text-sm text-slate-500">

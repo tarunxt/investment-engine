@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Info, RefreshCw } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -356,7 +357,7 @@ function Board({
               }
               tabIndex={0}
             >
-              <table className={tableStyle}>
+              <SortableDataTable className={tableStyle}>
                 <thead className="bg-slate-50 text-xs text-slate-600">
                   <tr>
                     {(view === "sources"
@@ -489,7 +490,7 @@ function Board({
                     );
                   })}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           </TabsContent>
         ))}

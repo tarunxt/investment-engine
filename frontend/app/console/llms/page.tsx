@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ReportRefreshButton } from '@/components/ui/report-refresh-button';
 import { apiService } from '@/services/api';
@@ -83,7 +84,7 @@ function LlmGroupCard({ group }: { group: LlmPerformanceGroup }) {
 
       <div className="space-y-6 p-5">
         <div tabIndex={0} role="region" aria-label={`${group.provider} / ${group.model} scan summary`} className="overflow-x-auto rounded-xl border border-slate-200 focus-visible:outline-2 focus-visible:outline-indigo-500">
-          <table className="min-w-[650px] w-full divide-y divide-slate-200 text-sm">
+          <SortableDataTable className="min-w-[650px] w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-3">Scan type</th>
@@ -106,7 +107,7 @@ function LlmGroupCard({ group }: { group: LlmPerformanceGroup }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
 
         {Object.entries(scansByType).map(([scanType, scans]) => (
@@ -116,7 +117,7 @@ function LlmGroupCard({ group }: { group: LlmPerformanceGroup }) {
               <p className="text-xs text-slate-500">Detailed scan rows for {group.provider} / {group.model}</p>
             </div>
             <div tabIndex={0} role="region" aria-label={`${group.provider} / ${group.model} ${scanType} scan details`} className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-indigo-500">
-              <table className="min-w-[1100px] divide-y divide-slate-200 text-sm">
+              <SortableDataTable className="min-w-[1100px] divide-y divide-slate-200 text-sm">
                 <thead className="bg-white text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="px-4 py-3">Job</th>
@@ -147,7 +148,7 @@ function LlmGroupCard({ group }: { group: LlmPerformanceGroup }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           </div>
         ))}

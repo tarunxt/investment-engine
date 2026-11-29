@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "./SortableDataTable";
 import React, { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown, { ExtraProps } from 'react-markdown';
 import type { Element } from 'hast';
@@ -257,9 +258,9 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                     // Tables
                     table: ({ children }) => (
                         <div className={`my-6 w-full overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 ${enableTableStyling ? '' : 'overflow-x-visible'}`}>
-                            <table className="w-full border-collapse text-sm">
+                            <SortableDataTable className="w-full border-collapse text-sm">
                                 {children}
-                            </table>
+                            </SortableDataTable>
                         </div>
                     ),
                     thead: ({ children }) => (
@@ -274,7 +275,7 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                         </tr>
                     ),
                     th: ({ children, ...props }) => {
-                        const headerText = String(children).trim();
+                        const headerText = String(React.isValidElement<{children?: React.ReactNode}>(children) && children.type === "button" ? React.Children.toArray(children.props.children)[0] : children).trim();
                         const isKnownHeader = stockParameters.some((parameter) => normalizeParameterName(parameter.parameter) === normalizeParameterName(headerText));
                         return (
                             <th

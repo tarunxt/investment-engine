@@ -1,13 +1,30 @@
 """Freeze all selected screener outputs in one publication and project each scorecard's inputs."""
 from . import board
-from .screener_inputs import selections
+from .screener_inputs import selections, swing_runs
 from .universe import publish_manifest
 
 
 async def publish_with_screeners(db, owner, workflow, body):
     installed = await board.read_board(db, owner)
     cards = list(dict.fromkeys([*board.CARDS, *installed["enabled"]]))
-    choices, outputs, _ = await selections(db, owner, "og", cards)
+    current = None
+    if body.workflow_swing_id is not None:
+        from fastapi import HTTPException
+        from sqlalchemy import select
+        from app.domains.auth.models import ActivityLog
+        from app.domains.runs.models import Run
+        from .workflow_screeners import BATCH, outputs as screen_outputs
+        marker = await db.scalar(select(ActivityLog.id).where(ActivityLog.action == BATCH,
+            ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id))
+        swing = await db.scalar(select(Run).where(Run.id == body.workflow_swing_id, Run.user_id == owner,
+            Run.auto_rebalance_sequence == workflow.sequence, Run.auto_rebalance_portfolio == "india"))
+        if not marker or not swing or not await swing_runs(db, owner, {swing.id}, usable=True):
+            raise HTTPException(409, "Stage 2 is waiting for this workflow's screeners.")
+        runs = await screen_outputs(db, owner, workflow.id)
+        if any(row["status"] not in ("partial", "completed") for row in runs.values()):
+            raise HTTPException(409, "All assigned screeners need usable results before merging.")
+        current = {"swing": swing.id, **{key: row["id"] for key, row in runs.items()}}
+    choices, outputs, _ = await selections(db, owner, "og", cards, workflow_outputs=current)
     jobs = sorted({job for run in outputs.get("swing", {}).values() for job in run["jobs"]})
     manifest = await publish_manifest(db, owner, workflow, body.model_copy(update={"swing_job_ids": jobs}))
     stocks = {s["listing"]: s for s in manifest["stocks"]}
@@ -29,6 +46,8 @@ async def publish_with_screeners(db, owner, workflow, body):
                 sources = stock.setdefault("screener_runs", [])
                 if key not in sources:
                     sources.append(key)
+    if current is not None:
+        manifest.update(workflow_swing_id=body.workflow_swing_id, workflow_screener_runs=current)
     manifest.update(stocks=[stocks[k] for k in sorted(stocks)], screener_inputs=choices, screener_runs=refs,
                     requested_swing_jobs=sorted(set(body.swing_job_ids)))
     return manifest

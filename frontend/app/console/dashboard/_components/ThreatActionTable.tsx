@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import Link from 'next/link';
 
 import { TradingViewSymbolLink } from '@/components/shared/TradingViewSymbolLink';
@@ -52,7 +53,7 @@ export function ThreatActionTable({
 
       {rows.length > 0 ? (
         <div className="overflow-x-auto">
-          <table className="min-w-full text-sm">
+          <SortableDataTable className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
               <tr>
                 <th className="px-6 py-4">Market</th>
@@ -118,7 +119,7 @@ export function ThreatActionTable({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       ) : (
         <div className="px-6 py-8 text-sm leading-7 text-slate-600">

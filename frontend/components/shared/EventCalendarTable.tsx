@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import React, { useState } from 'react';
 
@@ -489,7 +490,7 @@ export function EventCalendarTable({
       </CardHeader>
       <CardContent className="px-0">
         <div className="overflow-x-auto">
-          <table className="min-w-full text-left text-sm">
+          <SortableDataTable className="min-w-full text-left text-sm">
             <thead className="bg-slate-50/80">
               <tr>
                 {visibleColumns.map((column) => (
@@ -567,7 +568,7 @@ export function EventCalendarTable({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       </CardContent>
     </Card>

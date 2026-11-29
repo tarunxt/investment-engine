@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useEffect, useRef, useState } from 'react';
 import { Clock3, Loader2 } from 'lucide-react';
 import Link from 'next/link';
@@ -235,7 +236,7 @@ export function RecentJobsTable() {
         </p>
       ) : null}
       <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Recent jobs table">
-        <table className="min-w-full divide-y divide-gray-200 text-sm">
+        <SortableDataTable className="min-w-full divide-y divide-gray-200 text-sm">
           <thead className="bg-gray-50">
             <tr>
               <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
@@ -315,7 +316,7 @@ export function RecentJobsTable() {
                       <div className="space-y-2">
                         {runJobs.length > 0 ? (
                           <div className="overflow-x-auto rounded-md border border-gray-200">
-                            <table className="min-w-full text-xs">
+                            <SortableDataTable className="min-w-full text-xs">
                               <thead className="bg-gray-50 text-left uppercase tracking-wide text-gray-500">
                                 <tr>
                                   <th className="px-2 py-2 font-semibold">LLM</th>
@@ -426,7 +427,7 @@ export function RecentJobsTable() {
                                   );
                                 })}
                               </tbody>
-                            </table>
+                            </SortableDataTable>
                           </div>
                         ) : (
                           <span
@@ -489,7 +490,7 @@ export function RecentJobsTable() {
               })
             )}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
 
       <div className="flex items-center justify-between border-t border-gray-200 px-5 py-3">

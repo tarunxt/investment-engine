@@ -1,4 +1,5 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { deferBullpenDetail } from "./BullpenDeferredDetail";
 const BullpenRunHistoryContent = deferBullpenDetail(() => import("./BullpenRunHistoryContent").then(module => module.BullpenRunHistoryContent));
 const BullpenAutoRunBadgeRationaleDialog = deferBullpenDetail(() => import("./BullpenAutoRunBadgeRationaleDialog").then(module => module.BullpenAutoRunBadgeRationaleDialog));
@@ -1979,7 +1980,7 @@ export function BullpenPortfolioSnapshot({
             <div className="flex-1 overflow-auto px-6 py-5">
               {hasActivePositionsSnapshot ? (
                 verifiedClaimablePositions.length ? (
-                  <table className="min-w-full divide-y divide-slate-200 text-sm">
+                  <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
                     <tr>
                       {[
@@ -2024,7 +2025,7 @@ export function BullpenPortfolioSnapshot({
                       </tr>
                     ))}
                   </tbody>
-                  </table>
+                  </SortableDataTable>
                 ) : (
                   <p className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
                     No claimable Bullpen events are present in the current
@@ -2032,7 +2033,7 @@ export function BullpenPortfolioSnapshot({
                   </p>
                 )
               ) : claimableRows.length ? (
-                <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
                     <tr>{["S. No", "Market", "Outcome", "Side", "Amount", "Shares", "Price", "PnL", "Status", "Updated"].map((heading) => <th key={heading} className="px-4 py-3">{heading}</th>)}</tr>
                   </thead>
@@ -2052,7 +2053,7 @@ export function BullpenPortfolioSnapshot({
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortableDataTable>
               ) : (
                 <p className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
                   No claimable Bullpen activity is available while the wallet
@@ -2091,7 +2092,7 @@ export function BullpenPortfolioSnapshot({
             </div>
             <div className="flex-1 overflow-auto px-6 py-5">
               {popupRows.length ? (
-                <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
                     <tr>
                       {[
@@ -2178,7 +2179,7 @@ export function BullpenPortfolioSnapshot({
                       );
                     })}
                   </tbody>
-                </table>
+                </SortableDataTable>
               ) : (
                 <p className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
                   No active Bullpen positions are available.

@@ -467,6 +467,7 @@ class RunJobResponse(BaseModel):
 
 
 class RunResponse(BaseModel):
+    observed_cost_usd: float | None = None
     id: int
     prompt: str
     prompt_id: Optional[int] = None

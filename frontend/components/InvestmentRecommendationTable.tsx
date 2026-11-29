@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { parseActionLabel } from '@/lib/actionColorScheme';
 import { useMemo } from 'react';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
@@ -756,7 +757,7 @@ export function CanonicalRecommendationTable({canonicalTable}: {canonicalTable: 
         </div>
       ) : null}
       <div className="overflow-x-auto">
-	        <table className="min-w-max text-sm">
+	        <SortableDataTable className="min-w-max text-sm">
           <thead>
             <tr className="border-b border-gray-300 bg-gray-50">
               {canonicalTable.headers.map((header) => (
@@ -809,7 +810,7 @@ export function CanonicalRecommendationTable({canonicalTable}: {canonicalTable: 
 	              </tr>
 	            ))}
 	          </tbody>
-	        </table>
+	        </SortableDataTable>
       </div>
     </div>
   );

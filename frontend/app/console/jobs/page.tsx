@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ElementType } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -314,7 +315,7 @@ export default function JobsPage() {
 
       <div className="border border-gray-200 bg-white shadow-sm">
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200 text-sm">
+          <SortableDataTable className="min-w-full divide-y divide-gray-200 text-sm">
             <thead className="bg-gray-50">
               <tr>
                 <th className="w-[34%] px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
@@ -399,7 +400,7 @@ export default function JobsPage() {
                 })
               )}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
 
         {/* Footer: count + pagination */}

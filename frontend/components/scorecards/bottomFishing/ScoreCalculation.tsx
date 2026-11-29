@@ -1,3 +1,4 @@
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import {useRef} from "react";
 import {labels, type Row, type Output} from "./model";
 
@@ -35,8 +36,8 @@ export function ScoreCalculation({row,output}:{row:Row;output:Output}) {
         {row.financials.roce_period && <> · ROCE {row.financials.roce_period}</>}</p>}
       {row.financials?.source?.startsWith("https://www.screener.in/company/") &&
         <a className="text-indigo-700 underline" href={row.financials.source} target="_blank" rel="noreferrer">Financial statement source</a>}
-      <table className="my-3 w-full text-left text-sm"><thead><tr><th>Component</th><th>Factor formula</th><th>Weight</th><th>Points</th></tr></thead>
-        <tbody>{entries.map(([key,label])=><tr key={key} className="border-t"><th className="py-2">{label}</th><td>{formulas[key]}</td><td>{output.settings?.weights?.[key]??"—"}</td><td>{points[key]==null?"Missing":exact(points[key])}</td></tr>)}</tbody></table>
+      <SortableDataTable className="my-3 w-full text-left text-sm"><thead><tr><th>Component</th><th>Factor formula</th><th>Weight</th><th>Points</th></tr></thead>
+        <tbody>{entries.map(([key,label])=><tr key={key} className="border-t"><th className="py-2">{label}</th><td>{formulas[key]}</td><td>{output.settings?.weights?.[key]??"—"}</td><td>{points[key]==null?"Missing":exact(points[key])}</td></tr>)}</tbody></SortableDataTable>
       {row.score!=null && !missing.length && <strong>{terms.map(exact).join(" + ")} ≈ {row.score.toFixed(2)} / 100</strong>}
       {row.score!=null && missing.length>0 && <p>Saved total {row.score.toFixed(2)} / 100. Some component details are unavailable in this record.</p>}
       {row.score==null && <p>Incomplete · {row.reason}. {terms.length>0 && <>Available subtotal {exact(terms.reduce((a,b)=>a+b,0))} points.</>}</p>}

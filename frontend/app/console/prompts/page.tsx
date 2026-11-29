@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { DragEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
@@ -758,7 +759,7 @@ export default function PromptsPage() {
               </div>
 
               <div className="overflow-x-auto border border-gray-200">
-                <table className="min-w-full text-left text-sm">
+                <SortableDataTable className="min-w-full text-left text-sm">
                   <thead className="bg-gray-50 text-xs uppercase tracking-wider text-gray-500">
                     <tr>
                       <th className="px-4 py-3 font-semibold">Parameter</th>
@@ -786,7 +787,7 @@ export default function PromptsPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortableDataTable>
               </div>
             </div>
 

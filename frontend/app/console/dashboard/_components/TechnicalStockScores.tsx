@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { technicalReason } from "@/lib/technicalReason";
 
@@ -51,14 +52,14 @@ export function TechnicalStockScores({result,revision,onRecover,onRetryCommentar
       `${current.rows.length} expected · ${current.rows.length-unfilled} saved scores · ${unfilled} without a score`}</p>
     {recovery?.state&&<p role="status">Evidence recovery · {recovery.state}{recovery.next_retry&&" · next check "+at(recovery.next_retry)}</p>}
     {counts&&<p>20-session direction · Stage 2 #{revision??current.revision_id} · Output #{current.id} · {current.stage4_method==="v3"?"Validated for Stage 4":"Shadow evaluation · Stage 4 uses the legacy score"}</p>}
-    <div className="overflow-x-auto"><table className="w-full text-left"><thead className="bg-slate-100"><tr>
+    <div className="overflow-x-auto"><SortableDataTable className="w-full text-left"><thead className="bg-slate-100"><tr>
       {["Listing","Score /100","Coverage","Setup / entry","Reason"].map(k=><th key={k} className={cell}>{k}</th>)}</tr></thead>
       <tbody>{ordered.map(r=>{const v=lines(r);const previous=r.previous_close_score as {score:number;session:string}|undefined;const ready=r.readiness as {setup?:string;entry?:string}|undefined;
         return <tr key={r.listing}><th scope="row" className={cell}><TradingViewSymbolLink symbol={r.listing} /></th><td className={cell}><button type="button" className={link}
           aria-label={`Show calculation for ${r.listing}`} onClick={()=>setSelection(r)}>{fmt(r.score)} ↗</button>
           {previous&&<div>Last verified {fmt(previous.score)} /100 · {previous.session}</div>}</td>
           <td className={cell}>{typeof r.closing_pending==="string" ? `${r.closing_pending} closing data pending` : r.coverage}{v&&` · ${v.coverage_pct}%`}</td><td className={cell}>{ready?.setup??"—"} · {ready?.entry??"—"}</td>
-          <td className={cell}>{technicalReason(v?.reason||String(r.reason??v?.direction??"—"))}</td></tr>;})}</tbody></table></div>
+          <td className={cell}>{technicalReason(v?.reason||String(r.reason??v?.direction??"—"))}</td></tr>;})}</tbody></SortableDataTable></div>
     {onRecover&&(!counts||counts.provisional+counts.insufficient>0)&&<button className={link} disabled={busy} onClick={async()=>{
       setBusy(true);try{const next=await onRecover(current.id);setRecovered({from:result.id,data:next});setMessage(next.id===current.id?"No new verified evidence available.":`Showing recovered output #${next.id}.`);}catch(e){setMessage(String(e));}finally{setBusy(false);}
     }}>{busy?"Checking history…":"Recover missing evidence · no model call"}</button>}
@@ -74,9 +75,9 @@ export function TechnicalStockScores({result,revision,onRecover,onRetryCommentar
       {original&&<p>Original commentary from job #{original.job} refers to the earlier evidence revision.</p>}
       {data?.canonical_listing&&<p>Verified source alias for <TradingViewSymbolLink symbol={data.canonical_listing} />. <a href={data.identity_source} className={link}>Exchange identity record</a></p>}
       {data?<><p>{data.direction} · Cutoff {at(data.as_of)} · Decision session {data.session??"—"} · {data.vintage}{data.observed_at&&" · Evidence checked "+at(data.observed_at)}</p>
-        <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr>{["Factor","Score /100","Weight","Points from 50","Inputs"].map(k=><th key={k} className={cell}>{k}</th>)}</tr></thead>
+        <div className="overflow-x-auto"><SortableDataTable className="w-full text-left"><thead><tr>{["Factor","Score /100","Weight","Points from 50","Inputs"].map(k=><th key={k} className={cell}>{k}</th>)}</tr></thead>
         <tbody>{Object.entries(data.factors).map(([name,f])=><tr key={name}><th className={cell}>{name}</th><td className={cell}>{fmt(f.value)}</td><td className={cell}>{fmt(100*f.weight,0)}%</td>
-          <td className={cell}>{fmt(f.points,2)}</td><td className={cell}>{f.reason||Object.entries(f.inputs).map(([k,v])=>k.replaceAll("_"," ")+" = "+Number(v.toPrecision(6))).join(" · ")}</td></tr>)}</tbody></table></div>
+          <td className={cell}>{fmt(f.points,2)}</td><td className={cell}>{f.reason||Object.entries(f.inputs).map(([k,v])=>k.replaceAll("_"," ")+" = "+Number(v.toPrecision(6))).join(" · ")}</td></tr>)}</tbody></SortableDataTable></div>
         {selection.score!=null&&<p className="rounded-lg bg-sky-50 p-3 font-mono">50 {Object.values(data.factors).filter(f=>f.points!=null).map(f=>(f.points!<0?"− ":"+ ")+fmt(Math.abs(f.points!),3)).join(" ")} ≈ {fmt(selection.score)} /100</p>}
         <p>Factor coverage {data.coverage_pct}% · possible full score {data.range?.map(x=>fmt(x)).join("–")??"—"}</p>
         <p>{Object.entries(data.readiness).filter(([,v])=>v!=null).map(([k,v])=>k+" "+v).join(" · ")}</p>

@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw, X } from 'lucide-react';
 import { apiService } from '@/services/api';
@@ -203,7 +204,7 @@ function LlmCostHistoryModal({
             <p role="status" className="py-10 text-center text-sm text-gray-500">Cost history is unavailable. Close and reopen history to retry.</p>
           ) : activeTab === 'day-wise' ? (
             <>
-              <table className="min-w-full text-sm">
+              <SortableDataTable className="min-w-full text-sm">
                 <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                   <tr>
                     <th className="px-4 py-3">Date</th>
@@ -231,7 +232,7 @@ function LlmCostHistoryModal({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
               {history?.has_more_days ? (
                 <div className="mt-4 flex justify-center">
                   <button
@@ -247,7 +248,7 @@ function LlmCostHistoryModal({
             </>
           ) : (
             <>
-              <table className="min-w-full text-sm">
+              <SortableDataTable className="min-w-full text-sm">
                 <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                   <tr>
                     <th className="px-4 py-3">Timestamp</th>
@@ -278,7 +279,7 @@ function LlmCostHistoryModal({
                     </tr>
                   )}
                 </tbody>
-              </table>
+              </SortableDataTable>
               {history?.has_more_runs ? (
                 <div className="mt-4 flex justify-center">
                   <button
@@ -573,7 +574,7 @@ export default function ApisPage() {
             </button>
           </div>
         ) : null}
-        <table className="min-w-full text-sm">
+        <SortableDataTable className="min-w-full text-sm">
           <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
             <tr>
               <th className="px-4 py-3">API</th>
@@ -672,7 +673,7 @@ export default function ApisPage() {
               </tr>
             )}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
 
       <CombinedLlmCostChart

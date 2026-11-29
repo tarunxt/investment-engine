@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 
@@ -488,7 +489,7 @@ export function Bullpen008MetricTileDrilldownEnhancer() {
             <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div><strong>Could not load breakup.</strong> {state.error}</div></div>
           ) : (
             <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="min-w-[1180px] w-full text-sm">
+              <SortableDataTable className="min-w-[1180px] w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="w-12 px-4 py-3 text-center">#</th>
@@ -522,7 +523,7 @@ export function Bullpen008MetricTileDrilldownEnhancer() {
                     <tr><td colSpan={10} className="px-4 py-12 text-center text-slate-500">This tile currently has no underlying records. The zero/empty result is shown explicitly rather than opening the full-stage popup.</td></tr>
                   ) : null}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           )}
         </div>

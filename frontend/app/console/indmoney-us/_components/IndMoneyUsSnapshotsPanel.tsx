@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import {
   Activity,
   AlertTriangle,
@@ -401,7 +402,7 @@ function CompactHoldingsTable({
         <h3 className="text-sm font-semibold uppercase tracking-wider text-gray-500">{title}</h3>
       </div>
       <div className="overflow-x-auto p-5">
-        <table className="w-full text-sm">
+        <SortableDataTable className="w-full text-sm">
           <thead>
             <tr className="border-b border-gray-100 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">
               <SortableTableHeader
@@ -464,7 +465,7 @@ function CompactHoldingsTable({
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortableDataTable>
         {holdings.length === 0 ? (
           <p className="py-6 text-center text-sm text-gray-400">No holdings were parsed for this table.</p>
         ) : null}
@@ -484,7 +485,7 @@ function ReconciliationTable({ items }: { items: IndMoneyUsReconciliationItem[] 
         <p className="mt-2 text-sm text-gray-600">Snapshot and parsed totals are retained separately. Differences, including one cent, remain disclosed below.</p>
       </div>
       <div className="overflow-x-auto p-5">
-        <table className="w-full text-sm">
+        <SortableDataTable className="w-full text-sm">
           <thead>
             <tr className="border-b border-gray-100 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">
               <SortableTableHeader
@@ -529,7 +530,7 @@ function ReconciliationTable({ items }: { items: IndMoneyUsReconciliationItem[] 
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
     </div>
   );
@@ -546,7 +547,7 @@ function MarketIndicesTable({ indices }: { indices: IndMoneyUsMarketIndex[] }) {
         <p role="status" className="mt-2 text-sm text-gray-600">Market-context extraction: {indices.length ? `${indices.length} index rows extracted; coverage is not verified.` : 'Incomplete or unavailable.'}</p>
       </div>
       <div className="overflow-x-auto p-5">
-        <table className="w-full text-sm">
+        <SortableDataTable className="w-full text-sm">
           <thead>
             <tr className="border-b border-gray-100 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">
               <SortableTableHeader
@@ -589,7 +590,7 @@ function MarketIndicesTable({ indices }: { indices: IndMoneyUsMarketIndex[] }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortableDataTable>
         {indices.length === 0 ? (
           <p className="py-8 text-center text-sm text-gray-400">
             Market-context extraction is incomplete or unavailable. No index rows were extracted; this does not confirm that the source has no indices. Use the eye beside Paste snapshot to review the most recent paste.
@@ -744,7 +745,7 @@ export function IndMoneyUsSnapshotsPanel({
             </div>
 
             <div className="overflow-x-auto p-5">
-              <table className="w-full text-sm">
+              <SortableDataTable className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-gray-100 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">
                     <SortableTableHeader
@@ -840,7 +841,7 @@ export function IndMoneyUsSnapshotsPanel({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
               {selectedSnapshot.holdings.length === 0 ? (
                 <p className="py-8 text-center text-sm text-gray-400">No holdings were parsed for this snapshot.</p>
               ) : null}

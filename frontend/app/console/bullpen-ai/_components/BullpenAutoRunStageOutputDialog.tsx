@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import {
   createContext,
   useContext,
@@ -670,7 +671,7 @@ function KeyValueTable({
 }) {
   return (
     <div className={`overflow-hidden rounded-2xl border ${nested ? "border-slate-200" : "border-slate-200 bg-white"}`}>
-      <table className="min-w-full divide-y divide-slate-200 text-sm">
+      <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
         <thead className="bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
           <tr>
             <th className="w-52 px-4 py-3">Field</th>
@@ -697,7 +698,7 @@ function KeyValueTable({
             </tr>
           ))}
         </tbody>
-      </table>
+      </SortableDataTable>
     </div>
   );
 }
@@ -1580,7 +1581,7 @@ function SummaryTable({
         </p>
       </div>
       <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-slate-200 text-sm">
+        <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
           <thead className="bg-white text-left text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500">
             <tr>
               {columns.map((column) => (
@@ -1636,7 +1637,7 @@ function SummaryTable({
               );
             })}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
     </div>
   );

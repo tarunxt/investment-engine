@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { Fragment, useState } from "react";
 import {
   AlertTriangle,
@@ -734,7 +735,7 @@ export function BullpenAiAutoLiveDecisionsPanel({
         <CardContent>
           {visibleRows.length > 0 ? (
             <div className="overflow-x-auto rounded-[28px] border border-slate-200">
-              <table className="min-w-[1800px] w-full border-collapse">
+              <SortableDataTable className="min-w-[1800px] w-full border-collapse">
                 <thead className="bg-slate-50/80">
                   <tr className="border-b border-slate-200 text-left">
                     {[
@@ -849,7 +850,7 @@ export function BullpenAiAutoLiveDecisionsPanel({
                     );
                   })}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           ) : (
             <div className="rounded-[28px] border border-dashed border-slate-200 bg-slate-50/80 px-5 py-10 text-sm text-slate-500">

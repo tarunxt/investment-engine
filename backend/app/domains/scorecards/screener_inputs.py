@@ -79,7 +79,8 @@ async def swing_runs(db, owner, ids=None, usable=False):
 async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False):
     query = select(ActivityLog.id, ActivityLog.created_at, ActivityLog.details, ActivityLog.action).where(ActivityLog.user_id == owner)
     if source == "bottom":
-        query = query.where(ActivityLog.action.in_((store.LIVE, store.REVIEW, store.CYCLE)))
+        query = query.where(or_(ActivityLog.action.in_((store.LIVE, store.REVIEW, store.CYCLE)),
+                                (ActivityLog.action == FINISHED) & (ActivityLog.resource_type == "bottom")))
     else:
         query = query.where(ActivityLog.resource_type == source, ActivityLog.action.in_(("screeners.run.pending", "screeners.run.running", FINISHED)))
     if ids is not None:
@@ -94,7 +95,7 @@ async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False)
         for record in page:
             data = json.loads(record.details)
             state = data.get("state", data)
-            if source == "bottom":
+            if source == "bottom" and record.action != FINISHED:
                 report = state.get("original_results")
                 if record.action == store.CYCLE and not any(s.get("at") == state.get("at") for s in state.get("scans", [])):
                     continue
@@ -194,15 +195,17 @@ async def source_outputs(db, owner, source, ids):
     return {r["id"]: dict(rows=r["rows"], jobs=[]) for r in await log_runs(db, owner, source, ids, contents=True) if r["status"] in USABLE}
 
 
-async def selections(db, owner, strategy, cards, *, live_bottom=False):
+async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_outputs=None):
     _, library = await read_library(db, owner)
-    assigned = library["assigned"][strategy]
+    assigned = list(workflow_outputs) if workflow_outputs is not None else library["assigned"][strategy]
     saved = {card:(await store.latest(db, owner, preference_key(strategy, card), {}))[1] for card in cards}
     choices = {card:{} for card in cards}
     outputs = {}
     for source in assigned:
         defaults = []
-        if any(source not in prefs for prefs in saved.values()) and not (live_bottom and source == "bottom"):
+        if workflow_outputs is not None:
+            defaults = [workflow_outputs[source]]
+        elif any(source not in prefs for prefs in saved.values()) and not (live_bottom and source == "bottom"):
             defaults = [r["id"] for r in await history(db, owner, source, usable=True) if r["status"] in USABLE][:1]
         for card in cards:
             choices[card][source] = saved[card].get(source, defaults)

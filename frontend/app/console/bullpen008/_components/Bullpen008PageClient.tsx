@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -670,7 +671,7 @@ export function Bullpen008PageClient() {
           </CardHeader>
           <CardContent>
             <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="min-w-full text-sm">
+              <SortableDataTable className="min-w-full text-sm">
                 <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                   <tr><th className="px-4 py-3">Market</th><th className="px-4 py-3">Side</th><th className="px-4 py-3 text-right">Cost basis</th><th className="px-4 py-3 text-right">Current value</th><th className="px-4 py-3">State</th></tr>
                 </thead>
@@ -685,7 +686,7 @@ export function Bullpen008PageClient() {
                   ))}
                   {positions.length === 0 ? <tr><td colSpan={5} className="px-4 py-10 text-center text-slate-500">{positionsKnown ? "No positions in the saved run snapshot." : "Wallet positions unavailable — no snapshot was captured."}</td></tr> : null}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           </CardContent>
         </Card>
@@ -827,12 +828,12 @@ export function Bullpen008PageClient() {
           </CardHeader>
           <CardContent>
             <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="min-w-[760px] text-xs">
+              <SortableDataTable className="min-w-[760px] text-xs">
                 <thead className="bg-slate-50 text-left uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">Market</th><th className="px-3 py-2">Tier</th><th className="px-3 py-2 text-right">Raw</th><th className="px-3 py-2 text-right">Haircut</th><th className="px-3 py-2 text-right">Conservative edge</th><th className="px-3 py-2 text-right">Reward/loss</th><th className="px-3 py-2">Evidence</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {portfolioAllocations.slice(0, 12).map((row, index) => <tr key={String(row.market_id ?? index)}><td className="max-w-xs px-3 py-2 font-medium"><span className="line-clamp-2">{String(row.question ?? row.market_id)}</span></td><td className="px-3 py-2">{formatLabel(String(row.risk_tier ?? "standard_objective"))}</td><td className="px-3 py-2 text-right">{row.raw_llm_probability == null ? "—" : `${Number(row.raw_llm_probability).toFixed(1)}%`}</td><td className="px-3 py-2 text-right">{row.uncertainty_haircut_pp == null ? "—" : `${Number(row.uncertainty_haircut_pp).toFixed(1)} pp`}</td><td className="px-3 py-2 text-right">{row.conservative_edge_pp == null ? "—" : `${Number(row.conservative_edge_pp).toFixed(1)} pp`}</td><td className="px-3 py-2 text-right">{row.reward_to_loss_ratio == null ? "—" : Number(row.reward_to_loss_ratio).toFixed(3)}</td><td className="px-3 py-2">{asRecord(row.evidence_validation).evidence_complete ? "Fresh / complete" : "Blocked"}</td></tr>)}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           </CardContent>
         </Card>
@@ -881,7 +882,7 @@ export function Bullpen008PageClient() {
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto rounded-2xl border border-slate-200">
-            <table className="min-w-[1120px] text-sm">
+            <SortableDataTable className="min-w-[1120px] text-sm">
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-4 py-3">Event</th>
@@ -926,7 +927,7 @@ export function Bullpen008PageClient() {
                   </tr>
                 ) : null}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
         </CardContent>
       </Card>
@@ -938,13 +939,13 @@ export function Bullpen008PageClient() {
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto rounded-2xl border border-slate-200">
-            <table className="min-w-[760px] text-sm">
+            <SortableDataTable className="min-w-[760px] text-sm">
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-3">Market</th><th className="px-4 py-3">Side</th><th className="px-4 py-3">Breach</th><th className="px-4 py-3 text-right">LLM odds</th><th className="px-4 py-3 text-right">Actual odds</th><th className="px-4 py-3">Source</th><th className="px-4 py-3">State</th></tr></thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {(bootstrap?.alerts ?? []).map((alert) => <tr key={alert.id}><td className="px-4 py-3 font-medium text-slate-900">{String(alert.payload.question ?? alert.market_id)}</td><td className="px-4 py-3 font-semibold">{alert.side}</td><td className="px-4 py-3 capitalize">{alert.breach_type}</td><td className="px-4 py-3 text-right tabular-nums">{alert.llm_odds == null ? "—" : `${alert.llm_odds.toFixed(2)}%`}</td><td className="px-4 py-3 text-right tabular-nums">{alert.actual_odds == null ? "—" : `${alert.actual_odds.toFixed(2)}%`}</td><td className="px-4 py-3">{alert.source.replaceAll("_", " ")}</td><td className="px-4 py-3">{alert.recovered_at ? "Recovered" : "Active"}</td></tr>)}
                 {(bootstrap?.alerts.length ?? 0) === 0 ? <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">{monitoringOmitted ? "Warning episodes are not included while a run is active." : "No Bullpen 008 warning episodes."}</td></tr> : null}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
         </CardContent>
       </Card>
@@ -956,14 +957,14 @@ export function Bullpen008PageClient() {
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto rounded-2xl border border-slate-200">
-            <table className="min-w-full text-sm">
+            <SortableDataTable className="min-w-full text-sm">
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-3">Run</th><th className="px-4 py-3">Source</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Started</th><th className="px-4 py-3">Summary</th></tr></thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {latestRun ? <tr><td className="px-4 py-3"><Link className="font-semibold text-sky-700 hover:text-sky-900" href={URLs.routes.console.bullpen008RunDetail(latestRun.id)}>{latestRun.id}</Link></td><td className="px-4 py-3">Bullpen 008</td><td className="px-4 py-3 capitalize">{latestRun.status}</td><td className="px-4 py-3 whitespace-nowrap">{formatApiTimestamp(latestRun.started_at)}</td><td className="max-w-lg px-4 py-3 text-slate-600">{latestRun.summary}</td></tr> : null}
                 {(bootstrap?.inherited_runs ?? []).slice(0, 5).map((run) => <tr key={run.id} className="bg-slate-50/50"><td className="px-4 py-3 font-mono text-xs text-slate-600">{run.id}</td><td className="px-4 py-3"><span className="rounded-full border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-600">Inherited from Bullpen 007</span></td><td className="px-4 py-3 capitalize">{run.status}</td><td className="px-4 py-3 whitespace-nowrap">{formatApiTimestamp(run.started_at)}</td><td className="max-w-lg px-4 py-3 text-slate-600">{run.summary}</td></tr>)}
                 {!latestRun && (bootstrap?.inherited_runs.length ?? 0) === 0 ? <tr><td colSpan={5} className="px-4 py-10 text-center text-slate-500">No Bullpen runs are available yet.</td></tr> : null}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
         </CardContent>
       </Card>

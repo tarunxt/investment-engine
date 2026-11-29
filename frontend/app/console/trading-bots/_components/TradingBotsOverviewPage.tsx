@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import Link from "next/link";
 import { UniversalPolymarketScan } from "./UniversalPolymarketScan";
 import { startTransition, useEffect, useRef, useState } from "react";
@@ -992,7 +993,7 @@ export function TradingBotsOverviewPage() {
                   : "Unavailable values remain —. Totals reflect only the bot sources that have loaded."}
               </p>
               <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
-                <table className="w-full text-left text-sm">
+                <SortableDataTable className="w-full text-left text-sm">
                   <thead className="bg-slate-50 text-slate-600 dark:bg-slate-900 dark:text-slate-300">
                     <tr>
                       <th scope="col" className="px-3 py-2">Metric</th>
@@ -1012,7 +1013,7 @@ export function TradingBotsOverviewPage() {
                       );
                     })}
                   </tbody>
-                </table>
+                </SortableDataTable>
               </div>
               {section.id === "exposure" ? (
                 <Button variant="link" size="sm" onClick={() => {

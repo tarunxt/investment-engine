@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { Fragment, useId, useRef, useState } from "react";
 
 type EvidenceSource = {
@@ -52,7 +53,7 @@ export function InputEvidenceRows({ candidates, selectedIds, loading, error, onT
     return next;
   });
   const renderTable = (sources: EvidenceSource[], caption: string) => <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white" tabIndex={0} role="region" aria-label={`${caption} source table`}>
-    <table className="w-full min-w-[700px] text-left text-sm">
+    <SortableDataTable className="w-full min-w-[700px] text-left text-sm">
       <caption className="sr-only">{caption}</caption>
       <thead className="bg-slate-100 text-xs font-semibold text-slate-600"><tr>{["Input", "Selected", "Timestamp / reservation", "State", "Cost"].map(label => <th key={label} scope="col" className="px-3 py-2">{label}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-200">{sources.map(source => <Fragment key={source.id}>
@@ -67,13 +68,13 @@ export function InputEvidenceRows({ candidates, selectedIds, loading, error, onT
           <td className="whitespace-nowrap px-3 py-3 text-slate-600">{cost(source)}</td>
         </tr>
         {expanded.has(source.id) ? <tr id={`${id}-${source.id}-details`}><td colSpan={5} className="bg-slate-50 px-3 py-2">
-          <table className="w-full min-w-[760px] text-left text-sm"><caption className="sr-only">{sourceName(source)} details</caption>
+          <SortableDataTable className="w-full min-w-[760px] text-left text-sm"><caption className="sr-only">{sourceName(source)} details</caption>
             <thead className="text-xs font-semibold text-slate-500"><tr>{["Select", "Job", "Timestamp", "Status", "Market", "LLM / Source", "Cost (INR)", "Error"].map(label => <th key={label} scope="col" className="px-2 py-2">{label}</th>)}</tr></thead>
             <tbody><tr className="align-top text-slate-700"><td className="px-2 py-2"><input type="checkbox" checked={selectedIds.has(source.id)} onChange={() => onToggle(source.id)} aria-label={`Select ${source.label}`} /></td><td className="px-2 py-2">{source.jobNo}</td><td className="px-2 py-2">{timestamp(source)}</td><td className="px-2 py-2">{source.status}</td><td className="px-2 py-2">{marketName(source)}</td><td className="px-2 py-2">{source.label}</td><td className="px-2 py-2">{cost(source)}</td><td className="px-2 py-2 text-xs text-red-800">{source.error || "—"}</td></tr></tbody>
-          </table>
+          </SortableDataTable>
         </td></tr> : null}
       </Fragment>)}</tbody>
-    </table>
+    </SortableDataTable>
   </div>;
   const selected = candidates.filter(source => selectedIds.has(source.id));
   const excluded = candidates.filter(source => !selectedIds.has(source.id));

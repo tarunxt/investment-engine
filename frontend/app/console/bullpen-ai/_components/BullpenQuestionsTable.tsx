@@ -1,4 +1,5 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { deferBullpenDetail } from "./BullpenDeferredDetail";
 const BullpenLlmBreakdownDialog = deferBullpenDetail(() => import("./BullpenLlmBreakdownDialog").then(module => module.BullpenLlmBreakdownDialog));
 const BullpenInvestmentMathDialog = deferBullpenDetail(() => import("./BullpenInvestmentMathDialog").then(module => module.BullpenInvestmentMathDialog));
@@ -1317,7 +1318,7 @@ export function BullpenQuestionsTable({
         {headerContent ? <div className="mt-3">{headerContent}</div> : null}
       </div>
       <div ref={horizontalScrollContainerRef} className="overflow-x-auto">
-        <table
+        <SortableDataTable
           className="min-w-full table-fixed divide-y divide-slate-200 text-sm"
           suppressHydrationWarning
           style={{ width: tableWidth }}
@@ -1509,7 +1510,7 @@ export function BullpenQuestionsTable({
               </tr>
             )}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
       {breakdownQuestion ? (
         <BullpenLlmBreakdownDialog

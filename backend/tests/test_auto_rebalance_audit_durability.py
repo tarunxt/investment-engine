@@ -877,3 +877,23 @@ async def test_final_capture_validates_revisions_and_preserves_first_snapshot(au
     changed = {**payload,'rows':[{'exchange':'NSE','symbol':'BEL','score':3,'action':'Buy New'}]}
     replay = await write(audit_db,'actionables','completed',summary={'frozen_final':changed})
     assert replay.summary['frozen_final'] == first.summary['frozen_final'] == payload
+
+@pytest.mark.anyio
+async def test_live_cost_adds_finished_attempts_only_to_unpriced_jobs(audit_db):
+    async with audit_db.sessions() as db:
+        run = Run(user_id=7, prompt="score", prompt_preview="score", status=JobStatus.PROCESSING,
+                  auto_rebalance_portfolio="india", auto_rebalance_sequence=42)
+        for index, price in enumerate((0.05, None)):
+            job = Job(user_id=7, provider="test", model="selected", prompt="score", estimated_cost=price,
+                      status=JobStatus.COMPLETED if price else JobStatus.PROCESSING)
+            db.add_all([job, RunJob(run=run, job=job)])
+            await db.flush()
+            db.add(ApiUsageAttemptEvent(event_id=f"live-event-{index}", attempt_id=f"live-attempt-{index}",
+                user_id=7, job_id=job.id, actual_provider="test", requested_provider="test", status="success",
+                event_kind="finished", phase="request", started_at=START, finished_at=FINISH,
+                instrumentation_scope="synthetic", tariff_estimated_cost_usd=0.02))
+        await db.commit()
+        run_id = run.id
+    async with audit_db.sessions() as db:
+        live = await routes.get_run(run_id, db, OWNER)
+        assert live.observed_cost_usd == pytest.approx(0.07)

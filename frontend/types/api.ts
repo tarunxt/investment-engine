@@ -1000,6 +1000,7 @@ export interface RunListJobLinkResponse {
 }
 
 export interface RunResponse {
+  observed_cost_usd?: number | null;
   id: number;
   prompt: string;
   prompt_id: number | null;

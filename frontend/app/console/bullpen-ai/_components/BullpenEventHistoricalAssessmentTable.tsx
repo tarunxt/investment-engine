@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { Eye, EyeOff, Maximize2, Minimize2 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 
@@ -336,7 +337,7 @@ export function BullpenEventHistoricalAssessmentTable({
 
       {groups.length > 0 ? (
         <div className="overflow-x-auto">
-          <table className="min-w-[1180px] divide-y divide-slate-200 text-sm">
+          <SortableDataTable className="min-w-[1180px] divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-3">Provider</th>
@@ -357,7 +358,7 @@ export function BullpenEventHistoricalAssessmentTable({
                 />
               ))}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       ) : (
         <div className="px-4 py-6 text-sm text-slate-600">

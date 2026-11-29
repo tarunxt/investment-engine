@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { AlertTriangle } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -52,7 +53,7 @@ export function PendingConfirmationsTable({
       ) : null}
 
       <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-        <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+        <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
           <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
             <tr>
               <th className="px-4 py-3">Trader</th>
@@ -126,7 +127,7 @@ export function PendingConfirmationsTable({
               );
             })}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
 
       {!showAll ? (

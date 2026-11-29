@@ -89,6 +89,7 @@ function harness({ boardOverride, analysisOnly = false, formulaScore = 0, interc
   const cancel = { current: false };
   const pause = { current: false };
   const apiService = {
+    post: async () => ({}),
     updateAutoRebalanceStage: async (portfolio, sequence, stage, payload) => {
       const args = { portfolio, sequence, stage, payload: structuredClone(payload) };
       auditWrites.push(args);
@@ -164,7 +165,7 @@ function harness({ boardOverride, analysisOnly = false, formulaScore = 0, interc
       id, status: "completed",
       run_jobs: stage === "swing" ? [{ job_id: id, job: { id, status: "completed", response: "Saved Swing output" } }] : [],
     }),
-    retryWorkflowRead: (read) => read(),
+    screenerApi: () => "/screeners", retryWorkflowRead: (read) => read(),
     swingPrompts, getSwingTradeDefaultExportSheetName: () => "existing sheet",
     getLatestMatchingRebalanceRuns: runs => runs,
     getSelectedStageRunIds: () => [], selectStageRunInputs: () => [], deduplicateStageRunInputs: runs => runs,

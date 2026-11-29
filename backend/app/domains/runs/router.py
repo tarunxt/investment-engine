@@ -1207,6 +1207,21 @@ async def get_run(
     if not run:
         raise HTTPException(404, detail="Run not found")
     await reconcile_swing(db, run)
+    if run.auto_rebalance_portfolio and run.status in (JobStatus.PENDING, JobStatus.PROCESSING):
+        from app.domains.api_usage.coverage import summarize_attempt_coverage
+        from app.domains.api_usage.models import ApiUsageAttemptEvent as Event
+        jobs = [link.job for link in run.run_jobs if link.job]
+        # Prefer the job total when settled. Price reported attempts only for jobs
+        # without a total, so polling across batch completions never counts both.
+        costs = [job.estimated_cost for job in jobs if job.estimated_cost is not None]
+        outstanding = [job.id for job in jobs if job.estimated_cost is None]
+        if outstanding:
+            events = await db.scalars(select(Event).where(Event.user_id == current_user.id,
+                Event.job_id.in_(outstanding)).order_by(Event.started_at, Event.event_id).limit(1024))
+            summary = summarize_attempt_coverage(events.all(), max_event_rows=1024)["summary"]
+            costs.extend(value for value in (summary["known_token_estimate_subtotal_usd"],
+                         summary["known_tool_estimate_subtotal_usd"]) if value is not None)
+        run.observed_cost_usd = sum(costs) if costs else None
     return run
 
 

@@ -1,4 +1,5 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { parseActionLabel } from '@/lib/actionColorScheme';
 import type { VerifiedUsListing } from "@/lib/usSecurityIdentity";
@@ -833,7 +834,7 @@ function SwingJobOutputsStage({ count, meta, outputs }: { count: number; meta: {
         {outputs.length ? outputs.map((output, index) => (
           <section key={output.key} aria-label={`${output.model} ${index + 1} Job #${output.jobId} output`} className="border-b border-slate-300 last:border-b-0">
             <JobOutputHeading output={output} index={index} />
-            <table className="w-full border-collapse">
+            <SortableDataTable className="w-full border-collapse">
               <thead className="bg-slate-100 text-left text-xs uppercase tracking-wide text-slate-600">
                 <tr><th className="px-4 py-2.5 font-semibold">Stock Symbol</th></tr>
               </thead>
@@ -844,7 +845,7 @@ function SwingJobOutputsStage({ count, meta, outputs }: { count: number; meta: {
                   <tr><td className="px-4 py-5 text-sm text-slate-500">{stockOutputMessage(output.state)} · {output.status}</td></tr>
                 )}
               </tbody>
-            </table>
+            </SortableDataTable>
           </section>
         )) : <EmptyStage />}
       </div>
@@ -857,7 +858,7 @@ function RebalanceJobOutputsStage({ count, meta, stocks, outputs, warnings }: { 
     <article className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm">
       <StageHeader title="Rebalance Scan" count={count} meta={meta} /><p className="px-4 py-2 text-xs">All saved holdings and selected Swing candidates. Missing analysis is display-only: no score, allocation or executable order is invented. Listings remain separate; same-symbol venues are associations only, not shared quote sources.</p>{warnings.map(warning => <p key={warning} role="status" className="px-4 py-1 text-xs text-amber-900">{warning}</p>)}
       <div role="region" aria-label="Rebalance job outputs, scroll to inspect" tabIndex={0} className="max-h-[min(58vh,36rem)] min-h-0 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-blue-700">
-        <table className="w-full min-w-max border-collapse">
+        <SortableDataTable className="w-full min-w-max border-collapse">
           <thead className="sticky top-0 z-10 bg-slate-100 text-left text-xs uppercase tracking-wide text-slate-600">
             <tr>
               <th className="px-4 py-3 font-semibold">Stock Symbol</th>
@@ -880,14 +881,14 @@ function RebalanceJobOutputsStage({ count, meta, stocks, outputs, warnings }: { 
               </tr>
             )) : <EmptyTableRow colSpan={Math.max(1, outputs.length + 1)} />}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
     </article>
   );
 }
 
 function SummaryStage({ title, count, meta, toolbar, children }: { title: string; count: number; meta: { models: string; timestamp: string } | null; toolbar?: ReactNode; children: ReactNode }) {
-  return <article className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm"><StageHeader title={title} count={count} meta={meta} />{toolbar}<div role="region" aria-label={title + " table, scroll to inspect"} tabIndex={0} className="max-h-[min(58vh,36rem)] min-h-0 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-blue-700"><table className="w-full min-w-max border-collapse">{children}</table></div></article>;
+  return <article className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm"><StageHeader title={title} count={count} meta={meta} />{toolbar}<div role="region" aria-label={title + " table, scroll to inspect"} tabIndex={0} className="max-h-[min(58vh,36rem)] min-h-0 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-blue-700"><SortableDataTable className="w-full min-w-max border-collapse">{children}</SortableDataTable></div></article>;
 }
 
 function BuyThresholdEditor({

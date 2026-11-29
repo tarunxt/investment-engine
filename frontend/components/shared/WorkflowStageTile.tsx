@@ -368,7 +368,7 @@ export function StageStatusIcon({ info }: { info: StageInfo }) {
     <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> (Running)
   </span>;
   const recovering=info.published?.technical_recovery?.state;
-  if(recovering==="scheduled"||recovering==="recovering") return <span className="ml-1 text-xs">⏳ Recovering evidence</span>;
+  if(recovering==="scheduled"||recovering==="recovering") return <span className="ml-1 text-xs" title="Model work has settled. The evidence worker is retrying missing market inputs for the technical scores.">⏳ Recovering evidence</span>;
   const pair=info.published?.pair_counts;
   if (pair && info.published?.run_id==null && outcome!=="queued" && pair.judged<pair.expected) {
     const phase=info.published?.recovery?.phase;
@@ -420,6 +420,7 @@ function stageErrorRows(info: StageInfo): StageTileRow[] {
 
 export function getLlmStageTileRows(info: StageInfo, now: number, stage?: WorkflowStageKey): StageTileRow[] {
   const cost = formatRebalanceCost(info);
+  const running = getStageOutcome(info) === "running";
   const pairs=info.published?.pair_counts;
   const tech=info.published?.technical_counts;
   const work=info.published?.technical_recovery;
@@ -430,7 +431,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       ...(info.published.leading_factor ? [{label:"Leading blocker",value:info.published.leading_factor+" · "+info.published.affected+" listings"}] : []),
     ] : []),
     { label: evidenceOnly ? "Last evidence update" : "Last Scan", value: formatCompactStageTime(info.completedAt ?? info.startedAt) },
-    ...(evidenceOnly ? [{ label:"Model jobs",value:"0 · evidence only" }] : [{ label: "LLMs Used", value: formatLlmCompletion(info) }]),
+    ...(evidenceOnly ? [{ label:"Model jobs",value:"0 · evidence only" }] : [{ label: stage === "pairwise" ? "Model batches" : "LLMs Used", value: formatLlmCompletion(info) }]),
     ...(info.published ? [
       {label:"Available output",value:`#${info.published.output_id} · ${info.published.run_id ? "run #"+info.published.run_id : "evidence only"}`},
       {label:"Recorded execution",value:evidenceOnly ? "Evidence only" : `${info.lastRunId ? "#"+info.lastRunId+" · " : ""}${info.runStatus || info.state}`},
@@ -489,8 +490,8 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       Object.entries(info.published.phase_seconds ?? {}).map(([phase,seconds])=>
         `${({sources:"Evidence collection",model:"Initial model calls",retry:"Retry calls"} as Record<string,string>)[phase]} ${seconds}s`
       ).join(" · ") || "Unavailable for this output",detail:"Model times are summed across calls and may overlap across jobs."}] : []),
-    ...(!evidenceOnly ? [{ label: "Duration", value: formatDuration(info.startedAt, info.endedAt, now) ?? "n/a" }] : []),
-    { label: "Cost incurred", value: evidenceOnly ? "₹0.00 · evidence only" : cost === "Usage unavailable" && getStageOutcome(info) === "running" ? "Task running" : cost },
+    ...(!evidenceOnly ? [{ label: "Duration", value: formatDuration(info.startedAt, info.endedAt ?? (running ? null : info.completedAt), running ? now : 0) ?? "n/a" }] : []),
+    { label: "Cost incurred", value: evidenceOnly ? "₹0.00 · evidence only" : running ? (cost === "Usage unavailable" ? "Awaiting token usage" : cost) + " · still running" : cost },
     ...(pairs && info.published?.recovery?.error ? [{label:"Judgment blocker",value:info.published.recovery.error}] : []),
     ...(pairs && pairs.ready<pairs.listings && !getTileErrorDetail(info.error)
       ? [{label:"Coverage issue",value:`${pairs.eligible-pairs.judged} ready · ${pairs.one_missing+pairs.both_missing} blocked · ${pairs.judged} judged`,detail:info.published?.recovery?.error ?? "Open Scorecard controls for the missing listings."}]
