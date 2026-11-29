@@ -41,3 +41,20 @@ def test_200_distinct_sessions_and_dma_equality():
     assert (
         result["technical"] == "Above both" and result["technical_asof"] == "2026-01-01"
     )
+
+
+def test_distribution_recovery_reads_and_worker(monkeypatch):
+    from app.core.recovery import DISTRIBUTION_TASK, RecoveryBlocked, recovery_http_allowed, require_task_allowed
+    from app.domains.dashboard.tasks import collect_distribution_evidence, capture_daily_dashboard_portfolios
+    import pytest
+
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    assert collect_distribution_evidence.name == DISTRIBUTION_TASK
+    require_task_allowed(collect_distribution_evidence.name)
+    with pytest.raises(RecoveryBlocked):
+        require_task_allowed(capture_daily_dashboard_portfolios.name)
+    for market in ("india", "us"):
+        path = f"/dashboard/distributions/{market}"
+        assert recovery_http_allowed("GET", path)
+        assert not recovery_http_allowed("POST", path)
+    assert not recovery_http_allowed("GET", "/dashboard/distributions/all")
