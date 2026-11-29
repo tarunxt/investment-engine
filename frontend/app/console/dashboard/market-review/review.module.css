@@ -1,0 +1,255 @@
+.review {
+  color: #193341;
+  background: #f3f8f7;
+  border: 1px solid #d5e3df;
+  border-radius: 1rem;
+  padding: clamp(0.8rem, 2vw, 1.6rem);
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.review h2 {
+  font-size: 1.55rem;
+  font-weight: 700;
+}
+.review h3 {
+  font-size: 1.12rem;
+  font-weight: 650;
+  margin-bottom: 0.45rem;
+}
+.review small,
+.meta {
+  font-size: 0.82rem;
+  color: #536875;
+}
+.review button,
+.review input,
+.review select {
+  border: 1px solid #bacfc9;
+  border-radius: 0.45rem;
+  background: white;
+  padding: 0.4rem 0.7rem;
+  color: #245950;
+}
+.review button {
+  cursor: pointer;
+}
+.review button:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+.review button[aria-pressed="true"] {
+  background: #145d57;
+  color: white;
+}
+.controls,
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+}
+.review label {
+  font-size: 0.9rem;
+}
+.nav a,
+.refs a,
+.review li a {
+  text-decoration: underline;
+  color: #08665e;
+}
+.nav {
+  gap: 0.55rem 1rem;
+}
+.nav a {
+  font-size: 0.87rem;
+}
+.hero {
+  display: grid;
+  grid-template-columns: 1.4fr repeat(3, 1fr);
+  gap: 1rem;
+  background: #183d47;
+  color: white;
+  padding: 1.35rem;
+  border-radius: 0.85rem;
+}
+.hero small {
+  display: block;
+  color: #c3dedb;
+  text-transform: uppercase;
+}
+.hero strong {
+  display: block;
+  font-size: 1.15rem;
+  margin-top: 0.4rem;
+}
+.hero > div + div {
+  border-left: 1px solid #52716f;
+  padding-left: 1rem;
+}
+.pair,
+.trio,
+.grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.trio,
+.grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.panel,
+.trio article,
+.grid details {
+  border: 1px solid #cfdfda;
+  border-radius: 0.7rem;
+  padding: 0.9rem;
+  background: white;
+  min-width: 0;
+  scroll-margin-top: 5rem;
+}
+.panel p,
+.trio p {
+  margin: 0.4rem 0;
+}
+.scroll {
+  overflow-x: auto;
+}
+.review table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  text-align: left;
+}
+.review th,
+.review td {
+  padding: 0.65rem;
+  vertical-align: top;
+  border-bottom: 1px solid #dce6e2;
+}
+.review thead {
+  background: #e6f1ee;
+  color: #16574f;
+}
+.review tbody tr:nth-child(even) {
+  background: #f5f9f8;
+}
+.refs a {
+  margin-right: 0.25rem;
+  font-size: 0.8rem;
+}
+.neutral,
+.positive,
+.negative,
+.caution {
+  display: inline-block;
+  padding: 0.15rem 0.46rem;
+  border-radius: 0.35rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.neutral {
+  background: #e7edf1;
+  color: #384e5e;
+}
+.positive {
+  background: #d9f3e8;
+  color: #175d4a;
+}
+.negative {
+  background: #fae0df;
+  color: #953d43;
+}
+.caution {
+  background: #ffedcf;
+  color: #7d4c07;
+}
+.grid {
+  margin-top: 0.65rem;
+}
+.grid summary {
+  cursor: pointer;
+}
+.review ol {
+  list-style: decimal;
+  padding-left: 1.4rem;
+}
+.review li {
+  padding: 0.35rem 0;
+  scroll-margin-top: 5rem;
+}
+.move {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr 4.6rem;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.45rem 0;
+  font-size: 0.88rem;
+}
+.move strong {
+  text-align: right;
+}
+.axis {
+  position: relative;
+  height: 0.8rem;
+  background: linear-gradient(
+    to right,
+    transparent 49.6%,
+    #9cb0ac 49.6% 50.4%,
+    transparent 50.4%
+  );
+}
+.axis i {
+  position: absolute;
+  top: 0.16rem;
+  height: 0.5rem;
+  border-radius: 0.2rem;
+}
+.breadth {
+  height: 0.8rem;
+  background: #c57275;
+  border-radius: 0.4rem;
+  overflow: hidden;
+  margin: 0.9rem 0;
+}
+.breadth i {
+  height: 100%;
+  display: block;
+  background: #268576;
+}
+@media (max-width: 800px) {
+  .hero,
+  .grid,
+  .trio {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pair {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 520px) {
+  .trio,
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .hero {
+    gap: 0.7rem;
+  }
+  .review td,
+  .review th {
+    min-width: 6rem;
+  }
+  .controls {
+    gap: 0.3rem;
+  }
+}
+
+.events li {
+  border-left: 3px solid #438a7d;
+  margin: 0.6rem 0;
+  padding: 0.25rem 0.7rem;
+}
+.events strong {
+  display: block;
+}

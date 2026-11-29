@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, UniqueConstraint
+from sqlalchemy import JSON, String, Boolean, Date, DateTime, Float, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.database.base import Base, TimestampMixin
@@ -51,3 +51,12 @@ class DashboardPortfolioDailySnapshot(Base, TimestampMixin):
     bullpen_total_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     bullpen_total_inr: Mapped[float | None] = mapped_column(Float, nullable=True)
     combined_total_inr: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class DashboardMarketReview(Base):
+    __tablename__ = "dashboard_market_reviews"
+
+    edition_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    edition: Mapped[dict] = mapped_column(JSON)
