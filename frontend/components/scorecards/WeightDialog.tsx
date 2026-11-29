@@ -72,18 +72,26 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
         {receipt && retryBasket && <> <button type="button" className="underline" onClick={retryBasket}>Retry basket refresh</button></>}</p>}
       {complete && <p role="status" className={styles.notice}><CheckCircle2 className="mr-2 inline text-emerald-700" size={18}/>{receipt?.message}</p>}
     </>}>
-    {row && <div className={styles.hero}><p className={styles.label}>{row.status} score</p><p className={styles.value}>{format(row.final)} <small>/ 100</small></p>
+    {row?.score_details && <section aria-label="Evidence-adjusted score" className="overflow-x-auto">
+      <p className={styles.label}>{row.status} · {format(row.available_weight)}% evidence coverage</p>
+      <p className={styles.value}>{format(row.final)} <small>/ 100</small></p><p>{row.investor_profile ?? "Custom weights"} · {row.formula_version}</p>
+      <table className="my-3 w-full text-left text-sm"><thead><tr>{["Scorecard","Raw","Used","Assigned %","Evidence %","Effective %","Points"].map(h=><th key={h} className="pr-2">{h}</th>)}</tr></thead>
+        <tbody>{Object.entries(row.score_details).map(([id,d])=><tr key={id}><th className="py-2 pr-2">{board ? cardLabel(board,id) : id}<small className="block font-normal">{d.reason}</small></th>
+          {[d.raw,d.used,d.assigned,100*d.evidence,d.effective,d.points].map((v,i)=><td key={i}>{format(v)}</td>)}</tr>)}</tbody></table>
+      {row.final!=null && <p>50 + ({Object.values(row.score_details).map(d=>format(d.points)).join(" + ")}) = {format(row.final)}</p>}
+      </section>}
+    {row && !row.score_details && <div className={styles.hero}><p className={styles.label}>{row.status} score</p><p className={styles.value}>{format(row.final)} <small>/ 100</small></p>
       <p className={styles.subtitle}>{valid ? "Assessed scorecards carry "+format(assessedWeight)+"% of the assigned weight." : "Enter valid weights to preview effective weights."}</p></div>}
-    <div className="my-4 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
-      <th scope="col">Scorecard</th>{row && <th scope="col">Score /100</th>}<th scope="col">Assigned weight</th>{row && <th scope="col">Effective weight</th>}
+    {(!row?.score_details || onSave) && <div className="my-4 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
+      <th scope="col">Scorecard</th>{row && <th scope="col">Score /100</th>}<th scope="col">Assigned weight</th>{row && !row.score_details && <th scope="col">Effective weight</th>}
     </tr></thead><tbody>{shown.map(id=>{
       const name = addition?.id===id ? addition.name : board ? cardLabel(board,id) : id;
       return <tr key={id} className="border-b border-[var(--metric-line)]"><th scope="row" className="py-3 pr-2 font-medium">{name}</th>
         {row && <td>{format(scores[id])}</td>}<td>{ids.includes(id) && onSave ? <span className="inline-flex items-center gap-1"><button type="button" aria-label={"Decrease "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.max(0,(Math.round(Number(values[id])*100)-100)/100)))}><ChevronLeft size={16}/></button><input aria-label={name} type="number" min="0" max="100" step="0.01"
           disabled={refreshing} value={values[id]} className="w-20 rounded-md border border-[var(--metric-line)] bg-[var(--metric-tile)] p-2 text-right"
           onChange={e=>edit(id,e.target.value)}/><button type="button" aria-label={"Increase "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.min(100,(Math.round(Number(values[id])*100)+100)/100)))}><ChevronRight size={16}/></button></span> : format(weights?.[id])} %</td>
-        {row && <td>{scores[id]==null ? "Excluded" : !valid || assigned[id]==null ? "Unavailable" : assessedWeight===0 ? "Excluded" : format(100*assigned[id]/assessedWeight)+"%"}</td>}</tr>;
-    })}</tbody></table></div>
-    {row && row.final!=null && weights && <p aria-label="Last refreshed calculation" className={styles.subtitle}>({Object.entries(scores).filter(([k,s])=>s!=null && weights[k]>0).map(([k,s])=>format(s)+" × "+format(weights[k])).join(" + ")}) ÷ {format(row.available_weight)} = {format(row.final)}</p>}
+        {row && !row.score_details && <td>{scores[id]==null ? "Excluded" : !valid || assigned[id]==null ? "Unavailable" : assessedWeight===0 ? "Excluded" : format(100*assigned[id]/assessedWeight)+"%"}</td>}</tr>;
+    })}</tbody></table></div>}
+    {row && !row.score_details && row.final!=null && weights && <p aria-label="Last refreshed calculation" className={styles.subtitle}>({Object.entries(scores).filter(([k,s])=>s!=null && weights[k]>0).map(([k,s])=>format(s)+" × "+format(weights[k])).join(" + ")}) ÷ {format(row.available_weight)} = {format(row.final)}</p>}
   </CredxPopup>;
 }

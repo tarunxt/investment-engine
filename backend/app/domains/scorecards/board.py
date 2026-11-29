@@ -12,6 +12,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.schemas import RunModelTarget
 from . import storage
+from .investor_profiles import PRESETS, check_profile
 from .final import DEFAULT_WEIGHTS
 from .prompts import CARDS
 
@@ -58,12 +59,15 @@ class Definition(BaseModel):
 class BoardChange(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     version: int = Field(ge=0)
+    investor_profile: str | None = None
     add: CardId | None = None
     definition: Definition | None = None
     weights: dict[CardId, Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]] = Field(min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def check_allocation(self):
+        if self.investor_profile is not None:
+            check_profile(self.investor_profile, self.weights)
         if sum(self.weights.values()) != 100:
             raise ValueError("Weights must total exactly 100%")
         if self.definition and self.definition.id != self.add:
@@ -106,9 +110,13 @@ async def save_board(db, owner, change, *, commit=True):
         enabled.append(change.add)
         if change.definition:
             custom.append(change.definition.model_dump())
+    if change.investor_profile:
+        enabled.extend(k for k in PRESETS[change.investor_profile] if k not in enabled)
     if set(change.weights) != set(enabled):
         raise HTTPException(422, "Include every enabled scorecard and the new scorecard.")
     data = {"enabled": enabled, "weights": {k: float(change.weights[k]) for k in enabled}, "custom": custom}
+    if change.investor_profile:
+        data["investor_profile"] = change.investor_profile
     entry = ActivityLog(user_id=owner, action=ACTION, resource_type="india", details=json.dumps(data))
     db.add(entry)
     await db.flush()
@@ -178,5 +186,5 @@ async def present(db, owner, board):
                 entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
             latest[key] = entry
 
-    return {**board, "latest": latest, "catalog": [{"id": key, "name": name, "summary": intro}
+    return {**board, "investor_presets": PRESETS, "latest": latest, "catalog": [{"id": key, "name": name, "summary": intro}
                                 for key, (name, intro) in INTRO.items()]}

@@ -5,6 +5,7 @@ import {TileRunSelection} from "@/components/shared/TileRunSelection";
 import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
 import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { WeightDialog, type WeightReceipt } from "@/components/scorecards/WeightDialog";
+import { InvestorProfile, type ProfilePreview } from "@/components/scorecards/InvestorProfile";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { basketSourceRunIds, bindIndependentBasket } from "@/lib/scorecardBasket";
 import { additionalBoardCards, boardApi, boardChanged, boardWeights, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
@@ -858,6 +859,7 @@ function getLatestMatchingRebalanceRuns(
 }
 
 type BasketScoreRevision = {
+  investorProfile?: string|null;
   finalId?: number;
   weights?: Record<string,number>;
   finalRows?: Map<string, FinalRow>;
@@ -2746,7 +2748,7 @@ function ScopedZerodhaBasketPreviewDialog({
   tradingViewTitle = "Zerodha India Basket TradingView URLs",
   tradingViewAriaLabel = "Open Zerodha India basket TradingView URL list",
   loadingLabel = "Preparing Zerodha basket…",
-  scoreRevision, weightBoard, refreshWeights,
+  scoreRevision: savedRevision, weightBoard, refreshWeights,
   openSavedBasket,
   compareCurrentSettings,
   scoreScanCompletedAt: scoreScanCompletedAtOverride = null,
@@ -2801,7 +2803,7 @@ function ScopedZerodhaBasketPreviewDialog({
   compareCurrentSettings?: () => void;
   scoreRevision?: BasketScoreRevision | null;
   weightBoard?:Board|null;
-  refreshWeights?:(weights:Record<string,number>,version:number)=>Promise<WeightReceipt>;
+  refreshWeights?:(weights:Record<string,number>,version:number,profile?:string)=>Promise<WeightReceipt>;
   scoreScanCompletedAt?: string | null;
   primaryButtonLabel?: string;
   basketInfoText?: ReactNode;
@@ -2812,6 +2814,12 @@ function ScopedZerodhaBasketPreviewDialog({
   const reviewDialog = useReviewDialog<HTMLDivElement>(open, onClose);
   const orderBlockersId = useId();
   const [scoreListing,setScoreListing] = useState<string|null>(null);
+  const [profilePreview,setProfilePreview] = useState<ProfilePreview|null>(null);
+  const [profilePending,setProfilePending] = useState(false);
+  const preview = profilePreview && profilePreview.finalId === savedRevision?.finalId ? profilePreview : null;
+  const scoreRevision = preview && savedRevision ? {...savedRevision, investorProfile:preview.name,
+    weights:weightBoard?.investor_presets?.[preview.name], finalRows:new Map(preview.rows.map(row=>[row.listing,
+      {...row,screeners:savedRevision.finalRows?.get(row.listing)?.screeners}]))} : savedRevision;
   const scoreRow = scoreListing ? scoreRevision?.finalRows?.get(scoreListing) : undefined;
   const [marketNoticeOpen, setMarketNoticeOpen] = useState(false);
   const [selectedMatrixDetail, setSelectedMatrixDetail] = useState<ScoreMatrixDetail | null>(null);
@@ -2894,7 +2902,8 @@ function ScopedZerodhaBasketPreviewDialog({
     return {...stock, isin, currentValue: currentWeights.valid ? currentWeights.values.get(row.listing) ?? 0 : null, holdingQuantity:holding?.quantity ?? null, upstoxLtp:upstox?.price ?? null,
       upstoxAsOf:upstox?.asOf, upstoxSource:upstox?.source};
   });
-  const displayCalculations = useBasketDisplayCalculations(open, tradingViewMarket, [...calculationStocks, ...finalOnlyStocks], portfolioAssets.totalAssets, detailsData.portfolioSnapshot?.captured_at ?? null, basketBrokerLabel, { portfolioValue: portfolioAssets.portfolioValue, availableMargin: portfolioAssets.availableMargin }, tradingViewMarket === "india" ? "issuer-v2" : "listing-v1", scoreRevision?.finalId);
+  const displayCalculations = useBasketDisplayCalculations(open, tradingViewMarket, [...calculationStocks, ...finalOnlyStocks], portfolioAssets.totalAssets, detailsData.portfolioSnapshot?.captured_at ?? null, basketBrokerLabel, { portfolioValue: portfolioAssets.portfolioValue, availableMargin: portfolioAssets.availableMargin }, tradingViewMarket === "india" ? "issuer-v2" : "listing-v1", scoreRevision?.finalId,
+    scoreRevision?.finalRows, preview ? {sequence:scoreRevision!.sequence,at:scoreRevision!.capturedAt} : undefined);
   const legacyDisplayOnlyRows = allocationUniverse.filter(row => row.independentEligible !== false && !orders.some(order => order.symbol === row.stock.symbol && order.exchange === row.stock.exchange));
   const visibleScore = (_score: number | null) => true;
   const zerodhaSections = new Map<string, string>();
@@ -3040,6 +3049,8 @@ function ScopedZerodhaBasketPreviewDialog({
     ...(displayCalculations.loading || displayCalculations.error ? ["Complete score history is required."] : []),
     ...(calculationStocks.find(stock => stockIdentity(stock.symbol, stock.exchange) === stockIdentity(order.symbol, order.exchange))?.scoreSources?.some(source => !source.completed) ? ["Source output is partial or incomplete; review required."] : []),
   ] : [
+    ...(scoreRevision?.finalRows?.get(stockIdentity(order.symbol,order.exchange))?.score_details &&
+        !scoreRevision.finalRows.get(stockIdentity(order.symbol,order.exchange))?.trade_eligible ? ["Incomplete evidence or ineligible workflow action."] : []),
     ...editableDraftIssues(order),
     ...[issuerDraftIssue(order)].filter((reason): reason is string => Boolean(reason)),
     ...(divergent(order) && !priceReviews.has(priceReviewKey(order)) ? ["Model price differs from the venue quote by at least 10%. Review price provenance before execution."] : []),
@@ -3075,6 +3086,7 @@ function ScopedZerodhaBasketPreviewDialog({
   })).filter((group) => group.orders.length > 0 || group.review.length > 0);
 
   const orderBlockers = [
+    ...(profilePending ? ["Apply the investor profile or cancel its preview before placing an order."] : []),
     ...(!selectedCount ? ["Select at least one stock."] : []),
     ...(placing ? ["Order submission is in progress."] : []),
     ...(ltpRefreshing ? ["Quote refresh is in progress."] : []),
@@ -3190,6 +3202,12 @@ function ScopedZerodhaBasketPreviewDialog({
                   </div>
                 ) : null}
 
+                {isZerodhaPreview && weightBoard?.investor_presets && savedRevision?.finalId && refreshWeights &&
+                  <InvestorProfile key={savedRevision.finalId} board={weightBoard} finalId={savedRevision.finalId}
+                    saved={savedRevision.investorProfile} onPreview={setProfilePreview} onPending={setProfilePending}
+                    onApply={async (weights,version,profile)=>{
+                      await refreshWeights(weights,version,profile); setManualDraftUnits({}); setPriceReviews(new Set());
+                    }}/>}
                 {displayCalculations.renderDisclosure(netPurchases, selectedFees)}
 
                 {!isZerodhaPreview ? <p className="mb-5 text-sm font-semibold text-slate-700">IndMoney US basket review · USD</p> : null}
@@ -3479,7 +3497,7 @@ function ScopedZerodhaBasketPreviewDialog({
       </div>
     </div>
     {scoreRow && <WeightDialog key={scoreRow.listing+":"+Boolean(weightBoard)} row={scoreRow} weights={scoreRevision?.weights} board={weightBoard} onCancel={()=>setScoreListing(null)}
-      onSave={weightBoard && refreshWeights ? async (weights,version)=>{
+      onSave={!preview && weightBoard && refreshWeights ? async (weights,version)=>{
         const receipt=await refreshWeights(weights,version);
         setManualDraftUnits({});setPriceReviews(new Set());return receipt;
       } : undefined}
@@ -7483,7 +7501,7 @@ ${zerodhaExecutionMode === "direct_market"
             markRunning(portfolio,"actionables");
             const previous = source.finals[0] ? await api.final(source.finals[0].id) : null;
             const priorPolicy = cardPolicies[portfolio] ?? previous?.policy ?? await api.savedPolicy() ?? migratedPolicy(scoreMatrixFormulaConfig);
-            const config = board?.version ? {...priorPolicy,weights:boardWeights(board)} : priorPolicy;
+            const config = board?.version ? {...priorPolicy,weights:boardWeights(board),investor_profile:board.investor_profile ?? null} : priorPolicy;
             const final=await api.finalize(source.id,sequence,chosen,config,broker==="india");
             const frozenCoverage = portfolio === "zerodha" ? await api.coverage?.(sequence).catch(() => null) : null;
             const finalSummary=frozenCoverage?.final_summary?.id===final.id?frozenCoverage.final_summary:undefined;
@@ -8382,9 +8400,9 @@ ${zerodhaExecutionMode === "direct_market"
         ltpRefreshing={zerodhaBasketLtpRefreshing}
         ltpRefreshedAt={zerodhaBasketLtpRefreshedAt}
         weightBoard={indiaBoard}
-        refreshWeights={async (weights,version)=>{
+        refreshWeights={async (weights,version,profile)=>{
           if (!scoreRevision?.finalId || !runtimeOwner) throw new Error("Reopen the current workflow basket.");
-          const {board:updated,final} = await boardApi(apiService).refresh({version,weights},scoreRevision.finalId);
+          const {board:updated,final} = await boardApi(apiService).refresh({version,weights,investor_profile:profile},scoreRevision.finalId);
           if (!final) throw new Error("No saved workflow final is available.");
           const snapshot = zerodhaBasketDetailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail|null;
           const scans = buildTechnicalScanMap(zerodhaBasketHistoryRuns);

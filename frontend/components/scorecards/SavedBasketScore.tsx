@@ -9,7 +9,7 @@ export function SavedBasketScore({row,onOpen}: {row:FinalRow; onOpen:()=>void}) 
       onClick={()=>setExpanded(!expanded)}>{expanded ? "▾" : "▸"}</button>{" "}
     <button type="button" aria-haspopup="dialog" className="font-semibold" onClick={onOpen}>
       {row.final == null ? "Unavailable" : row.final.toFixed(2)+" / 100"}</button>
-    <small className="block text-slate-600">{row.status}</small>
+    <small className="block text-slate-600">{row.status}{row.score_details && " · "+Number(row.available_weight.toFixed(1))+"% evidence coverage"}</small>
     {expanded && Object.entries(row.scores).map(([card,score])=><div key={card}>{card} · {score == null ? "Unavailable" : score.toLocaleString("en-IN",{maximumFractionDigits:5})}</div>)}
   </div>;
 }

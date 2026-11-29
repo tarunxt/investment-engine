@@ -18,15 +18,21 @@ from .board import read_board
 
 def score_rows(stocks, state):
     by_listing = {row["symbol"]: row for row in state["rows"]}
+    discovery = state.get("original_results", {})
+    candidates = {"NSE:" + item["symbol"]: item for item in discovery.get("rows", []) if item.get("exchange") == "NSE"}
+    from app.domains.bottom_fishing.discovery import undecided
     rows = []
     for stock in stocks:
         key = stock["listing"]
         row = by_listing.get(key, {})
         score = row.get("score")
-        reason = row.get("reason") or ("Outside the NSE scorecard universe" if not key.startswith("NSE:")
-                                      else "No qualifying support setup with verified evidence")
+        evidence = candidates.get(key, {})
+        no_setup = (evidence.get("identity_matches") is True and "low" in evidence
+                    and evidence.get("qualified") is False and not undecided(evidence, discovery.get("minimum", 5)))
+        setup_state = "scored" if score is not None else "no_setup" if no_setup else "missing"
+        reason = row.get("reason") or ("No qualifying support setup" if no_setup else "Missing verified support evidence")
         rows.append({"listing": key, "score": score, "coverage": "Complete" if score is not None else "Unassessed",
-                     "output": {"Listing": key, "Score /100": score, "Reason": reason}, "points": row.get("points", {})})
+                     "setup_state": setup_state, "output": {"Listing": key, "Score /100": score, "Reason": reason}, "points": row.get("points", {})})
     return rows
 
 
