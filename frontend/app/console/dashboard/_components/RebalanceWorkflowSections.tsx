@@ -8094,7 +8094,7 @@ ${zerodhaExecutionMode === "direct_market"
 
         <TileRunSelection.Provider value={{checked,toggle,disabled:isBusy}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
           customTiles={section.portfolio==="zerodha" ? <CustomBoardTiles board={indiaBoard} issue={boardIssue} reload={reloadBoard}
-            client={apiService} finalSummary={finalStage.finalSummary} status={customStatus}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
+            client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary} status={customStatus}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
           {STAGE_ORDER.map((stage) => (
             <WorkflowStageTile
               key={stage}
