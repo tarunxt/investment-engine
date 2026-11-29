@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { useRef, useState } from "react";
 import type { CardResult, CardRow } from "@/lib/independentScorecards";
@@ -63,7 +64,7 @@ export function ThreatStockScores({ result, onRecover, onRefresh, onRetry }: {
       ))}
     </div>
     <div className="overflow-x-auto">
-      <table aria-label={view} className="w-full border-collapse text-left text-sm">
+      <SortableDataTable aria-label={view} className="w-full border-collapse text-left text-sm">
         <caption className="pb-2 text-left">{view === "Sub-scores"
           ? "Category risk /100 · Higher means greater risk. A dash means the category has no verified score."
           : "Threat risk and safety /100 · Higher safety means lower risk. A dash means the score is unavailable."}</caption>
@@ -84,7 +85,7 @@ export function ThreatStockScores({ result, onRecover, onRefresh, onRetry }: {
             <td>{Number(row.assessed ?? 0)}/8</td><td>{assessment(row)}</td>
           </tr>;
         })}</tbody>
-      </table>
+      </SortableDataTable>
     </div>
     <dialog ref={dialog} aria-label="Threats score calculation" className="m-auto max-h-[85vh] w-[min(58rem,94vw)] overflow-auto rounded-xl border p-5 backdrop:bg-black/40">
       {active && <><button type="button" className={control+" float-right"} onClick={()=>dialog.current?.close()}>Close</button>

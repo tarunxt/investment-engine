@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { BotStateReadError } from "@/components/console/BotStateReadError";
 
 import { useEffect, useRef, useState } from "react";
@@ -2816,7 +2817,7 @@ export default function PolymarketBotPage() {
                   ) : null}
 
                   <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-                    <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+                    <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
                       <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
                         <tr>
                           <th className="px-4 py-3">
@@ -3013,7 +3014,7 @@ export default function PolymarketBotPage() {
                           })
                         )}
                       </tbody>
-                    </table>
+                    </SortableDataTable>
                   </div>
                   <TablePaginationControl
                     total={copiedEventGroups.length}
@@ -3141,7 +3142,7 @@ export default function PolymarketBotPage() {
                     })}
                   </div>
                   <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-                    <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+                    <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
                       <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
                         <tr>
                           <th className="px-4 py-3">
@@ -3227,7 +3228,7 @@ export default function PolymarketBotPage() {
                           ))
                         )}
                       </tbody>
-                    </table>
+                    </SortableDataTable>
                   </div>
                 </CardContent>
               </Card>
@@ -3335,7 +3336,7 @@ export default function PolymarketBotPage() {
                     </button>
                   </div>
                   <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-                    <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+                    <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
                       <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
                         <tr>
                           <th className="px-4 py-3">Timestamp</th>
@@ -3401,7 +3402,7 @@ export default function PolymarketBotPage() {
                           ))
                         )}
                       </tbody>
-                    </table>
+                    </SortableDataTable>
                   </div>
                   <PaginationRowsControl
                     total={pastAnalysisTrades.length}
@@ -3424,7 +3425,7 @@ export default function PolymarketBotPage() {
                 </CardHeader>
                 <CardContent className="pt-4">
                   <div className="overflow-x-auto rounded-[24px] border border-slate-200 bg-white shadow-sm">
-                    <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+                    <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
                       <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
                         <tr>
                           <th className="px-4 py-3">Trader Name</th>
@@ -3580,7 +3581,7 @@ export default function PolymarketBotPage() {
                           ))
                         )}
                       </tbody>
-                    </table>
+                    </SortableDataTable>
                     <PaginationRowsControl
                       total={copiedTraderAnalysisRows.length}
                       page={safeCopiedTraderAnalysisPage}
@@ -3952,7 +3953,7 @@ export default function PolymarketBotPage() {
                   </div>
                 </div>
                 <div className="mt-5 overflow-x-auto rounded-[20px] border border-slate-200">
-                  <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+                  <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
                     <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
                       <tr>
                         <th className="px-4 py-3">Trader</th>
@@ -4052,7 +4053,7 @@ export default function PolymarketBotPage() {
                           );
                         })}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                 </div>
               </div>
             </div>
@@ -4124,7 +4125,7 @@ export default function PolymarketBotPage() {
                   </div>
                 </div>
                 <div className="mt-5 overflow-x-auto rounded-[20px] border border-slate-200">
-                  <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+                  <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-sm">
                     <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
                       <tr>
                         <th className="px-4 py-3">Timestamp</th>
@@ -4182,7 +4183,7 @@ export default function PolymarketBotPage() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                 </div>
               </div>
             </div>

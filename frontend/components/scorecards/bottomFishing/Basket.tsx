@@ -1,4 +1,5 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import {ActionablesResult} from "./ActionablesResult";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import {useState} from "react";
@@ -84,7 +85,7 @@ export function Basket({output,owner,onClose}:{output:Output;owner:number;onClos
             <h4 className="mb-2 text-lg font-bold text-slate-900">Basket decisions</h4>
           </div>
           <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
-            <table aria-label="Bottom Fishing basket decisions" className="tabular-nums">
+            <SortableDataTable aria-label="Bottom Fishing basket decisions" className="tabular-nums">
               <thead><tr>{columns.map(column => <th scope="col" className="whitespace-nowrap" key={column}
                 title={column === "Return" ? "(Target − Buy price) / Buy price, before fees" : undefined}>{column}</th>)}</tr></thead>
               <tbody>
@@ -107,7 +108,7 @@ export function Basket({output,owner,onClose}:{output:Output;owner:number;onClos
                 </tr>)}
                 {!rows.length && <tr><td colSpan={columns.length} className="text-slate-500">{state.error ? "No final basket was produced." : state.at ? "No entry qualified in this run." : "Awaiting the first completed run."}</td></tr>}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
         </div>
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-3 text-sm">

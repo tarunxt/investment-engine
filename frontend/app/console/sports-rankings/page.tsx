@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useReviewDialog } from '@/hooks/useReviewDialog';
 import { RankingReadError, readRankingJson as read, type RankingErrorDetails } from '@/lib/sportsRankingsApi';
@@ -204,10 +205,10 @@ export default function SportsRankingsPage() {
           <div className="flex flex-wrap items-center gap-3"><input aria-label="Search teams or players" className="min-w-0 flex-1 rounded-lg border bg-transparent p-2" placeholder="Search teams or players" value={teamQuery} onChange={e => setTeamQuery(e.target.value)} /><label className="text-sm"><input type="checkbox" checked={importedOnly} onChange={e => setImportedOnly(e.target.checked)} /> Imported participants only</label></div>
           {detail.rows.some(r => r.group) && <select aria-label="Filter by ranking group" className="w-full rounded-lg border bg-transparent p-2" value={group} onChange={e => setGroup(e.target.value)}>{['All groups', ...Array.from(new Set(detail.rows.map(r => r.group).filter((g): g is string => !!g)))].map(g => <option key={g}>{g}</option>)}</select>}
           <p className="text-xs text-slate-500">{rows.length} rows · “—” means no matched ranking, not rank zero.</p>
-          <div className="max-h-[550px] overflow-auto"><table className="w-full text-left text-sm">
+          <div className="max-h-[550px] overflow-auto"><SortableDataTable className="w-full text-left text-sm">
             <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800"><tr>{['Rank / order', 'Team / player', 'Group', 'Rating', 'Points', ...(detail.category === 'Cricket' ? ['NRR'] : []), 'Record / played', 'Imported name'].map(h => <th className="whitespace-nowrap p-3" key={h}>{h}</th>)}</tr></thead>
             <tbody>{rows.map((r, i) => <tr key={`${r.name}-${i}`} className="border-b border-slate-100 dark:border-slate-800"><td className="p-3">{r.rank_label || r.rank || '—'}</td><td className="p-3 font-medium">{r.name}{r.roster && <p className="text-xs font-normal text-slate-500">{r.roster}</p>}</td><td className="p-3 text-xs">{r.group || '—'}</td><td className="p-3">{r.rating ?? '—'}</td><td className="p-3">{r.points ?? '—'}</td>{detail.category === 'Cricket' && <td className="p-3">{r.nrr ?? '—'}</td>}<td className="p-3">{r.record || (r.played ?? '—')}</td><td className="p-3 text-xs">{r.imported_names.join(', ') || '—'}</td></tr>)}</tbody>
-          </table>{!rows.length && <p className="p-6 text-sm">{detail.source_id ? 'No matching published rows yet. Check the source status above.' : 'Numeric rankings are not available here for this scope. The source link and ranking guidance above are available.'}</p>}</div>
+          </SortableDataTable>{!rows.length && <p className="p-6 text-sm">{detail.source_id ? 'No matching published rows yet. Check the source status above.' : 'Numeric rankings are not available here for this scope. The source link and ranking guidance above are available.'}</p>}</div>
           <details className="text-xs"><summary className="cursor-pointer">Imported events ({detail.events.length})</summary><ul className="mt-2 space-y-2">{detail.events.map((e, i) => <li key={i}><a className="underline" href={`https://polymarket.com/event/${e.slug}`} target="_blank" rel="noreferrer">{e.title}</a><p className="break-all text-slate-500">{e.slug}</p></li>)}</ul></details>
         </>}
       </section>

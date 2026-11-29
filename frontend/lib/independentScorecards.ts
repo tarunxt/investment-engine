@@ -55,7 +55,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     list:()=>client.get<SourceRevision[]>(base+"/revisions"),
     read:(id:number,card?:string)=>client.get<SourceDetail>(base+"/revisions/"+id+(card?"?card="+encodeURIComponent(card):"")),
     refreshScreeners:(id:number)=>client.post<{id:number}>(base+"/revisions/"+id+"/refresh-screeners",{}),
-    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:market==="india"},{timeoutMs:65_000}),
+    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];workflow_swing_id?:number;verified_listings?:VerifiedListing[]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:market==="india"},{timeoutMs:65_000}),
     start:(revision:number,card:CardKey,data:{sequence:number;request_key:string;targets:ProviderModelTarget[];retry_attempt_id?:number;check_pair_order?:boolean;pair_mode?:"full"|"balanced";estimated_budget_inr?:number;evidence_only?:boolean;score_supported_factors?:boolean})=>client.post<{id:number;run_id:number|null;scoring_version?:number}>(base+"/revisions/"+revision+"/"+card+"/start",data,{timeoutMs:card==="rebalance"?190_000:65_000}),
     repairThreats:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-threat-evidence",{},{timeoutMs:110_000}),
     repairPairs:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-pair-evidence",{},{timeoutMs:110_000}),

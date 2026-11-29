@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useId, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import type { RankedListing } from "@/lib/workflowScorecardRanking";
@@ -18,7 +19,7 @@ import { cardNames, scorecardHref } from "@/lib/scorecardNavigation";
 type Stage = ComponentProps<typeof WorkflowStageTile>;
 const compactFields = new Set([
   "Latest sync", "Stocks synced", "Last Scan", "Last evidence update", "Last update",
-  "Workflow", "Model jobs launched", "LLMs Used", "Model jobs", "Model coverage", "Score coverage",
+  "Workflow", "Model jobs launched", "Model batches", "LLMs Used", "Model jobs", "Model coverage", "Score coverage",
   "With usable category evidence", "Sources for ≥3 categories",
   "Leading blocker", "Current scores", "Commentary", "Rebalance inputs", "Stocks recommended", "Duration", "Cost incurred",
   "Error", "Assessment", "Evidence status", "Coverage issue",
@@ -44,7 +45,7 @@ function mergeSummary(info: Stage["info"], kite: boolean, expanded: boolean) {
       ? `Revision #${info.sourceRevision} · ${info.sourceListingCount} merged listings`
       : `${info.sourceListingCount} unique listings`;
   }
-  if (info.recommendedStocks == null) return "Awaiting scan evidence";
+  if (info.recommendedStocks == null) return "Waiting for all assigned screeners";
   return kite ? `${info.recommendedStocks} Swing listings · Stage 2 inputs pending` : `${info.recommendedStocks} unique listings`;
 }
 
@@ -81,7 +82,8 @@ export function WorkflowStageLedgerViews({ market, view, onChange, portfolioOnly
 const control = "inline-flex min-h-9 items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2";
 
 /** Presentation adapter: the workflow continues to own every value and callback. */
-export function WorkflowStageLedger({ children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, customTiles }: {
+export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, customTiles }: {
+  workflowSequence?: number | null;
   children: ReactElement<Stage>[];
   enabled: boolean;
   basketReady?: boolean;
@@ -181,13 +183,13 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
               <div id={`${detailId}-${key}`}>
                 {!upcoming && <>{label && <p className="text-xs">{label}</p>}
                   <dl className="mt-2 text-xs">{visibleRows.map(row => <div key={row.label} className="flex justify-between gap-2">
-                    <dt>{row.label}</dt><dd>{row.label === "LLMs Used" && market ? <button type="button"
+                    <dt>{row.label}</dt><dd>{["LLMs Used", "Model batches"].includes(row.label) && market ? <button type="button"
                       data-auto-rebalance-llm-metric="true" data-workflow-stage={item.stage}
                       data-workflow-portfolio={market === "zerodha" ? "india" : "indmoney_us"}
                       data-workflow-total={item.info.totalLlms ?? undefined} data-workflow-run-id={item.info.activeRunId ?? item.info.lastRunId ?? undefined}
                       data-workflow-job-id={item.info.jobId ?? undefined} data-workflow-sequence={item.info.workflowSequence ?? undefined}
                       data-workflow-passed={item.info.passedLlms ?? undefined} data-workflow-partial={item.info.partialLlms ?? undefined}
-                      data-workflow-failed={item.info.failedLlms ?? undefined} className="text-indigo-700 underline">{row.value}</button> : row.value}{row.detail && <StageErrorDetails stageLabel={title} info={item.info} row={row} />}</dd>
+                      data-workflow-failed={item.info.failedLlms ?? undefined} className="text-indigo-700 underline">{row.value}</button> : row.value}{row.label === "Cost incurred" && row.value.endsWith("still running") && <span aria-hidden="true" className="ml-1 inline-block size-3 animate-spin rounded-full border border-current border-r-transparent" />}{row.detail && <StageErrorDetails stageLabel={title} info={item.info} row={row} />}</dd>
                   </div>)}</dl></>}
                 {market === "zerodha" && !compact && !rows.some(row => row.label === "Recorded execution") && <dl className="mt-1 text-xs">
                   <div className="flex justify-between gap-2"><dt>Stage status</dt><dd>{item.info.runStatus ?? item.info.state}</dd></div>
@@ -195,9 +197,9 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
                 </dl>}
                 {!compact && item.stage === "actionables" && ranking?.rows && <details className="mt-2 text-xs">
                   <summary>Final scores · {ranking.rows.length} stocks</summary>
-                  <table className="my-2 w-full text-left"><thead><tr><th>Listing</th><th>Pairwise</th><th>Threat</th><th>Final /100</th></tr></thead>
+                  <SortableDataTable className="my-2 w-full text-left"><thead><tr><th>Listing</th><th>Pairwise</th><th>Threat</th><th>Final /100</th></tr></thead>
                     <tbody>{ranking.rows.map(row => <tr key={row.listing}><th>{row.listing}</th><td>{row.pairwise?.toFixed(1) ?? "—"}</td>
-                      <td>{row.stock_threat?.toFixed(1) ?? "—"}</td><td>{row.score?.toFixed(2) ?? "—"}</td></tr>)}</tbody></table>
+                      <td>{row.stock_threat?.toFixed(1) ?? "—"}</td><td>{row.score?.toFixed(2) ?? "—"}</td></tr>)}</tbody></SortableDataTable>
                 </details>}
                 {!compact && item.info.portfolioThreat && <p className="mt-2 text-sm">Portfolio Threat · {item.info.portfolioThreat}</p>}
               </div>
@@ -205,7 +207,9 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
             {item.onPlaceOrderClick && <WorkflowBasketButton ready={basketReady && !active} onClick={item.onPlaceOrderClick}>
               {item.placeOrderLabel ?? "Place Order"}
             </WorkflowBasketButton>}
-            {item.stage === "swing" && <div className="mt-2 rounded-lg border p-3 text-sm">
+            {item.stage === "swing" && market === "zerodha" && <ScreenerLane strategy="og" sequence={workflowSequence} active={active}/>}
+            {item.stage === "swing" && <div className="mt-4 rounded-lg border-t-2 border-indigo-300 bg-indigo-50 p-3 text-sm">
+              <p className="mb-1 text-xs font-semibold text-indigo-700">Stage 2 output</p>
               {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], (market === "zerodha" ? item.info.sourceRevision != null : item.info.recommendedStocks != null) ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
                 <p>{mergeSummary(item.info, market === "zerodha", Boolean(expandedTiles.merge))}</p>
@@ -215,7 +219,6 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
 
           </div>;
         })}
-        {index === 1 && market === "zerodha" && <ScreenerLane strategy="og"/>}
         {lane.title === "Scorecards" && market === "zerodha" && <>
           {customTiles}
           <Link href={libraryPath} className={control+" self-start"}>Add Scorecard</Link>
@@ -228,7 +231,7 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
   const syncedStockCount = market === "zerodha" ? stages.find(item => item.stage === "sync")?.info.portfolioStockCount : undefined;
   return <div className="mt-4 min-w-0 space-y-3 text-sm text-slate-600">
     {view === "ledger" ? <div role="region" aria-label="Saved stage ledger, scroll for all columns" tabIndex={0} className="overflow-x-auto rounded-xl border border-indigo-100 bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600">
-      <table className="w-full min-w-[790px] border-collapse text-left text-sm">
+      <SortableDataTable className="w-full min-w-[790px] border-collapse text-left text-sm">
         <caption className="sr-only">Saved workflow stages. Select a stage to inspect its evidence; execution controls are separate.</caption>
         <thead className="bg-slate-100 text-xs text-slate-700"><tr>{["Stage", "Evidence time", "Completion / inputs", "Stocks", "Duration", "Error"].map(label => <th key={label} scope="col" className="px-3 py-2 font-semibold">{label}</th>)}</tr></thead>
         <tbody>{stages.map(item => {
@@ -259,13 +262,13 @@ export function WorkflowStageLedger({ children, enabled, view = "ledger", histor
               data-workflow-passed={item.info.passedLlms ?? undefined}
               data-workflow-failed={item.info.failedLlms ?? undefined}
               data-workflow-partial={item.info.partialLlms ?? undefined}
-              aria-label={`Open ${STAGE_METADATA[item.stage].idle} LLM details`} aria-haspopup="dialog" className="rounded text-indigo-700 underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600">{rowValue(item, "LLMs Used")}</button> : rowValue(item, "LLMs Used", item.stage === "actionables" ? `Rebalance inputs ${rowValue(item, "Rebalance inputs")}` : "—")}{rows.some(row => row.label === "Cost incurred") ? <span className="mt-1 block text-xs text-slate-500">Cost incurred: {rowValue(item, "Cost incurred")}</span> : null}</>}</td>
+              aria-label={`Open ${STAGE_METADATA[item.stage].idle} LLM details`} aria-haspopup="dialog" className="rounded text-indigo-700 underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600">{rowValue(item, item.stage === "pairwise" ? "Model batches" : "LLMs Used")}</button> : rowValue(item, "LLMs Used", item.stage === "actionables" ? `Rebalance inputs ${rowValue(item, "Rebalance inputs")}` : "—")}{rows.some(row => row.label === "Cost incurred") ? <span className="mt-1 block text-xs text-slate-500">Cost incurred: {rowValue(item, "Cost incurred")}</span> : null}</>}</td>
             <td className="px-3 py-2" title={usesSyncStockCount ? "Holdings count from the latest saved Zerodha portfolio snapshot" : undefined}>{upcoming ? null : stockCell}</td>
             <td className="px-3 py-2 whitespace-nowrap">{upcoming ? null : rows.some(row => row.label === "Duration") ? <button type="button" aria-haspopup="dialog" aria-label={`Show duration breakdown for ${STAGE_METADATA[item.stage].idle}`} className="rounded text-indigo-700 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600" onClick={() => openDuration(item)}>{rowValue(item, "Duration")}</button> : "—"}</td>
             <td className={`max-w-44 px-3 py-2 ${error?.detail ? "text-amber-900" : ""}`}>{upcoming ? null : error?.value}{!upcoming && error?.detail ? <StageErrorDetails stageLabel={STAGE_METADATA[item.stage].idle} info={item.info} row={error} /> : null}</td>
           </tr>;
         })}</tbody>
-      </table>
+      </SortableDataTable>
     </div> : null}
     {view !== "execution" ? <section id={detailId} aria-label="Saved evidence and configuration" className="rounded-xl border border-indigo-100 bg-white p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">

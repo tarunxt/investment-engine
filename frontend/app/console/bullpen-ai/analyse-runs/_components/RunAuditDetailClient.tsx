@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
@@ -516,7 +517,7 @@ function FeedbackReportView({
           <p className="text-sm text-slate-500">No subcall telemetry was stored yet.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="min-w-full border-collapse text-sm">
+            <SortableDataTable className="min-w-full border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-left text-slate-500">
                   <th className="px-3 py-2">Chunk</th>
@@ -544,7 +545,7 @@ function FeedbackReportView({
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
         )}
       </SectionShell>
@@ -884,7 +885,7 @@ function renderSectionData(section: string, data: unknown) {
             <p className="text-sm text-slate-500">No formula ledger entries were persisted.</p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="min-w-full border-collapse text-sm">
+              <SortableDataTable className="min-w-full border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-left text-slate-500">
                     <th className="px-3 py-2">Algorithm</th>
@@ -909,7 +910,7 @@ function renderSectionData(section: string, data: unknown) {
                     );
                   })}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           )}
         </SectionShell>

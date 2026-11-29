@@ -1,3 +1,4 @@
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { formatBasketDisplayCurrency } from "@/lib/basketDisplayCalculations";
 
 type Amount = number | null | undefined;
@@ -19,7 +20,7 @@ export function renderBasketAllocation(
       : formatted + " (—)";
   };
   return <div className="mb-3 overflow-x-auto rounded-xl border border-slate-200">
-        <table aria-label="Portfolio allocation" className="w-full border-collapse text-sm tabular-nums">
+        <SortableDataTable aria-label="Portfolio allocation" className="w-full border-collapse text-sm tabular-nums">
           <thead><tr>{columns.map(column => <th key={column.label} scope="colgroup" colSpan={2} className={`p-2 text-center font-bold ${column.tone}`}>{column.label}</th>)}</tr></thead>
           <tbody>{(["investments", "cash"] as const).map(key => <tr key={key}>
             {columns.flatMap(column => [
@@ -30,6 +31,6 @@ export function renderBasketAllocation(
                 </div>}</td>
             ])}
           </tr>)}</tbody>
-        </table>
+        </SortableDataTable>
       </div>;
 }

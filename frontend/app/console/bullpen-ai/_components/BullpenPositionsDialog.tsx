@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useState } from "react";
 
 import { ExternalLink, Loader2, RefreshCw, X } from "lucide-react";
@@ -259,7 +260,7 @@ function DiagnosticTable({
         <p className="mt-1 text-sm">{description}</p>
       </div>
       <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-slate-200 text-sm">
+        <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
           <thead className={toneClasses.tableHead}>
             <tr>
               <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide">
@@ -308,7 +309,7 @@ function DiagnosticTable({
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
     </div>
   );
@@ -539,7 +540,7 @@ export function BullpenPositionsDialog({
                 </Button>
               </div>
               <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-emerald-100 text-sm">
+                <SortableDataTable className="min-w-full divide-y divide-emerald-100 text-sm">
                   <thead className="bg-white text-left text-xs font-semibold uppercase tracking-wide text-emerald-900">
                     <tr>
                       <th className="px-4 py-3">Market</th>
@@ -592,7 +593,7 @@ export function BullpenPositionsDialog({
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortableDataTable>
               </div>
             </div>
           ) : null}
@@ -606,7 +607,7 @@ export function BullpenPositionsDialog({
           </div>
 
           <div className="overflow-hidden rounded-2xl border border-slate-200">
-            <table className="min-w-full divide-y divide-slate-200 text-sm">
+            <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-4 py-3">Market</th>
@@ -709,7 +710,7 @@ export function BullpenPositionsDialog({
                   ))
                 )}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
 
           <div className="mt-6 space-y-4">

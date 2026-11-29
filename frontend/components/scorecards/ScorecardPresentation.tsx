@@ -1,3 +1,4 @@
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { stockTableCell } from "@/components/shared/TradingViewSymbolLink";
 import { stockIdentityForColumns } from "@/lib/tradingview";
 import type {ReactNode} from "react";
@@ -40,7 +41,7 @@ export function Table({
 }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200">
-      <table className="w-full border-collapse text-left text-sm">
+      <SortableDataTable className="w-full border-collapse text-left text-sm">
         <thead className="bg-slate-100 text-xs uppercase tracking-wide text-slate-600">
           <tr>
             {columns.map((c) => (
@@ -71,7 +72,7 @@ export function Table({
             </tr>
           )}
         </tbody>
-      </table>
+      </SortableDataTable>
     </div>
   );
 }

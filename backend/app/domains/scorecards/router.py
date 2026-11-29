@@ -62,6 +62,7 @@ class VerifiedListing(Request):
 
 class Publication(Request):
     use_screeners: bool = False
+    workflow_swing_id: int | None = Field(default=None, gt=0)
     request_key: str = Field(min_length=1,max_length=80)
     sequence: int = Field(gt=0)
     snapshot_id: int | None = Field(default=None,gt=0)
@@ -195,7 +196,7 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
     previous=await storage.by_key(db, "revision", body.request_key, workflow_id=w.id)
     if previous:
         m=previous.manifest
-        if m.get("verified_listings",[]) != [v.model_dump() for v in body.verified_listings] or body.snapshot_id is not None and m["snapshot_id"]!=body.snapshot_id or m.get("requested_swing_jobs", m["swing_job_ids"])!=sorted(set(body.swing_job_ids)) or datetime.fromisoformat(m["snapshot_at"])!=body.captured_at:
+        if m.get("workflow_swing_id") != body.workflow_swing_id or m.get("verified_listings",[]) != [v.model_dump() for v in body.verified_listings] or body.snapshot_id is not None and m["snapshot_id"]!=body.snapshot_id or m.get("requested_swing_jobs", m["swing_job_ids"])!=sorted(set(body.swing_job_ids)) or datetime.fromisoformat(m["snapshot_at"])!=body.captured_at:
             raise HTTPException(409,"Publication key already names different source inputs")
         return {"id":previous.id,"manifest":m,"digest":previous.digest}
     if portfolio == "india" and body.use_screeners:
@@ -290,7 +291,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         if len(body.targets) != 1:
             raise HTTPException(422, "Choose exactly one model for this scorecard.")
         if body.check_pair_order:
-            raise HTTPException(422, "Pairwise runs use one model job. Extra reversed-order jobs are disabled.")
+            raise HTTPException(422, "Pairwise uses the selected model across comparison batches. Extra reversed-order jobs are disabled.")
     research = packet.data["research"] if packet else {}
     prior_packet = None
     history = None

@@ -127,3 +127,20 @@ async def test_card_specific_runs_are_owned_frozen_and_used_by_the_scorecard(aud
         assert listings((await storage.lookup(db,7,"india","revision",doc.id,card="technical")).manifest) == ["NSE:HELD","NSE:TEST1","NSE:TEST2"]
         newer = await screener_manifest.refresh(db,OWNER,doc.id)
         assert newer != doc.id and listings((await storage.lookup(db,7,"india","revision",newer,card="technical")).manifest) == ["NSE:HELD"]
+
+@pytest.mark.anyio
+async def test_assigned_screeners_launch_together_and_replay_the_same_batch(audit_db):
+    from app.domains.scorecards import workflow_screeners
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    async with audit_db.sessions() as db:
+        board = await library.add(library.AddScreener(strategy="og", version=0, existing="bottom"), db, OWNER)
+        board = await library.add(library.AddScreener(strategy="og", version=board["version"], definition=DEFINITION), db, OWNER)
+        batch = await workflow_screeners.start_runs(42, request, db, OWNER)
+        assert set(batch) == set(board["assigned"]["og"]) - {"swing"}
+        assert all(row["status"] == "queued" for row in batch.values())
+        assert await workflow_screeners.start_runs(42, request, db, OWNER) == batch
+        with pytest.raises(HTTPException, match="Unknown OGS workflow"):
+            await workflow_screeners.read_runs(42, db, OTHER)
+    first = await runs.claim(audit_db.sessions)
+    second = await runs.claim(audit_db.sessions)
+    assert first[0] != second[0] and await runs.claim(audit_db.sessions) is None

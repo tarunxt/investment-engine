@@ -1,4 +1,6 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
+import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { basketSourceRunIds, bindIndependentBasket } from "@/lib/scorecardBasket";
 import { boardApi, boardWeights, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
@@ -1653,7 +1655,11 @@ function getRunProgress(run: RunResponse) {
     runStatus === "pending" ||
     runStatus === "processing" ||
     activeLlms > 0;
+  const costs = jobs.map(job => job.estimated_cost).filter(knownCost);
+  const liveCost = run.observed_cost_usd ?? (costs.length ? costs.reduce((sum, cost) => sum + cost, 0) : null);
   return {
+    ...(isActiveRun ? { costUsd: liveCost, costInr: null, costIncomplete: true } : {}),
+    ...(jobs.length ? { distinctModels: new Set(jobs.map(job => job.provider + "/" + job.model)).size } : {}),
     completedLlms: passedLlms + partialLlms + failedLlms,
     passedLlms,
     partialLlms,
@@ -2065,7 +2071,7 @@ function getRunOutputSummary(run: RunResponse, usdInrRate: number) {
   const totalCost = sumRebalanceCosts(jobs.map(job => ({ costUsd: job.estimated_cost })), usdInrRate);
   const duration = getRunDuration(run);
   return [
-    `${runLabel} · ${formatTimestamp(run.created_at)} · LLMs used: ${jobs.length}`,
+    `${runLabel} · ${formatTimestamp(run.created_at)} · Model jobs: ${jobs.length}`,
     `Completed: ${completed} · Partial: ${partial} · Failed: ${failed}`,
     duration ? `Time taken: ${duration}` : null,
     `Cost incurred: ${formatRebalanceCost(totalCost)}`,
@@ -2512,7 +2518,7 @@ function RunOutputDetails({ run, pairwise = false }: { run: RunResponse; pairwis
             <h4 className="mt-2 text-lg font-extrabold text-slate-950">
               {runLabel} · {formatTimestamp(run.created_at)}
               <span className="block text-sm font-semibold text-slate-600 sm:ml-2 sm:inline">
-                LLMs used: {jobs.length}{duration ? ` · Time taken: ${duration}` : ""}
+                Models used: {new Set(jobs.map(job => job.provider + "/" + job.model)).size} · Model jobs: {jobs.length}{duration ? ` · Time taken: ${duration}` : ""}
               </span>
             </h4>
           </div>
@@ -2531,7 +2537,7 @@ function RunOutputDetails({ run, pairwise = false }: { run: RunResponse; pairwis
         <p className="mt-2 text-sm font-semibold text-slate-600">Cumulative cost: {formatRebalanceCost(totalCost)}</p>
         <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
+            <SortableDataTable className="min-w-full text-left text-sm">
               <thead className="bg-slate-50 text-[11px] uppercase tracking-[0.14em] text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-bold">Provider</th>
@@ -2570,7 +2576,7 @@ function RunOutputDetails({ run, pairwise = false }: { run: RunResponse; pairwis
                   );
                 })}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
         </div>
         <p className="mt-4 text-xs text-slate-500">
@@ -3209,7 +3215,7 @@ function ScopedZerodhaBasketPreviewDialog({
               <h3 className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
                   <BasketColumnTable hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": tradingViewMarket === "india" ? `${displayCalculations.parameters.days}-day mean of Workflow final score` : `${displayCalculations.parameters.days}-day mean of run scores (−3 to +3)`, ...columnNames } : columnNames} onOpen={setColumnMenu} onRequestRename={setRenameColumn}>
-                  <table aria-label="Order Basket" className="min-w-[92rem] w-full border-separate border-spacing-0 text-sm">
+                  <SortableDataTable aria-label="Order Basket" className="min-w-[92rem] w-full border-separate border-spacing-0 text-sm">
                     <thead className="bg-slate-50">
                       <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                         <th className="px-4 py-3 font-semibold" data-column-label="Selection">
@@ -3406,7 +3412,7 @@ function ScopedZerodhaBasketPreviewDialog({
                         );
                       })}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                   </BasketColumnTable>
               </div>
             </>
@@ -3739,7 +3745,7 @@ function InputSelectionDialog({
                     </div>
                     {expanded ? (
                       <div className="border-t border-slate-100 px-4 pb-4 pt-2">
-                        <table className="w-full min-w-[760px] text-left text-sm">
+                        <SortableDataTable className="w-full min-w-[760px] text-left text-sm">
                           <thead className="text-xs font-extrabold uppercase tracking-wide text-slate-500">
                             <tr>
                               <th className="w-10 py-2 pr-3">Select</th>
@@ -3787,7 +3793,7 @@ function InputSelectionDialog({
                               </tr>
                             ))}
                           </tbody>
-                        </table>
+                        </SortableDataTable>
                       </div>
                     ) : null}
                   </div>
@@ -3916,7 +3922,7 @@ function AutoRebalanceCostHistoryDialog({
 
                     {!runCollapsed ? (
                       <div className="overflow-x-auto">
-                        <table className="min-w-full divide-y divide-slate-200 text-sm">
+                        <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
                           <thead className="bg-white text-left text-[11px] font-bold uppercase tracking-[0.14em] text-slate-500">
                             <tr>
                               <th className="px-4 py-3">Job No</th>
@@ -4001,7 +4007,7 @@ function AutoRebalanceCostHistoryDialog({
                               );
                             })}
                           </tbody>
-                        </table>
+                        </SortableDataTable>
                       </div>
                     ) : null}
                   </section>
@@ -4235,7 +4241,7 @@ function StageLlmSelectorDialog({
             </h3>
             {stage === "threats" ? <p className="mt-2 text-sm text-slate-600">{STAGE_METADATA[stage].tileDescription}</p> : null}
             <p className="mt-1 text-sm text-slate-500">
-              {singleJob ? "Choose one model. All assignments for this scorecard run in one job." : "Choose the provider/model targets this dashboard stage should use."}
+              {singleJob ? "Choose one model. The same model handles every batch needed for this scorecard." : "Choose the provider/model targets this dashboard stage should use."}
             </p>
             {hasLastRunCost ? (
               <p className="mt-2 inline-flex rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700 ring-1 ring-emerald-100">
@@ -7263,32 +7269,41 @@ ${zerodhaExecutionMode === "direct_market"
         currentStage = "swing";
         if (shouldRunCurrentStage("swing")) {
           try {
-          markRunning(portfolio, "swing", {
-            totalLlms: swingTargets.length,
-            completedLlms: 0,
-          });
-          const swingRun = await apiService.createRun(
-            buildRunPayload({
-              prompt: swingPrompts[portfolio],
-              targets: swingTargets,
-              sheetName: getSwingTradeDefaultExportSheetName(market),
-              runMetadata,
-              scanLabel: "Swing Scan",
-            }),
-          );
-          const completedSwingRun = await waitForRunWithStageHandling(
-            portfolio,
-            "swing",
-            swingRun.id,
-          );
-          generatedSwingRun = completedSwingRun;
-          await markCompleted(portfolio, "swing", {
-            ...summarizeRun(completedSwingRun),
-            ...getRunProgress(completedSwingRun),
-            lastRunId: completedSwingRun.id,
-            ...swingRecommendationCounts(completedSwingRun),
-          });
+            markRunning(portfolio, "swing", {
+              totalLlms: swingTargets.length,
+              completedLlms: 0,
+            });
+            const stopped = () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner);
+            const runAssignedScreens = async () => {
+              if (portfolio !== "zerodha") return;
+              const url = screenerApi() + "/workflow/" + runMetadata.auto_rebalance_sequence;
+              let outputs = await retryWorkflowRead(() => apiService.post<WorkflowScreens>(url, {}), "Stage 2 screeners", stopped);
+              while (Object.values(outputs).some(screen => ["queued", "running"].includes(screen.status))) {
+                await sleep(POLL_INTERVAL_MS);
+                outputs = await retryWorkflowRead(() => apiService.get<WorkflowScreens>(url), "Stage 2 results", stopped);
+              }
+              const failed = Object.entries(outputs).filter(([, screen]) => !["completed", "partial"].includes(screen.status));
+              if (failed.length) throw new Error(failed.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
+            };
+            const runSwing = async () => {
+              const swingRun = await apiService.createRun(buildRunPayload({
+                prompt: swingPrompts[portfolio], targets: swingTargets,
+                sheetName: getSwingTradeDefaultExportSheetName(market), runMetadata, scanLabel: "Swing Scan",
+              }));
+              const run = await waitForRunWithStageHandling(portfolio, "swing", swingRun.id);
+              await markCompleted(portfolio, "swing", {
+                ...summarizeRun(run), ...getRunProgress(run), lastRunId: run.id, ...swingRecommendationCounts(run),
+              });
+              return run;
+            };
+            const [swing, screens] = await Promise.allSettled([runSwing(), runAssignedScreens()]);
+            if (swing.status === "rejected") throw swing.reason;
+            generatedSwingRun = swing.value;
+            if (screens.status === "rejected") {
+              throw new RecordedWorkflowStageFailure("Merge contenders blocked. " + normalizeError(screens.reason), screens.reason);
+            }
           } catch (error) {
+            if (error instanceof RecordedWorkflowStageFailure) throw error;
             continueAfterStageFailure("swing", error);
           }
         } else {
@@ -7329,7 +7344,8 @@ ${zerodhaExecutionMode === "direct_market"
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
             }
             revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at,
-              ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}), swing_job_ids:selectedIds})).id;
+              ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}),
+              ...(broker === "india" && generatedSwingRun ? {workflow_swing_id:generatedSwingRun.id} : {}), swing_job_ids:selectedIds})).id;
             setSourceSelections(prev=>({...prev,[portfolio]:revision}));
           }
           if (!revision) throw new Error("Select a saved Stage 2 revision in Merge contenders, or run Swing to publish a new one.");
@@ -7349,12 +7365,13 @@ ${zerodhaExecutionMode === "direct_market"
               if (cardModelErrors[card]) throw new Error(cardModelErrors[card]);
               const scoreSupported = broker === "india" && card === "rebalance" && scoreSupportedFactors;
               const budget = broker === "india" && card === "pairwise" && pairPlanningBudget !== "" ? Number(pairPlanningBudget) : null;
-              let queued=await api.start(source.id,card,{sequence, request_key:"workflow-"+sequence,targets:targets[card] ?? [],
+              const stopped = () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner);
+              let queued=await retryWorkflowRead(() => api.start(source.id,card,{sequence, request_key:"workflow-"+sequence,targets:targets[card] ?? [],
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
                 ...(broker === "india" && card === "pairwise" ? {pair_mode:pairSchedule} : {}),
-                ...(budget !== null ? {estimated_budget_inr:budget} : {})});
+                ...(budget !== null ? {estimated_budget_inr:budget} : {})}), card+" start confirmation", stopped);
               let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,queued.scoring_version===3 || card==="pairwise");
-              let result=await api.result(queued.id);
+              let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped);
               if (card==="rebalance" && portfolio==="zerodha" && result.rebalance_readiness && result.status!=="completed" &&
                   (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !stopIfRequested()) {
                 // The preflight can finish after the initial cohort. Score only newly ready listings.
@@ -7376,7 +7393,11 @@ ${zerodhaExecutionMode === "direct_market"
                   result=original;queued=priorQueued;run=priorRun;
                 }
               }
-              if (result.status === "processing") throw new Error("Scorecard jobs are still settling. Open its saved output to refresh.");
+              while (["pending", "processing"].includes(result.status)) {
+                if (stopped()) return;
+                await sleep(POLL_INTERVAL_MS);
+                result = await retryWorkflowRead(() => api.result(queued.id), card + " saved output", stopped);
+              }
               chosen[card]=result.id;
               await markCompleted(portfolio,card,{...(run?{...summarizeRun(run),...getRunProgress(run),lastRunId:run.id}:{totalLlms:0,completedLlms:0}),
                 ...(result.status !== "completed" ? {partialNotice:`Scorecard ${result.status}. ${result.scored ?? 0} of ${source.manifest.stocks.length} listings have verified scores.`} : {}),
@@ -7391,8 +7412,9 @@ ${zerodhaExecutionMode === "direct_market"
                 finalInputs:{stage2_revision:source.id,attempt:result.id}});
             } catch (error) {
               if (cancelRequestedRef.current) throw error;
-              updateStage(portfolio,card,{state:"failed",error:normalizeError(error),activeRunId:null});
-              await recordAutoRebalanceStage(portfolio,card,"failed",{error:normalizeError(error),finalInputs:{stage2_revision:source.id}});
+              const endedAt = new Date().toISOString();
+              updateStage(portfolio,card,{state:"failed",runStatus:"failed",endedAt,error:normalizeError(error),activeRunId:null});
+              await recordAutoRebalanceStage(portfolio,card,"failed",{runStatus:"failed",endedAt,error:normalizeError(error),finalInputs:{stage2_revision:source.id}});
             } finally { finishedStages.add(card); }
           };
           const runCustom = async (definition: NonNullable<typeof board>["custom"][number]) => {
@@ -8029,7 +8051,7 @@ ${zerodhaExecutionMode === "direct_market"
           </div>
         )}
 
-        <WorkflowStageLedger onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
+        <WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
           customTiles={section.portfolio==="zerodha" ? <CustomBoardTiles board={indiaBoard} issue={boardIssue} reload={reloadBoard}
             client={apiService} status={customStatus} selectable={specificMode.zerodha && !isBusy} selected={customSelection}
             toggle={id=>setCustomSelection(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>

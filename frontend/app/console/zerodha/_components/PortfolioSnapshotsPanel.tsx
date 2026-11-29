@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { formatPortfolioTimestamp } from "@/lib/portfolioTimestamp";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -613,7 +614,7 @@ export function PortfolioSnapshotsPanel({
 
           <div className="px-1 py-5 sm:px-5">
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <SortableDataTable className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-gray-100 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">
                     <SortableTableHeader
@@ -768,7 +769,7 @@ export function PortfolioSnapshotsPanel({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
               {selectedSnapshot.holdings.length === 0 && (
                 <p className="py-8 text-center text-sm text-gray-400">
                   No holdings were returned for this day.

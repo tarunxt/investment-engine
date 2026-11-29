@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -584,7 +585,7 @@ function SellBatchPreparation({ history, verified, loading, error }: {
       </div>
       {verified && rows.length > 0 ? (
         <div className="overflow-x-auto">
-          <table className="min-w-[1380px] w-full text-left text-xs">
+          <SortableDataTable className="min-w-[1380px] w-full text-left text-xs">
             <thead className="border-b border-border bg-muted/50 uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Event</th>
@@ -621,7 +622,7 @@ function SellBatchPreparation({ history, verified, loading, error }: {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       ) : verified ? (
         <div className="p-6 text-sm text-muted-foreground">

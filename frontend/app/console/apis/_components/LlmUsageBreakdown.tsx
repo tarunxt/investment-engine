@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 
@@ -453,7 +454,7 @@ export default function LlmUsageBreakdown() {
                     </div>
                     {area.runs.length ? (
                       <div className="overflow-x-auto">
-                        <table className="min-w-full text-sm">
+                        <SortableDataTable className="min-w-full text-sm">
                           <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                             <tr>
                               <th className="px-4 py-3">Run</th>
@@ -517,7 +518,7 @@ export default function LlmUsageBreakdown() {
                               </tr>
                             ))}
                           </tbody>
-                        </table>
+                        </SortableDataTable>
                       </div>
                     ) : (
                       <div className="px-4 py-4 text-sm text-gray-500">

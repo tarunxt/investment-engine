@@ -26,3 +26,5 @@ export function nativeScreen(id: string) {
   if (id === "bottom") return "/console/zerodha/bottom-fishing/screen";
   return null;
 }
+
+export type WorkflowScreens = Record<string, {id: number; status: string; count: number | null; error: string | null}>;

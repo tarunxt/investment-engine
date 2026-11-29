@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import Link from 'next/link';
 import { isCard } from '@/lib/independentScorecards';
 import { scorecardHref } from '@/lib/scorecardNavigation';
@@ -84,10 +85,10 @@ export function PortfolioWorkflowHistoryCard({ group, runs, onOpen, runLinksAvai
       {!completeness.complete && ['completed', 'partial', 'partial_success'].includes(group.status) ? <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">{completeness.label}. Completed execution is not equivalent to fully successful results.</p> : null}
       <div id={`${id}-evidence`} role="tabpanel" aria-labelledby={`${id}-evidence-tab`} hidden={view !== 'evidence'}>
         <div role="region" aria-label={`${group.label} stage evidence`} tabIndex={0} className="mt-3 overflow-x-auto rounded-lg border border-slate-200 bg-white focus-visible:ring-2 focus-visible:ring-violet-500 dark:border-slate-700 dark:bg-slate-900">
-          <table className="w-full min-w-[680px] table-fixed text-xs"><colgroup><col className="w-[16%]"/><col className="w-[12%]"/><col className="w-[14%]"/><col className="w-[21%]"/><col className="w-[7%]"/><col className="w-[12%]"/><col className="w-[18%]"/></colgroup>
+          <SortableDataTable className="w-full min-w-[680px] table-fixed text-xs"><colgroup><col className="w-[16%]"/><col className="w-[12%]"/><col className="w-[14%]"/><col className="w-[21%]"/><col className="w-[7%]"/><col className="w-[12%]"/><col className="w-[18%]"/></colgroup>
             <thead className="bg-slate-100 text-left dark:bg-slate-800"><tr>{['Stage', 'Status', 'Saved time', 'Completion / inputs', 'Stocks', 'Duration', 'Error'].map(label => <th key={label} scope="col" className="px-2 py-2 font-semibold">{label}</th>)}</tr></thead>
             <tbody>{STAGE_ORDER.map(key => renderStage(key))}</tbody>
-          </table>
+          </SortableDataTable>
         </div>
         <div className="mt-3"><h3 className="text-sm font-semibold">Additional details</h3>{STAGE_ORDER.map(key => renderStage(key, true))}<p className="mt-2 text-xs text-slate-500">History values remain in their own source context; workflow-summary values are preserved separately.</p></div>
       </div>

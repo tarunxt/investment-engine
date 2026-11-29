@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FileSpreadsheet, Menu, X } from "lucide-react";
 import type { BullpenScanSnapshot } from "@/lib/bullpen-ai";
@@ -201,11 +202,11 @@ export function UniversalPolymarketScan() {
         {summary && <div className="mt-5 grid gap-4 lg:grid-cols-2">
           {summary.tables.map(table => <article key={table.key} className={`overflow-hidden rounded-xl border bg-white/90 ${scanActive ? "border-amber-200" : "border-emerald-200"}`}>
             <div className={`border-b px-4 py-3 ${scanActive ? "border-amber-100" : "border-emerald-100"}`}><h3 className={`font-semibold ${scanActive ? "text-amber-950" : "text-emerald-950"}`}>{table.title}</h3><p className={`mt-0.5 text-xs ${scanActive ? "text-amber-700" : "text-emerald-700"}`}>{table.description}</p></div>
-            <div className="overflow-x-auto"><table className="w-full text-sm">
+            <div className="overflow-x-auto"><SortableDataTable className="w-full text-sm">
               <thead><tr className={`text-left text-xs uppercase tracking-wide ${scanActive ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}><th className="px-4 py-2 font-semibold">Breakdown</th><th className="px-4 py-2 text-right font-semibold">Events</th><th className="px-4 py-2 text-right font-semibold">Share</th></tr></thead>
               <tbody className={`divide-y ${scanActive ? "divide-amber-100" : "divide-emerald-100"}`}>{table.rows.filter(row => row.count > 0).map(row => <tr key={row.label}><td className="px-4 py-2 text-slate-700">{row.label}</td><td className="px-4 py-2 text-right font-medium tabular-nums text-slate-900">{row.count.toLocaleString("en-IN")}</td><td className="px-4 py-2 text-right tabular-nums text-slate-500">{summary.totalEvents ? `${(row.count * 100 / summary.totalEvents).toFixed(1)}%` : "0.0%"}</td></tr>)}</tbody>
               <tfoot><tr className={`font-semibold ${scanActive ? "bg-amber-50 text-amber-950" : "bg-emerald-50 text-emerald-950"}`}><td className="px-4 py-2">Total</td><td className="px-4 py-2 text-right tabular-nums">{table.rows.reduce((total, row) => total + row.count, 0).toLocaleString("en-IN")}</td><td className="px-4 py-2 text-right">100%</td></tr></tfoot>
-            </table></div>
+            </SortableDataTable></div>
           </article>)}
         </div>}
       </>}

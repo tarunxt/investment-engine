@@ -1,4 +1,5 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import Link from "next/link";
 import {useRouter} from "next/navigation";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -66,7 +67,7 @@ function Library({screen,owner}:{screen:string;owner:WorkflowOwner}) {
       <section className="space-y-6 rounded-xl border bg-white p-5">
         <div><h2 className="mb-2 font-semibold">Inputs</h2>{board.custom.find(c=>c.id===method.id)?.sources.map(s=><p key={s} className="text-sm">{sourceLabels[s]}</p>)}<p className="whitespace-pre-wrap">{method.inputs}</p></div>
         <div><h2 className="mb-2 font-semibold">Prompt</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
-        <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><table className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></table></div></div>
+        <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><SortableDataTable className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></SortableDataTable></div></div>
         {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
       </section></>}
     {pending&&board&&<WeightDialog board={board} addition={pending.add} onCancel={()=>setPending(null)} onSave={async weights=>{

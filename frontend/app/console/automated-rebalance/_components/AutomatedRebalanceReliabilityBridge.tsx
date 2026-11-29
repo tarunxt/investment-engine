@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { captureWorkflowOwner, requireWorkflowOwner, onWorkflowOwnerInvalidated } from "@/lib/workflowOwnerLifetime";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -904,7 +905,7 @@ function LlmDetailsDialog({
           {!loading && !error && rows.length > 0 ? (
             <div className="overflow-hidden rounded-xl border border-slate-200">
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-left text-sm">
+                <SortableDataTable className="w-full min-w-[760px] text-left text-sm">
                   <thead className="bg-slate-50 text-xs font-bold uppercase tracking-[0.12em] text-slate-600">
                     <tr>
                       <th className="px-4 py-3">Provider</th>
@@ -942,7 +943,7 @@ function LlmDetailsDialog({
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortableDataTable>
               </div>
             </div>
           ) : null}

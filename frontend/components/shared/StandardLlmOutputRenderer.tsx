@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { stockTableCell } from "@/components/shared/TradingViewSymbolLink";
 import { stockIdentityForColumns } from "@/lib/tradingview";
 import { useMemo } from "react";
@@ -134,7 +135,7 @@ export function StandardLlmOutputRenderer({ content, pairwisePrompt }: { content
       ) : null}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="max-h-[62vh] w-full max-w-full overflow-auto overscroll-contain">
-          <table className="min-w-max border-separate border-spacing-0 text-left text-xs text-slate-700">
+          <SortableDataTable className="min-w-max border-separate border-spacing-0 text-left text-xs text-slate-700">
             <thead className="sticky top-0 z-10 bg-slate-900 text-[11px] uppercase tracking-[0.08em] text-white">
               <tr>
                 {parsed.headers.map((header, index) => (
@@ -165,7 +166,7 @@ export function StandardLlmOutputRenderer({ content, pairwisePrompt }: { content
                 );
               })}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       </div>
       {parsed.outro ? (

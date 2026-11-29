@@ -161,7 +161,7 @@ test('unlaunched stages show only the current workflow and a verified zero worke
 test('running, partial and clean tiles have distinct presentation', () => {
   const running = {state:'running', partialLlms:1};
   const rows = Object.fromEntries(ui.getIdleStageRows('rebalance',running,0).map(row => [row.label,row.value]));
-  assert.equal(rows['Cost incurred'],'Task running');
+  assert.equal(rows['Cost incurred'],'Awaiting token usage · still running');
   assert.ok(rows['LLMs Used']);
   assert.equal(ui.stageTileBorder(running,'normal'),'normal');
   assert.match(ui.stageTileBorder({...running,state:'completed'},'normal'),/border-red-500/);
@@ -241,4 +241,12 @@ test('an evidence-only Threats attempt explains its own threshold and a saved fi
   const final=ui.getActionablesStageTileRows({state:'completed',finalSummary:{assessed:34,complete:0,scored:32,blocked:34}});
   assert.equal(final.find(r=>r.label==='Listings with a final score').value,'32/34');
   assert.equal(final.find(r=>r.label==='Fully assessed').value,'0/34');
+});
+
+test("Pairwise progress names batches separately and a running tile reports the known cost", () => {
+  const info = {state:"running",totalLlms:15,distinctModels:1,passedLlms:2,costInr:2.32,costIncomplete:true};
+  const rows = Object.fromEntries(ui.getLlmStageTileRows(info,0,"pairwise").map(row=>[row.label,row.value]));
+  assert.match(rows["Model batches"],/2\/15/);
+  assert.equal(rows["Model coverage"],"15 jobs · 1 distinct model");
+  assert.match(rows["Cost incurred"],/₹2\.32.*still running/);
 });

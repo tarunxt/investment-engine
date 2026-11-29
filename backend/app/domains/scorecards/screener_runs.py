@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import JSON, cast, or_, select, type_coerce
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog, User
@@ -26,7 +26,7 @@ PENDING, RUNNING, FINISHED = ("screeners.run." + name for name in ("pending", "r
 
 async def latest_run(db, owner, key):
     return await db.scalar(select(ActivityLog).where(
-        ActivityLog.user_id == owner, ActivityLog.resource_type == key,
+        ActivityLog.user_id == owner, ActivityLog.resource_type == key, ActivityLog.resource_id.is_(None),
         ActivityLog.action.in_((PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id.desc()).limit(1))
 
 
@@ -65,19 +65,22 @@ async def request_run(key: CustomId, request: Request, db=Depends(get_async_db),
 async def claim(sessions):
     now = datetime.now(timezone.utc)
     async with sessions() as db:
-        rows = await db.scalars(select(ActivityLog).where(ActivityLog.action.in_((PENDING, RUNNING)))
-                                .order_by(ActivityLog.id).with_for_update(skip_locked=True))
-        for row in rows:
-            data = json.loads(row.details)
-            if row.action == RUNNING and data["lease_until"] > now.isoformat():
-                continue
-            data.update(status="running", token=uuid4().hex, attempts=data.get("attempts", 0) + 1,
-                        lease_until=(now + timedelta(minutes=5)).isoformat())
-            row.action, row.details = RUNNING, json.dumps(data)
-            job = (row.id, row.user_id, data)
-            await db.commit()
-            return job
-    return None
+        payload = (type_coerce(ActivityLog.details, JSON) if db.bind.dialect.name == "sqlite"
+                   else cast(ActivityLog.details, JSON))
+        row = await db.scalar(select(ActivityLog).where(or_(
+            ActivityLog.action == PENDING,
+            (ActivityLog.action == RUNNING) &
+            (payload["lease_until"].as_string() <= now.isoformat())
+        )).order_by(ActivityLog.id).limit(1).with_for_update(skip_locked=True))
+        if row is None:
+            return None
+        data = json.loads(row.details)
+        data.update(status="running", token=uuid4().hex, attempts=data.get("attempts", 0) + 1,
+                    lease_until=(now + timedelta(minutes=5)).isoformat())
+        row.action, row.details = RUNNING, json.dumps(data)
+        job = (row.id, row.user_id, data)
+        await db.commit()
+        return job
 
 
 async def execute(sessions, record_id, owner, data):
@@ -92,8 +95,21 @@ async def execute(sessions, record_id, owner, data):
             now = datetime.now(INDIA)
             stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
             settings = dict(screen_query=data["query"], latest_results=data["latest_results"])
-            report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
-        output = dict(status="completed" if report["complete"] else "partial", market_as_of=stamp.isoformat(),
+            if "bottom_settings" in data:
+                from app.domains.bottom_fishing.cloud_screen import scan
+                if not data["query"].strip():
+                    raise ValueError("Save a Bottom Fishing screen query before running OGS.")
+                settings = store.Settings.model_validate(data["bottom_settings"]).model_dump()
+                async with sessions() as db:
+                    _, export = await store.closing_input(db, owner, settings, stamp, calendar)
+                state = await scan(client, cache, owner, {**settings, "closing_export": export},
+                                   stamp, calendar, background_display=True)
+                report = state["original_results"]
+                status = state["screen_status"]
+            else:
+                report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
+                status = "completed" if report["complete"] else "partial"
+        output = dict(status=status, market_as_of=stamp.isoformat(),
                       report={k: report[k] for k in ("rows", "total", "universe_size", "unknown")})
     except Exception as exc:
         log.exception("Library screener run %s failed", record_id)
@@ -106,17 +122,24 @@ async def execute(sessions, record_id, owner, data):
             await db.commit()
 
 
+async def run_claimed(sessions, job):
+    try:
+        await execute(sessions, *job)
+    except Exception:
+        # A persistence failure leaves the lease available to the next sweep.
+        log.exception("Could not finish screener %s", job[0])
+
+
 async def serve(sessions, wake):
-    while True:
-        try:
-            job = await claim(sessions)
-            if job:
-                await execute(sessions, *job)
-                continue
-            await asyncio.wait_for(wake.wait(), timeout=30)
-        except TimeoutError:
-            pass
-        except Exception:
-            log.exception("Screener queue sweep failed")
-            await asyncio.sleep(5)
-        wake.clear()
+    async with asyncio.TaskGroup() as active:
+        while True:
+            try:
+                wake.clear()
+                while job := await claim(sessions):
+                    active.create_task(run_claimed(sessions, job))
+                await asyncio.wait_for(wake.wait(), timeout=30)
+            except TimeoutError:
+                pass
+            except Exception:
+                log.exception("Screener queue sweep failed")
+                await asyncio.sleep(5)

@@ -1,4 +1,5 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useEffect, useState } from "react";
 import type { apiService } from "@/services/api";
 import { screenerApi } from "@/lib/screenerLibrary";
@@ -50,9 +51,9 @@ export function ScreenerResults({ id, client }: { id: string; client: typeof api
     {!error && !busy && !run && <p className="text-sm text-slate-600">Run this query to see matching NSE and BSE stocks.</p>}
     {report && <><p className="text-sm">{report.total} matches across {report.universe_size} listings · {report.unknown} with incomplete data
       {run?.market_as_of && " · " + new Date(run.market_as_of).toLocaleString("en-IN", {timeZone:"Asia/Kolkata"}) + " IST"}</p>
-      {report.rows.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
+      {report.rows.length > 0 && <div className="overflow-x-auto"><SortableDataTable className="w-full text-left text-sm"><thead><tr>
         <th scope="col">Listing</th><th scope="col">Company</th></tr></thead><tbody>{report.rows.slice(0,limit).map(row =>
-          <tr key={row.exchange+":"+row.symbol} className="border-t"><td className="py-2">{row.exchange}:{row.symbol}</td><td>{row.name}</td></tr>)}</tbody></table></div>}
+          <tr key={row.exchange+":"+row.symbol} className="border-t"><td className="py-2">{row.exchange}:{row.symbol}</td><td>{row.name}</td></tr>)}</tbody></SortableDataTable></div>}
       {report.rows.length > limit && <button className="text-sm text-indigo-700 underline" onClick={() => setLimit(n => n+50)}>Show more matches</button>}
     </>}
   </section>;

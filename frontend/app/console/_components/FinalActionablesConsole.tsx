@@ -1,4 +1,5 @@
 "use client";
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { BasketResizeHandles } from "@/components/BasketResizeHandles";
 import { parseActionLabel } from '@/lib/actionColorScheme';
 import { readScorecardManifest, weightedSigned, type SupplementalInputs } from "@/lib/workflowScorecardRanking";
@@ -4033,7 +4034,7 @@ export function ConsensusBreakupButton({
                 </div>
                 {stock.swingScanEntries.length ? (
                   <div className="overflow-x-auto">
-                    <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                    <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-xs">
                       <thead className="bg-slate-950 text-white">
                         <tr>
                           <th className="whitespace-nowrap px-3 py-3 font-bold uppercase tracking-wider">Timestamp</th>
@@ -4066,7 +4067,7 @@ export function ConsensusBreakupButton({
                           </tr>
                         ))}
                       </tbody>
-                    </table>
+                    </SortableDataTable>
                   </div>
                 ) : (
                   <div className="px-4 py-5 text-sm text-slate-500">
@@ -4341,7 +4342,7 @@ export function RetainedStockObservations({ market, symbol, saved, reconstructed
   const pageCount = Math.max(1, Math.ceil(rows.length / 25));
   const currentPage = Math.min(page, pageCount - 1);
   const visibleRows = rows.slice(currentPage * 25, (currentPage + 1) * 25);
-  return <CollapsedSection className="mt-4 rounded-xl border border-blue-200 bg-blue-50/40 p-4" title={`All retained runs containing ${symbol} · original source observations`}> <p className="mt-2 text-xs text-slate-600">Unified chronology of saved summaries, clearly labeled current-formula reconstructions and retained original run/model observations. All stages and statuses with saved output are included. Distinct source contexts stay separate; no missing overall score is invented from a parameter score.</p>{state.loading ? <p role="status" className="mt-3 flex items-center gap-2 text-sm"><RefreshCw aria-hidden="true" className="size-4 animate-spin" />Scanning retained sources… {state.examined} examined; {state.rows.length} matching observations.</p> : <p className="mt-2 text-xs">{state.error || state.hasMore ? "Scan incomplete:" : "Scan complete:"} {state.examined} retained sources examined; {state.rows.length} matching observations.</p>}{state.error ? <p role="alert" className="mt-2 text-red-700">Incomplete coverage: {state.error} <button type="button" className="underline" onClick={() => { setState({ rows: [], examined: 0, note: "", loading: true, error: null }); setPage(0); setScanCursor(null); setAttempt(value => value + 1); }}>Retry all retained sources</button></p> : null}{state.hasMore && !state.loading && !state.error ? <button type="button" className="mt-2 rounded border px-3 py-2" onClick={() => { setState(current => ({ ...current, loading: true, error: null })); setScanCursor(state.nextCursor ?? null); }}>Load more retained sources</button> : null}<nav aria-label="Retained source history pages" className="mt-3 flex flex-wrap items-center gap-3 text-sm"><button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous observations</button><span role="status">Showing {rows.length ? currentPage * 25 + 1 : 0}–{Math.min((currentPage + 1) * 25, rows.length)} of {rows.length} observations · Page {currentPage + 1} of {pageCount}</span><button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next observations</button></nav><div className="mt-3 overflow-x-auto"><table className="min-w-[65rem] w-full text-left text-xs"><thead><tr><th className="p-2">Run / LLM</th><th className="p-2">Timestamp</th><th className="p-2">Stage / status</th><th className="p-2">Score-based action · current rules</th><th className="p-2">Original recorded action</th><th className="p-2">Score · see source context</th><th className="p-2">Original rationale / cells</th><th className="p-2">Source</th></tr></thead><tbody>{visibleRows.map(row => <tr key={row.id} className="border-t border-slate-200"><td className="p-2">Run #{row.run_id}{row.job_id !== null ? ` · Job #${row.job_id}` : ""}<br />{row.provider ?? "Provider unavailable"} · {row.model ?? "Model unavailable"}</td><td className="p-2">{row.created_at ? formatDateTime(row.created_at) : "Original timestamp unavailable"}</td><td className="p-2">{row.stage}<br />Run: {row.run_status}<br />Job: {row.job_status}</td><td className="p-2" title={row.derived.note}>{row.derived.action ? <FinalActionValue value={row.derived.action} /> : row.derived.note}</td><td className="p-2">{row.action ?? "Not recorded in this context"}</td><td className="p-2" title={`Exact score: ${row.score}`}>{row.score === null ? "No overall score recorded" : row.selection && onScoreOpen ? <button type="button" className="text-blue-700 underline" onClick={() => onScoreOpen(row.selection!)}>{formatScoreValue(row.score)}</button> : formatScoreValue(row.score)}</td><td className="p-2"><RetainedSourceFields cells={row.cells} /></td><td className="p-2">{row.source.replaceAll("_", " ")}</td></tr>)}</tbody></table></div>{!state.loading && !state.error && !state.rows.length ? <p className="mt-2">No matching retained source rows were found.</p> : null}{retainedSourceCoverageDisplayNote(state.note) ? <p className="mt-3 text-xs text-slate-600">{retainedSourceCoverageDisplayNote(state.note)}</p> : null}</CollapsedSection>;
+  return <CollapsedSection className="mt-4 rounded-xl border border-blue-200 bg-blue-50/40 p-4" title={`All retained runs containing ${symbol} · original source observations`}> <p className="mt-2 text-xs text-slate-600">Unified chronology of saved summaries, clearly labeled current-formula reconstructions and retained original run/model observations. All stages and statuses with saved output are included. Distinct source contexts stay separate; no missing overall score is invented from a parameter score.</p>{state.loading ? <p role="status" className="mt-3 flex items-center gap-2 text-sm"><RefreshCw aria-hidden="true" className="size-4 animate-spin" />Scanning retained sources… {state.examined} examined; {state.rows.length} matching observations.</p> : <p className="mt-2 text-xs">{state.error || state.hasMore ? "Scan incomplete:" : "Scan complete:"} {state.examined} retained sources examined; {state.rows.length} matching observations.</p>}{state.error ? <p role="alert" className="mt-2 text-red-700">Incomplete coverage: {state.error} <button type="button" className="underline" onClick={() => { setState({ rows: [], examined: 0, note: "", loading: true, error: null }); setPage(0); setScanCursor(null); setAttempt(value => value + 1); }}>Retry all retained sources</button></p> : null}{state.hasMore && !state.loading && !state.error ? <button type="button" className="mt-2 rounded border px-3 py-2" onClick={() => { setState(current => ({ ...current, loading: true, error: null })); setScanCursor(state.nextCursor ?? null); }}>Load more retained sources</button> : null}<nav aria-label="Retained source history pages" className="mt-3 flex flex-wrap items-center gap-3 text-sm"><button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous observations</button><span role="status">Showing {rows.length ? currentPage * 25 + 1 : 0}–{Math.min((currentPage + 1) * 25, rows.length)} of {rows.length} observations · Page {currentPage + 1} of {pageCount}</span><button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next observations</button></nav><div className="mt-3 overflow-x-auto"><SortableDataTable className="min-w-[65rem] w-full text-left text-xs"><thead><tr><th className="p-2">Run / LLM</th><th className="p-2">Timestamp</th><th className="p-2">Stage / status</th><th className="p-2">Score-based action · current rules</th><th className="p-2">Original recorded action</th><th className="p-2">Score · see source context</th><th className="p-2">Original rationale / cells</th><th className="p-2">Source</th></tr></thead><tbody>{visibleRows.map(row => <tr key={row.id} className="border-t border-slate-200"><td className="p-2">Run #{row.run_id}{row.job_id !== null ? ` · Job #${row.job_id}` : ""}<br />{row.provider ?? "Provider unavailable"} · {row.model ?? "Model unavailable"}</td><td className="p-2">{row.created_at ? formatDateTime(row.created_at) : "Original timestamp unavailable"}</td><td className="p-2">{row.stage}<br />Run: {row.run_status}<br />Job: {row.job_status}</td><td className="p-2" title={row.derived.note}>{row.derived.action ? <FinalActionValue value={row.derived.action} /> : row.derived.note}</td><td className="p-2">{row.action ?? "Not recorded in this context"}</td><td className="p-2" title={`Exact score: ${row.score}`}>{row.score === null ? "No overall score recorded" : row.selection && onScoreOpen ? <button type="button" className="text-blue-700 underline" onClick={() => onScoreOpen(row.selection!)}>{formatScoreValue(row.score)}</button> : formatScoreValue(row.score)}</td><td className="p-2"><RetainedSourceFields cells={row.cells} /></td><td className="p-2">{row.source.replaceAll("_", " ")}</td></tr>)}</tbody></SortableDataTable></div>{!state.loading && !state.error && !state.rows.length ? <p className="mt-2">No matching retained source rows were found.</p> : null}{retainedSourceCoverageDisplayNote(state.note) ? <p className="mt-3 text-xs text-slate-600">{retainedSourceCoverageDisplayNote(state.note)}</p> : null}</CollapsedSection>;
 }
 
 export function historyScoreDerivedAction(item: Pick<FinalActionableHistoryItem, "score" | "historical_current_units" | "coverage_status">): { action: ActionCategory | null; note: string } {
@@ -4854,7 +4855,7 @@ function ScopedStockDetailsButton({
                       Final Actionables history table rows were not available for this symbol, so the popup double-checked the captured LLM rows directly and recovered the prior recommendation evidence below.
                     </div>
                     <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white/80">
-                      <table className="min-w-[64rem] text-xs">
+                      <SortableDataTable className="min-w-[64rem] text-xs">
                         <thead>
                           <tr className="border-b border-gray-200 bg-white/70 text-left text-[11px] uppercase tracking-wide text-gray-500">
                             <th className="px-3 py-2 font-semibold">Run / LLM</th>
@@ -4880,7 +4881,7 @@ function ScopedStockDetailsButton({
                             </tr>
                           ))}
                         </tbody>
-                      </table>
+                      </SortableDataTable>
                     </div>
                   </div>
                 ) : !summarySourceRows.length && !historyLoading ? (
@@ -4893,7 +4894,7 @@ function ScopedStockDetailsButton({
               <section className="rounded-xl border border-violet-100 bg-violet-50/70 p-4">
                 <h3 className="mb-3 font-semibold text-violet-950">Swing / rebalance all-runs LLM breakup</h3><nav aria-label="Original model history pages" className="mb-2 flex gap-3 text-sm"><button type="button" disabled={rawPage === 0} onClick={() => setRawHistoryPage(rawPage - 1)}>Previous model rows</button><span>Page {rawPage + 1} of {rawPageCount}</span><button type="button" disabled={rawPage + 1 >= rawPageCount} onClick={() => setRawHistoryPage(rawPage + 1)}>Next model rows</button></nav>
                 <div className="overflow-x-auto rounded-lg border border-violet-100 bg-white/75">
-                  <table className="min-w-full text-xs">
+                  <SortableDataTable className="min-w-full text-xs">
                     <thead className="bg-violet-100/70 text-left text-violet-900">
                       <tr>
                         <th className="px-3 py-2">Run / LLM</th>
@@ -4921,7 +4922,7 @@ function ScopedStockDetailsButton({
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                 </div>
               </section>
 
@@ -5300,7 +5301,7 @@ function ScoreMatrixSection({
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-        <table className="min-w-full text-xs">
+        <SortableDataTable className="min-w-full text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-100/80 text-left uppercase tracking-wide text-slate-600">
               <th className="px-3 py-2 font-semibold">Source</th>
@@ -5355,7 +5356,7 @@ function ScoreMatrixSection({
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
     </section>
   );
@@ -5511,7 +5512,7 @@ function DetailedRationaleScoreSection({
         <p className="mt-1 text-xs text-slate-500">{description}</p>
       </div>
       <div className="overflow-x-auto">
-        <table className="min-w-full text-xs sm:text-sm">
+        <SortableDataTable className="min-w-full text-xs sm:text-sm">
           <thead className="bg-slate-50 text-left text-slate-700">
             <tr>
               <th className="px-4 py-2 font-semibold">Parameter</th>
@@ -5520,7 +5521,7 @@ function DetailedRationaleScoreSection({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">{rows.map(renderRow)}</tbody>
-        </table>
+        </SortableDataTable>
       </div>
     </section>
   ) : null;
@@ -5643,7 +5644,7 @@ function ScoreReferenceTables({
           <p className="mt-1 text-xs text-slate-600">Action → score inputs for the weighted formula. Final actions follow the calculated-score ranges and holdings context. Legacy average rationale scores are a separate measure.</p>
         </div>
         <div className="overflow-x-auto" tabIndex={readableLayout ? 0 : undefined} role={readableLayout ? "region" : undefined} aria-label={readableLayout ? "Model-action input weights table" : undefined}>
-          <table className="min-w-full text-sm">
+          <SortableDataTable className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-slate-700">
               <tr>
                 <th className="px-4 py-2 font-semibold">Model action</th>
@@ -5669,7 +5670,7 @@ function ScoreReferenceTables({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       </div>
 
@@ -5678,7 +5679,7 @@ function ScoreReferenceTables({
           <h3 className="font-semibold text-slate-950">Technical Scan Confidence Score</h3>
         </div>
         <div className="overflow-x-auto" tabIndex={readableLayout ? 0 : undefined} role={readableLayout ? "region" : undefined} aria-label={readableLayout ? "Technical Scan Confidence Score table" : undefined}>
-          <table className="min-w-full text-sm">
+          <SortableDataTable className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-slate-700">
               <tr>
                 <th className="px-4 py-2 font-semibold">Technical Scan</th>
@@ -5704,7 +5705,7 @@ function ScoreReferenceTables({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       </div>
 
@@ -5713,7 +5714,7 @@ function ScoreReferenceTables({
           <h3 className="font-semibold text-slate-950">Score Symbol matrix</h3>
         </div>
         <div className="overflow-x-auto" tabIndex={readableLayout ? 0 : undefined} role={readableLayout ? "region" : undefined} aria-label={readableLayout ? "Score Symbol matrix table" : undefined}>
-          <table className="min-w-full text-sm">
+          <SortableDataTable className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-slate-700">
               <tr>
                 <th className="px-4 py-2 font-semibold">Score range</th>
@@ -5754,7 +5755,7 @@ function ScoreReferenceTables({
                 );
               })}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       </div>
     </section>
@@ -5906,7 +5907,7 @@ function ParameterScoreEvidencePopup({ detail, parameter, observations, onClose 
         {result.loading ? <p role="status" className="mt-4 flex items-center gap-2"><RefreshCw aria-hidden="true" className="size-4 animate-spin" />Loading original scores and rationale…</p>
           : result.error ? <p role="alert" className="mt-4 text-red-700">Unable to load parameter evidence: {result.error}</p>
           : !result.rows.length ? <p className="mt-4">Original per-run score/rationale provenance was not captured for this parameter. No aggregate or latest-source value has been substituted.</p>
-          : <div className="mt-4 overflow-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-3">Run / LLM</th><th className="p-3">Score</th><th className="p-3">Rationale</th></tr></thead><tbody>{result.rows.map(row => <tr key={row.id} className="border-t"><td className="p-3">{row.label}</td><td className="p-3">{formatScoreValue(row.score)}</td><td className="whitespace-pre-wrap p-3">{row.rationale}</td></tr>)}</tbody></table></div>}
+          : <div className="mt-4 overflow-auto"><SortableDataTable className="w-full text-left text-sm"><thead><tr><th className="p-3">Run / LLM</th><th className="p-3">Score</th><th className="p-3">Rationale</th></tr></thead><tbody>{result.rows.map(row => <tr key={row.id} className="border-t"><td className="p-3">{row.label}</td><td className="p-3">{formatScoreValue(row.score)}</td><td className="whitespace-pre-wrap p-3">{row.rationale}</td></tr>)}</tbody></SortableDataTable></div>}
       </div>
     </div>
   );
@@ -6150,7 +6151,7 @@ export function ScoreMatrixModal({
           <section className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
             <h3 className="mb-3 text-center text-lg font-bold text-slate-950">Calculated Score matrix</h3>
             <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
-              <table className="mx-auto min-w-[34rem] text-sm">
+              <SortableDataTable className="mx-auto min-w-[34rem] text-sm">
                 <thead className="text-left text-slate-950">
                   <tr className="border-b-2 border-slate-900">
                     <th className="px-3 py-2 text-center font-bold">Score range</th>
@@ -6240,7 +6241,7 @@ export function ScoreMatrixModal({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
             <p className="mt-3 text-xs leading-5 text-slate-600">
               The highlighted score range drives the Current formula action and units change.
@@ -6251,7 +6252,7 @@ export function ScoreMatrixModal({
           <section className="rounded-xl border border-violet-100 bg-violet-50/60 p-4">
             <h3 className="mb-3 font-semibold text-violet-950">Rows feeding the matrix</h3>
             <div className="overflow-x-auto rounded-lg border border-violet-100 bg-white/80">
-              <table className="min-w-full text-xs">
+              <SortableDataTable className="min-w-full text-xs">
                 <thead className="bg-violet-100/70 text-left uppercase tracking-wide text-violet-900">
                   <tr>
                     <th className="px-3 py-2 font-semibold">Source</th>
@@ -6282,7 +6283,7 @@ export function ScoreMatrixModal({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           </section>
         </div>
@@ -6385,7 +6386,7 @@ function RunGroupDetails({
         <CardContent>
           {runs.length ? (
             <div className="overflow-x-auto">
-              <table className="min-w-full text-sm">
+              <SortableDataTable className="min-w-full text-sm">
                 <thead>
                   <tr className="border-b border-gray-300 bg-gray-50">
                     <th className="px-3 py-2 text-left font-semibold text-gray-700">
@@ -6447,7 +6448,7 @@ function RunGroupDetails({
                     );
                   })}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           ) : (
             <div className="py-8 text-center text-sm text-gray-500">
@@ -7275,7 +7276,7 @@ function ActionablesInputSelectionDialog({
                     </div>
                     {expanded ? (
                       <div className="border-t border-slate-100 px-4 pb-4 pt-2">
-                        <table className="w-full min-w-[760px] text-left text-sm">
+                        <SortableDataTable className="w-full min-w-[760px] text-left text-sm">
                           <thead className="text-xs font-extrabold uppercase tracking-wide text-slate-500">
                             <tr>
                               <th className="w-10 py-2 pr-3">Select</th>
@@ -7321,7 +7322,7 @@ function ActionablesInputSelectionDialog({
                               </tr>
                             ))}
                           </tbody>
-                        </table>
+                        </SortableDataTable>
                       </div>
                     ) : null}
                   </div>
@@ -7604,7 +7605,7 @@ function OpenActionablesCalculationsModal({
               </div>
             ) : null}
             {rowGroups.length ? (
-              <table className="w-max table-fixed border-collapse text-sm">
+              <SortableDataTable className="w-max table-fixed border-collapse text-sm">
                 <thead className="sticky top-0 z-10 bg-slate-100 text-left">
                   <tr>
                     {orderedHeaders.map((header) => {
@@ -7712,7 +7713,7 @@ function OpenActionablesCalculationsModal({
                     </Fragment>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
             ) : !loading && !loadError ? (
               <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-sm text-slate-500">No actionable calculation rows available.</div>
             ) : null}
@@ -8581,7 +8582,7 @@ export function DashboardFinalActionablesTables() {
                   <CardContent className="text-xs">
                     {rows.length ? (
                       <div className="overflow-x-auto">
-                        <table className="min-w-[64rem] text-xs">
+                        <SortableDataTable className="min-w-[64rem] text-xs">
                           <thead>
                             <tr className="bg-white/70 text-left text-[11px] uppercase tracking-wide text-gray-500">
                               {finalActionableLayout.order.map((column) => {
@@ -8723,7 +8724,7 @@ export function DashboardFinalActionablesTables() {
                               </tr>
                             </tfoot>
                           ) : null}
-                        </table>
+                        </SortableDataTable>
                       </div>
                     ) : (
                       <span className="text-gray-600">No consensus stocks.</span>
@@ -9169,7 +9170,7 @@ function ScopedFinalActionablesConsole({
                 <ActionablesEmptyState loading={false} error={error} hasMatchingRun={Boolean(groupedRuns.latestRun)} />
               ) : consensus.length ? (
                 <div className="overflow-x-auto">
-                  <table className="min-w-max text-sm">
+                  <SortableDataTable className="min-w-max text-sm">
                     <thead>
                       <tr className="border-b border-gray-300 bg-gray-50">
                         <th className="whitespace-nowrap px-3 py-2 text-left font-semibold text-gray-700">
@@ -9217,7 +9218,7 @@ function ScopedFinalActionablesConsole({
                         );
                       })}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                 </div>
               ) : (
                 <div className="mx-auto max-w-2xl py-12 text-center text-sm text-gray-500">
@@ -9311,7 +9312,7 @@ function SetupStocksModal({
           </button>
         </div>
         <div className="overflow-auto p-5">
-          <table className="min-w-full text-sm">
+          <SortableDataTable className="min-w-full text-sm">
             <thead>
               <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                 <th className="px-3 py-2 font-semibold">Name</th>
@@ -9345,7 +9346,7 @@ function SetupStocksModal({
                 );
               })}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       </div>
     </div>
@@ -9478,7 +9479,7 @@ function FragmentRows({
                   LLM-wise breakup leading to consolidation
                 </div>
                 <div className="overflow-x-auto rounded-lg border bg-white">
-                  <table className="min-w-max text-xs">
+                  <SortableDataTable className="min-w-max text-xs">
                     <thead>
                       <tr className="border-b bg-gray-50">
                         <th className="px-3 py-2 text-left font-semibold text-gray-700">
@@ -9541,7 +9542,7 @@ function FragmentRows({
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                 </div>
               </div>
             </div>

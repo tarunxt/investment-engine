@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useMemo, useState } from "react";
 import { AlertTriangle, ChevronDown, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -253,7 +254,7 @@ function TransferBreakdownDialog({
         <div className="p-4">
           {breakdown.length ? (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[560px] text-left text-sm">
+              <SortableDataTable className="w-full min-w-[560px] text-left text-sm">
                 <thead className="border-b text-xs uppercase tracking-wide text-muted-foreground">
                   <tr>
                     <th className="p-2">Type</th>
@@ -281,7 +282,7 @@ function TransferBreakdownDialog({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableDataTable>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -498,7 +499,7 @@ export default function PlatformCostDriversPage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto">
-          <table className="w-full min-w-[1100px] text-left text-xs">
+          <SortableDataTable className="w-full min-w-[1100px] text-left text-xs">
             <thead className="border-b text-muted-foreground">
               <tr>
                 {[
@@ -561,7 +562,7 @@ export default function PlatformCostDriversPage() {
                 </tr>
               )}
             </tbody>
-          </table>
+          </SortableDataTable>
         </CardContent>
       </Card>
 
@@ -573,7 +574,7 @@ export default function PlatformCostDriversPage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto">
-          <table className="w-full min-w-[1000px] text-left text-xs">
+          <SortableDataTable className="w-full min-w-[1000px] text-left text-xs">
             <thead className="border-b text-muted-foreground">
               <tr>
                 {[
@@ -626,7 +627,7 @@ export default function PlatformCostDriversPage() {
                 </tr>
               )}
             </tbody>
-          </table>
+          </SortableDataTable>
         </CardContent>
       </Card>
 

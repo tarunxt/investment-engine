@@ -1,5 +1,6 @@
 'use client';
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowDown, ArrowUp, ChevronsUpDown, X } from 'lucide-react';
@@ -194,7 +195,7 @@ function SetupTable({
         <p className="mt-1 text-sm text-gray-600">{description}</p>
       </div>
       <div className="overflow-x-auto">
-        <table className="min-w-full text-sm" aria-describedby={countsStatus !== 'ready' ? 'setup-counts-status' : undefined}>
+        <SortableDataTable className="min-w-full text-sm" aria-describedby={countsStatus !== 'ready' ? 'setup-counts-status' : undefined}>
           <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
             <tr>
               {COLUMNS.map((column) => {
@@ -269,7 +270,7 @@ function SetupTable({
               );
             })}
           </tbody>
-        </table>
+        </SortableDataTable>
       </div>
     </section>
   );
@@ -469,7 +470,7 @@ function SetupStocksModal({ group, onClose }: { group: SetupStockGroup | null; o
           </button>
         </div>
         <div className="overflow-auto p-5">
-          <table className="min-w-full text-sm">
+          <SortableDataTable className="min-w-full text-sm">
             <thead>
               <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                 <th className="px-3 py-2 font-semibold">Name</th>
@@ -513,7 +514,7 @@ function SetupStocksModal({ group, onClose }: { group: SetupStockGroup | null; o
                 );
               })}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       </div>
     </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -1144,7 +1145,7 @@ export function StageOneOutputDialog({
 
               {claimablePositions.length > 0 ? (
                 <div className="overflow-hidden rounded-2xl border border-emerald-200">
-                  <table className="min-w-full divide-y divide-slate-200 text-sm">
+                  <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
                     <thead className="bg-emerald-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-emerald-700">
                       <tr>
                         <th className="px-4 py-3">Position</th>
@@ -1200,7 +1201,7 @@ export function StageOneOutputDialog({
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                 </div>
               ) : (
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-6 text-sm text-emerald-700">
@@ -1445,7 +1446,7 @@ export function AllScannedEventsDialog({
                 </div>
               </div>
               <div className="overflow-hidden rounded-2xl border border-slate-200">
-                <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="sticky top-0 bg-slate-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
                     <tr>
                       <th className="px-4 py-3">#</th>
@@ -1475,7 +1476,7 @@ export function AllScannedEventsDialog({
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortableDataTable>
               </div>
               {filterReasonGroups.length === 0 ? (
                 <div className="py-10 text-center text-sm text-slate-600">No per-event filter reasons are available for this run.</div>
@@ -1510,7 +1511,7 @@ export function AllScannedEventsDialog({
             </p>
           </div>
           <div className="overflow-hidden rounded-2xl border border-slate-200">
-            <table className="min-w-full divide-y divide-slate-200 text-sm">
+            <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
               <thead className="sticky top-0 bg-slate-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
                 <tr><th className="px-4 py-3">#</th><th className="px-4 py-3">Event</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Reason</th><th className="px-4 py-3">Yes odds</th><th className="px-4 py-3">No odds</th><th className="px-4 py-3">Close time</th><th className="px-4 py-3">Volume</th><th className="px-4 py-3">Liquidity</th></tr>
               </thead>
@@ -1529,7 +1530,7 @@ export function AllScannedEventsDialog({
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortableDataTable>
           </div>
           {matchingCandidates.length > eventRowsPerPage ? (
             <div className="mt-4 flex items-center justify-center gap-3">
@@ -1590,7 +1591,7 @@ export function AllScannedEventsDialog({
             <div className="flex-1 overflow-auto p-6">
           <p role="status" className="mb-4 text-sm text-slate-600">{state.evidence.label}</p>
               <div className="overflow-hidden rounded-2xl border border-slate-200">
-                <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <SortableDataTable className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="sticky top-0 bg-slate-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
                     <tr><th className="px-4 py-3">#</th><th className="px-4 py-3">Event</th><th className="px-4 py-3">Yes odds</th><th className="px-4 py-3">No odds</th><th className="px-4 py-3">Close time</th></tr>
                   </thead>
@@ -1605,7 +1606,7 @@ export function AllScannedEventsDialog({
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortableDataTable>
               </div>
             </div>
           </div>
@@ -2819,7 +2820,7 @@ export function Stage3DecisionTable({
       </div>
       {rows.length ? (
         <div className="overflow-x-auto">
-          <table className="min-w-[78rem] divide-y divide-white/80 text-left text-xs">
+          <SortableDataTable className="min-w-[78rem] divide-y divide-white/80 text-left text-xs">
             <thead className="bg-white/70 font-semibold uppercase tracking-[0.12em] text-slate-600">
               <tr>
                 <th className="px-4 py-3">Event</th>
@@ -2974,7 +2975,7 @@ export function Stage3DecisionTable({
                 );
               })}
             </tbody>
-          </table>
+          </SortableDataTable>
         </div>
       ) : (
         <p className="px-4 py-5 text-sm text-slate-600">{emptyMessage}</p>
@@ -4122,7 +4123,7 @@ export function StageTwoLlmRunDetailsDialog({
             ) : null}
             <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white">
               <div className="overflow-x-auto">
-                <table className="min-w-full text-left text-sm">
+                <SortableDataTable className="min-w-full text-left text-sm">
                   <thead className="bg-slate-50 text-[11px] uppercase tracking-[0.14em] text-slate-500">
                     <tr>
                       <th className="px-4 py-3 font-bold">Provider</th>
@@ -4197,7 +4198,7 @@ export function StageTwoLlmRunDetailsDialog({
                       </tr>
                     )}
                   </tbody>
-                </table>
+                </SortableDataTable>
               </div>
             </div>
             <div data-testid="stage-two-events-summary" className="mt-5">
@@ -4336,7 +4337,7 @@ export function StageTwoLlmRunDetailsDialog({
                         </div>
                       </div>
                       <div className="overflow-auto">
-                        <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                        <SortableDataTable className="min-w-full divide-y divide-slate-200 text-left text-xs">
                           <thead className="bg-white text-[11px] uppercase tracking-[0.14em] text-slate-500">
                             <tr>
                               <th className="px-3 py-3">Event info</th>
@@ -4497,7 +4498,7 @@ export function StageTwoLlmRunDetailsDialog({
                               );
                             })}
                           </tbody>
-                        </table>
+                        </SortableDataTable>
                       </div>
                     </section>
                   );
@@ -5900,7 +5901,7 @@ export function InvestMetricDetailsDialog({
             <div className="mt-5 overflow-hidden rounded-2xl border border-slate-200">
               {tableRows.length > 0 ? (
                 <div className="overflow-x-auto">
-                  <table className="min-w-[78rem] divide-y divide-slate-200 text-sm">
+                  <SortableDataTable className="min-w-[78rem] divide-y divide-slate-200 text-sm">
                     <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
                       <tr>
                         <th className="px-4 py-3">Event</th>
@@ -6043,7 +6044,7 @@ export function InvestMetricDetailsDialog({
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortableDataTable>
                 </div>
               ) : historicalPlannedContractRows.length > 0 ? (
                 <HistoricalPlannedContractRows

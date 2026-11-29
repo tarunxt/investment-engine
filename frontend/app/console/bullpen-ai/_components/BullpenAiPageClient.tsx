@@ -1,5 +1,6 @@
 "use client";
 
+import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import {
   Suspense,
   useEffect,
@@ -5146,7 +5147,7 @@ function BullpenAiPageContent({
               ) : (
                 <div className="space-y-4">
                   <div className="overflow-hidden rounded-xl border border-sky-200 bg-white">
-                    <table className="w-full border-collapse text-left text-sm">
+                    <SortableDataTable className="w-full border-collapse text-left text-sm">
                       <tbody className="divide-y divide-sky-100">
                         <tr>
                           <th className="w-64 bg-sky-50 px-3 py-2 font-semibold text-sky-950">
@@ -5219,12 +5220,12 @@ function BullpenAiPageContent({
                           </tr>
                         ) : null}
                       </tbody>
-                    </table>
+                    </SortableDataTable>
                   </div>
 
                   {llmNotice.failedModels.length > 0 ? (
                     <div className="overflow-hidden rounded-xl border border-sky-200 bg-white">
-                      <table className="w-full border-collapse text-left text-sm">
+                      <SortableDataTable className="w-full border-collapse text-left text-sm">
                         <thead className="bg-sky-50 text-sky-950">
                           <tr>
                             <th className="w-64 px-3 py-2 font-semibold">Failed model</th>
@@ -5243,7 +5244,7 @@ function BullpenAiPageContent({
                             </tr>
                           ))}
                         </tbody>
-                      </table>
+                      </SortableDataTable>
                     </div>
                   ) : null}
                 </div>
