@@ -369,9 +369,16 @@ export function stageTileBorder(info: StageInfo, fallback: string) {
   return diagnostic ? `border border-[var(--border)] border-l-4 ${diagnosticColors[diagnostic.family].border}` : fallback;
 }
 
-export function StageStatusIcon({ info }: { info: StageInfo }) {
+export function StageStatusIcon({ info, card, final }: {
+  info: StageInfo;
+  card?: string;
+  final?: StageInfo["finalSummary"];
+}) {
   const used = info.published;
-  const label = used?.used_listings && used.used_output_id === used.output_id
+  const source = card && final?.contributors?.[card];
+  const label = source && final
+    ? `Output #${source.output_id} contributed scores for ${source.listings} listings to Final #${final.id}`
+    : !final && used?.used_listings && used.used_output_id === used.output_id
     ? `Output #${used.output_id} contributed scores for ${used.used_listings} listings to Final #${used.final_id}` : "";
   return <><StageOutcomeIcon info={info}/>{label && <span role="img" title={label} aria-label={label} className="ml-1 inline-flex align-middle text-amber-700">
     <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">

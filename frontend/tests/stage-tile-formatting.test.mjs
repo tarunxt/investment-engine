@@ -8,7 +8,7 @@ function load(relative, names=[], bindings={}) {
   const source=readFileSync(new URL(relative,import.meta.url),'utf8');
   const ast=ts.createSourceFile(relative,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   const nodes=ast.statements.filter(n=>!ts.isImportDeclaration(n)&&(!names.length||(ts.isFunctionDeclaration(n)&&names.includes(n.name?.text))||(ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>names.includes(d.name.getText(ast))))));
-  const code=ts.transpileModule(nodes.map(n=>n.getText(ast)).join('\n')+(names.length?'\nexport {'+names.join(',')+'};':''),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  const code=ts.transpileModule(nodes.map(n=>n.getText(ast)).join('\n')+(names.length?'\nexport {'+names.join(',')+'};':''),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   const module={exports:{}};new Function('require','exports','module',...Object.keys(bindings),code)(require,module.exports,module,...Object.values(bindings));return module.exports;
 }
 const date=load('../lib/datetime.ts');
@@ -273,4 +273,14 @@ test('cause borders distinguish saved coverage, handoff, terminal failure and re
     {state:'completed',recommendedStocks:0,finalSummary:{assessed:85,complete:85}},
     {state:'completed',failedLlms:1,published:{run_id:1,covered:340,expected:340,pair_counts:{judged:340,expected:340,errors:0}}},
   ]) assert.equal(diagnose(info),null);
+});
+
+test('the tile credits the output used in the saved Final after another attempt is published', () => {
+  const { StageStatusIcon } = load(workflowPath, ['StageStatusIcon'], { StageOutcomeIcon: () => null });
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const info = { published: { output_id: 1039, used_output_id: 1028, final_id: 1036 } };
+  const final = { id: 1036, contributors: { pairwise: { output_id: 1028, listings: 82 } } };
+  const render = card => renderToStaticMarkup(StageStatusIcon({ info, card, final }));
+  assert.match(render('pairwise'), /Output #1028 contributed scores for 82 listings to Final #1036/);
+  assert.doesNotMatch(render('threats'), /contributed scores/);
 });

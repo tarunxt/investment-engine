@@ -25,13 +25,8 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary}
     const info: StageInfo = {state:recorded === "processing" || recorded === "running" ? "running"
       : recorded === "queued" || recorded === "pending" ? "queued" : recorded === "completed" || recorded === "partial" ? "completed"
       : value ? "failed" : "idle", runStatus:recorded, error:value};
-    const used = finalSummary?.contributors?.[d.id];
-    if (last && used && used.output_id===last.id && finalSummary) {
-      info.published={output_id:last.id, used_output_id:last.id, used_listings:used.listings, final_id:finalSummary.id,
-        run_id:null,covered:used.listings,expected:finalSummary.assessed};
-    }
     return <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
-      <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={value && <StageStatusIcon info={info}/>} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
+      <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={(value || finalSummary?.contributors?.[d.id]) && <StageStatusIcon info={info} card={d.id} final={finalSummary}/>} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
       <p>{d.summary}</p><p>{board.weights[d.id]}% weight · {status[d.id] ?? last?.status ?? "Ready for first run"}</p>
       <p>Score Quality · {last?.quality ?? "Awaiting saved scores"}</p>
       {last&&<button type="button" className="text-indigo-700 underline" onClick={async()=>{
