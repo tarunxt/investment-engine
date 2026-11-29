@@ -22,6 +22,8 @@ function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: 
   return `${coverage} · ${rows.length} run(s) · ${dates.size} distinct date(s) · equal weight per eligible run`;
 }
 
+import type {FinalRow} from "@/lib/independentScorecards";
+
 type Stock = { savedComparison?: {score: number; divisor?: number; currentDivisor: number}; modelUnits?: number | null; isin?: string | null; verifiedUsIdentity?: {securityId:string;exchangeAliases:readonly string[]}; identityIssue?: string | null; investedValue?: number | null; vendorReady?: boolean; vendorLtp?: number | null; vendorAsOf?: string; vendorSource?: string; holdingQuantity?: number | null; holdingAsOf?: string; holdingSource?: string; upstoxLtp?: number | null; upstoxAsOf?: string; upstoxSource?: string; currentValue?: number | null; symbol: string; exchange: string; score: number | null; action?: string | null; ltp: number | null; limitPrice?: number | null; ltpAsOf?: string; ltpSource?: string; quoteLoading?: boolean; scoreSources?: CurrentScoreCalculation['sources'] };
 export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", instruments: string[], scope: string | null = null) {
   const keys = [...new Set(instruments)].sort().join(",");
@@ -142,7 +144,7 @@ export function CalculationPopup({ title, children, onClose }: { title: string; 
   }}><section className="max-h-[85vh] w-full max-w-4xl overflow-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()}><div className="flex items-start justify-between gap-4"><h2 className="text-lg font-bold">{title}</h2><button type="button" onClick={onClose} className="rounded border px-3 py-2">Close</button></div>{children}</section></div>, document.body);
 }
 const number = (value: number | null | undefined) => value === null || value === undefined ? "Unavailable" : value.toLocaleString("en-IN", { maximumFractionDigits: 12 });
-export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" = "listing-v1", finalId?: number) {
+export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" = "listing-v1", finalId?: number, finalRows?:Map<string,FinalRow>, preview?:{sequence:number;at:string|null}) {
   const [parameters, setParameters] = useState(defaultDisplayParameters);
   const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string }>({ request: null });
   const [retry, setRetry] = useState(0);
@@ -184,9 +186,25 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const means = useFinals ? finalMeans : runMeans;
   const listingEligible = (stock: Stock) => market === "india" || !stock.identityIssue && ['NASDAQ', 'NYSE', 'NYSEARCA', 'NYSEAMERICAN'].includes(stock.exchange.toUpperCase()) && new Set(stocks.filter(row => row.symbol.toUpperCase() === stock.symbol.toUpperCase()).map(row => row.exchange.toUpperCase())).size === 1;
   const listingAllocation = allocateDisplayScores(stocks.map(stock => ({ key: stockIdentity(stock.symbol, stock.exchange), score: listingEligible(stock) ? means.get(stockIdentity(stock.symbol, stock.exchange))?.score ?? null : null })), parameters);
+  // History remains immutable. Only the allocation preview substitutes this workflow's observation.
+  function allocationMean(key:string) {
+    const history=finalMeans.get(key);
+    if (!preview || !useFinals) return means.get(key)?.score ?? null;
+    if (!history || !data || data.truncated || !preview.at) return null;
+    const time=Date.parse(preview.at);
+    if (!(time>Date.parse(data.window_start) && time<=Date.parse(data.as_of))) return history.score;
+    const scores=history.rows.filter(row=>row.sequence!==preview.sequence).map(row=>row.score);
+    const current=finalRows?.get(key)?.final;
+    if(current!=null)scores.push(current);
+    return scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:null;
+  }
+  const coreEligible = (key:string) => {
+    const row=finalRows?.get(key);
+    return !row?.score_details || row.status==="Complete" && (row.trade_eligible || row.sizing_reason==="Hold");
+  };
   const indiaInputs = useFinals ? JSON.stringify(stocks.map(stock => {
     const key = stockIdentity(stock.symbol, stock.exchange);
-    return {key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null, score: means.get(key)?.score ?? null};
+    return {key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null, score: coreEligible(key) ? allocationMean(key) : null};
   })) : null;
   const margin = assetInputs?.availableMargin ?? null;
   const india = useMemo(() => indiaInputs === null ? null :
@@ -204,7 +222,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const vendorVerified = sourceStock.vendorSource?.startsWith("US vendor ") && Number.isFinite(Date.parse(sourceStock.vendorAsOf ?? ""));
     const pricing = displaySizingPrice(market === "india" ? stock.ltp : vendorVerified ? sourceStock.vendorLtp : null, market === "india" ? stock.limitPrice : null), amount = brokerDisplayAllocation(weight, totalAssets, pricing.price, market);
     const venue = india?.venues.get(key);
-    const target = (!india || venue && venue.issuerScore != null && venue.shares != null) && listingEligible(sourceStock) && !loading && !error && data && !data.truncated && parameters.valid && mean?.score != null ? weight ?? 0 : null;
+    const target = coreEligible(key) && (!india || venue && venue.issuerScore != null && venue.shares != null) && listingEligible(sourceStock) && !loading && !error && data && !data.truncated && parameters.valid && mean?.score != null ? weight ?? 0 : null;
     const comparison = weightComparison(sourceStock.currentValue, totalAssets, target);
     const held = market === "india" ? sellHoldingDisplay(sourceStock) : null;
     // Target columns always use target sizing; current holdings are separate popup evidence.

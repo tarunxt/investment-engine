@@ -22,7 +22,8 @@ function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score
   return <SortableDataTable><thead><tr><th>24 hours ending (IST)</th><th>Workflow · recorded at (IST)</th><th>Score / 100</th></tr></thead>
     <tbody>{rows.map(({end,score}) => <tr key={score ? "run"+score.sequence : end}>
       <td data-sort-value={end}>{stamp.format(end)}</td>
-      <td data-sort-value={score ? Date.parse(score.covered_at) : ""}>{score ? "#"+score.sequence+" · "+stamp.format(Date.parse(score.covered_at)) : "No saved score"}</td>
+      <td data-sort-value={score ? Date.parse(score.covered_at) : ""}>{score ? <>{"#"+score.sequence+" · "+stamp.format(Date.parse(score.covered_at))}
+        <small className="block">{score.calculation?.investor_profile ?? "Custom weights"} · {score.calculation?.formula_version ?? "Legacy formula"}</small></> : "No saved score"}</td>
       <td data-sort-value={score?.score}>{score ? <button type="button" className={link} aria-haspopup="dialog" onClick={()=>onSelect(score)}>{num(score.score)}</button> : "—"}</td>
     </tr>)}</tbody></SortableDataTable>;
 }
@@ -137,7 +138,7 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
 
 export function WorkflowScoreDetail({row,onClose}: {row: Score; onClose: ()=>void}) {
   const calc = row.calculation;
-  const weighted = calc?.kind==="weighted";
+  const weighted = calc?.kind==="weighted" || calc?.kind==="coverage";
   const terms = calc?.terms ?? [];
   const used = terms.filter(t=>t.score!=null && t.weight!=null && t.weight>0);
   const base = calc?.rationale ?? calc?.mean_action;
@@ -148,9 +149,11 @@ export function WorkflowScoreDetail({row,onClose}: {row: Score; onClose: ()=>voi
   return <CredxPopup title="Workflow final score calculation" eyebrow={row.exchange+":"+row.symbol+" / Workflow #"+row.sequence} details onClose={onClose}
     footerNote={workflowStamp(row.covered_at)} footer={<button type="button" className={styles.button} onClick={onClose}>Back to scores</button>}>
     <div className={styles.calculation}><h3>{num(row.score)} / 100</h3>
-      {terms.length>0 && <table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th><th>{weighted ? "Score / 100" : "Score"}</th><th>{weighted ? "Assigned weight (%)" : "Multiplier"}</th></tr></thead>
+      {calc?.kind==="coverage" && <><p>{calc.investor_profile ?? "Custom weights"} · {calc.formula_version} · {num(calc.divisor)}% evidence coverage</p>
+        <p>Final = 50 + ({terms.map(t=>num(t.points)).join(" + ")}) = {num(row.score)}.</p></>}
+      {terms.length>0 && <table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th><th>{weighted ? "Score / 100" : "Score"}</th><th>{calc?.kind==="coverage" ? "Effective weight (%)" : weighted ? "Assigned weight (%)" : "Multiplier"}</th></tr></thead>
         <tbody>{terms.map(t=><tr key={t.name}><td className="capitalize">{t.name}</td><td>{num(t.score)}</td><td>{num(t.weight)}</td></tr>)}</tbody></table>}
-      {weighted && used.length>0 && !!calc?.divisor && <p>Final = ({used.map(t=>num(t.score)+" × "+num(t.weight)).join(" + ")}) ÷ {num(calc.divisor)} = <strong>{num(row.score)} / 100</strong>.</p>}
+      {calc?.kind==="weighted" && used.length>0 && !!calc?.divisor && <p>Final = ({used.map(t=>num(t.score)+" × "+num(t.weight)).join(" + ")}) ÷ {num(calc.divisor)} = <strong>{num(row.score)} / 100</strong>.</p>}
       {!weighted && calc?.kind==="signed" && <>
         {calc.rationale!=null && <p>Saved rationale score = {num(calc.rationale)}{calc.divisor!=null && " (divisor "+num(calc.divisor)+")"}.</p>}
         {legacyParts.length>0 && <p>Base score / 100 = (clamp({num(base)}, −3, 3) + 3) × 100 ÷ 6 = {num(legacyParts[0][0])}.</p>}

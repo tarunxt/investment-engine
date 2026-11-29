@@ -190,7 +190,7 @@ async def available(db, owner, portfolio, sequence):
                     if (pair["output_id"]!=used and available_counts.get("mode")=="full" and pair["expected"] and
                             pair["covered"]==pair["expected"] and not available_counts.get("errors")):
                         final_summary["pairwise"]["completed_output"]=pair["output_id"]
-            for card, contribution in final_summary["contributors"].items():
+            for card, contribution in final_summary.get("contributors", {}).items():
                 if card in cards and cards[card]["output_id"] == contribution["output_id"]:
                     cards[card]["used_listings"] = contribution["listings"]
             out["final_summary"]=final_summary
@@ -217,7 +217,7 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
         # Transfer only small scalar columns from the selected snapshot.
         arr=func.jsonb_array_elements(cast(result["rows"],JSONB)).table_valued("value").lateral()
         obj=cast(arr.c.value,JSONB)
-        q=specific(*((obj[name] if name == "scores" else obj[name].as_string()).label(name) for name in fields)).join(arr, true())
+        q=specific(*((obj[name] if name in ("scores","contributions") else obj[name].as_string()).label(name) for name in fields)).join(arr, true())
         return (await db.execute(q)).mappings().all()
     has_output=None
     if latest:
@@ -244,12 +244,13 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
         used=final[1]
         inputs=(has_output["expected"] if latest and used==latest.id else
                 len(await read_rows(used,("coverage",),"attempt")) if used else None)
-        rows=await read_rows(final[0],("status","action","sizing_reason","final","scores"),"final")
+        rows=await read_rows(final[0],("status","action","sizing_reason","final","scores","contributions"),"final")
         summary={"id":final[0],"rebalance_output":used,"rebalance_inputs":inputs,**final_counts(rows)}
-        summary["contributors"] = {}
+        if final[2] is not None:
+            summary["contributors"] = {}
         for card, attempt_id in (final[3] or {}).items():
             weight = (final[2] or {}).get(card, 0)
-            count = sum((r.get("scores") or {}).get(card) is not None and r.get("final") is not None for r in rows)
+            count = sum((r.get("contributions") or r.get("scores") or {}).get(card) is not None and r.get("final") is not None for r in rows)
             if weight > 0 and count:
                 summary["contributors"][card] = {"output_id": attempt_id, "listings": count}
         if any(r.get("final") is not None for r in rows):

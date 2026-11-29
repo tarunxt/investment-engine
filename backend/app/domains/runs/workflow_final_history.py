@@ -39,6 +39,12 @@ def entries(kind, rows, policy, status, original, corrected, end):
         for row in rows or []:
             if isinstance(row, dict):
                 scores = row.get("scores") or {}
+                if row.get("score_details") is not None:
+                    yield row.get("listing"), row.get("final"), dict(kind="coverage",
+                        formula_version=row.get("formula_version"), investor_profile=row.get("investor_profile"),
+                        divisor=row.get("available_weight"), terms=[dict(name=k, score=d["used"], weight=d["effective"],
+                        **d) for k, d in row["score_details"].items()])
+                    continue
                 yield row.get("listing"), row.get("final"), dict(kind="weighted", terms=[
                     dict(name=k, score=scores.get(k), weight=weights.get(k)) for k in dict.fromkeys([*weights, *scores])],
                     divisor=row.get("available_weight"))

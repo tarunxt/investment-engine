@@ -86,6 +86,8 @@ class Start(Request):
 
 
 class Finalize(Request):
+    investor_profile: str | None = None
+    formula_version: Literal["coverage-adjusted-v1"] | None = None
     include_recoveries: bool = False
     sequence: int = Field(gt=0)
     attempts: dict[board.CardId,int]
@@ -138,7 +140,7 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
         previous = latest.result_json
         weights = {**dict.fromkeys(CARDS, 0), **updated["weights"]}
         request = Finalize(sequence=w.sequence, attempts=previous["attempts"],
-                           **{**previous["policy"], "weights": weights})
+                           **{**previous["policy"], "weights": weights, "investor_profile": updated.get("investor_profile")})
         final = await build_final("india", previous["revision_id"], request, db, user, board_version=updated["version"])
         # Verify the same publication read by the basket's allocation history.
         from app.domains.runs.workflow_final_history import workflow_final_history
@@ -925,6 +927,30 @@ async def saved_final(portfolio:Portfolio,final_id:int,db:AsyncSession=Depends(g
     return await final_response(db, item, user.id, portfolio)
 
 
+class ProfilePreview(Request):
+    investor_profile: str
+
+
+@router.post("/india/finals/{final_id}/profile-preview")
+async def profile_preview(final_id: int, body: ProfilePreview, db: AsyncSession = Depends(get_async_db),
+                          user: User = Depends(get_current_user)):
+    from .investor_profiles import PRESETS, VERSION
+    weights = PRESETS.get(body.investor_profile)
+    if weights is None:
+        raise HTTPException(422, "Choose a listed investor profile")
+    item = await owned(db, user.id, "india", "final", final_id)
+    saved = item.result_json
+    rev = await owned(db, user.id, "india", "revision", saved["revision_id"])
+    outputs = {}
+    for card, attempt_id in saved["attempts"].items():
+        if card in weights:
+            attempt = await owned(db, user.id, "india", "attempt", attempt_id)
+            outputs[card] = attempt.result_json
+    config = {**saved["policy"], "weights": weights, "formula_version": VERSION,
+              "investor_profile": body.investor_profile}
+    return {"rows": calculate_final(rev.manifest, outputs, config)}
+
+
 @router.post("/{portfolio}/revisions/{revision_id}/final")
 async def finalize(portfolio:Portfolio,revision_id:int,body:Finalize,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     out = await build_final(portfolio, revision_id, body, db, user)
@@ -944,6 +970,14 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         cfg=policy(body.weights,body.factors,body.actions,custom_cards=extra)
     except ValueError as exc:
         raise HTTPException(422,str(exc)) from exc
+    if portfolio == "india" and ("bottom" in body.weights or body.investor_profile or body.formula_version):
+        from .investor_profiles import VERSION, check_profile
+        if body.investor_profile:
+            try:
+                check_profile(body.investor_profile, body.weights)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        cfg.update(formula_version=VERSION, investor_profile=body.investor_profile)
     selected={}
     for card,i in body.attempts.items():
         a=await owned(db,user.id,portfolio,"attempt",i)
