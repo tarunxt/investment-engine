@@ -282,12 +282,17 @@ export function allocateIndiaEquities(listings: IndiaAllocationListing[], parame
   const venues = new Map<string, IndiaVenueTarget>();
   for (const row of listings) {
     if (!row.isin || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(row.isin)) continue;
+    // A flat, unusable venue has no exposure to reserve at another venue of this issuer.
+    if (availableMargin !== undefined && row.holding === 0 && (row.score == null || !Number.isFinite(row.score)
+        || row.price == null || !Number.isSafeInteger(Math.round(row.price * 100)) || Math.round(row.price * 100) <= 0)) continue;
     const members = groups.get(row.isin) ?? [];
     members.push(row);
     groups.set(row.isin, members);
   }
   const scores = Array.from(groups, ([key, rows]) => ({
-    key, score: rows.every(row => row.score != null && Number.isFinite(row.score))
+    key, score: rows.every(row => row.score != null && Number.isFinite(row.score)
+      && (availableMargin === undefined || row.holding != null && Number.isSafeInteger(row.holding) && row.holding >= 0
+        && row.price != null && Number.isSafeInteger(Math.round(row.price * 100)) && Math.round(row.price * 100) > 0))
       ? rows.reduce((sum, row) => sum + row.score!, 0) / rows.length : null,
   }));
   const allocation = allocateDisplayScores(scores, parameters);
@@ -335,7 +340,7 @@ export function allocateIndiaEquities(listings: IndiaAllocationListing[], parame
       return [{key: row.key, issuer: venue.issuer, holding: row.holding, shares: venue.shares,
         price: Math.round((row.price ?? 0) * 100), budget: venue.budgetPaise ?? 0}];
     });
-    if (assets != null && availableMargin != null && positions.length === listings.length && positions.length) {
+    if (assets != null && availableMargin != null && positions.length) {
       cashPlan = planZerodhaCash(positions, Math.round(assets * 100), Math.round(availableMargin * 100),
         parameters.cash, parameters.normalised);
     }

@@ -243,26 +243,39 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     ? stocks.filter(stock => means.get(stockIdentity(stock.symbol, stock.exchange))?.score == null) : [];
   const comparing = Boolean(india && data && !data.truncated && stocks.some(stock => stock.savedComparison));
   const displayScore = (score: number | null) => score == null ? "Unavailable" : ((Math.max(-3, Math.min(3, score)) + 3) * 100 / 6).toFixed(2);
+  // Carry the entire snapshot forward, including holdings outside the eligible order set.
+  const noEligibleTargets = Boolean(india && !loading && !error && data && !data.truncated && parameters.valid
+    && totalAssets != null && margin != null && stocks.length && [...india.venues.values()].every(v=>v.issuerScore == null));
+  const recommendedCash = india?.cashPlan?.cash ?? (noEligibleTargets ? margin : null);
+  const recommendedInvestments = india
+    ? india.cashPlan && totalAssets != null ? totalAssets - india.cashPlan.cash - india.cashPlan.fees : noEligibleTargets ? assetInputs?.portfolioValue : null
+    : aggregate.roundedAmount;
   const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
     return <section aria-label="Allocation disclosure" className="my-3 text-sm">
       {renderBasketAllocation(
         { investments: assetInputs?.portfolioValue, cash: assetInputs?.availableMargin },
-        { investments: aggregate.roundedAmount, cash: india ? aggregate.roundedAmount != null ? india.cashPlan?.cash : null : aggregate.roundedResidual },
+        { investments: recommendedInvestments, cash: india ? recommendedCash : aggregate.roundedResidual },
         {
           investments: assetInputs?.portfolioValue != null && netPurchases != null ? assetInputs.portfolioValue + netPurchases : null,
           cash: assetInputs?.availableMargin != null && netPurchases != null && selectedFees != null ? assetInputs.availableMargin - netPurchases - selectedFees : null,
         }, totalAssets, market === "india" ? "INR" : "USD",
       )}
     {india && open && data && !loading && <p className="mb-3 text-sm" aria-label="Whole-share cash allocation">
-      {india.cashPlan && aggregate.roundedAmount != null ? <>Preferred cash {parameters.cash}%–{Math.min(100, parameters.cash + 0.25)}% after estimated delivery charges.
+      {india.cashPlan && recommendedInvestments != null ? <>Preferred cash {parameters.cash}%–{Math.min(100, parameters.cash + 0.25)}% after estimated delivery charges.
         {" "}Recommended charges {formatBasketDisplayCurrency(india.cashPlan.fees, "INR")}. {india.cashPlan.reason}</>
+        : noEligibleTargets ? "No listings qualify for a funded order in this basket. Holdings and cash carry forward at their current values."
         : "Cash allocation unavailable. Check score coverage, holdings, prices and whether available funds can cover the reserve and estimated charges."}
     </p>}
     {unavailableScores.length > 0 && data ? <section aria-label="Unavailable score reasons" className="mb-3 rounded border border-amber-500 p-3 text-amber-900 dark:text-amber-200">
       <h3 className="font-semibold">{unavailableScores.length} stock(s) need eligible score evidence</h3>
       <p>Selected score window: ({data.window_start}, {data.as_of}] · {data.timezone}. Missing scores are not zero or a recommendation to sell.</p>
       <ul>{unavailableScores.map(stock => {
-        const reasons = useFinals ? ["No usable saved workflow final score for this listing in the selected window."] : scoreSourceIssues(data, stock.scoreSources ?? []);
+        const key = stockIdentity(stock.symbol, stock.exchange);
+        const row = finalRows?.get(key);
+        const alias = key === "NSE:MDL" && /^mazagon dock shipbuilders(?: limited| ltd\.?)?$/i.test(row?.name?.trim() ?? "");
+        const reasons = useFinals ? [alias
+          ? "Swing reported MDL for Mazagon Dock Shipbuilders. The NSE symbol is MAZDOCK. This saved row is excluded. A new workflow can verify the listing and collect fresh evidence."
+          : "No usable saved workflow final score for this listing in the selected window. Excluded from allocation."] : scoreSourceIssues(data, stock.scoreSources ?? []);
         return <li key={stockIdentity(stock.symbol, stock.exchange)}><strong><TradingViewSymbolLink symbol={stock.symbol} exchange={stock.exchange} market={market}>{stockIdentity(stock.symbol, stock.exchange)}</TradingViewSymbolLink></strong>: {reasons.length ? reasons.join(' ') : 'No eligible saved observation or usable current calculation exists for this exact listing.'}</li>;
       })}</ul>
       <p>Next: review the source runs in Saved evidence and configuration. Current recommendations need eligible analysis in this window; a new scan requires separate review and may incur LLM costs. Opening this basket does not run a scan or refresh old evidence.</p>

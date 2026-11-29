@@ -21,6 +21,7 @@ SIEMENS_IDENTITY = ("NSE:ENRIN", "INE1NPP01017", "https://nsearchives.nseindia.c
 # Reported Swing symbols are hints. The frozen issuer and a current NSE EQ
 # instrument must corroborate the exchange's published canonical identity.
 SWING_IDENTITIES = {
+    "NSE:MDL": ("NSE:MAZDOCK", "INE249Z01020", "https://nsearchives.nseindia.com/corporate/ixbrl/INTEGRATED_FILING_INDAS_180838_30072026190928_iXBRL_WEB.html"),
     "NSE:ICICIBC": ("NSE:ICICIBANK", "INE090A01021", "https://nsearchives.nseindia.com/content/circulars/CML74453.pdf"),
     "NSE:PBFINTECH": ("NSE:POLICYBZR", "INE417T01026", "https://nsearchives.nseindia.com/content/circulars/CML77493.pdf"),
     "NSE:RIL": ("NSE:RELIANCE", "INE002A01018", "https://nsearchives.nseindia.com/content/circulars/CML61328.pdf"),

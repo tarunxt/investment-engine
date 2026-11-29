@@ -67,3 +67,28 @@ async def test_preview_is_read_only_apply_captures_formula_and_profile(audit_db)
         _,_,details=next(entries("independent",final["rows"],final["policy"],None,None,None,None))
         assert details["formula_version"]==VERSION and details["investor_profile"]==PROFILE
         assert (await router.saved_final("india",original["id"],db,owner))["rows"][0]["final"]==100
+
+@pytest.mark.anyio
+async def test_named_package_is_account_owned_and_survives_applying_other_profiles(audit_db):
+    from fastapi import HTTPException
+    async with audit_db.sessions() as db:
+        weights = {**WEIGHTS, "rebalance": 35.25, "technical": 29.75}
+        package = board.ProfilePackage(version=0, name="My swing", weights=weights)
+        saved = await board.save_package(db, 7, package)
+        name = "Custom / My swing"
+        assert saved["saved_profiles"][name] == weights and not saved.get("investor_profile")
+        with pytest.raises(HTTPException) as duplicate:
+            await board.save_package(db, 7, package.model_copy(update={"version": saved["version"]}))
+        assert duplicate.value.status_code == 409
+        assert not (await board.read_board(db, 8)).get("saved_profiles")
+        with pytest.raises(HTTPException):
+            await board.save_board(db, 8, board.BoardChange(version=0, investor_profile=name, weights=weights))
+        rev = await storage.append(db, 7001, "revision", "custom-profile", {"digest":"custom","manifest":{"stocks":[STOCK]}})
+        attempt = await storage.append(db, 7001, "attempt", "pair", {"card":"pairwise","result":{"rows":[dict(listing=LISTING,**PAIR)]}}, revision_id=rev.id)
+        original = await router.finalize("india",rev.id,router.Finalize(sequence=42,attempts={"pairwise":attempt.id},weights={"rebalance":30,"technical":30,"threats":30,"pairwise":10}),db,SimpleNamespace(id=7))
+        preview = await router.profile_preview(original["id"],router.ProfilePreview(investor_profile=name),db,SimpleNamespace(id=7))
+        receipt = await router.refresh_weights(router.RefreshWeights(version=saved["version"],investor_profile=name,weights=weights,expected_final_id=original["id"]),db,SimpleNamespace(id=7))
+        assert receipt["final"]["policy"]["investor_profile"] == name
+        assert receipt["final"]["rows"][0]["final"] == preview["rows"][0]["final"]
+        updated = await board.save_board(db,7,board.BoardChange(version=receipt["board"]["version"], investor_profile=PROFILE, weights=WEIGHTS))
+        assert updated["saved_profiles"][name] == weights
