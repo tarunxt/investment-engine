@@ -25,9 +25,9 @@ const fixture = await readFile(
 const mocks = {
   "@/hooks/useAuth": 'export const useAuth = () => ({user:{id:9001, role:"admin"}})',
   "@/hooks/useRebalanceCostQuote": 'export const fetchReferenceQuote = async () => ({rate:82,date:"2026-01-01",source:"Test reference"})',
-  "@/services/api": 'export const apiService = {get:()=>window.readSource("fx"), zerodhaPortfolioOverview:()=>window.readSource("zerodha"), indmoneyUsPortfolioOverview:()=>window.readSource("indmoney")}',
+  "@/services/api": 'export class APIError extends Error{};export const apiService = {get:u=>window.readDashboard(u),put:async(u,p)=>{window.savedPrefs[p.field]=p.value;return {saved:true}}, zerodhaPortfolioOverview:()=>window.readSource("zerodha"), indmoneyUsPortfolioOverview:()=>window.readSource("indmoney")}',
   "next/dynamic":
-    'import React, {lazy,Suspense} from "react"; export default (load,options) => { const C=lazy(()=>load().then(component=>({default:component}))); return props=><Suspense fallback={options?.loading ? React.createElement(options.loading):null}><C {...props}/></Suspense> }',
+    'import React, {lazy,Suspense} from "react"; export default (load,options) => { const C=lazy(()=>load().then(component=>({default:component.default || component}))); return props=><Suspense fallback={options?.loading ? React.createElement(options.loading):null}><C {...props}/></Suspense> }',
   "next/link":
     'import React from "react"; export default ({children,prefetch,...props}) => <a {...props}>{children}</a>',
 };
@@ -39,6 +39,7 @@ await build({
     loader: "tsx",
   },
   bundle: true,
+  define: {"process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS":"undefined","process.env.NEXT_PUBLIC_DISABLE_AUTH":"undefined"},
   outfile: path.join(out, "fixture.js"),
   jsx: "automatic",
   plugins: [
@@ -95,21 +96,22 @@ try {
     page.on("pageerror", e => errors.push(e.message));
     await page.goto(`${origin}/?state=${state}`);
     const board = page.getByRole("main");
-    const overview = page.getByRole("region", { name: "Portfolio overview table" });
+    await page.getByText("Broker balances and snapshot freshness",{exact:true}).click();
+    const overview = page.getByRole("region", { name: "Broker balances and freshness" });
     await overview.waitFor();
     if (state === "loading") await overview.getByText("Loading saved balances…").first().waitFor();
     else if (state === "empty") await overview.getByText("No saved balances available").first().waitFor();
     else if (state === "cached") {
       await overview.getByText("Refresh failed · Last-known values shown").waitFor();
-      assert.ok((await overview.innerText()).includes("₹1,28,000"));
+      assert.ok((await overview.innerText()).includes("₹1.28L"));
     } else {
       await overview.getByText("Saved snapshot available").first().waitFor();
-      assert.ok((await overview.innerText()).includes("₹1,28,000"));
+      assert.ok((await overview.innerText()).includes("₹1.28L"));
       if (state === "mixed") {
         await overview.getByText("Components have different capture times.").waitFor();
         assert.ok((await overview.innerText()).includes("Cash · $0"));
       }
-      const total = {enabled:"₹2,26,280", success:"₹2,16,200", mixed:"₹2,12,000", reference:"₹2,14,100"}[state];
+      const total = {enabled:"₹2.26L", success:"₹2.16L", mixed:"₹2.12L", reference:"₹2.14L"}[state];
       await board.getByText(total, {exact:true}).waitFor();
       if (state === "reference") await board.getByText("Estimated INR", {exact:true}).waitFor();
       if (state === "success") {
@@ -119,15 +121,25 @@ try {
         await page.evaluate(() => { window.fail = true; });
         await page.getByRole("button",{name:"Refresh Board"}).click();
         await overview.getByText("Refresh failed · Last-known values shown").first().waitFor();
-        assert.ok((await overview.innerText()).includes("₹1,28,000"));
+        assert.ok((await overview.innerText()).includes("₹1.28L"));
       }
     }
-    for (const view of ["Overview","Sources and freshness","Refresh behaviour"]) {
-      await page.getByRole("tab",{name:view,exact:true}).click();
-      assert.equal(/Bullpen/.test(await board.innerText()), state === "enabled");
-    }
+    assert.equal(await page.getByRole("tab").count(),2);
+    assert.equal(/Bullpen/.test(await overview.innerText()), state === "enabled");
     assert.equal((await page.evaluate(() => window.reads)).includes("bullpen"), state === "enabled");
-    assert.equal(await board.locator("section").count(), 1);
+    if(state==="success"){
+      assert.equal(await page.getByLabel("Amount basis").inputValue(),"value");
+      await page.getByRole("button",{name:"Exclude cash",exact:true}).click();
+      await page.getByRole("button",{name:"Top 20 stocks",exact:true}).click();
+      await page.getByRole("button",{name:"Tables",exact:true}).click();
+      await page.getByRole("tab",{name:"Today's Market Review"}).click();
+      await page.reload();
+      await page.getByRole("tab",{name:"Today's Market Review",selected:true}).waitFor();
+      await page.getByRole("tab",{name:"Overview",exact:true}).click();
+      await page.getByRole("button",{name:"Include cash",exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Top 20 stocks"}).getAttribute("aria-pressed"),"true");
+      assert.equal(await page.getByRole("button",{name:"Tables",exact:true}).getAttribute("aria-pressed"),"true");
+    }
     assert.deepEqual(errors, []);
     results.push({state,passed:true});
     await page.close();

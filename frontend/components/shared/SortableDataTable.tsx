@@ -46,8 +46,10 @@ function firstRow(node: ReactNode): Cell | null {
 }
 
 // Reorder React rows, keeping each row's controls, links and expansion together.
-export function SortableDataTable({children, ...props}: ComponentProps<"table">) {
-  const [sort, setSort] = useState<SortState<string>>(null);
+export function SortableDataTable({children, sortState, onSortChange, ...props}: ComponentProps<"table"> & {sortState?: SortState<string>; onSortChange?: (next: SortState<string>) => void}) {
+  const [localSort, setSort] = useState<SortState<string>>(null);
+  const sort = sortState === undefined ? localSort : sortState;
+  const changeSort = (column: string) => { const next = toggleSortState(sort,column); setSort(next); onSortChange?.(next); };
   const parts = Children.toArray(children);
   const head = parts.find(part => element(part) && tag(part) === "thead");
   const headerRows = element(head) ? childrenOf(head) : [];
@@ -64,7 +66,7 @@ export function SortableDataTable({children, ...props}: ComponentProps<"table">)
     if (!label || childrenOf(col).some(interactive)) return col;
     const active = sort?.column === String(index) ? sort.direction : null;
     return cloneElement(col, {scope: col.props.scope ?? "col", "aria-sort": active === "asc" ? "ascending" : active === "desc" ? "descending" : "none"},
-      <button type="button" className="inline-flex items-center gap-1 text-left" onClick={() => setSort(old => toggleSortState(old, String(index)))}>
+      <button type="button" className="inline-flex items-center gap-1 text-left" onClick={() => changeSort(String(index))}>
         {col.props.children}<span aria-hidden="true" className="shrink-0 text-xs">{active === "asc" ? "↑" : active === "desc" ? "↓" : "↕"}</span>
       </button>);
   });

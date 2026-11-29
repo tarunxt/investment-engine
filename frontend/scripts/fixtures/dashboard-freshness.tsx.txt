@@ -31,6 +31,16 @@ window.fetch = async input => {
   window.reads.push("bullpen");
   return Response.json({positionsSource:"redis-cache",fetchedAt:stamp,summary:{walletValue:120,cashBalance:20}});
 };
+window.savedPrefs={};
+window.readDashboard=async url=>{
+  if(url.endsWith("/preferences"))return window.savedPrefs;
+  if(url.includes("market-reviews"))return [];
+  if(url.includes("/distributions/")){
+    const market=url.split("/").pop();
+    return {market,snapshot:1,complete:true,at:stamp,cash_at:stamp,cash:0,evidence_state:"ready",rows:[{listing:"TEST:X",symbol:"X",cost:10,value:20,facts:{industry:"Banks"}}]};
+  }
+  return window.readSource("fx");
+};
 createRoot(document.getElementById("root")!).render(
   <SidebarPolicyContext.Provider value={{visible_ids:ids,can_manage:true,revision:1}}>
     <DashboardPageClient initialFx={scenario === "reference" ? {...fx,status:"unavailable",value:null} : fx}/>

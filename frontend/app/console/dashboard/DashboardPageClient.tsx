@@ -1,5 +1,6 @@
 "use client";
 
+import { DashboardPreferences, useDashboardPreference } from "./preferences";
 import dynamic from "next/dynamic";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -14,16 +15,11 @@ import { validDashboardFxRate } from "@/lib/fxPresentation";
 import type { BullpenPositionsResponse } from "@/lib/bullpenPositions";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
-import {
-  formatInr,
-  formatUsd,
-  formatTs,
-} from "./_components/dashboardOverviewUtils";
+import { formatUsd, formatTs } from "./_components/dashboardOverviewUtils";
 import { dataAge } from "./_components/TotalDataStatus";
 import {
   balanceTotal,
   bullpenBalance,
-  emptyBalance,
   indiaBalance,
   labels,
   mergeBalances,
@@ -119,20 +115,25 @@ function Board({
   > | null>(null);
   const [refreshingFx, setRefreshingFx] = useState(false);
   const [distributionRefresh, setDistributionRefresh] = useState(0);
-  const [tab, setTab] = useState("overview");
+  const [savedTab, setTab] = useDashboardPreference<string>("tab", "overview", [
+    "overview",
+    "market-review",
+  ]);
+  const [urlTab, setUrlTab] = useState<string | null>(null);
   useEffect(() => {
-    const sync = () =>
-      setTab(
-        new URLSearchParams(window.location.search).get("tab") ===
-          "market-review"
-          ? "market-review"
-          : "overview",
-      );
+    const sync = () => {
+      const raw = new URLSearchParams(window.location.search).get("tab");
+      const selected = raw === "market-review" ? raw : raw ? "overview" : null;
+      setUrlTab(selected);
+      if (selected) setTab(selected);
+    };
     sync();
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
-  }, []);
+  }, [setTab]);
+  const tab = urlTab ?? savedTab;
   const changeTab = (value: string) => {
+    setUrlTab(value);
     setTab(value);
     const url = new URL(window.location.href);
     if (value === "market-review") url.searchParams.set("tab", value);
@@ -145,7 +146,24 @@ function Board({
   const hasDistributions =
     process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS !== "false" &&
     (sources.includes("zerodha") || sources.includes("indmoney"));
-  const [showNumbers, setShowNumbers] = useState(true);
+  const [showNumbers, setShowNumbers] = useDashboardPreference<boolean>(
+    "numbers",
+    true,
+  );
+  const [cash, setCash] = useDashboardPreference<boolean>("cash", true);
+  const [sourceOpen, setSourceOpen] = useDashboardPreference<boolean>(
+    "sourcesOpen",
+    false,
+  );
+  const [mathOpen, setMathOpen] = useDashboardPreference<boolean>(
+    "mathOpen",
+    false,
+  );
+  const [sortKey, setSortKey] = useDashboardPreference<string>(
+    "sourceSort",
+    "",
+  );
+  const [column, direction] = sortKey.split("-");
   const inFlight = useRef(new Set<Source | "fx">());
   const mounted = useRef(false);
   const needsFx = sources.some((source) => source !== "zerodha");
@@ -245,19 +263,29 @@ function Board({
   const rate = fxRate ?? estimate?.rate ?? null;
   const money = (value: number | null, currency: "INR" | "USD") => {
     if (value == null) return "—";
-    const formatted = currency === "USD" ? formatUsd(value) : formatInr(value);
+    const formatted =
+      currency === "USD"
+        ? formatUsd(value)
+        : "₹" +
+          (value / 100000).toLocaleString("en-IN", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          }) +
+          "L";
     return showNumbers ? formatted : formatted.replace(/\p{N}/gu, "*");
   };
   const currency = (source: Source) => (source === "zerodha" ? "INR" : "USD");
   const busy =
     refreshingFx ||
     sources.some((source) => rows[source]?.status === "loading");
+  const shownTotal = (b: Balance) =>
+    cash ? balanceTotal(b) : (b.portfolio?.value ?? null);
   const allKnown =
     sources.length > 0 &&
-    sources.every((source) => balanceTotal(rows[source]!.balance) !== null);
+    sources.every((source) => shownTotal(rows[source]!.balance) !== null);
   const sum = (keys: Source[]) =>
     keys.reduce(
-      (value, key) => value + (balanceTotal(rows[key]!.balance) ?? 0),
+      (value, key) => value + (shownTotal(rows[key]!.balance) ?? 0),
       0,
     );
   const domestic = sources.filter((source) => source === "zerodha");
@@ -297,13 +325,15 @@ function Board({
   );
   const breakdown = (source: Source, balance: Balance) => (
     <div className="space-y-1 text-xs text-slate-600">
-      {(["portfolio", "cash"] as const).map((key) => (
-        <p key={key}>
-          {key === "cash" ? "Cash" : "Portfolio"} ·{" "}
-          {money(balance[key]?.value ?? null, currency(source))}
-          {balance[key] && <> · {capture(balance[key].at)}</>}
-        </p>
-      ))}
+      {(["portfolio", "cash"] as const)
+        .filter((k) => cash || k !== "cash")
+        .map((key) => (
+          <p key={key}>
+            {key === "cash" ? "Cash" : "Portfolio"} ·{" "}
+            {money(balance[key]?.value ?? null, currency(source))}
+            {balance[key] && <> · {capture(balance[key].at)}</>}
+          </p>
+        ))}
     </div>
   );
   const tableStyle =
@@ -311,7 +341,7 @@ function Board({
 
   return (
     <section
-      className="rounded-3xl border border-indigo-100 bg-indigo-50/70 p-4 text-slate-950 shadow-sm sm:p-5"
+      className="rounded-3xl border border-teal-100 bg-[#f3f8f7] p-4 text-slate-950 shadow-sm sm:p-5"
       data-performance-usable="dashboard-summary"
     >
       <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
@@ -325,15 +355,13 @@ function Board({
         >
           {[
             ["overview", "Overview"],
-            ...(hasDistributions ? [["distributions", "Distributions"]] : []),
-            ["sources", "Sources and freshness"],
-            ["refresh", "Refresh behaviour"],
-            ["market-review", "Today’s Market Review"],
+
+            ["market-review", "Today's Market Review"],
           ].map(([id, label]) => (
             <TabsTrigger
               key={id}
               value={id}
-              className="rounded-lg bg-indigo-100 px-3 py-2 text-xs normal-case tracking-normal text-slate-700 data-active:bg-violet-700 data-active:text-white"
+              className="rounded-lg bg-[#deebe8] px-3 py-2 text-xs normal-case tracking-normal text-slate-700 data-active:bg-[#193e48] data-active:text-white"
             >
               {label}
               {id === "market-review" && (
@@ -350,87 +378,100 @@ function Board({
             <MarketReview />
           </TabsContent>
         )}
-        {tab !== "market-review" && needsFx && (
-          <p
-            className="rounded-xl border border-indigo-100 bg-white px-4 py-2 text-xs"
-            data-fx-status={
-              fxRate ? "valid" : estimate ? "reference" : "unavailable"
-            }
+        <TabsContent value="overview" className="space-y-3">
+          {needsFx && (
+            <p
+              className="rounded-xl border border-teal-100 bg-white px-4 py-2 text-xs"
+              data-fx-status={
+                fxRate ? "valid" : estimate ? "reference" : "unavailable"
+              }
+            >
+              {fxRate && fx
+                ? `USD/INR ${fxRate.toFixed(4)} · ${fx.source} · ${formatTs(fx.as_of)} IST`
+                : estimate
+                  ? `Reference USD/INR ${estimate.rate.toFixed(4)} · ${estimate.source} · ${estimate.date.slice(0, 10)}. Combined INR is an estimate.`
+                  : "USD/INR unavailable · USD balances shown in dollars"}
+            </p>
+          )}
+          {tab !== "market-review" && (
+            <div className="flex items-center gap-3">
+              <Button
+                type="button"
+                disabled={busy || !sources.length}
+                onClick={() => {
+                  setDistributionRefresh((n) => n + 1);
+                  for (const source of sources) void refreshRow(source, true);
+                  void refreshFx();
+                }}
+                className="bg-[#21665e] text-white hover:bg-[#194e49]"
+              >
+                <RefreshCw
+                  className={busy ? "size-4 animate-spin" : "size-4"}
+                />{" "}
+                Refresh Board
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label={
+                  showNumbers
+                    ? "Hide investment numbers"
+                    : "Show investment numbers"
+                }
+                aria-pressed={showNumbers}
+                onClick={() => setShowNumbers(!showNumbers)}
+              >
+                {showNumbers ? <EyeOff /> : <Eye />}
+              </Button>
+            </div>
+          )}
+          {hasDistributions && (
+            <>
+              <PortfolioDistributions
+                india={sources.includes("zerodha")}
+                us={sources.includes("indmoney")}
+                fx={rate}
+                fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
+                visible={showNumbers}
+                refresh={distributionRefresh}
+                cash={cash}
+                setCash={setCash}
+              />
+            </>
+          )}
+          <details
+            open={sourceOpen}
+            onToggle={(e) => setSourceOpen(e.currentTarget.open)}
+            className="rounded-xl border border-teal-100 bg-white p-4"
           >
-            {fxRate && fx
-              ? `USD/INR ${fxRate.toFixed(4)} · ${fx.source} · ${formatTs(fx.as_of)} IST`
-              : estimate
-                ? `Reference USD/INR ${estimate.rate.toFixed(4)} · ${estimate.source} · ${estimate.date.slice(0, 10)}. Combined INR is an estimate.`
-                : "USD/INR unavailable · USD balances shown in dollars"}
-          </p>
-        )}
-        {tab !== "market-review" && (
-          <div className="flex items-center gap-3">
-            <Button
-              type="button"
-              disabled={busy || !sources.length}
-              onClick={() => {
-                setDistributionRefresh((n) => n + 1);
-                for (const source of sources) void refreshRow(source, true);
-                void refreshFx();
-              }}
-              className="bg-amber-400 text-slate-950 hover:bg-amber-300"
-            >
-              <RefreshCw className={busy ? "size-4 animate-spin" : "size-4"} />{" "}
-              Refresh Board
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              aria-label={
-                showNumbers
-                  ? "Hide investment numbers"
-                  : "Show investment numbers"
-              }
-              aria-pressed={showNumbers}
-              onClick={() => setShowNumbers(!showNumbers)}
-            >
-              {showNumbers ? <EyeOff /> : <Eye />}
-            </Button>
-          </div>
-        )}
-        {hasDistributions && (
-          <TabsContent value="distributions">
-            <PortfolioDistributions
-              india={sources.includes("zerodha")}
-              us={sources.includes("indmoney")}
-              fx={rate}
-              fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
-              visible={showNumbers}
-              refresh={distributionRefresh}
-            />
-          </TabsContent>
-        )}
-        {(["overview", "sources"] as const).map((view) => (
-          <TabsContent key={view} value={view} className="mt-0">
+            <summary className="cursor-pointer font-semibold">
+              Broker balances and snapshot freshness
+            </summary>
             <div
-              className="overflow-x-auto rounded-xl border border-indigo-100 bg-white"
+              className="overflow-x-auto rounded-xl border border-teal-100 bg-white"
               role="region"
-              aria-label={
-                view === "sources"
-                  ? "Sources and freshness table"
-                  : "Portfolio overview table"
-              }
+              aria-label="Broker balances and freshness"
               tabIndex={0}
             >
-              <SortableDataTable className={tableStyle}>
+              <SortableDataTable
+                className={tableStyle}
+                sortState={
+                  direction === "asc" || direction === "desc"
+                    ? { column, direction }
+                    : null
+                }
+                onSortChange={(v) =>
+                  setSortKey(v ? v.column + "-" + v.direction : "")
+                }
+              >
                 <thead className="bg-slate-50 text-xs text-slate-600">
                   <tr>
-                    {(view === "sources"
-                      ? [
-                          "Source",
-                          "Source status",
-                          "Captured snapshot",
-                          "Snapshot age",
-                        ]
-                      : ["Portfolio", "Portfolio + cash", "Snapshot age"]
-                    ).map((h) => (
+                    {[
+                      "Source",
+                      cash ? "Market value + cash" : "Market value",
+                      "Snapshot age",
+                    ].map((h) => (
                       <th key={h} scope="col">
                         {h}
                       </th>
@@ -440,7 +481,7 @@ function Board({
                 <tbody className="divide-y divide-slate-200">
                   {sources.map((source) => {
                     const row = rows[source]!;
-                    const total = balanceTotal(row.balance);
+                    const total = shownTotal(row.balance);
                     const times = fields(row).map((a) => Date.parse(a.at));
                     const latest = times.length ? Math.max(...times) : null;
                     const mixed =
@@ -449,9 +490,7 @@ function Board({
                       <tr key={source}>
                         <th scope="row">
                           <div className="flex items-center gap-2">
-                            {source === "zerodha" && view === "overview"
-                              ? "India"
-                              : labels[source]}
+                            {source === "zerodha" ? "India" : labels[source]}
                             <Dialog.Root>
                               <Dialog.Trigger asChild>
                                 <button
@@ -502,37 +541,24 @@ function Board({
                             </a>
                           )}
                         </th>
-                        {view === "sources" && (
-                          <td>
-                            <p role="status">{statusText(row)}</p>
-                          </td>
-                        )}
                         <td>
-                          {view === "overview" ? (
-                            <>
-                              <p className="font-semibold">
-                                {total === null
-                                  ? "Total unavailable"
-                                  : money(total, currency(source))}
-                              </p>
-                              {source !== "zerodha" &&
-                              fxRate &&
-                              total != null ? (
-                                <p className="text-xs">
-                                  {money(total * fxRate, "INR")}
-                                </p>
-                              ) : null}
-                              {breakdown(source, row.balance)}
-                              <p
-                                className="mt-1 text-xs text-slate-600"
-                                role="status"
-                              >
-                                {statusText(row)}
-                              </p>
-                            </>
-                          ) : (
-                            breakdown(source, row.balance)
-                          )}
+                          <p className="font-semibold">
+                            {total === null
+                              ? "Total unavailable"
+                              : money(total, currency(source))}
+                          </p>
+                          {source !== "zerodha" && fxRate && total != null ? (
+                            <p className="text-xs">
+                              {money(total * fxRate, "INR")}
+                            </p>
+                          ) : null}
+                          {breakdown(source, row.balance)}
+                          <p
+                            className="mt-1 text-xs text-slate-600"
+                            role="status"
+                          >
+                            {statusText(row)}
+                          </p>
                         </td>
                         <td className="text-xs text-slate-600">
                           {latest != null ? (
@@ -554,57 +580,62 @@ function Board({
                 </tbody>
               </SortableDataTable>
             </div>
-          </TabsContent>
-        ))}
-        <TabsContent
-          value="refresh"
-          className="rounded-xl border border-indigo-100 bg-white p-4 text-sm"
-        >
-          Refresh Board reloads the latest saved balances for the displayed
-          portfolios.{needsFx && " It also checks the USD/INR rate."}
-          {sources.includes("bullpen") &&
-            " Bullpen requests a fresh wallet read."}{" "}
-          Each amount shows its capture time.
-        </TabsContent>
-      </Tabs>
-      {!sources.length && (
-        <p className="mt-3 text-sm">
-          No portfolio sources are enabled for this account.
-        </p>
-      )}
-      {sources.length > 0 && tab !== "distributions" && (
-        <div className="mt-3 border-t border-indigo-200 pt-3">
-          <div className="flex flex-wrap items-baseline gap-3">
-            <span className="text-sm font-semibold text-slate-600">
-              Total Investments
-            </span>
-            <strong>
-              {combined != null
-                ? money(combined, "INR")
-                : allKnown
-                  ? totals
-                  : "Incomplete total"}
-            </strong>
-            {combined !== null && needsFx && !fxRate && (
-              <span className="text-xs">Estimated INR</span>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-slate-600">
-            {sources.map((s) => labels[s]).join(" + ")}
-            {allKnown && foreign.length > 0 ? ` · ${totals}` : ""}
-          </p>
-          <details className="mt-2 text-xs text-slate-600">
-            <summary className="cursor-pointer underline">
-              How portfolio totals are calculated
-            </summary>
-            <p className="mt-2">
-              Each total uses the latest saved portfolio and cash amounts. The
-              combined total includes the enabled sources shown above. Each
-              component keeps its original capture time.
+            <p className="mt-3 text-sm text-slate-600">
+              Refresh Board reloads the latest saved balances for the displayed
+              portfolios.{needsFx && " It also checks the USD/INR rate."}
+              {sources.includes("bullpen") &&
+                " Bullpen requests a fresh wallet read."}{" "}
+              Each amount shows its capture time.
             </p>
           </details>
-        </div>
-      )}
+          {!sources.length && (
+            <p className="mt-3 text-sm">
+              No portfolio sources are enabled for this account.
+            </p>
+          )}
+          {sources.length > 0 &&
+            (sources.includes("bullpen") ||
+              !hasDistributions ||
+              sourceOpen) && (
+              <div className="mt-3 border-t border-teal-100 pt-3">
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="text-sm font-semibold text-slate-600">
+                    Combined broker market value{cash ? " + cash" : ""}
+                  </span>
+                  <strong>
+                    {combined != null
+                      ? money(combined, "INR")
+                      : allKnown
+                        ? totals
+                        : "Incomplete total"}
+                  </strong>
+                  {combined !== null && needsFx && !fxRate && (
+                    <span className="text-xs">Estimated INR</span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  {sources.map((s) => labels[s]).join(" + ")}
+                  {allKnown && foreign.length > 0 ? ` · ${totals}` : ""}
+                </p>
+                <details
+                  open={mathOpen}
+                  onToggle={(e) => setMathOpen(e.currentTarget.open)}
+                  className="mt-2 text-xs text-slate-600"
+                >
+                  <summary className="cursor-pointer underline">
+                    How portfolio totals are calculated
+                  </summary>
+                  <p className="mt-2">
+                    Each total uses the latest saved market value
+                    {cash ? " and cash" : ""}. The combined total includes the
+                    enabled sources shown above. Each component keeps its
+                    original capture time.
+                  </p>
+                </details>
+              </div>
+            )}
+        </TabsContent>
+      </Tabs>
     </section>
   );
 }
@@ -626,11 +657,13 @@ export function DashboardPageClient({
     );
   const sources = visibleSources(policy, user.role);
   return (
-    <Board
-      key={`${user.id}:${sources.join(",")}`}
-      userId={user.id}
-      sources={sources}
-      initialFx={initialFx}
-    />
+    <DashboardPreferences key={user.id} owner={user.id}>
+      <Board
+        key={`${user.id}:${sources.join(",")}`}
+        userId={user.id}
+        sources={sources}
+        initialFx={initialFx}
+      />
+    </DashboardPreferences>
   );
 }

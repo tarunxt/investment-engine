@@ -320,3 +320,7 @@
 .balances th:first-child {
   text-align: left;
 }
+
+.legendNote {
+  margin-bottom: 10px !important;
+}
