@@ -92,3 +92,28 @@ def test_dashboard_preferences_are_typed_and_available_in_recovery():
     assert not valid("edition","2026-11-31")
     assert recovery_http_allowed("PUT","/dashboard/preferences")
     assert not recovery_http_allowed("DELETE","/dashboard/preferences")
+
+
+def test_published_actions_uses_identical_asyncpg_distinct_and_order_keys():
+    import asyncio
+    from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
+    import app.models  # Register the mapped relationships before compiling the query.
+    from app.domains.dashboard.distributions import published_actions
+
+    class EmptyResult:
+        def all(self):
+            return []
+
+    queries = []
+
+    class RecordingSession:
+        async def execute(self, statement):
+            queries.append(str(statement.compile(dialect=PGDialect_asyncpg())))
+            return EmptyResult()
+
+    for market, listing in (("india", "BSE:EXAMPLE"), ("us", "NASDAQ:EXAMPLE")):
+        queries.clear()
+        assert asyncio.run(published_actions(RecordingSession(), 1, market, [listing])) == {}
+        for query in queries:
+            keys = query.split("ORDER BY ", 1)[1].split(", ", 2)[:2]
+            assert f"SELECT DISTINCT ON ({', '.join(keys)}) " in query

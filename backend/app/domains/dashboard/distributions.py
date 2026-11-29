@@ -85,11 +85,14 @@ async def published_actions(db, owner, market, listings):
     )
     fields = rows.c.value
     key = fields["listing"].astext
+    action = fields["action"].astext
+    # PostgreSQL compares the expressions in DISTINCT ON and ORDER BY at prepare time.
+    has_action = action.is_not(None)
     query = (
         select(
             key.label("listing"),
             fields["final"].astext,
-            fields["action"].astext,
+            action,
             fields["status"].astext,
             stage.created_at,
             stage.id,
@@ -104,8 +107,8 @@ async def published_actions(db, owner, market, listings):
             stage.status.in_(("completed","partial","unassessed")),
             key.in_(listings),
         )
-        .distinct(key, fields["action"].astext.is_not(None))
-        .order_by(key, fields["action"].astext.is_not(None), stage.created_at.desc(), stage.id.desc())
+        .distinct(key, has_action)
+        .order_by(key, has_action, stage.created_at.desc(), stage.id.desc())
     )
     result = {}
     for listing, score, action, status, stamp, record_id in (
