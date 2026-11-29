@@ -44,10 +44,21 @@ async def result(key: CustomId, db=Depends(get_async_db), user=Depends(get_curre
 
 @router.post("/{key}/run", status_code=202)
 async def request_run(key: CustomId, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await queue_custom(key,request,db,user)
+
+
+@router.post("/bfs/{key}/run", status_code=202)
+async def run_bfs_tile(key: CustomId, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await queue_custom(key,request,db,user,require_bfs_tile=True)
+
+
+async def queue_custom(key, request, db, user, *, require_bfs_tile=False):
     if not configured_for(user.id, user.username):
         raise HTTPException(409, "Market data is unavailable for this account.")
     await store.lock(db, user.id)
     _, library = await read_library(db, user.id)
+    if require_bfs_tile and key not in library["assigned"]["bfs"]:
+        raise HTTPException(409, "This screener is no longer on the Bottom Fishing board.")
     definition = next((item for item in library["custom"] if item["id"] == key), None)
     if not definition:
         raise HTTPException(404, "This screener is unavailable.")

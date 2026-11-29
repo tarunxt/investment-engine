@@ -26,7 +26,7 @@ export async function runBfsScreener(client:typeof apiService, owner:number, id:
     return run.status;
   }
   const url=screenerApi()+"/"+id;
-  let result=await client.post<{status:string;error?:string}>(url+"/run",{});
+  let result=await client.post<{status:string;error?:string}>(screenerApi()+"/bfs/"+id+"/run",{});
   while (["queued","running"].includes(result.status)) {
     await wait();
     result=await client.get<typeof result>(url+"/result");
