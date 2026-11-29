@@ -452,6 +452,9 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("DELETE", "/zerodha/portfolio/2026-10-07", False), ("POST", "/runs/123/cancel", False),
     ("POST", "/runs/final-actionables/history/backfill", False),
     ("POST", "/runs/scorecards/india/board/refresh", True),
+    ("POST", "/runs/scorecards/india/finals/271/profile-preview", True),
+    ("POST", "/runs/scorecards/india/finals/271/place-orders", False),
+    ("DELETE", "/runs/scorecards/india/finals/271/profile-preview", False),
     ("POST", "/runs/scorecards/india/board/refresh-orders", False),
     ("POST", "/unrecognized/new-financial-route", False),
 ])
