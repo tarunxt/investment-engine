@@ -120,3 +120,62 @@ async def test_zero_cap_unpriced_timeout_and_legacy(monkeypatch, audit_db):
     with pytest.raises(guard.SpendLimitError, match="remaining"):
         call(42, "model", forbid)
     engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_first_requests_and_transport_agree_for_zero_cap(monkeypatch, audit_db):
+    target = SimpleNamespace(provider="test", model="model")
+    cmd = SimpleNamespace(user_id=7, auto_rebalance_portfolio="india", auto_rebalance_sequence=42, batch_prompts=())
+    engine = create_engine(audit_db.sync_url)
+    sessions = sessionmaker(engine)
+    monkeypatch.setattr(guard, "SyncSessionLocal", sessions)
+    async with audit_db.sessions() as db:
+        workflow = await db.get(Workflow, 7001)
+        await guard.attach_budget(db, workflow, limit_paise=0, parent_sequence=None)
+        db.add(Job(id=79, user_id=7, auto_rebalance_portfolio="india", auto_rebalance_sequence=42,
+                   provider="test", model="model", prompt="offline"))
+        await db.commit()
+        for invalid in [{}, quote(False), quote(-1), {**quote(0), "valid_until":"2000-01-01T00:00:00+00:00"}]:
+            monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {"test:model:request": invalid})
+            with pytest.raises(guard.SpendLimitError, match="No verified"):
+                await guard.check_run_requests(db, cmd, [target, target])
+        monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {"test:model:request": quote(50)})
+        with pytest.raises(guard.SpendLimitError, match="INR 1.00"):
+            await guard.check_run_requests(db, cmd, [target, target])
+        monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {"test:model:request": quote(0)})
+        await guard.check_run_requests(db, cmd, [target, target])
+        assert await guard.request_capacity(db, workflow, "test", "model") == (None, None)
+    with sessions() as db:
+        token = guard.bind_job_budget(db, db.get(Job, 79))
+    try:
+        assert metered_call(lambda: "ok", provider="test", meter_model="model") == "ok"
+        with pytest.raises(guard.SpendLimitError, match="No verified"):
+            metered_call(lambda: pytest.fail("unpriced repair"), provider="test", meter_model="model", phase="format_repair")
+    finally:
+        guard.reset_job_budget(token)
+    with sessions() as db:
+        receipt = db.scalars(select(Stage).where(Stage.stage.startswith("sc1.inr."))).one()
+        assert receipt.summary_json["held_paise"] == 0
+        assert receipt.summary_json["contract_ref"] == "synthetic-fixed-price"
+    engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_run_263_rejected_before_creating_either_job(audit_db, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.domains.runs.use_cases import create_run
+    from app.shared.exceptions import ValidationException
+
+    targets = [create_run.RunModelTarget("deepseek", "deepseek-v4-flash")] * 2
+    command = create_run.CreateRunCommand(prompt="Swing Scan", targets=targets, user_id=7,
+        auto_rebalance_portfolio="india", auto_rebalance_sequence=42)
+    monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {})
+    monkeypatch.setattr(create_run, "filter_recently_available_targets", AsyncMock(return_value=(targets, [])))
+    async with audit_db.sessions() as db:
+        workflow = await db.get(Workflow, 7001)
+        await guard.attach_budget(db, workflow, limit_paise=0, parent_sequence=None)
+        await db.commit()
+        with pytest.raises(ValidationException, match="No verified"):
+            await create_run.CreateRunUseCase(db, None).execute(command)
+        assert await db.scalar(select(Job.id)) is None
+        assert await db.scalar(select(guard.Run.id)) is None

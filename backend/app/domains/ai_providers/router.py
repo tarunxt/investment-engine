@@ -3,6 +3,7 @@ from sqlalchemy import and_, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 import re
 
+from app.domains.runs.spend_guard import SpendLimitError, request_ceiling_paise
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
 from app.domains.jobs.models import Job
@@ -262,6 +263,13 @@ async def list_providers(
             "stale_after_seconds": fx.stale_after_seconds,
             "status": fx.status,
         }
+        request_ceilings = {}
+        for model in compatible_models:
+            try:
+                request_ceilings[model] = request_ceiling_paise(provider["name"], model)
+            except SpendLimitError:
+                continue
+        provider["model_request_ceiling_paise"] = request_ceilings
         provider["model_compatibility"] = compatibility
         provider["compatible_models"] = compatible_models
         provider["model_last_run_web_search_used"] = model_last_run_web_search_used

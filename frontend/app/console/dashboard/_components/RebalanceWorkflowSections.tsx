@@ -49,7 +49,7 @@ import { useBasketDisplayQuotes, useBasketDisplayCalculations } from "@/componen
 import { basketActionGroup, indmoneyHolding, actionQuantityMatchesDraft, kiteWeightContext, kiteHoldingQuantity, stockIdentity, validDisplayPrice, verifiedFetchedDisplayQuote, formatBasketDisplayCurrency, displayScoreAccepted, toggleVisibleSelection, verifiedDisplayQuote } from "@/lib/basketDisplayCalculations";
 import { PortfolioParametersTile } from "@/components/PortfolioParametersTile";
 import { portfolioParameterAssets, portfolioParameterMargin } from "@/lib/portfolioParameters";
-import { collectPreflightErrors, parseWorkflowSpendLimit, type PreflightCheck } from "@/lib/rebalancePreflight";
+import { checkSwingRequestBudget, collectPreflightErrors, parseWorkflowSpendLimit, type PreflightCheck } from "@/lib/rebalancePreflight";
 import { resolveTechnicalPriceEvidence } from "@/lib/technicalPriceEvidence";
 import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
@@ -6990,6 +6990,9 @@ ${zerodhaExecutionMode === "direct_market"
             }
           }
           if (issues.length) throw new Error(issues.join("\n"));
+          if (maxCostInr !== undefined && targets.swing?.length) {
+            checkSwingRequestBudget(providers, targets.swing, maxCostInr);
+          }
         } },
       ];
       if (board) checks.push({label:"Stage 3 board",run:async()=>{

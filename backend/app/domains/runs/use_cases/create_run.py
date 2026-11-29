@@ -17,6 +17,7 @@ from app.domains.jobs.models import Job
 from app.domains.jobs.output_sources import OutputSourceJobReference, freeze_output_source_context
 from app.domains.jobs.repository import PostgresJobRepository
 from app.domains.runs.models import Run, RunJob
+from app.domains.runs.spend_guard import SpendLimitError, check_run_requests
 from app.domains.runs.presentation import build_run_prompt_preview
 from app.domains.runs.repository import PostgresRunRepository
 from app.infrastructure.database.outbox.dispatch import obligation, dispatch_one
@@ -114,6 +115,11 @@ class CreateRunUseCase:
             raise ValidationException(
                 "No selected AI target is currently available. " + reasons
             )
+
+        try:
+            await check_run_requests(self._session, cmd, targets)
+        except SpendLimitError as exc:
+            raise ValidationException(str(exc)) from exc
 
         now = datetime.now(timezone.utc)
         scheduled_at = utc_schedule(cmd.scheduled_at)

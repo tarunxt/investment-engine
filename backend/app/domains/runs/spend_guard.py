@@ -163,9 +163,38 @@ def _quote(ceilings, provider, model, phase):
     except (TypeError, ValueError, KeyError):
         raise SpendLimitError(message) from None
     if (expiry.tzinfo is None or expiry <= datetime.now(timezone.utc) or type(amount) is not int
-            or amount <= 0 or not isinstance(reference, str) or not reference.strip() or len(reference) > 128):
+            or amount < 0 or not isinstance(reference, str) or not reference.strip() or len(reference) > 128):
         raise SpendLimitError(message)
     return amount, reference
+
+
+def request_ceiling_paise(provider, model):
+    from app.core.config import settings
+    amount, _ = _quote(settings.zerodha_run_charge_ceilings, provider, model, "request")
+    return amount
+
+
+async def check_run_requests(db, command, targets):
+    """Reject an unaffordable set of first calls before saving jobs or queue obligations."""
+    if command.auto_rebalance_portfolio != "india" or command.auto_rebalance_sequence is None:
+        return
+    budget = await db.scalar(_lookup(command.user_id, command.auto_rebalance_sequence))
+    if budget is None:
+        return
+    record = budget.summary_json
+    if "root_id" in record:
+        root = await db.scalar(_root_query(record["root_id"], command.user_id))
+        if root is None:
+            raise SpendLimitError("Original workflow spending authorization is unavailable.")
+        record = root.summary_json
+    limit, held = _amounts(record)
+    per_batch = sum(request_ceiling_paise(t.provider, t.model) for t in targets)
+    required = per_batch * max(1, len(command.batch_prompts))
+    if required > limit - held:
+        raise SpendLimitError(
+            f"First model requests require INR {required / 100:.2f} in reservations; "
+            f"INR {(limit - held) / 100:.2f} remains in this workflow."
+        )
 
 
 async def request_capacity(db, workflow, provider, model):
@@ -173,12 +202,13 @@ async def request_capacity(db, workflow, provider, model):
     receipt = (await history_budgets(db, [workflow])).get(workflow.id)
     if not receipt:
         return None, None
-    from app.core.config import settings
     try:
-        amount, _ = _quote(settings.zerodha_run_charge_ceilings, provider, model, "request")
+        amount = request_ceiling_paise(provider, model)
     except SpendLimitError as exc:
         return 0, str(exc)
     available = round(receipt["headroom_inr"] * 100)
+    if amount == 0:
+        return None, None  # The verified first request consumes no budget capacity.
     if available < amount:
         return 0, f"Run has INR {available/100:.2f} available; one request requires INR {amount/100:.2f}."
     return available // amount, None
