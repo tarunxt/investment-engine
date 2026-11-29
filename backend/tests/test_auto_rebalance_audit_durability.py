@@ -79,6 +79,17 @@ async def write(audit_db, stage, status, *, user=OWNER, **fields):
         )
 
 
+@pytest.mark.anyio
+async def test_terminal_callback_with_only_a_finish_preserves_unknown_start(audit_db):
+    failed = await write(audit_db, "rebalance", "failed", completed_at=FINISH)
+    assert failed.started_at is None
+    assert response_facts(failed)["completed_at"] == FINISH
+
+    replay = await write(audit_db, "rebalance", "failed")
+    assert replay.started_at is None
+    assert response_facts(replay)["completed_at"] == FINISH
+
+
 async def snapshot(audit_db):
     async with audit_db.sessions() as db:
         workflow = await db.get(AutoRebalanceWorkflow, 7001)
