@@ -100,6 +100,13 @@ try {
     await tile.getByRole("img",{name:"queued"}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-sky-50/);
   }
+  const screenPath="/console/zerodha/bottom-fishing/screen/";
+  assert.equal(await bottom.getByRole("link",{name:/Bottom Fishing Screen/}).getAttribute("href"),screenPath);
+  await bottom.getByRole("button",{name:"Bottom Fishing Screen actions"}).click();
+  for(const [name,view] of [["Inputs","?view=inputs"],["Live results",""],["Stock Flow","?view=stock-flow"],["History","?view=history"],["Open stage",""]]) {
+    assert.equal(await page.getByRole("menuitem",{name,exact:true}).getAttribute("href"),screenPath+view);
+  }
+  await page.keyboard.press("Escape");
   await page.getByRole("button",{name:"Complete sync"}).click();
   for (const tile of [swingTile,bottom]) {
     await tile.getByText("(Running)",{exact:true}).waitFor();

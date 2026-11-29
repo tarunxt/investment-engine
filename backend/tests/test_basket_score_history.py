@@ -226,3 +226,28 @@ def test_screener_labels_count_separate_llm_jobs_even_for_the_same_model():
     row = {"sources":[1,1], "screener_runs":["swing:1","bottom:10","bottom:11","custom-a:12"]}
     assert row_labels(row, jobs_run, {"custom-a":"Value"}) == ["Swing Scan (1/2)", "Bottom Fishing", "Value"]
     assert row_labels({"sources":[]}, jobs_run, {}) == []
+
+
+def test_three_month_chart_includes_earlier_boundary_day_and_only_recorded_delivery_buys(db):
+    from app.domains.runs.workflow_score_chart import workflow_chart
+    from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot as Snapshot
+    for model in (Workflow, Stage, Snapshot):
+        model.__table__.create(db.bind)
+    end = datetime(2026,11,29,13,27,tzinfo=timezone.utc)
+    when = end - timedelta(days=5,hours=4)
+    w = Workflow(user_id=1,portfolio="india",sequence=42,label="42")
+    db.add(w); db.flush()
+    db.add(Stage(workflow_id=w.id, stage="sc1.f.chart", status="completed", created_at=when.replace(tzinfo=None),
+                 summary_json={"result":{"rows":[{"listing":"NSE:HAL","final":84.02},{"listing":"BSE:HAL","final":75}]}}))
+    position = dict(exchange="BSE", tradingsymbol="HAL", product="CNC", day_buy_quantity=2)
+    for owner in (1,2):
+        db.add(Snapshot(user_id=owner, snapshot_date=when.date(), captured_at=when,
+               day_positions=[position,{**position,"product":"MIS"},{**position,"day_buy_quantity":0}]))
+    db.commit()
+    chart=workflow_chart(db,1,"HAL","NSE","3m",end,["BSE:HAL"])
+    assert (chart["start"],chart["end"]) == ("2026-08-29","2026-11-29")
+    assert [p["score"] for p in chart["scores"]] == [84.02]
+    assert chart["purchases"] == [dict(date="2026-11-24",listing="BSE:HAL",quantity=2)]
+    short=workflow_chart(db,1,"HAL","NSE","5d",end)
+    assert short["start"] == "2026-11-25" and not short["scores"] and not short["purchases"]

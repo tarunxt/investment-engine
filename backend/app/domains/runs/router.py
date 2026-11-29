@@ -519,6 +519,19 @@ async def stock_observations(market: str = Query(pattern="^(india|us)$"), symbol
     except ValueError as exc: raise HTTPException(422, str(exc)) from exc
 
 
+@router.get("/final-actionables/workflow-score-chart")
+async def workflow_score_chart(symbol: str = Query(pattern=r"^[A-Z0-9&._-]{1,64}$"), exchange: Literal["NSE", "BSE"] = Query(),
+                               period: Literal["5d", "1m", "3m", "6m", "1y"] = Query(default="3m"), as_of: datetime = Query(),
+                               peers: str = Query(default="", max_length=140, pattern=r"^((NSE|BSE):[A-Z0-9&._-]{1,64}(,(NSE|BSE):[A-Z0-9&._-]{1,64})?)?$"),
+                               db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user)):
+    from .workflow_score_chart import workflow_chart
+    try:
+        return await db.run_sync(lambda session: workflow_chart(session, current_user.id, symbol, exchange,
+                                 period, as_of, peers.split(",") if peers else []))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.get("/final-actionables/older-workflow-scores")
 async def older_workflow_scores(symbol: str = Query(pattern=r"^[A-Z0-9&._-]{1,64}$"), exchange: Literal["NSE", "BSE"] = Query(),
                                 before: datetime = Query(), as_of: datetime = Query(), db: AsyncSession = Depends(get_async_db),

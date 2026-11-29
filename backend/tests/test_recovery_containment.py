@@ -451,6 +451,8 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/zerodha/portfolio/unknown-write", False),
     ("DELETE", "/zerodha/portfolio/2026-10-07", False), ("POST", "/runs/123/cancel", False),
     ("POST", "/runs/final-actionables/history/backfill", False),
+    ("POST", "/runs/scorecards/india/board/refresh", True),
+    ("POST", "/runs/scorecards/india/board/refresh-orders", False),
     ("POST", "/unrecognized/new-financial-route", False),
 ])
 def test_http_boundary_prevents_handler_execution(recovery, method, path, allowed):

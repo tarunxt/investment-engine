@@ -264,6 +264,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const quantity = draftUnits !== undefined ? draftUnits : suggested;
     return <button type="button" className={draftUnits !== undefined ? "min-w-10 px-2 py-2 text-inherit transition-colors hover:brightness-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" : "whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"} aria-label={`${stock.symbol} ${label} calculation`} onClick={() => setPopup({ stock, kind: market === "india" ? "Action Zerodha Stocks" : "Action Indmoney Stocks", request, ...(draftUnits !== undefined && draftUnits !== null ? { draftUnits } : {}) })}>{quantity === null ? "Unavailable" : `${draftUnits === undefined && quantity > 0 ? "+" : ""}${number(quantity)}`}</button>;
   };
+  const issuerPeers = (stock: Stock) => stock.isin ? stocks.filter(other => other.isin === stock.isin && other.exchange !== stock.exchange) : [];
   const cells = (stock: Stock) => {
     const { mean, weight, pricing, target, comparison, shown, actionSizing, sourceStock } = metrics(stock);
     const pct = (value: number | null) => value === null ? "Unavailable" : `${(value * 100).toFixed(2)}%`;
@@ -278,6 +279,10 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         {india && data && !loading && !error && <small className="block text-slate-600">
           {data.truncated ? "Incomplete history" : mean ? `${mean.rows.length} workflow final(s) · out of 100` : "Coverage unavailable"}
         </small>}
+        {india && target===0 && sourceStock.holdingQuantity===0 && issuerPeers(sourceStock).filter(peer=>(peer.holdingQuantity??0)>0).map(peer=>{
+          const listing = stockIdentity(peer.symbol,peer.exchange), shares = india.venues.get(listing)?.shares;
+          return <small key={listing} className="block text-slate-600">Same ISIN · {listing}: {peer.holdingQuantity} held{shares!=null && (" → "+shares+" target")}</small>;
+        })}
       </td>
       <td className="whitespace-nowrap px-4 py-3" title={market === "india" ? "Stock current value (settled + T1 units) ÷ (portfolio exposure (settled + T1) + available margin)" : "Stock current holdings value ÷ (Current Portfolio Holdings Value + Available Margin)"}>{pct(comparison.current)}</td>
       <td className="whitespace-nowrap px-4 py-3">{target === null ? "Unavailable" : button("Target Weight", target, pct(target))}</td>
@@ -316,7 +321,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       const rows = final?.rows ?? [];
       const select = (selectedScore: WorkflowFinalObservation) => setPopup({...popup, selectedScore});
       return <><BasketMetricPopup key={key} covered={Boolean(popup.selectedScore)} title={meanLabel} eyebrow={`${key} / ${broker}`} onClose={() => setPopup(null)} wide
-        calculation={data && final && <WorkflowMeanCalculation key={key+data.as_of} history={data} mean={final} symbol={stock.symbol} exchange={stock.exchange} onSelect={select} />}
+        calculation={data && final && <WorkflowMeanCalculation key={key+data.as_of} history={data} mean={final} symbol={stock.symbol} exchange={stock.exchange} peers={issuerPeers(values.sourceStock).map(p=>stockIdentity(p.symbol,p.exchange)).join(",")} onSelect={select} />}
         summary={{label: "Mean Workflow final score", value: loading ? "Loading…" : concise(final?.score),
           subtitle: "Out of 100 · equal weight per workflow",
           metrics: [{label: "Lookback", value: `${parameters.days} days`}, {label: "Workflows", value: String(rows.length)}],

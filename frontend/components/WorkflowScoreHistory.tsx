@@ -27,10 +27,43 @@ function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score
     </tr>)}</tbody></SortableDataTable>;
 }
 
-function ScorePlot({history, rows}: {history: BasketScoreHistory; rows: Score[]}) {
-  const last = dayIST(Date.parse(history.as_of)), first = dayIST(Date.parse(history.window_start)+1);
-  const dates = Array.from({length:last-first+1}, (_,i)=>last-i);
-  const plotted = new Map<string,Score[]>();
+type Point = Pick<Score, "sequence" | "covered_at" | "score">;
+type ChartData = {start: string; end: string; scores: Point[]; purchases: {date:string; listing:string; quantity:number}[]};
+
+function ChartRange({asOf,symbol,exchange,peers}: {asOf:string;symbol:string;exchange:string;peers:string}) {
+  const [period,setPeriod] = useState("3m");
+  const [retry,setRetry] = useState(0);
+  const [result,setResult] = useState<{query:string;data?:ChartData;error?:string}>();
+  const query = new URLSearchParams({symbol,exchange,period,as_of:asOf,peers}).toString();
+  useEffect(()=>{
+    let active = true;
+    apiService.get<ChartData>(URLs.runs.list()+"/final-actionables/workflow-score-chart?"+query).then(data=>{
+      if (active) setResult({query,data});
+    }).catch((e:unknown)=>{if(active) setResult({query,error:e instanceof Error?e.message:"Could not load chart."});});
+    return ()=>{active=false;};
+  },[query,retry]);
+  const current = result?.query===query ? result : undefined;
+  return <figure className="my-4"><div className="flex flex-wrap items-center justify-between gap-2">
+    <figcaption className="font-semibold">Workflow scores by day (IST)</figcaption>
+    <label>Chart range <select className="rounded border p-1" value={period} onChange={e=>setPeriod(e.target.value)}>
+      <option value="5d">5 days</option><option value="1m">1 month</option><option value="3m">3 months</option>
+      <option value="6m">6 months</option><option value="1y">1 year</option>
+    </select></label></div>
+    {current?.data ? <ScorePlot data={current.data}/> : current?.error ? <p role="alert">{current.error} <button className={link} onClick={()=>{setResult(undefined);setRetry(v=>v+1);}}>Retry chart</button></p> : <p role="status">Loading chart…</p>}
+  </figure>;
+}
+
+function ScorePlot({data}: {data: ChartData}) {
+  const rows = data.scores, last=dayIST(Date.parse(data.end)), first=dayIST(Date.parse(data.start));
+  const buys = new Map<string,string[]>();
+  for(const purchase of data.purchases) {
+    const items = buys.get(purchase.date) ?? [];
+    items.push(purchase.listing+" · "+purchase.quantity+" bought");
+    buys.set(purchase.date,items);
+  }
+  const tickCount = Math.min(7, last-first+1);
+  const tickDays = Array.from({length:tickCount}, (_,i)=>last-Math.round(i*(last-first)/Math.max(1,tickCount-1)));
+  const plotted = new Map<string,Point[]>();
   for (const row of rows) {
     const key = dayIST(Date.parse(row.covered_at))+":"+row.score;
     const points = plotted.get(key) ?? [];
@@ -39,24 +72,29 @@ function ScorePlot({history, rows}: {history: BasketScoreHistory; rows: Score[]}
   }
   const x = (d:number) => 48 + (last-d)*422/Math.max(1,last-first);
   const y = (score:number) => 151-1.24*score;
-  return <figure className="my-4"><figcaption className="font-semibold">Workflow scores by day (IST)</figcaption>
+  return <>
     <svg viewBox="0 0 510 187" className="w-full" role="img" aria-label="Workflow final scores from 0 to 100 by IST date, newest day on the left">
       <text x="6" y="13" fill="currentColor" fontSize="10">Score / 100</text>
       {[0,25,50,75,100].map(t=><g key={t}><line x1="45" x2="475" y1={y(t)} y2={y(t)} stroke="var(--metric-line)"/><text x="36" y={y(t)+4} textAnchor="end" fill="currentColor" fontSize="11">{t}</text></g>)}
-      {dates.filter((_,i)=>i%Math.ceil(dates.length/7)===0 || i===dates.length-1).map(d=><g key={d}>
+      {tickDays.map(d=><g key={d}>
         <line x1={x(d)} x2={x(d)} y1="27" y2="151" stroke="var(--metric-line)" strokeDasharray="2 3"/>
         <text x={x(d)} y="173" textAnchor="middle" fill="currentColor" fontSize="11">{date.format(d*day)}</text>
       </g>)}
+      {Array.from(buys,([d,items])=><text key={d} x={x(dayIST(Date.parse(d)))} y="22" textAnchor="middle" fill="#15803d" fontSize="17">
+        <title>{d+" · "+items.join(", ")}</title>★</text>)}
       {Array.from(plotted,([key,points])=><g key={key}>
         <title>{points.map(row=>"#"+row.sequence+" · "+workflowStamp(row.covered_at)+" · "+num(row.score)).join("\n")}</title>
         <circle cx={x(dayIST(Date.parse(points[0].covered_at)))} cy={y(points[0].score)} r="4" fill="var(--metric-accent)"/>
         {points.length>1 && <text x={x(dayIST(Date.parse(points[0].covered_at)))+6} y={y(points[0].score)-3} fill="currentColor" fontSize="10">×{points.length}</text>}
       </g>)}
-    </svg></figure>;
+    </svg>
+    {!rows.length && <p>No saved scores in this range.</p>}
+    <small><span className="text-green-700">★</span> Delivery buys recorded in saved Kite day positions</small>
+  </>;
 }
 
-export function WorkflowMeanCalculation({history, mean, symbol, exchange, onSelect}: {
-  history: BasketScoreHistory; mean: ReturnType<typeof workflowFinalMean>; symbol: string; exchange: string; onSelect: (score: Score)=>void;
+export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers="", onSelect}: {
+  history: BasketScoreHistory; mean: ReturnType<typeof workflowFinalMean>; symbol: string; exchange: string; peers?:string; onSelect: (score: Score)=>void;
 }) {
   const [open,setOpen] = useState(false);
   const [older,setOlder] = useState<Score[]>();
@@ -88,7 +126,7 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, onSele
     <h3>Scores in the {history.days}-day window</h3>
     <ScoreTable rows={table} onSelect={onSelect}/>
     {mean.score != null && <p><strong>Mean</strong> = ({mean.rows.map(r=>num(r.score)).join(" + ")}) ÷ {rows.length} = {num(mean.sum)} ÷ {rows.length} = <strong>{num(mean.score)}</strong> / 100.</p>}
-    <ScorePlot history={history} rows={rows}/>
+    <ChartRange asOf={history.as_of} symbol={symbol} exchange={exchange} peers={peers}/>
     <button type="button" className={link} aria-expanded={open} onClick={()=>setOpen(!open)}>{open ? "Hide older scores" : "Show older scores"}</button>
     {open && <div className="mt-3"><h3>Previous 20 saved scores</h3>
       {older ? older.length ? <ScoreTable rows={older.map(score=>({end:bucketEnd(score.covered_at),score}))} onSelect={onSelect}/> : <p>No earlier score was saved for this listing.</p>
