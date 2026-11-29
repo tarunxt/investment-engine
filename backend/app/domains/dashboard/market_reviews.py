@@ -3,6 +3,7 @@ import asyncio
 from datetime import date, datetime, timezone
 from hashlib import sha256
 from time import monotonic
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -12,10 +13,11 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.dashboard.market_review_schema import COLUMNS, Edition
-from app.domains.dashboard.models import DashboardMarketReview as Review
+from app.infrastructure.database.outbox.models import OutboxMessage as Publication
 from app.infrastructure.database.session import get_async_db
 
 router = APIRouter(prefix="/market-reviews")
+TOPIC = "dashboard.market_review.published.v1"
 MAX_BYTES = 192 * 1024
 RECEIPTS = "https://raw.githubusercontent.com/tarunxt/investment-engine/market-review-receipts/receipts"
 _lookup_lock = asyncio.Lock()
@@ -42,17 +44,26 @@ async def authorized_digest(day: date):
         return digest
 
 
-def receipt(day, digest, published_at):
-    return {"date": day, "sha256": digest, "published_at": published_at}
+def edition_id(day: date):
+    return uuid5(NAMESPACE_URL, f"https://cred-x.in/dashboard/market-reviews/{day.isoformat()}")
+
+
+async def stored_receipt(db, day):
+    query = select(Publication.payload["sha256"].as_string(), Publication.published_at).where(
+        Publication.id == edition_id(day), Publication.topic == TOPIC)
+    row = (await db.execute(query)).one_or_none()
+    if row is not None:
+        return {"date": day, "sha256": row[0], "published_at": row[1].replace(tzinfo=timezone.utc)}
+    return None
 
 
 @router.get("/receipts/{day}")
 async def get_receipt(day: date, response: Response, db=Depends(get_async_db)):
     response.headers["Cache-Control"] = "no-store"
-    row = (await db.execute(select(Review.digest, Review.published_at).where(Review.edition_date == day))).one_or_none()
+    row = await stored_receipt(db, day)
     if not row:
         raise HTTPException(404, "No published edition on this date")
-    return receipt(day, *row)
+    return row
 
 
 @router.post("/publish")
@@ -69,19 +80,23 @@ async def publish(request: Request, db=Depends(get_async_db)):
     if edition.cutoff > datetime.now(timezone.utc):
         raise HTTPException(422, "The edition cutoff is in the future")
     digest = sha256(body).hexdigest()
-    existing = (await db.execute(select(Review.digest, Review.published_at).where(Review.edition_date == edition.date))).one_or_none()
+    existing = await stored_receipt(db, edition.date)
     if existing:
-        if existing.digest != digest:
+        if existing["sha256"] != digest:
             raise HTTPException(409, "A different edition is already archived")
-        return receipt(edition.date, *existing)
+        return existing
     if await authorized_digest(edition.date) != digest:
         raise HTTPException(403, "Edition does not match its repository publication receipt")
-    now = datetime.now(timezone.utc)
-    statement = insert(Review).values(edition_date=edition.date, digest=digest, published_at=now,
-                                      edition=edition.model_dump(mode="json"))
-    await db.execute(statement.on_conflict_do_nothing(index_elements=[Review.edition_date]))
+    # Pre-published events have no job, dispatch state or worker side effects.
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    statement = insert(Publication).values(
+        id=edition_id(edition.date), topic=TOPIC, payload={**edition.model_dump(mode="json"), "sha256": digest},
+        created_at=now, published_at=now, attempts=0)
+    await db.execute(statement.on_conflict_do_nothing(index_elements=[Publication.id]))
     await db.commit()
-    saved = await get_receipt(edition.date, Response(), db)
+    saved = await stored_receipt(db, edition.date)
+    if saved is None:
+        raise HTTPException(503, "Could not confirm stored edition")
     if saved["sha256"] != digest:
         raise HTTPException(409, "A different edition is already archived")
     return saved
@@ -91,18 +106,22 @@ async def publish(request: Request, db=Depends(get_async_db)):
 async def list_editions(response: Response, q: str = Query("", max_length=100),
                         db=Depends(get_async_db), user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
-    query = select(Review.edition_date, Review.edition["bias"].as_string(), Review.edition["character"].as_string())
+    day = Publication.payload["date"].as_string()
+    query = select(day, Publication.payload["bias"].as_string(), Publication.payload["character"].as_string()).where(Publication.topic == TOPIC)
     if q.strip():
         # Literal search, including tickers, dates and themes retained in the edition.
-        query = query.where(cast(Review.edition, String).icontains(q.strip(), autoescape=True))
-    rows = (await db.execute(query.order_by(Review.edition_date.desc()))).all()
+        query = query.where(cast(Publication.payload, String).icontains(q.strip(), autoescape=True))
+    rows = (await db.execute(query.order_by(day.desc()))).all()
     return [{"date": day, "bias": bias, "character": character} for day, bias, character in rows]
 
 
 @router.get("/{day}")
 async def get_edition(day: date, response: Response, db=Depends(get_async_db), user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
-    row = await db.get(Review, day)
+    row = (await db.execute(select(Publication.payload, Publication.published_at).where(
+        Publication.id == edition_id(day), Publication.topic == TOPIC))).one_or_none()
     if not row:
         raise HTTPException(404, "No published edition on this date")
-    return {"edition": row.edition, "published_at": row.published_at, "columns": COLUMNS}
+    edition = dict(row.payload)
+    edition.pop("sha256")
+    return {"edition": edition, "published_at": row.published_at.replace(tzinfo=timezone.utc), "columns": COLUMNS}

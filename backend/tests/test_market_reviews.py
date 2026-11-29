@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import app.models  # Register the application ORM relationships as at startup.
 from app.domains.dashboard import market_reviews as api
 from app.domains.dashboard.market_review_schema import COLUMNS, DASHBOARD, INDICES, SECTORS, Edition
-from app.domains.dashboard.models import DashboardMarketReview
+from app.infrastructure.database.outbox.models import OutboxMessage
 
 
 def edition():
@@ -42,9 +42,16 @@ def test_publish_retry_read_archive_and_conflict(tmp_path, monkeypatch):
     async def db():
         async with sessions() as session:
             yield session
+    def create_fixture(connection):
+        from sqlalchemy import Column, Integer, JSON, MetaData, Table
+        metadata = MetaData()
+        Table("jobs", metadata, Column("id", Integer, primary_key=True))
+        ledger = OutboxMessage.__table__.to_metadata(metadata)
+        ledger.c.payload.type = JSON()
+        metadata.create_all(connection)
     async def setup():
         async with engine.begin() as conn:
-            await conn.run_sync(DashboardMarketReview.__table__.create)
+            await conn.run_sync(create_fixture)
     import asyncio
     asyncio.run(setup())
     app.include_router(api.router)
