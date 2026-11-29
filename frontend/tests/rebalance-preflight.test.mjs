@@ -63,3 +63,15 @@ test('a blank budget remains optional and zero explicitly requests free work', (
     assert.throws(() => parseWorkflowSpendLimit(invalid), /run spending limit/);
   }
 });
+
+test('Swing checks both first requests against the cap and ignores cost estimates', () => {
+  const {checkSwingRequestBudget} = load('../lib/rebalancePreflight.ts');
+  const target = {provider:'deepseek', model:'flash'};
+  const targets = [target, target];
+  const provider = {name:'deepseek', configured:true, model_estimated_cost_inr:{flash:0}};
+  assert.throws(() => checkSwingRequestBudget([provider], targets, 0), /No verified.*deepseek\/flash/);
+  const priced = {...provider, model_request_ceiling_paise:{flash:50}};
+  assert.throws(() => checkSwingRequestBudget([priced], targets, 0.50), /₹1.00/);
+  checkSwingRequestBudget([priced], targets, 1);
+  checkSwingRequestBudget([{...provider, model_request_ceiling_paise:{flash:0}}], targets, 0);
+});

@@ -144,6 +144,7 @@ export interface ProviderInfo {
   models: string[];
   configured: boolean;
   internet_access: ProviderInternetAccess;
+  model_request_ceiling_paise?: Record<string, number>;
   model_estimated_cost_usd?: Record<string, number>;
   model_estimated_cost_inr?: Record<string, number>;
   fx?: {
