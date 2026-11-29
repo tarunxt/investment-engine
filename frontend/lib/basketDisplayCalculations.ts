@@ -8,7 +8,12 @@ export type AllocationScoreContract = ReturnType<typeof allocationScoreContract>
 export type ExcludedScoreObservation = { row: SavedScoreObservation; reason: string };
 export type SavedScoreObservation = { id: number | string; run_id: number; symbol: string; exchange: string | null; covered_at: string; score: number | null; action: string | null; formula_version: string; completed: boolean; eligible?: boolean; run_status?: string; coverage_status: string; source_run_ids?: number[]; rawScore?: number | null; effectiveScore?: number | null; scorePolicy?: string };
 export type CurrentScoreCalculation = Partial<AllocationScoreContract> & { symbol: string; exchange: string; market: 'india' | 'us'; score: number | null; action?: string | null; calculatedAt: string; sources: { runId: number; createdAt: string; completed: boolean; status?: string; market: 'india' | 'us' | null }[] };
-export type WorkflowFinalObservation = { sequence: number; symbol: string; exchange: string; covered_at: string; score: number };
+export type WorkflowCalculation = {
+  kind: "weighted" | "signed"; terms: {name: string; score: number | null; weight: number | null}[];
+  divisor?: number | null; signed?: number | null; rationale?: number | null; mean_action?: number | null;
+  pairwise?: number | null; threat?: number | null;
+};
+export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number };
 export type BasketScoreHistory = { basis?: 'workflow_final'; workflow_finals?: WorkflowFinalObservation[]; market: 'india' | 'us'; symbols: string[]; as_of: string; window_start: string; timezone: string; days: number; truncated: boolean; observations: SavedScoreObservation[]; notes: string[] };
 export type DisplayParameters = { maximumStocks: number; days: number; cash: number; normalised: number; valid: boolean };
 export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: 20, days: 5, cash: 5, normalised: 9.5, valid: true });

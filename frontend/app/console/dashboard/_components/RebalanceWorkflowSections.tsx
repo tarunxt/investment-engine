@@ -2923,6 +2923,12 @@ function ScopedZerodhaBasketPreviewDialog({
     ...legacyDisplayOnlyRows.map(row => buildEditableRow(undefined, row)),
   ];
   const editableListings = new Set(basketRows.map(row => stockIdentity(row.symbol, row.exchange)));
+  const screenerCell = (row?: FinalRow, hasSwing = false) => {
+    if (tradingViewMarket !== "india") return null;
+    const labels = row?.screeners ?? (hasSwing ? ["Swing Scan"] : []);
+    return <td className="whitespace-nowrap px-4 py-3">{labels.length
+      ? labels.map(label => <div key={label}>{label}</div>) : "—"}</td>;
+  };
   const renderSavedScore = (row: FinalRow) => <SavedBasketScore row={row} onOpen={()=>setScoreListing(row.listing)}/>;
   const reviewRows = Array.from(scoreRevision?.finalRows?.values() ?? [])
     .filter(row => !editableListings.has(row.listing));
@@ -3233,6 +3239,7 @@ function ScopedZerodhaBasketPreviewDialog({
                           <input type="checkbox" checked={allSelected} onChange={() => { selectionEdited.current = true; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
+                        {tradingViewMarket === "india" && <th className="px-4 py-3 font-semibold">Screener</th>}
                         <th className="px-4 py-3 font-semibold">Score</th>
                         <th className="px-4 py-3 font-semibold">Consensus</th>
                         <th className="px-4 py-3 font-semibold">Action</th>
@@ -3249,7 +3256,7 @@ function ScopedZerodhaBasketPreviewDialog({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {!sectionGroups.length && !reviewRows.length ? <tr><td colSpan={23} className="px-4 py-6 text-slate-500">No basket rows available.</td></tr> : null}
+                      {!sectionGroups.length && !reviewRows.length ? <tr><td colSpan={tradingViewMarket === "india" ? 24 : 23} className="px-4 py-6 text-slate-500">No basket rows available.</td></tr> : null}
                       {sectionGroups.map((group) => {
                         const sectionSelectable = group.orders.map(order => order.id);
                         if (isZerodhaPreview) sectionSelectable.push(...group.review.map(item => item.id));
@@ -3258,7 +3265,7 @@ function ScopedZerodhaBasketPreviewDialog({
                         return (
                           <Fragment key={group.action}>
                             <tr className={cn("border-y border-slate-200 text-slate-900", STANDARD_ACTION_ROW_CLASS[parseActionLabel(group.action)!] ?? "bg-slate-100")}>
-                              <td className="px-4 py-3" colSpan={23}>
+                              <td className="px-4 py-3" colSpan={tradingViewMarket === "india" ? 24 : 23}>
                                 <label className="inline-flex items-center gap-3 text-sm font-black">
                                   <input
                                     type="checkbox"
@@ -3312,6 +3319,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                     </TradingViewSymbolLink>
                                   </div>
                                 </td>
+                                {screenerCell(savedRow, Boolean(order.stock.swingScanEntries?.length))}
                                 <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800">
                                   {savedRow ? renderSavedScore(savedRow) : <ScoreMatrixButton workflowScale detail={order.detail} savedScore={scoreRevision?.saved.get(stockIdentity(order.symbol, order.exchange))} originalDenominator={scoreRevision?.originals.get(stockIdentity(order.symbol, order.exchange))} formulaConfig={formulaConfig} onOpenDetail={setSelectedMatrixDetail} />}
                                 </td>
@@ -3361,7 +3369,7 @@ function ScopedZerodhaBasketPreviewDialog({
                               </tr>
                               {order.wholeShareReview && (
                                 <tr className="bg-amber-50/40">
-                                  <td colSpan={23} className="px-4 pb-4 pt-2">
+                                  <td colSpan={tradingViewMarket === "india" ? 24 : 23} className="px-4 pb-4 pt-2">
                                     <WholeShareTrimChoice
                                       symbol={order.symbol}
                                       choice={order.wholeShareReview}
@@ -3401,6 +3409,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                     <small className="block"><TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange} market={tradingViewMarket}>{row.name}</TradingViewSymbolLink></small>
                                   </div>
                                 </div></td>
+                                {screenerCell(row, Boolean(fullStock?.swingScanEntries?.length))}
                                 <td className="whitespace-nowrap px-4 py-3">{renderSavedScore(row)}</td>
                                 <td>—</td><td>{row.action ?? "Unavailable"}</td><td>{draftDirection(action) ?? (action === "Hold" ? "Hold" : "—")}</td>
                                 {displayCalculations.cells(stock)}

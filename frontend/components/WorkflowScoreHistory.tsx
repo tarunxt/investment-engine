@@ -1,0 +1,126 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { CredxPopup } from "./BasketMetricPopup";
+import styles from "./BasketMetricPopup.module.css";
+import { SortableDataTable } from "./shared/SortableDataTable";
+import { apiService } from "@/services/api";
+import { URLs } from "@/lib/urls";
+import type { BasketScoreHistory, WorkflowFinalObservation as Score, workflowFinalMean } from "@/lib/basketDisplayCalculations";
+
+const day = 86_400_000;
+const dayIST = (time: number) => Math.floor((time + 19_800_000) / day);
+const stamp = new Intl.DateTimeFormat("en-IN", {timeZone:"Asia/Kolkata", day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit", hour12:false});
+const date = new Intl.DateTimeFormat("en-IN", {timeZone:"Asia/Kolkata", day:"numeric", month:"short"});
+const num = (n?: number | null) => n == null ? "Unavailable" : n.toLocaleString("en-IN", {maximumFractionDigits:12});
+const latest = (a: Score, b: Score) => Date.parse(b.covered_at) - Date.parse(a.covered_at) || b.sequence - a.sequence;
+const link = "text-[var(--metric-accent)] underline underline-offset-2";
+type TableRow = {end: number; score?: Score};
+export const workflowStamp = (iso: string) => stamp.format(Date.parse(iso)) + " IST";
+
+function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score) => void}) {
+  return <SortableDataTable><thead><tr><th>24 hours ending (IST)</th><th>Workflow · recorded at (IST)</th><th>Score / 100</th></tr></thead>
+    <tbody>{rows.map(({end,score}) => <tr key={score ? "run"+score.sequence : end}>
+      <td data-sort-value={end}>{stamp.format(end)}</td>
+      <td data-sort-value={score ? Date.parse(score.covered_at) : ""}>{score ? "#"+score.sequence+" · "+stamp.format(Date.parse(score.covered_at)) : "No saved score"}</td>
+      <td data-sort-value={score?.score}>{score ? <button type="button" className={link} aria-haspopup="dialog" onClick={()=>onSelect(score)}>{num(score.score)}</button> : "—"}</td>
+    </tr>)}</tbody></SortableDataTable>;
+}
+
+function ScorePlot({history, rows}: {history: BasketScoreHistory; rows: Score[]}) {
+  const last = dayIST(Date.parse(history.as_of)), first = dayIST(Date.parse(history.window_start)+1);
+  const dates = Array.from({length:last-first+1}, (_,i)=>last-i);
+  const plotted = new Map<string,Score[]>();
+  for (const row of rows) {
+    const key = dayIST(Date.parse(row.covered_at))+":"+row.score;
+    const points = plotted.get(key) ?? [];
+    points.push(row);
+    plotted.set(key,points);
+  }
+  const x = (d:number) => 48 + (last-d)*422/Math.max(1,last-first);
+  const y = (score:number) => 151-1.24*score;
+  return <figure className="my-4"><figcaption className="font-semibold">Workflow scores by day (IST)</figcaption>
+    <svg viewBox="0 0 510 187" className="w-full" role="img" aria-label="Workflow final scores from 0 to 100 by IST date, newest day on the left">
+      <text x="6" y="13" fill="currentColor" fontSize="10">Score / 100</text>
+      {[0,25,50,75,100].map(t=><g key={t}><line x1="45" x2="475" y1={y(t)} y2={y(t)} stroke="var(--metric-line)"/><text x="36" y={y(t)+4} textAnchor="end" fill="currentColor" fontSize="11">{t}</text></g>)}
+      {dates.filter((_,i)=>i%Math.ceil(dates.length/7)===0 || i===dates.length-1).map(d=><g key={d}>
+        <line x1={x(d)} x2={x(d)} y1="27" y2="151" stroke="var(--metric-line)" strokeDasharray="2 3"/>
+        <text x={x(d)} y="173" textAnchor="middle" fill="currentColor" fontSize="11">{date.format(d*day)}</text>
+      </g>)}
+      {Array.from(plotted,([key,points])=><g key={key}>
+        <title>{points.map(row=>"#"+row.sequence+" · "+workflowStamp(row.covered_at)+" · "+num(row.score)).join("\n")}</title>
+        <circle cx={x(dayIST(Date.parse(points[0].covered_at)))} cy={y(points[0].score)} r="4" fill="var(--metric-accent)"/>
+        {points.length>1 && <text x={x(dayIST(Date.parse(points[0].covered_at)))+6} y={y(points[0].score)-3} fill="currentColor" fontSize="10">×{points.length}</text>}
+      </g>)}
+    </svg></figure>;
+}
+
+export function WorkflowMeanCalculation({history, mean, symbol, exchange, onSelect}: {
+  history: BasketScoreHistory; mean: ReturnType<typeof workflowFinalMean>; symbol: string; exchange: string; onSelect: (score: Score)=>void;
+}) {
+  const [open,setOpen] = useState(false);
+  const [older,setOlder] = useState<Score[]>();
+  const [error,setError] = useState("");
+  const [attempt,setAttempt] = useState(0);
+  const end = Date.parse(history.as_of);
+  const start = Date.parse(history.window_start);
+  const query = new URLSearchParams({symbol,exchange,before:history.window_start,as_of:history.as_of}).toString();
+  useEffect(()=>{
+    if (!open || older !== undefined) return;
+    let active = true;
+    apiService.get<Score[]>(URLs.runs.list()+"/final-actionables/older-workflow-scores?"+query).then(rows=>{
+      if (active) setOlder(rows);
+    }).catch((e:unknown)=>{if (active) setError(e instanceof Error ? e.message : "Could not load older scores.");});
+    return ()=>{active=false;};
+  },[open,query,older,attempt]);
+  const rows = mean.rows.slice().sort(latest);
+  const bucketEnd = (iso:string) => start + Math.ceil((Date.parse(iso)-start)/day)*day;
+  const groups = new Map<number, TableRow[]>();
+  for (const score of rows) {
+    const bucket = bucketEnd(score.covered_at);
+    const items = groups.get(bucket) ?? [];
+    items.push({end:bucket,score});
+    groups.set(bucket,items);
+  }
+  const table = Array.from({length:history.days},(_,i)=>groups.get(end-i*day) ?? [{end:end-i*day}]).flat();
+  table.sort((a,b)=>Number(Boolean(b.score))-Number(Boolean(a.score)));
+  return <section aria-label="Workflow mean calculation">
+    <h3>Scores in the {history.days}-day window</h3>
+    <ScoreTable rows={table} onSelect={onSelect}/>
+    {mean.score != null && <p><strong>Mean</strong> = ({mean.rows.map(r=>num(r.score)).join(" + ")}) ÷ {rows.length} = {num(mean.sum)} ÷ {rows.length} = <strong>{num(mean.score)}</strong> / 100.</p>}
+    <ScorePlot history={history} rows={rows}/>
+    <button type="button" className={link} aria-expanded={open} onClick={()=>setOpen(!open)}>{open ? "Hide older scores" : "Show older scores"}</button>
+    {open && <div className="mt-3"><h3>Previous 20 saved scores</h3>
+      {older ? older.length ? <ScoreTable rows={older.map(score=>({end:bucketEnd(score.covered_at),score}))} onSelect={onSelect}/> : <p>No earlier score was saved for this listing.</p>
+        : error ? <p role="alert">{error} <button className={link} onClick={()=>{setError("");setAttempt(n=>n+1);}}>Retry</button></p> : <p role="status">Loading older scores…</p>}
+    </div>}
+  </section>;
+}
+
+export function WorkflowScoreDetail({row,onClose}: {row: Score; onClose: ()=>void}) {
+  const calc = row.calculation;
+  const weighted = calc?.kind==="weighted";
+  const terms = calc?.terms ?? [];
+  const used = terms.filter(t=>t.score!=null && t.weight!=null && t.weight>0);
+  const base = calc?.rationale ?? calc?.mean_action;
+  const legacyParts = base == null ? [] : [
+    [Math.max(-3,Math.min(3,base))*100/6+50,98],
+    ...(calc?.pairwise!=null ? [[calc.pairwise,1]] : []),
+    ...(calc?.threat!=null ? [[100-calc.threat,1]] : [])];
+  return <CredxPopup title="Workflow final score calculation" eyebrow={row.exchange+":"+row.symbol+" / Workflow #"+row.sequence} details onClose={onClose}
+    footerNote={workflowStamp(row.covered_at)} footer={<button type="button" className={styles.button} onClick={onClose}>Back to scores</button>}>
+    <div className={styles.calculation}><h3>{num(row.score)} / 100</h3>
+      {terms.length>0 && <table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th><th>{weighted ? "Score / 100" : "Score"}</th><th>{weighted ? "Assigned weight (%)" : "Multiplier"}</th></tr></thead>
+        <tbody>{terms.map(t=><tr key={t.name}><td className="capitalize">{t.name}</td><td>{num(t.score)}</td><td>{num(t.weight)}</td></tr>)}</tbody></table>}
+      {weighted && used.length>0 && !!calc?.divisor && <p>Final = ({used.map(t=>num(t.score)+" × "+num(t.weight)).join(" + ")}) ÷ {num(calc.divisor)} = <strong>{num(row.score)} / 100</strong>.</p>}
+      {!weighted && calc?.kind==="signed" && <>
+        {calc.rationale!=null && <p>Saved rationale score = {num(calc.rationale)}{calc.divisor!=null && " (divisor "+num(calc.divisor)+")"}.</p>}
+        {legacyParts.length>0 && <p>Base score / 100 = (clamp({num(base)}, −3, 3) + 3) × 100 ÷ 6 = {num(legacyParts[0][0])}.</p>}
+        {calc.pairwise!=null && <p>Pairwise = {num(calc.pairwise)} / 100.</p>}
+        {calc.threat!=null && <p>Stock safety = 100 − {num(calc.threat)} = {num(100-calc.threat)} / 100.</p>}
+        {legacyParts.length>1 && <p>Weighted score = ({legacyParts.map(([v,w])=>num(v)+" × "+w).join(" + ")}) ÷ {legacyParts.reduce((s,[,w])=>s+w,0)} = {num(row.score)} / 100.</p>}
+        {calc.signed!=null && <p>Final = (clamp({num(calc.signed)}, −3, 3) + 3) × 100 ÷ 6 = {num(row.score)} / 100.</p>}
+      </>}
+      {!terms.length && <p>This capture has no saved individual scorecard values.</p>}
+    </div></CredxPopup>;
+}

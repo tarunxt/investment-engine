@@ -52,7 +52,12 @@ export function writeBasketColumnLayout(scope: string, layout: BasketColumnLayou
   }
 }
 export function orderedBasketColumns(ids: string[], order: string[] = []): string[] {
-  return [...new Set([...order.filter(id => ids.includes(id)), ...ids])];
+  const columns = [...new Set([...order.filter(id => ids.includes(id)), ...ids])];
+  if (ids.includes("Screener") && columns.includes("Score") && !order.includes("Screener")) {
+    columns.splice(columns.indexOf("Screener"), 1);
+    columns.splice(columns.indexOf("Score"), 0, "Screener");
+  }
+  return columns;
 }
 export function moveBasketColumn(ids: string[], id: string, destination: number): string[] {
   const current = ids.indexOf(id);

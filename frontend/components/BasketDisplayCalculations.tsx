@@ -5,13 +5,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { renderBasketAllocation } from "./BasketAllocationTable";
 import { AllocationScoreContext } from "./AllocationScoreContext";
-import { WorkflowMeanCalculation, IndiaWeightCalculation } from "./BasketAllocationBreakdown";
+import { WorkflowMeanCalculation, WorkflowScoreDetail, workflowStamp } from "./WorkflowScoreHistory";
+import { IndiaWeightCalculation } from "./BasketAllocationBreakdown";
 import { BasketMetricPopup } from "./BasketMetricPopup";
 import { BasketActionSizingPopup } from "./BasketActionSizingPopup";
 import { basketActionSizing } from "@/lib/basketActionSizing";
 import type { UsVendorDisplayQuote } from "@/types/api";
 import { apiService } from "@/services/api";
-import { ALLOCATION_SCORE_POLICY, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, allocateIndiaEquities, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
+import { ALLOCATION_SCORE_POLICY, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, allocateIndiaEquities, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
 
 function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: string }[], timezone: string) {
   const current = rows.filter(row => Array.isArray(row.source_run_ids)).length;
@@ -145,7 +146,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const [parameters, setParameters] = useState(defaultDisplayParameters);
   const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string }>({ request: null });
   const [retry, setRetry] = useState(0);
-  const [popup, setPopup] = useState<{ stock: Stock; kind: string; request: object; draftUnits?: number } | null>(null);
+  const [popup, setPopup] = useState<{ stock: Stock; kind: string; request: object; draftUnits?: number; selectedScore?: WorkflowFinalObservation } | null>(null);
   const useFinals = market === "india" && policy === "issuer-v2";
   const meanLabel = `${parameters.days}-day mean of Workflow final score`;
   const lower = -3, upper = 3, showAll = true;
@@ -304,8 +305,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     if (useFinals && history) {
       const final = finalMeans.get(key);
       const rows = final?.rows ?? [];
-      return <BasketMetricPopup key={key} title={meanLabel} eyebrow={`${key} / ${broker}`} onClose={() => setPopup(null)} wide
-        calculation={data && final && <WorkflowMeanCalculation history={data} mean={final} />}
+      const select = (selectedScore: WorkflowFinalObservation) => setPopup({...popup, selectedScore});
+      return <><BasketMetricPopup key={key} covered={Boolean(popup.selectedScore)} title={meanLabel} eyebrow={`${key} / ${broker}`} onClose={() => setPopup(null)} wide
+        calculation={data && final && <WorkflowMeanCalculation key={key+data.as_of} history={data} mean={final} symbol={stock.symbol} exchange={stock.exchange} onSelect={select} />}
         summary={{label: "Mean Workflow final score", value: loading ? "Loading…" : concise(final?.score),
           subtitle: "Out of 100 · equal weight per workflow",
           metrics: [{label: "Lookback", value: `${parameters.days} days`}, {label: "Workflows", value: String(rows.length)}],
@@ -313,9 +315,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
           warning: Boolean(error || data?.truncated || !rows.length)}}>
         {data && <p>Window ({data.window_start}, {data.as_of}]</p>}
         <SortableDataTable className="my-3 w-full text-left"><thead><tr><th>Workflow</th><th>Recorded at</th><th>Final score /100</th></tr></thead>
-          <tbody>{rows.map(row => <tr key={row.sequence}><td>#{row.sequence}</td><td>{new Date(row.covered_at).toLocaleString("en-IN", {timeZone: data?.timezone})}</td><td>{number(row.score)}</td></tr>)}</tbody></SortableDataTable>
+          <tbody>{rows.slice().sort((a,b)=>Date.parse(b.covered_at)-Date.parse(a.covered_at)||b.sequence-a.sequence).map(row => <tr key={row.sequence}><td>#{row.sequence}</td><td data-sort-value={Date.parse(row.covered_at)}>{workflowStamp(row.covered_at)}</td><td><button type="button" className="underline" onClick={()=>select(row)}>{number(row.score)}</button></td></tr>)}</tbody></SortableDataTable>
         {final?.score != null && <p>({rows.map(row => number(row.score)).join(" + ")}) ÷ {rows.length} = {number(final.score)} / 100</p>}
-      </BasketMetricPopup>;
+      </BasketMetricPopup>{popup.selectedScore && <WorkflowScoreDetail row={popup.selectedScore} onClose={()=>setPopup({...popup, selectedScore:undefined})}/>}</>;
     }
     const currentObservation = mean?.rows.find(row => row.source_run_ids && row.scorePolicy === ALLOCATION_SCORE_POLICY);
     const capped = weight !== undefined && weight >= parameters.normalised / 100;
