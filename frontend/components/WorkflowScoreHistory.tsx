@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CredxPopup } from "./BasketMetricPopup";
 import styles from "./BasketMetricPopup.module.css";
 import { SortableDataTable } from "./shared/SortableDataTable";
@@ -28,8 +28,9 @@ function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score
     </tr>)}</tbody></SortableDataTable>;
 }
 
-type Point = Score;
-type ChartData = {start: string; end: string; scores: Point[]; purchases: {date:string; listing:string; quantity:number}[]};
+type Point = Score & {score:number};
+type Purchase = {date:string; listing:string; quantity:number; captured_at?:string; price?:number|null; amount?:number|null};
+type ChartData = {start: string; end: string; scores: Point[]; purchases: Purchase[]};
 
 function ChartRange({asOf,symbol,exchange,peers}: {asOf:string;symbol:string;exchange:string;peers:string}) {
   const [period,setPeriod] = useState("3m");
@@ -58,10 +59,10 @@ export function WorkflowScorePlot({data}: {data: ChartData}) {
   const [hover,setHover] = useState<string|null>(null);
   const [pinned,setPinned] = useState<string|null>(null);
   const rows = data.scores, last=dayIST(Date.parse(data.end)), first=dayIST(Date.parse(data.start));
-  const buys = new Map<string,string[]>();
+  const buys = new Map<string,Purchase[]>();
   for(const purchase of data.purchases) {
     const items = buys.get(purchase.date) ?? [];
-    items.push(purchase.listing+" · "+purchase.quantity+" bought");
+    items.push(purchase);
     buys.set(purchase.date,items);
   }
   const tickCount = Math.min(7, last-first+1);
@@ -75,9 +76,27 @@ export function WorkflowScorePlot({data}: {data: ChartData}) {
   }
   const x = (d:number) => 48 + (last-d)*422/Math.max(1,last-first);
   const y = (score:number) => 151-1.24*score;
-  const active = plotted.get(pinned ?? hover ?? "");
+  const key = pinned ?? hover ?? "";
+  const active = plotted.get(key), purchases = buys.get(key);
+  const popup = useRef<HTMLElement>(null);
   const close = () => {setPinned(null);setHover(null);};
-  return <div className="relative" onMouseLeave={()=>setHover(null)} onKeyDown={e=>{if(e.key==="Escape" && active){e.stopPropagation();close();}}}>
+  useEffect(()=>{
+    if(!key)return;
+    const outside = (event:PointerEvent)=>{
+      if(event.target instanceof Node && !popup.current?.contains(event.target))close();
+    };
+    const escape = (event:KeyboardEvent)=>{if(event.key==="Escape"){event.stopPropagation();close();}};
+    document.addEventListener("pointerdown",outside,true);document.addEventListener("keydown",escape,true);
+    return ()=>{document.removeEventListener("pointerdown",outside,true);document.removeEventListener("keydown",escape,true);};
+  },[key]);
+  const marker = (id:string) => ({
+    role:"button", tabIndex:0, className:"cursor-pointer",
+    onMouseEnter:()=>{setPinned(null);setHover(id);}, onFocus:()=>setHover(id),
+    onClick:()=>setPinned(id), onKeyDown:(e:React.KeyboardEvent)=>{
+      if(e.key==="Enter" || e.key===" "){e.preventDefault();setPinned(id);}
+    }
+  });
+  return <div className="relative" onMouseLeave={()=>setHover(null)}>
     <svg viewBox="0 0 510 187" className="w-full" role="group" aria-label="Workflow final scores from 0 to 100 by IST date, newest day on the left">
       <text x="6" y="13" fill="currentColor" fontSize="10">Score / 100</text>
       {[0,25,50,75,100].map(t=><g key={t}><line x1="45" x2="475" y1={y(t)} y2={y(t)} stroke="var(--metric-line)"/><text x="36" y={y(t)+4} textAnchor="end" fill="currentColor" fontSize="11">{t}</text></g>)}
@@ -85,23 +104,25 @@ export function WorkflowScorePlot({data}: {data: ChartData}) {
         <line x1={x(d)} x2={x(d)} y1="27" y2="151" stroke="var(--metric-line)" strokeDasharray="2 3"/>
         <text x={x(d)} y="173" textAnchor="middle" fill="currentColor" fontSize="11">{date.format(d*day)}</text>
       </g>)}
-      {Array.from(buys,([d,items])=><text key={d} x={x(dayIST(Date.parse(d)))} y="22" textAnchor="middle" fill="#15803d" fontSize="17">
-        <title>{d+" · "+items.join(", ")}</title>★</text>)}
-      {Array.from(plotted,([key,points])=><g key={key} role="button" tabIndex={0} className="cursor-pointer" aria-label={points.map(p=>"Workflow "+p.sequence+", "+workflowStamp(p.covered_at)+", score "+num(p.score)).join(". ")}
-        onMouseEnter={()=>setHover(key)} onFocus={()=>setHover(key)} onBlur={()=>setHover(null)} onClick={()=>setPinned(key)}
-        onKeyDown={e=>{if(e.key==="Enter" || e.key===" "){e.preventDefault();setPinned(key);}}}>
+      {Array.from(buys,([d])=><text key={d} {...marker(d)} aria-label={"Delivery purchases on "+d} x={x(dayIST(Date.parse(d)))} y="22" textAnchor="middle" fill="#2563eb" fontSize="17">★</text>)}
+      {Array.from(plotted,([key,points])=><g key={key} {...marker(key)} aria-label={points.map(p=>"Workflow "+p.sequence+", "+workflowStamp(p.covered_at)+", score "+num(p.score)).join(". ")}>
         <title>{points.map(row=>"#"+row.sequence+" · "+workflowStamp(row.covered_at)+" · "+num(row.score)).join("\n")}</title>
         <circle cx={x(dayIST(Date.parse(points[0].covered_at)))} cy={y(points[0].score)} r="4" fill="var(--metric-accent)"/>
         {points.length>1 && <text x={x(dayIST(Date.parse(points[0].covered_at)))+6} y={y(points[0].score)-3} fill="currentColor" fontSize="10">×{points.length}</text>}
       </g>)}
     </svg>
-    {active && <aside aria-label="Saved score calculation" className="absolute z-10 max-h-64 w-[min(25rem,98%)] overflow-auto rounded-lg border border-emerald-200 bg-white p-3 text-xs shadow-lg"
-      style={{[x(dayIST(Date.parse(active[0].covered_at)))>245?"right":"left"]:"1%",top:`calc(${y(active[0].score)/187*91}% + 12px)`}}>
-      <button type="button" className="float-right px-2" aria-label="Close score calculation" onClick={close}>×</button>
-      {active.map(row=><section key={row.sequence}><strong>Workflow #{row.sequence} · {workflowStamp(row.covered_at)}</strong><ScoreCalculation row={row}/></section>)}
+    {(active || purchases) && <aside ref={popup} aria-label={active?"Saved score calculation":"Delivery purchase details"} className="absolute z-10 max-h-64 w-[min(28rem,98%)] overflow-auto rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-lg"
+      style={{[x(dayIST(Date.parse(active?.[0].covered_at ?? key)))>245?"right":"left"]:"1%",top:active?Math.max(12,y(active[0].score)/187*85)+"%":"13%"}}>
+      <button type="button" className="float-right px-2" aria-label={active?"Close score calculation":"Close purchase details"} onClick={close}>×</button>
+      {active?.map(row=><section key={row.sequence}><strong>Workflow #{row.sequence} · {workflowStamp(row.covered_at)}</strong><ScoreCalculation row={row}/></section>)}
+      {purchases?.map((p,i)=><section key={p.listing+i}><strong>{p.listing} · Delivery purchase · {p.date} (IST)</strong>
+        <p>Quantity {num(p.quantity)} · Average buy price {p.price==null?"Unavailable":"₹"+num(p.price)}</p>
+        <p>Gross purchase amount {p.amount==null?"Unavailable":"₹"+num(p.amount)}</p>
+        <p>Fill time unavailable in Kite day positions.</p>
+        {p.captured_at && <p>Snapshot recorded {workflowStamp(p.captured_at)}</p>}</section>)}
     </aside>}
     {!rows.length && <p>No saved scores in this range.</p>}
-    <small><span className="text-green-700">★</span> Delivery buys recorded in saved Kite day positions</small>
+    <small><span className="text-blue-600">★</span> Delivery buys recorded in saved Kite day positions</small>
   </div>;
 }
 
@@ -126,7 +147,8 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   const rows = mean.rows.slice().sort(latest);
   const bucketEnd = (iso:string) => start + Math.ceil((Date.parse(iso)-start)/day)*day;
   const groups = new Map<number, TableRow[]>();
-  for (const score of rows) {
+  const unavailable=(history.workflow_finals ?? []).filter(row=>row.exchange===exchange && row.symbol===symbol && row.score==null);
+  for (const score of [...rows,...unavailable].sort(latest)) {
     const bucket = bucketEnd(score.covered_at);
     const items = groups.get(bucket) ?? [];
     items.push({end:bucket,score});
@@ -136,6 +158,7 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   table.sort((a,b)=>Number(Boolean(b.score))-Number(Boolean(a.score)));
   return <section aria-label="Workflow mean calculation">
     <h3>Scores in the {history.days}-day window</h3>
+    <p>Historical scores use the current investor profile and each workflow’s saved evidence. Captures without usable scorecard inputs are excluded from the mean.</p>
     <ScoreTable rows={table} onSelect={onSelect}/>
     {mean.score != null && <p><strong>Mean</strong> = ({mean.rows.map(r=>num(r.score)).join(" + ")}) ÷ {rows.length} = {num(mean.sum)} ÷ {rows.length} = <strong>{num(mean.score)}</strong> / 100.</p>}
     <ChartRange asOf={history.as_of} symbol={symbol} exchange={exchange} peers={peers}/>
@@ -166,7 +189,7 @@ function ScoreCalculation({row}:{row:Score}) {
     ...(calc?.threat!=null ? [[100-calc.threat,1]] : [])];
   return <div className={styles.calculation}><h3>{num(row.score)} / 100</h3>
       {calc?.kind==="coverage" && <><p>{calc.investor_profile ?? "Custom weights"} · {calc.formula_version} · {num(calc.divisor)}% evidence coverage</p>
-        <p>Points = (score used − 50) × effective weight ÷ 100.</p><p>Final = 50 + ({terms.map(t=>num(t.points)).join(" + ")}) = {num(row.score)}.</p></>}
+        <p>Points = (score used − 50) × effective weight ÷ 100.</p><p>{row.score==null?"Insufficient saved scorecard evidence.":"Final = 50 + ("+terms.map(t=>num(t.points)).join(" + ")+") = "+num(row.score)+"."}</p></>}
       {terms.length>0 && <div className="overflow-x-auto"><table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th>{calc?.kind==="coverage" && <><th>Raw / 100</th><th>Assigned %</th><th>Evidence %</th></>}<th>{weighted ? "Score used / 100" : "Score"}</th><th>{calc?.kind==="coverage" ? "Effective weight (%)" : weighted ? "Assigned weight (%)" : "Multiplier"}</th>{calc?.kind==="coverage" && <th>Points</th>}</tr></thead>
         <tbody>{terms.map(t=><tr key={t.name}><td className="capitalize">{t.name}</td>{calc?.kind==="coverage" && <><td>{num(t.raw)}</td><td>{num(t.assigned)}</td><td>{num(t.evidence==null?null:t.evidence*100)}</td></>}<td>{num(t.score)}</td><td>{num(t.weight)}</td>{calc?.kind==="coverage" && <td>{num(t.points)}</td>}</tr>)}</tbody></table></div>}
       {calc?.kind==="weighted" && used.length>0 && !!calc?.divisor && <p>Final = ({used.map(t=>num(t.score)+" × "+num(t.weight)).join(" + ")}) ÷ {num(calc.divisor)} = <strong>{num(row.score)} / 100</strong>.</p>}

@@ -361,7 +361,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         summary={{label: "Mean Workflow final score", value: loading ? "Loading…" : concise(final?.score),
           subtitle: "Out of 100 · equal weight per workflow",
           metrics: [{label: "Lookback", value: `${parameters.days} days`}, {label: "Workflows", value: String(rows.length)}],
-          notice: error || (data?.truncated ? "History limit reached." : rows.length ? "Each workflow contributes its latest saved final for this listing." : "No saved final score in this window."),
+          notice: error || (data?.truncated ? "History limit reached." : rows.length ? "Each workflow contributes one score recalculated with the current investor profile." : "No score could be calculated from the saved evidence in this window."),
           warning: Boolean(error || data?.truncated || !rows.length)}}>
         {data && <p>Window ({data.window_start}, {data.as_of}]</p>}
         <SortableDataTable className="my-3 w-full text-left"><thead><tr><th>Workflow</th><th>Recorded at</th><th>Final score /100</th></tr></thead>

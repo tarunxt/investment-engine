@@ -20,51 +20,58 @@ def policy(weights, factors, actions=None, *, custom_cards=()):
     return {"weights":weights,"factors":factors,"actions":actions}
 
 
+def score_listing(key, market, tables, attempts, config):
+    scores,contributions,coverage={}, {}, {}
+    for card in config["weights"]:
+        data=tables.get(card,{}).get(key,{})
+        score=data.get("score")
+        status=data.get("coverage","Unassessed")
+        terms=dict(data.get("terms",{}))
+        factors=config["factors"].get(card)
+        if card=="rebalance" and data.get("action"):
+            terms["action"]=favorable(config["actions"][data["action"]])
+            factors=factors or R_WEIGHTS
+        if card=="technical" and data.get("technical_v3"):
+            # The frozen promotion decision belongs to this output, including on replays.
+            if attempts[card].get("stage4_method")=="v3":
+                factors=None
+            else:
+                score=data.get("legacy_score")
+                status="Complete" if score is not None else "Unassessed"
+                terms={"candles":score}
+        if factors and (card != "threats" or market != "india" or score is not None):
+            score,divisor=weighted(terms,factors)
+            if divisor < sum(factors.values()):
+                status="Partial"
+            elif card=="rebalance" and divisor and factors:
+                status="Complete"
+        if card=="pairwise" and (attempts.get(card,{}).get("pair_counts") or {}).get("mode")=="balanced":
+            status="Balanced trial"
+        scores[card]=score
+        coverage[card]=status
+        contributions[card]=None if score is None else score*config["weights"][card]/100
+    final,available=weighted(scores,config["weights"])
+    complete=all(not config["weights"][c] or scores[c] is not None and coverage[c]=="Complete" for c in config["weights"])
+    profile_details = {}
+    if config.get("formula_version") == profiles.VERSION:
+        data = {k: tables.get(k, {}).get(key, {}) for k in scores}
+        final, available, details = profiles.adjusted_score(config["weights"], scores, coverage, data, config["factors"])
+        contributions = {k: d["points"] if d["effective"] else None for k, d in details.items()}
+        complete = all(config["weights"].get(k, 0) > 0 and coverage.get(k) == "Complete"
+                       and (k != "rebalance" or data[k].get("coverage") == "Complete") and details[k]["evidence"] == 1 for k in profiles.CORE)
+        profile_details = {"score_details": details, "formula_version": profiles.VERSION,
+                           "investor_profile": config.get("investor_profile")}
+    return {"scores": scores, "coverage": coverage, "contributions": contributions, "final": final,
+            "available_weight": available, **profile_details}, complete
+
+
 def calculate_final(manifest, attempts, config):
     tables={card:{r["listing"]:r for r in output["rows"]} for card,output in attempts.items()}
     rows=[]
     for stock in manifest["stocks"]:
         key=stock["listing"]
-        scores,contributions,coverage={}, {}, {}
-        for card in config["weights"]:
-            data=tables.get(card,{}).get(key,{})
-            score=data.get("score")
-            status=data.get("coverage","Unassessed")
-            terms=dict(data.get("terms",{}))
-            factors=config["factors"].get(card)
-            if card=="rebalance" and data.get("action"):
-                terms["action"]=favorable(config["actions"][data["action"]])
-                factors=factors or R_WEIGHTS
-            if card=="technical" and data.get("technical_v3"):
-                # The frozen promotion decision belongs to this output, including on replays.
-                if attempts[card].get("stage4_method")=="v3":
-                    factors=None
-                else:
-                    score=data.get("legacy_score")
-                    status="Complete" if score is not None else "Unassessed"
-                    terms={"candles":score}
-            if factors and (card != "threats" or manifest.get("market") != "india" or score is not None):
-                score,divisor=weighted(terms,factors)
-                if divisor < sum(factors.values()):
-                    status="Partial"
-                elif card=="rebalance" and divisor and factors:
-                    status="Complete"
-            if card=="pairwise" and (attempts.get(card,{}).get("pair_counts") or {}).get("mode")=="balanced":
-                status="Balanced trial"
-            scores[card]=score
-            coverage[card]=status
-            contributions[card]=None if score is None else score*config["weights"][card]/100
-        final,available=weighted(scores,config["weights"])
-        complete=all(not config["weights"][c] or scores[c] is not None and coverage[c]=="Complete" for c in config["weights"])
-        profile_details = {}
-        if config.get("formula_version") == profiles.VERSION:
-            data = {k: tables.get(k, {}).get(key, {}) for k in scores}
-            final, available, details = profiles.adjusted_score(config["weights"], scores, coverage, data, config["factors"])
-            contributions = {k: d["points"] if d["effective"] else None for k, d in details.items()}
-            complete = all(config["weights"].get(k, 0) > 0 and coverage.get(k) == "Complete"
-                           and (k != "rebalance" or data[k].get("coverage") == "Complete") and details[k]["evidence"] == 1 for k in profiles.CORE)
-            profile_details = {"score_details": details, "formula_version": profiles.VERSION,
-                               "investor_profile": config.get("investor_profile")}
+        scored, complete = score_listing(key, manifest.get("market"), tables, attempts, config)
+        final = scored["final"]
         signed=6*final/100-3 if final is not None else None
         position=stock["settled"]
         action=None if signed is None or position is None else ("Add more" if stock["units"] else "Buy New") if signed>=1 else "Hold" if signed>=-1 else "Trim" if signed>=-2 else "Sell All"
@@ -83,18 +90,18 @@ def calculate_final(manifest, attempts, config):
                        else "No position to sell" if action in ("Trim","Sell All") and position == 0
                        else "Rebalance buy sizing unavailable" if sizing_blocked else "Hold" if action == "Hold" else "Suggested quantity unavailable" if units is None or units<=0
                        else "Subject to broker order checks")
-        if profile_details:
+        if "score_details" in scored:
             sources = {s.split(":", 1)[0] for s in stock.get("screener_runs", [])}
             reversal_entry = (action == "Buy New" and sources == {"bottom"} and not stock.get("sources"))
-            if reversal_entry and data.get("bottom", {}).get("output", {}).get("Reason") != "Qualified":
+            if reversal_entry and tables.get("bottom", {}).get(key, {}).get("output", {}).get("Reason") != "Qualified":
                 eligibility = "Reversal entry needs a qualified support setup and breakout"
             if not complete or eligibility == "Reversal entry needs a qualified support setup and breakout":
                 action = units = None
             if not complete and eligibility == "Incomplete positive-weight scores":
                 eligibility = "Incomplete core scorecard evidence"
-        rows.append({**stock, **profile_details,"trade_eligible":eligibility=="Subject to broker order checks","scores":scores,"contributions":contributions,"coverage":coverage,"available_weight":available,
+        rows.append({**stock, **scored,"trade_eligible":eligibility=="Subject to broker order checks",
                      **({"technical_method":attempts["technical"].get("stage4_method","legacy"),"technical_range":tech["technical_v3"]["range"]} if tech.get("technical_v3") else {}),
-                     "final":final,"signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})
+                     "signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})
     rows.sort(key=lambda r:(r["status"]!="Complete", r["final"] is None, -(r["final"] or 0), r["listing"]))
     ranks={}
     for row in rows:

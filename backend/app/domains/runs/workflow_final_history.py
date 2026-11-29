@@ -5,6 +5,7 @@ import math
 from sqlalchemy import DateTime, func, literal, select, union_all
 
 from app.domains.scorecards.storage import of_kind
+from .workflow_score_replay import load_inputs, replay, replay_signed
 from .models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
 
 
@@ -30,10 +31,10 @@ def frozen_entries(record):
         yield key, score, dict(kind="signed", signed=signed, terms=terms,
                                divisor=inputs.get("detailedRationaleDenominator"),
                                rationale=inputs.get("detailedRationaleFinalScore"), mean_action=inputs.get("meanScore"),
-                               pairwise=item.get("pairwise"), threat=item.get("stock_threat"))
+                               mode_action=inputs.get("modeAction"), pairwise=item.get("pairwise"), threat=item.get("stock_threat"))
 
 
-def entries(kind, rows, policy, status, original, corrected, end):
+def entries(kind, rows, policy, status, original, corrected, end, current=None):
     if kind == "independent":
         weights = (policy or {}).get("weights", {})
         for row in rows or []:
@@ -58,7 +59,12 @@ def entries(kind, rows, policy, status, original, corrected, end):
         except (KeyError, TypeError, ValueError):
             pass
     if isinstance(record, dict) and record.get("schema") in {"workflow-final-v1", "workflow-final-v2"}:
-        yield from frozen_entries(record)
+        for listing, score, detail in frozen_entries(record):
+            if current is None:
+                yield listing, score, detail
+            else:
+                row = replay_signed(listing, detail, current)
+                yield from entries("independent", [row], current, status, None, None, end)
 
 
 def candidates(session, user_id, start, end):
@@ -80,16 +86,19 @@ def candidates(session, user_id, start, end):
     return union_all(independent, legacy.where(Stage.workflow_id.not_in(select(newest.c.workflow_id)))).subquery()
 
 
-def observations(session, refs, symbols, end):
+def observations(session, refs, symbols, end, current=None):
     ids = [ref.id for ref in refs]
     result = Stage.summary_json["result"]
     payloads = {r.id: r for r in session.execute(select(
-        Stage.id, result["rows"], result["policy"], Stage.status,
+        Stage.id, Stage.workflow_id, result["revision_id"].as_integer(), result["attempts"], result["rows"], result["policy"], Stage.status,
         Stage.summary_json["frozen_final"], Stage.summary_json["corrected_final_v2"]).where(Stage.id.in_(ids)))}
+    inputs = load_inputs(session, [r[1:4] for r in payloads.values()]) if current else {}
     for ref in refs:
-        _, rows, policy, status, original, corrected = payloads[ref.id]
+        _, workflow, revision, pins, rows, policy, status, original, corrected = payloads[ref.id]
+        if current and ref.kind == "independent":
+            rows = replay(rows, current, workflow, revision, pins, inputs, policy)
         found = {}
-        for listing, score, details in entries(ref.kind, rows, policy, status, original, corrected, end):
+        for listing, score, details in entries(ref.kind, rows, policy, status, original, corrected, end, current):
             if not isinstance(listing, str) or ":" not in listing:
                 continue
             exchange, symbol = listing.upper().split(":", 1)
@@ -98,21 +107,21 @@ def observations(session, refs, symbols, end):
                 found[key] = None if key in found else (score, details)
         when = ref.stamp if ref.stamp.tzinfo else ref.stamp.replace(tzinfo=timezone.utc)
         for (exchange, symbol), entry in found.items():
-            if entry and numeric(entry[0]) and 0 <= entry[0] <= 100:
+            if entry and ((numeric(entry[0]) and 0 <= entry[0] <= 100) or (current and entry[0] is None)):
                 yield dict(sequence=ref.sequence, exchange=exchange, symbol=symbol, covered_at=when.astimezone(timezone.utc).isoformat(),
                            score=entry[0], calculation=entry[1])
 
 
-def workflow_final_history(session, user_id, symbols, start, end):
+def workflow_final_history(session, user_id, symbols, start, end, current=None):
     source = candidates(session, user_id, start, end)
     refs = session.execute(select(source).limit(2001)).all()
     if len(refs) > 2000 or any(sum(r.kind == kind for r in refs) > 1000 for kind in ("independent", "legacy")):
         return [], True
-    rows = [row for i in range(0, len(refs), 32) for row in observations(session, refs[i:i+32], symbols, end)]
+    rows = [row for i in range(0, len(refs), 32) for row in observations(session, refs[i:i+32], symbols, end, current)]
     return sorted(rows, key=lambda r: (r["covered_at"], r["sequence"], r["exchange"], r["symbol"])), False
 
 
-def older_workflow_scores(session, user_id, symbol, exchange, before, as_of):
+def older_workflow_scores(session, user_id, symbol, exchange, before, as_of, current=None):
     if not before.tzinfo or not as_of.tzinfo or before >= as_of or as_of > datetime.now(timezone.utc):
         raise ValueError("Choose a valid historical window with offset-aware timestamps")
     source = candidates(session, user_id, None, as_of.astimezone(timezone.utc))
@@ -121,7 +130,7 @@ def older_workflow_scores(session, user_id, symbol, exchange, before, as_of):
         source.c.stamp.desc(), source.c.sequence.desc(), source.c.id.desc())
     rows = []
     for refs in session.execute(query.execution_options(yield_per=32)).partitions(32):
-        rows.extend(r for r in observations(session, refs, {symbol}, as_of) if r["exchange"] == exchange)
+        rows.extend(r for r in observations(session, refs, {symbol}, as_of, current) if r["exchange"] == exchange)
         if len(rows) >= 20:
             break
     return rows[:20]

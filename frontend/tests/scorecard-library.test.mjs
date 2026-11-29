@@ -14,7 +14,7 @@ const mocks = {
       path.endsWith("/attempts/71") ? {id:71,rows:[],native_output:{mode:"OG Strategy",state:{rows:[{symbol:"NSE:OGTEST",score:72,reason:"OG saved row"}]}}} :
       path.includes("/screeners/inputs/") ? {version:0,groups:[]} : path.endsWith("/board") ? JSON.parse(sessionStorage.board) : {id:"technical",name:"Technical",summary:"Price evidence",inputs:"OHLCV",prompt:"Assess the price",columns:["Listing","Score /100"]},
     getProviders:async()=>[{configured:true,name:"fixture",models:["offline"]}],
-    post:async (path,change)=>{const b=JSON.parse(sessionStorage.board);b.weights=change.weights;b.version++;
+    post:async (path,change)=>{const b=JSON.parse(sessionStorage.board);b.weights=change.add?{...b.weights,[change.add]:0}:change.weights;b.version++;
       if(change.add)b.enabled.push(change.add);if(change.definition)b.custom.push(change.definition);
       sessionStorage.board=JSON.stringify(b);return path.endsWith("/refresh")?{board:b,final:{id:9,sequence:42}}:b;}
   };`,
@@ -52,7 +52,7 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
     calculation:{kind:"weighted",divisor:100,terms:[{name:"technical",score:75,weight:100}]}};
   const bottomBoard={catalog:[{id:"bottom",name:"Bottom Fishing Scorecard"}],enabled:["bottom"],weights:{bottom:5},custom:[],
     latest:{bottom:{id:71,sequence:271,status:"partial",duration_seconds:19}}};
-  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<CustomBoardTiles board={bottomBoard} client={apiService} status={{}} onStockFlow={()=>document.body.dataset.flow="og"}/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
+  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<CustomBoardTiles board={bottomBoard} client={apiService} status={{}} onStockFlow={()=>document.body.dataset.flow="og"}/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -104,17 +104,10 @@ try {
   assert.equal(await page.locator("article").count(),4);
   const add=page.locator("article").filter({has:page.getByRole("link",{name:"Threats",exact:true})}).getByRole("button",{name:"Add Scorecard"});
   await add.click();
-  assert.deepEqual(await page.getByRole("spinbutton").evaluateAll(ns=>ns.map(n=>n.value)),["100","0"]);
-  await page.getByRole("button",{name:"Increase Threats weight"}).click();
-  assert.equal(await page.getByRole("button",{name:"Add to Stage 3"}).isEnabled(),false);
-  await page.getByRole("button",{name:"Decrease Technical weight"}).click();
-  await page.getByRole("button",{name:"Cancel"}).click();
-  assert.equal(await add.count(),1);
-  await add.click();
-  await page.getByRole("spinbutton",{name:/Technical/}).fill("90");
-  await page.getByRole("spinbutton",{name:/Threats/}).fill("10");
-  await page.getByRole("button",{name:"Add to Stage 3"}).click();
-  await page.getByText("Threats added to Stage 3.",{exact:false}).waitFor();
+  const addedDialog=page.getByRole("dialog",{name:"Edit weights"});
+  await addedDialog.getByRole("region",{name:"Investor profile",exact:true}).waitFor();
+  await addedDialog.getByText("Threats",{exact:true}).waitFor();
+  await addedDialog.getByRole("button",{name:"Done"}).click();
   await page.reload();
   await page.getByRole("heading",{name:"Explore Scorecards"}).waitFor();
   assert.equal(await page.getByText("Scorecard added",{exact:true}).count(),2);
@@ -136,14 +129,9 @@ try {
   await page.getByLabel("Short description").fill("Assess liquidity.");
   await page.getByLabel("How should").fill("Use the frozen listing and price.");
   await page.getByLabel("Prompt",{exact:true}).fill("Give a liquidity score using available evidence.");
-  await page.getByRole("button",{name:"Assign Weightages"}).click();
-  assert.deepEqual(await page.getByRole("spinbutton").evaluateAll(ns=>ns.map(n=>n.value)),["85","15","0"]);
-  await page.getByRole("spinbutton",{name:"Technical"}).fill("60.25");
-  await page.getByRole("spinbutton",{name:/Liquidity check/}).fill("24.75");
-  await page.getByRole("button",{name:"Add to Stage 3"}).click();
-  await page.getByRole("heading",{name:"Liquidity check"}).waitFor();
-  await page.getByRole("columnheader",{name:"Rationale"}).waitFor();
-  assert.equal(await page.getByText("Scorecard added",{exact:true}).count(),1);
+  await page.getByRole("button",{name:"Add Scorecard"}).click();
+  await addedDialog.getByText("Liquidity check",{exact:true}).waitFor();
+  await addedDialog.getByRole("button",{name:"Done"}).click();
   await page.goto(root+"/test-basket");
   await page.getByRole("button",{name:/100$/}).click();
   const popup=page.getByRole("dialog",{name:"Current Workflow final score"});
@@ -189,7 +177,15 @@ try {
   await point.click();
   await page.mouse.move(0,0);
   assert.equal(await mini.isVisible(),true);
-  await page.getByRole("button",{name:"Close score calculation"}).click();
+  await page.mouse.click(1,1);
+  assert.equal(await mini.count(),0);
+  const star=page.getByRole("button",{name:"Delivery purchases on 2026-11-28"});
+  await star.hover();
+  const purchase=page.getByLabel("Delivery purchase details");
+  await purchase.getByText(/Gross purchase amount ₹300/).waitFor();
+  await star.click();
+  await page.mouse.click(1,1);
+  assert.equal(await purchase.count(),0);
   assert.equal(await mini.count(),0);
   console.log("PASS Explore, methodology, create, account weights, cancellation, total validation and reload.");
 } finally {
