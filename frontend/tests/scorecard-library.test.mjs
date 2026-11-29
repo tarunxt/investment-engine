@@ -10,7 +10,9 @@ const mocks = {
   "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path)});',
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
   "@/services/api": `export class APIError extends Error {}; export const apiService={
-    get:async path=> path.includes("/screeners/inputs/") ? {version:0,groups:[]} : path.endsWith("/board") ? JSON.parse(sessionStorage.board) : {id:"technical",name:"Technical",summary:"Price evidence",inputs:"OHLCV",prompt:"Assess the price",columns:["Listing","Score /100"]},
+    get:async path=> path.endsWith("/methodology/bottom") ? {prompt:"Saved factor methodology"} :
+      path.endsWith("/attempts/71") ? {id:71,rows:[],native_output:{mode:"OG Strategy",state:{rows:[{symbol:"NSE:OGTEST",score:72,reason:"OG saved row"}]}}} :
+      path.includes("/screeners/inputs/") ? {version:0,groups:[]} : path.endsWith("/board") ? JSON.parse(sessionStorage.board) : {id:"technical",name:"Technical",summary:"Price evidence",inputs:"OHLCV",prompt:"Assess the price",columns:["Listing","Score /100"]},
     getProviders:async()=>[{configured:true,name:"fixture",models:["offline"]}],
     post:async (path,change)=>{const b=JSON.parse(sessionStorage.board);b.weights=change.weights;b.version++;
       if(change.add)b.enabled.push(change.add);if(change.definition)b.custom.push(change.definition);
@@ -22,6 +24,8 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   import {WorkflowScorePlot} from "@/components/WorkflowScoreHistory";
   import {WeightDialog} from "@/components/scorecards/WeightDialog";
   import {SavedBasketScore} from "@/components/scorecards/SavedBasketScore";
+  import {CustomBoardTiles} from "@/components/scorecards/CustomBoardTiles";
+  import {apiService} from "@/services/api";
   import {ScorecardLibrary} from "@/components/scorecards/ScorecardLibrary";
   import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
   setWorkflowOwner(7);
@@ -46,7 +50,9 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   }
   const capture={symbol:"HAL",exchange:"NSE",score:75,covered_at:"2026-11-29T06:30:02Z",sequence:42,
     calculation:{kind:"weighted",divisor:100,terms:[{name:"technical",score:75,weight:100}]}};
-  createRoot(document.getElementById("root")).render(screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
+  const bottomBoard={catalog:[{id:"bottom",name:"Bottom Fishing Scorecard"}],enabled:["bottom"],weights:{bottom:5},custom:[],
+    latest:{bottom:{id:71,sequence:271,status:"partial",duration_seconds:19}}};
+  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<CustomBoardTiles board={bottomBoard} client={apiService} status={{}} onStockFlow={()=>document.body.dataset.flow="og"}/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -63,6 +69,36 @@ try {
   const page=await browser.newPage();
   page.on("pageerror",error=>console.error(error.message));
   const root="http://127.0.0.1:"+server.address().port+"/console/zerodha/scorecards/library";
+  await page.goto(root + "/test-bottom");
+  const scorePath = "/console/zerodha/bottom-fishing/score";
+  const title = page.getByRole("link", {name:/Bottom Fishing Scorecard/});
+  await title.waitFor();
+  assert.equal(await title.getAttribute("href"), scorePath);
+  assert.equal(await page.getByText("Saved output · workflow #271").count(), 0);
+  const menu = page.getByRole("button", {name:"Bottom Fishing Scorecard actions"});
+  const destinations = {"History":"/console/auto-rebalance-runs/zerodha","Scorecard history":scorePath+"?view=scorecard-history",
+    "Scorecard controls":"/console/zerodha/scorecards/library/bottom#inputs","Weights":scorePath+"?view=weights","Open stage":scorePath};
+  await menu.click();
+  for (const [label,href] of Object.entries(destinations)) {
+    assert.equal(await page.getByRole("menuitem",{name:label,exact:true}).getAttribute("href"),href);
+  }
+  await page.getByRole("menuitem",{name:"Stock Flow",exact:true}).click();
+  assert.equal(await page.locator("body").getAttribute("data-flow"),"og");
+  for (const [label,content] of Object.entries({"Inputs":"Stage 2 screener inputs","Models":"eight rules-based factors",
+    "Prompt":"Saved factor methodology","Saved output":"OG saved row","Duration":"19 seconds","Calculation":"NSE:OGTEST"})) {
+    await menu.click();
+    await page.getByRole("menuitem",{name:label,exact:true}).click();
+    const dialog = page.getByRole("dialog",{name:"Bottom Fishing Scorecard · "+label});
+    if (label === "Calculation") {
+      await dialog.getByRole("button",{name:"Score calculation for "+content}).click();
+      const breakdown = page.getByRole("dialog",{name:"Score calculation for "+content});
+      await breakdown.getByText("Factor formula").waitFor();
+      await breakdown.getByRole("button",{name:"Close",exact:true}).click();
+    } else {
+      await dialog.getByText(content,{exact:false}).first().waitFor();
+    }
+    await dialog.getByRole("button",{name:"Done"}).click();
+  }
   await page.goto(root);
   await page.getByRole("heading",{name:"Explore Scorecards"}).waitFor();
   assert.equal(await page.locator("article").count(),4);
