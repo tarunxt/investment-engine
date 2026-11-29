@@ -190,8 +190,9 @@ def recovery_http_allowed(method, path):
             "/jobs", "/prompts", "/providers", "/api-usage",
         ))
     if method == "POST":
-        # Stage 2 membership, scorecard preferences and source revisions only persist
-        # the authenticated owner's settings and existing results.
+        if re.fullmatch(r"/runs/scorecards/india/screeners/workflow/[1-9][0-9]*", path):
+            # Queue the authenticated workflow’s assigned market-data scans alongside Swing.
+            return True
         if path == "/runs/scorecards/india/screeners" or re.fullmatch(
             r"/runs/scorecards/india/screeners/inputs/(?:bfs/bottom|og/(?:rebalance|technical|threats|pairwise|custom-[a-f0-9]{32}))",
             path,
