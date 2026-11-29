@@ -20,8 +20,14 @@ PRESETS = {f"{risk} / {horizon}": dict(zip(CARDS, mix, strict=True))
            for risk, mixes in MIXES.items() for horizon, mix in zip(HORIZONS, mixes, strict=True)}
 
 
-def check_profile(name, weights):
-    if name not in PRESETS or {k: v for k, v in weights.items() if v} != PRESETS[name]:
+CUSTOM_PREFIX = "Custom / "
+
+
+def check_profile(name, weights, packages=None):
+    expected = PRESETS.get(name) or (packages or {}).get(name)
+    if expected is None or any(float(weights.get(k, 0)) != v for k, v in expected.items()) or any(
+        weight and key not in expected for key, weight in weights.items()
+    ):
         raise ValueError("The selected investor profile must match its five scorecard weights.")
 
 

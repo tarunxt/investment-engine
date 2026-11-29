@@ -121,6 +121,12 @@ async def update_board(body:board.BoardChange,db:AsyncSession=Depends(get_async_
     return await board.present(db, user.id, await board.save_board(db, user.id, body))
 
 
+@router.post("/india/board/profiles")
+async def save_profile_package(body: board.ProfilePackage, db: AsyncSession = Depends(get_async_db),
+                               user: User = Depends(get_current_user)):
+    return await board.present(db, user.id, await board.save_package(db, user.id, body))
+
+
 class RefreshWeights(board.BoardChange):
     expected_final_id: int | None = Field(default=None, gt=0)
 
@@ -937,6 +943,9 @@ async def profile_preview(final_id: int, body: ProfilePreview, db: AsyncSession 
     from .investor_profiles import PRESETS, VERSION
     weights = PRESETS.get(body.investor_profile)
     if weights is None:
+        current = await board.read_board(db, user.id)
+        weights = current.get("saved_profiles", {}).get(body.investor_profile)
+    if weights is None:
         raise HTTPException(422, "Choose a listed investor profile")
     item = await owned(db, user.id, "india", "final", final_id)
     saved = item.result_json
@@ -974,7 +983,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         from .investor_profiles import VERSION, check_profile
         if body.investor_profile:
             try:
-                check_profile(body.investor_profile, body.weights)
+                packages = (await board.read_board(db, user.id)).get("saved_profiles")
+                check_profile(body.investor_profile, body.weights, packages)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         cfg.update(formula_version=VERSION, investor_profile=body.investor_profile)

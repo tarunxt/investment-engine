@@ -356,7 +356,7 @@ async def test_pending_close_keeps_verified_zero_separate_from_current_score(aud
         assert (await closing_display(db, 8, result))["rows"][0]["previous_close_score"] is None
 
 
-@pytest.mark.parametrize(("raw","name"), [("NSE:ICICIBC","ICICI Bank"),("NSE:PBFINTECH","PB Fintech"),("NSE:RIL","Reliance Industries")])
+@pytest.mark.parametrize(("raw","name"), [("NSE:ICICIBC","ICICI Bank"),("NSE:PBFINTECH","PB Fintech"),("NSE:RIL","Reliance Industries"),("NSE:MDL","Mazagon Dock Shipbuilders")])
 def test_reported_swing_identity_requires_verified_issuer_equity_and_venue(raw, name):
     from app.domains.scorecards import rebalance_identity as identity
     target, isin, _ = identity.SWING_IDENTITIES[raw]

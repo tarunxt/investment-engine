@@ -2818,7 +2818,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const [profilePending,setProfilePending] = useState(false);
   const preview = profilePreview && profilePreview.finalId === savedRevision?.finalId ? profilePreview : null;
   const scoreRevision = preview && savedRevision ? {...savedRevision, investorProfile:preview.name,
-    weights:weightBoard?.investor_presets?.[preview.name], finalRows:new Map(preview.rows.map(row=>[row.listing,
+    weights:preview.weights, finalRows:new Map(preview.rows.map(row=>[row.listing,
       {...row,screeners:savedRevision.finalRows?.get(row.listing)?.screeners}]))} : savedRevision;
   const scoreRow = scoreListing ? scoreRevision?.finalRows?.get(scoreListing) : undefined;
   const [marketNoticeOpen, setMarketNoticeOpen] = useState(false);
@@ -2942,23 +2942,34 @@ function ScopedZerodhaBasketPreviewDialog({
   const renderSavedScore = (row: FinalRow) => <SavedBasketScore row={row} onOpen={()=>setScoreListing(row.listing)}/>;
   const reviewRows = Array.from(scoreRevision?.finalRows?.values() ?? [])
     .filter(row => !editableListings.has(row.listing));
-  const quotedOrders = tradingViewMarket === "india"
-    ? basketRows.filter(row => row.draftContext?.source?.startsWith("Upstox ") && row.amount !== null && row.amount > 0 && Number.isFinite(row.amount))
-    : basketRows;
-  const defaultIds = JSON.stringify(quotedOrders.map(order => order.id));
+  const isZerodhaPreview = tradingViewMarket === "india";
+  const indiaSource = (order: ZerodhaBasketPreviewOrder) => calculationStocks.find(stock => stockIdentity(stock.symbol, stock.exchange) === stockIdentity(order.symbol, order.exchange));
+  const priceReviewKey = (order: ZerodhaBasketPreviewOrder) => JSON.stringify([order.exchange, order.symbol, order.price, order.draftContext?.asOf, indiaSource(order)?.modelPrices]);
+  const divergent = (order: ZerodhaBasketPreviewOrder) => indiaSource(order)?.modelPrices.some(model => model.price && order.price && Math.abs(order.price / model.price - 1) >= 0.10);
+  const marketStatus = getIndiaMarketStatus();
+  const selectableRows = isZerodhaPreview ? basketRows.filter(order => {
+    const final = scoreRevision?.finalRows?.get(stockIdentity(order.symbol,order.exchange));
+    const stock = calculationStocks.find(row => stockIdentity(row.symbol,row.exchange) === stockIdentity(order.symbol,order.exchange));
+    const quotedAt = Date.parse(order.draftContext?.asOf ?? "");
+    // After hours the basket previews the last known trade. Submission rechecks freshness.
+    const checkAt = marketStatus.open ? Date.now() : Math.min(Date.now(), quotedAt);
+    return stock?.isin && (!final || final.trade_eligible !== false && final.status === "Complete")
+      && (!divergent(order) || priceReviews.has(priceReviewKey(order))) && (!order.wholeShareReview || order.wholeShareReview === "exit")
+      && !editableDraftIssues(order,checkAt).length && order.amount != null && order.amount > 0;
+  }) : basketRows;
+  const selectableIds = selectableRows.map(order => order.id);
+  const defaultIds = JSON.stringify(selectableIds);
   const selectionEdited = useRef(false);
+  const staleIds = isZerodhaPreview && [...selectedIds].some(id=>!selectableIds.includes(id));
   useEffect(() => {
-    if (!open || loading) {
-      selectionEdited.current = false;
-      return;
-    }
-    if (!selectionEdited.current && !submission && onDefaultSelection) {
-      onDefaultSelection(new Set<string>(JSON.parse(defaultIds)));
-    }
-  }, [open, loading, defaultIds, onDefaultSelection, submission]);
+    if (!open || loading) { selectionEdited.current = false; return; }
+    if (!onDefaultSelection || submission) return;
+    const ids: string[] = JSON.parse(defaultIds);
+    if (!selectionEdited.current) onDefaultSelection(new Set(ids));
+    else if (staleIds) onDefaultSelection(new Set(ids.filter(id=>selectedIds.has(id))));
+  }, [open, loading, defaultIds, onDefaultSelection, submission, staleIds, staleIds ? selectedIds : null]);
   if (!open) return null;
 
-  const isZerodhaPreview = tradingViewMarket === "india";
   const savedReview = reviewRows.map(row => {
     const stock = { symbol: row.symbol, exchange: row.exchange, score: row.signed, ...displayQuote(row.symbol, row.exchange) };
     const metrics = isZerodhaPreview ? displayCalculations.metrics?.(stock) : undefined;
@@ -2968,19 +2979,9 @@ function ScopedZerodhaBasketPreviewDialog({
     const group = isZerodhaPreview ? basketActionGroup(action, metrics?.comparison.current, metrics?.target) : parseActionLabel(row.action ?? "") ?? "Unavailable";
     return { id: `review:${row.listing}`, row, stock, action, units, amount, group };
   });
-  const selectableIds = basketRows.map(order => order.id);
-  if (isZerodhaPreview) selectableIds.push(...savedReview.map(item => item.id));
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => selectedIds.has(id));
-  const selectedOrders = basketRows.filter(order => selectedIds.has(order.id));
-  const selectedReview = savedReview.filter(item => isZerodhaPreview && selectedIds.has(item.id));
-  const selectedEstimates = [
-    ...selectedOrders,
-    ...selectedReview.map(item => ({
-      exchange: item.row.exchange,
-      side: draftDirection(item.action),
-      amount: item.action === "Hold" ? 0 : item.amount,
-    })),
-  ];
+  const selectedOrders = selectableRows.filter(order => selectedIds.has(order.id));
+  const selectedEstimates = selectedOrders;
   const selectedFees = isZerodhaPreview ? selectedEstimates.reduce<number | null>((sum, item) => {
     if (sum == null || item.amount == null || !Number.isFinite(item.amount)) return null;
     const trade = Math.round(item.amount * 100) * (item.side === "SELL" ? -1 : 1);
@@ -3003,7 +3004,6 @@ function ScopedZerodhaBasketPreviewDialog({
   const safetyBufferAmount = selectedBuyAmount !== null && selectedBuyAmount > 0 ? Math.max(50, selectedBuyAmount * 0.01) : 0;
   const projectedBuyPower = availableMargin === null || netPurchases === null || selectedSellAmount === null ? null : Math.max(0, availableMargin + selectedSellAmount - safetyBufferAmount);
 
-  const marketStatus = getIndiaMarketStatus();
   const submittedOrderIds = new Set(submission?.orders.map((order) => order.id) ?? []);
   const placedOrderIds = new Set(submission?.placedOrderIds ?? []);
   const skippedOrderIds = new Set(submission?.skippedOrderIds ?? []);
@@ -3021,12 +3021,9 @@ function ScopedZerodhaBasketPreviewDialog({
     if (saved) return parseActionLabel(saved.action ?? "") ?? "Unavailable";
     return typeof displayCalculations.metrics === "function" ? basketActionGroup(orderCalculation(order)?.comparison.action) : getZerodhaBasketActionForPercent(order);
   };
-  const indiaSource = (order: ZerodhaBasketPreviewOrder) => calculationStocks.find(stock => stockIdentity(stock.symbol, stock.exchange) === stockIdentity(order.symbol, order.exchange));
-  const priceReviewKey = (order: ZerodhaBasketPreviewOrder) => JSON.stringify([order.exchange, order.symbol, order.price, order.draftContext?.asOf, indiaSource(order)?.modelPrices]);
-  const divergent = (order: ZerodhaBasketPreviewOrder) => indiaSource(order)?.modelPrices.some(model => model.price && order.price && Math.abs(order.price / model.price - 1) >= 0.10);
   const issuerDraftIssue = (order: ZerodhaBasketPreviewOrder) => {
     const source = indiaSource(order);
-    if (!source?.isin || calculationStocks.some(s => !s.isin)) return "Provisional allocation: a security identity is missing, conflicts, or has holdings outside this basket.";
+    if (!source?.isin) return "Provisional allocation: a security identity is missing, conflicts, or has holdings outside this basket.";
     const members = calculationStocks.filter(stock => stock.isin === source.isin);
     if (members.some(stock => stock.holdingQuantity == null || !stock.upstoxLtp && stock.holdingQuantity !== 0)) return "Combined holdings or exact-venue prices are unavailable.";
     const selections = selectedOrders.filter(item => indiaSource(item)?.isin === source.isin);
@@ -3069,12 +3066,6 @@ function ScopedZerodhaBasketPreviewDialog({
       issuesByReason.set(reason, stocks);
     }
   }
-  for (const {row} of selectedReview) {
-    const reason = `No executable order draft. ${row.sizing_reason || row.status}.`;
-    const stocks = issuesByReason.get(reason) ?? new Set<string>();
-    stocks.add(row.listing);
-    issuesByReason.set(reason, stocks);
-  }
   const selectedDraftIssues = Array.from(issuesByReason.keys());
   const sectionGroups = [...STANDARD_ACTION_ORDER, "No Action", "Unavailable"].map((action) => ({
     action,
@@ -3103,7 +3094,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const renderPlaceOrderButton = (className?: string) => (
     <Button
       type="button"
-      onClick={() => onPlaceOrder(basketRows)}
+      onClick={() => onPlaceOrder(selectableRows)}
       aria-describedby={orderBlockers.length ? orderBlockersId : undefined}
       disabled={orderBlockers.length > 0}
       className={cn(
@@ -3265,7 +3256,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     <thead className="bg-slate-50">
                       <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                         <th className="px-4 py-3 font-semibold" data-column-label="Selection">
-                          <input type="checkbox" checked={allSelected} onChange={() => { selectionEdited.current = true; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                          <input type="checkbox" disabled={!selectableIds.length} checked={allSelected} onChange={() => { selectionEdited.current = true; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
                         {tradingViewMarket === "india" && <th className="px-4 py-3 font-semibold">Screener</th>}
@@ -3287,8 +3278,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     <tbody className="divide-y divide-slate-100">
                       {!sectionGroups.length && !reviewRows.length ? <tr><td colSpan={tradingViewMarket === "india" ? 24 : 23} className="px-4 py-6 text-slate-500">No basket rows available.</td></tr> : null}
                       {sectionGroups.map((group) => {
-                        const sectionSelectable = group.orders.map(order => order.id);
-                        if (isZerodhaPreview) sectionSelectable.push(...group.review.map(item => item.id));
+                        const sectionSelectable = group.orders.map(order => order.id).filter(id=>selectableIds.includes(id));
                         const sectionSelected = sectionSelectable.filter(id => selectedIds.has(id)).length;
                         const sectionAllSelected = sectionSelectable.length > 0 && sectionSelected === sectionSelectable.length;
                         return (
@@ -3320,7 +3310,8 @@ function ScopedZerodhaBasketPreviewDialog({
                                 <td className="px-4 py-3">
                                   <input
                                     type="checkbox"
-                                    checked={selectedIds.has(order.id)}
+                                    disabled={!selectableIds.includes(order.id)}
+                                    checked={selectableIds.includes(order.id) && selectedIds.has(order.id)}
                                     onChange={() => { selectionEdited.current = true; onToggle(order.id); }}
                                     aria-label={`Select ${order.exchange} ${order.symbol}`}
                                     className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
@@ -3415,9 +3406,9 @@ function ScopedZerodhaBasketPreviewDialog({
                               const fullStock = allocationUniverse.find(item => stockIdentity(item.stock.symbol, item.stock.exchange) === row.listing)?.stock;
                               return <tr key={row.listing} data-display-only={isZerodhaPreview ? undefined : "true"}>
                                 <td className="px-4">
-                                  <input type="checkbox" disabled={!isZerodhaPreview} checked={isZerodhaPreview && selectedIds.has(id)}
+                                  <input type="checkbox" disabled checked={false}
                                     aria-label={isZerodhaPreview ? `Select ${row.exchange} ${row.symbol}` : row.listing + " review only"}
-                                    onChange={() => { selectionEdited.current = true; onToggle(id); }}
+                                    readOnly
                                     className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                                 </td>
                                 <td className="whitespace-nowrap px-4 py-3"><div className="inline-flex items-center">

@@ -15,11 +15,12 @@ export type SourceKey = keyof typeof sourceLabels;
 export type Intro = {id:string; name:string; summary:string};
 export type Method = Intro & {inputs:string; prompt:string; columns:string[]};
 export type Definition = Method & {sources:SourceKey[]; target:ProviderModelTarget};
-export type Board = {investor_presets?:Record<string,Record<string,number>>; investor_profile?:string|null; latest?:Record<string,{id:number;sequence:number;status:string;quality?:string;started_at?:string;duration_seconds?:number;error?:string;assessed?:number;expected?:number}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
+export type Board = {saved_profiles?:Record<string,Record<string,number>>; investor_presets?:Record<string,Record<string,number>>; investor_profile?:string|null; latest?:Record<string,{id:number;sequence:number;status:string;quality?:string;started_at?:string;duration_seconds?:number;error?:string;assessed?:number;expected?:number}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
 export type Change = {investor_profile?:string; version:number; add?:string; definition?:Definition; weights:Record<string,number>};
 export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
   const base = URLs.runs.list()+"/scorecards/india";
   return {
+    savePackage:(version:number,name:string,weights:Record<string,number>)=>client.post<Board>(base+"/board/profiles",{version,name,weights}),
     preview:(finalId:number,profile:string)=>client.post<{rows:CardFinal["rows"]}>(base+"/finals/"+finalId+"/profile-preview",{investor_profile:profile}),
     read:()=>client.get<Board>(base+"/board"),
     save:(change:Change)=>client.post<Board>(base+"/board",change),

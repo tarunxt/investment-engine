@@ -251,7 +251,7 @@ test('actual broker preview renders US copy and labels without India routing con
    for (const row of finalRows.values()) {
      const label = market === 'india' ? 'Select NSE ' + row.symbol : row.listing + ' review only';
      const checkbox = find(review, n => n.props?.['aria-label'] === label);
-     assert.equal(checkbox.props.disabled, market === 'us');
+     assert.equal(checkbox.props.disabled,true);
    }
    assert.doesNotMatch(reviewHtml,/No basket rows available/);
    assert.equal(find(review,n=>n.type===Button&&n.props.children==='Place Order').props.disabled,true);
@@ -302,35 +302,20 @@ test('actual broker preview renders US copy and labels without India routing con
    assert.ok(after.includes('aria-label="ONE Units action calculation">'+units+'</button>'));
    assert.ok(after.includes('INR '+(units*432)));
  }
- // A saved listing can be selected before it has a quote or an executable order.
- let selectedIds = new Set();
- const toggle = ids => {
-   const remove = ids.every(id => selectedIds.has(id));
-   for (const id of ids) remove ? selectedIds.delete(id) : selectedIds.add(id);
- };
- const selectPreview = () => result.exports.ScopedZerodhaBasketPreviewDialog({
-   ...props, tradingViewMarket:'india', orders:props.orders, scoreRevision, selectedIds, onPlaceOrder,
-   onToggle:id=>toggle([id]), onToggleSection:(_action,ids)=>toggle(ids), onToggleAll:toggle,
+ // Unscored and review-only listings never enter selection or buy/sell totals.
+ const selectionPreview=result.exports.ScopedZerodhaBasketPreviewDialog({
+   ...props,tradingViewMarket:'india',scoreRevision,selectedIds:new Set(['review:NSE:ONE','review:NSE:UNKNOWN']),onPlaceOrder,
  });
- const checkbox = label => find(selectPreview(), n=>n.props?.['aria-label']===label);
- checkbox('Select NSE ONE').props.onChange();
- assert.equal(checkbox('Select NSE ONE').props.checked,true);
- let selectedHtml = renderToStaticMarkup(selectPreview());
- assert.match(selectedHtml,/1 selected/);
- assert.match(selectedHtml,/Buy Basket<[^>]+><div[^>]*>INR 41904/);
- assert.match(selectedHtml,/No executable order draft/);
- assert.doesNotMatch(selectedHtml,/Select at least one stock/);
- assert.equal(find(selectPreview(),n=>n.type===Button&&n.props.children==='Place Order').props.disabled,true);
- checkbox('Select or deselect Trim Zerodha basket orders').props.onChange();
- assert.equal(checkbox('Select NSE TWO').props.checked,true);
- assert.equal(checkbox('Select NSE ONE').props.checked,true);
- checkbox('Select or deselect all basket rows').props.onChange();
- assert.equal(selectedIds.size,5);
- assert.equal(checkbox('Select NSE UNKNOWN').props.checked,true);
- assert.equal(checkbox('Select or deselect all basket rows').props.checked,true);
- assert.equal(find(selectPreview(),n=>n.type===Button&&n.props.children==='Place Order').props.disabled,true);
- checkbox('Select or deselect all basket rows').props.onChange();
- assert.equal(selectedIds.size,0);
+ const checkbox=label=>find(selectionPreview,n=>n.props?.['aria-label']===label);
+ for(const symbol of ['ONE','TWO','ZERO','UNKNOWN']) {
+   assert.equal(checkbox('Select NSE '+symbol).props.disabled,true);
+   assert.equal(checkbox('Select NSE '+symbol).props.checked,false);
+ }
+ assert.equal(checkbox('Select or deselect all basket rows').props.disabled,true);
+ const selectedHtml=renderToStaticMarkup(selectionPreview);
+ assert.match(selectedHtml,/0 selected/);
+ assert.match(selectedHtml,/Buy Basket<[^>]+><div[^>]*>INR 0/);
+ assert.match(selectedHtml,/Sell Basket<[^>]+><div[^>]*>INR 0/);
  assert.equal(executions,0);
  const usReview=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog({...props,orders:[],tradingViewMarket:'us',onPlaceOrder,scoreRevision}));
  assert.doesNotMatch(usReview,/draft Units/);
@@ -346,7 +331,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const place=find(india,node=>node.type===Button&&node.props.children==='Place Order');assert.equal(place.props.disabled,true);assert.equal(place.props['aria-describedby'],'fixture-order-blockers');
  assert.match(indiaHtml,/Why Place Order is unavailable/);assert.match(indiaHtml,/Select at least one stock/);assert.match(indiaHtml,/sticky bottom-0/);
  const blockedHtml=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog({...props,selectedIds:new Set(['row']),tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder}));
- assert.match(blockedHtml,/Genuine Upstox LTP unavailable/);assert.match(blockedHtml,/Market execution requires enabled direct broker access during regular market hours/);assert.match(blockedHtml,/Enter a positive whole-share quantity/);assert.equal(executions,0);
+ assert.match(blockedHtml,/Select at least one stock/);assert.equal(executions,0);
  assert.doesNotMatch(html,/Upstox LTP/);
  assert.match(indiaHtml,/>%<\/th><th[^>]*>Upstox LTP<\/th><th[^>]*>Quoted LTP/);
  assert.match(indiaHtml,/data-provider="upstox"[^>]*>Unavailable/);
@@ -748,7 +733,7 @@ test('selection stays independent but every invalid draft is rejected before the
  assert.deepEqual(draftMath.editableDraftIssues(base,now),[]);
  for(const patch of [{units:0},{units:null},{units:1.5},{units:-1},{units:6},{price:null},{price:0},{exchange:'NYSE'},{currentUnits:null},{draftContext:{...base.draftContext,asOf:start}},{draftContext:{...base.draftContext,source:'Kite'}},{draftContext:{...base.draftContext,action:'Hold'}}])assert.ok(draftMath.editableDraftIssues({...base,...patch},now).length,JSON.stringify(patch));
  const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');const handler=source.slice(source.indexOf('const placeSelectedZerodhaBasketOrders ='),source.indexOf('const placeSelectedZerodhaBasketOrders =')+3200);assert.match(handler,/missingIds/);assert.match(handler,/editableDraftIssues/);assert.match(handler,/Market drafts require direct broker access/);assert.match(handler,/assertWholeShareOrdersReviewed/);assert.doesNotMatch(handler,/\.filter\(isWholeShareOrderSelectable\)/);
- const view=source.slice(source.indexOf('function ScopedZerodhaBasketPreviewDialog'),source.indexOf('function IndMoneySnapshotDialog'));assert.doesNotMatch(view,/>Buy Threshold<|Display Stocks \(Score range\)|visible selectable selected/);assert.match(view,/const visibleScore = \(_score: number \| null\) => true/);assert.match(view,/onPlaceOrder\(basketRows/);assert.match(view,/Market<\/span>/);
+ const view=source.slice(source.indexOf('function ScopedZerodhaBasketPreviewDialog'),source.indexOf('function IndMoneySnapshotDialog'));assert.doesNotMatch(view,/>Buy Threshold<|Display Stocks \(Score range\)|visible selectable selected/);assert.match(view,/const visibleScore = \(_score: number \| null\) => true/);assert.match(view,/onPlaceOrder\(selectableRows/);assert.match(view,/Market<\/span>/);
 });
 
 test('draft Units popup distinguishes suggested calculation from manual positive edits',async()=>{
@@ -1165,6 +1150,21 @@ test('whole-share funding uses the reserve and costs across the 20-stock Zerodha
   assert.ok(rows.every(r => result.venues.get(r.key).shares*r.price <= 418132.19*0.095));
 });
 
+test('an unscored or unpriced stock cannot fund or suppress another issuer', () => {
+  const p=math.defaultDisplayParameters();
+  const active={key:'NSE:A',isin:'IN0000000001',holding:0,price:75,score:70};
+  const base=math.allocateIndiaEquities([active],p,10000,5000);
+  const excluded=[
+    {key:'NSE:MDL',isin:null,holding:0,price:null,score:null},
+    {key:'NSE:B',isin:'IN0000000002',holding:8,price:100,score:null},
+    {key:'NSE:C',isin:'IN0000000003',holding:2,price:null,score:99},
+  ];
+  const mixed=math.allocateIndiaEquities([active,...excluded],p,10000,5000);
+  assert.deepEqual(mixed.cashPlan,base.cashPlan);
+  assert.ok(mixed.cashPlan.quantities.get('NSE:A')>0);
+  for(const row of excluded) assert.equal(mixed.cashPlan.quantities.has(row.key),false);
+});
+
 test('funding respects issuer caps and fails closed when fees make the cash floor impossible', () => {
   const r = {key:'NSE:A', issuer:'A', price:10000, shares:0, budget:9900, holding:0};
   const capped = cashMath.planZerodhaCash([r], 100000, 100000, 5, 9.5);
@@ -1172,4 +1172,39 @@ test('funding respects issuer caps and fails closed when fees make the cash floo
   assert.match(capped.reason, /could not reach/);
   assert.equal(cashMath.planZerodhaCash([{...r,holding:1, budget:0}], 100000, 90000, 100, 0), null);
   assert.equal(cashMath.planZerodhaCash([r,r], 100000, 100000, 5, 10), null);
+});
+
+test('custom investor weights can be named, saved, previewed and applied separately', async () => {
+  const h=hooks();
+  const weights={rebalance:35,technical:30,threats:15,pairwise:10,bottom:10};
+  const board={version:8,enabled:Object.keys(weights),weights,investor_presets:{'Moderately aggressive / 1–3 months':weights}};
+  const label='Swing package';
+  const key='Custom / '+label;
+  const calls=[];
+  const client={
+    async savePackage(version,name,values) {
+      calls.push(['save',version,name,values]);return {...board,version:9,saved_profiles:{[key]:values}};
+    },
+    async preview(finalId,name){calls.push(['preview',finalId,name]);return {rows:[]};},
+  };
+  const component=load('../components/scorecards/InvestorProfile.tsx',{
+    ...h.bindings,apiService:{},boardApi:()=>client,boardChanged:'board-changed',cardLabel:(_,id)=>id,
+    window:{dispatchEvent(){}},
+  }).InvestorProfile;
+  const props={board,finalId:11,onPending(){},onPreview(){},async onApply(...args){calls.push(['apply',...args]);}};
+  const render=()=>{h.start();const tree=component(props);h.flush();return tree;};
+  const button=label=>find(render(),n=>n.type==='button' && n.props.children===label);
+  button('Custom').props.onClick();
+  const field=label=>find(render(),n=>n.type==='input' && n.props['aria-label']===label+' weight (%)');
+  field('rebalance').props.onChange({target:{value:'36'}});
+  assert.equal(button('Save package').props.disabled,true);
+  field('technical').props.onChange({target:{value:'29'}});
+  find(render(),n=>n.type==='input' && n.props.maxLength===80).props.onChange({target:{value:label}});
+  await button('Save package').props.onClick();
+  render();await tick();
+  assert.ok(button(label));assert.equal(button('Apply profile').props.disabled,false);
+  const mix={...weights,rebalance:36,technical:29};
+  assert.deepEqual(calls,[['save',8,label,mix],['preview',11,key]]);
+  await button('Apply profile').props.onClick();
+  assert.deepEqual(calls.at(-1),['apply',mix,9,key]);
 });

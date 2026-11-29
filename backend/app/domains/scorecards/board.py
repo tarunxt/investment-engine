@@ -12,7 +12,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.schemas import RunModelTarget
 from . import storage
-from .investor_profiles import PRESETS, check_profile
+from .investor_profiles import CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile
 from .final import DEFAULT_WEIGHTS
 from .prompts import CARDS
 
@@ -66,7 +66,7 @@ class BoardChange(BaseModel):
 
     @model_validator(mode="after")
     def check_allocation(self):
-        if self.investor_profile is not None:
+        if self.investor_profile is not None and not self.investor_profile.startswith(CUSTOM_PREFIX):
             check_profile(self.investor_profile, self.weights)
         if sum(self.weights.values()) != 100:
             raise ValueError("Weights must total exactly 100%")
@@ -95,6 +95,39 @@ async def read_board(db, owner, portfolio="india"):
     return {"version": 0, "enabled": list(CARDS) if seen else [], "weights": weights, "custom": []}
 
 
+class ProfilePackage(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    name: Label
+    version: int = Field(ge=0)
+    weights: dict[str, Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]]
+
+    @model_validator(mode="after")
+    def check_package(self):
+        if not self.name.isprintable() or set(self.weights) != set(PROFILE_CARDS) or sum(self.weights.values()) != 100:
+            raise ValueError("Enter a single-line name and five weights totalling 100%.")
+        return self
+
+
+async def save_package(db, owner, package):
+    await db.scalar(select(User.id).where(User.id == owner).with_for_update())
+    current = await read_board(db, owner)
+    if package.version != current["version"]:
+        raise HTTPException(409, "Your board changed. Reopen the basket and try again.")
+    packages = dict(current.get("saved_profiles", {}))
+    key = CUSTOM_PREFIX + package.name
+    if key.casefold() in {name.casefold() for name in packages}:
+        raise HTTPException(409, "A package with that name already exists.")
+    packages[key] = {k: float(package.weights[k]) for k in PROFILE_CARDS}
+    data = {k: v for k, v in current.items() if k != "version"}
+    data["saved_profiles"] = packages
+    entry = ActivityLog(user_id=owner, action=ACTION, resource_type="india", details=json.dumps(data))
+    db.add(entry)
+    await db.flush()
+    version = entry.id
+    await db.commit()
+    return {"version": version, **data}
+
+
 async def save_board(db, owner, change, *, commit=True):
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
     board = await read_board(db, owner)
@@ -111,10 +144,16 @@ async def save_board(db, owner, change, *, commit=True):
         if change.definition:
             custom.append(change.definition.model_dump())
     if change.investor_profile:
-        enabled.extend(k for k in PRESETS[change.investor_profile] if k not in enabled)
+        try:
+            check_profile(change.investor_profile, change.weights, board.get("saved_profiles"))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        enabled.extend(k for k in PROFILE_CARDS if k not in enabled)
     if set(change.weights) != set(enabled):
         raise HTTPException(422, "Include every enabled scorecard and the new scorecard.")
     data = {"enabled": enabled, "weights": {k: float(change.weights[k]) for k in enabled}, "custom": custom}
+    if "saved_profiles" in board:
+        data["saved_profiles"] = board["saved_profiles"]
     if change.investor_profile:
         data["investor_profile"] = change.investor_profile
     entry = ActivityLog(user_id=owner, action=ACTION, resource_type="india", details=json.dumps(data))
