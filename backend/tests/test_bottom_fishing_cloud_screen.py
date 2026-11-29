@@ -192,4 +192,4 @@ async def test_verified_fundamentals_are_reused_without_a_new_fetch():
     cache = AsyncMock()
     cache.get.return_value = json.dumps(verified)
     assert await issuer.facts(None, cache, "NSE:TEST") == verified
-    cache.get.assert_awaited_once_with("bottom:verified-financials:v1:NSE:TEST")
+    cache.get.assert_awaited_once_with("bottom:verified-financials:v2:NSE:TEST")

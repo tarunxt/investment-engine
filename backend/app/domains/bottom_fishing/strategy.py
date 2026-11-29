@@ -77,7 +77,10 @@ def evaluate(setup, price, previous, benchmark_return, facts, weights):
     missing.extend(missing_financials)
     points = {k:round(clamp(v)*weights[k], 4) for k,v in factors.items()}
     if missing:
-        return dict(result, points=points, financials=facts, reason="Missing " + ", ".join(missing))
+        reason = "Missing " + ", ".join(missing)
+        if missing_financials and facts and facts.get("error"):
+            reason += " · " + facts["error"]
+        return dict(result, points=points, financials=facts, reason=reason)
     score = round(sum(points.values()), 2)
     if score < 70:
         reason = "Score below 70"

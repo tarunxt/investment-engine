@@ -30,6 +30,11 @@ export function ScoreCalculation({row,output}:{row:Row;output:Output}) {
         <button type="button" className="text-indigo-700" onClick={()=>dialog.current?.close()}>Close</button>
       </div>
       <p>Each factor is limited to 0–1, multiplied by its saved weight and rounded to four decimals. The eight contributions are added and rounded to two decimals. Range means range high minus support. Returns in the relative-strength formula are decimals.</p>
+      {row.financials?.basis && <p className="mt-2">Reporting basis · {row.financials.basis} · Quarter {row.financials.quarter}
+        {row.financials.balance && <> · Balance sheet {row.financials.balance}</>}
+        {row.financials.roce_period && <> · ROCE {row.financials.roce_period}</>}</p>}
+      {row.financials?.source?.startsWith("https://www.screener.in/company/") &&
+        <a className="text-indigo-700 underline" href={row.financials.source} target="_blank" rel="noreferrer">Financial statement source</a>}
       <table className="my-3 w-full text-left text-sm"><thead><tr><th>Component</th><th>Factor formula</th><th>Weight</th><th>Points</th></tr></thead>
         <tbody>{entries.map(([key,label])=><tr key={key} className="border-t"><th className="py-2">{label}</th><td>{formulas[key]}</td><td>{output.settings?.weights?.[key]??"—"}</td><td>{points[key]==null?"Missing":exact(points[key])}</td></tr>)}</tbody></table>
       {row.score!=null && !missing.length && <strong>{terms.map(exact).join(" + ")} ≈ {row.score.toFixed(2)} / 100</strong>}

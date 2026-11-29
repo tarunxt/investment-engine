@@ -5,6 +5,7 @@ from datetime import datetime
 import httpx
 
 from . import market, score_inputs
+from .issuer import issuer_url
 from .strategy import fundamental_factors, clamp
 from .engine import paper_cycle, roll
 from .discovery import Discovery, passed, proximity, undecided
@@ -113,7 +114,9 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
             async with asyncio.timeout(35):
                 await asyncio.gather(*(get_facts(k) for k in candidates if k not in facts and (k in series or k in levels or k in state["setups"])))
         except TimeoutError:
-            pass  # Keep individual results already received.
+            for key in candidates:
+                if key not in facts:
+                    facts[key] = dict(source=issuer_url(key), error="Financial lookup exceeded the scorecard deadline")
 
     if candidates and market.BENCH not in series and market.BENCH in instruments:
         await get_bars(market.BENCH)

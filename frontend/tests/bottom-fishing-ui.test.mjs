@@ -20,7 +20,7 @@ const mocks = {
     Object.assign(data.live.state.original_results,{source:"Cred-X cloud",at:"2026-11-27T01:10:21Z"});
     const empty = location.search.includes("empty-cloud");
     Object.assign(data.live.state,{screen_status:"partial",score_status:"completed",scored_at:"2026-11-27T01:20:32Z",at:cutoff,
-      market_as_of:cutoff,rows:empty?[]:[{...row,score:79,points:{bounce:20,proximity:15,strength:15,recovery:0,roce:12,sales:9,profit:0,leverage:8},qty:undefined,reason:"Waiting for fresh breakout"}],
+      market_as_of:cutoff,rows:empty?[]:[{...row,score:79,financials:{basis:"standalone",quarter:"Sep 2026",source:"https://www.screener.in/company/TEST/consolidated/"},points:{bounce:20,proximity:15,strength:15,recovery:0,roce:12,sales:9,profit:0,leverage:8},qty:undefined,reason:"Waiting for fresh breakout"}],
       setups:empty?{}:state.setups});
     if (location.search.includes("partial-tiles")) {
       data.manual={id:42,status:"partial",stage:"actionables"};
@@ -335,6 +335,8 @@ try {
   await page.goto(root+"/console/zerodha/bottom-fishing/score");
   await page.getByRole("button",{name:"Score calculation for NSE:TEST"}).click();
   const calculation=page.getByRole("dialog",{name:"Score calculation for NSE:TEST"});
+  await calculation.getByText("Reporting basis · standalone · Quarter Sep 2026").waitFor();
+  assert.equal(await calculation.getByRole("link",{name:"Financial statement source"}).getAttribute("href"),"https://www.screener.in/company/TEST/consolidated/");
   await calculation.getByText("20 + 15 + 15 + 0 + 12 + 9 + 0 + 8 ≈ 79.00 / 100").waitFor();
   await page.keyboard.press("Escape");
   await calculation.waitFor({state:"hidden"});
