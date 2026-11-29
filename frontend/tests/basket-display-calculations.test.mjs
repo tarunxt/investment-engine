@@ -18,6 +18,7 @@ const math=load('../lib/basketDisplayCalculations.ts');
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
 const scorecardBasket = load('../lib/scorecardBasket.ts', load('../lib/actionColorScheme.ts'));
+Object.assign(sharedColumnBindings,scorecardBasket);
 Object.assign(math,load('../lib/basketActionSizing.ts',math));
 const end='2026-10-28T12:00:00Z', start='2026-10-23T12:00:00Z';
 const observation=(run,score,overrides={})=>({id:run,run_id:run,symbol:'HAL',exchange:'NSE',covered_at:end,score,completed:true,coverage_status:'suggested',...overrides});
@@ -225,7 +226,7 @@ test('actual broker preview renders US copy and labels without India routing con
  });
  const reviewDeltas = new Map();
  let sizingAssets;let providerQuotes=[];const tileComponent=()=>null;
- const bindings={...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
+ const bindings={...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
    const delta=reviewDeltas.get(stock.symbol);
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{}};
  } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{}});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
@@ -311,7 +312,11 @@ test('actual broker preview renders US copy and labels without India routing con
    assert.equal(checkbox('Select NSE '+symbol).props.disabled,true);
    assert.equal(checkbox('Select NSE '+symbol).props.checked,false);
  }
- assert.equal(checkbox('Select or deselect all basket rows').props.disabled,true);
+ assert.equal(checkbox('Select or deselect all basket rows').props.disabled,false);
+ assert.equal(checkbox('Select or deselect all basket rows').props.checked,true);
+ const master=()=>find(preview(),n=>n.props?.['aria-label']==='Select or deselect all basket rows');
+ assert.equal(master().props.checked,true);master().props.onChange();assert.equal(master().props.checked,false);
+ master().props.onChange();assert.equal(master().props.checked,true);
  const selectedHtml=renderToStaticMarkup(selectionPreview);
  assert.match(selectedHtml,/0 selected/);
  assert.match(selectedHtml,/Buy Basket<[^>]+><div[^>]*>INR 0/);
@@ -1207,4 +1212,19 @@ test('custom investor weights can be named, saved, previewed and applied separat
   assert.deepEqual(calls,[['save',8,label,mix],['preview',11,key]]);
   await button('Apply profile').props.onClick();
   assert.deepEqual(calls.at(-1),['apply',mix,9,key]);
+});
+
+test('Zerodha includes provisional saved listings for funding without requiring a model-based order',()=>{
+ const base={listing:'NSE:OIL',symbol:'OIL',exchange:'NSE',name:'Oil',status:'Provisional',final:30.71,units:19,value:8235.55,
+   scores:{},trade_eligible:false,sizing_reason:'Incomplete positive-weight scores'};
+ const rows=[base,{...base,listing:'NSE:BUY',symbol:'BUY',units:0,sizing_reason:'Incomplete core scorecard evidence'},
+   {...base,listing:'NSE:MISS',symbol:'MISS',final:null,status:'Unassessed'},
+   {...base,listing:'NSE:ALIAS',symbol:'ALIAS',sizing_reason:'Technical alias already represented by NSE:OIL'}];
+ const included=scorecardBasket.includeFinalListings([],{rows});
+ assert.deepEqual(included.map(s=>s.symbol),['OIL','BUY']);
+ assert.equal(included[0].positionContext.currentUnits,19);
+ assert.equal(included[1].totalSuggestions,0);
+ assert.deepEqual(scorecardBasket.includeFinalListings(included,{rows}),included);
+ assert.equal(scorecardBasket.usableIndiaBasketScore({...base,final:0}),true);
+ assert.equal(scorecardBasket.usableIndiaBasketScore({...base,sizing_reason:'Reversal entry needs a qualified support setup and breakout'}),false);
 });

@@ -1,6 +1,37 @@
-import type { DashboardActionRow, ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
-import type { CardFinal } from "./independentScorecards";
-import { parseActionLabel } from "./actionColorScheme";
+import type { DashboardActionRow, ScoreMatrixFormulaConfig, StockConsensus } from "@/app/console/_components/FinalActionablesConsole";
+import type { CardFinal, FinalRow } from "./independentScorecards";
+import { parseActionLabel, STANDARD_ACTION_ORDER } from "./actionColorScheme";
+
+// The basket calculates its own whole-share order from the target allocation.
+const allocationReasons = new Set([
+  "Subject to broker order checks", "Hold", "Incomplete positive-weight scores",
+  "Incomplete core scorecard evidence", "Suggested quantity unavailable",
+  "Rebalance buy sizing unavailable", "No position to sell",
+]);
+
+export function usableIndiaBasketScore(row: FinalRow) {
+  return (row.status === "Complete" || row.status === "Provisional")
+    && typeof row.final === "number" && Number.isFinite(row.final) && row.final >= 0 && row.final <= 100
+    && (row.sizing_reason ? allocationReasons.has(row.sizing_reason) : row.trade_eligible !== false);
+}
+
+export function includeFinalListings(stocks: StockConsensus[], final?: CardFinal | null): StockConsensus[] {
+  if (!final) return stocks;
+  const existing = new Set(stocks.map(stock => stock.exchange + ":" + stock.symbol));
+  const missing = final.rows.filter(row => !existing.has(row.listing) && usableIndiaBasketScore(row));
+  return [...stocks, ...missing.map((row): StockConsensus => {
+    const position = {currentUnits: row.units, currentInvestmentAmount: row.value};
+    return {
+      key:row.listing, exchange:row.exchange, symbol:row.symbol,
+      representative:{"Exchange Symbol":row.exchange,"Stock Symbol":row.symbol,"Stock Name":row.name},
+      positionContext:{source:"portfolio-snapshot",...position},
+      consensusAction:"Hold", totalSuggestions:0,
+      actionCounts:Object.fromEntries(STANDARD_ACTION_ORDER.map(key=>[key,0])) as StockConsensus["actionCounts"],
+      actionAverages:Object.fromEntries(STANDARD_ACTION_ORDER.map(key=>[key,{...position,units:null,amount:null}])) as StockConsensus["actionAverages"],
+      rows:[], breakupEntries:[], swingScanEntries:[],
+    };
+  })];
+}
 
 export function basketSourceRunIds(final: CardFinal): number[] {
   const ids = new Set<number>();

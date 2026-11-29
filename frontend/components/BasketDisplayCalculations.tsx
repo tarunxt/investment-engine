@@ -1,4 +1,5 @@
 "use client";
+import {usableIndiaBasketScore} from "@/lib/scorecardBasket";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -200,7 +201,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }
   const coreEligible = (key:string) => {
     const row=finalRows?.get(key);
-    return !row?.score_details || row.status==="Complete" && (row.trade_eligible || row.sizing_reason==="Hold");
+    return !row || usableIndiaBasketScore(row);
   };
   const indiaInputs = useFinals ? JSON.stringify(stocks.map(stock => {
     const key = stockIdentity(stock.symbol, stock.exchange);
