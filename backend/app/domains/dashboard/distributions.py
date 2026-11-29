@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import math
-from datetime import timedelta
+from datetime import timedelta, timezone, datetime
 from typing import Literal
 
 from redis.exceptions import RedisError
@@ -14,6 +14,8 @@ from sqlalchemy.dialects.postgresql import JSON
 from app.domains.dashboard.models import DashboardPortfolioDailySnapshot
 from app.domains.indmoney_us.alpaca_quotes import read_verified_listings
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+from app.domains.jobs.rebalance_actions import normalize_action
+from app.domains.runs.models import FinalActionableHistory, Run
 from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.scorecards import storage
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
@@ -58,6 +60,20 @@ def holdings(snapshot, market, owner):
     return result
 
 
+def merge_signal(result, listing, observation):
+    current = result.get(listing)
+    if current is None:
+        result[listing] = observation
+        return
+    newer, older = sorted((current, observation), key=lambda r: datetime.fromisoformat(r["as_of"]), reverse=True)
+    if not newer["action"]:
+        candidates = [v for v in (newer.get("previous_tag"), older if older["action"] else older.get("previous_tag")) if v]
+        if candidates:
+            tag = max(candidates, key=lambda r: datetime.fromisoformat(r["as_of"]))
+            newer["previous_tag"] = {key:tag[key] for key in ("action", "as_of", "revision", "source")}
+    result[listing] = newer
+
+
 async def published_actions(db, owner, market, listings):
     if not listings:
         return {}
@@ -85,23 +101,52 @@ async def published_actions(db, owner, market, listings):
             workflow.user_id == owner,
             workflow.portfolio == ("india" if market == "india" else "indmoney_us"),
             storage.of_kind("final"),
-            stage.status == "completed",
+            stage.status.in_(("completed","partial","unassessed")),
             key.in_(listings),
         )
-        .distinct(key)
-        .order_by(key, stage.created_at.desc(), stage.id.desc())
+        .distinct(key, fields["action"].astext.is_not(None))
+        .order_by(key, fields["action"].astext.is_not(None), stage.created_at.desc(), stage.id.desc())
     )
     result = {}
     for listing, score, action, status, stamp, record_id in (
         await db.execute(query)
     ).all():
-        result[listing] = dict(
-            action=action,
+        merge_signal(result, listing, dict(
+            action=normalize_action(action),
+            source="OGS Final",
             score=finite(float(score)) if score is not None else None,
             status=status,
-            as_of=stamp.isoformat(),
+            as_of=stamp.replace(tzinfo=timezone.utc).isoformat() if stamp.tzinfo is None else stamp.isoformat(),
             revision=record_id,
-        )
+        ))
+    # Older India and US workflows save their final actions in a separate ledger.
+    # Resolve market-only records only when exactly one held listing matches.
+    by_symbol = {}
+    for listing in set(listings):
+        by_symbol.setdefault(listing.partition(":")[2], []).append(listing)
+    h = FinalActionableHistory
+    venue = h.formula_inputs_json["stockExchange"].as_string()
+    query = (
+        select(h.stock_symbol, venue, h.score, h.action, h.covered_at, h.rebalance_run_id)
+        .join(Run, Run.id == h.rebalance_run_id)
+        .where(h.user_id == owner, Run.user_id == owner, h.market == market,
+               h.stock_symbol.in_(by_symbol), h.coverage_status == "suggested",
+               h.action.is_not(None), Run.status.in_(("completed","partial")))
+        .distinct(h.stock_symbol, venue)
+        .order_by(h.stock_symbol, venue, h.covered_at.desc(), h.id.desc())
+    )
+    for symbol, exchange, score, action, stamp, run_id in (await db.execute(query)).all():
+        matches = by_symbol[symbol]
+        if exchange:
+            matches = [k for k in matches if k.split(":")[0] == exchange.upper()]
+        tag = normalize_action(action)
+        if not tag or len(matches) != 1:
+            continue
+        key = matches[0]
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        merge_signal(result, key, dict(action=tag, score=finite(score), source="Final actionable history",
+                     status="Published", as_of=stamp.isoformat(), revision=run_id))
     return result
 
 
@@ -126,7 +171,7 @@ async def market_history(db, model, owner, india):
 
 
 def cache_key(owner, market, snapshot_id, captured_at):
-    return f"distributions:v2:{owner}:{market}:{snapshot_id}:{captured_at}"
+    return f"distributions:v3:{owner}:{market}:{snapshot_id}:{captured_at}"
 
 
 async def evidence(owner, market, snapshot_id, captured_at):

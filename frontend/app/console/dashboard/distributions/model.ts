@@ -41,6 +41,8 @@ export type Holding = {
     status: string;
     as_of: string;
     revision: number;
+    source?: string;
+    previous_tag?: { action: string; as_of: string; revision: number };
   } | null;
 };
 type History = {
@@ -98,21 +100,28 @@ const categories: Record<Family, string[]> = {
   industry: [],
   valuation: ["Discount", "In line", "Premium"],
   technical: ["Above both", "Pullback", "Recovery", "Below both"],
-  action: ["Sell All", "Trim", "Buy New", "Add more", "Hold"],
+  action: [
+    "Sell All",
+    "Trim",
+    "Buy New",
+    "Add more",
+    "Hold",
+    "Scored · tag pending",
+  ],
 };
 const palette: Record<Family, string[]> = {
   cap: ["#93cddc", "#ac9ee0", "#edb383"],
   industry: ["#5886b0", "#8d7bb7", "#50a799", "#e4a66c", "#96af96"],
   valuation: ["#53ac96", "#91b2d1", "#edae83"],
   technical: ["#54a58d", "#e3a35b", "#6f9fc6", "#cc7b79"],
-  action: ["#c97478", "#eca35b", "#648ebb", "#53ab90", "#a99dd6"],
+  action: ["#c97478", "#eca35b", "#648ebb", "#53ab90", "#a99dd6", "#ae9472"],
 };
 export const unknown: Record<Family, string> = {
   cap: "Funds / unmapped",
   industry: "Funds / unmapped",
   valuation: "Unrated",
-  technical: "No valid setup",
-  action: "Unscored",
+  technical: "Price history unavailable",
+  action: "No saved score or tag",
 };
 export const sum = (rows: Piece[]) => rows.reduce((n, r) => n + r.value, 0);
 export const money = (n: number, visible: boolean) =>
@@ -172,9 +181,10 @@ export function industries(items: Piece[]) {
   }
   return [...totals]
     .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
-    .slice(0, 4)
     .map(([n]) => n);
 }
+export const industryColor = (i: number) =>
+  i < 5 ? palette.industry[i] : `hsl(${(i * 137.5) % 360} 38% 52%)`;
 export function breakdown(
   family: Family,
   items: Piece[],
@@ -182,7 +192,11 @@ export function breakdown(
   cash: boolean,
 ): Slice[] {
   const names =
-    family === "industry" ? [...top, "Other industries"] : categories[family];
+    family === "industry"
+      ? top.filter((name) =>
+          items.some((p) => p.holding?.facts.industry === name),
+        )
+      : categories[family];
   const rows: Slice[] = [
     ...names,
     unknown[family],
@@ -196,16 +210,21 @@ export function breakdown(
         ? "#d0ae5b"
         : label === unknown[family]
           ? "#b7c4cb"
-          : palette[family][i],
+          : family === "industry"
+            ? industryColor(top.indexOf(label))
+            : palette[family][i],
   }));
   for (const p of items) {
-    let group = p.cash
+    const group = p.cash
       ? "Cash"
       : family === "action"
-        ? p.holding?.signal?.action
+        ? (p.holding?.signal?.action ??
+          p.holding?.signal?.previous_tag?.action ??
+          (p.holding?.signal?.score != null
+            ? "Scored · tag pending"
+            : undefined))
         : p.holding?.facts[family];
-    if (family === "industry" && !p.cash && group && !top.includes(group))
-      group = "Other industries";
+
     const target =
       rows.find((r) => r.label === group) ??
       rows.find((r) => r.label === unknown[family])!;
@@ -227,12 +246,14 @@ export function sourceDetail(
   const f = h.facts;
   if (family === "action")
     return h.signal
-      ? `OGS #${h.signal.revision} · ${h.signal.status} · score ${h.signal.score ?? "—"} · ${ist(h.signal.as_of)}`
+      ? `${h.signal.source ?? "OGS Final"} #${h.signal.revision} · ${h.signal.status} · score ${h.signal.score ?? "—"} · ${ist(h.signal.as_of)}${h.signal.previous_tag ? " · Last published tag " + h.signal.previous_tag.action + " (" + ist(h.signal.previous_tag.as_of) + ")" : ""}`
       : "No published tag for this listing";
   if (family === "technical" && f.technical && !visible)
     return `${f.technical_source} · ${f.technical_asof}`;
   if (family === "technical" && f.technical)
     return `${f.technical_source} · ${f.technical_asof} · close ${f.close?.toFixed(2)} · DMA 50 / 200 ${f.sma50?.toFixed(2)} / ${f.sma200?.toFixed(2)}`;
+  if (family === "technical")
+    return "Verified 200-session daily price history unavailable";
   if (family === "valuation" && f.valuation)
     return `${f.metric} ${f.multiple?.toFixed(2)}× · peer median ${f.median?.toFixed(2)}× · ${f.peers} peers · ${f.valuation_asof} · ${f.valuation_source}`;
   if (family === "cap" && f.cap) return `${f.cap_source} · ${f.cap_asof}`;

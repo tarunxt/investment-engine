@@ -27,6 +27,7 @@ type Props = {
   cash: boolean;
   error?: string | null;
   dates: string;
+  controls?: React.ReactNode;
 };
 export function AllocationChart({
   title,
@@ -39,6 +40,7 @@ export function AllocationChart({
   cash,
   error,
   dates,
+  controls,
 }: Props) {
   const [hover, setHover] = useState<string | null>(null),
     [detail, setDetail] = useState<string | null>(null);
@@ -76,6 +78,7 @@ export function AllocationChart({
     >
       <div className={s.cardHead}>
         <b>{title}</b>
+        {controls}
         <span>{info}</span>
       </div>
       {error ? (

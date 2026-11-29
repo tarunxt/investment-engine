@@ -178,6 +178,8 @@ def recovery_http_allowed(method, path):
     if method == "POST" and path == "/dashboard/market-reviews/publish":
         # Digest-authorized editorial archive. No execution, portfolio or broker side effects.
         return True
+    if path == "/dashboard/preferences" and method in {"GET", "HEAD", "PUT"}:
+        return True
     if manual_zerodha_orders_enabled():
         if method == "POST" and path in MANUAL_ZERODHA_ORDER_PATHS:
             return True
