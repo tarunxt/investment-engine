@@ -201,7 +201,7 @@ test('Technical evidence recovery uses the saved job count even when a model was
   assert.equal(ui.getStageOutcome(info),'unassessed');
   assert.equal(rows['LLMs Used'],undefined);
   assert.equal(rows.Commentary,'No jobs dispatched');
-  assert.equal(rows['Current scores'],'0 complete · 0 provisional · 40 pending');
+  assert.equal(rows['Score Quality'],'0 complete · 0 provisional · 40 pending');
 });
 
 test('Technical coverage distinguishes successful annotations, unique prices, bullish scores and retries',()=>{

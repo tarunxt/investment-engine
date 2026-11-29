@@ -97,6 +97,9 @@ function Board({owner}:{owner:WorkflowOwner}){
           <dl className="mt-2 text-xs"><div className="flex justify-between gap-2"><dt>{stage==="sync"?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
             <div className="flex justify-between gap-2"><dt>Last run (IST)</dt><dd>{date(data ? stageLastRun(data,stage) : undefined)}</dd></div>
             <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div>
+            {stage==="score" && <div className="flex justify-between gap-2"><dt>Score Quality</dt><dd>{score?.state.rows
+              ? `${score.state.rows.filter(row=>row.score!=null).length} complete · ${score.state.rows.filter(row=>row.score==null).length} unassessed`
+              : "Awaiting saved scores"}</dd></div>}
             {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-slate-700">
               <dt className="font-semibold">{errorRow.label}</dt>
               <dd className="flex min-w-0 items-center gap-1 text-right"><span className="line-clamp-2 break-words">{errorRow.value}</span> <StageErrorDetails stageLabel={title}

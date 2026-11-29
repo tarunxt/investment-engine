@@ -2,7 +2,7 @@ import asyncio
 from typing import Literal
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -118,13 +118,16 @@ async def update_board(body:board.BoardChange,db:AsyncSession=Depends(get_async_
 
 
 @router.get("/india/methodology/{card}")
-async def card_methodology(card:Card, user:User=Depends(get_current_user)):
+async def card_methodology(card:Card | Literal["bottom"], user:User=Depends(get_current_user)):
     return board.methodology(card)
 
 
 @router.post("/india/revisions/{revision_id}/custom/{card}/start")
-async def start_custom(revision_id:int,card:board.CustomKey,body:custom.Launch,
+async def start_custom(background:BackgroundTasks,revision_id:int,card:board.CustomKey | Literal["bottom"],body:custom.Launch,
                        db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    if card == "bottom":
+        from . import bottom
+        return await bottom.start(db, user, revision_id, body, background)
     return await custom.start(db, user, revision_id, card, body)
 
 
@@ -243,11 +246,11 @@ async def revisions(portfolio:Portfolio, db:AsyncSession=Depends(get_async_db),u
 @router.get("/{portfolio}/revisions/{revision_id}")
 async def detail(portfolio:Portfolio,revision_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user), card:board.CardId | None=None):
     rev=await owned(db,user.id,portfolio,"revision",revision_id,card=card)
-    attempts=(await db.execute(select(Stage.id,Stage.summary_json["card"].as_string(),Stage.run_id).where(
+    attempts=(await db.execute(select(Stage.id,Stage.summary_json["card"].as_string(),Stage.run_id,Stage.status).where(
         storage.of_kind("attempt",rev.id)).order_by(Stage.id.desc()))).all()
     finals=(await db.execute(select(Stage.id,Stage.summary_json["digest"].as_string()).where(
         storage.of_kind("final",rev.id)).order_by(Stage.id.desc()))).all()
-    return {"id":rev.id,"manifest":rev.manifest,"digest":rev.digest,"attempts":[{"id":i,"card":c,"run_id":r} for i,c,r in attempts],
+    return {"id":rev.id,"manifest":rev.manifest,"digest":rev.digest,"attempts":[{"id":i,"card":c,"run_id":r,"terminal":status in ("completed","partial","unassessed")} for i,c,r,status in attempts],
             "finals":[{"id":i,"digest":d} for i,d in finals],"default_weights":DEFAULT_WEIGHTS}
 
 
@@ -644,6 +647,8 @@ async def observations(db, attempt, uid, portfolio):
 async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     a=await owned(db,user.id,portfolio,"attempt",attempt_id,lock=True)
     from .rebalance_audit import replay
+    if a.data.get("card")=="bottom" and not a.result_json:
+        return {"id":a.id,"status":"processing","rows":[],"jobs":0,"completed":0}
     if a.result_json:
         if portfolio=="india" and a.result_json.get("scoring_version")==3:
             work=await technical_queue.work_for(db,a)
@@ -844,13 +849,17 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
     if original.data["card"]!="pairwise" or not original.result_json:
         raise HTTPException(409,"A terminal Pairwise output is required")
     rev_id=original.data["revision_id"]
-    identity=f"pairwise/recover-v2/{attempt_id}"
+    identity=f"pairwise/recover-v3/{attempt_id}"
     existing=await storage.by_key(db,"attempt",identity,workflow_id=original.row.workflow_id,revision_id=rev_id)
     if existing:
         return existing.result_json
     rev=await owned(db,user.id,portfolio,"revision",rev_id,card="pairwise")
     jobs=await observations(db,original,user.id,portfolio)
     result=project("pairwise",rev.manifest,jobs)
+    packet = await pair_evidence.attempt_packet(db, original) if original.data["settings"].get("pair_protocol")==3 else None
+    if packet:
+        result = pair_plan.project_plan(rev.manifest, packet, original.data["settings"]["pair_mode"],
+                                        result, original.result_json, packet["packets"], jobs=len(jobs))
     if not result["recovered_pairs"] or sum(r["valid"] for r in result["rows"])<=sum(r["valid"] for r in original.result_json["rows"]):
         return original.result_json
     record=await storage.append(db,original.row.workflow_id,"attempt",identity,
@@ -858,7 +867,7 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
     record.row.run_id=original.row.run_id
     scored=sum(r["score"] is not None for r in result["rows"])
     status="completed" if all(r["coverage"]=="Complete" for r in result["rows"]) and not result["errors"] else "partial"
-    out={**original.result_json,**result,"id":record.id,"scored":scored,"status":status}
+    out={**original.result_json,**result,"id":record.id,"scored":scored,"status":status,"recovered_from":attempt_id}
     record.row.status=status
     record.row.summary_json={**record.data,"result":out}
     await db.commit()
@@ -868,7 +877,7 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
 @router.get("/{portfolio}/finals/{final_id}")
 async def saved_final(portfolio:Portfolio,final_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     item=await owned(db,user.id,portfolio,"final",final_id)
-    return {"id":item.id,**item.result_json}
+    return {"id":item.id,"updated_at":item.row.created_at.replace(tzinfo=timezone.utc),**item.result_json}
 
 
 @router.post("/{portfolio}/revisions/{revision_id}/final")
@@ -912,7 +921,7 @@ async def finalize(portfolio:Portfolio,revision_id:int,body:Finalize,db:AsyncSes
                 "manifest_hash":rev.digest,"attempts":attempts,"source_runs":run_ids,"policy":cfg,
                 "rows":rows}
         item=await storage.append(db,w.id,"final",key,{"digest":key,"result":result},revision_id=rev.id)
-    out={"id":item.id,**item.result_json}
+    out={"id":item.id,"updated_at":item.row.created_at.replace(tzinfo=timezone.utc),**item.result_json}
     await db.commit()
     return out
 
@@ -959,4 +968,4 @@ async def saved_policy(portfolio:Portfolio,db:AsyncSession=Depends(get_async_db)
 @router.get("/{portfolio}/latest-final")
 async def latest_final(portfolio:Portfolio,sequence:int|None=None,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     item=await storage.latest_final(db,user.id,portfolio,sequence)
-    return {"id":item.id,**item.result_json} if item else None
+    return {"id":item.id,"updated_at":item.row.created_at.replace(tzinfo=timezone.utc),**item.result_json} if item else None

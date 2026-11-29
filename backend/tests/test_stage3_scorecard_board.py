@@ -89,3 +89,78 @@ def test_incomplete_custom_evidence_and_methodologies():
         method=board.methodology(key)
         assert method["inputs"] and method["prompt"] and method["columns"]
         assert "[INDEPENDENT_SCORECARD" not in method["prompt"]
+
+
+@pytest.mark.anyio
+async def test_partial_final_reports_only_positive_weight_numeric_contributors(audit_db):
+    from app.domains.scorecards import coverage
+    owner = SimpleNamespace(id=7)
+    stocks = [{"listing":"NSE:A","settled":0,"units":0}, {"listing":"NSE:B","settled":0,"units":0}]
+    async with audit_db.sessions() as db:
+        rev = await storage.append(db,7001,"revision","weights",{"digest":"weights","manifest":{"stocks":stocks}})
+        attempts = {}
+        for card, values in {"rebalance":[None,None], "technical":[60,70], "threats":[0,None], "pairwise":[99,99]}.items():
+            result = {"status":"completed","rows":[{"listing":s["listing"],"score":v,"coverage":"Complete" if v is not None else "Unassessed"} for s,v in zip(stocks,values)]}
+            attempt = await storage.append(db,7001,"attempt",card,{"card":card,"result":result},revision_id=rev.id)
+            attempts[card] = attempt.id
+        final = await router.finalize("india",rev.id,router.Finalize(sequence=42,attempts=attempts,
+            weights={"rebalance":50,"technical":25,"threats":25,"pairwise":0}),db,owner)
+        listing = {r["listing"]:r for r in final["rows"]}
+        assert listing["NSE:A"]["final"] == 30 and listing["NSE:A"]["available_weight"] == 50
+        assert listing["NSE:B"]["final"] == 70 and listing["NSE:B"]["available_weight"] == 25
+        assert all(r["status"]=="Provisional" and not r["trade_eligible"] for r in listing.values())
+        # No Pairwise packet is needed to compute the frozen final provenance.
+        from sqlalchemy import select
+        from app.domains.scorecards.coverage import Stage, Workflow
+        def scoped(*columns):
+            return select(*columns).select_from(Stage).join(Workflow).where(Workflow.id==7001)
+        _,summary = await coverage.rebalance_summary(db,scoped,rev.id,False,7,"india")
+        assert summary["contributors"] == {"technical":{"output_id":attempts["technical"],"listings":2},
+                                           "threats":{"output_id":attempts["threats"],"listings":1}}
+
+
+def test_pair_citations_are_scoped_to_the_assigned_side():
+    import json
+    from app.domains.scorecards.pair_records import records
+    a,b="NSE:LEFT","NSE:RIGHT"
+    cutoff="2026-11-27T15:30:00+05:30"
+    packet={key:{"sources":{"1":{"as_of":cutoff,"url":"https://example.com/"+key}}} for key in (a,b)}
+    def read(x,y):
+        return records(json.dumps([1,a,"Supported verdict",x,y]),[(a,b)],packet,cutoff)
+    assert read([a+":1"],[b+":1"]) == read(["1"],["1"])
+    assert read(["1"],["1"])
+    assert not read([b+":1"],[b+":1"])
+    assert not read([a+":2"],[b+":1"])
+
+
+@pytest.mark.anyio
+async def test_bottom_fishing_install_runs_native_score_once_and_can_feed_final(audit_db, monkeypatch):
+    from fastapi import BackgroundTasks
+    from app.domains.scorecards import bottom
+    from app.infrastructure.database import session
+    owner = SimpleNamespace(id=7,username="fixture")
+    monkeypatch.setattr(bottom,"configured_for",lambda *_:True)
+    monkeypatch.setattr(session,"AsyncSessionLocal",audit_db.sessions)
+    cutoff="2026-11-27T10:00:00+00:00"
+    saved={"market_as_of":cutoff,"scored_at":cutoff,"score_status":"completed",
+           "rows":[{"symbol":"NSE:A","score":75,"reason":"Score above threshold","points":{"bounce":10}}]}
+    evaluate=AsyncMock(return_value=saved)
+    monkeypatch.setattr(bottom,"evaluate",evaluate)
+    async with audit_db.sessions() as db:
+        installed=await board.save_board(db,7,board.BoardChange(version=0,add="bottom",weights={"bottom":100}))
+        stocks=[{"listing":"NSE:A","settled":0,"units":0},{"listing":"BSE:B","settled":0,"units":0}]
+        rev=await storage.append(db,7001,"revision","bottom",{"digest":"bottom","manifest":{"as_of":cutoff,"stocks":stocks}})
+        bg=BackgroundTasks()
+        launch=custom.Launch(sequence=42,board_version=installed["version"])
+        submitted=await bottom.start(db,owner,rev.id,launch,bg)
+        assert (await bottom.start(db,owner,rev.id,launch,bg))==submitted and len(bg.tasks)==1
+        await bg()
+        db.expire_all()
+        output=await router.attempt_result("india",submitted["id"],db,owner)
+        assert output["status"]=="partial" and output["scored"]==1
+        assert output["native_output"]["state"]["rows"]==saved["rows"]
+        assert output["rows"][1]["score"] is None
+        weights={**dict.fromkeys(board.CARDS,0),"bottom":100}
+        final=await router.finalize("india",output["revision_id"],router.Finalize(sequence=42,weights=weights,attempts={"bottom":output["id"]}),db,owner)
+        assert final["rows"][0]["final"]==75 and final["rows"][1]["final"] is None
+    evaluate.assert_awaited_once()

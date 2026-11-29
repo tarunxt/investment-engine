@@ -356,6 +356,7 @@ export function getStageOutcome(info: StageInfo) {
 export function getStageLedgerTone(info: StageInfo) {
   const outcome = getStageOutcome(info);
   const diagnostic = stageDiagnostic(info, outcome);
+  if (info.finalSummary && outcome === "partial") return "bg-amber-50";
   if (diagnostic) return diagnosticColors[diagnostic.family].fill;
   if (outcome === "derived" || outcome === "paused" || outcome === "skipped") return getStageBackgroundClass("idle");
   return getStageBackgroundClass(outcome === "completed" || outcome === "running" || outcome === "queued" || outcome === "failed" ? outcome : "idle");
@@ -364,10 +365,21 @@ export function getStageLedgerTone(info: StageInfo) {
 export function stageTileBorder(info: StageInfo, fallback: string) {
   const outcome = getStageOutcome(info);
   const diagnostic = stageDiagnostic(info, outcome);
+  if (info.finalSummary && outcome === "partial") return "border-2 border-red-500";
   return diagnostic ? `border border-[var(--border)] border-l-4 ${diagnosticColors[diagnostic.family].border}` : fallback;
 }
 
 export function StageStatusIcon({ info }: { info: StageInfo }) {
+  const used = info.published;
+  const label = used?.used_listings && used.used_output_id === used.output_id
+    ? `Output #${used.output_id} contributed scores for ${used.used_listings} listings to Final #${used.final_id}` : "";
+  return <><StageOutcomeIcon info={info}/>{label && <span role="img" title={label} aria-label={label} className="ml-1 inline-flex align-middle text-amber-700">
+    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <circle cx="10" cy="10" r="8" strokeDasharray="13 3"/><path d="m6 10 3 3 5-6" strokeLinecap="round" strokeLinejoin="round"/>
+    </svg></span>}</>;
+}
+
+function StageOutcomeIcon({info}: {info: StageInfo}) {
   const outcome = getStageOutcome(info);
   const diagnostic = stageDiagnostic(info, outcome);
   if (diagnostic) return <span role="img" aria-label={outcome + " · " + diagnostic.label} className={`ml-1 inline-flex items-center gap-1 align-middle text-xs font-medium ${diagnosticColors[diagnostic.family].text}`}>
@@ -449,7 +461,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
     ...(!tech && !(stage === "rebalance" && info.published?.counts) && info.evidenceCoverage ? [{label: "Score coverage", value: info.evidenceCoverage}] : []),
     ...(!evidenceOnly && info.distinctModels != null ? [{label: "Model coverage", value: `${info.totalLlms ?? "?"} jobs · ${info.distinctModels} distinct model${info.distinctModels === 1 ? "" : "s"}`}] : []),
     ...(tech ? [
-      {label:"Current scores",value:`${tech.complete} complete · ${tech.provisional} provisional · ${tech.insufficient} pending`},
+      {label:"Score Quality",value:`${tech.complete} complete · ${tech.provisional} provisional · ${tech.insufficient} pending`},
       {label:"Commentary",value:info.published?.preview?"In progress":evidenceOnly?"No jobs dispatched":`${tech.current_commentary??tech.commentary} saved rows`},
       ...Object.entries(tech.evidence_gaps??{}).map(([reason,listings])=>({label:reason,value:listings.length+" listings",detail:listings.join(", ")})),
       ...(tech.timing?.evidence_seconds!=null?[{label:"Evidence preparation",value:tech.timing.evidence_seconds+" s"}]:[]),
@@ -464,6 +476,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       ...(work?.next_retry?[{label:"Next evidence retry",value:new Date(work.next_retry).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})+" IST"}]:[]),
     ] : pairs ? [
       {label:"Listings in scope",value:String(pairs.listings)},
+      {label:"Score Quality",value:pairs.scored_stocks == null ? `${pairs.complete_stocks} complete · other listings pending classification` : `${pairs.complete_stocks} complete · ${pairs.scored_stocks-pairs.complete_stocks} provisional · ${pairs.listings-pairs.scored_stocks} unassessed`},
       {label:"Evidence ready",value:`${pairs.ready}/${pairs.listings} listings`},
       {label:"Ready to judge",value:`${Math.max(0,pairs.eligible-pairs.judged)} pairs · ${pairs.one_missing+pairs.both_missing} blocked`},
       ...(info.published?.recovery ? [
@@ -476,6 +489,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       {label:"Fully compared",value:`${pairs.complete_stocks}/${pairs.listings} listings · ${pairs.mode}`},
     ] : info.threatCounts ? [
       {label:"Listings in scope",value:String(info.threatCounts.expected)},
+      {label:"Score Quality",value:`${info.threatCounts.complete} complete · ${info.threatCounts.scored-info.threatCounts.complete} provisional · ${info.threatCounts.expected-info.threatCounts.scored} unassessed`},
       {label:"Listings returned",value:`${info.threatCounts.returned}/${info.threatCounts.expected}`},
       ...(info.threatCounts.diagnostics ? [
         ...(info.threatCounts.diagnostics.usable != null ? [
@@ -492,7 +506,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
     ] : info.published?.counts ? [
       ...(info.published.readiness ? [{label:"Source readiness",value:info.published.readiness.ready+" full · "+info.published.readiness.provisional+" partial · "+info.published.readiness.awaiting+" awaiting evidence"}] : []),
       {label:"Listings assessed",value:String(info.published.counts.assessed)},
-      {label:"Score quality",value:`${info.published.counts.complete} complete · ${info.published.counts.provisional} provisional · ${info.published.counts.unassessed} unassessed`},
+      {label:"Score Quality",value:`${info.published.counts.complete} complete · ${info.published.counts.provisional} provisional · ${info.published.counts.unassessed} unassessed`},
       {label:info.published.counts.provisional ? "Provisional actions" : "Actions",value:Object.entries(info.published.actions ?? {}).map(([k,v])=>`${k} ${v}`).join(" · ")||"—"},
     ] : [{ label: "Stocks recommended", value: formatRecommendedStockProgress(info) }]),
     ...(info.exportStatus && /failed|partial/i.test(info.exportStatus) ? [{label:"Sheets export",value:info.exportStatus}] : []),

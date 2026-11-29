@@ -11,7 +11,7 @@ export type SourceKey = keyof typeof sourceLabels;
 export type Intro = {id:string; name:string; summary:string};
 export type Method = Intro & {inputs:string; prompt:string; columns:string[]};
 export type Definition = Method & {sources:SourceKey[]; target:ProviderModelTarget};
-export type Board = {latest?:Record<string,{id:number;sequence:number;status:string}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
+export type Board = {latest?:Record<string,{id:number;sequence:number;status:string;quality?:string}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
 export type Change = {version:number; add?:string; definition?:Definition; weights:Record<string,number>};
 export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
   const base = URLs.runs.list()+"/scorecards/india";
@@ -19,8 +19,11 @@ export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
     read:()=>client.get<Board>(base+"/board"),
     save:(change:Change)=>client.post<Board>(base+"/board",change),
     method:(id:string)=>client.get<Method>(base+"/methodology/"+encodeURIComponent(id)),
-    start:(revision:number,id:string,sequence:number,version:number)=>client.post<{id:number;run_id:number}>(base+"/revisions/"+revision+"/custom/"+id+"/start",{sequence, board_version:version}),
+    start:(revision:number,id:string,sequence:number,version:number)=>client.post<{id:number;run_id:number|null}>(base+"/revisions/"+revision+"/custom/"+id+"/start",{sequence, board_version:version}),
   };
+}
+export function additionalBoardCards(board:Board):Intro[] {
+  return [...board.catalog.filter(card=>card.id==="bottom" && board.enabled.includes(card.id)), ...board.custom];
 }
 export function boardWeights(board:Board):CardWeights {
   return {rebalance:0, technical:0, threats:0, pairwise:0, ...board.weights};

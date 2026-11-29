@@ -16,12 +16,13 @@ from .prompts import CARDS
 
 ACTION = "scorecards.board_saved"
 CustomKey = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
-CardId = Literal["rebalance", "technical", "threats", "pairwise"] | CustomKey
+CardId = Literal["rebalance", "technical", "threats", "pairwise", "bottom"] | CustomKey
 Source = Literal["listings", "positions", "swing"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 BASE_COLUMNS = ["Listing", "Score /100"]
 INTRO = {
+    "bottom": ("Bottom Fishing Scorecard", "Scores verified NSE support setups with the Bottom Fishing strategy’s eight technical and fundamental factors."),
     "rebalance": ("Rebalance", "Assesses each holding and contender for a 2–12 week trade, including action and position sizing."),
     "technical": ("Technical", "Measures trend, momentum, relative strength, volume and setup over a 20-session horizon."),
     "threats": ("Threats", "Checks eight risk categories against dated evidence and scores supported exposures."),
@@ -99,7 +100,7 @@ async def save_board(db, owner, change):
     if change.add:
         if change.add in enabled:
             raise HTTPException(409, "This scorecard is already on your board.")
-        if change.add not in CARDS and not change.definition:
+        if change.add not in INTRO and not change.definition:
             raise HTTPException(422, "Provide the new scorecard definition.")
         enabled.append(change.add)
         if change.definition:
@@ -122,6 +123,11 @@ def methodology(card):
     from types import SimpleNamespace
     rev = SimpleNamespace(id="{revision}", digest="{revision_hash}", manifest={
         "market":"india", "as_of":"{cutoff_time}", "stocks":[], "evidence":[]})
+    if card == "bottom":
+        return {"id":card, "name":INTRO[card][0], "summary":INTRO[card][1],
+                "inputs":"Stage 2 listings, closed NSE candles, benchmark returns, issuer financials and saved Bottom Fishing weights.",
+                "prompt":"Deterministic. Sum the weighted support bounce, floor proximity, relative strength, recovery, ROCE, sales growth, profit growth and leverage factors. Missing required evidence leaves the listing unassessed.",
+                "columns":["Listing", "Score /100", "Coverage", "Reason"]}
     if card == "rebalance":
         prompt = instructions(rev.id, {"as_of":"{cutoff_time}", "listings":{}})
         inputs = "Frozen holdings and contenders, Swing theses, portfolio capital, dated price evidence and issuer filings."
@@ -146,14 +152,21 @@ def methodology(card):
 
 async def present(db, owner, board):
     latest = {}
-    if board["custom"]:
+    extra = [key for key in board["enabled"] if key not in CARDS]
+    if extra:
         stage = storage.Stage
         card = stage.summary_json["card"].as_string()
         from sqlalchemy import func
         ids = select(func.max(stage.id)).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == "india",
-            storage.of_kind("attempt"), card.in_([c["id"] for c in board["custom"]])).group_by(card)
-        rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status).join(Workflow).where(stage.id.in_(ids)))
-        latest = {key: {"id": i, "sequence": seq, "status": status} for key, i, seq, status in rows}
+            storage.of_kind("attempt"), card.in_(extra)).group_by(card)
+        rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.summary_json["result"]["scored"].as_integer(), stage.summary_json["result"]["rows"]).join(Workflow).where(stage.id.in_(ids)))
+        for key, i, seq, status, scored, saved in rows:
+            entry = {"id": i, "sequence": seq, "status": status}
+            if isinstance(saved, list):
+                complete = sum(row.get("score") is not None and row.get("coverage") == "Complete" for row in saved)
+                assessed = sum(row.get("score") is not None for row in saved)
+                entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
+            latest[key] = entry
 
     return {**board, "latest": latest, "catalog": [{"id": key, "name": name, "summary": intro}
                                 for key, (name, intro) in INTRO.items()]}

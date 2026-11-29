@@ -1,0 +1,103 @@
+"""Run the native Bottom Fishing scorecard against a strategy's frozen listing set."""
+from datetime import datetime
+import os
+import time
+from uuid import uuid4
+
+import httpx
+from fastapi import HTTPException
+
+from app.domains.bottom_fishing import market, store
+from app.domains.bottom_fishing.cloud_score import finish_screen
+from app.domains.bottom_fishing.review import ManualReviewQuoteGuard, candle_cutoff
+from app.domains.zerodha.upstox_quote_guard import redis_client
+from app.domains.zerodha.upstox_quotes import configured_for, technical_instruments
+from . import storage
+from .board import read_board
+
+
+def score_rows(stocks, state):
+    by_listing = {row["symbol"]: row for row in state["rows"]}
+    rows = []
+    for stock in stocks:
+        key = stock["listing"]
+        row = by_listing.get(key, {})
+        score = row.get("score")
+        reason = row.get("reason") or ("Outside the NSE scorecard universe" if not key.startswith("NSE:")
+                                      else "No qualifying support setup with verified evidence")
+        rows.append({"listing": key, "score": score, "coverage": "Complete" if score is not None else "Unassessed",
+                     "output": {"Listing": key, "Score /100": score, "Reason": reason}, "points": row.get("points", {})})
+    return rows
+
+
+async def start(db, user, revision_id, launch, background):
+    from .router import owned, workflow
+    w = await workflow(db, user.id, "india", launch.sequence)
+    revision = await owned(db, user.id, "india", "revision", revision_id, lock=True, card="bottom")
+    board = await read_board(db, user.id)
+    if "bottom" not in board["enabled"] or board["version"] != launch.board_version:
+        raise HTTPException(409, "Bottom Fishing is unavailable on this version of your scorecard board")
+    if not configured_for(user.id, user.username):
+        raise HTTPException(403, "Market data for Bottom Fishing is unavailable for this account")
+    identity = f"bottom/workflow-{launch.sequence}"
+    attempt = await storage.by_key(db, "attempt", identity, workflow_id=w.id, revision_id=revision_id)
+    if not attempt:
+        version, saved = await store.latest(db, user.id, store.CONFIG, {})
+        settings = store.Settings.model_validate(saved).model_dump()
+        settings["inputs"] = ["bottom"]
+        attempt = await storage.append(db, w.id, "attempt", identity,
+            {"card":"bottom", "settings":settings, "configuration_version":version}, revision_id=revision_id)
+    if not attempt.result_json and attempt.data.get("lease_until",0) <= time.time():
+        lease = uuid4().hex
+        attempt.row.summary_json = {**attempt.data, "lease":lease, "lease_until":time.time()+300}
+        background.add_task(execute, user.id, attempt.id, revision_id, lease)
+    response = {"id":attempt.id, "run_id":None}
+    await db.commit()
+    return response
+
+
+async def evaluate(owner, stocks, cutoff, settings):
+    async with redis_client() as cache, httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+        stamp, calendar = candle_cutoff(cutoff, await market.calendar(client, cache, cutoff))
+        master = await technical_instruments(client)
+        requested = {s["listing"] for s in stocks} | {market.BENCH}
+        instruments = {k:"NSE_EQ|" + master[k]["isin"] for k in requested
+                       if k.startswith("NSE:") and master.get(k, {}).get("isin")}
+        guard = ManualReviewQuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-cloud", [])
+        report = {"complete": True, "rows": [{"symbol": s["listing"][4:], "exchange":"NSE"}
+                                             for s in stocks if s["listing"] in instruments]}
+        state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, {})
+    return state
+
+
+async def execute(owner, attempt_id, revision_id, lease):
+    import asyncio
+    from app.infrastructure.database.session import AsyncSessionLocal
+    async with AsyncSessionLocal() as db:
+        attempt = await storage.lookup(db,owner,"india","attempt",attempt_id)
+        revision = await storage.lookup(db,owner,"india","revision",revision_id,card="bottom")
+        if not attempt or not revision or attempt.data.get("lease") != lease:
+            return
+        settings = attempt.data["settings"]
+        stocks = revision.manifest["stocks"]
+        cutoff = datetime.fromisoformat(revision.manifest["as_of"]).astimezone(market.INDIA)
+    try:
+        async with asyncio.timeout(240):
+            state = await evaluate(owner, stocks, cutoff, settings)
+        rows = score_rows(stocks, state)
+        scored = sum(row["score"] is not None for row in rows)
+        status = "completed" if rows and scored==len(rows) else "partial" if scored else "unassessed"
+        native = {"mode":"OG Strategy", "settings":settings,
+                  "state":{k:state[k] for k in ("rows","scored_at","market_as_of","score_status") if k in state}}
+        result = {"native_output":native, "rows":rows, "scored":scored, "as_of":state["market_as_of"]}
+    except Exception as exc:
+        status = "failed"
+        result = {"rows":[], "scored":0, "error":f"Bottom Fishing market evidence could not be prepared ({type(exc).__name__})."}
+    async with AsyncSessionLocal() as db:
+        attempt = await storage.lookup(db,owner,"india","attempt",attempt_id,lock=True)
+        if not attempt or attempt.data.get("lease") != lease or attempt.result_json:
+            return
+        attempt.row.status = status
+        attempt.row.summary_json = {**attempt.data, "result":{**result, "id":attempt_id, "revision_id":revision_id,
+            "card":"bottom", "jobs":0, "completed":0, "status":status}}
+        await db.commit()
