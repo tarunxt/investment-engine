@@ -153,7 +153,11 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const useFinals = market === "india" && policy === "issuer-v2";
   const meanLabel = `${parameters.days}-day mean of Workflow final score`;
   const lower = -3, upper = 3, showAll = true;
-  const symbols = [...new Set(stocks.map(s => s.symbol))].sort().join(",");
+  const researchListing = (stock:{exchange:string;symbol:string}) => {
+    const listing = finalRows?.get(stockIdentity(stock.symbol,stock.exchange))?.research_listing;
+    return listing ? {exchange:listing.split(":")[0],symbol:listing.split(":")[1]} : stock;
+  };
+  const symbols = [...new Set(stocks.flatMap(s => [s.symbol,researchListing(s).symbol]))].sort().join(",");
   const currentSignature = JSON.stringify(stocks.map(stock => [stock.symbol, stock.exchange, stock.score, stock.action, stock.scoreSources, stock.verifiedUsIdentity]));
   // The US basket previews a saved score scan. Opening it later must reproduce
   // the same rolling window, including its eligible rebalance and technical inputs.
@@ -182,8 +186,8 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const error = open && result.request === request ? result.error : undefined;
   const runMeans = useMemo(() => new Map(stocks.map(stock => [stockIdentity(stock.symbol, stock.exchange), data && !useFinals ? historicalMean(data, stock.symbol, stock.exchange, { symbol: stock.symbol, exchange: stock.exchange, market, score: stock.score, ...allocationScoreContract(stock.score), action: stock.action, calculatedAt: data.as_of, sources: stock.identityIssue ? [] : stock.scoreSources ?? [] }, stock.verifiedUsIdentity) : { rows: [], sum: 0, score: null, excludedRows: [] }])), [stocks, data, market, useFinals]);
   const finalMeans = useMemo(() => new Map(useFinals && data ? stocks.map(stock => [
-    stockIdentity(stock.symbol, stock.exchange), workflowFinalMean(data, stock.symbol, stock.exchange),
-  ]) : []), [stocks, data, useFinals]);
+    stockIdentity(stock.symbol, stock.exchange), workflowFinalMean(data, researchListing(stock).symbol, researchListing(stock).exchange),
+  ]) : []), [stocks, data, useFinals,finalRows]);
   const means = useFinals ? finalMeans : runMeans;
   const listingEligible = (stock: Stock) => market === "india" || !stock.identityIssue && ['NASDAQ', 'NYSE', 'NYSEARCA', 'NYSEAMERICAN'].includes(stock.exchange.toUpperCase()) && new Set(stocks.filter(row => row.symbol.toUpperCase() === stock.symbol.toUpperCase()).map(row => row.exchange.toUpperCase())).size === 1;
   const listingAllocation = allocateDisplayScores(stocks.map(stock => ({ key: stockIdentity(stock.symbol, stock.exchange), score: listingEligible(stock) ? means.get(stockIdentity(stock.symbol, stock.exchange))?.score ?? null : null })), parameters);
@@ -353,7 +357,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       const rows = final?.rows ?? [];
       const select = (selectedScore: WorkflowFinalObservation) => setPopup({...popup, selectedScore});
       return <><BasketMetricPopup key={key} covered={Boolean(popup.selectedScore)} title={meanLabel} eyebrow={`${key} / ${broker}`} onClose={() => setPopup(null)} wide
-        calculation={data && final && <WorkflowMeanCalculation key={key+data.as_of} history={data} mean={final} symbol={stock.symbol} exchange={stock.exchange} peers={issuerPeers(values.sourceStock).map(p=>stockIdentity(p.symbol,p.exchange)).join(",")} onSelect={select} />}
+        calculation={data && final && <WorkflowMeanCalculation key={key+data.as_of} history={data} mean={final} symbol={researchListing(stock).symbol} exchange={researchListing(stock).exchange} peers={issuerPeers(values.sourceStock).map(p=>stockIdentity(p.symbol,p.exchange)).join(",")} onSelect={select} />}
         summary={{label: "Mean Workflow final score", value: loading ? "Loading…" : concise(final?.score),
           subtitle: "Out of 100 · equal weight per workflow",
           metrics: [{label: "Lookback", value: `${parameters.days} days`}, {label: "Workflows", value: String(rows.length)}],

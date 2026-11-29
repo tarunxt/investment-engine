@@ -92,3 +92,55 @@ async def test_named_package_is_account_owned_and_survives_applying_other_profil
         assert receipt["final"]["rows"][0]["final"] == preview["rows"][0]["final"]
         updated = await board.save_board(db,7,board.BoardChange(version=receipt["board"]["version"], investor_profile=PROFILE, weights=WEIGHTS))
         assert updated["saved_profiles"][name] == weights
+
+
+@pytest.mark.anyio
+async def test_profile_edits_removals_and_last_card_are_account_owned(audit_db):
+    async with audit_db.sessions() as db:
+        version = 0
+
+        async def change(profile, weights, edit=None, remove=None):
+            nonlocal version
+            body = router.RefreshWeights(version=version, investor_profile=profile,
+                                         weights=weights, package_edit=edit, remove=remove)
+            result = (await router.refresh_weights(body, db, SimpleNamespace(id=7)))["board"]
+            version = result["version"]
+            return result
+
+        await change("Custom / Original", WEIGHTS, {"operation":"create"})
+        updated = await change("Custom / Revised", WEIGHTS, {"operation":"update", "original":"Original"})
+        assert list(updated["saved_profiles"]) == ["Custom / Revised"]
+        updated = await change(None, {}, remove="pairwise")
+        assert "pairwise" not in updated["enabled"] and sum(updated["weights"].values()) == pytest.approx(100)
+        assert updated["investor_profile"] == "Custom / Revised"
+        assert updated["saved_profiles"][updated["investor_profile"]] == updated["weights"]
+        updated = await change(PROFILE, updated["investor_presets"][PROFILE], {"operation":"delete","original":"Revised"})
+        assert not updated["saved_profiles"] and "pairwise" not in updated["enabled"]
+        for card in list(updated["enabled"]):
+            updated = await change(None, {}, remove=card)
+        assert updated["weights"] == {} and updated["enabled"] == []
+        assert not (await board.read_board(db,8)).get("removed")
+
+
+@pytest.mark.anyio
+async def test_screener_merge_preserves_holdings_and_provenance(monkeypatch):
+    from app.domains.scorecards import rebalance_identity as identity
+    from unittest.mock import AsyncMock
+    master = {}
+    rows = []
+    for symbol, isin in [("HAL","INE066F01020"), ("ICICIBANK","INE090A01021")]:
+        for venue,units in [("NSE",0),("BSE",5)]:
+            listing=f"{venue}:{symbol}"
+            master[listing] = dict(isin=isin,series="EQ")
+            rows.append(dict(listing=listing,symbol=symbol,exchange=venue,units=units,settled=units,
+                             value=100*units,weight=units*10,average_cost=90,price=100,
+                             origin="holding" if units else "contender", sources=[] if units else [7],
+                             screener_runs=["swing:7"] if not units else []))
+    monkeypatch.setattr(identity,"technical_instruments", AsyncMock(return_value=master))
+    manifest = await identity.merge_dual_venues(dict(stocks=rows,evidence=[dict(listing="BSE:HAL")]))
+    assert [r["listing"] for r in manifest["stocks"]] == ["NSE:HAL","NSE:ICICIBANK"]
+    assert all(r["units"]==5 and r["settled"]==5 and r["value"]==500 and r["sources"]==[7]
+               and r["origin"]=="both" for r in manifest["stocks"])
+    assert manifest["evidence"][0] == {"listing":"NSE:HAL","reported_listing":"BSE:HAL"}
+    rows[0]["isin"]="INE000000000"
+    assert "NSE:HAL" not in identity.dual_venue_groups(rows,master)

@@ -84,7 +84,7 @@ async def start(db, user, revision_id, card, body):
     if board["version"] != body.board_version:
         raise HTTPException(409, "The scorecard board changed during this run. Start a new workflow.")
     definition = next((d for d in board["custom"] if d["id"] == card), None)
-    if not definition:
+    if not definition or card not in board["enabled"]:
         raise HTTPException(404, "Scorecard is not installed on this board")
     keys = [r["listing"] for r in rev.manifest["stocks"]]
     if not keys:

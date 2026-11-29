@@ -107,6 +107,7 @@ def test_single_job_assignments_cover_full_universe_and_only_unresolved_pairs():
     from itertools import combinations
     from app.domains.scorecards.prompts import batches
 
+    monkeypatch.setattr(router.board, "read_board", AsyncMock(return_value={"removed": []}))
     keys = [f"NSE:S{i:02}" for i in range(16)]
     stocks = [{"listing": k} for k in reversed(keys)]
     expected = list(combinations(keys, 2))

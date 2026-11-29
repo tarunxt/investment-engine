@@ -319,8 +319,8 @@ test('actual broker preview renders US copy and labels without India routing con
  master().props.onChange();assert.equal(master().props.checked,true);
  const selectedHtml=renderToStaticMarkup(selectionPreview);
  assert.match(selectedHtml,/0 selected/);
- assert.match(selectedHtml,/Buy Basket<[^>]+><div[^>]*>INR 0/);
- assert.match(selectedHtml,/Sell Basket<[^>]+><div[^>]*>INR 0/);
+ assert.match(selectedHtml,/Buy Basket \(0 stocks\)<[^>]+><div[^>]*>INR 0/);
+ assert.match(selectedHtml,/Sell Basket \(0 stocks\)<[^>]+><div[^>]*>INR 0/);
  assert.equal(executions,0);
  const usReview=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog({...props,orders:[],tradingViewMarket:'us',onPlaceOrder,scoreRevision}));
  assert.doesNotMatch(usReview,/draft Units/);
@@ -366,7 +366,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const regrouped={exports:{}};new Function('exports','module','require',...Object.keys(regroupedBindings),output)(regrouped.exports,regrouped,require,...Object.values(regroupedBindings));
  const originalHold={formulaAction:'Hold',formulaScore:1,stock:{key:'NSE:ICICIBANK',symbol:'ICICIBANK',exchange:'NSE',rows:[]},detail:{calculatedScore:1}};
  const regroupedTree=regrouped.exports.ScopedZerodhaBasketPreviewDialog({...comparisonProps,selectedIds:new Set(['row']),allocationUniverse:[originalHold]});const regroupedHtml=renderToStaticMarkup(regroupedTree);
- assert.match(regroupedHtml,/Select or deselect Sell All Zerodha basket orders/);assert.match(regroupedHtml,/<span>Trim<\/span>/);assert.match(regroupedHtml,/ICICIBANK/);assert.match(regroupedHtml,/Market/);assert.ok(find(regroupedTree,n=>n.type===Button&&n.props.children==='Place Order').props.disabled);assert.equal(comparisonProps.orders[0].side,'BUY');assert.equal(comparisonProps.orders[0].units,1);assert.equal(executions,0);
+ assert.match(regroupedHtml,/Select or deselect Sell All Zerodha basket orders/);assert.match(regroupedHtml,/<span>Trim \(1 stock\)<\/span>/);assert.match(regroupedHtml,/ICICIBANK/);assert.match(regroupedHtml,/Market/);assert.ok(find(regroupedTree,n=>n.type===Button&&n.props.children==='Place Order').props.disabled);assert.equal(comparisonProps.orders[0].side,'BUY');assert.equal(comparisonProps.orders[0].units,1);assert.equal(executions,0);
  bindings.ZERODHA_BASKET_SECTION_LABELS["Add more"]="Buy More";
  const savedActions = ['Sell All','Trim','Add more','Buy New','Hold',null];
  const savedListings = savedActions.map((action,i)=>({listing:'NSE:SAVED'+i,symbol:'SAVED'+i,exchange:'NSE',name:'Listing '+i,action,final:0,signed:0,status:'Provisional',scores:{}}));
@@ -1179,39 +1179,43 @@ test('funding respects issuer caps and fails closed when fees make the cash floo
   assert.equal(cashMath.planZerodhaCash([r,r], 100000, 100000, 5, 10), null);
 });
 
-test('custom investor weights can be named, saved, previewed and applied separately', async () => {
-  const h=hooks();
-  const weights={rebalance:35,technical:30,threats:15,pairwise:10,bottom:10};
-  const board={version:8,enabled:Object.keys(weights),weights,investor_presets:{'Moderately aggressive / 1–3 months':weights}};
-  const label='Swing package';
-  const key='Custom / '+label;
-  const calls=[];
-  const client={
-    async savePackage(version,name,values) {
-      calls.push(['save',version,name,values]);return {...board,version:9,saved_profiles:{[key]:values}};
-    },
-    async preview(finalId,name){calls.push(['preview',finalId,name]);return {rows:[]};},
-  };
-  const component=load('../components/scorecards/InvestorProfile.tsx',{
-    ...h.bindings,apiService:{},boardApi:()=>client,boardChanged:'board-changed',cardLabel:(_,id)=>id,
-    window:{dispatchEvent(){}},
-  }).InvestorProfile;
-  const props={board,finalId:11,onPending(){},onPreview(){},async onApply(...args){calls.push(['apply',...args]);}};
+test('shared profile defaults once, autosaves tab changes and manages a named package', async () => {
+  const h=hooks(), calls=[];
+  const base="Moderately aggressive / 3–6 months", other="Moderately aggressive / 1–3 months";
+  const weights={rebalance:45,technical:20,threats:20,pairwise:5,bottom:10};
+  const board={version:8,enabled:Object.keys(weights),weights,investor_presets:{[base]:weights,[other]:{...weights,rebalance:35,technical:30}}};
+  const component=load('../components/scorecards/InvestorProfile.tsx',{...h.bindings,cardLabel:(_,id)=>id}).InvestorProfile;
+  const props={board,finalId:11,onPending(){},async onApply(values,version,name,edit){
+    calls.push({name,edit,version});board.version++;board.investor_profile=name;props.saved=name;
+    board.saved_profiles??={};
+    if(edit?.original)delete board.saved_profiles["Custom / "+edit.original];
+    if(edit && edit.operation!=="delete")board.saved_profiles[name]=values;
+  }};
   const render=()=>{h.start();const tree=component(props);h.flush();return tree;};
   const button=label=>find(render(),n=>n.type==='button' && n.props.children===label);
-  button('Custom').props.onClick();
-  const field=label=>find(render(),n=>n.type==='input' && n.props['aria-label']===label+' weight (%)');
-  field('rebalance').props.onChange({target:{value:'36'}});
-  assert.equal(button('Save package').props.disabled,true);
-  field('technical').props.onChange({target:{value:'29'}});
-  find(render(),n=>n.type==='input' && n.props.maxLength===80).props.onChange({target:{value:label}});
-  await button('Save package').props.onClick();
   render();await tick();
-  assert.ok(button(label));assert.equal(button('Apply profile').props.disabled,false);
-  const mix={...weights,rebalance:36,technical:29};
-  assert.deepEqual(calls,[['save',8,label,mix],['preview',11,key]]);
-  await button('Apply profile').props.onClick();
-  assert.deepEqual(calls.at(-1),['apply',mix,9,key]);
+  assert.equal(calls[0].name,base);
+  button("1–3 months").props.onClick();await tick();assert.equal(calls.at(-1).name,other);
+  button("Custom").props.onClick();
+  const rename=value=>find(render(),n=>n.type==="input" && n.props.maxLength===80).props.onChange({target:{value}});
+  rename("My mix");await button("Save package").props.onClick();
+  assert.equal(button("My mix").props["aria-pressed"],true);
+  button("Rename / edit").props.onClick();rename("New mix");await button("Save package").props.onClick();
+  assert.equal(button("My mix"),null);assert.ok(button("New mix"));
+  button("Delete").props.onClick();await button("Confirm delete").props.onClick();
+  assert.equal(button("New mix"),null);assert.equal(calls.at(-1).name,base);
+});
+
+test('HAL and ICICIBANK use one NSE score and preserve BSE holding routes',()=>{
+  for(const [symbol,isin] of [["HAL","INE066F01020"],["ICICIBANK","INE090A01021"]]){
+    const nse="NSE:"+symbol,bse="BSE:"+symbol;
+    const row={listing:nse,symbol,exchange:"NSE",final:76,screeners:["Swing Scan"]};
+    const final={rows:[row,{...row,listing:bse,exchange:"BSE",final:64}],dual_venues:{[nse]:{isin,listings:[nse,bse]}}};
+    const [r]=scorecardBasket.routeIndiaFinal(final,[{exchange:"BSE",tradingsymbol:symbol,isin,quantity:5,t1_quantity:0}]).rows;
+    assert.deepEqual([r.research_listing,r.listing,r.final],[nse,bse,76]);
+    assert.equal(scorecardBasket.routeIndiaFinal(final,[]).rows.length,1);
+    assert.equal(final.rows.length,2);
+  }
 });
 
 test('Zerodha includes provisional saved listings for funding without requiring a model-based order',()=>{

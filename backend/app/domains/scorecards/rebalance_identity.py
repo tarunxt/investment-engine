@@ -96,3 +96,67 @@ async def publication_aliases(listings, evidence):
             if observation["listing"] == old:
                 observation.update(listing=new, reported_listing=old)
     return found
+
+
+def dual_venue_groups(stocks, master):
+    """Group matching cash equities only when the NSE listing is unambiguous."""
+    by_isin = defaultdict(list)
+    for stock in stocks:
+        key = stock["listing"]
+        meta = master.get(key, {})
+        isin = meta.get("isin") or stock.get("isin")
+        if (not re.fullmatch(r"IN[A-Z0-9]{10}", isin or "")
+                or stock.get("isin") not in (None, "", isin)):
+            continue
+        if key.startswith("BSE:") or (key.startswith("NSE:") and meta.get("series") == "EQ"):
+            by_isin[isin].append(key)
+    groups = {}
+    for isin, listings in by_isin.items():
+        nse = [key for key in listings if key.startswith("NSE:")]
+        if len(nse) == 1 and any(key.startswith("BSE:") for key in listings):
+            groups[nse[0]] = {"isin": isin, "listings": sorted(listings)}
+    return groups
+
+
+async def verified_dual_venues(stocks):
+    if not all(any(row["listing"].startswith(venue) for row in stocks) for venue in ("BSE:", "NSE:")):
+        return {}
+    try:
+        async with httpx.AsyncClient(timeout=4) as client:
+            return dual_venue_groups(stocks, await technical_instruments(client))
+    except (httpx.HTTPError, OSError, ValueError, RuntimeError):
+        return {}
+
+
+async def merge_dual_venues(manifest):
+    stocks = {row["listing"]: row for row in manifest["stocks"]}
+    groups = await verified_dual_venues(list(stocks.values()))
+    if not groups:
+        return manifest
+    aliases = manifest.setdefault("listing_aliases", {})
+    for canonical, group in groups.items():
+        rows = [stocks.pop(key) for key in group["listings"]]
+        nse = next(row for row in rows if row["listing"] == canonical)
+        held = [row for row in rows if row["origin"] in ("holding", "both")]
+        merged = {**nse, "isin": group["isin"], "venue_listings": group["listings"]}
+        for field in ("sources", "screener_runs"):
+            merged[field] = sorted({v for row in rows for v in row.get(field, [])})
+        if held:
+            for field in ("units", "settled", "value", "weight"):
+                values = [r.get(field) for r in held]
+                merged[field] = sum(values) if all(v is not None for v in values) else None
+            units = merged["units"]
+            merged.update(origin="both" if merged["sources"] or merged["screener_runs"] else "holding",
+                          position_status="unknown" if units is None else "held" if units else "absent",
+                          price=nse.get("price"), sector=nse.get("sector") or held[0].get("sector"))
+            merged["average_cost"] = (sum(r["units"] * r["average_cost"] for r in held) / units
+                                      if units and all(r.get("average_cost") is not None for r in held) else None)
+        stocks[canonical] = merged
+        aliases.update({key: canonical for key in group["listings"] if key != canonical})
+    for item in manifest.get("evidence", []):
+        old = item["listing"]
+        if old in aliases:
+            item.setdefault("reported_listing", old)
+            item["listing"] = aliases[old]
+    manifest["stocks"] = [stocks[key] for key in sorted(stocks)]
+    return manifest

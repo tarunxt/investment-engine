@@ -68,5 +68,6 @@ async def prepare_swing_source(db, owner, workflow):
         raise HTTPException(409, "Cannot uniquely identify the holdings snapshot captured for this Swing run.")
     snapshot = snapshots[0]
     inputs = SimpleNamespace(snapshot_id=snapshot.id, captured_at=snapshot.captured_at, swing_job_ids=jobs, verified_listings=[])
-    manifest = await publish_manifest(db, owner, workflow, inputs)
+    from .rebalance_identity import merge_dual_venues
+    manifest = await merge_dual_venues(await publish_manifest(db, owner, workflow, inputs))
     return await storage.append(db, workflow.id, "revision", key, {"digest": digest(manifest), "manifest": manifest})

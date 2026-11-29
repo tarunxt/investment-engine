@@ -45,14 +45,15 @@ def chart_scores(session, owner, symbol, exchange, start, end):
 
         rows = matches(result, "$.rows[*] ? (@.listing == $listing)")
         original, corrected = frozen(original), frozen(corrected)
-    query = select(source.c.sequence, source.c.stamp, source.c.kind, Stage.status, rows, original, corrected).join(
+    query = select(source.c.sequence, source.c.stamp, source.c.kind, Stage.status, rows, result["policy"], original, corrected).join(
         Stage, Stage.id == source.c.id).order_by(source.c.stamp.desc(), source.c.sequence.desc())
     points = []
-    for sequence, stamp, kind, status, independent, orig, corr in session.execute(query):
-        scores = [score for key, score, _ in entries(kind, independent, None, status, orig, corr, end)
+    for sequence, stamp, kind, status, independent, policy, orig, corr in session.execute(query):
+        scores = [(score, detail) for key, score, detail in entries(kind, independent, policy, status, orig, corr, end)
                   if isinstance(key, str) and key.upper() == listing]
-        if len(scores) == 1 and numeric(scores[0]) and 0 <= scores[0] <= 100:
-            points.append(dict(sequence=sequence, covered_at=stamp.replace(tzinfo=timezone.utc).isoformat(), score=scores[0]))
+        if len(scores) == 1 and numeric(scores[0][0]) and 0 <= scores[0][0] <= 100:
+            points.append(dict(sequence=sequence, covered_at=stamp.replace(tzinfo=timezone.utc).isoformat(), score=scores[0][0],
+                               symbol=symbol, exchange=exchange, calculation=scores[0][1]))
     return points
 
 

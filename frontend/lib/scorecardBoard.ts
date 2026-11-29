@@ -15,8 +15,9 @@ export type SourceKey = keyof typeof sourceLabels;
 export type Intro = {id:string; name:string; summary:string};
 export type Method = Intro & {inputs:string; prompt:string; columns:string[]};
 export type Definition = Method & {sources:SourceKey[]; target:ProviderModelTarget};
-export type Board = {saved_profiles?:Record<string,Record<string,number>>; investor_presets?:Record<string,Record<string,number>>; investor_profile?:string|null; latest?:Record<string,{id:number;sequence:number;status:string;quality?:string;started_at?:string;duration_seconds?:number;error?:string;assessed?:number;expected?:number}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
-export type Change = {investor_profile?:string; version:number; add?:string; definition?:Definition; weights:Record<string,number>};
+export type Board = {removed?:string[]; manual_weights?:boolean;saved_profiles?:Record<string,Record<string,number>>; investor_presets?:Record<string,Record<string,number>>; investor_profile?:string|null; latest?:Record<string,{id:number;sequence:number;status:string;quality?:string;started_at?:string;duration_seconds?:number;error?:string;assessed?:number;expected?:number}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
+export type PackageEdit = {operation:"create"|"update"|"delete"; original?:string};
+export type Change = {remove?:string;package_edit?:PackageEdit;investor_profile?:string; version:number; add?:string; definition?:Definition; weights:Record<string,number>};
 export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
   const base = URLs.runs.list()+"/scorecards/india";
   return {
@@ -30,7 +31,7 @@ export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
   };
 }
 export function additionalBoardCards(board:Board):Intro[] {
-  return [...board.catalog.filter(card=>card.id==="bottom" && board.enabled.includes(card.id)), ...board.custom];
+  return [...board.catalog.filter(card=>card.id==="bottom" && board.enabled.includes(card.id)), ...board.custom.filter(card=>board.enabled.includes(card.id))];
 }
 export function boardWeights(board:Board):CardWeights {
   return {rebalance:0, technical:0, threats:0, pairwise:0, ...board.weights};

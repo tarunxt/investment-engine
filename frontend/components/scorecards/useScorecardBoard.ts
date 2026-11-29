@@ -10,7 +10,7 @@ export function useScorecardBoard(client:typeof apiService) {
   const reload=useCallback(()=>setRefresh(n=>n+1),[]);
   useEffect(()=>{
     let current=true;
-    boardApi(client).read().then(b=>{if(current){setBoard(b);setIssue("");}})
+    boardApi(client).read().then(b=>{if(current){setBoard(prior=>prior && prior.version>b.version?prior:b);setIssue("");}})
       .catch(e=>{if(current){setBoard(null);setIssue(String(e));}});
     return ()=>{current=false;};
   },[client,refresh]);
@@ -18,5 +18,5 @@ export function useScorecardBoard(client:typeof apiService) {
     window.addEventListener(boardChanged,reload);window.addEventListener("focus",reload);
     return ()=>{window.removeEventListener(boardChanged,reload);window.removeEventListener("focus",reload);};
   },[reload]);
-  return {board,issue,reload};
+  return {board,issue,reload,setBoard};
 }

@@ -128,15 +128,16 @@ async def save_profile_package(body: board.ProfilePackage, db: AsyncSession = De
 
 
 class RefreshWeights(board.BoardChange):
+    package_edit: board.PackageEdit | None = None
     expected_final_id: int | None = Field(default=None, gt=0)
 
 
 @router.post("/india/board/refresh")
 async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user)):
-    updated = await board.save_board(db, user.id, body, commit=False)
+    updated = await board.save_board(db, user.id, body, commit=False, package_edit=body.package_edit)
     latest = await storage.latest_final(db, user.id, "india")
     final = None
-    if latest:
+    if latest and updated["enabled"]:
         previous = latest.result_json
         # Serialize with Stage 4 and evidence recovery before reading the pinned outputs.
         w = await workflow(db, user.id, "india", previous["sequence"])
@@ -260,6 +261,9 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         m = await publish_with_screeners(db, user.id, w, body)
     else:
         m = await publish_manifest(db, user.id, w, body)
+        if portfolio == "india":
+            from .rebalance_identity import merge_dual_venues
+            m = await merge_dual_venues(m)
     record=await storage.append(db, w.id, "revision", body.request_key, {"digest": digest(m), "manifest": m})
     out={"id":record.id,"manifest":m,"digest":record.digest}
     await db.commit()
@@ -314,6 +318,8 @@ async def start(portfolio:Portfolio,revision_id:int,card:Card,body:Start,db:Asyn
 
 async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=False):
     owner = user.id
+    if portfolio == "india" and card in (await board.read_board(db, owner)).get("removed", []):
+        raise HTTPException(409, "Add this scorecard to the strategy before starting a new attempt.")
     rev = await owned(db,owner,portfolio,"revision",revision_id,card=card)
     if not rev.manifest["stocks"]:
         raise HTTPException(422,"Resolve the flagged Stage 2 listing identities before scoring")
@@ -983,8 +989,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         from .investor_profiles import VERSION, check_profile
         if body.investor_profile:
             try:
-                packages = (await board.read_board(db, user.id)).get("saved_profiles")
-                check_profile(body.investor_profile, body.weights, packages)
+                current = await board.read_board(db, user.id)
+                check_profile(body.investor_profile, body.weights, current.get("saved_profiles"), current.get("removed", []))
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         cfg.update(formula_version=VERSION, investor_profile=body.investor_profile)

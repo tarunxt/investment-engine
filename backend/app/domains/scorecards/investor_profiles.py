@@ -23,9 +23,25 @@ PRESETS = {f"{risk} / {horizon}": dict(zip(CARDS, mix, strict=True))
 CUSTOM_PREFIX = "Custom / "
 
 
-def check_profile(name, weights, packages=None):
+def remaining_weights(weights, removed):
+    """Redistribute whole basis points, assigning the last points by fractional remainder."""
+    from decimal import Decimal
+    values = {k: Decimal(str(v)) for k, v in weights.items() if k not in removed}
+    if not values:
+        return {}
+    total = sum(values.values())
+    exact = {k: (v / total if total else Decimal(1) / len(values)) * 10000 for k, v in values.items()}
+    points = {k: int(v) for k, v in exact.items()}
+    for k in sorted(values, key=lambda k: (-(exact[k]-points[k]), k))[:10000-sum(points.values())]:
+        points[k] += 1
+    return {k: v / 100 for k, v in points.items()}
+
+
+def check_profile(name, weights, packages=None, removed=()):
     expected = PRESETS.get(name) or (packages or {}).get(name)
-    if expected is None or any(float(weights.get(k, 0)) != v for k, v in expected.items()) or any(
+    if expected and removed:
+        expected = remaining_weights(expected, removed)
+    if not expected or any(float(weights.get(k, 0)) != v for k, v in expected.items()) or any(
         weight and key not in expected for key, weight in weights.items()
     ):
         raise ValueError("The selected investor profile must match its five scorecard weights.")

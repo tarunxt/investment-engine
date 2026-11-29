@@ -39,4 +39,10 @@ async def final_response(db, item, owner, portfolio):
     if any(ref.startswith("custom-") for ref in refs or {}):
         _, library = await read_library(db, owner)
         names = {r["id"]: r["name"] for r in library["custom"]}
-    return {**result, "rows": [{**row, "screeners": row_labels(row, jobs_run, names)} for row in result["rows"]]}
+    from .rebalance_identity import verified_dual_venues
+    groups = {r["listing"]: {"isin": r["isin"], "listings": r["venue_listings"]}
+              for r in result["rows"] if r.get("venue_listings")}
+    # Older manifests can have separate research rows for the held and screened venues.
+    if not groups and any(row.get("exchange") == "BSE" for row in result["rows"]):
+        groups.update(await verified_dual_venues(result["rows"]))
+    return {**result, "dual_venues": groups, "rows": [{**row, "screeners": row_labels(row, jobs_run, names)} for row in result["rows"]]}
