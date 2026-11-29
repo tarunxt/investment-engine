@@ -524,10 +524,12 @@ async def workflow_score_chart(symbol: str = Query(pattern=r"^[A-Z0-9&._-]{1,64}
                                period: Literal["5d", "1m", "3m", "6m", "1y"] = Query(default="3m"), as_of: datetime = Query(),
                                peers: str = Query(default="", max_length=140, pattern=r"^((NSE|BSE):[A-Z0-9&._-]{1,64}(,(NSE|BSE):[A-Z0-9&._-]{1,64})?)?$"),
                                db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user)):
+    from .workflow_score_replay import active_policy
+    current = await active_policy(db, current_user.id)
     from .workflow_score_chart import workflow_chart
     try:
         return await db.run_sync(lambda session: workflow_chart(session, current_user.id, symbol, exchange,
-                                 period, as_of, peers.split(",") if peers else []))
+                                 period, as_of, peers.split(",") if peers else [], current))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -536,22 +538,26 @@ async def workflow_score_chart(symbol: str = Query(pattern=r"^[A-Z0-9&._-]{1,64}
 async def older_workflow_scores(symbol: str = Query(pattern=r"^[A-Z0-9&._-]{1,64}$"), exchange: Literal["NSE", "BSE"] = Query(),
                                 before: datetime = Query(), as_of: datetime = Query(), db: AsyncSession = Depends(get_async_db),
                                 current_user: User = Depends(get_current_user)):
+    from .workflow_score_replay import active_policy
+    current = await active_policy(db, current_user.id)
     from .workflow_final_history import older_workflow_scores as read_scores
     try:
-        return await db.run_sync(lambda session: read_scores(session, current_user.id, symbol, exchange, before, as_of))
+        return await db.run_sync(lambda session: read_scores(session, current_user.id, symbol, exchange, before, as_of, current))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/final-actionables/score-history")
 async def basket_score_history(market: str = Query(pattern="^(india|us)$"), symbols: list[str] = Query(), days: int = Query(default=5, ge=1, le=3650), as_of: datetime | None = Query(default=None), basis: Literal["run", "workflow_final"] = "run", db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user)):
+    from .workflow_score_replay import active_policy
+    current = await active_policy(db, current_user.id) if basis == "workflow_final" and market == "india" else None
     from .basket_score_history import score_history_view
     # Authentication eagerly loads User.profile; timezone is a profile field,
     # not a User attribute. Missing profile context must not silently change it.
     if current_user.profile is None or not current_user.profile.timezone:
         raise HTTPException(422, "A profile timezone is required for historical scores")
     try:
-        return await db.run_sync(lambda session: score_history_view(session, user_id=current_user.id, market=market, symbols=symbols, days=days, as_of=as_of or datetime.now(timezone.utc), timezone_name=current_user.profile.timezone, basis=basis))
+        return await db.run_sync(lambda session: score_history_view(session, user_id=current_user.id, market=market, symbols=symbols, days=days, as_of=as_of or datetime.now(timezone.utc), timezone_name=current_user.profile.timezone, basis=basis, current=current))
     except ValueError as exc: raise HTTPException(422, str(exc)) from exc
 
 

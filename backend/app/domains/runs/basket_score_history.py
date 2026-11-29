@@ -52,7 +52,7 @@ def component_digest(components):
     return digest.hexdigest()
 
 
-def score_history_view(session, *, user_id, market, symbols, days, as_of, timezone_name, basis="run"):
+def score_history_view(session, *, user_id, market, symbols, days, as_of, timezone_name, basis="run", current=None):
     if as_of.tzinfo is None: raise ValueError('An offset-aware as-of timestamp is required')
     if days < 1 or days > 3650: raise ValueError('Choose between 1 and 3650 past days')
     try: ZoneInfo(timezone_name)
@@ -66,7 +66,7 @@ def score_history_view(session, *, user_id, market, symbols, days, as_of, timezo
         from .workflow_final_history import workflow_final_history
         if market != "india":
             raise ValueError("Workflow final allocation history is available for Zerodha")
-        finals, truncated = workflow_final_history(session, user_id, set(symbols), start, end)
+        finals, truncated = workflow_final_history(session, user_id, set(symbols), start, end, current)
         return {"basis": basis, "market": market, "symbols": symbols, "as_of": end.isoformat(),
                 "window_start": start.isoformat(), "timezone": timezone_name, "days": days,
                 "workflow_finals": finals, "observations": [], "truncated": truncated, "notes": []}

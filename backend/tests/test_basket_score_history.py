@@ -240,7 +240,7 @@ def test_three_month_chart_includes_earlier_boundary_day_and_only_recorded_deliv
     db.add(w); db.flush()
     db.add(Stage(workflow_id=w.id, stage="sc1.f.chart", status="completed", created_at=when.replace(tzinfo=None),
                  summary_json={"result":{"policy":{"weights":{"technical":100}},"rows":[{"listing":"NSE:HAL","final":84.02,"scores":{"technical":84.02},"available_weight":100},{"listing":"BSE:HAL","final":75}]}}))
-    position = dict(exchange="BSE", tradingsymbol="HAL", product="CNC", day_buy_quantity=2)
+    position = dict(exchange="BSE", tradingsymbol="HAL", product="CNC", day_buy_quantity=2, day_buy_price=100)
     for owner in (1,2):
         db.add(Snapshot(user_id=owner, snapshot_date=when.date(), captured_at=when,
                day_positions=[position,{**position,"product":"MIS"},{**position,"day_buy_quantity":0}]))
@@ -249,6 +249,47 @@ def test_three_month_chart_includes_earlier_boundary_day_and_only_recorded_deliv
     assert (chart["start"],chart["end"]) == ("2026-08-29","2026-11-29")
     assert [p["score"] for p in chart["scores"]] == [84.02]
     assert chart["scores"][0]["calculation"]["terms"] == [dict(name="technical", score=84.02, weight=100)]
-    assert chart["purchases"] == [dict(date="2026-11-24",listing="BSE:HAL",quantity=2)]
+    assert chart["purchases"] == [dict(date="2026-11-24",listing="BSE:HAL",quantity=2,price=100,amount=200,captured_at=when.isoformat())]
     short=workflow_chart(db,1,"HAL","NSE","5d",end)
     assert short["start"] == "2026-11-25" and not short["scores"] and not short["purchases"]
+
+
+def test_history_chart_and_older_replay_the_same_pinned_values_under_current_weights(db):
+    from app.domains.runs.workflow_final_history import workflow_final_history, older_workflow_scores
+    from app.domains.runs.workflow_score_chart import chart_scores
+    from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+    from app.domains.scorecards.investor_profiles import VERSION
+    from app.domains.scorecards.scoring import ACTION_SCORES
+
+    for model in (Workflow, Stage):
+        model.__table__.create(db.bind)
+    end = datetime.now(timezone.utc) - timedelta(minutes=1)
+    start = end - timedelta(days=5)
+    stamp = end - timedelta(days=2)
+    workflow = Workflow(user_id=1, portfolio="india", sequence=7, label="test")
+    db.add(workflow)
+    db.flush()
+    pair = dict(listing="NSE:HAL", score=100, coverage="Complete", wins=8, ties=0, valid=8, expected=8)
+    attempt = Stage(workflow_id=workflow.id, stage="sc1.a.pair", status="completed",
+                    summary_json={"card":"pairwise", "revision_id":9, "result":{"rows":[pair]}})
+    db.add(attempt)
+    db.flush()
+    saved = {"revision_id":9, "attempts":{"pairwise":attempt.id}, "policy":{"weights":{"pairwise":100}},
+             "rows":[{"listing":"NSE:HAL", "scores":{"pairwise":100}, "final":100}]}
+    db.add(Stage(workflow_id=workflow.id, stage="sc1.f.pinned", status="completed",
+                 created_at=stamp.replace(tzinfo=None), summary_json={"result":saved}))
+    db.commit()
+    config = dict(weights={"rebalance":45,"technical":20,"threats":20,"pairwise":5,"bottom":10},
+                  investor_profile="Moderately aggressive / 3–6 months", formula_version=VERSION, factors={}, actions=ACTION_SCORES)
+    for weight in (5, 25):
+        config["weights"].update(pairwise=weight, rebalance=50-weight)
+        history, _ = workflow_final_history(db,1,{"HAL"},start,end,config)
+        chart = chart_scores(db,1,"HAL","NSE",start,end,config)
+        older = older_workflow_scores(db,1,"HAL","NSE",end-timedelta(hours=1),end,config)
+        assert history == chart == older
+        result = history[0]
+        assert result["score"] == pytest.approx(50 + weight / 3)
+        assert result["calculation"]["divisor"] == weight
+        assert len(result["calculation"]["terms"]) == 5
+        assert result["covered_at"] == stamp.isoformat()
+    assert workflow_final_history(db,1,{"HAL"},start,end)[0][0]["score"] == 100

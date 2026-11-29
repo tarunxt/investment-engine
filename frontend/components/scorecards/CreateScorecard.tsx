@@ -42,6 +42,6 @@ export function CreateScorecard({client,onAssign}:{client:typeof apiService;onAs
     <label className="block text-sm">Additional columns, one per line<textarea name="columns" rows={3} defaultValue="Rationale" className={input}/></label></fieldset>
     {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
     {!models.length&&<p className="text-sm">A configured model is required. <button type="button" className="underline" onClick={()=>setRetry(r=>r+1)}>Refresh models</button></p>}
-    <button className="rounded-lg bg-indigo-700 px-4 py-2 font-semibold text-white">Assign Weightages</button>
+    <button className="rounded-lg bg-indigo-700 px-4 py-2 font-semibold text-white">Add Scorecard</button>
   </form>;
 }

@@ -69,7 +69,7 @@ class BoardChange(BaseModel):
     def check_allocation(self):
         if self.remove and (self.add or self.investor_profile or self.definition):
             raise ValueError("Remove one existing scorecard at a time.")
-        if sum(self.weights.values()) != 100 and not (self.remove and not self.weights):
+        if sum(self.weights.values()) != 100 and not ((self.remove or self.add) and not self.weights):
             raise ValueError("Weights must total exactly 100%")
         if self.definition and self.definition.id != self.add:
             raise ValueError("The definition must match the new scorecard")
@@ -186,6 +186,14 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None):
         if change.add not in INTRO and not change.definition and not any(c["id"] == change.add for c in custom):
             raise HTTPException(422, "Provide the new scorecard definition.")
         enabled.append(change.add)
+        if not change.weights:
+            profile = board.get("investor_profile")
+            base = PRESETS.get(profile) or board.get("saved_profiles", {}).get(profile)
+            if base:
+                change.investor_profile = profile
+                change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed)}
+            else:
+                change.weights = remaining_weights({k: board["weights"].get(k, 0) for k in enabled}, ())
         if change.definition:
             custom.append(change.definition.model_dump())
     if change.investor_profile:

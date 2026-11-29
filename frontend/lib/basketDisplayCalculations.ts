@@ -14,16 +14,16 @@ export type WorkflowCalculation = {
   divisor?: number | null; signed?: number | null; rationale?: number | null; mean_action?: number | null;
   pairwise?: number | null; threat?: number | null;
 };
-export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number };
+export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number | null };
 export type BasketScoreHistory = { basis?: 'workflow_final'; workflow_finals?: WorkflowFinalObservation[]; market: 'india' | 'us'; symbols: string[]; as_of: string; window_start: string; timezone: string; days: number; truncated: boolean; observations: SavedScoreObservation[]; notes: string[] };
 export type DisplayParameters = { maximumStocks: number; days: number; cash: number; normalised: number; valid: boolean };
 export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: 20, days: 5, cash: 5, normalised: 9.5, valid: true });
 export const stockIdentity = (symbol: string, exchange: string) => `${exchange.toUpperCase()}:${symbol.toUpperCase()}`;
 export function workflowFinalMean(history: BasketScoreHistory, symbol: string, exchange: string) {
   const start = Date.parse(history.window_start), end = Date.parse(history.as_of);
-  const rows = (history.basis === 'workflow_final' && history.market === 'india' ? history.workflow_finals ?? [] : []).filter(row =>
+  const rows = (history.basis === 'workflow_final' && history.market === 'india' ? history.workflow_finals ?? [] : []).filter((row): row is WorkflowFinalObservation & {score:number} =>
     row.symbol === symbol && row.exchange === exchange && Number.isSafeInteger(row.sequence) && row.sequence > 0 &&
-    Number.isFinite(row.score) && row.score >= 0 && row.score <= 100 &&
+    typeof row.score === "number" && Number.isFinite(row.score) && row.score >= 0 && row.score <= 100 &&
     Date.parse(row.covered_at) > start && Date.parse(row.covered_at) <= end);
   const sum = rows.reduce((total, row) => total + row.score, 0);
   const complete = !history.truncated && rows.length > 0 && new Set(rows.map(row => row.sequence)).size === rows.length;

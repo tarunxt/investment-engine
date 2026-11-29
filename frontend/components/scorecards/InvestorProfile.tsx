@@ -71,7 +71,7 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply}:Props) {
       </section>
     </div><div className="mt-2 border-slate-200 md:border-l md:pl-4">
       <table className="w-full text-sm"><thead><tr><th className="text-left">Scorecard</th><th className="text-right">Weight</th></tr></thead>
-      <tbody>{(editor || name ? cards : board.enabled).map(id=><tr key={id}><td>{cardLabel(board,id)}</td><td className="text-right">{editor ? <input aria-label={cardLabel(board,id)+" weight (%)"} type="number" min="0" max="100" step="0.01" disabled={busy} value={editor.values[id]} onChange={e=>setEditor({...editor,values:{...editor.values,[id]:e.target.value}})} className="w-20 rounded border px-2 text-right"/> : (weights[id] ?? 0)+"%"}</td></tr>)}</tbody></table>
+      <tbody>{(editor ? cards : Array.from(new Set([...(name ? cards : []), ...board.enabled]))).map(id=><tr key={id}><td>{cardLabel(board,id)}</td><td className="text-right">{editor ? <input aria-label={cardLabel(board,id)+" weight (%)"} type="number" min="0" max="100" step="0.01" disabled={busy} value={editor.values[id]} onChange={e=>setEditor({...editor,values:{...editor.values,[id]:e.target.value}})} className="w-20 rounded border px-2 text-right"/> : (weights[id] ?? 0)+"%"}</td></tr>)}</tbody></table>
       <p className="text-right text-sm font-semibold">Total {editor?(Number.isFinite(total)?total:0):100}%</p></div></div>
     {editor && <div className="mt-3 flex flex-wrap items-center gap-2">
       <label>Package name <input className="rounded border px-2" value={editor.label} maxLength={80} disabled={busy} onChange={e=>setEditor({...editor,label:e.target.value})}/></label>
