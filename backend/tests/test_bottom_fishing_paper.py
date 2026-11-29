@@ -182,6 +182,8 @@ async def test_legacy_queue_runs_all_four_stages_once_and_freezes_review(monkeyp
     async with sessions() as db:
         data = await store.snapshot(db,owner.id)
         assert data["manual"]["status"] == "completed"
+        finished = T.replace(hour=20).isoformat()
+        assert data["manual"]["last_run_at"] == dict(sync=T.isoformat(), screen=finished, score=finished, actionables=finished)
         receipt = data["review"]["state"]["actionables"]
         assert receipt == dict(status="completed", evaluated=1, sized=0, blocked=[])
         record = await store.latest(db, owner.id, store.REVIEW, {})
@@ -201,6 +203,7 @@ async def test_legacy_queue_runs_all_four_stages_once_and_freezes_review(monkeyp
             await store.request_run(http_request,db,owner,store.RunInputs(version=9))
         assert conflict.value.status_code == 409
         again = await store.request_run(http_request,db,owner,store.RunInputs(version=0))
+        assert again["last_run_at"] == data["manual"]["last_run_at"]
         assert again["id"] != request_id
         assert (await store.request_run(http_request,db,owner))["id"] == again["id"]
         assert (await db.scalars(select(ActivityLog).where(ActivityLog.action==store.CYCLE))).all() == []
