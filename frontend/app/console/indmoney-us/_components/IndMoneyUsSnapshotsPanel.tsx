@@ -536,7 +536,7 @@ function ReconciliationTable({ items }: { items: IndMoneyUsReconciliationItem[] 
   );
 }
 
-function MarketIndicesTable({ indices }: { indices: IndMoneyUsMarketIndex[] }) {
+export function MarketIndicesTable({ indices }: { indices: IndMoneyUsMarketIndex[] }) {
   const [sortState, setSortState] = useState<SortState<MarketIndexSortColumn>>(null);
   const sortedIndices = sortItems(indices, sortState, MARKET_INDEX_SORT_ACCESSORS, (index) => index.name);
 

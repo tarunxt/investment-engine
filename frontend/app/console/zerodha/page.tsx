@@ -2,8 +2,12 @@
 
 import { onWorkflowOwnerInvalidated } from '@/lib/workflowOwnerLifetime';
 import { acquireZerodhaLogin } from '@/lib/zerodhaLoginArbitration';
+import { AuthContext } from '@/hooks/useAuth';
+import { BrokerPortfolio } from '../_components/broker/BrokerPortfolio';
+import { indiaPortfolio } from '../_components/broker/portfolio';
+import brokerStyles from '../_components/broker/portfolio.module.css';
 import { BrokerPortfolioTabs } from '@/app/console/_components/BrokerPortfolioTabs';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -127,6 +131,13 @@ function ManualTokenForm({ onConnected }: { onConnected: () => void }) {
 // ─── Main page ───────────────────────────────────────────────────────────────
 
 export default function ZerodhaPage() {
+  const owner = useContext(AuthContext)?.user?.id;
+  return <ZerodhaPortfolioPage key={owner ?? 'session'} />;
+}
+function ZerodhaPortfolioPage() {
+  const selectedDateRef = useRef<string | null>(null);
+  const detailRequest = useRef(0);
+  const syncPending = useRef(false);
   const [status, setStatus] = useState<ZerodhaStatusResponse | null>(null);
   const [loginUrl, setLoginUrl] = useState('');
   const [configured, setConfigured] = useState(true);
@@ -186,9 +197,11 @@ export default function ZerodhaPage() {
     (overview: ZerodhaPortfolioOverviewResponse) => {
       setPortfolioOverview(overview);
 
+      const selectedSnapshotDate = selectedDateRef.current;
       const availableDates = new Set(overview.history.map((snapshot) => snapshot.snapshot_date));
       if (!selectedSnapshotDate || !availableDates.has(selectedSnapshotDate)) {
-        setSelectedSnapshotDate(overview.latest?.snapshot_date ?? null);
+        selectedDateRef.current = overview.latest?.snapshot_date ?? null;
+        setSelectedSnapshotDate(selectedDateRef.current);
         setSelectedSnapshot(overview.latest);
         return;
       }
@@ -197,7 +210,7 @@ export default function ZerodhaPage() {
         setSelectedSnapshot(overview.latest);
       }
     },
-    [selectedSnapshotDate],
+    [],
   );
 
   const fetchPortfolioOverview = useCallback(async () => {
@@ -229,6 +242,7 @@ export default function ZerodhaPage() {
             return;
           }
         }
+        setPortfolioError("Sync requested. A newer saved capture has not arrived yet.");
       } catch (err) {
         setPortfolioError(normalizeError(err));
       } finally {
@@ -239,17 +253,21 @@ export default function ZerodhaPage() {
   );
 
   const handleSyncPortfolio = useCallback(async () => {
+    if (syncPending.current) return;
+    syncPending.current = true;
+    setSyncingPortfolio(true);
     const baselineCapturedAt = portfolioOverview?.latest?.captured_at ?? null;
     setPortfolioError(null);
 
     try {
       await apiService.zerodhaSyncPortfolio();
+      await pollPortfolioOverview(baselineCapturedAt);
     } catch (err) {
       setPortfolioError(normalizeError(err));
-      return;
+    } finally {
+      syncPending.current = false;
+      setSyncingPortfolio(false);
     }
-
-    await pollPortfolioOverview(baselineCapturedAt);
   }, [pollPortfolioOverview, portfolioOverview?.latest?.captured_at]);
 
   const handlePopupConnect = useCallback(() => {
@@ -300,22 +318,28 @@ export default function ZerodhaPage() {
         return;
       }
 
+      const request = ++detailRequest.current;
       setSelectingSnapshot(true);
       setPortfolioError(null);
-      setSelectedSnapshotDate(snapshotDate);
+
 
       try {
         if (portfolioOverview?.latest?.snapshot_date === snapshotDate && portfolioOverview.latest) {
+          selectedDateRef.current = snapshotDate;
+          setSelectedSnapshotDate(snapshotDate);
           setSelectedSnapshot(portfolioOverview.latest);
           return;
         }
 
         const snapshot = await apiService.zerodhaPortfolioSnapshot(snapshotDate);
+        if (request !== detailRequest.current) return;
+        selectedDateRef.current = snapshotDate;
+        setSelectedSnapshotDate(snapshotDate);
         setSelectedSnapshot(snapshot);
       } catch (err) {
-        setPortfolioError(normalizeError(err));
+        if (request === detailRequest.current) setPortfolioError(normalizeError(err));
       } finally {
-        setSelectingSnapshot(false);
+        if (request === detailRequest.current) setSelectingSnapshot(false);
       }
     },
     [portfolioOverview, selectedSnapshot, selectedSnapshotDate],
@@ -350,8 +374,7 @@ export default function ZerodhaPage() {
 
   useEffect(() => {
     const load = async () => {
-      await fetchStatus();
-      await fetchPortfolioOverview();
+      await Promise.all([fetchStatus(), fetchPortfolioOverview()]);
     };
 
     void load();
@@ -394,6 +417,69 @@ export default function ZerodhaPage() {
     );
   }
 
+  const modern = !!selectedSnapshot && process.env.NEXT_PUBLIC_ZERODHA_PORTFOLIO_DESIGN !== "legacy";
+  const connectionDetails = <>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <StatusRevealButton
+            active={showConnectionDetails}
+            label={status?.connected ? 'Show Zerodha connection details' : 'Show Zerodha login status'}
+            onClick={() => setShowConnectionDetails((current) => !current)}
+            className={cn(
+              status?.connected
+                ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50 focus-visible:bg-emerald-50'
+                : 'border-gray-200 text-gray-600 hover:bg-gray-100',
+            )}
+          >
+            {status?.connected ? <CheckCircle2 className="size-4" /> : <LogOut className="size-4" />}
+          </StatusRevealButton>
+          {configured ? (
+            <StatusRevealButton
+              active={showRedirectDetails}
+              label="Show Zerodha redirect URL details"
+              onClick={() => setShowRedirectDetails((current) => !current)}
+              className="border-blue-200 text-blue-700 hover:bg-blue-50 focus-visible:bg-blue-50"
+            >
+              <Link2 className="size-4" />
+            </StatusRevealButton>
+          ) : null}
+        </div>
+
+        {showConnectionDetails ? (
+          <div
+            className={cn(
+              'flex items-center gap-3 border px-4 py-3 text-sm',
+              status?.connected
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-gray-200 bg-gray-50 text-gray-600',
+            )}
+          >
+            {status?.connected ? (
+              <>
+                <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                <div>
+                  <span className="font-medium">Connected to Zerodha</span>
+                  <span className="ml-2 text-xs text-emerald-600">
+                    Session expires {formatTs(status.expires_at)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <LogOut className="size-4 shrink-0 text-gray-400" />
+                <span>Not connected. Saved snapshots remain available; open connection guidance to sign in.</span>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {configured && showRedirectDetails ? (
+          <div className="border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+            Register this redirect URL in your Kite app:{' '}
+            <code className="font-mono text-xs">{`${URLs.frontend}/zerodha/callback`}</code>
+          </div>
+        ) : null}
+
+  </>;
   return (
     <BrokerPortfolioTabs market="zerodha">
       <div className="mx-auto flex flex-col gap-6">
@@ -457,66 +543,7 @@ export default function ZerodhaPage() {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <StatusRevealButton
-            active={showConnectionDetails}
-            label={status?.connected ? 'Show Zerodha connection details' : 'Show Zerodha login status'}
-            onClick={() => setShowConnectionDetails((current) => !current)}
-            className={cn(
-              status?.connected
-                ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50 focus-visible:bg-emerald-50'
-                : 'border-gray-200 text-gray-600 hover:bg-gray-100',
-            )}
-          >
-            {status?.connected ? <CheckCircle2 className="size-4" /> : <LogOut className="size-4" />}
-          </StatusRevealButton>
-          {configured ? (
-            <StatusRevealButton
-              active={showRedirectDetails}
-              label="Show Zerodha redirect URL details"
-              onClick={() => setShowRedirectDetails((current) => !current)}
-              className="border-blue-200 text-blue-700 hover:bg-blue-50 focus-visible:bg-blue-50"
-            >
-              <Link2 className="size-4" />
-            </StatusRevealButton>
-          ) : null}
-        </div>
-
-        {showConnectionDetails ? (
-          <div
-            className={cn(
-              'flex items-center gap-3 border px-4 py-3 text-sm',
-              status?.connected
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-gray-200 bg-gray-50 text-gray-600',
-            )}
-          >
-            {status?.connected ? (
-              <>
-                <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
-                <div>
-                  <span className="font-medium">Connected to Zerodha</span>
-                  <span className="ml-2 text-xs text-emerald-600">
-                    Session expires {formatTs(status.expires_at)}
-                  </span>
-                </div>
-              </>
-            ) : (
-              <>
-                <LogOut className="size-4 shrink-0 text-gray-400" />
-                <span>Not connected. Saved snapshots remain available; open connection guidance to sign in.</span>
-              </>
-            )}
-          </div>
-        ) : null}
-
-        {configured && showRedirectDetails ? (
-          <div className="border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-            Register this redirect URL in your Kite app:{' '}
-            <code className="font-mono text-xs">{`${URLs.frontend}/zerodha/callback`}</code>
-          </div>
-        ) : null}
-
+        {modern ? null : connectionDetails}
         {!status?.connected && (
           <details className="border border-gray-200 bg-white">
             <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950">
@@ -558,6 +585,11 @@ export default function ZerodhaPage() {
               <p className="mt-1">{portfolioError}</p>
               <p className="mt-1">Saved data could not be loaded. This does not mean it was erased.</p>
             </div>
+          ) : modern && selectedSnapshot ? (
+            <BrokerPortfolio p={indiaPortfolio(selectedSnapshot,portfolioOverview?.history ?? [],portfolioOverview?.latest?.captured_at === selectedSnapshot.captured_at)}
+              selecting={selectingSnapshot} select={handleSelectSnapshot} error={portfolioError}
+              actions={<button className={brokerStyles.primary} disabled={!status?.connected || syncingPortfolio} onClick={handleSyncPortfolio}>{syncingPortfolio ? 'Syncing portfolio…' : 'Sync portfolio'}</button>}
+              sourceDetails={<section className={brokerStyles.card}><h3>Kite connection</h3><p>{status?.connected ? 'Connected' : 'Disconnected'}</p>{connectionDetails}</section>} />
           ) : (
             <PortfolioSnapshotsPanel
               connected={Boolean(status?.connected)}

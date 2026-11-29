@@ -133,10 +133,11 @@ export function pieces(
   basis: Basis,
   cash: boolean,
   fx: number | null,
+  nativeCurrency = false,
 ): { items: Piece[]; error: string | null } {
   if (!snap?.snapshot || !snap.complete || !snap.rows)
     return { items: [], error: "Complete broker snapshot unavailable" };
-  const rate = snap.market === "india" ? 1 : fx;
+  const rate = nativeCurrency || snap.market === "india" ? 1 : fx;
   if (!known(rate) || rate <= 0)
     return { items: [], error: "USD/INR unavailable" };
   const items: Piece[] = [];

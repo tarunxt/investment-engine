@@ -1,5 +1,6 @@
 "use client";
 
+import { usePortfolioValues } from "@/hooks/usePortfolioValues";
 import dynamic from "next/dynamic";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -145,7 +146,7 @@ function Board({
   const hasDistributions =
     process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS !== "false" &&
     (sources.includes("zerodha") || sources.includes("indmoney"));
-  const [showNumbers, setShowNumbers] = useState(true);
+  const [showNumbers, setShowNumbers] = usePortfolioValues();
   const inFlight = useRef(new Set<Source | "fx">());
   const mounted = useRef(false);
   const needsFx = sources.some((source) => source !== "zerodha");

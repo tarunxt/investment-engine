@@ -2,7 +2,10 @@
 
 import { formatPortfolioTimestamp } from "@/lib/portfolioTimestamp";
 
-import { useState } from 'react';
+import { BrokerPortfolio } from '../../_components/broker/BrokerPortfolio';
+import { usPortfolio } from '../../_components/broker/portfolio';
+import brokerStyles from '../../_components/broker/portfolio.module.css';
+import { useEffect, useState } from 'react';
 import { LastPasteDialog } from './LastPasteDialog';
 import { Eye, Loader2, RefreshCw } from 'lucide-react';
 
@@ -15,7 +18,7 @@ import type {
   IndMoneyUsPortfolioSnapshotDetail,
 } from '@/types/api';
 import { IndMoneyUsPasteCard } from './IndMoneyUsPasteCard';
-import { IndMoneyUsSnapshotsPanel } from './IndMoneyUsSnapshotsPanel';
+import { IndMoneyUsSnapshotsPanel, MarketIndicesTable } from './IndMoneyUsSnapshotsPanel';
 
 const views = [
   { value: 'saved', label: 'Saved US snapshot' },
@@ -42,8 +45,30 @@ export function IndMoneyUsSnapshotWorkspace({
 
   const [showLastPaste, setShowLastPaste] = useState(false);
 
+  useEffect(() => {
+    const update = () => setView(window.location.hash === '#us-snapshot-panel-paste' ? 'paste' : 'saved');
+    update(); window.addEventListener('hashchange',update); return () => window.removeEventListener('hashchange',update);
+  }, []);
+  function switchView(next: string) {
+    setView(next);
+    window.location.hash = next === 'paste' ? '#us-snapshot-panel-paste' : '#us-snapshot-panel-saved';
+  }
+  async function save(payload: IndMoneyUsPortfolioSnapshotCreateRequest) {
+    await onCreateSnapshot(payload); switchView('saved');
+  }
+  if (process.env.NEXT_PUBLIC_US_PORTFOLIO_DESIGN !== 'legacy' && selectedSnapshot) {
+    return <div className="min-w-0 space-y-3">
+      <header><h1 className="text-xl font-semibold">INDmoney US portfolio</h1><p className="text-sm text-muted-foreground">Manual snapshot · Holdings parse status: {selectedSnapshot.parse_status}</p></header>
+      {view==='paste' ? <section id="us-snapshot-panel-paste"><button onClick={()=>switchView('saved')}>‹ Saved US snapshot</button>
+        <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save}/></section> :
+      <section id="us-snapshot-panel-saved"><BrokerPortfolio p={usPortfolio(selectedSnapshot,overview?.history??[],overview?.latest?.id===selectedSnapshot.id)}
+        error={loadError} select={key=>onSelectSnapshot(Number(key))} selecting={selecting||loading||saving}
+        actions={<><button className={brokerStyles.primary} onClick={()=>switchView('paste')}>Paste snapshot</button><button disabled={loading||selecting||saving} onClick={()=>void onRefresh()}>{loading?'Refreshing…':'Refresh displayed data'}</button></>}
+        sourceDetails={<><section className={brokerStyles.card}><h3>Saved source</h3><p>Refresh displayed data reloads saved records. Save a paste to capture new holdings.</p><button onClick={()=>setShowLastPaste(true)}>View last pasted snapshot</button>{showLastPaste&&<LastPasteDialog onClose={()=>setShowLastPaste(false)}/>}</section><MarketIndicesTable indices={selectedSnapshot.market_indices}/></>}/></section>}
+    </div>;
+  }
   return (
-    <Tabs value={view} onValueChange={setView} className="mx-auto min-w-0 flex-col gap-3">
+    <Tabs value={view} onValueChange={switchView} className="mx-auto min-w-0 flex-col gap-3">
       <TabsList aria-label="US snapshot views" className="h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
         {views.map((item) => (
           <div key={item.value} className="inline-flex items-stretch rounded-md bg-purple-50">
@@ -104,7 +129,7 @@ export function IndMoneyUsSnapshotWorkspace({
           <IndMoneyUsSnapshotsPanel overview={overview} selectedSnapshot={selectedSnapshot} selectedSnapshotId={selectedSnapshotId} loading={loading} selecting={selecting} error={null} onSelectSnapshot={onSelectSnapshot} />
         </TabsContent>
         <TabsContent value="paste" forceMount hidden={view !== 'paste'} id="us-snapshot-panel-paste" aria-labelledby="us-snapshot-tab-paste">
-          <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={onCreateSnapshot} />
+          <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save} />
         </TabsContent>
 
       </div>
