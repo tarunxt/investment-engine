@@ -92,3 +92,31 @@ def test_dashboard_preferences_are_typed_and_available_in_recovery():
     assert not valid("edition","2026-11-31")
     assert recovery_http_allowed("PUT","/dashboard/preferences")
     assert not recovery_http_allowed("DELETE","/dashboard/preferences")
+
+
+def test_action_query_reuses_asyncpg_parameters_for_distinct_ordering():
+    import asyncio
+    import re
+    import app.models  # Register all ORM relationships before compiling the query.
+    from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
+    from app.domains.dashboard.distributions import published_actions
+
+    class Capture:
+        def __init__(self):
+            self.statements = []
+
+        async def execute(self, query):
+            self.statements.append(str(query.compile(dialect=PGDialect_asyncpg())))
+            return self
+
+        def all(self):
+            return []
+
+    capture = Capture()
+    asyncio.run(published_actions(capture, 1, "india", ["NSE:TEST"]))
+    sql = capture.statements[0]
+    # Separate expressions with the same JSON key compile to different bind
+    # positions. A literalized query cannot reproduce this production error.
+    distinct, ordering = sql.split(" ORDER BY ")
+    pattern = r"\(items\.value ->> (\$\d+::TEXT)\) IS NOT NULL"
+    assert re.search(pattern, distinct)[1] == re.search(pattern, ordering)[1]

@@ -10,6 +10,7 @@ from typing import Literal
 from redis.exceptions import RedisError
 from sqlalchemy import column, func, select, true
 from sqlalchemy.dialects.postgresql import JSON
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.domains.dashboard.models import DashboardPortfolioDailySnapshot
 from app.domains.indmoney_us.alpaca_quotes import read_verified_listings
@@ -85,11 +86,14 @@ async def published_actions(db, owner, market, listings):
     )
     fields = rows.c.value
     key = fields["listing"].astext
+    action = fields["action"].astext
+    # PostgreSQL compares the actual bind positions for DISTINCT ON and ORDER BY.
+    tagged = action.is_not(None)
     query = (
         select(
             key.label("listing"),
             fields["final"].astext,
-            fields["action"].astext,
+            action,
             fields["status"].astext,
             stage.created_at,
             stage.id,
@@ -104,8 +108,8 @@ async def published_actions(db, owner, market, listings):
             stage.status.in_(("completed","partial","unassessed")),
             key.in_(listings),
         )
-        .distinct(key, fields["action"].astext.is_not(None))
-        .order_by(key, fields["action"].astext.is_not(None), stage.created_at.desc(), stage.id.desc())
+        .distinct(key, tagged)
+        .order_by(key, tagged, stage.created_at.desc(), stage.id.desc())
     )
     result = {}
     for listing, score, action, status, stamp, record_id in (
@@ -253,7 +257,15 @@ async def load_distribution(db, owner, market):
     def action_key(row):
         return facts.get(row["listing"], {}).get("listing") or row["listing"]
 
-    actions = await published_actions(db, owner, market, [action_key(r) for r in rows])
+    actions = {}
+    action_state = "ready"
+    if rows:
+        try:
+            async with db.begin_nested():
+                actions = await published_actions(db, owner, market, [action_key(r) for r in rows])
+        except SQLAlchemyError:
+            log.exception("Dashboard action history unavailable")
+            action_state = "unavailable"
     for row in rows:
         row["facts"] = facts.get(row["listing"], {})
         row["signal"] = actions.get(action_key(row))
@@ -266,6 +278,7 @@ async def load_distribution(db, owner, market):
         cash_at=cash_at,
         complete=complete,
         evidence_state=state,
+        action_state=action_state,
         enriched_at=updated_at,
         history=history,
         fx_history=fx_history,

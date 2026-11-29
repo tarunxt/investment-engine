@@ -198,6 +198,11 @@ export function BrokerDistributions({
           </p>
           <div className={s.grid}>
             {families.map((f) => {
+              const error =
+                classified.error ||
+                (f === "action" && match.action_state === "unavailable"
+                  ? "Action history temporarily unavailable."
+                  : null);
               const groups = breakdown(
                 f,
                 classified.items,
@@ -214,11 +219,11 @@ export function BrokerDistributions({
                     title={titles[f]}
                     family={f}
                     slices={groups}
-                    error={classified.error}
+                    error={error}
                   />
                   <small>
                     Classified holdings value ·{" "}
-                    {classified.error || base <= 0
+                    {error || base <= 0
                       ? "—"
                       : percentage(((base - missing) * 100) / base)}
                   </small>
