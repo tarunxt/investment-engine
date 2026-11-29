@@ -1,0 +1,114 @@
+// Equity delivery estimate in paise. Standard resident tariff: https://zerodha.com/charges
+export function deliveryCostPaise(listing: string, trade: number) {
+  if (trade === 0) return 0;
+  const turnover = Math.abs(trade);
+  const exchangeRate = listing.startsWith("BSE:") ? 0.0000375 : 0.0000307;
+  const stt = 0.001, sebi = 0.000001, stamp = trade > 0 ? 0.00015 : 0;
+  // Budget a DP debit per sale listing (conservative for a dual-listed ISIN).
+  return Math.ceil(turnover * (stt + stamp + (exchangeRate + sebi) * 1.18)) + (trade < 0 ? 1534 : 0);
+}
+
+type Position = {
+  key: string; issuer: string; holding: number; price: number; budget: number; shares: number;
+};
+type Totals = { cash: number; fees: number; buys: number };
+export type CashPlan = { cash: number; fees: number; reason: string; quantities: Map<string, number> };
+
+// Inputs and cash constraints are integer paise. Tracking error is the sum of
+// squared rupee deviations, equivalent to squared weight errors at fixed NAV.
+export function planZerodhaCash(rows: Position[], assets: number, margin: number, cashPct: number, capPct: number): CashPlan | null {
+  if (![assets, margin].every(Number.isSafeInteger) || assets <= 0 || ![cashPct, capPct].every(p => Number.isFinite(p) && p >= 0 && p <= 100)) return null;
+  const minimum = Math.ceil(assets * cashPct / 100 - 1e-7);
+  const upper = Math.min(assets, minimum + Math.floor(assets * 0.0025));
+  const cap = Math.floor(assets * capPct / 100 + 1e-7);
+  const totals: Totals = { cash: margin, fees: 0, buys: 0 };
+  const quantities = new Map<string, number>();
+  const exposures = new Map<string, number>();
+  function trade(row: Position, q: number) {
+    const gross = (q - row.holding) * row.price;
+    const fees = deliveryCostPaise(row.key, gross);
+    return { cash: -gross - fees, fees, buys: Math.max(0, gross) };
+  }
+  const feasible = (cash: number, buys: number) =>
+    cash >= minimum && (buys === 0 || cash >= Math.max(5000, Math.ceil(buys * 0.01)));
+  for (const r of rows) {
+    if (![r.price,r.budget,r.shares,r.holding].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        (r.price === 0 && (r.budget || r.shares || r.holding)) || quantities.has(r.key)) return null;
+    const t = trade(r, r.shares);
+    totals.cash += t.cash; totals.fees += t.fees; totals.buys += t.buys;
+    quantities.set(r.key, r.shares);
+    exposures.set(r.issuer, (exposures.get(r.issuer) ?? 0) + r.price * r.shares);
+  }
+  if (![totals.cash,totals.fees,totals.buys].every(Number.isSafeInteger)) return null;
+  // When even all floors exceed funding, scale only proposed purchases down.
+  // Preserve sale quantities and then reconsider one marginal share per buy.
+  if (!feasible(totals.cash, totals.buys)) {
+    const buys = rows.filter(r => r.shares > r.holding);
+    const scaled = (factor: number, apply: boolean) => {
+      const trial = {...totals};
+      for (const r of buys) {
+        const q = r.holding + Math.floor((r.shares - r.holding) * factor);
+        const before = trade(r, r.shares), after = trade(r, q);
+        trial.cash += after.cash - before.cash;
+        trial.buys += after.buys - before.buys;
+        trial.fees += after.fees - before.fees;
+        if (apply) {
+          quantities.set(r.key, q);
+          exposures.set(r.issuer, exposures.get(r.issuer)! - (r.shares - q) * r.price);
+        }
+      }
+      return trial;
+    };
+    const zero = scaled(0, false);
+    if (!feasible(zero.cash, zero.buys)) return null;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 52; i++) {
+      const mid = (lo + hi) / 2, trial = scaled(mid, false);
+      if (feasible(trial.cash, trial.buys)) lo = mid; else hi = mid;
+    }
+    Object.assign(totals, scaled(lo, true));
+  }
+  const candidates = rows.flatMap(r => {
+    const q = quantities.get(r.key)!;
+    if (q * r.price >= r.budget || r.price <= 0 || exposures.get(r.issuer)! + r.price > cap) return [];
+    const before = trade(r, q), after = trade(r, q + 1);
+    const gap = r.budget - q * r.price;
+    return [{r, cash: before.cash - after.cash, fees: after.fees - before.fees,
+      buys: after.buys - before.buys, error: r.price * (r.price - 2 * gap)}];
+  }).sort((a,b) => a.error - b.error || a.r.key.localeCompare(b.r.key));
+  // Search nearest-tracking combinations first. Bound work for unusually large user-defined baskets.
+  const savings = Array(candidates.length + 1).fill(0) as number[];
+  const improvement = [...savings];
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    savings[i] = savings[i+1] + Math.max(0, candidates[i].cash);
+    improvement[i] = improvement[i+1] + Math.min(0, candidates[i].error);
+  }
+  let best = {...totals, error: 0}, picked: number[] = [], visits = 0;
+  const path: number[] = [];
+  const excess = (cash: number) => Math.max(0, cash - upper);
+  const search = (i: number, cash: number, buys: number, fees: number, error: number) => {
+    if (++visits > 250000 || !feasible(cash, buys)) return;
+    const gap = excess(cash), bestGap = excess(best.cash);
+    if (gap < bestGap || gap === bestGap && (error < best.error || error === best.error && fees < best.fees)) {
+      best = {cash, buys, fees, error}; picked = [...path];
+    }
+    if (i === candidates.length || excess(cash - savings[i]) > excess(best.cash) ||
+        (excess(cash - savings[i]) === excess(best.cash) && error + improvement[i] >= best.error)) return;
+    const c = candidates[i], used = exposures.get(c.r.issuer)!;
+    if (used + c.r.price <= cap) {
+      path.push(i); exposures.set(c.r.issuer, used + c.r.price);
+      search(i+1, cash-c.cash, buys+c.buys, fees+c.fees, error+c.error);
+      path.pop(); exposures.set(c.r.issuer, used);
+    }
+    search(i+1, cash, buys, fees, error);
+  };
+  search(0, totals.cash, totals.buys, totals.fees, 0);
+  for (const i of picked) {
+    const {key} = candidates[i].r;
+    quantities.set(key, quantities.get(key)! + 1);
+  }
+  const reason = best.cash <= upper ? "Within the preferred cash range." : visits > 250000
+    ? "The bounded whole-share search retained the best feasible basket it found."
+    : "Additional eligible whole shares within the target allocations, issuer caps and buying power could not reach the preferred range.";
+  return {quantities, cash: best.cash / 100, fees: best.fees / 100, reason};
+}

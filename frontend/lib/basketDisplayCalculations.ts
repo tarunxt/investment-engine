@@ -1,3 +1,4 @@
+import { planZerodhaCash, type CashPlan } from "./zerodhaCashAllocation.ts";
 /** Versioned allocation interpretation only. Raw formula arithmetic and frozen snapshots are unchanged. */
 export const ALLOCATION_SCORE_POLICY = 'score-matrix-raw-effective-v2' as const;
 export function allocationScoreContract(rawScore: number | null | undefined) {
@@ -276,7 +277,7 @@ type IndiaVenueTarget = {
 };
 
 // Rank the equity once. Keep existing positions first and route new shares to one venue.
-export function allocateIndiaEquities(listings: IndiaAllocationListing[], parameters: DisplayParameters, assets: number | null) {
+export function allocateIndiaEquities(listings: IndiaAllocationListing[], parameters: DisplayParameters, assets: number | null, availableMargin?: number | null) {
   const groups = new Map<string, IndiaAllocationListing[]>();
   const venues = new Map<string, IndiaVenueTarget>();
   for (const row of listings) {
@@ -323,8 +324,25 @@ export function allocateIndiaEquities(listings: IndiaAllocationListing[], parame
         price: row.price, budgetPaise: budget === null ? null : amounts[i], reason: weight > 0 && shares === null ? "Verified prices and quantities required at each venue" : reason});
     });
   }
+  // Unversioned callers replay legacy floor-sized valuation captures. Live previews
+  // pass the snapshot cash explicitly, including null when funding is unavailable.
+  let cashPlan: CashPlan | null = null;
+  if (availableMargin !== undefined) {
+    const positions = listings.flatMap(row => {
+      const venue = venues.get(row.key);
+      if (!venue || venue.shares == null || venue.issuerScore == null || row.holding == null ||
+          (venue.budgetPaise == null && (venue.weight > 0 || row.holding > 0))) return [];
+      return [{key: row.key, issuer: venue.issuer, holding: row.holding, shares: venue.shares,
+        price: Math.round((row.price ?? 0) * 100), budget: venue.budgetPaise ?? 0}];
+    });
+    if (assets != null && availableMargin != null && positions.length === listings.length && positions.length) {
+      cashPlan = planZerodhaCash(positions, Math.round(assets * 100), Math.round(availableMargin * 100),
+        parameters.cash, parameters.normalised);
+    }
+    for (const [key, venue] of venues) venue.shares = cashPlan?.quantities.get(key) ?? null;
+  }
   return {
-    venues, denominator: allocation.denominator,
+    venues, cashPlan, denominator: allocation.denominator,
     ranks: new Map(allocation.ranked.map((row, i) => [row.key, i + 1])),
     cutoff: allocation.selected.at(-1) ?? null,
   };
