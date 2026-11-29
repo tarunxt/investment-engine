@@ -1,4 +1,5 @@
 "use client";
+import { StageStatusIcon, getStageLedgerTone, stageTileBorder, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
 import { useState } from "react";
 import { libraryPath, type Board } from "@/lib/scorecardBoard";
@@ -18,8 +19,13 @@ export function CustomBoardTiles({board,issue,reload,client,status,selectable,se
   return <>{board.custom.map(d=>{
     const last=board.latest?.[d.id];
     const stageHref=libraryPath+"/"+d.id;
-    return <article key={d.id} className="mb-3 space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
-      <WorkflowTileHeader title={d.name} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
+    const value = status[d.id] ?? last?.status;
+    const recorded = value?.split(" · ")[0].toLowerCase();
+    const info: StageInfo = {state:recorded === "processing" || recorded === "running" ? "running"
+      : recorded === "queued" || recorded === "pending" ? "queued" : recorded === "completed" || recorded === "partial" ? "completed"
+      : value ? "failed" : "idle", runStatus:recorded, error:value};
+    return <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
+      <WorkflowTileHeader title={d.name} status={value && <StageStatusIcon info={info}/>} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
       <p>{d.summary}</p><p>{board.weights[d.id]}% weight · {status[d.id] ?? last?.status ?? "Ready for first run"}</p>
       {selectable&&<label className="block"><input type="checkbox" checked={selected.includes(d.id)} onChange={()=>toggle(d.id)}/> Select for next run</label>}
       {last&&<button type="button" className="text-indigo-700 underline" onClick={async()=>{

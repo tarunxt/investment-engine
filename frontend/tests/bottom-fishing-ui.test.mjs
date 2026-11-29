@@ -112,7 +112,7 @@ try {
   assert.equal(await tile("Bottom Fishing Screen").getByText("Error",{exact:true}).count(),0);
   await page.goto(root+"?failed-sync");
   await assertTileError("Sync Kite portfolio",["Connect Kite and retry.","Run #51"],"Previous review failed.");
-  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"failed");
+  assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"failed · Access denied");
   assert.equal(await syncTile.getByRole("definition").first().innerText(),"—");
   assert.match(await syncTile.getByRole("definition").nth(1).innerText(),/06:30:00/);
   await page.goto(root+"?no-saved-sync");
@@ -123,7 +123,7 @@ try {
     await page.goto(root+"?stage4-"+outcome);
     const tile = page.getByRole("article").filter({hasText:"Bottom Fishing Actionables"});
     const partial = outcome === "missing";
-    await tile.getByRole("img",{name:partial?"partial":"completed",exact:true}).waitFor();
+    await tile.getByRole("img",{name:partial?"partial · Price history incomplete":"completed",exact:true}).waitFor();
     await tile.getByText((partial?"Partial":"Completed")+" · 9 evaluated · 0 sized",{exact:true}).waitFor();
     await tile.getByText("Screener coverage partial · 1,879 awaiting evidence").waitFor();
     if (partial) {

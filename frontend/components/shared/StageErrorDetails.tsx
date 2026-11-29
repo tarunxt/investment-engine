@@ -21,7 +21,7 @@ export function StageErrorDetails({ stageLabel, info, row }: {
   return <>
     <button type="button" aria-label={`Show error details for ${stageLabel}`} aria-haspopup="dialog"
       aria-expanded={open} aria-controls={open ? `${titleId}-dialog` : undefined}
-      className="pointer-events-auto relative z-20 inline-flex size-6 items-center justify-center rounded-full align-middle text-red-600 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+      className="pointer-events-auto relative z-20 inline-flex size-6 items-center justify-center rounded-full align-middle text-slate-600 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
       onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(true); }}>
       <AlertCircle aria-hidden="true" className="size-4" />
     </button>
@@ -41,8 +41,8 @@ export function StageErrorDetails({ stageLabel, info, row }: {
           const bounds = event.currentTarget.getBoundingClientRect();
           if (event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) dialog.current?.close();
         }}
-        className="pointer-events-auto fixed inset-0 m-auto max-h-[70vh] w-[calc(100vw-2rem)] max-w-md overflow-auto rounded-xl border border-red-200 bg-white p-0 text-left text-sm text-slate-700 shadow-2xl backdrop:bg-slate-950/40">
-        <div className="sticky top-0 flex items-start justify-between gap-3 border-b border-red-100 bg-red-50 px-4 py-3">
+        className="pointer-events-auto fixed inset-0 m-auto max-h-[70vh] w-[calc(100vw-2rem)] max-w-md overflow-auto rounded-xl border border-slate-200 bg-white p-0 text-left text-sm text-slate-700 shadow-2xl backdrop:bg-slate-950/40">
+        <div className="sticky top-0 flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3">
           <div>
             <h2 id={titleId} className="font-semibold text-slate-950">{stageLabel} · Error details</h2>
             <p className="mt-1 text-xs text-slate-600">Status: {info.runStatus || info.state}
@@ -51,7 +51,7 @@ export function StageErrorDetails({ stageLabel, info, row }: {
             </p>
           </div>
           <button type="button" aria-label="Close error details" onClick={() => dialog.current?.close()}
-            className="shrink-0 rounded-full p-1 text-slate-600 hover:bg-red-100 focus-visible:ring-2 focus-visible:ring-red-500"><X aria-hidden="true" className="size-4" /></button>
+            className="shrink-0 rounded-full p-1 text-slate-600 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-500"><X aria-hidden="true" className="size-4" /></button>
         </div>
         <div className="space-y-3 p-4">
           <p id={descriptionId} className="whitespace-pre-wrap break-words">{row.detail}</p>

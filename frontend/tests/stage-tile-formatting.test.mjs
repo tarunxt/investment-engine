@@ -13,7 +13,7 @@ function load(relative, names=[], bindings={}) {
 }
 const date=load('../lib/datetime.ts');
 const workflowPath='../components/shared/WorkflowStageTile.tsx';
-const ui=load(workflowPath,['stageErrorRows','getStageOutcome','hasStagePartialOutput','stageTileBorder','formatLlmCompletion','formatRecommendedStockProgress','getLlmStageTileRows','getActionablesStageTileRows','getIdleStageRows','LLM_STAGE_TILE_KEYS','formatBriefTileError','getStageTileError','getTileErrorDetail','isSheetExportError','isInsufficientBalanceError'],{technicalReason:load('../lib/technicalReason.ts').technicalReason,formatCompactStageTime:date.formatCompactStageTime,formatDuration:()=>null,formatRebalanceCost:load('../lib/rebalanceCost.ts').formatRebalanceCost});
+const ui=load(workflowPath,['stageErrorRows','getStageOutcome','hasStagePartialOutput','stageTileBorder','formatLlmCompletion','formatRecommendedStockProgress','getLlmStageTileRows','getActionablesStageTileRows','getIdleStageRows','LLM_STAGE_TILE_KEYS','formatBriefTileError','getStageTileError','getTileErrorDetail','isSheetExportError','isInsufficientBalanceError'],{...load('../lib/stageDiagnostic.ts'),technicalReason:load('../lib/technicalReason.ts').technicalReason,formatCompactStageTime:date.formatCompactStageTime,formatDuration:()=>null,formatRebalanceCost:load('../lib/rebalanceCost.ts').formatRebalanceCost});
 
 test('Kite board shows synced holdings and the shared Rebalance count alongside independent score coverage', () => {
   const cards = load('../lib/independentScorecards.ts', ['cards','isCard']);
@@ -107,11 +107,11 @@ test('every stage combines partial and error details in a single concise Error r
     assert.equal(errors[0].detail, info.error+'\n\n'+info.partialNotice);
     assert.deepEqual(errors[0].errorDetails,info.errorDetails); assert.deepEqual(info,before);
     const partial=ui.getStageTileError({state:'completed',partialNotice:'LLM output is partially used: long original explanation.'});
-    assert.equal(partial.value,'LLM output partial'); assert.match(partial.detail,/long original explanation/);
+    assert.equal(partial.value,'Partial output · cause unrecorded'); assert.match(partial.detail,/long original explanation/);
   }
   assert.equal(ui.getStageTileError({state:'idle'}).value,'-');
   assert.equal(ui.getStageTileError({state:'completed',error:'None'}).value,'-');
-  assert.equal(ui.getStageTileError({state:'completed',runStatus:'partial'}).value,'LLM output partial');
+  assert.equal(ui.getStageTileError({state:'completed',runStatus:'partial'}).value,'Partial output · cause unrecorded');
   assert.match(ui.getStageTileError({state:'failed',errorDetails:[{message:'only diagnostic'}]}).detail,/only diagnostic/);
   for (const message of ['quota exceeded','Insufficient balance','authentication failed','invalid output contract','cancelled','unclassified failure']) {
     const words=ui.formatBriefTileError(message).split(/\s+/);assert.ok(words.length>=2&&words.length<=3,message);
@@ -164,7 +164,7 @@ test('running, partial and clean tiles have distinct presentation', () => {
   assert.equal(rows['Cost incurred'],'Awaiting token usage · still running');
   assert.ok(rows['LLMs Used']);
   assert.equal(ui.stageTileBorder(running,'normal'),'normal');
-  assert.match(ui.stageTileBorder({...running,state:'completed'},'normal'),/border-red-500/);
+  assert.match(ui.stageTileBorder({...running,state:'completed'},'normal'),/border-l-slate-400/);
   assert.equal(ui.formatRecommendedStockProgress({recommendedStocks:28,commonStocks:11}),'28 (11 common)');
   for (const stage of ['sync','swing','technical','rebalance','threats','pairwise','actionables']) {
     assert.equal(ui.getIdleStageRows(stage,{state:'completed'},0).some(row => row.label==='Error'),false);
@@ -214,7 +214,7 @@ test('Technical coverage distinguishes successful annotations, unique prices, bu
   assert.equal(rows['Stocks recommended (Rebalance)'],undefined);
   assert.equal(rows['Stage 4 used'],undefined);
   assert.equal(rows['Bullish Technical scores'],'6 · complete score >55');
-  assert.equal(rows['Evidence status'],'Recovering evidence');
+  assert.equal(rows['Evidence status'],'Evidence retry scheduled');
   assert.equal(rows['Error'],undefined);
   info.published.technical_counts.complete=33;
   assert.equal(ui.getIdleStageRows('technical',info,0).some(row=>row.detail),false);
@@ -249,4 +249,28 @@ test("Pairwise progress names batches separately and a running tile reports the 
   assert.match(rows["Model batches"],/2\/15/);
   assert.equal(rows["Model coverage"],"15 jobs · 1 distinct model");
   assert.match(rows["Cost incurred"],/₹2\.32.*still running/);
+});
+
+
+test('cause borders distinguish saved coverage, handoff, terminal failure and recovery', () => {
+  const {stageDiagnostic}=load('../lib/stageDiagnostic.ts');
+  const diagnose=info=>stageDiagnostic(info,ui.getStageOutcome(info));
+  for(const [info, family, label] of [
+    [{published:{run_id:591,expected:85,counts:{assessed:51,complete:1,unassessed:34},leading_factor:'fundamentals-short'}},'evidence','Fundamentals missing'],
+    [{threatCounts:{expected:85,scored:1,complete:0,status:'partial'}},'evidence','Risk coverage low'],
+    [{finalSummary:{assessed:85,complete:0,rebalance_output:null}},'dependency','Rebalance input missing'],
+    [{runStatus:'partial',error:'Partial output · row_width: expected 29 cells'},'validation','Rows rejected'],
+    [{state:'failed',error:'No verified all-in INR ceiling; dispatch declined'},'failure','Spend limit blocked dispatch'],
+    [{state:'running',runStatus:'confirming execution'},'recovery','Confirming execution'],
+    [{runStatus:'cancelled'},'neutral','Cancelled'],
+    [{runStatus:'partial'},'neutral','Partial output · cause unrecorded'],
+  ]) {
+    const cause=diagnose({state:'completed',...info});
+    assert.equal(cause?.family,family);
+    assert.equal(cause?.label,label);
+  }
+  for(const info of [
+    {state:'completed',recommendedStocks:0,finalSummary:{assessed:85,complete:85}},
+    {state:'completed',failedLlms:1,published:{run_id:1,covered:340,expected:340,pair_counts:{judged:340,expected:340,errors:0}}},
+  ]) assert.equal(diagnose(info),null);
 });

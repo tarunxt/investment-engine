@@ -54,7 +54,7 @@ function AssignedTiles({ owner, strategy, sequence, active: workflowActive, wait
     const card = library.screeners.find(item => item.id === id);
     if (!card) return null;
     const output = outputs[id];
-    const info = waitingState ? { state: waitingState } : output ? screenInfo(output.status)
+    const info = waitingState ? { state: waitingState } : output ? { ...screenInfo(output.status), error:output.error }
       : workflowActive ? { state: "queued" as const } : null;
     const detail = waitingState ? null : readFailed ? "Couldn’t refresh screener status."
       : output ? [output.status, output.count != null ? output.count + " matches" : null, output.error].filter(Boolean).join(" · ")
