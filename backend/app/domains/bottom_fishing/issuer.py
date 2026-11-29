@@ -1,10 +1,13 @@
 """Consolidated company observations shared by the screen and the scorecard."""
+import asyncio
 import json
 import math
 from datetime import datetime
 from urllib.parse import quote
 
+import httpx
 from lxml import html
+from .score_financials import score_financials
 from . import screen_ratios
 from .column_facts import statement_columns
 from app.domains.scorecards.research import INDIA, download
@@ -21,54 +24,6 @@ def financials(data, symbol):
     root = html.fromstring(data)
     verify_issuer(root,symbol)
     return score_financials(root)
-
-
-def score_financials(root):
-    def series(section, label):
-        tables = root.xpath(f'//section[@id="{section}"]//table')
-        if not tables:
-            return {}
-        dates = [c.text_content().strip() for c in tables[0].xpath('.//thead/tr[last()]/th')][1:]
-        for row in tables[0].xpath('.//tbody/tr'):
-            cells = row.xpath('./td')
-            if not cells or ' '.join(cells[0].text_content().replace('+','').split()) != label:
-                continue
-            values = {}
-            for period, cell in zip(dates, cells[1:]):
-                try:
-                    datetime.strptime(period, '%b %Y')
-                    value = float(cell.text_content().replace(',','').replace('%','').strip())
-                    if math.isfinite(value):
-                        values[period] = value
-                except ValueError:
-                    continue
-            return values
-        return {}
-
-    def latest(values):
-        return max(values, key=lambda d:datetime.strptime(d,'%b %Y'), default=None)
-
-    sales = series("quarters","Sales") or series("quarters","Revenue")
-    profit = series("quarters","Net Profit")
-    period = latest(sales.keys() | profit.keys())
-    if not period:
-        raise ValueError("Latest quarter unavailable")
-    date = datetime.strptime(period,'%b %Y')
-    prior = date.replace(year=date.year-1).strftime('%b %Y')
-    facts = dict(quarter=period)
-    for key, values in (("sales", sales), ("profit", profit)):
-        if period in values and values.get(prior, 0) > 0:
-            facts[key] = 100*(values[period]/values[prior]-1)
-    debt, capital, reserves = (series("balance-sheet",k) for k in ("Borrowings","Equity Capital","Reserves"))
-    balance = latest(debt.keys() | capital.keys() | reserves.keys())
-    if balance in debt and balance in capital and balance in reserves:
-        equity = capital[balance]+reserves[balance]
-        if equity > 0:
-            facts.update(balance=balance, leverage=debt[balance]/equity)
-    roce = series("ratios","ROCE %")
-    if roce:
-        facts.update(roce_period=latest(roce), roce=roce[latest(roce)])
-    return facts
 
 
 def issuer_fields(root):
@@ -134,37 +89,58 @@ def issuer_fields(root):
     return values
 
 
+def issuer_url(listing):
+    symbol = listing.split(":", 1)[1]
+    return "https://www.screener.in/company/" + quote(symbol, safe="") + "/consolidated/"
+
+
 async def issuer(client, cache, listing):
     symbol = listing.split(":",1)[1]
-    key = "bottom:query-issuer:v4:"+listing
+    key = "bottom:query-issuer:v5:"+listing
     raw = await cache.get(key)
     if raw:
         return json.loads(raw)
-    url = "https://www.screener.in/company/"+quote(symbol,safe="")+"/consolidated/"
+    url = issuer_url(listing)
     page = await download(client,url)
     root = html.fromstring(page)
     verify_issuer(root,symbol)
     fields = issuer_fields(root)
     fields['display'] = statement_columns(root)
     fields['screen_source'] = screen_ratios.source(root)
+    observed = datetime.now(INDIA)
     try:
         score_facts = score_financials(root)
-        observed = datetime.now(INDIA)
         if (observed.replace(tzinfo=None)-datetime.strptime(score_facts["quarter"],"%b %Y")).days>200:
-            raise ValueError("Latest quarter unavailable")
-        score_facts.update(source=url, observed=observed.isoformat())
-    except (ValueError, KeyError, IndexError):
-        score_facts = None
-    if score_facts:
-        await cache.set("bottom:verified-financials:v1:"+listing, json.dumps(score_facts,allow_nan=False), ex=86400)
+            score_facts = {k: score_facts[k] for k in ("basis", "quarter")}
+            score_facts["error"] = "Latest reported quarter exceeds the 200-day freshness limit"
+    except ValueError as exc:
+        score_facts = {"error": str(exc)}
+    score_facts.update(source=url, observed=observed.isoformat())
+    if "error" not in score_facts:
+        await cache.set("bottom:verified-financials:v2:"+listing, json.dumps(score_facts,allow_nan=False), ex=86400)
     result = [fields,score_facts]
     await cache.set(key,json.dumps(result,allow_nan=False),ex=300)
     return result
 
 
 async def facts(client, cache, listing):
-    saved = await cache.get("bottom:verified-financials:v1:"+listing)
+    saved = await cache.get("bottom:verified-financials:v2:"+listing)
     if saved:
         return json.loads(saved)
-    _, score_facts = await issuer(client, cache, listing)
-    return score_facts
+    for attempt in range(2):
+        try:
+            _, score_facts = await issuer(client, cache, listing)
+            return score_facts
+        except httpx.TransportError as exc:
+            reason = type(exc).__name__
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            reason = f"Source returned HTTP {status}"
+            if status not in (502, 503, 504):
+                break
+        except (ValueError, KeyError, IndexError) as exc:
+            reason = str(exc) or type(exc).__name__
+            break
+        if attempt == 0:
+            await asyncio.sleep(0.2)
+    return dict(source=issuer_url(listing), observed=datetime.now(INDIA).isoformat(), error=reason)
