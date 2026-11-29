@@ -844,7 +844,13 @@ async def update_auto_rebalance_stage(
     if not was_terminal and body.error_message is not None:
         stage_record.error_message = body.error_message
     recorded_at = datetime.now(timezone.utc)
-    stage_record.started_at = stage_record.started_at or body.started_at or recorded_at
+    # A first terminal callback can carry an earlier finish with no observed start.
+    # Its arrival time is not a start, including on a later metadata-only retry.
+    if stage_record.started_at is None:
+        if body.started_at is not None:
+            stage_record.started_at = body.started_at
+        elif not was_terminal and (status not in AUTO_REBALANCE_TERMINAL_STATUSES or body.completed_at is None):
+            stage_record.started_at = recorded_at
     if not was_terminal and status in AUTO_REBALANCE_TERMINAL_STATUSES:
         stage_record.completed_at = body.completed_at or recorded_at
 
