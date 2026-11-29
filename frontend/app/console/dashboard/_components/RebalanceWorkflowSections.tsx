@@ -1,4 +1,5 @@
 "use client";
+import { deliveryCostPaise } from "@/lib/zerodhaCashAllocation";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import {TileRunSelection} from "@/components/shared/TileRunSelection";
 import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
@@ -2966,10 +2967,16 @@ function ScopedZerodhaBasketPreviewDialog({
   const selectedEstimates = [
     ...selectedOrders,
     ...selectedReview.map(item => ({
+      exchange: item.row.exchange,
       side: draftDirection(item.action),
       amount: item.action === "Hold" ? 0 : item.amount,
     })),
   ];
+  const selectedFees = isZerodhaPreview ? selectedEstimates.reduce<number | null>((sum, item) => {
+    if (sum == null || item.amount == null || !Number.isFinite(item.amount)) return null;
+    const trade = Math.round(item.amount * 100) * (item.side === "SELL" ? -1 : 1);
+    return sum + deliveryCostPaise(item.exchange + ":", trade) / 100;
+  }, 0) : 0;
   const selectedCount = selectedEstimates.length;
   const selectedAmount = (side: "BUY" | "SELL") => {
     let total = 0;
@@ -3074,6 +3081,10 @@ function ScopedZerodhaBasketPreviewDialog({
     ...(orderSubmissionBlockedReason ? [orderSubmissionBlockedReason] : []),
     ...selectedDraftIssues,
     ...(affordabilityIssue ? [affordabilityIssue] : []),
+    ...(isZerodhaPreview && selectedBuyAmount != null && selectedBuyAmount > 0 && availableMargin != null &&
+      netPurchases != null && selectedFees != null && portfolioAssets.totalAssets != null &&
+      Math.round((availableMargin - netPurchases - selectedFees) * 100) < Math.ceil(portfolioAssets.totalAssets * displayCalculations.parameters.cash - 1e-7)
+      ? ["Selected buys would leave cash below the configured minimum after estimated delivery charges."] : []),
   ];
   const buttonText = isZerodhaPreview ? "Place Order" : (primaryButtonLabel ?? "Place Order");
   const busyText = executionMode === "direct_market" ? "Placing…" : "Opening…";
@@ -3179,7 +3190,7 @@ function ScopedZerodhaBasketPreviewDialog({
                   </div>
                 ) : null}
 
-                {displayCalculations.renderDisclosure(netPurchases)}
+                {displayCalculations.renderDisclosure(netPurchases, selectedFees)}
 
                 {!isZerodhaPreview ? <p className="mb-5 text-sm font-semibold text-slate-700">IndMoney US basket review · USD</p> : null}
 
@@ -3473,7 +3484,7 @@ function ScopedZerodhaBasketPreviewDialog({
         setManualDraftUnits({});setPriceReviews(new Set());return receipt;
       } : undefined}
       basketState={{finalId:scoreRevision?.finalId,ready:displayCalculations.historyReady,error:displayCalculations.historyIssue}} retryBasket={displayCalculations.retry}/>}
-    {displayCalculations.renderPopup(netPurchases)}
+    {displayCalculations.renderPopup(netPurchases, selectedFees)}
     {unitsDetailOrder ? <BasketUnitsPopup row={unitsDetailOrder} broker={basketBrokerLabel} onClose={() => setUnitsDetailId(null)} /> : null}
     {renameColumn ? <BasketColumnRename key={renameColumn} id={renameColumn} name={columnNames[renameColumn] ?? renameColumn} onSave={name => columnPreferences?.rename?.(renameColumn, name)} onClose={() => setRenameColumn(null)} /> : null}
     {columnMenu ? <BasketColumnPicker covered={Boolean(renameColumn)} labels={columnMenu} hidden={hiddenColumns} order={columnPreferences?.order} names={columnNames} onReorder={columnPreferences?.reorder} onRequestRename={setRenameColumn} onToggle={label => columnPreferences ? columnPreferences.toggle(label) : setHiddenColumns(current => current.includes(label) ? current.filter(value => value !== label) : [...current, label])} onClose={() => setColumnMenu(null)} /> : null}

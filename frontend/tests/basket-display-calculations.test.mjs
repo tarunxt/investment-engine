@@ -12,6 +12,8 @@ sharedColumnBindings = load('../lib/basketColumnPreferences.ts');
 const submissionSafety=load('../lib/basketSubmissionSafety.ts');
 const reviewDialogHooks=load('../hooks/useReviewDialog.ts',{useRef:initial=>({current:initial}),useEffect:()=>{},useCallback:fn=>fn});
 const draftMath=load('../lib/basketEditableDraft.ts');
+const cashMath = load('../lib/zerodhaCashAllocation.ts');
+Object.assign(sharedColumnBindings, cashMath);
 const math=load('../lib/basketDisplayCalculations.ts');
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
@@ -223,7 +225,7 @@ test('actual broker preview renders US copy and labels without India routing con
  });
  const reviewDeltas = new Map();
  let sizingAssets;let providerQuotes=[];const tileComponent=()=>null;
- const bindings={SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
+ const bindings={...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
    const delta=reviewDeltas.get(stock.symbol);
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{}};
  } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{}});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
@@ -1092,7 +1094,7 @@ test('Zerodha issuer target, sizing and popup use the unshifted mean of saved wo
    async getBasketScoreHistory(params) { assert.equal(params.basis, 'workflow_final'); return response; }
  }});
  function render() {
-   h.start(); return component.useBasketDisplayCalculations(true,'india',stocks,10000,end,'Zerodha',{},'issuer-v2');
+   h.start(); return component.useBasketDisplayCalculations(true,'india',stocks,10000,end,'Zerodha',{availableMargin:10000},'issuer-v2');
  }
  let state = render();
  state.setParameters({...state.parameters, normalised:100, cash:0});
@@ -1100,7 +1102,7 @@ test('Zerodha issuer target, sizing and popup use the unshifted mean of saved wo
  assert.equal(state.metrics(stocks[0]).mean.score,70);
  assert.equal(state.metrics(stocks[0]).target,0.7);
  assert.equal(state.metrics(stocks[1]).target,0.3);
- assert.equal(state.metrics(stocks[0]).actionSizing.stocks,700);
+ assert.ok(state.metrics(stocks[0]).actionSizing.stocks > 680 && state.metrics(stocks[0]).actionSizing.stocks < 700);
  find(state.cells(stocks[0]), n=>n.props?.['aria-label']==='HAL Target Weight calculation').props.onClick();
  state=render();
  assert.deepEqual(state.renderPopup().props.summary.metrics[0],{label:'5-day mean of Workflow final score (/100)',value:'70'});
@@ -1140,4 +1142,34 @@ test('Pairwise saved output keeps assignment identities, evidence order, unknown
   assert.deepEqual(parsed.rows[2],['—','NSE:C','NSE:D','TIE','Equal','3','4']);
   assert.equal(parsed.outro,'incomplete record');
   assert.equal(parsePairwiseOutput('| Pair | Winner | Reason |', prompt),null);
+});
+
+test('whole-share funding uses the reserve and costs across the 20-stock Zerodha example', () => {
+  const data = [
+    ['BSE:HAL',4.84,5,5074], ['BSE:ICICIBANK',4.44,34,1595], ['NSE:BEL',4.94,36,411.45],
+    ['NSE:BSE',4.29,4,3945], ['BSE:SUNPHARMA',4.69,8,1900.95], ['NSE:ANGELONE',5.92,0,376],
+    ['NSE:POLICYBZR',5.92,0,1186.5], ['NSE:PERSISTENT',5.15,0,6320], ['NSE:ASTRAMICRO',5.18,0,1666.9],
+    ['NSE:DIVISLAB',5.55,0,11560], ['NSE:TRENT',5.39,0,3273], ['NSE:SHARDACROP',5,0,683.05],
+    ['NSE:COFORGE',4.62,0,2071], ['NSE:ETERNAL',4.59,0,363], ['NSE:SOLARINDS',4.54,0,19450],
+    ['NSE:HDFCBANK',4.03,0,857.25], ['NSE:AXISBANK',3.9,0,1380.1], ['NSE:LATENTVIEW',3.78,0,195.45],
+    ['NSE:DIXON',4.13,0,13138], ['NSE:MEDPLUS',4.1,0,613.4], ['NSE:CGPOWER',0,13,793],
+    ['NSE:ONGC',0,44,224.31], ['NSE:OIL',0,19,433.45],
+  ];
+  const rows = data.map(([key,score,holding,price], i) => ({key,score,holding,price,isin:'IN'+String(i).padStart(10,'0')}));
+  const result = math.allocateIndiaEquities(rows, math.defaultDisplayParameters(), 418132.19, 264318.20);
+  assert.equal(result.venues.get('NSE:SOLARINDS').shares, 1);
+  assert.equal(result.cashPlan.cash, 21813.09);
+  assert.equal(result.cashPlan.fees, 517.10);
+  const gross = rows.reduce((sum,r) => sum+(result.venues.get(r.key).shares-r.holding)*r.price, 0);
+  assert.equal(Math.round((264318.20-gross-result.cashPlan.fees)*100), Math.round(result.cashPlan.cash*100));
+  assert.ok(rows.every(r => result.venues.get(r.key).shares*r.price <= 418132.19*0.095));
+});
+
+test('funding respects issuer caps and fails closed when fees make the cash floor impossible', () => {
+  const r = {key:'NSE:A', issuer:'A', price:10000, shares:0, budget:9900, holding:0};
+  const capped = cashMath.planZerodhaCash([r], 100000, 100000, 5, 9.5);
+  assert.equal(capped.quantities.get(r.key), 0);
+  assert.match(capped.reason, /could not reach/);
+  assert.equal(cashMath.planZerodhaCash([{...r,holding:1, budget:0}], 100000, 90000, 100, 0), null);
+  assert.equal(cashMath.planZerodhaCash([r,r], 100000, 100000, 5, 10), null);
 });
