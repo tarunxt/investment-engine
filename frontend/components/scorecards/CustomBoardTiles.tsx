@@ -27,8 +27,17 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary}
       : value ? "failed" : "idle", runStatus:recorded, error:value};
     return <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
       <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={(value || finalSummary?.contributors?.[d.id]) && <StageStatusIcon info={info} card={d.id} final={finalSummary}/>} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
-      <p>{d.summary}</p><p>{board.weights[d.id]}% weight · {status[d.id] ?? last?.status ?? "Ready for first run"}</p>
-      <p>Score Quality · {last?.quality ?? "Awaiting saved scores"}</p>
+      {d.id === "bottom" ? <dl className="mt-2 text-xs">{[
+        ["Last Scan", last?.started_at ? new Date(last.started_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hour12:false}) + " IST" : "—"],
+        ["LLMs Used", last ? "0" : "—"],
+        ["Model coverage", "Rules-based scorecard"],
+        ["Stocks scored", last?.assessed == null ? "—" : last.assessed + " of " + last.expected],
+        ["Duration", last?.duration_seconds == null ? "—" : new Date(last.duration_seconds*1000).toISOString().slice(11,19)],
+        ["Cost incurred", last ? "₹0 (model cost)" : "—"],
+        ["Score Quality", last?.quality ?? "—"],
+        ...(last?.error ? [["Error",last.error]] : []),
+      ].map(([label,detail])=><div key={label} className="flex justify-between gap-2"><dt>{label}</dt><dd className="text-right">{detail}</dd></div>)}</dl> : <><p>{d.summary}</p><p>{board.weights[d.id]}% weight · {status[d.id] ?? last?.status ?? "Ready for first run"}</p>
+      <p>Score Quality · {last?.quality ?? "Awaiting saved scores"}</p></>}
       {last&&<button type="button" className="text-indigo-700 underline" onClick={async()=>{
         if(result?.id===last.id){setResult(null);return;}
         try{setError("");setResult(await scorecardApi(client,"india").result(last.id));}catch(e){setError(String(e));}

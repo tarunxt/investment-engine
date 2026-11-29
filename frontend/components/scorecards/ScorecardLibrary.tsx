@@ -8,7 +8,7 @@ import { APIError, apiService } from "@/services/api";
 import { useAuth } from "@/hooks/useAuth";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { boardApi, boardChanged, boardPath, libraryPath, sourceLabels, type Board, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
+import { boardApi, boardChanged, notifyWeightRefresh, boardPath, libraryPath, sourceLabels, type Board, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
 import { WeightDialog } from "./WeightDialog";
 import { CreateScorecard } from "./CreateScorecard";
@@ -39,6 +39,11 @@ function Library({screen,owner}:{screen:string;owner:WorkflowOwner}) {
       }).catch(e=>active&&setError(String(e)));
     return ()=>{active=false;};
   },[api,screen,detail,retry]);
+  useEffect(()=>{
+    const update=(event:StorageEvent)=>{if(event.key===boardChanged+":"+owner.id)setRetry(n=>n+1);};
+    window.addEventListener("storage",update);
+    return ()=>window.removeEventListener("storage",update);
+  },[owner]);
   const added=(id:string)=>board?.enabled.includes(id);
   const action=(card:Intro)=>added(card.id)
     ? <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-800"><Check size={16}/>Scorecard added</span>
@@ -70,20 +75,23 @@ function Library({screen,owner}:{screen:string;owner:WorkflowOwner}) {
         <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><SortableDataTable className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></SortableDataTable></div></div>
         {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
       </section></>}
-    {pending&&board&&<WeightDialog board={board} addition={pending.add} onCancel={()=>setPending(null)} onSave={async weights=>{
-      let updated:Board;
+    {pending&&board&&<WeightDialog board={board} addition={pending.add} onCancel={()=>setPending(null)} onSave={async (weights,version)=>{
       try {
-        updated=await api.save({version:board.version,add:pending.add?.id,definition:pending.definition,weights});
+        const {board:updated,final} = await api.refresh({version,add:pending.add?.id,definition:pending.definition,weights});
+        setBoard(updated);
+        notifyWeightRefresh(owner.id,updated.version,final?.sequence);
+        const message = final ? "Final scores and place-order basket updated for workflow #"+final.sequence+"." : "Weights saved. The first workflow final will use these weights.";
+        if(pending.add) {
+          setPending(null);setNotice(pending.add.name+" added to Stage 3. "+message);
+          if(pending.definition) router.replace(libraryPath+"/"+pending.definition.id);
+        }
+        return {message,finalId:final?.id,version:updated.version};
       } catch(e) {
         if(e instanceof APIError && e.status===409) {
-          const latest=await api.read();
-          setBoard(latest);setPending(null);setNotice("Your board changed. Review its current weights and try again.");
+          setBoard(await api.read());setPending(null);setError(e.message);
         }
         throw e;
       }
-      setBoard(updated);setPending(null);setNotice(pending.add?pending.add.name+" added to Stage 3.":"Stage 3 weights saved.");
-      window.dispatchEvent(new Event(boardChanged));
-      if(pending.definition) router.replace(libraryPath+"/"+pending.definition.id);
     }}/>}
   </main>;
 }

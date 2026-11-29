@@ -141,7 +141,7 @@ export function CalculationPopup({ title, children, onClose }: { title: string; 
   }}><section className="max-h-[85vh] w-full max-w-4xl overflow-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()}><div className="flex items-start justify-between gap-4"><h2 className="text-lg font-bold">{title}</h2><button type="button" onClick={onClose} className="rounded border px-3 py-2">Close</button></div>{children}</section></div>, document.body);
 }
 const number = (value: number | null | undefined) => value === null || value === undefined ? "Unavailable" : value.toLocaleString("en-IN", { maximumFractionDigits: 12 });
-export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" = "listing-v1") {
+export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" = "listing-v1", finalId?: number) {
   const [parameters, setParameters] = useState(defaultDisplayParameters);
   const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string }>({ request: null });
   const [retry, setRetry] = useState(0);
@@ -160,7 +160,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         ? Math.max(time, timestamp) : time;
     }, latest), 0) : 0;
   const scanAsOf = latestSourceTime ? new Date(latestSourceTime).toISOString() : undefined;
-  const signature = `${market}:${policy}:${symbols}:${parameters.days}:${retry}:${snapshot ?? "missing"}:${currentSignature}`;
+  const signature = `${market}:${policy}:${finalId ?? ""}:${symbols}:${parameters.days}:${retry}:${snapshot ?? "missing"}:${currentSignature}`;
   // A scope may return to the same signature after close/empty preparation.
   // Bind results to this request cycle, not just its reusable scope string.
   const request = useMemo(() => ({ open, signature, valid: parameters.valid }), [open, signature, parameters.valid]);
@@ -358,5 +358,5 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }
   return popupContent;
   };
-  return { parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, retry: () => setRetry(value => value + 1) };
+  return { historyReady: Boolean(data && !data.truncated), historyIssue: error || (data?.truncated ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, retry: () => setRetry(value => value + 1) };
 }
