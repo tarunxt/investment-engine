@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { URLs } from "@/lib/urls";
-import { apiService } from "@/services/api";
+import { apiService, APIError } from "@/services/api";
 import { AllocationChart } from "./AllocationChart";
 import { DistributionHistory } from "./DistributionHistory";
 import {
@@ -53,7 +53,7 @@ export default function PortfolioDistributions({
   useEffect(() => {
     let stopped = false;
     const timers: ReturnType<typeof setTimeout>[] = [];
-    async function read(m: Market) {
+    async function read(m: Market, attempt = 0) {
       try {
         const d = await apiService.get<Snapshot>(
           URLs.dashboard.distributions(m),
@@ -64,9 +64,14 @@ export default function PortfolioDistributions({
         setFailed((prev) => prev.filter((k) => k !== m));
         if (d.evidence_state === "pending")
           timers.push(setTimeout(() => void read(m), 12000));
-      } catch {
-        if (!stopped)
-          setFailed((prev) => (prev.includes(m) ? prev : [...prev, m]));
+      } catch (err) {
+        if (stopped) return;
+        const transient = !(err instanceof APIError) || err.status >= 500 || err.status === 429;
+        if (transient && attempt < 3) {
+          timers.push(setTimeout(() => void read(m, attempt + 1), 3000 * 2 ** attempt));
+          return;
+        }
+        setFailed((prev) => (prev.includes(m) ? prev : [...prev, m]));
       }
     }
     if (india) void read("india");
@@ -83,7 +88,7 @@ export default function PortfolioDistributions({
   };
   const error = (m: Market) =>
     failed.includes(m)
-      ? "Snapshot request failed"
+      ? "Snapshot unavailable. Use Refresh board to retry."
       : !data[m]
         ? "Loading saved snapshot…"
         : perMarket[m].error;

@@ -9,11 +9,11 @@ import os
 import re
 from datetime import date
 from statistics import median
+from zipfile import BadZipFile, ZipFile
 from urllib.parse import quote
 
 import httpx
-from lxml import html
-from openpyxl import load_workbook
+from lxml import etree, html
 
 from app.domains.bottom_fishing import screen_ratios
 from app.domains.scorecards.research import download
@@ -69,35 +69,51 @@ def relative(own, peers, metric):
 
 
 def parse_amfi(data):
-    book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    # The AMFI workbook publishes one worksheet. Use its column references so
+    # omitted blank cells cannot shift an ISIN, symbol or classification.
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
     try:
-        rows = iter(book.active.values)
-        for header in rows:
-            if "ISIN" in header:
-                break
-        else:
-            raise ValueError("AMFI ISIN column missing")
-        cat = next(
-            i
-            for i, v in enumerate(header)
-            if str(v).lower().startswith(("categori", "category"))
-        )
-        idx, nse = header.index("ISIN"), header.index("NSE Symbol")
-        result = {}
-        for row in rows:
-            value = str(row[cat]).strip().capitalize()
-            isin = str(row[idx]).strip()
-            if re.fullmatch("IN[A-Z0-9]{10}", isin) and value in {
-                "Large cap",
-                "Mid cap",
-                "Small cap",
-            }:
-                result[isin] = [value, row[nse]]
-        if not result:
-            raise ValueError("Empty AMFI list")
-        return result
-    finally:
-        book.close()
+        with ZipFile(io.BytesIO(data)) as book:
+            def xml(name):
+                if book.getinfo(name).file_size > 32 * 1024 * 1024:
+                    raise ValueError("Oversized AMFI worksheet")
+                return etree.fromstring(book.read(name), parser)
+            strings = []
+            if "xl/sharedStrings.xml" in book.namelist():
+                strings = ["".join(si.itertext()) for si in xml("xl/sharedStrings.xml").findall("{*}si")]
+            sheet = xml("xl/worksheets/sheet1.xml")
+    except (BadZipFile, KeyError, etree.XMLSyntaxError) as exc:
+        raise ValueError("Invalid AMFI workbook") from exc
+
+    columns = None
+    result = {}
+    for row in sheet.iterfind(".//{*}sheetData/{*}row"):
+        cells = {}
+        for cell in row.iterfind("{*}c"):
+            col = re.fullmatch(r"([A-Z]+)[0-9]+", cell.get("r", ""))
+            if col is None:
+                continue
+            kind, value = cell.get("t"), cell.findtext("{*}v", "")
+            if kind == "s":
+                value = strings[int(value)]
+            elif kind == "inlineStr":
+                value = "".join(cell.itertext())
+            cells[col[1]] = value.strip()
+        if columns is None:
+            if "ISIN" in cells.values():
+                labels = {v: k for k, v in cells.items()}
+                category = next((k for k,v in cells.items() if v.lower().startswith(("categori", "category"))), None)
+                if category is None or "NSE Symbol" not in labels:
+                    raise ValueError("AMFI classification columns missing")
+                columns = (labels["ISIN"], labels["NSE Symbol"], category)
+            continue
+        isin, symbol, cap = (cells.get(k, "") for k in columns)
+        cap = cap.capitalize()
+        if re.fullmatch("IN[A-Z0-9]{10}", isin) and cap in {"Large cap", "Mid cap", "Small cap"}:
+            result[isin] = [cap, symbol]
+    if not result:
+        raise ValueError("Empty AMFI list")
+    return result
 
 
 async def amfi(client, cache, today):

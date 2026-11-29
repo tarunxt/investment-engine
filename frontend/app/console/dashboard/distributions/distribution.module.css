@@ -69,11 +69,11 @@
   border-radius: 12px;
   color: white;
 }
-.intro strong {
+.intro > div:first-child > strong {
   font-size: clamp(26px, 3vw, 42px);
   letter-spacing: -0.03em;
 }
-.intro p {
+.intro > div:first-child > p {
   color: #d2e6e4;
 }
 .intro .card {

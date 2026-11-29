@@ -15,7 +15,8 @@ ANALYSIS_TASK = "app.domains.jobs.tasks.execute_ai_job"
 ZERODHA_SYNC_TASK = "app.domains.zerodha.tasks.sync_portfolio_snapshot_task"
 PAIRWISE_TASK = "app.domains.scorecards.pair_task.advance_pairwise"
 PAPER_TASK = "app.domains.bottom_fishing.tasks.advance_paper"
-RECOVERY_TASKS = frozenset({ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, PAPER_TASK})
+DISTRIBUTION_TASK = "app.domains.dashboard.tasks.collect_distribution_evidence"
+RECOVERY_TASKS = frozenset({ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, PAPER_TASK, DISTRIBUTION_TASK})
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
 ANALYSIS_QUEUE = "credx_recovery_analysis"
@@ -163,7 +164,10 @@ def recovery_http_allowed(method, path):
     """Minimal API surface for login, existing data, and INDmoney fanout/results."""
     if method == "OPTIONS":
         return True
-    if method in {"GET", "HEAD"} and path in {"/auth/google/config", "/dashboard/fx"}:
+    if method in {"GET", "HEAD"} and path in {
+        "/auth/google/config", "/dashboard/fx",
+        "/dashboard/distributions/india", "/dashboard/distributions/us",
+    }:
         return True
     if manual_zerodha_orders_enabled():
         if method == "POST" and path in MANUAL_ZERODHA_ORDER_PATHS:
