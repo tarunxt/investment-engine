@@ -191,3 +191,38 @@ def test_workflow_final_basis_uses_saved_listing_finals_once_per_workflow(db):
     assert result["basis"] == "workflow_final" and result["observations"] == [] and not result["truncated"]
     assert [(r["sequence"],r["exchange"],r["score"]) for r in result["workflow_finals"]] == [
         (1,"BSE",0), (1,"NSE",40), (2,"NSE",75), (4,"BSE",0), (4,"NSE",80)]
+
+
+def test_older_finals_read_twenty_successful_exact_listing_scores_with_original_weights(db):
+    from app.domains.runs.workflow_final_history import older_workflow_scores
+    from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+    Workflow.__table__.create(db.bind)
+    Stage.__table__.create(db.bind)
+    before = AS_OF - timedelta(days=5)
+    for seq in range(46):
+        workflow = Workflow(user_id=1, portfolio="india", sequence=seq+1, label=str(seq))
+        db.add(workflow)
+        db.flush()
+        when = before - timedelta(days=seq)
+        data = {"policy":{"weights":{"technical":80,"pairwise":20}},"rows":[
+            {"listing":"BSE:HAL","final":99},
+            {"listing":"NSE:HAL","final":None if seq%2 else 0,"available_weight":80,
+             "scores":{"technical":0,"pairwise":None}}]}
+        db.add(Stage(workflow_id=workflow.id, stage="sc1.f.example", status="completed",
+                     created_at=when.replace(tzinfo=None), summary_json={"result":data}))
+    db.commit()
+    rows = older_workflow_scores(db, 1, "HAL", "NSE", before, AS_OF)
+    assert [r["sequence"] for r in rows] == list(range(1,40,2))
+    assert rows[0]["covered_at"] == before.isoformat()
+    assert rows[0]["score"] == 0 and rows[0]["calculation"] == {
+        "kind":"weighted", "terms":[{"name":"technical","score":0,"weight":80},
+                                    {"name":"pairwise","score":None,"weight":20}], "divisor":80}
+    assert not older_workflow_scores(db, 2, "HAL", "NSE", before, AS_OF)
+
+
+def test_screener_labels_count_distinct_models_and_all_matching_screeners():
+    from app.domains.scorecards.basket_screeners import row_labels
+    models = {1:("a","m1"), 2:("a","m1"), 3:("b","m2")}
+    row = {"sources":[1,2], "screener_runs":["swing:1","bottom:10","bottom:11","custom-a:12"]}
+    assert row_labels(row, models, {"custom-a":"Value"}) == ["Swing Scan (1/2)", "Bottom Fishing", "Value"]
+    assert row_labels({"sources":[]}, models, {}) == []

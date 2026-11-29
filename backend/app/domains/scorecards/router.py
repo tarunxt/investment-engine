@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
+from .basket_screeners import final_response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.auth.dependencies import get_current_user
@@ -921,7 +922,7 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
 @router.get("/{portfolio}/finals/{final_id}")
 async def saved_final(portfolio:Portfolio,final_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     item=await owned(db,user.id,portfolio,"final",final_id)
-    return {"id":item.id,"updated_at":item.row.created_at.replace(tzinfo=timezone.utc),**item.result_json}
+    return await final_response(db, item, user.id, portfolio)
 
 
 @router.post("/{portfolio}/revisions/{revision_id}/final")
@@ -973,8 +974,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
                 "manifest_hash":rev.digest,"attempts":attempts,"source_runs":run_ids,"policy":cfg,
                 "rows":rows}
         item=await storage.append(db,w.id,"final",key,{"digest":key,"result":result},revision_id=rev.id)
-    out={"id":item.id,"updated_at":item.row.created_at.replace(tzinfo=timezone.utc),**item.result_json}
-    return out
+    return await final_response(db, item, user.id, portfolio)
 
 
 @router.get("/{portfolio}/revisions/{revision_id}/{card}/prompt")
@@ -1019,4 +1019,4 @@ async def saved_policy(portfolio:Portfolio,db:AsyncSession=Depends(get_async_db)
 @router.get("/{portfolio}/latest-final")
 async def latest_final(portfolio:Portfolio,sequence:int|None=None,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     item=await storage.latest_final(db,user.id,portfolio,sequence)
-    return {"id":item.id,"updated_at":item.row.created_at.replace(tzinfo=timezone.utc),**item.result_json} if item else None
+    return await final_response(db, item, user.id, portfolio) if item else None

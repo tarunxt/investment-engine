@@ -13,7 +13,7 @@ const submissionSafety=load('../lib/basketSubmissionSafety.ts');
 const reviewDialogHooks=load('../hooks/useReviewDialog.ts',{useRef:initial=>({current:initial}),useEffect:()=>{},useCallback:fn=>fn});
 const draftMath=load('../lib/basketEditableDraft.ts');
 const math=load('../lib/basketDisplayCalculations.ts');
-Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'));
+Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
 const scorecardBasket = load('../lib/scorecardBasket.ts', load('../lib/actionColorScheme.ts'));
 Object.assign(math,load('../lib/basketActionSizing.ts',math));
@@ -1110,7 +1110,7 @@ test('Zerodha issuer target, sizing and popup use the unshifted mean of saved wo
  assert.match(allocationHtml,/70 ÷ 100/);
  assert.match(allocationHtml,/Last selected/);
  find(state.cells(stocks[0]), n=>n.props?.['aria-label']==='HAL Historical Weighted Score calculation').props.onClick();
- const meanHtml = renderToStaticMarkup(render().renderPopup().props.calculation);
+ const meanHtml = renderToStaticMarkup(render().renderPopup().props.children[0].props.calculation);
  assert.match(meanHtml,/60 \+ 80/); assert.match(meanHtml,/140 ÷ 2/);
  assert.equal((meanHtml.match(/No saved score/g)??[]).length,4);
  state.setParameters({...state.parameters, maximumStocks:1});

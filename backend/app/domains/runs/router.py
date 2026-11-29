@@ -519,6 +519,17 @@ async def stock_observations(market: str = Query(pattern="^(india|us)$"), symbol
     except ValueError as exc: raise HTTPException(422, str(exc)) from exc
 
 
+@router.get("/final-actionables/older-workflow-scores")
+async def older_workflow_scores(symbol: str = Query(pattern=r"^[A-Z0-9&._-]{1,64}$"), exchange: Literal["NSE", "BSE"] = Query(),
+                                before: datetime = Query(), as_of: datetime = Query(), db: AsyncSession = Depends(get_async_db),
+                                current_user: User = Depends(get_current_user)):
+    from .workflow_final_history import older_workflow_scores as read_scores
+    try:
+        return await db.run_sync(lambda session: read_scores(session, current_user.id, symbol, exchange, before, as_of))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.get("/final-actionables/score-history")
 async def basket_score_history(market: str = Query(pattern="^(india|us)$"), symbols: list[str] = Query(), days: int = Query(default=5, ge=1, le=3650), as_of: datetime | None = Query(default=None), basis: Literal["run", "workflow_final"] = "run", db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user)):
     from .basket_score_history import score_history_view

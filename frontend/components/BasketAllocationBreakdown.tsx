@@ -1,35 +1,9 @@
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink, tradingViewText } from "@/components/shared/TradingViewSymbolLink";
-import type { allocateIndiaEquities, BasketScoreHistory, DisplayParameters, workflowFinalMean } from "@/lib/basketDisplayCalculations";
+import type { allocateIndiaEquities, DisplayParameters, workflowFinalMean } from "@/lib/basketDisplayCalculations";
 
 const numeric = (value: number) => value.toLocaleString("en-IN", { maximumFractionDigits: 12 });
 const percent = (weight: number) => numeric(100 * weight) + "%";
-
-export function WorkflowMeanCalculation({ history, mean }: {
-  history: BasketScoreHistory; mean: ReturnType<typeof workflowFinalMean>;
-}) {
-  const start = Date.parse(history.window_start);
-  const day = 86_400_000;
-  const stamp = new Intl.DateTimeFormat("en-IN", { timeZone: history.timezone, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
-  const intervals = Array.from({ length: history.days }, (_, index) => ({
-    end: start + (index + 1) * day, observations: [] as typeof mean.rows,
-  }));
-  for (const row of mean.rows) {
-    const index = Math.ceil((Date.parse(row.covered_at) - start) / day) - 1;
-    intervals[index]?.observations.push(row);
-  }
-  return <section aria-label="Workflow mean calculation">
-    <h3>Scores in the {history.days}-day window</h3>
-    <SortableDataTable><thead><tr><th>24 hours ending ({history.timezone})</th><th>Workflow · recorded at</th><th>Score / 100</th></tr></thead>
-      <tbody>{intervals.map(({ end, observations }) => observations.length
-        ? observations.slice().sort((a, b) => Date.parse(a.covered_at) - Date.parse(b.covered_at)).map(row =>
-          <tr key={row.sequence}><td>{stamp.format(end)}</td><td>#{row.sequence} · {stamp.format(Date.parse(row.covered_at))}</td><td>{numeric(row.score)}</td></tr>)
-        : <tr key={end}><td>{stamp.format(end)}</td><td>No saved score</td><td>—</td></tr>)}</tbody>
-    </SortableDataTable>
-    {mean.score != null && <p><strong>Mean</strong> = ({mean.rows.map(row => numeric(row.score)).join(" + ")}) ÷ {mean.rows.length}
-      {" = "}{numeric(mean.sum)} ÷ {mean.rows.length} = <strong>{numeric(mean.score)}</strong> / 100.</p>}
-  </section>;
-}
 
 type Allocation = ReturnType<typeof allocateIndiaEquities>;
 type Venue = Allocation["venues"] extends Map<string, infer T> ? T : never;
