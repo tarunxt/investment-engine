@@ -44,6 +44,8 @@ def records(text, pairs, packets, cutoff):
             packet = packets.get(side,{})
             known = packet.get("sources",{})
             if isinstance(ids,list):
+                # A qualified citation must name this exact side of the assigned pair.
+                ids = [i.removeprefix(side + ":") for i in ids if isinstance(i, str)]
                 refs.extend({**known[i],"listing":side} for i in dict.fromkeys(x for x in ids if isinstance(x,str))
                             if i in known and stamped(known[i]["as_of"],cutoff))
         if verdict != "UNKNOWN" and {r["listing"] for r in refs} != {left,right}:

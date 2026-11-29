@@ -299,7 +299,8 @@ def project(card, manifest, jobs):
         pair_records = {}
         structured = card=="pairwise" and pairs and research and research.get("version")==2 and "[PAIR_RECORDS_V2]" in (getattr(job,"prompt",None) or "")[:150]
         old_count_rejection = card=="pairwise" and job.status=="failed" and re.search(r"returned insufficient recommendations \(expected \d+, got 0\)$", error)
-        if structured and job.status in ("partial","completed"):
+        citation_rejection = structured and job.status == "failed" and error.endswith("Pairwise output contained no valid assigned pair records")
+        if structured and (job.status in ("partial","completed") or citation_rejection):
             from .pair_records import records
             pair_records = records(job.response,pairs,research["packets"],manifest["as_of"])
             error = None if pair_records else "No valid assigned pair records"
@@ -336,7 +337,7 @@ def project(card, manifest, jobs):
                     v=None
             if structured:
                 v = pair_records.get((left,right))
-            if (old_table_rejection or old_count_rejection) and v and v["result"]!="UNKNOWN":
+            if (old_table_rejection or old_count_rejection or citation_rejection) and v and v["result"]!="UNKNOWN":
                 recovered.append({"job_id":job.id,"pair":[left,right]})
             earlier = votes[(left,right)].get(slot)
             if v and v["result"]!="UNKNOWN" or not earlier or earlier["result"]=="UNKNOWN":

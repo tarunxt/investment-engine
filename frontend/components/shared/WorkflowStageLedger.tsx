@@ -21,8 +21,8 @@ const compactFields = new Set([
   "Latest sync", "Stocks synced", "Last Scan", "Last evidence update", "Last update",
   "Workflow", "Model jobs launched", "Model batches", "LLMs Used", "Model jobs", "Model coverage", "Score coverage",
   "With usable category evidence", "Sources for ≥3 categories",
-  "Leading blocker", "Current scores", "Commentary", "Rebalance inputs", "Stocks recommended", "Duration", "Cost incurred",
-  "Fully assessed", "Score quality", "Next evidence retry", "Next check", "Error", "Assessment", "Evidence status", "Coverage issue",
+  "Leading blocker", "Commentary", "Rebalance inputs", "Stocks recommended", "Duration", "Cost incurred",
+  "Fully assessed", "Score Quality", "Next evidence retry", "Next check", "Error", "Assessment", "Evidence status", "Coverage issue",
 ]);
 
 function kiteBoardRows(item: Stage, rebalance: Stage["info"] | undefined) {

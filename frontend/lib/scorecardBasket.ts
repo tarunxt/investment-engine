@@ -36,7 +36,7 @@ export function bindIndependentBasket(rows:DashboardActionRow[], final:CardFinal
         calculatedAction:action,calculatedUnitsChange:units==null?null:action==="Sell All"||action==="Trim"?-units:units,
         technicalScanSourceRunId:final.source_runs.technical??null}}];
   });
-  return {rows:bound,revision:{sequence:final.sequence,version:final.schema,formula,capturedAt:null,replayed:false,
+  return {rows:bound,revision:{sequence:final.sequence,version:final.schema,formula,weights:final.policy?.weights,capturedAt:final.updated_at ?? null,replayed:false,
     differences:[],divisors:[],originals:new Map<string,number>(),saved, finalRows:evidence}};
 }
 

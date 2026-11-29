@@ -23,6 +23,8 @@ const planAst = ts.createSourceFile("inputs.ts", planSource, ts.ScriptTarget.Lat
 const planExports = {};
 new Function("exports", compile(planAst.statements.find(node => node.name?.getText(planAst) === "technicalInputPlanIssue").getText(planAst)))(planExports);
 const { technicalInputPlanIssue } = planExports;
+const boardExports = {};
+new Function("exports","require",compile(readFileSync(new URL("../lib/scorecardBoard.ts", import.meta.url),"utf8")))(boardExports,()=>({}));
 const preflightExports = {};
 new Function("exports", compile(readFileSync(new URL("../lib/rebalancePreflight.ts", import.meta.url), "utf8")))(preflightExports);
 const priceExports = {};
@@ -122,7 +124,7 @@ function harness({ boardOverride, createSwing, startScreens, analysisOnly = fals
   };
   const publications = [], finals = [];
   const cards = ["rebalance","technical","threats","pairwise"];
-  const indiaBoard = boardOverride ?? {version:0,enabled:cards,custom:[]};
+  const indiaBoard = {catalog:[], ...(boardOverride ?? {version:0,enabled:cards,custom:[]})};
   const scorecards = {
     publish: async body=>{publications.push(body);return {id:17};},
     read: async id=>({id,attempts:[],finals:[],manifest:{stocks:[{listing:"NSE:TEST"}]}}),
@@ -135,6 +137,7 @@ function harness({ boardOverride, createSwing, startScreens, analysisOnly = fals
     pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", scoreSupportedFactors: false,
     indiaBoard, boardIssue:"", reloadBoard:()=>{}, customSelection:indiaBoard.custom.map(c=>c.id), setCustomStatus:()=>{},
     boardApi:()=>({read:async()=>indiaBoard,start:async(revision,card,sequence)=>scorecards.start(revision,card,{sequence})}),
+    additionalBoardCards:boardExports.additionalBoardCards,
     boardWeights:b=>({rebalance:0,technical:0,threats:0,pairwise:0,...b.weights}),
     cards, isCard:key=>cards.includes(key), sourceSelections:{zerodha:17,indmoneyUs:17},setSourceSelections:()=>{},cardPolicies:{},scorecardApi:()=>scorecards,migratedPolicy:()=>({}), isUsableStageJob:()=>true,
     runtimeOwner: { id: 7 }, isCurrentWorkflowOwner: () => true, requireWorkflowOwner: owner => owner,

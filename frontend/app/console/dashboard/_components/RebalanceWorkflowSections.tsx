@@ -1,8 +1,9 @@
 "use client";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
+import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { basketSourceRunIds, bindIndependentBasket } from "@/lib/scorecardBasket";
-import { boardApi, boardWeights, type BoardRunChoices } from "@/lib/scorecardBoard";
+import { additionalBoardCards, boardApi, boardWeights, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
 import { CustomBoardTiles } from "@/components/scorecards/CustomBoardTiles";
 import { cards, isCard, migratedPolicy, scorecardApi, type FinalRow, type CardKey, type CardPolicy } from "@/lib/independentScorecards";
@@ -853,6 +854,7 @@ function getLatestMatchingRebalanceRuns(
 }
 
 type BasketScoreRevision = {
+  weights?: Record<string,number>;
   finalRows?: Map<string, FinalRow>;
   formula: ScoreMatrixFormulaConfig | null;
   differences: string[];
@@ -2827,7 +2829,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const indiaListings = [...quoteRows, ...finalListings];
   const quoteInstruments = (tradingViewMarket === "us" ? [...quoteRows, ...orders] : indiaListings)
     .map(row => `${row.exchange.toUpperCase()}:${row.symbol.toUpperCase()}`);
-  const columnNames = { ...(tradingViewMarket === "india" ? { "Score": "Workflow final score", "Consensus": "Votes for proposed trade", "Action": "Score-based action", "Side": "Trade side", "Action New": "Proposed trade" } : {}), ...(tradingViewMarket === "us" ? { "Vendor LTP": "Alpaca IEX LTP" } : {}), ...columnPreferences?.names } as Record<string, string>;
+  const columnNames = { ...(tradingViewMarket === "india" ? { "Score": "Current Workflow final score", "Consensus": "Votes for proposed trade", "Action": "Score-based action", "Side": "Trade side", "Action New": "Proposed trade" } : {}), ...(tradingViewMarket === "us" ? { "Vendor LTP": "Alpaca IEX LTP" } : {}), ...columnPreferences?.names } as Record<string, string>;
   const quoteRead = useBasketDisplayQuotes(open, tradingViewMarket, quoteInstruments, detailsData.portfolioSnapshot ? `${tradingViewMarket}:${detailsData.portfolioSnapshot.snapshot_date}:${detailsData.portfolioSnapshot.captured_at}:${ltpRefreshedAt ?? "initial"}` : null);
   const providerPriceCell = (symbol: string, exchange: string) => {
     const quote = verifiedFetchedDisplayQuote(tradingViewMarket === "india" ? (quoteRead.upstoxQuotes ?? []).filter(row => row.source.startsWith("Upstox ")) : quoteRead.quotes, symbol, exchange);
@@ -2913,10 +2915,7 @@ function ScopedZerodhaBasketPreviewDialog({
     ...legacyDisplayOnlyRows.map(row => buildEditableRow(undefined, row)),
   ];
   const editableListings = new Set(basketRows.map(row => stockIdentity(row.symbol, row.exchange)));
-  const renderSavedScore = (row: FinalRow) => <details>
-    <summary className="cursor-pointer font-semibold">{row.final == null ? "Unavailable" : row.final.toFixed(2) + " / 100"}<small className="block text-slate-600">{row.status}</small></summary>
-    {Object.entries(row.scores).map(([card, score]) => <div key={card}>{card} · {score?.toFixed(2) ?? "Unavailable"}</div>)}
-  </details>;
+  const renderSavedScore = (row: FinalRow) => <SavedBasketScore row={row} weights={scoreRevision?.weights}/>;
   const reviewRows = Array.from(scoreRevision?.finalRows?.values() ?? [])
     .filter(row => !editableListings.has(row.listing));
   const quotedOrders = tradingViewMarket === "india"
@@ -3091,9 +3090,9 @@ function ScopedZerodhaBasketPreviewDialog({
               {previewLabel}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-3">
-              <h3 className="text-xl font-bold text-slate-950">
-                {basketTitle}
-              </h3>
+              <div><h3 className="text-xl font-bold text-slate-950">{basketTitle}</h3>
+                {isZerodhaPreview && <p className="text-xs text-slate-600">Last updated: {scoreRevision?.capturedAt ? new Date(scoreRevision.capturedAt).toLocaleString("en-IN", {timeZone:"Asia/Kolkata"}) + " IST" : "Unavailable"}</p>}
+              </div>
               <BasketMarketClosedNotice closed={isZerodhaPreview && !marketStatus.open} executionMode={executionMode} onOpenChange={setMarketNoticeOpen} />
               <div className="relative">
                 <button
@@ -6954,7 +6953,7 @@ ${zerodhaExecutionMode === "direct_market"
         reloadBoard();
         return;
       }
-      const customToRun = board?.custom.filter(d=>!runSpecificMode || recovery || customSelection.includes(d.id)) ?? [];
+      const customToRun = (board ? additionalBoardCards(board) : []).filter(d=>!runSpecificMode || recovery || customSelection.includes(d.id)) ?? [];
       if (board && !board.enabled.length && (!runSpecificMode || stagesToRun.has("actionables"))) {
         setPreflightErrors(current=>({...current,[portfolio]:["Add a scorecard in Stage 3 before running Final Actionables."]}));
         return;
@@ -7360,7 +7359,7 @@ ${zerodhaExecutionMode === "direct_market"
           if (stopIfRequested()) return;
           updateStage(portfolio, "swing", {sourceRevision: source.id, sourceListingCount: source.manifest.stocks.length});
           const chosen: BoardRunChoices = {};
-          for (const item of source.attempts) if ((!board || board.enabled.includes(item.card)) && !chosen[item.card]) chosen[item.card]=item.id;
+          for (const item of source.attempts) if (item.terminal !== false && (!board || board.enabled.includes(item.card)) && !chosen[item.card]) chosen[item.card]=item.id;
           const runCard = async (card:CardKey) => {
             if (!shouldRunCurrentStage(card)) { completeSkippedStage(portfolio,card,"Using selected Stage 2 revision"); finishedStages.add(card); return; }
             markRunning(portfolio,card,{totalLlms:targets[card]?.length});
@@ -7427,7 +7426,7 @@ ${zerodhaExecutionMode === "direct_market"
               await recordAutoRebalanceStage(portfolio,card,"failed",{runStatus:"failed",endedAt,error:normalizeError(error),finalInputs:{stage2_revision:source.id}});
             } finally { finishedStages.add(card); }
           };
-          const runCustom = async (definition: NonNullable<typeof board>["custom"][number]) => {
+          const runCustom = async (definition: {id:string;name:string}) => {
             const id = definition.id;
             delete chosen[id];
             const setStatus = (text:string) => {
@@ -7436,15 +7435,19 @@ ${zerodhaExecutionMode === "direct_market"
             try {
               if (!board || cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner)) return;
               setStatus("Running");
-              const queued = await boardApi(apiService).start(source.id,id,sequence,board.version);
+              const launch = () => boardApi(apiService).start(source.id,id,sequence,board.version);
+              const queued = await launch();
+              let checkedAt = Date.now();
               const stopped = () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner);
               const read = () => retryWorkflowRead(()=>api.result(queued.id),definition.name+" output",stopped);
               let result = await read();
               while(result.status==="processing" && !stopped()) {
                 await sleep(POLL_INTERVAL_MS);
+                if(id==="bottom" && Date.now()-checkedAt >= 300000 && !stopped()) { await launch(); checkedAt=Date.now(); }
                 result=await read();
               }
               if(stopped()) return;
+              if (result.status==="failed") throw new Error(result.error ?? definition.name+" failed");
               chosen[id]=queued.id;
               setStatus(result.status+" · "+(result.scored??0)+" listings scored");
             } catch(error) {setStatus(normalizeError(error));}
@@ -7828,7 +7831,7 @@ ${zerodhaExecutionMode === "direct_market"
     const preparedOrders = section.portfolio === "zerodha" ? zerodhaBasketOrders : indmoneyBasketOrders;
     const basketReady = displayedWorkflowSequence !== null && finalStage.state === "completed" && !finalStage.error &&
       finalStage.frozenFinal?.workflow_sequence === displayedWorkflowSequence &&
-      ((finalStage.frozenFinal.schema === "independent-scorecards-v1" && (finalStage.recommendedStocks ?? 0) > 0) ||
+      ((finalStage.frozenFinal.schema === "independent-scorecards-v1" && ((finalStage.finalSummary?.scored ?? 0) > 0 || (finalStage.recommendedStocks ?? 0) > 0)) ||
        Number(finalStage.frozenFinal.basket_order_count) > 0 ||
        (basketRevision?.sequence === displayedWorkflowSequence && preparedOrders.length > 0));
     const emailWarning = completionEmailWarnings[section.portfolio];
@@ -8063,7 +8066,7 @@ ${zerodhaExecutionMode === "direct_market"
 
         <WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
           customTiles={section.portfolio==="zerodha" ? <CustomBoardTiles board={indiaBoard} issue={boardIssue} reload={reloadBoard}
-            client={apiService} status={customStatus} selectable={specificMode.zerodha && !isBusy} selected={customSelection}
+            client={apiService} finalSummary={finalStage.finalSummary} status={customStatus} selectable={specificMode.zerodha && !isBusy} selected={customSelection}
             toggle={id=>setCustomSelection(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
           {STAGE_ORDER.map((stage) => (
             <WorkflowStageTile

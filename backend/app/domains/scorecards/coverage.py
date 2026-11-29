@@ -103,7 +103,7 @@ async def available(db, owner, portfolio, sequence):
             return select(func.count()).select_from(arr).where(condition).correlate(Stage).scalar_subquery()
         returned=count_rows(func.jsonb_array_length(stock["raw_rows"])>0)
         complete=count_rows(stock["coverage"].as_string()=="Complete")
-        projections=[func.jsonb_array_length(cast(rows_expr,JSONB)),data["result"]["scored"].as_integer(),valid,returned,complete]
+        projections=[func.jsonb_array_length(cast(rows_expr,JSONB)),count_rows(stock["score"].as_string().is_not(None)),valid,returned,complete]
     else:
         projections=[rows_expr]
     items = (await db.execute(scoped(Stage.id,Stage.run_id,data["card"].as_string(),data["result"]["scoring_version"].as_integer(),data["result"]["pair_counts"],data["result"]["technical_counts"],data["result"]["technical_bullish"].as_integer(),data["result"]["status"].as_string(),data["result"]["threat_diagnostics"],data["result"]["jobs"].as_integer(),*projections)
@@ -124,6 +124,7 @@ async def available(db, owner, portfolio, sequence):
         if card=="threats" and card in cards:
             continue
         if pair_counts:
+            pair_counts = {**pair_counts, "scored_stocks": (scored or 0) if postgres else sum(r.get("score") is not None for r in info[0])}
             got,total=pair_counts["judged"],pair_counts["expected"]
         v3=(card=="technical" and version==3) or bool(pair_counts)
         rank=output_rank(v3,technical_counts,got,output)
@@ -189,6 +190,9 @@ async def available(db, owner, portfolio, sequence):
                     if (pair["output_id"]!=used and available_counts.get("mode")=="full" and pair["expected"] and
                             pair["covered"]==pair["expected"] and not available_counts.get("errors")):
                         final_summary["pairwise"]["completed_output"]=pair["output_id"]
+            for card, contribution in final_summary["contributors"].items():
+                if card in cards and cards[card]["output_id"] == contribution["output_id"]:
+                    cards[card]["used_listings"] = contribution["listings"]
             out["final_summary"]=final_summary
     return out
 
@@ -201,7 +205,7 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
     latest = (await db.execute(scoped(Stage.id,Stage.run_id, result["phase_seconds"].label("phase_seconds"),readiness["leading_factor"].as_string().label("leading_factor"),readiness["affected"].as_integer().label("affected"), *(readiness[k].as_integer().label(k) for k in ("ready","provisional","awaiting"))).where(storage.of_kind("attempt",revision),
               data["card"].as_string()=="rebalance", result["status"].as_string().in_(["completed","partial","unassessed"]))
               .order_by(Stage.id.desc()).limit(1))).first()
-    final = (await db.execute(scoped(Stage.id,result["attempts"]["rebalance"].as_integer()).where(storage.of_kind("final",revision))
+    final = (await db.execute(scoped(Stage.id,result["attempts"]["rebalance"].as_integer(),result["policy"]["weights"],result["attempts"]).where(storage.of_kind("final",revision))
               .order_by(Stage.id.desc()).limit(1))).first()
     async def read_rows(record,fields, kind):
         def specific(*columns):
@@ -213,7 +217,7 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
         # Transfer only small scalar columns from the selected snapshot.
         arr=func.jsonb_array_elements(cast(result["rows"],JSONB)).table_valued("value").lateral()
         obj=cast(arr.c.value,JSONB)
-        q=specific(*(obj[name].as_string().label(name) for name in fields)).join(arr, true())
+        q=specific(*((obj[name] if name == "scores" else obj[name].as_string()).label(name) for name in fields)).join(arr, true())
         return (await db.execute(q)).mappings().all()
     has_output=None
     if latest:
@@ -240,8 +244,14 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
         used=final[1]
         inputs=(has_output["expected"] if latest and used==latest.id else
                 len(await read_rows(used,("coverage",),"attempt")) if used else None)
-        rows=await read_rows(final[0],("status","action","sizing_reason","final"),"final")
+        rows=await read_rows(final[0],("status","action","sizing_reason","final","scores"),"final")
         summary={"id":final[0],"rebalance_output":used,"rebalance_inputs":inputs,**final_counts(rows)}
+        summary["contributors"] = {}
+        for card, attempt_id in (final[3] or {}).items():
+            weight = (final[2] or {}).get(card, 0)
+            count = sum((r.get("scores") or {}).get(card) is not None and r.get("final") is not None for r in rows)
+            if weight > 0 and count:
+                summary["contributors"][card] = {"output_id": attempt_id, "listings": count}
         if any(r.get("final") is not None for r in rows):
             summary["scored"]=sum(r.get("final") is not None for r in rows)
         elif rows and all(r.get("status")=="Unassessed" for r in rows):

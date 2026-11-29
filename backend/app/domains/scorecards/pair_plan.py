@@ -64,7 +64,7 @@ def summarize(rows, packets, mode, *, calls=0, errors=0):
     records = saved_votes(rows)
     returned = sum(bool(records.get(p)) for p in pairs)
     judged = sum(r["valid"] for r in rows)//2
-    return dict(mode=mode, listings=len(keys), ready=len(available), expected=len(pairs),
+    return dict(mode=mode, scored_stocks=sum(row.get("score") is not None for row in rows), listings=len(keys), ready=len(available), expected=len(pairs),
                 eligible=eligible, judged=judged, returned=returned, one_missing=one,
                 both_missing=len(pairs)-eligible-one, complete_stocks=sum(
                     projected[k]["coverage"]=="Complete" for k in keys),
