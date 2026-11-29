@@ -135,11 +135,12 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     if (onOpenStage) return { onSelect: () => onOpenStage(item.stage) };
     if (!item.selectable && item.onClick) return { onSelect: item.onClick };
   };
+  const final = stages.find(item => item.stage === "actionables")?.info.finalSummary;
   const tileHeader = (key: string, title: string, actions: TileAction[], info: Stage["info"], openStage: StageDestination | undefined) => {
     const expanded = Boolean(expandedTiles[key]);
     const toggleLabel = `${expanded ? "Minimise" : "Expand"} ${title} details`;
     const Icon = expanded ? Minimize2 : Maximize2;
-    return <WorkflowTileHeader title={title} status={<StageStatusIcon info={info} />} openStage={openStage} actions={actions}>
+    return <WorkflowTileHeader title={title} status={<StageStatusIcon info={info} card={key} final={final} />} openStage={openStage} actions={actions}>
         {market === "zerodha" && <button type="button" aria-label={toggleLabel} title={toggleLabel}
           aria-expanded={expanded} aria-controls={`${detailId}-${key}`}
           onClick={() => setExpandedTiles(previous => ({ ...previous, [key]: !previous[key] }))}
@@ -252,7 +253,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
                 {item.selectable ? <input type="checkbox" checked={Boolean(item.selected)} onChange={item.onClick} aria-label={`Select ${getStageTileLabel(item.stage)} for the next run`} className="mt-2 size-4 accent-indigo-700" /> : null}
                 <button type="button" className="rounded text-left font-semibold text-slate-900 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600" aria-pressed={inspecting} aria-controls={detailId} onClick={() => setSelectedStage(item.stage)}>
                   {STAGE_METADATA[item.stage].step} {getStageTileLabel(item.stage)}
-                  <StageStatusIcon info={item.info} />
+                  <StageStatusIcon info={item.info} card={item.stage} final={final} />
                   {label && <span className="mt-0.5 block text-xs font-normal text-slate-600">{label}</span>}
                 </button>
               </div>
