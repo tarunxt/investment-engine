@@ -1,97 +1,83 @@
 "use client";
-import {useEffect, useState} from "react";
-import {apiService} from "@/services/api";
-import {boardApi, boardChanged, cardLabel, type Board} from "@/lib/scorecardBoard";
-import type {FinalRow} from "@/lib/independentScorecards";
+import {useEffect, useRef, useState} from "react";
+import {cardLabel, type Board, type PackageEdit} from "@/lib/scorecardBoard";
 
-export type ProfilePreview = {finalId:number; name:string; weights:Record<string,number>; rows:FinalRow[]};
-type Props = {board:Board; finalId:number; saved?:string|null; onPreview:(preview:ProfilePreview|null)=>void;
-  onPending:(pending:boolean)=>void; onApply:(weights:Record<string,number>,version:number,profile:string)=>Promise<unknown>};
+const defaultRisk = "Moderately aggressive";
+const defaultHorizon = "3–6 months";
+const defaultName = defaultRisk+" / "+defaultHorizon;
+const prefix = "Custom / ";
+type Props = {board:Board; finalId:number; saved?:string|null;
+  onPending:(pending:boolean)=>void; onApply:(weights:Record<string,number>,version:number,profile:string,edit?:PackageEdit)=>Promise<unknown>};
 
-export function InvestorProfile({board,finalId,saved,onPreview,onPending,onApply}:Props) {
-  const customPrefix = "Custom / ";
-  const [risk,setRisk]=useState(saved?.split(" / ")[0] ?? "");
-  const [horizon,setHorizon]=useState(saved?.split(" / ").slice(1).join(" / ") ?? "");
-  const [editing,setEditing]=useState(false);
-  const [packageName,setPackageName]=useState("");
-  const [draft,setDraft]=useState<Record<string,string>>({});
-  const [updatedBoard,setUpdatedBoard]=useState<Board|null>(null);
-  const current = updatedBoard && updatedBoard.version > board.version ? updatedBoard : board;
-  const [ready,setReady]=useState("");
+export function InvestorProfile({board,finalId,saved,onPending,onApply}:Props) {
+  const presets=board.investor_presets ?? {};
+  const packages=board.saved_profiles ?? {};
+  const profiles={...presets,...packages};
+  const name=board.investor_profile ?? (board.manual_weights ? "" : saved ?? defaultName);
+  const weights=profiles[name] ?? board.weights;
+  const [risk,horizon]=name.split(" / ");
+  const cards=Object.keys(Object.values(presets)[0] ?? {});
+  const [editor,setEditor]=useState<{original?:string;label:string;values:Record<string,string>}|null>(null);
+  const [deleting,setDeleting]=useState<string|null>(null);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
-  const [retry,setRetry]=useState(0);
-  const presets=board.investor_presets ?? {};
-  const name=risk+" / "+horizon;
-  const packages=current.saved_profiles ?? {};
-  const weights=editing ? undefined : risk==="Custom" ? packages[name] : presets[name];
-  const cards=Object.keys(Object.values(presets)[0] ?? {});
-  const total=cards.reduce((sum,id)=>sum+Math.round(Number(draft[id])*100),0)/100;
-  const valid=cards.length===5 && total===100 && cards.every(id=>/^\d+(?:\.\d{1,2})?$/.test(draft[id] ?? "") && Number(draft[id])<=100);
-  function reset(){
-    setEditing(false);setRisk(saved?.split(" / ")[0] ?? "");setHorizon(saved?.split(" / ").slice(1).join(" / ") ?? "");
-  }
-  function editPackage(){
-    const initial=weights ?? current.weights;
-    setDraft(Object.fromEntries(cards.map(id=>[id,String(initial[id] ?? 0)])));
-    setPackageName("");setError("");setEditing(true);onPending(true);
-  }
-  async function savePackage(){
-    if(!valid || !packageName.trim() || busy)return;
-    setBusy(true);setError("");
+  const inFlight=useRef(false);
+  const initialized=useRef<number|null>(null);
+  const total=cards.reduce((sum,id)=>sum+Math.round(Number(editor?.values[id])*100),0)/100;
+  const valid=editor && cards.length>0 && total===100 && editor.label.trim() && cards.every(id=>/^\d+(?:\.\d{1,2})?$/.test(editor.values[id] ?? "") && Number(editor.values[id])<=100);
+
+  async function apply(next:string, values=profiles[next], edit?:PackageEdit){
+    if(!values || !Object.keys(values).length || inFlight.current)return;
+    inFlight.current=true;setBusy(true);setError("");onPending(true);
     try{
-      const label=packageName.trim();
-      const next=await boardApi(apiService).savePackage(current.version,label,Object.fromEntries(cards.map(id=>[id,Number(draft[id])])));
-      setUpdatedBoard(next);setRisk("Custom");setHorizon(label);setEditing(false);
-      window.dispatchEvent(new Event(boardChanged));
-    }catch(reason){setError(String(reason));}finally{setBusy(false);}
+      await onApply({...Object.fromEntries(board.enabled.map(k=>[k,0])),...values},board.version,next,edit);
+      setEditor(null);setDeleting(null);onPending(false);
+    }catch(reason){setError(String(reason));onPending(Boolean(editor || name && name!==saved));}
+    finally{inFlight.current=false;setBusy(false);}
   }
-  const dirty=Boolean(weights && name!==saved);
   useEffect(()=>{
-    let active=true;
-    setReady(""); setError(""); onPreview(null); onPending(dirty || editing);
-    if(dirty && weights) {
-      boardApi(apiService).preview(finalId,name).then(result=>{
-        if(active){onPreview({finalId,name,weights,rows:result.rows});setReady(name);}
-      }).catch(reason=>{if(active)setError(String(reason));});
-    }
-    return ()=>{active=false;};
-  },[finalId,name,dirty,onPending,onPreview,retry,risk,horizon,editing,weights]);
-  const ids=Object.keys(presets);
+    if(initialized.current===finalId || !profiles[name])return;
+    initialized.current=finalId;
+    if(name && name!==saved)void apply(name);
+    else onPending(false);
+  },[finalId,name,saved,board.version]);
+
+  function edit(original?:string){
+    const values=original ? packages[prefix+original] : weights;
+    setEditor({original,label:original ?? "",values:Object.fromEntries(cards.map(k=>[k,String(values[k] ?? 0)]))});
+    setDeleting(null);setError("");onPending(true);
+  }
+  function cancel(){setEditor(null);setDeleting(null);setError("");onPending(Boolean(name && name!==saved));}
   const options=(label:string,values:string[],selected:string,select:(v:string)=>void)=><fieldset className="mt-3">
     <legend className="text-xs font-semibold text-slate-600">{label}</legend>
     <div className="mt-1 flex flex-wrap gap-1">{values.map(value=><button key={value} type="button" aria-pressed={selected===value}
-      disabled={busy} onClick={()=>{if(value!==selected){onPending(true);select(value);}}} className={"rounded-md border px-2 py-1 text-sm "+(selected===value?"border-teal-800 bg-teal-800 text-white":"border-slate-300 bg-white text-slate-800")}>{value}</button>)}</div></fieldset>;
-  async function apply(){
-    if(!weights || ready!==name || busy)return;
-    setBusy(true);setError("");
-    try{await onApply({...Object.fromEntries(current.enabled.map(k=>[k,0])),...weights},current.version,name);}
-    catch(reason){setError(String(reason));}
-    finally{setBusy(false);}
-  }
+      disabled={busy || !cards.length || Boolean(editor || deleting)} onClick={()=>select(value)} className={"rounded-md border px-2 py-1 text-sm "+(selected===value?"border-teal-800 bg-teal-800 text-white":"border-slate-300 bg-white text-slate-800")}>{value}</button>)}</div></fieldset>;
+  const ids=Object.keys(presets);
+  const activeCustom=name.startsWith(prefix) ? name.slice(prefix.length) : "";
   return <section aria-label="Investor profile" className="my-3 rounded-xl border border-slate-200 bg-white p-4">
     <h3 className="font-semibold">Investor profile</h3>
     <div className="grid gap-4 md:grid-cols-2"><div>
-      {options("Risk appetite",[...new Set(ids.map(id=>id.split(" / ")[0]))],editing?"":risk,v=>{setEditing(false);if(risk==="Custom")setHorizon("");setRisk(v)})}
-      {options("Holding horizon",[...new Set(ids.map(id=>id.split(" / ")[1]))],editing || risk==="Custom"?"":horizon,v=>{setEditing(false);if(risk==="Custom")setRisk("");setHorizon(v)})}
-      <button type="button" disabled={busy} aria-pressed={editing} className="mt-3 rounded-md border px-3 py-1 text-sm" onClick={editPackage}>Custom</button>
-      {Object.keys(packages).length>0 && options("Saved",Object.keys(packages).map(key=>key.slice(customPrefix.length)),risk==="Custom"&&!editing?horizon:"",label=>{setEditing(false);setRisk("Custom");setHorizon(label)})}
-      {["6–12 months",">1 year"].includes(horizon) && <p className="mt-2 text-xs">Entry assessment for this holding horizon.</p>}
+      {options("Risk appetite",[...new Set(ids.map(id=>id.split(" / ")[0]))],risk,v=>{if(v!==risk)void apply(v+" / "+(activeCustom || !horizon?defaultHorizon:horizon));})}
+      {options("Holding horizon",[...new Set(ids.map(id=>id.split(" / ")[1]))],activeCustom?"":horizon,v=>{if(v!==horizon || activeCustom)void apply((activeCustom || !risk?defaultRisk:risk)+" / "+v);})}
+      <section aria-label="Custom investor profiles" className="mt-4 border-t border-violet-200 pt-3">
+        <button type="button" disabled={busy || !cards.length} className="rounded-lg bg-violet-700 px-4 py-1.5 text-sm font-semibold text-white" onClick={()=>edit()}>Custom</button>
+        {Object.keys(packages).length>0 && options("Saved",Object.keys(packages).map(key=>key.slice(prefix.length)),activeCustom,label=>{if(label!==activeCustom)void apply(prefix+label);})}
+        {activeCustom && !editor && !deleting && <div className="mt-2 flex gap-3 text-sm text-violet-800">
+          <button type="button" disabled={busy} onClick={()=>edit(activeCustom)}>Rename / edit</button>
+          <button type="button" disabled={busy} onClick={()=>setDeleting(activeCustom)}>Delete</button></div>}
+        {deleting && <div className="mt-2 text-sm">Delete “{deleting}” and switch to {defaultName}?{" "}
+          <button type="button" className="text-red-700 underline" disabled={busy} onClick={()=>apply(defaultName,presets[defaultName],{operation:"delete",original:deleting})}>Confirm delete</button>{" "}
+          <button type="button" disabled={busy} onClick={cancel}>Cancel</button></div>}
+      </section>
     </div><div className="mt-2 border-slate-200 md:border-l md:pl-4">
       <table className="w-full text-sm"><thead><tr><th className="text-left">Scorecard</th><th className="text-right">Weight</th></tr></thead>
-      <tbody>{cards.map(id=><tr key={id}><td>{cardLabel(board,id)}</td><td className="text-right">{editing ? <input aria-label={cardLabel(board,id)+" weight (%)"} type="number" min="0" max="100" step="0.01" disabled={busy} value={draft[id] ?? ""} onChange={e=>setDraft({...draft,[id]:e.target.value})} className="w-20 rounded border px-2 text-right"/> : weights ? weights[id]+"%" : "—"}</td></tr>)}</tbody></table>
-      {weights && <p className="text-right text-sm font-semibold">Total 100%</p>}</div></div>
-    {editing && <div className="mt-3 flex flex-wrap items-center gap-2">
-      <label>Package name <input className="rounded border px-2" value={packageName} maxLength={80} disabled={busy} onChange={e=>setPackageName(e.target.value)}/></label>
-      <span>Total {Number.isFinite(total)?total:0}% / 100%</span>
-      <button type="button" disabled={busy||!valid||!packageName.trim()} onClick={savePackage}>Save package</button>
-      <button type="button" disabled={busy} onClick={reset}>Cancel</button></div>}
-    {!weights && !editing && <p className="mt-2 text-sm">Choose a risk appetite and a holding horizon.</p>}
-    {dirty && <div className="mt-2 flex items-center gap-3 text-sm">
-      <span role="status">{busy?"Saving profile…":ready===name?"Preview from saved scorecards":error?"Preview unavailable":"Calculating preview…"}</span>
-      <button type="button" className="rounded-md border px-3 py-1" disabled={ready!==name || busy} onClick={apply}>Apply profile</button>
-      <button type="button" disabled={busy} onClick={reset}>Cancel</button>
-    </div>}
-    {error && <p role="alert" className="text-sm text-red-700">{error} <button type="button" onClick={editing ? savePackage : ()=>setRetry(v=>v+1)}>Retry</button></p>}
+      <tbody>{(editor || name ? cards : board.enabled).map(id=><tr key={id}><td>{cardLabel(board,id)}</td><td className="text-right">{editor ? <input aria-label={cardLabel(board,id)+" weight (%)"} type="number" min="0" max="100" step="0.01" disabled={busy} value={editor.values[id]} onChange={e=>setEditor({...editor,values:{...editor.values,[id]:e.target.value}})} className="w-20 rounded border px-2 text-right"/> : (weights[id] ?? 0)+"%"}</td></tr>)}</tbody></table>
+      <p className="text-right text-sm font-semibold">Total {editor?(Number.isFinite(total)?total:0):100}%</p></div></div>
+    {editor && <div className="mt-3 flex flex-wrap items-center gap-2">
+      <label>Package name <input className="rounded border px-2" value={editor.label} maxLength={80} disabled={busy} onChange={e=>setEditor({...editor,label:e.target.value})}/></label>
+      <button type="button" disabled={busy||!valid} onClick={()=>apply(prefix+editor.label.trim(),Object.fromEntries(cards.map(k=>[k,Number(editor.values[k])])),editor.original?{operation:"update",original:editor.original}:{operation:"create"})}>Save package</button>
+      <button type="button" disabled={busy} onClick={cancel}>Cancel</button></div>}
+    {busy && <p role="status">Saving profile and updating basket…</p>}
+    {error && <p role="alert" className="text-sm text-red-700">{error} {!editor && !deleting && Boolean(name && name!==saved) && <button onClick={()=>apply(name)}>Retry</button>}</p>}
   </section>;
 }

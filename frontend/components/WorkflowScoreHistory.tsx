@@ -10,7 +10,7 @@ import type { BasketScoreHistory, WorkflowFinalObservation as Score, workflowFin
 
 const day = 86_400_000;
 const dayIST = (time: number) => Math.floor((time + 19_800_000) / day);
-const stamp = new Intl.DateTimeFormat("en-IN", {timeZone:"Asia/Kolkata", day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit", hour12:false});
+const stamp = new Intl.DateTimeFormat("en-IN", {timeZone:"Asia/Kolkata", day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false});
 const date = new Intl.DateTimeFormat("en-IN", {timeZone:"Asia/Kolkata", day:"numeric", month:"short"});
 const num = (n?: number | null) => n == null ? "Unavailable" : n.toLocaleString("en-IN", {maximumFractionDigits:12});
 const latest = (a: Score, b: Score) => Date.parse(b.covered_at) - Date.parse(a.covered_at) || b.sequence - a.sequence;
@@ -28,7 +28,7 @@ function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score
     </tr>)}</tbody></SortableDataTable>;
 }
 
-type Point = Pick<Score, "sequence" | "covered_at" | "score">;
+type Point = Score;
 type ChartData = {start: string; end: string; scores: Point[]; purchases: {date:string; listing:string; quantity:number}[]};
 
 function ChartRange({asOf,symbol,exchange,peers}: {asOf:string;symbol:string;exchange:string;peers:string}) {
@@ -50,11 +50,13 @@ function ChartRange({asOf,symbol,exchange,peers}: {asOf:string;symbol:string;exc
       <option value="5d">5 days</option><option value="1m">1 month</option><option value="3m">3 months</option>
       <option value="6m">6 months</option><option value="1y">1 year</option>
     </select></label></div>
-    {current?.data ? <ScorePlot data={current.data}/> : current?.error ? <p role="alert">{current.error} <button className={link} onClick={()=>{setResult(undefined);setRetry(v=>v+1);}}>Retry chart</button></p> : <p role="status">Loading chart…</p>}
+    {current?.data ? <WorkflowScorePlot data={current.data}/> : current?.error ? <p role="alert">{current.error} <button className={link} onClick={()=>{setResult(undefined);setRetry(v=>v+1);}}>Retry chart</button></p> : <p role="status">Loading chart…</p>}
   </figure>;
 }
 
-function ScorePlot({data}: {data: ChartData}) {
+export function WorkflowScorePlot({data}: {data: ChartData}) {
+  const [hover,setHover] = useState<string|null>(null);
+  const [pinned,setPinned] = useState<string|null>(null);
   const rows = data.scores, last=dayIST(Date.parse(data.end)), first=dayIST(Date.parse(data.start));
   const buys = new Map<string,string[]>();
   for(const purchase of data.purchases) {
@@ -73,8 +75,10 @@ function ScorePlot({data}: {data: ChartData}) {
   }
   const x = (d:number) => 48 + (last-d)*422/Math.max(1,last-first);
   const y = (score:number) => 151-1.24*score;
-  return <>
-    <svg viewBox="0 0 510 187" className="w-full" role="img" aria-label="Workflow final scores from 0 to 100 by IST date, newest day on the left">
+  const active = plotted.get(pinned ?? hover ?? "");
+  const close = () => {setPinned(null);setHover(null);};
+  return <div className="relative" onMouseLeave={()=>setHover(null)} onKeyDown={e=>{if(e.key==="Escape" && active){e.stopPropagation();close();}}}>
+    <svg viewBox="0 0 510 187" className="w-full" role="group" aria-label="Workflow final scores from 0 to 100 by IST date, newest day on the left">
       <text x="6" y="13" fill="currentColor" fontSize="10">Score / 100</text>
       {[0,25,50,75,100].map(t=><g key={t}><line x1="45" x2="475" y1={y(t)} y2={y(t)} stroke="var(--metric-line)"/><text x="36" y={y(t)+4} textAnchor="end" fill="currentColor" fontSize="11">{t}</text></g>)}
       {tickDays.map(d=><g key={d}>
@@ -83,15 +87,22 @@ function ScorePlot({data}: {data: ChartData}) {
       </g>)}
       {Array.from(buys,([d,items])=><text key={d} x={x(dayIST(Date.parse(d)))} y="22" textAnchor="middle" fill="#15803d" fontSize="17">
         <title>{d+" · "+items.join(", ")}</title>★</text>)}
-      {Array.from(plotted,([key,points])=><g key={key}>
+      {Array.from(plotted,([key,points])=><g key={key} role="button" tabIndex={0} className="cursor-pointer" aria-label={points.map(p=>"Workflow "+p.sequence+", "+workflowStamp(p.covered_at)+", score "+num(p.score)).join(". ")}
+        onMouseEnter={()=>setHover(key)} onFocus={()=>setHover(key)} onBlur={()=>setHover(null)} onClick={()=>setPinned(key)}
+        onKeyDown={e=>{if(e.key==="Enter" || e.key===" "){e.preventDefault();setPinned(key);}}}>
         <title>{points.map(row=>"#"+row.sequence+" · "+workflowStamp(row.covered_at)+" · "+num(row.score)).join("\n")}</title>
         <circle cx={x(dayIST(Date.parse(points[0].covered_at)))} cy={y(points[0].score)} r="4" fill="var(--metric-accent)"/>
         {points.length>1 && <text x={x(dayIST(Date.parse(points[0].covered_at)))+6} y={y(points[0].score)-3} fill="currentColor" fontSize="10">×{points.length}</text>}
       </g>)}
     </svg>
+    {active && <aside aria-label="Saved score calculation" className="absolute z-10 max-h-64 w-[min(25rem,98%)] overflow-auto rounded-lg border border-emerald-200 bg-white p-3 text-xs shadow-lg"
+      style={{[x(dayIST(Date.parse(active[0].covered_at)))>245?"right":"left"]:"1%",top:`calc(${y(active[0].score)/187*91}% + 12px)`}}>
+      <button type="button" className="float-right px-2" aria-label="Close score calculation" onClick={close}>×</button>
+      {active.map(row=><section key={row.sequence}><strong>Workflow #{row.sequence} · {workflowStamp(row.covered_at)}</strong><ScoreCalculation row={row}/></section>)}
+    </aside>}
     {!rows.length && <p>No saved scores in this range.</p>}
     <small><span className="text-green-700">★</span> Delivery buys recorded in saved Kite day positions</small>
-  </>;
+  </div>;
 }
 
 export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers="", onSelect}: {
@@ -137,6 +148,13 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
 }
 
 export function WorkflowScoreDetail({row,onClose}: {row: Score; onClose: ()=>void}) {
+  return <CredxPopup title="Workflow final score calculation" eyebrow={row.exchange+":"+row.symbol+" / Workflow #"+row.sequence} details onClose={onClose}
+    footerNote={workflowStamp(row.covered_at)} footer={<button type="button" className={styles.button} onClick={onClose}>Back to scores</button>}>
+    <ScoreCalculation row={row}/>
+  </CredxPopup>;
+}
+
+function ScoreCalculation({row}:{row:Score}) {
   const calc = row.calculation;
   const weighted = calc?.kind==="weighted" || calc?.kind==="coverage";
   const terms = calc?.terms ?? [];
@@ -146,13 +164,11 @@ export function WorkflowScoreDetail({row,onClose}: {row: Score; onClose: ()=>voi
     [Math.max(-3,Math.min(3,base))*100/6+50,98],
     ...(calc?.pairwise!=null ? [[calc.pairwise,1]] : []),
     ...(calc?.threat!=null ? [[100-calc.threat,1]] : [])];
-  return <CredxPopup title="Workflow final score calculation" eyebrow={row.exchange+":"+row.symbol+" / Workflow #"+row.sequence} details onClose={onClose}
-    footerNote={workflowStamp(row.covered_at)} footer={<button type="button" className={styles.button} onClick={onClose}>Back to scores</button>}>
-    <div className={styles.calculation}><h3>{num(row.score)} / 100</h3>
+  return <div className={styles.calculation}><h3>{num(row.score)} / 100</h3>
       {calc?.kind==="coverage" && <><p>{calc.investor_profile ?? "Custom weights"} · {calc.formula_version} · {num(calc.divisor)}% evidence coverage</p>
-        <p>Final = 50 + ({terms.map(t=>num(t.points)).join(" + ")}) = {num(row.score)}.</p></>}
-      {terms.length>0 && <table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th><th>{weighted ? "Score / 100" : "Score"}</th><th>{calc?.kind==="coverage" ? "Effective weight (%)" : weighted ? "Assigned weight (%)" : "Multiplier"}</th></tr></thead>
-        <tbody>{terms.map(t=><tr key={t.name}><td className="capitalize">{t.name}</td><td>{num(t.score)}</td><td>{num(t.weight)}</td></tr>)}</tbody></table>}
+        <p>Points = (score used − 50) × effective weight ÷ 100.</p><p>Final = 50 + ({terms.map(t=>num(t.points)).join(" + ")}) = {num(row.score)}.</p></>}
+      {terms.length>0 && <div className="overflow-x-auto"><table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th>{calc?.kind==="coverage" && <><th>Raw / 100</th><th>Assigned %</th><th>Evidence %</th></>}<th>{weighted ? "Score used / 100" : "Score"}</th><th>{calc?.kind==="coverage" ? "Effective weight (%)" : weighted ? "Assigned weight (%)" : "Multiplier"}</th>{calc?.kind==="coverage" && <th>Points</th>}</tr></thead>
+        <tbody>{terms.map(t=><tr key={t.name}><td className="capitalize">{t.name}</td>{calc?.kind==="coverage" && <><td>{num(t.raw)}</td><td>{num(t.assigned)}</td><td>{num(t.evidence==null?null:t.evidence*100)}</td></>}<td>{num(t.score)}</td><td>{num(t.weight)}</td>{calc?.kind==="coverage" && <td>{num(t.points)}</td>}</tr>)}</tbody></table></div>}
       {calc?.kind==="weighted" && used.length>0 && !!calc?.divisor && <p>Final = ({used.map(t=>num(t.score)+" × "+num(t.weight)).join(" + ")}) ÷ {num(calc.divisor)} = <strong>{num(row.score)} / 100</strong>.</p>}
       {!weighted && calc?.kind==="signed" && <>
         {calc.rationale!=null && <p>Saved rationale score = {num(calc.rationale)}{calc.divisor!=null && " (divisor "+num(calc.divisor)+")"}.</p>}
@@ -160,8 +176,8 @@ export function WorkflowScoreDetail({row,onClose}: {row: Score; onClose: ()=>voi
         {calc.pairwise!=null && <p>Pairwise = {num(calc.pairwise)} / 100.</p>}
         {calc.threat!=null && <p>Stock safety = 100 − {num(calc.threat)} = {num(100-calc.threat)} / 100.</p>}
         {legacyParts.length>1 && <p>Weighted score = ({legacyParts.map(([v,w])=>num(v)+" × "+w).join(" + ")}) ÷ {legacyParts.reduce((s,[,w])=>s+w,0)} = {num(row.score)} / 100.</p>}
-        {calc.signed!=null && <p>Final = (clamp({num(calc.signed)}, −3, 3) + 3) × 100 ÷ 6 = {num(row.score)} / 100.</p>}
+        {calc.signed!=null && legacyParts.length<=1 && <p>Final = (clamp({num(calc.signed)}, −3, 3) + 3) × 100 ÷ 6 = {num(row.score)} / 100.</p>}
       </>}
       {!terms.length && <p>This capture has no saved individual scorecard values.</p>}
-    </div></CredxPopup>;
+    </div>;
 }

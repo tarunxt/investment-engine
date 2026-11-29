@@ -239,7 +239,7 @@ def test_three_month_chart_includes_earlier_boundary_day_and_only_recorded_deliv
     w = Workflow(user_id=1,portfolio="india",sequence=42,label="42")
     db.add(w); db.flush()
     db.add(Stage(workflow_id=w.id, stage="sc1.f.chart", status="completed", created_at=when.replace(tzinfo=None),
-                 summary_json={"result":{"rows":[{"listing":"NSE:HAL","final":84.02},{"listing":"BSE:HAL","final":75}]}}))
+                 summary_json={"result":{"policy":{"weights":{"technical":100}},"rows":[{"listing":"NSE:HAL","final":84.02,"scores":{"technical":84.02},"available_weight":100},{"listing":"BSE:HAL","final":75}]}}))
     position = dict(exchange="BSE", tradingsymbol="HAL", product="CNC", day_buy_quantity=2)
     for owner in (1,2):
         db.add(Snapshot(user_id=owner, snapshot_date=when.date(), captured_at=when,
@@ -248,6 +248,7 @@ def test_three_month_chart_includes_earlier_boundary_day_and_only_recorded_deliv
     chart=workflow_chart(db,1,"HAL","NSE","3m",end,["BSE:HAL"])
     assert (chart["start"],chart["end"]) == ("2026-08-29","2026-11-29")
     assert [p["score"] for p in chart["scores"]] == [84.02]
+    assert chart["scores"][0]["calculation"]["terms"] == [dict(name="technical", score=84.02, weight=100)]
     assert chart["purchases"] == [dict(date="2026-11-24",listing="BSE:HAL",quantity=2)]
     short=workflow_chart(db,1,"HAL","NSE","5d",end)
     assert short["start"] == "2026-11-25" and not short["scores"] and not short["purchases"]

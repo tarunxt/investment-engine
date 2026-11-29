@@ -15,6 +15,26 @@ export function usableIndiaBasketScore(row: FinalRow) {
     && (row.sizing_reason ? allocationReasons.has(row.sizing_reason) : row.trade_eligible !== false);
 }
 
+// Score a verified dual listing once on NSE. Keep the broker's actual held
+// venue for quantities, quotes and drafts. Out-of-basket holdings still block routing.
+export function routeIndiaFinal(final:CardFinal|null, holdings:readonly {exchange:string;tradingsymbol:string;isin?:string|null;quantity:number|null;t1_quantity:number|null}[]) {
+  if (!final || !Object.keys(final.dual_venues ?? {}).length) return final;
+  const rows=new Map(final.rows.map(row=>[row.listing,row]));
+  for (const [canonical,group] of Object.entries(final.dual_venues ?? {})) {
+    const source=rows.get(canonical);
+    if (!source) continue;
+    const members=group.listings.map(key=>rows.get(key)).filter((r):r is FinalRow=>!!r);
+    const held=holdings.filter(h=>h.isin===group.isin && group.listings.includes(h.exchange+":"+h.tradingsymbol) && (h.quantity==null || h.t1_quantity==null || h.quantity+h.t1_quantity>0));
+    held.sort((a,b)=>(b.quantity ?? 0)-(a.quantity ?? 0) || Number(b.exchange==="NSE")-Number(a.exchange==="NSE"));
+    const route=held.length ? held[0].exchange+":"+held[0].tradingsymbol : canonical;
+    for (const key of group.listings) rows.delete(key);
+    const [exchange,symbol]=route.split(":");
+    rows.set(route,{...source,listing:route,exchange,symbol,research_listing:canonical,verified_venues:group,
+      screeners:[...new Set(members.flatMap(row=>row.screeners ?? []))]});
+  }
+  return {...final,rows:[...rows.values()]};
+}
+
 export function includeFinalListings(stocks: StockConsensus[], final?: CardFinal | null): StockConsensus[] {
   if (!final) return stocks;
   const existing = new Set(stocks.map(stock => stock.exchange + ":" + stock.symbol));

@@ -12,7 +12,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.schemas import RunModelTarget
 from . import storage
-from .investor_profiles import CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile
+from .investor_profiles import CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile, remaining_weights
 from .final import DEFAULT_WEIGHTS
 from .prompts import CARDS
 
@@ -60,15 +60,16 @@ class BoardChange(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     version: int = Field(ge=0)
     investor_profile: str | None = None
+    remove: CardId | None = None
     add: CardId | None = None
     definition: Definition | None = None
-    weights: dict[CardId, Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]] = Field(min_length=1, max_length=64)
+    weights: dict[CardId, Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]] = Field(max_length=64)
 
     @model_validator(mode="after")
     def check_allocation(self):
-        if self.investor_profile is not None and not self.investor_profile.startswith(CUSTOM_PREFIX):
-            check_profile(self.investor_profile, self.weights)
-        if sum(self.weights.values()) != 100:
+        if self.remove and (self.add or self.investor_profile or self.definition):
+            raise ValueError("Remove one existing scorecard at a time.")
+        if sum(self.weights.values()) != 100 and not (self.remove and not self.weights):
             raise ValueError("Weights must total exactly 100%")
         if self.definition and self.definition.id != self.add:
             raise ValueError("The definition must match the new scorecard")
@@ -128,30 +129,78 @@ async def save_package(db, owner, package):
     return {"version": version, **data}
 
 
-async def save_board(db, owner, change, *, commit=True):
+class PackageEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["create", "update", "delete"]
+    original: Label | None = None
+
+
+def edit_packages(packages, edit, profile, weights):
+    packages = dict(packages)
+    if edit.operation != "create":
+        original = CUSTOM_PREFIX + (edit.original or "")
+        if original not in packages:
+            raise HTTPException(409, "This saved profile no longer exists.")
+        del packages[original]
+    if edit.operation != "delete":
+        if not profile or not profile.startswith(CUSTOM_PREFIX):
+            raise HTTPException(422, "Choose a custom profile name.")
+        label = profile[len(CUSTOM_PREFIX):]
+        if not label.strip() or label != label.strip() or len(label) > 80 or not label.isprintable():
+            raise HTTPException(422, "Enter a single-line profile name of up to 80 characters.")
+        if any(key.casefold() == profile.casefold() for key in packages):
+            raise HTTPException(409, "A profile with that name already exists.")
+        if sum(weights.get(k, 0) for k in PROFILE_CARDS) != 100:
+            raise HTTPException(422, "The five profile weights must total 100%.")
+        packages[profile] = {k: float(weights.get(k, 0)) for k in PROFILE_CARDS}
+    return packages
+
+
+async def save_board(db, owner, change, *, commit=True, package_edit=None):
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
     board = await read_board(db, owner)
     if change.version != board["version"]:
         raise HTTPException(409, "Your board changed. Reload its weights and try again.")
+    if package_edit:
+        board["saved_profiles"] = edit_packages(board.get("saved_profiles", {}), package_edit, change.investor_profile, change.weights)
     enabled = list(board["enabled"])
     custom = list(board["custom"])
+    removed = set(board.get("removed", []))
+    if change.remove:
+        if change.remove not in enabled:
+            raise HTTPException(409, "This scorecard is already removed.")
+        enabled.remove(change.remove)
+        removed.add(change.remove)
+        profile = board.get("investor_profile")
+        base = PRESETS.get(profile) or board.get("saved_profiles", {}).get(profile, {})
+        if profile and any(k in enabled for k in base):
+            change.investor_profile = profile
+            change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed)}
+        else:
+            change.weights = remaining_weights({k: board["weights"].get(k, 0) for k in enabled}, ())
+
     if change.add:
+        removed.discard(change.add)
         if change.add in enabled:
             raise HTTPException(409, "This scorecard is already on your board.")
-        if change.add not in INTRO and not change.definition:
+        if change.add not in INTRO and not change.definition and not any(c["id"] == change.add for c in custom):
             raise HTTPException(422, "Provide the new scorecard definition.")
         enabled.append(change.add)
         if change.definition:
             custom.append(change.definition.model_dump())
     if change.investor_profile:
         try:
-            check_profile(change.investor_profile, change.weights, board.get("saved_profiles"))
+            check_profile(change.investor_profile, change.weights, board.get("saved_profiles"), removed)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        enabled.extend(k for k in PROFILE_CARDS if k not in enabled)
+        enabled.extend(k for k in PROFILE_CARDS if k not in enabled and k not in removed)
     if set(change.weights) != set(enabled):
         raise HTTPException(422, "Include every enabled scorecard and the new scorecard.")
     data = {"enabled": enabled, "weights": {k: float(change.weights[k]) for k in enabled}, "custom": custom}
+    if removed:
+        data["removed"] = sorted(removed)
+    if not change.investor_profile:
+        data["manual_weights"] = True
     if "saved_profiles" in board:
         data["saved_profiles"] = board["saved_profiles"]
     if change.investor_profile:
@@ -225,5 +274,8 @@ async def present(db, owner, board):
                 entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
             latest[key] = entry
 
-    return {**board, "investor_presets": PRESETS, "latest": latest, "catalog": [{"id": key, "name": name, "summary": intro}
+    removed = board.get("removed", [])
+    presets = {key: remaining_weights(w, removed) for key,w in PRESETS.items()} if removed else PRESETS
+    packages = {key: remaining_weights(w, removed) for key,w in board.get("saved_profiles", {}).items()} if removed else board.get("saved_profiles", {})
+    return {**board, "saved_profiles": packages, "investor_presets": presets, "latest": latest, "catalog": [{"id": key, "name": name, "summary": intro}
                                 for key, (name, intro) in INTRO.items()]}

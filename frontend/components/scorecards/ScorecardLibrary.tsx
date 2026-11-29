@@ -3,13 +3,15 @@ import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import Link from "next/link";
 import {useRouter} from "next/navigation";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Check, Plus } from "lucide-react";
+import { Check, Plus, CircleMinus } from "lucide-react";
 import { APIError, apiService } from "@/services/api";
 import { useAuth } from "@/hooks/useAuth";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { boardApi, boardChanged, notifyWeightRefresh, boardPath, libraryPath, sourceLabels, type Board, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
+import {CredxPopup} from "@/components/BasketMetricPopup";
+import {InvestorProfile} from "./InvestorProfile";
 import { WeightDialog } from "./WeightDialog";
 import { CreateScorecard } from "./CreateScorecard";
 
@@ -28,6 +30,9 @@ function Library({screen,owner}:{screen:string;owner:WorkflowOwner}) {
   const [method,setMethod]=useState<Method|null>(null);
   const [pending,setPending]=useState<{add?:Intro; definition?:Definition}|null>(null);
   const [error,setError]=useState("");
+  const [manual,setManual]=useState(false);
+  const [removing,setRemoving]=useState("");
+  const [profileBusy,setProfileBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const [retry,setRetry]=useState(0);
   const detail=screen!=="explore"&&screen!=="create";
@@ -40,14 +45,29 @@ function Library({screen,owner}:{screen:string;owner:WorkflowOwner}) {
     return ()=>{active=false;};
   },[api,screen,detail,retry]);
   useEffect(()=>{
-    const update=(event:StorageEvent)=>{if(event.key===boardChanged+":"+owner.id)setRetry(n=>n+1);};
+    let active=true;
+    const update=(event:StorageEvent)=>{
+      if(event.key===boardChanged+":"+owner.id)void api.read().then(next=>{
+        if(active)setBoard(prior=>prior && prior.version>next.version?prior:next);
+      }).catch(reason=>{if(active)setError(String(reason));});
+    };
     window.addEventListener("storage",update);
-    return ()=>window.removeEventListener("storage",update);
-  },[owner]);
+    return ()=>{active=false;window.removeEventListener("storage",update);};
+  },[owner,api]);
   const added=(id:string)=>board?.enabled.includes(id);
   const action=(card:Intro)=>added(card.id)
     ? <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-800"><Check size={16}/>Scorecard added</span>
     : <button type="button" className={secondary+" relative z-10"} onClick={()=>{setNotice("");setPending({add:card});}}><Plus size={15}/>Add Scorecard</button>;
+  async function remove(card:Intro){
+    if(!board || removing)return;
+    setRemoving(card.id);setError("");
+    try{
+      const result=await api.refresh({version:board.version,remove:card.id,weights:{}});
+      setBoard(result.board);notifyWeightRefresh(owner.id,result.board.version,result.final?.sequence);
+      setNotice(card.name+" removed from Stage 3.");
+    }catch(reason){setError(String(reason));}
+    finally{setRemoving("");}
+  }
   return <main className="mx-auto max-w-5xl space-y-5 p-4 text-slate-900 sm:p-7">
     <Link href={boardPath} className="text-sm font-medium text-indigo-700 hover:underline">Back to Stage 3</Link>
     <h1 className="text-3xl font-semibold tracking-tight">{detail?method?.name??"Scorecard methodology":"Add Scorecard"}</h1>
@@ -60,9 +80,12 @@ function Library({screen,owner}:{screen:string;owner:WorkflowOwner}) {
     {!board&&!error&&<p role="status">Loading your board…</p>}
     {board&&screen==="explore"&&<>
       <div className="flex items-center justify-between gap-3"><h2 className="text-xl font-semibold">Explore Scorecards</h2>
-        {!!board.enabled.length&&<button className={secondary} onClick={()=>setPending({})}>Edit weights</button>}</div>
+        {!!board.enabled.length&&<button className={secondary} onClick={()=>{setManual(false);setPending({});}}>Edit weights</button>}</div>
       <div className="grid gap-4 sm:grid-cols-2">{[...board.catalog,...board.custom].map(card=><article key={card.id} className="relative flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 hover:border-indigo-300">
-        <h3 className="text-lg font-semibold"><Link href={libraryPath+"/"+card.id} className="after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2">{card.name}</Link></h3>
+        {added(card.id) && <button type="button" disabled={Boolean(removing)} aria-label={"Remove "+card.name+" from strategy"}
+          title={"Remove "+card.name+" from strategy"} onClick={()=>remove(card)}
+          className="absolute right-2 top-2 z-10 rounded-full p-1 text-red-600 hover:bg-red-50"><CircleMinus size={18}/></button>}
+        <h3 className="pr-6 text-lg font-semibold"><Link href={libraryPath+"/"+card.id} className="after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2">{card.name}</Link></h3>
         <p className="flex-1 text-sm leading-6 text-slate-600">{card.summary}</p><div className="flex items-center justify-between gap-2">{action(card)}{added(card.id)&&<span className="text-sm text-slate-600">{Number(board.weights[card.id]?.toFixed(2))}% weight</span>}</div>
       </article>)}</div>
     </>}
@@ -75,7 +98,17 @@ function Library({screen,owner}:{screen:string;owner:WorkflowOwner}) {
         <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><SortableDataTable className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></SortableDataTable></div></div>
         {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
       </section></>}
-    {pending&&board&&<WeightDialog board={board} addition={pending.add} onCancel={()=>setPending(null)} onSave={async (weights,version)=>{
+    {pending && !pending.add && !manual && board && <CredxPopup wide title="Edit weights" eyebrow="OG Strategy / Scorecards"
+      onClose={()=>setPending(null)} footerNote="Investor profile is shared with the order basket."
+      footer={<button type="button" disabled={profileBusy} onClick={()=>setPending(null)}>Done</button>}>
+      <InvestorProfile board={board} finalId={0} saved={board.investor_profile} onPending={setProfileBusy}
+        onApply={async(weights,version,profile,edit)=>{
+          const result=await api.refresh({version,weights,investor_profile:profile,package_edit:edit});
+          setBoard(result.board);notifyWeightRefresh(owner.id,result.board.version,result.final?.sequence);
+        }}/>
+      <button type="button" className={secondary} disabled={profileBusy} onClick={()=>setManual(true)}>Edit individual strategy weights</button>
+    </CredxPopup>}
+    {pending&&board&&(pending.add || manual)&&<WeightDialog board={board} addition={pending.add} onCancel={()=>setPending(null)} onSave={async (weights,version)=>{
       try {
         const {board:updated,final} = await api.refresh({version,add:pending.add?.id,definition:pending.definition,weights});
         setBoard(updated);

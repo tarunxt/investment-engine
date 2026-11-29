@@ -19,6 +19,7 @@ const mocks = {
 };
 const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   import React from "react";import {createRoot} from "react-dom/client";
+  import {WorkflowScorePlot} from "@/components/WorkflowScoreHistory";
   import {WeightDialog} from "@/components/scorecards/WeightDialog";
   import {SavedBasketScore} from "@/components/scorecards/SavedBasketScore";
   import {ScorecardLibrary} from "@/components/scorecards/ScorecardLibrary";
@@ -43,7 +44,9 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
         setBoard({...board,weights,version:2});setSaved(weights);setId(2);
         return {message:"Final scores and basket updated.",finalId:2,version:2};}}/>}</>;
   }
-  createRoot(document.getElementById("root")).render(screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
+  const capture={symbol:"HAL",exchange:"NSE",score:75,covered_at:"2026-11-29T06:30:02Z",sequence:42,
+    calculation:{kind:"weighted",divisor:100,terms:[{name:"technical",score:75,weight:100}]}};
+  createRoot(document.getElementById("root")).render(screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -81,6 +84,7 @@ try {
   assert.equal(await page.getByText("Scorecard added",{exact:true}).count(),2);
   await page.getByRole("button",{name:"Edit weights"}).click();
   assert.equal(await page.getByRole("button",{name:"Refresh scores and basket"}).count(),0);
+  await page.getByRole("button",{name:"Edit individual strategy weights"}).click();
   await page.getByRole("spinbutton",{name:"Technical"}).fill("85");
   await page.getByRole("spinbutton",{name:"Threats"}).fill("15");
   await page.getByRole("button",{name:"Refresh scores and basket"}).click();
@@ -139,6 +143,18 @@ try {
   await popup.getByRole("status").filter({hasText:"Final scores and basket updated."}).waitFor();
   await popup.getByRole("button",{name:"Done"}).click();
   await page.getByRole("button",{name:((29.48718*31+50*19+37.5*25)/75).toFixed(2)+" / 100"}).waitFor();
+  await page.goto(root+"/test-chart");
+  const point=page.getByRole("button",{name:/Workflow 42/});
+  await point.hover();
+  const mini=page.getByLabel("Saved score calculation");
+  await mini.getByText(/12:00:02 IST/).first().waitFor();
+  assert.equal(await mini.getByText("technical",{exact:true}).count(),2);
+  await mini.getByText(/75 × 100/).first().waitFor();
+  await point.click();
+  await page.mouse.move(0,0);
+  assert.equal(await mini.isVisible(),true);
+  await page.getByRole("button",{name:"Close score calculation"}).click();
+  assert.equal(await mini.count(),0);
   console.log("PASS Explore, methodology, create, account weights, cancellation, total validation and reload.");
 } finally {
   await browser?.close();

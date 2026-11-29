@@ -6,7 +6,7 @@ from .universe import publish_manifest
 
 async def publish_with_screeners(db, owner, workflow, body):
     installed = await board.read_board(db, owner)
-    cards = list(dict.fromkeys([*board.CARDS, *installed["enabled"]]))
+    cards = [card for card in dict.fromkeys([*board.CARDS, *installed["enabled"]]) if card not in installed.get("removed", [])]
     current = None
     if body.workflow_swing_id is not None or body.workflow_screen_batch:
         from fastapi import HTTPException
@@ -60,7 +60,8 @@ async def publish_with_screeners(db, owner, workflow, body):
         manifest.update(workflow_swing_id=body.workflow_swing_id, workflow_screener_runs=current)
     manifest.update(stocks=[stocks[k] for k in sorted(stocks)], screener_inputs=choices, screener_runs=refs,
                     requested_swing_jobs=sorted(set(body.swing_job_ids)))
-    return manifest
+    from .rebalance_identity import merge_dual_venues
+    return await merge_dual_venues(manifest)
 
 
 def project(manifest, card):
