@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { CheckCircle2, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { CredxPopup } from "@/components/BasketMetricPopup";
 import styles from "@/components/BasketMetricPopup.module.css";
 import { cardLabel, initialPercentages, type Board, type Intro } from "@/lib/scorecardBoard";
@@ -29,12 +29,26 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
   const complete = !!receipt && (!basketState || (basketState.finalId===receipt.finalId && basketState.ready));
   const scores:Record<string,number|null> = row?.scores ?? {};
   const shown = [...new Set([...ids,...Object.keys(scores)])];
+  const assigned:Record<string,number|undefined> = board && onSave
+    ? Object.fromEntries(ids.map(id=>[id,Number(values[id])]))
+    : weights ?? {};
+  const assessedWeight = Object.entries(scores).reduce((sum,[id,score])=>
+    score == null ? sum : sum+(assigned[id] ?? 0),0);
+  const pendingWeights = !!row && !!weights && shown.some(id=>(assigned[id] ?? 0)!==(weights[id] ?? 0));
+  const canRefresh = dirty || pendingWeights;
+  const difference = Math.abs(10000-points)/100;
+  const validation = !valid ? "Enter a weight from 0 to 100 with up to two decimal places."
+    : points!==10000 ? (points<10000?"Add ":"Remove ")+format(difference)+(difference===1?" percentage point":" percentage points")+" to reach 100%." : "";
+  const waitingForBasket = !!receipt && !complete && !basketState?.error;
+  const refreshing = busy || waitingForBasket;
+  const issue = error || (receipt && !complete ? basketState?.error : "");
   function edit(id:string,value:string) {
     setValues(current=>({...current,[id]:value}));setReceipt(null);setError("");
   }
   const close = () => {if (!submitting.current) onCancel();};
   async function apply() {
-    if(submitting.current || !onSave || !valid || points!==10000) return;
+    if(submitting.current || refreshing || !onSave) return;
+    if(validation) { setError("Refresh could not start. "+validation); return; }
     submitting.current=true; setBusy(true); setError(""); setReceipt(null);
     try {
       const result = await onSave(Object.fromEntries(ids.map(id=>[id,Number(values[id])])),version.current);
@@ -45,26 +59,31 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
   }
   return <CredxPopup title={row ? "Current Workflow final score" : "Assign Weightages"} eyebrow={row ? row.listing+" / Workflow" : "OG Strategy / Scorecards"}
     onClose={close} footerNote={board && onSave ? "Weights apply to every listing in this strategy." : "Saved workflow calculation"}
-    footer={<button type="button" className={styles.button} disabled={busy} onClick={close}>{dirty ? "Cancel" : "Done"}</button>}>
+    footer={<button type="button" className={styles.button} disabled={busy} onClick={close}>{dirty ? "Cancel" : "Done"}</button>}
+    footerExtra={onSave && board && <>
+      <div className="flex flex-wrap items-center justify-between gap-2"><strong>Total {(points/100).toFixed(2)} / 100%</strong>
+        {canRefresh && !receipt && <button type="button" className={styles.button} disabled={refreshing || (!!addition && !!validation)} onClick={apply}>
+          <RefreshCw size={16} aria-hidden="true"/>{addition?"Add to Stage 3":"Refresh scores and basket"}</button>}
+      </div>
+      {validation && !issue && <p className={styles.subtitle}>{validation}</p>}
+      {refreshing && <p role="status" className={styles.notice}><RefreshCw size={16} aria-hidden="true" className="mr-2 inline animate-spin"/>
+        {busy?"Recalculating workflow scores…":"Updating the place-order basket…"}</p>}
+      {issue && <p role="alert" className={styles.warning}><AlertCircle size={16} className="mr-2 inline" aria-hidden="true"/>{issue}
+        {receipt && retryBasket && <> <button type="button" className="underline" onClick={retryBasket}>Retry basket refresh</button></>}</p>}
+      {complete && <p role="status" className={styles.notice}><CheckCircle2 className="mr-2 inline text-emerald-700" size={18}/>{receipt?.message}</p>}
+    </>}>
     {row && <div className={styles.hero}><p className={styles.label}>{row.status} score</p><p className={styles.value}>{format(row.final)} <small>/ 100</small></p>
-      <p className={styles.subtitle}>Assessed scorecards carry {format(row.available_weight)}% of the assigned weight.</p></div>}
+      <p className={styles.subtitle}>{valid ? "Assessed scorecards carry "+format(assessedWeight)+"% of the assigned weight." : "Enter valid weights to preview effective weights."}</p></div>}
     <div className="my-4 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
       <th scope="col">Scorecard</th>{row && <th scope="col">Score /100</th>}<th scope="col">Assigned weight</th>{row && <th scope="col">Effective weight</th>}
     </tr></thead><tbody>{shown.map(id=>{
       const name = addition?.id===id ? addition.name : board ? cardLabel(board,id) : id;
       return <tr key={id} className="border-b border-[var(--metric-line)]"><th scope="row" className="py-3 pr-2 font-medium">{name}</th>
-        {row && <td>{format(scores[id])}</td>}<td>{ids.includes(id) && onSave ? <span className="inline-flex items-center gap-1"><button type="button" aria-label={"Decrease "+name+" weight"} disabled={busy} onClick={()=>edit(id,String(Math.max(0,(Math.round(Number(values[id])*100)-100)/100)))}><ChevronLeft size={16}/></button><input aria-label={name} type="number" min="0" max="100" step="0.01"
-          disabled={busy} value={values[id]} className="w-20 rounded-md border border-[var(--metric-line)] bg-[var(--metric-tile)] p-2 text-right"
-          onChange={e=>edit(id,e.target.value)}/><button type="button" aria-label={"Increase "+name+" weight"} disabled={busy} onClick={()=>edit(id,String(Math.min(100,(Math.round(Number(values[id])*100)+100)/100)))}><ChevronRight size={16}/></button></span> : format(weights?.[id])} %</td>
-        {row && <td>{scores[id]==null || !row.available_weight ? "Excluded" : weights?.[id] == null ? "Unavailable" : format(100*weights[id]/row.available_weight)+"%"}</td>}</tr>;
+        {row && <td>{format(scores[id])}</td>}<td>{ids.includes(id) && onSave ? <span className="inline-flex items-center gap-1"><button type="button" aria-label={"Decrease "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.max(0,(Math.round(Number(values[id])*100)-100)/100)))}><ChevronLeft size={16}/></button><input aria-label={name} type="number" min="0" max="100" step="0.01"
+          disabled={refreshing} value={values[id]} className="w-20 rounded-md border border-[var(--metric-line)] bg-[var(--metric-tile)] p-2 text-right"
+          onChange={e=>edit(id,e.target.value)}/><button type="button" aria-label={"Increase "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.min(100,(Math.round(Number(values[id])*100)+100)/100)))}><ChevronRight size={16}/></button></span> : format(weights?.[id])} %</td>
+        {row && <td>{scores[id]==null ? "Excluded" : !valid || assigned[id]==null ? "Unavailable" : assessedWeight===0 ? "Excluded" : format(100*assigned[id]/assessedWeight)+"%"}</td>}</tr>;
     })}</tbody></table></div>
-    {row && row.final!=null && weights && <p className={styles.subtitle}>({Object.entries(scores).filter(([k,s])=>s!=null && weights[k]>0).map(([k,s])=>format(s)+" × "+format(weights[k])).join(" + ")}) ÷ {format(row.available_weight)} = {format(row.final)}</p>}
-    {onSave && board && <div className="mt-4 flex flex-wrap items-center justify-between gap-2"><strong>Total {(points/100).toFixed(2)} / 100%</strong>
-      {dirty && <button type="button" className={styles.button} disabled={busy||!valid||points!==10000} onClick={apply}>
-        <RefreshCw size={16} className={busy ? "animate-spin" : ""}/>{busy?"Refreshing…":addition?"Add to Stage 3":"Refresh scores and basket"}</button>}</div>}
-    {dirty && points!==10000 && <p className={styles.subtitle}>{points<10000?"Assign":"Remove"} {format(Math.abs(10000-points)/100)}% to refresh.</p>}
-    {error && <p role="alert" className={styles.warning}>{error}</p>}
-    {receipt && <p role={basketState?.error ? "alert" : "status"} className={styles.notice}>{complete ? <><CheckCircle2 className="mr-2 inline text-emerald-700" size={18}/>{receipt.message}</> :
-      basketState?.error ? <>{basketState.error} <button type="button" className="underline" onClick={retryBasket}>Retry basket refresh</button></> : "Refreshing basket calculations…"}</p>}
+    {row && row.final!=null && weights && <p aria-label="Last refreshed calculation" className={styles.subtitle}>({Object.entries(scores).filter(([k,s])=>s!=null && weights[k]>0).map(([k,s])=>format(s)+" × "+format(weights[k])).join(" + ")}) ÷ {format(row.available_weight)} = {format(row.final)}</p>}
   </CredxPopup>;
 }

@@ -29,12 +29,18 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   const screen=location.pathname.split("scorecards/library")[1]?.slice(1)||"explore";
   function ScoreBasket(){
     const [open,setOpen]=React.useState(false), [ready,setReady]=React.useState(false);
-    const [board,setBoard]=React.useState(JSON.parse(sessionStorage.board)), [finalId,setId]=React.useState(1);
-    const scores={technical:20,threats:80}, final=(board.weights.technical*20+board.weights.threats*80)/100;
-    const row={listing:"NSE:TEST",scores,final,status:"Complete",available_weight:100};
+    const [board,setBoard]=React.useState({catalog,enabled:["rebalance","technical","threats","pairwise","bottom"],weights:{rebalance:30,technical:20,threats:10,pairwise:25,bottom:15},version:1,custom:[]}), [finalId,setId]=React.useState(1);
+    const [saved,setSaved]=React.useState({rebalance:75.72727,technical:22.27273,threats:1,pairwise:1,bottom:0});
+    const scores={rebalance:29.48718,technical:50,threats:null,pairwise:37.5,bottom:null};
+    const available_weight=saved.rebalance+saved.technical+saved.pairwise;
+    const final=(scores.rebalance*saved.rebalance+scores.technical*saved.technical+scores.pairwise*saved.pairwise)/available_weight;
+    const row={listing:"NSE:TEST",scores,final,status:"Provisional",available_weight};
     return <><SavedBasketScore row={row} onOpen={()=>setOpen(true)}/>{open && <WeightDialog board={board} row={row}
-      weights={board.weights} onCancel={()=>setOpen(false)} basketState={{finalId,ready,error:!ready?"Basket history unavailable":undefined}}
-      retryBasket={()=>setReady(true)} onSave={async(weights)=>{setBoard({...board,weights,version:2});setId(2);
+      weights={saved} onCancel={()=>setOpen(false)} basketState={{finalId,ready,error:!ready?"Basket history unavailable":undefined}}
+      retryBasket={()=>setReady(true)} onSave={async(weights)=>{
+        await new Promise(resolve=>window.addEventListener("finish-test-save",resolve,{once:true}));
+        if(window.failSave) throw Error("Unable to save this workflow.");
+        setBoard({...board,weights,version:2});setSaved(weights);setId(2);
         return {message:"Final scores and basket updated.",finalId:2,version:2};}}/>}</>;
   }
   createRoot(document.getElementById("root")).render(screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
@@ -101,15 +107,38 @@ try {
   await page.goto(root+"/test-basket");
   await page.getByRole("button",{name:/100$/}).click();
   const popup=page.getByRole("dialog",{name:"Current Workflow final score"});
-  await popup.getByRole("spinbutton",{name:"Technical"}).fill("55.25");
-  await popup.getByRole("spinbutton",{name:"Threats"}).fill("20");
-  await popup.getByRole("button",{name:"Refresh scores and basket"}).click();
+  const refresh=popup.getByRole("button",{name:"Refresh scores and basket"});
+  const formula=popup.getByLabel("Last refreshed calculation");
+  const original=await formula.innerText();
+  const effective=name=>popup.getByRole("row").filter({has:page.getByRole("rowheader",{name,exact:true})}).getByRole("cell").last();
+  assert.equal(await effective("Rebalance").innerText(),"40%");
+  assert.equal(await refresh.isVisible(),true); // Settings already differ from the saved calculation.
+  await popup.getByRole("button",{name:"Increase Rebalance weight"}).click();
+  assert.equal(await effective("Rebalance").innerText(),"40.78947%");
+  assert.equal(await effective("Technical").innerText(),"26.31579%");
+  assert.equal(await effective("Threats").innerText(),"Excluded");
+  assert.equal(await formula.innerText(),original);
+  await refresh.click();
+  await popup.getByRole("alert").filter({hasText:"Remove 1 percentage point to reach 100%"}).waitFor();
+  await popup.getByRole("spinbutton",{name:"Technical"}).fill("19");
+  await page.evaluate(()=>{window.failSave=true;});
+  await refresh.click();
+  await popup.getByRole("status").filter({hasText:"Recalculating workflow scores"}).waitFor();
+  assert.equal(await formula.innerText(),original);
+  await page.evaluate(()=>window.dispatchEvent(new Event("finish-test-save")));
+  await popup.getByRole("alert").filter({hasText:"Unable to save this workflow."}).waitFor();
+  assert.equal(await formula.innerText(),original);
+  await page.evaluate(()=>{window.failSave=false;});
+  await refresh.click();
+  await popup.getByRole("status").filter({hasText:"Recalculating workflow scores"}).waitFor();
+  await page.evaluate(()=>window.dispatchEvent(new Event("finish-test-save")));
+  await formula.filter({hasText:"÷ 75"}).waitFor();
   await popup.getByRole("alert").filter({hasText:"Basket history unavailable"}).waitFor();
   assert.equal(await popup.getByText("Final scores and basket updated.",{exact:true}).count(),0);
   await popup.getByRole("button",{name:"Retry basket refresh"}).click();
   await popup.getByRole("status").filter({hasText:"Final scores and basket updated."}).waitFor();
   await popup.getByRole("button",{name:"Done"}).click();
-  await page.getByRole("button",{name:"27.05 / 100"}).waitFor();
+  await page.getByRole("button",{name:((29.48718*31+50*19+37.5*25)/75).toFixed(2)+" / 100"}).waitFor();
   console.log("PASS Explore, methodology, create, account weights, cancellation, total validation and reload.");
 } finally {
   await browser?.close();
