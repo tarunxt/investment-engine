@@ -7,12 +7,12 @@ from .screener_library import read_library
 from .storage import of_kind
 
 
-def row_labels(row, models, names):
-    matches = {models[j] for j in row.get("sources", []) if j in models}
+def row_labels(row, jobs_run, names):
+    matches = jobs_run.intersection(row.get("sources", []))
     sources = {ref.split(":", 1)[0] for ref in row.get("screener_runs", [])}
     labels = []
     if matches or "swing" in sources:
-        labels.append(f"Swing Scan ({len(matches)}/{len(set(models.values()))})" if matches else "Swing Scan")
+        labels.append(f"Swing Scan ({len(matches)}/{len(jobs_run)})" if matches else "Swing Scan")
     if "bottom" in sources:
         labels.append("Bottom Fishing")
     labels.extend(names.get(key, key) for key in sorted(sources - {"swing", "bottom"}))
@@ -32,11 +32,11 @@ async def final_response(db, item, owner, portfolio):
     jobs, refs, captured_at = revision
     runs = [int(ref[6:]) for ref in refs or {} if ref.startswith("swing:") and ref[6:].isdigit()]
     pinned_runs = select(RunJob.run_id).where(RunJob.job_id.in_(jobs or []))
-    model_rows = await db.execute(select(Job.id, Job.provider, Job.model).join(RunJob, RunJob.job_id == Job.id)
+    job_ids = await db.scalars(select(Job.id).join(RunJob, RunJob.job_id == Job.id)
         .where(Job.user_id == owner, Job.created_at <= captured_at, RunJob.run_id.in_(runs or pinned_runs)))
-    models = {j: (provider, model) for j, provider, model in model_rows}
+    jobs_run = set(job_ids)
     names = {}
     if any(ref.startswith("custom-") for ref in refs or {}):
         _, library = await read_library(db, owner)
         names = {r["id"]: r["name"] for r in library["custom"]}
-    return {**result, "rows": [{**row, "screeners": row_labels(row, models, names)} for row in result["rows"]]}
+    return {**result, "rows": [{**row, "screeners": row_labels(row, jobs_run, names)} for row in result["rows"]]}

@@ -220,9 +220,9 @@ def test_older_finals_read_twenty_successful_exact_listing_scores_with_original_
     assert not older_workflow_scores(db, 2, "HAL", "NSE", before, AS_OF)
 
 
-def test_screener_labels_count_distinct_models_and_all_matching_screeners():
+def test_screener_labels_count_separate_llm_jobs_even_for_the_same_model():
     from app.domains.scorecards.basket_screeners import row_labels
-    models = {1:("a","m1"), 2:("a","m1"), 3:("b","m2")}
-    row = {"sources":[1,2], "screener_runs":["swing:1","bottom:10","bottom:11","custom-a:12"]}
-    assert row_labels(row, models, {"custom-a":"Value"}) == ["Swing Scan (1/2)", "Bottom Fishing", "Value"]
-    assert row_labels({"sources":[]}, models, {}) == []
+    jobs_run = {1, 2}
+    row = {"sources":[1,1], "screener_runs":["swing:1","bottom:10","bottom:11","custom-a:12"]}
+    assert row_labels(row, jobs_run, {"custom-a":"Value"}) == ["Swing Scan (1/2)", "Bottom Fishing", "Value"]
+    assert row_labels({"sources":[]}, jobs_run, {}) == []
