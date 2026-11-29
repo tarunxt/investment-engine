@@ -2,6 +2,8 @@
 
 import {TileRunCheckbox,TileRunSelection} from "@/components/shared/TileRunSelection";
 import {ScreenMetrics} from "./ScreenMetrics";
+import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
+import { route as bottomFishingRoute } from "@/components/scorecards/bottomFishing/model";
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
@@ -67,7 +69,13 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     const tone = info ? getStageLedgerTone(info) : "bg-slate-50";
     const border = info ? stageTileBorder(info, "border border-slate-200") : "border border-slate-200";
     return <article key={id} className={`mt-2 block rounded-lg p-3 hover:border-indigo-300 ${border} ${tone}`}>
-      <TileRunCheckbox id={"screen/"+id} title={card.name}/><Link href={screenerHref(strategy,id)} className="text-sm font-semibold hover:underline">{card.name}{info && <StageStatusIcon info={info} />}</Link>
+      {id==="bottom" && strategy==="og" ? <WorkflowTileHeader tileId={"screen/"+id} title={card.name}
+        status={info && <StageStatusIcon info={info}/>} openStage={{href:bottomFishingRoute+"/screen/"}} actions={[
+          {label:"Inputs",href:bottomFishingRoute+"/screen/?view=inputs"},
+          {label:"Live results",href:bottomFishingRoute+"/screen/"},
+          {label:"Stock Flow",href:bottomFishingRoute+"/screen/?view=stock-flow"},
+          {label:"History",href:bottomFishingRoute+"/screen/?view=history"},
+        ]}/> : <><TileRunCheckbox id={"screen/"+id} title={card.name}/><Link href={screenerHref(strategy,id)} className="text-sm font-semibold hover:underline">{card.name}{info && <StageStatusIcon info={info} />}</Link></>}
       {id==="bottom" && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output?.market_as_of} runAt={output?.last_run_at} count={output?.count}/></dl>}
       {id==="bottom" && (readFailed || output?.error) && <p role="alert" className="text-xs">{readFailed?"Couldn’t refresh screener status.":output?.error}</p>}
       {id!=="bottom" && detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
