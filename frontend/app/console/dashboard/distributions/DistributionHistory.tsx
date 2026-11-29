@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useDashboardPreference } from "../preferences";
 import {
   ist,
   money,
@@ -20,7 +20,10 @@ export function DistributionHistory({
   cash: boolean;
   visible: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useDashboardPreference<boolean>(
+    "allocationHistory",
+    false,
+  );
   const days = [
     ...new Set(
       Object.values(data).flatMap((d) => (d.history ?? []).map((p) => p.day)),

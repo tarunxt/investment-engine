@@ -58,3 +58,37 @@ def test_distribution_recovery_reads_and_worker(monkeypatch):
         assert recovery_http_allowed("GET", path)
         assert not recovery_http_allowed("POST", path)
     assert not recovery_http_allowed("GET", "/dashboard/distributions/all")
+
+
+def test_newer_untagged_score_retains_dated_published_action():
+    from app.domains.dashboard.distributions import merge_signal
+    signals = {}
+    def record(day, action):
+        return dict(action=action, as_of=f"2026-11-{day}T12:00:00+00:00", revision=day, source="OGS Final")
+    for day, action in ((29, None), (27, "Trim"), (28, "Hold")):
+        merge_signal(signals, "NSE:ABC", record(day, action))
+    assert signals["NSE:ABC"]["previous_tag"]["action"] == "Hold"
+    assert signals["NSE:ABC"]["revision"] == 29
+    assert signals["NSE:ABC"]["action"] is None
+
+
+def test_daily_prices_require_matching_exchange_and_completed_session():
+    from datetime import datetime, timezone
+    from app.domains.dashboard.distribution_prices import chart_prices
+    now = datetime(2026, 11, 27, 16, tzinfo=timezone.utc)
+    last = now - timedelta(days=2)
+    sample = {"meta": {"symbol":"ABC", "currency":"USD", "exchangeName":"NMS", "instrumentType":"EQUITY"},
+              "timestamp":[last.timestamp(),now.timestamp()], "indicators":{"quote":[{"close":[49,50]}]}}
+    assert chart_prices(sample, "ABC", "NASDAQ", now) == {"2026-11-25":49}
+    assert not chart_prices(sample, "ABC", "NYSE", now)
+    assert not chart_prices(sample, "ABC", "NASDAQ", now + timedelta(days=14))
+
+
+def test_dashboard_preferences_are_typed_and_available_in_recovery():
+    from app.domains.dashboard.preferences import valid
+    from app.core.recovery import recovery_http_allowed
+    assert valid("positions", 20) and valid("edition","2026-11-27")
+    assert not valid("positions", True) and not valid("cash","true")
+    assert not valid("edition","2026-11-31")
+    assert recovery_http_allowed("PUT","/dashboard/preferences")
+    assert not recovery_http_allowed("DELETE","/dashboard/preferences")

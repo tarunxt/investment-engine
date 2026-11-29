@@ -1,4 +1,5 @@
 "use client";
+import { useDashboardPreference } from "../preferences";
 import { useEffect, useState } from "react";
 import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
@@ -31,6 +32,8 @@ type Props = {
   fxAt: string | null;
   visible: boolean;
   refresh: number;
+  cash: boolean;
+  setCash: (value: boolean) => void;
 };
 export default function PortfolioDistributions({
   india,
@@ -39,13 +42,30 @@ export default function PortfolioDistributions({
   fxAt,
   visible,
   refresh,
+  cash,
+  setCash,
 }: Props) {
   const [data, setData] = useState<Partial<Record<Market, Snapshot>>>({}),
     [failed, setFailed] = useState<Market[]>([]);
-  const [cash, setCash] = useState(true),
-    [basis, setBasis] = useState<Basis>("cost"),
-    [style, setStyle] = useState<Style>("Doughnuts"),
-    [mobile, setMobile] = useState<Scope>("combined");
+  const [basis, setBasis] = useDashboardPreference<Basis>("basis", "value", [
+    "value",
+    "cost",
+  ]);
+  const [style, setStyle] = useDashboardPreference<Style>(
+    "chartStyle",
+    "Doughnuts",
+    ["Doughnuts", "100% bars", "Tables"],
+  );
+  const [mobile, setMobile] = useDashboardPreference<Scope>(
+    "marketScope",
+    "combined",
+    ["combined", "india", "us"],
+  );
+  const [limit, setLimit] = useDashboardPreference<number>(
+    "positions",
+    10,
+    [5, 10, 20],
+  );
   const markets: Market[] = [
     ...(india ? ["india" as const] : []),
     ...(us ? ["us" as const] : []),
@@ -66,9 +86,12 @@ export default function PortfolioDistributions({
           timers.push(setTimeout(() => void read(m), 12000));
       } catch (err) {
         if (stopped) return;
-        const transient = !(err instanceof APIError) || err.status >= 500 || err.status === 429;
+        const transient =
+          !(err instanceof APIError) || err.status >= 500 || err.status === 429;
         if (transient && attempt < 3) {
-          timers.push(setTimeout(() => void read(m, attempt + 1), 3000 * 2 ** attempt));
+          timers.push(
+            setTimeout(() => void read(m, attempt + 1), 3000 * 2 ** attempt),
+          );
           return;
         }
         setFailed((prev) => (prev.includes(m) ? prev : [...prev, m]));
@@ -114,6 +137,7 @@ export default function PortfolioDistributions({
             : ""),
       )
       .join(" · ");
+  const mobileScope = scopes.includes(mobile) ? mobile : "combined";
   const common = { visible, cash, basis, style };
   const regionSlices: Slice[] = markets.map((m) => ({
     label: marketNames[m],
@@ -125,13 +149,13 @@ export default function PortfolioDistributions({
   const ranked = [...all.filter((r) => !r.cash)].sort(
     (a, b) => b.value - a.value,
   );
-  const ranks: Slice[] = ranked.slice(0, 5).map((r, i) => ({
+  const ranks: Slice[] = ranked.slice(0, limit).map((r, i) => ({
     label: (r.holding?.listing ?? "Holding") + " · " + marketNames[r.market],
     amount: r.value,
     items: [r],
-    color: ["#5489b7", "#8f81c2", "#48a89c", "#e8ab6e", "#a8b99b"][i],
+    color: ["#5489b7", "#8f81c2", "#48a89c", "#e8ab6e", "#a8b99b"][i % 5],
   }));
-  const other = ranked.slice(5);
+  const other = ranked.slice(limit);
   if (other.length)
     ranks.push({
       label: "Remaining holdings",
@@ -164,11 +188,11 @@ export default function PortfolioDistributions({
         <div className={s.controls}>
           <button
             className={s.switch}
-            aria-label="Include/Exclude Cash"
+            aria-label={cash ? "Exclude cash" : "Include cash"}
             aria-pressed={cash}
             onClick={() => setCash(!cash)}
           >
-            Include/Exclude Cash <b>{cash ? "On" : "Off"}</b>
+            {cash ? "Exclude cash" : "Include cash"}
           </button>
           <select
             className={s.control}
@@ -310,7 +334,7 @@ export default function PortfolioDistributions({
           <select
             aria-label="Mobile market scope"
             className={s.mobile}
-            value={mobile}
+            value={mobileScope}
             onChange={(e) => setMobile(e.target.value as Scope)}
           >
             {scopes.map((v) => (
@@ -326,14 +350,28 @@ export default function PortfolioDistributions({
           <div className={s.groupHead}>
             <h3>{titles[f]}</h3>
             {f === "action" && (
-              <small>OGS · Latest scored run {ist(latest(all))}</small>
+              <small>Latest available score or action {ist(latest(all))}</small>
             )}
           </div>
+          {f === "technical" && (
+            <p className={s.legendNote}>
+              Daily close versus the 50- and 200-session averages. Pullback is
+              below the 50-day average and above the 200-day average. Recovery
+              is the reverse.
+            </p>
+          )}
+          {f === "action" && (
+            <p className={s.legendNote}>
+              Latest published tag per holding. If a newer score is provisional,
+              the holding keeps its last dated published tag. Select a segment
+              to see both dates.
+            </p>
+          )}
           <div className={s.grid}>
             {scopes.map((scope) => (
               <div
                 key={scope}
-                className={scope === mobile ? s.selected : s.desktop}
+                className={scope === mobileScope ? s.selected : s.desktop}
               >
                 <AllocationChart
                   {...common}
@@ -363,18 +401,34 @@ export default function PortfolioDistributions({
       ))}
       <h3>Largest positions</h3>
       <p>
-        Top five holdings ·{" "}
+        Top {limit} stocks ·{" "}
         {issues.length
           ? "Unavailable"
-          : money(sum(ranked.slice(0, 5)), visible)}
+          : money(sum(ranked.slice(0, limit)), visible)}
         {!issues.length && totals > 0
-          ? " · " + ((100 * sum(ranked.slice(0, 5))) / totals).toFixed(2) + "%"
+          ? " · " +
+            ((100 * sum(ranked.slice(0, limit))) / totals).toFixed(2) +
+            "%"
           : ""}
       </p>
       <AllocationChart
         {...common}
         style={style === "Tables" ? style : "100% bars"}
         title="Portfolio concentration"
+        controls={
+          <div className={s.controls}>
+            {[5, 10, 20].map((n) => (
+              <button
+                key={n}
+                className={s.control}
+                aria-pressed={limit === n}
+                onClick={() => setLimit(n)}
+              >
+                Top {n} stocks
+              </button>
+            ))}
+          </div>
+        }
         scope="combined"
         family="positions"
         slices={ranks}

@@ -337,6 +337,8 @@ app.include_router(bullpen_run_audit_router)
 app.include_router(bullpen008_router)
 app.include_router(bullpen_trade_analysis_router)
 app.include_router(cost_drivers_router)
+from app.domains.dashboard.preferences import router as dashboard_preferences_router
+app.include_router(dashboard_preferences_router)
 app.include_router(dashboard_router)
 app.include_router(google_sheets_router)
 app.include_router(indmoney_us_events_router)

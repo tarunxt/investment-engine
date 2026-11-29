@@ -26,6 +26,7 @@ from .distribution_reference import (
     us_classification,
     us_directory,
 )
+from .distribution_prices import public_prices
 from .distributions import MODELS, cache_key, holdings
 
 
@@ -237,6 +238,19 @@ async def gather(owner, username, market, rows, cache, client, key):
                     )
         return row["listing"], facts
 
+    price_gate = asyncio.Semaphore(5)
+    async def public_setup(row):
+        listing = row["listing"]
+        if not india and listing.startswith("US:"):
+            matches = directory.get(row["symbol"], [])
+            if len(matches) != 1:
+                return listing, {}
+            listing = matches[0]["venue"] + ":" + row["symbol"]
+        async with price_gate:
+            prices = await public_prices(client, listing, now)
+            return row["listing"], setup(prices, "Yahoo Finance · split-adjusted daily closes")
+
+    price_jobs = [asyncio.create_task(public_setup(row)) for row in rows]
     jobs = [asyncio.create_task(classify(r)) for r in rows]
     done, pending = await asyncio.wait(jobs, timeout=65) if jobs else (set(), set())
     for job in pending:
@@ -254,8 +268,18 @@ async def gather(owner, username, market, rows, cache, client, key):
         technicals = await asyncio.wait_for(tech, timeout=30)
     except asyncio.TimeoutError:
         technicals = {}
+    if price_jobs:
+        await asyncio.wait(price_jobs, timeout=25)
+    for job in price_jobs:
+        if not job.done():
+            job.cancel()
+    for row in await asyncio.gather(*price_jobs, return_exceptions=True):
+        if isinstance(row, tuple):
+            listing, fields = row
+            facts[listing].update(fields)
     for listing, value in technicals.items():
-        facts[listing].update(value)
+        if value:
+            facts[listing].update(value)
     return facts
 
 

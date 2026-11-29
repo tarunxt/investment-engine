@@ -1,7 +1,9 @@
 "use client";
-import { usePortfolioValues } from "@/hooks/usePortfolioValues";
+import { AuthContext } from "@/hooks/useAuth";
+import { DashboardPreferences, useDashboardPreference } from "../../dashboard/preferences";
 import {
   useEffect,
+  useContext,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -143,7 +145,7 @@ function Movers({ p, open }: { p: Portfolio; open: (symbol: string) => void }) {
   );
 }
 
-export function BrokerPortfolio({
+function PortfolioView({
   p,
   select,
   selecting,
@@ -163,7 +165,7 @@ export function BrokerPortfolio({
     readTab,
     () => "overview" as Tab,
   );
-  const [visible, setVisible] = usePortfolioValues(),
+  const [visible, setVisible] = useDashboardPreference<boolean>("numbers", true),
     [query, setQuery] = useState("");
   function navigate(next: Tab) {
     const hash =
@@ -407,4 +409,10 @@ export function BrokerPortfolio({
       </Tabs>
     </div>
   );
+}
+
+export function BrokerPortfolio(props: React.ComponentProps<typeof PortfolioView>) {
+  const owner = useContext(AuthContext)?.user?.id;
+  const view = <PortfolioView {...props} />;
+  return owner == null ? view : <DashboardPreferences key={owner} owner={owner}>{view}</DashboardPreferences>;
 }

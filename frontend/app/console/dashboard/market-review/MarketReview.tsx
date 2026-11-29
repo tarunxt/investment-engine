@@ -1,5 +1,6 @@
 "use client";
 
+import { useDashboardPreference } from "../preferences";
 import { useEffect, useState } from "react";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
@@ -193,8 +194,12 @@ function Charts({ e }: { e: Edition }) {
   );
 }
 function Report({ data }: { data: Detail }) {
-  const [view, setView] = useState("Charts"),
-    [filter, setFilter] = useState("");
+  const [view, setView] = useDashboardPreference<string>(
+      "reviewView",
+      "Charts",
+      ["Charts", "Tables", "Events"],
+    ),
+    [filter, setFilter] = useDashboardPreference<string>("sectorRating", "");
   const e = data.edition,
     levels = e.sections.dashboard;
   const keys =
@@ -365,9 +370,12 @@ function Report({ data }: { data: Detail }) {
 }
 export default function MarketReview() {
   const [today, setToday] = useState(istToday),
-    [chosen, setChosen] = useState(""),
-    [history, setHistory] = useState(false);
-  const [query, setQuery] = useState(""),
+    [chosen, setChosen] = useDashboardPreference<string>("edition", ""),
+    [history, setHistory] = useDashboardPreference<boolean>(
+      "reviewHistory",
+      false,
+    );
+  const [query, setQuery] = useDashboardPreference<string>("archiveSearch", ""),
     [entries, setEntries] = useState<Entry[]>([]),
     [matches, setMatches] = useState<Entry[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null),
@@ -380,7 +388,8 @@ export default function MarketReview() {
   useEffect(() => {
     const read = () => {
       const date = new URLSearchParams(location.search).get("date") || "";
-      setChosen(/^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "");
+      if (new URLSearchParams(location.search).has("date"))
+        setChosen(/^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "");
     };
     read();
     window.addEventListener("popstate", read);
@@ -392,12 +401,13 @@ export default function MarketReview() {
       clearInterval(timer);
       window.removeEventListener("popstate", read);
     };
-  }, []);
+  }, [setChosen]);
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
     const read = async () => {
+      if (!active) return;
+      setLoading(true);
+      setError("");
       const list = await apiService.get<Entry[]>(base, { cache: "no-store" });
       if (!active) return;
       setEntries(list);
@@ -406,7 +416,8 @@ export default function MarketReview() {
         : null;
       if (active) setDetail(saved);
     };
-    read()
+    Promise.resolve()
+      .then(read)
       .catch(() => {
         if (active) setError("Couldn’t load the market review. Please retry.");
       })
@@ -419,13 +430,10 @@ export default function MarketReview() {
   }, [base, day, retry]);
   useEffect(() => {
     let active = true;
-    setSearchError(false);
-    if (!query.trim()) {
-      setMatches(entries);
-      return;
-    }
-    setMatches([]);
+    if (!query.trim()) return;
     const timer = setTimeout(() => {
+      setSearchError(false);
+      setMatches([]);
       apiService
         .get<Entry[]>(base + "?q=" + encodeURIComponent(query.trim()), {
           cache: "no-store",
@@ -504,13 +512,13 @@ export default function MarketReview() {
               onChange={(ev) => setQuery(ev.target.value)}
             />
           </label>
-          {searchError ? (
+          {query.trim() && searchError ? (
             <p role="alert">
               Couldn’t search reports. Change the query to retry.
             </p>
           ) : (
             <ul>
-              {matches.map((r) => (
+              {(query.trim() ? matches : entries).map((r) => (
                 <li key={r.date}>
                   <button onClick={() => choose(r.date)}>
                     {dayLabel(r.date)}

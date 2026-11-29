@@ -375,6 +375,7 @@ export const URLs = {
   },
 
   dashboard: {
+    preferences: () => `${resolveApiBaseUrl()}/dashboard/preferences`,
     marketReviews: () => `${resolveApiBaseUrl()}/dashboard/market-reviews`,
     distributions: (market: "india" | "us") => `${resolveApiBaseUrl()}/dashboard/distributions/${market}`,
     fx: () => `${resolveApiBaseUrl()}/dashboard/fx`,
