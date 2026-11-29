@@ -71,7 +71,7 @@ async function until(check) {
   assert.ok(check(), "expected asynchronous checkpoint was reached");
 }
 
-function harness({ boardOverride, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
+function harness({ boardOverride, createSwing, startScreens, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
   const durable = new Map();
   const auditWrites = [];
   const emails = [];
@@ -89,7 +89,7 @@ function harness({ boardOverride, analysisOnly = false, formulaScore = 0, interc
   const cancel = { current: false };
   const pause = { current: false };
   const apiService = {
-    post: async () => ({}),
+    post: startScreens ?? (async () => ({})),
     updateAutoRebalanceStage: async (portfolio, sequence, stage, payload) => {
       const args = { portfolio, sequence, stage, payload: structuredClone(payload) };
       auditWrites.push(args);
@@ -118,7 +118,7 @@ function harness({ boardOverride, analysisOnly = false, formulaScore = 0, interc
     zerodhaThreatsLatest: async () => ({ analysis: { captured_at: "2026-10-29T09:17:00Z" } }),
     zerodhaDisplayQuotes: quoteRead ?? (async () => ({ quotes: [], missing: [] })),
     indmoneyUsCreatePortfolioSnapshot: async () => snapshot,
-    createRun: async (payload) => { modelCalls.push(payload); return { id: modelCalls.length }; },
+    createRun: async (payload) => { modelCalls.push(payload); return createSwing ? createSwing() : { id: modelCalls.length }; },
   };
   const publications = [], finals = [];
   const cards = ["rebalance","technical","threats","pairwise"];
@@ -652,4 +652,25 @@ test("an installed custom scorecard and only enabled built-ins reach the final",
   assert.deepEqual(h.modelCalls.filter(c=>c.card).map(c=>c.card).sort(), [id,"technical"].sort());
   assert.deepEqual(Object.keys(h.finals[0].attempts).sort(),[id,"technical"].sort());
   assert.equal(h.finals[0].policy.weights[id],40);
+});
+
+test("OG dispatches assigned screens while Swing is pending and merges after both finish", async () => {
+  const swing = deferred();
+  const screens = deferred();
+  const launches = [];
+  const h = harness({
+    selection: ["swing"],
+    createSwing: () => swing.promise,
+    startScreens: url => { launches.push(url); return screens.promise; },
+  });
+  const workflow = h.runWorkflow("zerodha");
+  await until(() => h.modelCalls.length === 1 && launches.length === 1);
+  assert.match(launches[0], /\/workflow\/42$/);
+  swing.resolve({ id: 29 });
+  await until(() => h.view.states.zerodha.swing.state === "completed");
+  assert.equal(h.publications.length, 0);
+  screens.resolve({ bottom: { status: "completed" } });
+  await workflow;
+  assert.equal(h.publications.length, 1);
+  assert.equal(h.publications[0].workflow_swing_id, 29);
 });

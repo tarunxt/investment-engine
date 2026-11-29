@@ -19,7 +19,7 @@ const mocks = {
         automatic:!(id in prefs),selected:prefs[id]??[15],latest:[15],pinned_older:[],
         runs:[15,14,13,12,11].map(n=>({id:n,at:"2026-11-26T10:00:00Z",status:"completed",count:2}))}))};
     }
-    export const apiService={get:async path=>path.includes("/inputs/")?inputs(path):path.endsWith("/result")?JSON.parse(sessionStorage.result||"null"):read(),
+    export const apiService={get:async path=>path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.endsWith("/result")?JSON.parse(sessionStorage.result||"null"):read(),
       post:async(path,body)=>{
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
         if(path.endsWith("/run")) {sessionStorage.result=JSON.stringify({status:"partial",report:{total:1,unknown:2,universe_size:10,rows:[{symbol:"ONE",exchange:"NSE",name:"One Company"}]}});return {status:"queued"};}
@@ -33,12 +33,23 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {ScreenerLibrary} from "@/components/screeners/ScreenerLibrary";
  import {ScorecardInputs} from "@/components/screeners/ScorecardInputs";
  import {ScreenerLane} from "@/components/screeners/ScreenerLane";
+ import {WorkflowStageLedger} from "@/components/shared/WorkflowStageLedger";
+ import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
+ import {useState} from "react";
+ function RunBoard() {
+   const [sync,setSync]=useState(true);
+   const state=sync?"queued":"running";
+   return <><button onClick={()=>{window.screenStatus="running";setSync(false)}}>Complete sync</button>
+    <WorkflowStageLedger workflowSequence={42} market="zerodha" active board enabled historyHref="/" onStockFlowClick={()=>{}}>
+      {["sync","swing"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={0} info={{state:stage==="sync"?(sync?"running":"completed"):state}}/>)}
+    </WorkflowStageLedger></>;
+ }
  import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
  setWorkflowOwner(7);
  const route="/console/zerodha/screener-library";
  const screen=location.pathname.slice(route.length+1)||"explore";
  const strategy=new URLSearchParams(location.search).get("strategy")||"og";
- createRoot(document.querySelector("main")).render(location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.startsWith(route)
+ createRoot(document.querySelector("main")).render(location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy}/>
    : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
  `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,write:false,plugins:[{
@@ -79,6 +90,26 @@ try {
   await page.getByRole("region",{name:"OG"}).getByRole("link",{name:/Liquid stocks/}).waitFor();
   assert.equal(await page.getByRole("region",{name:"BFS"}).getByRole("link",{name:/Liquid stocks/}).count(),0);
   const origin=new URL(page.url()).origin;
+  await page.evaluate(()=>{const board=JSON.parse(sessionStorage.board);board.assigned.og.push("bottom");sessionStorage.board=JSON.stringify(board);});
+  await page.goto(origin+"/og-run");
+  const lane=page.getByRole("heading",{name:"2 · Screeners"}).locator("..");
+  const swingTile=lane.locator("article").filter({hasText:"Swing Scan"});
+  const bottom=lane.getByRole("link",{name:/Bottom Fishing Screen/});
+  const custom=lane.getByRole("link",{name:/Liquid stocks/});
+  for (const tile of [swingTile,bottom,custom]) {
+    await tile.getByRole("img",{name:"queued"}).waitFor();
+    assert.match(await tile.getAttribute("class"),/bg-sky-50/);
+  }
+  await page.getByRole("button",{name:"Complete sync"}).click();
+  for (const tile of [swingTile,bottom]) {
+    await tile.getByText("(Running)",{exact:true}).waitFor();
+    assert.match(await tile.getAttribute("class"),/bg-yellow-50/);
+  }
+  await page.evaluate(()=>{window.screenStatus="completed";});
+  await bottom.getByText("completed · 4 matches").waitFor();
+  assert.match(await bottom.getAttribute("class"),/bg-emerald-50/);
+  assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
+  console.log("PASS Stage 2 waiting colours, parallel running tiles, and independent completion.");
   await page.goto(origin+"/inputs?card=technical");
   const group=page.getByRole("group",{name:"Swing Scan"});
   await group.getByRole("checkbox",{name:/Run #15/}).waitFor();

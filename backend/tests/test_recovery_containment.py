@@ -33,11 +33,12 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from app.domains.auth import dependencies as auth
-    from app.domains.scorecards import screener_inputs, router as scorecards
+    from app.domains.scorecards import workflow_screeners, router as scorecards
     from app.infrastructure.database.session import get_async_db
 
     app = FastAPI()
-    app.include_router(screener_inputs.router)
+    app.include_router(workflow_screeners.router)
+    app.state.screener_wake = asyncio.Event()
     app.include_router(scorecards.router)
     app.add_middleware(RecoveryMiddleware)
     async def session():
@@ -49,11 +50,18 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
     selection = root + "/inputs/og/rebalance"
     change = {"strategy": "og", "version": 0, "existing": "bottom"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        workflow_url = root + "/workflow/42"
+        assert (await client.post(workflow_url)).status_code == 401
         assert (await client.post(root, json=change)).status_code == 401
         app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
         assert (await client.post(root, json=change)).status_code == 200
         assert (await client.get(root)).json()["assigned"]["og"] == ["swing", "bottom"]
         assert (await client.post(root, json=change)).status_code == 409
+        started = await client.post(workflow_url)
+        assert started.status_code == 202 and started.json()["bottom"]["status"] == "queued"
+        assert app.state.screener_wake.is_set()
+        assert (await client.post(workflow_url)).json() == started.json()
+        assert (await client.get(workflow_url)).json() == started.json()
         result = await client.post(selection, json={"version": 0, "selected": {"bottom": []}})
         assert result.status_code == 200, result.text
         groups = (await client.get(selection)).json()["groups"]
@@ -61,9 +69,10 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
         assert (await client.get(root + "/inputs/og/threats")).json()["groups"][1]["automatic"]
         assert (await client.post("/runs/scorecards/india/revisions/999/refresh-screeners")).status_code == 404
         for path in (root + "/custom-" + "a" * 32 + "/run", root + "/inputs/bfs/rebalance",
-                     selection + "/run", "/runs/scorecards/us/screeners"):
+                     selection + "/run", root + "/workflow/0", workflow_url + "/run", "/runs/scorecards/us/screeners"):
             assert (await client.post(path)).json()["code"] == "RECOVERY_CONTAINMENT"
         app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
+        assert (await client.post(workflow_url)).status_code == 404
         assert (await client.get(root)).json()["assigned"]["og"] == ["swing"]
 
 
@@ -632,14 +641,14 @@ async def _durable_recovery_fixture(tmp_path, monkeypatch, actor):
     from app.domains.prompts.models import Prompt
     from app.domains.jobs.models import Job
     from app.domains.jobs.admission import JobAdmission
-    from app.domains.runs.models import Run, RunJob
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage, Run, RunJob
     from app.infrastructure.database.outbox.models import OutboxMessage
     @compiles(JSONB, "sqlite")
     def jsonb_sqlite(*args, **kwargs): return "JSON"
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/recovery.db")
     async with engine.begin() as conn:
         await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=[m.__table__ for m in
-            (User, Prompt, Job, JobAdmission, Run, RunJob, OutboxMessage)]))
+            (User, Prompt, Job, JobAdmission, Run, RunJob, AutoRebalanceWorkflow, AutoRebalanceWorkflowStage, OutboxMessage)]))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with sessions() as db:
         db.add(User(id=actor,email=f"actor{actor}@example.invalid",username=f"actor{actor}",password_hash="synthetic"))
