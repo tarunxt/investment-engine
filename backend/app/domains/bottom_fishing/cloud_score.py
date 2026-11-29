@@ -11,7 +11,7 @@ from .engine import paper_cycle, roll
 from .discovery import Discovery, passed, proximity, undecided
 
 
-async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous):
+async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, *, screen_only=False):
     rules = Discovery.model_validate(settings.get("discovery", {}))
     cutoff = stamp.isoformat()
     rows = {"NSE:" + row["symbol"]: row for row in report["rows"] if row["exchange"] == "NSE"}
@@ -86,6 +86,12 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     for row in report["rows"]:
         row["qualified"] = passed(row, rules.minimum)
     report["minimum"] = rules.minimum
+    report["discovery_undecided"] = sum(undecided(row, rules.minimum) for row in report["rows"] if row.get("identity_matches") is not False)
+    screen_partial = not report["complete"] or bool(report["discovery_undecided"]) or bool(report.get("error"))
+    if screen_only:
+        status = "partial" if screen_partial else "completed"
+        return dict(original_results=report, market_as_of=cutoff, screen_status=status, status=status,
+                    screen_query=dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False)))
     qualified.intersection_update(allowed)
     selected = {k: levels[k] for k in qualified if k in levels}
     # A selected listing with a viable daily pattern still needs its closed candle
@@ -140,8 +146,6 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
                          for field,value in factors.items()}
     score_inputs.record_inputs(state, settings, native)
     incomplete = any(row["reason"].startswith("Missing ") for row in state["rows"])
-    report["discovery_undecided"] = sum(undecided(row, rules.minimum) for row in report["rows"] if row.get("identity_matches") is not False)
-    screen_partial = not report["complete"] or bool(report["discovery_undecided"]) or bool(report.get("error"))
     state.update(discovery=rules.model_dump(), market_as_of=cutoff, original_results=report, sync=dict(at=cutoff, **coverage),
                  screen_query=dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False)),
                  screen_status="partial" if screen_partial else "completed",

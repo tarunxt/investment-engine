@@ -76,14 +76,14 @@ async def quotes(client, guard, keys, stamp):
     return result
 
 
-async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *, background_display=False):
+async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *, background_display=False, screen_only=False):
     async with asyncio.timeout(235):
         prior = previous or {}
         spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
         receipt = prior.get("original_results") if (prior.get("market_as_of") == stamp.isoformat()
                   and prior.get("screen_query") == spec and (prior.get("original_results") or {}).get("source") == "Cred-X cloud") else None
         report, instruments, guard = await query_matches(client, cache, owner, settings, stamp, calendar, receipt)
-    state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous or {})
+    state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous or {}, **({"screen_only": True} if screen_only else {}))
     if not background_display:
         try:
             await columns.enrich(client, cache, guard, instruments, settings, stamp, calendar, report)

@@ -3,7 +3,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {apiService} from "@/services/api";
 import {workflowOwnedApi} from "@/lib/workflowOwnedApi";
 import type {WorkflowOwner} from "@/lib/workflowOwnerLifetime";
-import {apiPath, pending, type Manual, type Settings, type Snapshot} from "./model";
+import {apiPath, pending, type Stage, type Manual, type Settings, type Snapshot} from "./model";
 
 export type CapturedResults = {query:string; latest:boolean; total:number; rows:{symbol:string; name:string}[]};
 
@@ -26,10 +26,10 @@ export function useBottomFishing(owner:WorkflowOwner) {
     const timer = setInterval(() => void refresh(),active ? 2500 : 30000);
     return () => clearInterval(timer);
   },[refresh,active]);
-  async function run(version?:number, capture?:CapturedResults) {
+  async function run(version?:number, capture?:CapturedResults, stages?:Stage[]) {
     setSending(true);
     try {
-      const manual = await client.post<Manual>(apiPath()+"/run",{version,capture});
+      const manual = await client.post<Manual>(apiPath()+"/run",{version,capture,stages});
       sequence.current++;
       setData(previous => previous && {...previous,manual});
       await refresh();

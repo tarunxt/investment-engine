@@ -307,3 +307,44 @@ def test_actionables_observe_final_decisions_and_preserve_legacy_snapshots():
     assert saved_summary(dict(state, status="failed")) is None
     assert saved_summary({"at":T.isoformat(), "status":"partial"}) is None
     assert "actionables" not in state
+
+
+@pytest.mark.anyio
+async def test_partial_manual_run_executes_only_the_selected_tiles(monkeypatch):
+    from itertools import combinations
+    from contextlib import asynccontextmanager
+    from app.domains.bottom_fishing import selected_review as worker, store
+
+    @asynccontextmanager
+    async def resource(*args, **kwargs):
+        yield None
+    async def empty(*args, **kwargs):
+        return {}
+    async def prepared(*args):
+        return {}, None, {"covered":0,"universe":0}
+    async def evidence(*args):
+        return {}, {}
+    async def saved(sessions,owner,version,stage):
+        return {"rows":[],"at":T.isoformat(),"market_as_of":T.isoformat(),"original_results":{"rows":[]},
+                "levels":{},"coverage":{},"benchmark":None}
+    monkeypatch.setattr(worker,"redis_client",resource)
+    monkeypatch.setattr(worker.httpx,"AsyncClient",resource)
+    monkeypatch.setattr(worker.market,"calendar",empty)
+    monkeypatch.setattr(worker,"candle_cutoff",lambda *_:(T,{}))
+    monkeypatch.setattr(worker,"saved_input",saved)
+    for n in range(1,4):
+        for stages in combinations(store.STAGES,n):
+            called, recorded = [], []
+            async def observed(name,fn,*args):
+                called.append(name)
+                return await fn(*args)
+            monkeypatch.setattr(worker,"sync_kite_portfolio",lambda *args:observed("sync",empty,*args))
+            monkeypatch.setattr(worker,"prepared_market",lambda *args:observed("screen",prepared,*args))
+            monkeypatch.setattr(worker,"collect_evidence",lambda *args:observed("score",evidence,*args))
+            monkeypatch.setattr(worker,"size_entries",lambda *args,**kw:called.append("actionables"))
+            async def begin(stage):
+                assert stage in stages
+            async def save(stage, result):
+                recorded.append(stage)
+            await worker.run_selected(None,7,{"stages":stages,"version":1},store.Settings().model_dump(),{},T,begin,save)
+            assert called == recorded == list(stages)

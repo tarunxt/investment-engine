@@ -1,6 +1,9 @@
 """Freeze and enqueue the non-model screeners installed for one India workflow."""
 import json
 
+from .universe import utc
+from pydantic import BaseModel
+
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 
@@ -9,10 +12,14 @@ from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.infrastructure.database.session import get_async_db
-from .screener_library import read_library, router
+from .screener_library import ScreenerId, read_library, router
 from .screener_runs import FINISHED, PENDING, RUNNING
 
 BATCH = "screeners.workflow.v1"
+
+
+class ScreenSelection(BaseModel):
+    screen_ids: list[ScreenerId] | None = None
 
 
 async def workflow_id(db, owner, sequence):
@@ -32,7 +39,9 @@ async def outputs(db, owner, key):
     for record in records:
         data = json.loads(record.details)
         result[record.resource_type] = dict(id=record.id, status=data["status"],
-            count=data.get("report", {}).get("total"), error=data.get("error"))
+            count=data.get("report", {}).get("total"), error=data.get("error"),
+            market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
+            utc(record.created_at).isoformat())
     return result
 
 
@@ -42,17 +51,20 @@ async def read_runs(sequence: int, db=Depends(get_async_db), user=Depends(get_cu
 
 
 @router.post("/workflow/{sequence}", status_code=202)
-async def start_runs(sequence: int, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+async def start_runs(sequence: int, request: Request, db=Depends(get_async_db), user=Depends(get_current_user),
+                     body: ScreenSelection | None = None):
     await store.lock(db, user.id)
     key = await workflow_id(db, user.id, sequence)
-    marker = await db.scalar(select(ActivityLog.id).where(ActivityLog.user_id == user.id,
+    marker = await db.scalar(select(ActivityLog).where(ActivityLog.user_id == user.id,
         ActivityLog.resource_id == key, ActivityLog.action == BATCH))
+    selected = set(body.screen_ids) if body and body.screen_ids is not None else None
     if not marker:
         _, library = await read_library(db, user.id)
         custom = {s["id"]: s for s in library["custom"]}
-        for screen in library["assigned"]["og"]:
-            if screen == "swing":
-                continue
+        assigned = set(library["assigned"]["og"]) - {"swing"}
+        if selected is not None and not selected <= assigned:
+            raise HTTPException(409, "Screener selection changed. Refresh the board.")
+        for screen in sorted(assigned if selected is None else selected):
             if screen == "bottom":
                 _, settings = await store.latest(db, user.id, store.CONFIG, {})
                 data = dict(bottom_settings=settings, query=settings.get("screen_query", ""),
@@ -62,9 +74,11 @@ async def start_runs(sequence: int, request: Request, db=Depends(get_async_db), 
                 data = dict(query=item["query"], latest_results=item["latest_results"])
             db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=screen, action=PENDING,
                                details=json.dumps(dict(status="queued", **data))))
-        db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details="{}"))
+        db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details=json.dumps({"screen_ids": sorted(assigned if selected is None else selected)})))
         await db.flush()
     response = await outputs(db, user.id, key)
+    if marker and selected is not None and selected != set(response):
+        raise HTTPException(409, "This workflow already has a different screener selection.")
     await db.commit()
     request.app.state.screener_wake.set()
     return response

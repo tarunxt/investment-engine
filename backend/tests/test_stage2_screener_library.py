@@ -144,3 +144,17 @@ async def test_assigned_screeners_launch_together_and_replay_the_same_batch(audi
     first = await runs.claim(audit_db.sessions)
     second = await runs.claim(audit_db.sessions)
     assert first[0] != second[0] and await runs.claim(audit_db.sessions) is None
+
+
+@pytest.mark.anyio
+async def test_workflow_freezes_only_checked_screeners(audit_db):
+    from app.domains.scorecards import workflow_screeners as workflow
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    async with audit_db.sessions() as db:
+        await library.add(library.AddScreener(strategy="og",version=0,existing="bottom"), db, OWNER)
+        none = workflow.ScreenSelection(screen_ids=[])
+        assert await workflow.start_runs(42, request, db, OWNER, none) == {}
+        assert await workflow.start_runs(42, request, db, OWNER, none) == {}
+        with pytest.raises(HTTPException, match="different screener selection"):
+            await workflow.start_runs(42,request,db,OWNER,workflow.ScreenSelection(screen_ids=["bottom"]))
+    assert await runs.claim(audit_db.sessions) is None
