@@ -211,3 +211,9 @@ def capture_daily_dashboard_portfolios(
         "snapshot_date": snapshot_date.isoformat(),
         "users": len(saved_user_ids),
     }
+
+
+@celery.task(soft_time_limit=150, time_limit=175, ignore_result=True)
+def collect_distribution_evidence(owner, market, snapshot_id, captured_at):
+    from .distribution_sources import collect
+    asyncio.run(collect(owner, market, snapshot_id, captured_at))

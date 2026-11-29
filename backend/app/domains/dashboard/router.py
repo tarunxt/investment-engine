@@ -3,14 +3,17 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.responses import Response as FastAPIResponse
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
+from app.domains.auth.sidebar_visibility import editor_settings, effective_ids
 from app.domains.polymarket.access import user_can_access_singleton_bullpen_runtime
 from app.domains.dashboard.schemas import DashboardFxRate, DashboardSummaryResponse
 from app.domains.dashboard.service import build_dashboard_summary, load_dashboard_fx
+from app.domains.dashboard.distributions import Market, load_distribution
+from app.infrastructure.database.session import get_async_db
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -52,3 +55,13 @@ async def get_dashboard_summary(
         return FastAPIResponse(status_code=304, headers=private_headers)
     response.headers.update(private_headers)
     return summary
+
+
+@router.get("/distributions/{market}")
+async def portfolio_distributions(market: Market, response: Response, db=Depends(get_async_db),
+                                  current_user: User = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    allowed = effective_ids(await editor_settings(db, current_user.id))
+    if allowed is not None and ("india-portfolio" if market == "india" else "us-portfolio") not in allowed:
+        raise HTTPException(403, "Portfolio is not enabled")
+    return await load_distribution(db, current_user.id, market)

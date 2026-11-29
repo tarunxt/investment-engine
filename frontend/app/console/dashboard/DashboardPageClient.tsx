@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Info, RefreshCw } from "lucide-react";
@@ -35,6 +36,10 @@ import {
   type Fx,
   type Source,
 } from "./_components/dashboardBalances";
+
+const PortfolioDistributions = dynamic(
+  () => import("./distributions/PortfolioDistributions"),
+);
 
 async function fetchBullpenPositions(
   forceFresh = false,
@@ -111,6 +116,11 @@ function Board({
     ReturnType<typeof fetchReferenceQuote>
   > | null>(null);
   const [refreshingFx, setRefreshingFx] = useState(false);
+  const [distributionRefresh, setDistributionRefresh] = useState(0);
+  const [tab, setTab] = useState("overview");
+  const hasDistributions =
+    process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS !== "false" &&
+    (sources.includes("zerodha") || sources.includes("indmoney"));
   const [showNumbers, setShowNumbers] = useState(true);
   const inFlight = useRef(new Set<Source | "fx">());
   const mounted = useRef(false);
@@ -284,13 +294,14 @@ function Board({
       <p className="mb-4 mt-1 text-sm text-slate-600">
         Portfolio overview · Saved snapshots
       </p>
-      <Tabs defaultValue="overview" className="gap-3">
+      <Tabs value={tab} onValueChange={setTab} className="gap-3">
         <TabsList
           aria-label="Portfolio overview details"
           className="flex h-auto w-fit max-w-full flex-wrap justify-start gap-1 bg-transparent p-0"
         >
           {[
             ["overview", "Overview"],
+            ...(hasDistributions ? [["distributions", "Distributions"]] : []),
             ["sources", "Sources and freshness"],
             ["refresh", "Refresh behaviour"],
           ].map(([id, label]) => (
@@ -322,6 +333,7 @@ function Board({
             type="button"
             disabled={busy || !sources.length}
             onClick={() => {
+              setDistributionRefresh((n) => n + 1);
               for (const source of sources) void refreshRow(source, true);
               void refreshFx();
             }}
@@ -345,6 +357,18 @@ function Board({
             {showNumbers ? <EyeOff /> : <Eye />}
           </Button>
         </div>
+        {hasDistributions && (
+          <TabsContent value="distributions">
+            <PortfolioDistributions
+              india={sources.includes("zerodha")}
+              us={sources.includes("indmoney")}
+              fx={rate}
+              fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
+              visible={showNumbers}
+              refresh={distributionRefresh}
+            />
+          </TabsContent>
+        )}
         {(["overview", "sources"] as const).map((view) => (
           <TabsContent key={view} value={view} className="mt-0">
             <div
@@ -510,7 +534,7 @@ function Board({
           No portfolio sources are enabled for this account.
         </p>
       )}
-      {sources.length > 0 && (
+      {sources.length > 0 && tab !== "distributions" && (
         <div className="mt-3 border-t border-indigo-200 pt-3">
           <div className="flex flex-wrap items-baseline gap-3">
             <span className="text-sm font-semibold text-slate-600">

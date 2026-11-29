@@ -1,0 +1,258 @@
+"use client";
+import { useState } from "react";
+import { Dialog } from "radix-ui";
+import {
+  ist,
+  marketNames,
+  money,
+  percent,
+  sourceDetail,
+  sum,
+  type Basis,
+  type Family,
+  type Scope,
+  type Slice,
+  type Style,
+} from "./model";
+import s from "./distribution.module.css";
+
+type Props = {
+  title: string;
+  scope: Scope;
+  family: Family | "region" | "positions";
+  slices: Slice[];
+  style: Style;
+  visible: boolean;
+  basis: Basis;
+  cash: boolean;
+  error?: string | null;
+  dates: string;
+};
+export function AllocationChart({
+  title,
+  scope,
+  family,
+  slices,
+  style,
+  visible,
+  basis,
+  cash,
+  error,
+  dates,
+}: Props) {
+  const [hover, setHover] = useState<string | null>(null),
+    [detail, setDetail] = useState<string | null>(null);
+  const total = slices.reduce((n, v) => n + v.amount, 0);
+  const chosen = slices.find((v) => v.label === detail),
+    active = slices.find((v) => v.label === hover);
+  const signed = slices.some((v) => v.items.some((p) => p.value < 0)),
+    showGraph = !error && !signed && total > 0;
+  const info = [
+    basis === "cost" ? "Invested cost" : "Market value",
+    cash ? "Cash included" : "Cash excluded",
+  ].join(" · ");
+  const sliceInfo = (v: Slice) =>
+    `${v.label}: ${money(v.amount, visible)} of ${money(total, visible)} · ${percent(v.amount, total)}`;
+  function events(v: Slice) {
+    return {
+      onMouseEnter: () => setHover(v.label),
+      onMouseLeave: () => setHover(null),
+      onFocus: () => setHover(v.label),
+      onBlur: () => setHover(null),
+      onClick: () => {
+        setHover(null);
+        setDetail(v.label);
+      },
+      "aria-label": sliceInfo(v),
+    };
+  }
+  const positive = slices.filter((v) => v.amount > 0);
+  return (
+    <article
+      className={s.card}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") setHover(null);
+      }}
+    >
+      <div className={s.cardHead}>
+        <b>{title}</b>
+        <span>{info}</span>
+      </div>
+      {error ? (
+        <p role="status">{error}</p>
+      ) : (
+        <>
+          <div
+            className={
+              style === "Doughnuts" && showGraph ? s.inside : undefined
+            }
+          >
+            {showGraph && style === "Doughnuts" ? (
+              <div className={s.ring}>
+                <svg viewBox="0 0 100 100" aria-label={title + " distribution"}>
+                  {positive.map((v, index) => {
+                    const share = v.amount / total;
+                    const a =
+                      positive
+                        .slice(0, index)
+                        .reduce((n, slice) => n + slice.amount, 0) / total;
+                    const start = a + share;
+                    const point = (f: number, r: number) =>
+                      [
+                        50 + r * Math.sin(f * 2 * Math.PI),
+                        50 - r * Math.cos(f * 2 * Math.PI),
+                      ].join(" ");
+                    const d = `M ${point(a, 47)} A 47 47 0 ${share > 0.5 ? 1 : 0} 1 ${point(start, 47)} L ${point(start, 32)} A 32 32 0 ${share > 0.5 ? 1 : 0} 0 ${point(a, 32)} Z`;
+                    const props = {
+                      ...events(v),
+                      tabIndex: 0,
+                      role: "button",
+                      onKeyDown: (e: React.KeyboardEvent) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setDetail(v.label);
+                        }
+                      },
+                    };
+                    return share >= 1 ? (
+                      <circle
+                        key={v.label}
+                        {...props}
+                        cx="50"
+                        cy="50"
+                        r="39.5"
+                        fill="none"
+                        stroke={v.color}
+                        strokeWidth="15"
+                      />
+                    ) : (
+                      <path
+                        key={v.label}
+                        {...props}
+                        d={d}
+                        fill={v.color}
+                        stroke="white"
+                        strokeWidth=".8"
+                      />
+                    );
+                  })}
+                </svg>
+                <div className={s.center}>
+                  {money(total, visible)}
+                  <small>Total</small>
+                </div>
+              </div>
+            ) : (
+              <div className={s.sum}>Total {money(total, visible)}</div>
+            )}
+            {showGraph && style === "100% bars" && (
+              <div className={s.bar}>
+                {slices
+                  .filter((v) => v.amount > 0)
+                  .map((v) => (
+                    <button
+                      key={v.label}
+                      {...events(v)}
+                      style={{
+                        background: v.color,
+                        width: (100 * v.amount) / total + "%",
+                      }}
+                    />
+                  ))}
+              </div>
+            )}
+            <table className={s.legend}>
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>₹ Lacs</th>
+                  <th>Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                {slices.map((v) => (
+                  <tr key={v.label}>
+                    <td>
+                      <button {...events(v)}>
+                        <i style={{ background: v.color }} />
+                        {v.label}
+                      </button>
+                    </td>
+                    <td>{money(v.amount, visible)}</td>
+                    <td>{percent(v.amount, total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {signed && <p>Signed balances shown in the table.</p>}
+          {total === 0 && <p>Zero allocation in this scope.</p>}
+        </>
+      )}
+      {active && !error && (
+        <div role="tooltip" className={s.tooltip}>
+          <b>
+            {active.label} · {marketNames[scope]}
+          </b>
+          <br />
+          {sliceInfo(active)}
+          <br />
+          {scope === "combined" && (
+            <>
+              India{" "}
+              {money(
+                sum(active.items.filter((v) => v.market === "india")),
+                visible,
+              )}{" "}
+              · US{" "}
+              {money(
+                sum(active.items.filter((v) => v.market === "us")),
+                visible,
+              )}
+              <br />
+            </>
+          )}
+          {info} · {dates}
+          <br />
+          {active.items.filter((i) => !i.cash).length} holdings · Select for
+          details
+        </div>
+      )}
+      <Dialog.Root
+        open={!!chosen}
+        onOpenChange={(v) => {
+          if (!v) setDetail(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className={s.overlay} />
+          <Dialog.Content className={s.drawer}>
+            <Dialog.Title>
+              {chosen?.label} · {marketNames[scope]}
+            </Dialog.Title>
+            <Dialog.Description>
+              {info} · {chosen && sliceInfo(chosen)} · {dates}
+            </Dialog.Description>
+            <div>
+              {chosen?.items.map((p, i) => (
+                <div className={s.detail} key={i}>
+                  <b>
+                    {p.holding?.listing ?? "Cash"} · {marketNames[p.market]}
+                  </b>
+                  <strong>{money(p.value, visible)}</strong>
+                  <small>
+                    {sourceDetail(p, family, visible)} · Snapshot {ist(p.at)}
+                  </small>
+                </div>
+              ))}
+              {!chosen?.items.length && (
+                <p>No invested holdings in this category.</p>
+              )}
+            </div>
+            <Dialog.Close className={s.control}>Close</Dialog.Close>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </article>
+  );
+}
