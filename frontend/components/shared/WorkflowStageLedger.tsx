@@ -139,7 +139,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     const expanded = Boolean(expandedTiles[key]);
     const toggleLabel = `${expanded ? "Minimise" : "Expand"} ${title} details`;
     const Icon = expanded ? Minimize2 : Maximize2;
-    return <WorkflowTileHeader title={title} status={<StageStatusIcon info={info} />} openStage={openStage} actions={actions}>
+    return <WorkflowTileHeader tileId={key} title={title} status={<StageStatusIcon info={info} />} openStage={openStage} actions={actions}>
         {market === "zerodha" && <button type="button" aria-label={toggleLabel} title={toggleLabel}
           aria-expanded={expanded} aria-controls={`${detailId}-${key}`}
           onClick={() => setExpandedTiles(previous => ({ ...previous, [key]: !previous[key] }))}
@@ -179,7 +179,6 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           return <div key={key} className="mb-3">
             <article className={`rounded-lg p-3 ${stageTileBorder(item.info, "border border-slate-200")} ${getStageLedgerTone(item.info)}`}>
               {tileHeader(key, title, actions, item.info, stageDestination(item))}
-              {item.selectable && <label className="text-xs"><input type="checkbox" checked={Boolean(item.selected)} onChange={item.onClick} /> Select for next run</label>}
               <div id={`${detailId}-${key}`}>
                 {!upcoming && <>{label && <p className="text-xs">{label}</p>}
                   <dl className="mt-2 text-xs">{visibleRows.map(row => <div key={row.label} className="flex justify-between gap-2">

@@ -1,0 +1,101 @@
+"""Execute the selected manual tiles, pinning saved prerequisites to their market candle."""
+from copy import deepcopy
+from datetime import datetime
+import os
+
+import httpx
+
+from app.domains.zerodha.upstox_quote_guard import redis_client
+from . import market, score_inputs, store
+from .actionables import summarize
+from .cloud_score import finish_screen
+from .cloud_screen import query_matches
+from .engine import paper_cycle, roll, size_entries
+from .review import ManualReviewQuoteGuard, candle_cutoff, sync_kite_portfolio
+from .worker import collect_evidence, prepared_market
+
+
+async def saved_input(sessions, owner, version, stage):
+    field = "original_results" if stage == "screen" else "rows"
+    candidates = []
+    async with sessions() as db:
+        for action in (store.STAGE_OUTPUT + stage, store.LIVE, store.REVIEW):
+            _, output = await store.latest(db, owner, action, {})
+            state = output.get("state", {})
+            if output.get("version") == version and field in state and state.get("market_as_of") and state.get("status") in ("partial", "completed"):
+                candidates.append((state["market_as_of"], output.get("finished_at") or "", state))
+    if not candidates:
+        raise ValueError(f"No saved {stage} output for these settings. Select that tile and run again.")
+    return max(candidates, key=lambda item:item[:2])[2]
+
+
+async def run_selected(sessions, owner, job, settings, portfolio, now, begin, save):
+    stages = job["stages"]
+    if "sync" in stages:
+        await begin("sync")
+        kite = job.get("kite_sync") or await sync_kite_portfolio(owner)
+        await save("sync", {"kite_sync":kite, "status":"completed"})
+
+    scored = None
+    if "screen" in stages or "score" in stages:
+        await begin("screen" if "screen" in stages else "score")
+        async with redis_client() as cache, httpx.AsyncClient(timeout=12, follow_redirects=False) as client:
+            stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
+            market_at = stamp.isoformat()
+            previous = roll(deepcopy(portfolio), stamp)
+            if "screen" in stages:
+                if settings.get("screen_query"):
+                    async with sessions() as db:
+                        _, export = await store.closing_input(db, owner, settings, stamp, calendar)
+                    report, instruments, guard = await query_matches(client, cache, owner, {**settings, "closing_export":export}, stamp, calendar)
+                    screen = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, screen_only=True)
+                else:
+                    levels, benchmark, coverage = await prepared_market(client,cache,stamp,settings.get("discovery"))
+                    rows = [dict(exchange="NSE",symbol=k.split(":")[-1]) for k in levels]
+                    complete = coverage["covered"] >= coverage["universe"]
+                    status = "completed" if complete else "partial"
+                    screen = dict(market_as_of=market_at, status=status, screen_status=status,
+                                  original_results=dict(rows=rows,total=len(rows),at=now.isoformat(),complete=complete),
+                                  levels=levels, benchmark=benchmark, coverage=coverage)
+                await save("screen",screen)
+            else:
+                screen = await saved_input(sessions,owner,job["version"],"screen")
+            if "score" in stages:
+                await begin("score")
+                if screen["market_as_of"] != market_at:
+                    raise ValueError("The saved screen is from an earlier market candle. Include the screen tile to refresh it.")
+                guard = ManualReviewQuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-review", [])
+                if "levels" in screen:
+                    levels, coverage = screen["levels"], screen["coverage"]
+                    series, facts = await collect_evidence(client,cache,guard,stamp,levels,previous,coverage)
+                    levels = score_inputs.apply_candidates(settings,set(levels),levels)
+                    scored = paper_cycle(previous,score_inputs.scoring_settings(settings),stamp,levels,series,facts,
+                                         screen["benchmark"],coverage,calendar,preview=True)
+                    score_inputs.record_inputs(scored,settings,set(screen["levels"]))
+                    scored.update(market_as_of=market_at, original_results=screen["original_results"])
+                    scored["score_status"] = "partial" if any(row["reason"].startswith("Missing ") for row in scored["rows"]) else "completed"
+                    scored["status"] = scored["score_status"]
+                else:
+                    master = await market.technical_instruments(client)
+                    instruments = {key:key[:3]+"_EQ|"+item["isin"] for key,item in master.items() if item.get("isin")}
+                    scored = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar,
+                                                 deepcopy(screen["original_results"]),previous)
+                scored["scored_at"] = datetime.now(now.tzinfo).isoformat()
+                await save("score",scored)
+
+    if "actionables" in stages:
+        await begin("actionables")
+        source = scored if scored is not None else await saved_input(sessions,owner,job["version"],"score")
+        stamp = datetime.fromisoformat(source["market_as_of"])
+        state = {**roll(deepcopy(portfolio),stamp), **{k:deepcopy(source[k]) for k in
+                 ("rows","setups","scans","at","market_as_of","scored_at","scorecard_inputs") if k in source}}
+        # Legacy reviews store rows after sizing. Re-evaluate eligible entries against the current reservations.
+        for row in state["rows"]:
+            if row["reason"] in ("Proposed buy","Already held or attempted today","Cash or planned-risk limit"):
+                row["reason"] = "Qualified"
+                row.pop("qty",None)
+                row.pop("sizing",None)
+        size_entries(state,settings,stamp,preview=True)
+        state["actionables"] = summarize(state["rows"])
+        state["status"] = state["actionables"]["status"]
+        await save("actionables",state)

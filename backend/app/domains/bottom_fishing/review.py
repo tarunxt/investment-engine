@@ -147,18 +147,19 @@ async def execute_review(sessions, owner, request_id):
         else:
             version, settings = await store.latest(db, owner, store.CONFIG, store.Settings().model_dump())
             job.update(version=version, settings=settings)
-        if "score_inputs" not in settings:
+        stages = job.get("stages", list(store.STAGES))
+        if "score" in stages and "score_inputs" not in settings:
             settings = {**settings, "score_inputs": await score_inputs.plan(db, owner, settings)}
             job["settings"] = settings
         _, portfolio = await store.latest(db, owner, store.CYCLE, {})
-        job.update(status="running", stage="sync", token=token, attempts=job.get("attempts",0)+1,
+        job.update(status="running", stage=stages[0], token=token, attempts=job.get("attempts",0)+1,
                    started_at=now.isoformat(), lease_until=(now+timedelta(minutes=12)).isoformat())
         record.details = json.dumps(job)
         await db.commit()
 
     state = {}
     phase = "Kite portfolio sync"
-    async def checkpoint(stage=None, *, finish=False, run_times=None):
+    async def checkpoint(stage=None, *, finish=False, run_times=None, stage_output=None):
         async with sessions() as db:
             await store.lock(db, owner)
             record = await db.get(ActivityLog, request_id)
@@ -169,25 +170,48 @@ async def execute_review(sessions, owner, request_id):
             for key, value in (run_times or {}).items():
                 if value and (key not in times or datetime.fromisoformat(value) > datetime.fromisoformat(times[key])):
                     times[key] = value
+            if stage_output is not None:
+                name, output = stage_output
+                store.append(db, owner, store.STAGE_OUTPUT + name, dict(request_id=request_id, version=version,
+                    mode="Manual review", settings=settings, finished_at=times[name], state=output))
             if finish:
                 finished = datetime.now(INDIA).isoformat()
                 if current.get("stage") == "actionables" or state["status"] == "failed":
                     times[current["stage"]] = finished
                 result = dict(request_id=request_id, mode="Manual review", finished_at=finished,
                               settings=settings, version=version, state=state)
-                store.append(db, owner, store.REVIEW, result)
+                if stages == list(store.STAGES):
+                    store.append(db, owner, store.REVIEW, result)
                 current.update(status=state["status"], finished_at=finished, error=state.get("error"))
                 current.pop("token", None)
                 current.pop("lease_until", None)
             else:
                 current["stage"] = stage
-                current["kite_sync"] = state["kite_sync"]
+                if state.get("kite_sync"):
+                    current["kite_sync"] = state["kite_sync"]
             record.details = json.dumps(current)
             await db.commit()
 
     try:
         if job["attempts"] > 2:
             raise ValueError("Worker interrupted twice before this review could finish")
+        if stages != list(store.STAGES):
+            from .selected_review import run_selected
+            state["status"] = "completed"
+            async def begin(stage):
+                nonlocal phase
+                phase = stage
+                await checkpoint(stage)
+            async def save(stage, result):
+                if result.get("status") == "partial":
+                    state["status"] = "partial"
+                if stage == "sync":
+                    state["kite_sync"] = result["kite_sync"]
+                await checkpoint(stage, run_times={stage:datetime.now(INDIA).isoformat()}, stage_output=(stage,result))
+            async with asyncio.timeout(525):
+                await run_selected(sessions, owner, job, settings, portfolio, now, begin, save)
+            await checkpoint(finish=True)
+            return
         kite = job.get("kite_sync") or await sync_kite_portfolio(owner)
         state["kite_sync"] = kite
         await checkpoint("screen", run_times={"sync": kite.get("captured_at")})

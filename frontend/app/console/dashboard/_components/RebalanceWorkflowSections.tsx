@@ -1,5 +1,7 @@
 "use client";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
+import {TileRunSelection} from "@/components/shared/TileRunSelection";
+import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
 import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { basketSourceRunIds, bindIndependentBasket } from "@/lib/scorecardBasket";
@@ -4445,7 +4447,8 @@ export function RebalanceWorkflowSections({
   }), [zerodhaSwingSettings]);
   const apiService = useMemo(() => workflowOwnedApi(workflowApiService, runtimeOwner), [runtimeOwner]);
   const {board:indiaBoard, issue:boardIssue, reload:reloadBoard} = useScorecardBoard(apiService);
-  const [customSelection,setCustomSelection] = useState<string[]>([]);
+  const {library:screenLibrary, error:screenLibraryIssue} = useScreenerLibrary(runtimeOwner);
+  const [excludedExtras,setExcludedExtras] = useState<Record<WorkflowPortfolio,string[]>>({zerodha:[],indmoneyUs:[]});
   const [customStatus,setCustomStatus] = useState<Record<string,string>>({});
   const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
   const { user: basketOwner } = useAuth();
@@ -4478,32 +4481,12 @@ export function RebalanceWorkflowSections({
   const [now, setNow] = useState(0);
   const [workflowPaused, setWorkflowPaused] = useState(false);
   const [analysisOnlyRuns, setAnalysisOnlyRuns] = useState<Record<WorkflowPortfolio, boolean>>({ zerodha: false, indmoneyUs: false });
-  const [specificMode, setSpecificMode] = useState<
-    Record<WorkflowPortfolio, boolean>
-  >(() => ({
-    zerodha:
-      initialRunningPortfolio === "zerodha"
-        ? Boolean(initialPersisted?.specificMode?.zerodha)
-        : false,
-    indmoneyUs:
-      initialRunningPortfolio === "indmoneyUs"
-        ? Boolean(initialPersisted?.specificMode?.indmoneyUs)
-        : false,
-  }));
-  const [selectedStages, setSelectedStages] = useState<
-    Record<WorkflowPortfolio, Set<WorkflowStageKey>>
-  >(() => ({
-    zerodha: new Set(
-      initialRunningPortfolio === "zerodha"
-        ? (initialPersisted?.selectedStages?.zerodha ?? [])
-        : [],
-    ),
-    indmoneyUs: new Set(
-      initialRunningPortfolio === "indmoneyUs"
-        ? (initialPersisted?.selectedStages?.indmoneyUs ?? [])
-        : [],
-    ),
-  }));
+  const [specificMode] = useState({zerodha:true, indmoneyUs:true});
+  const [selectedStages,setSelectedStages] = useState<Record<WorkflowPortfolio,Set<WorkflowStageKey>>>(() => {
+    const initial = (portfolio:WorkflowPortfolio) => new Set(initialRunningPortfolio===portfolio && initialPersisted?.specificMode?.[portfolio]
+      ? initialPersisted.selectedStages[portfolio] : STAGE_ORDER);
+    return {zerodha:initial("zerodha"),indmoneyUs:initial("indmoneyUs")};
+  });
   const [selectedInputs, setSelectedInputs] = useState<
     Record<WorkflowPortfolio, Record<InputSelectionStage, Set<string>>>
   >(() => ({
@@ -6271,19 +6254,6 @@ ${zerodhaExecutionMode === "direct_market"
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restoredPollingIdentity]);
 
-  const toggleSpecificMode = useCallback((portfolio: WorkflowPortfolio) => {
-    setSpecificMode((current) => {
-      const nextEnabled = !current[portfolio];
-      if (nextEnabled) {
-        setSelectedStages((selected) => ({
-          ...selected,
-          [portfolio]: new Set(),
-        }));
-      }
-      return { ...current, [portfolio]: nextEnabled };
-    });
-  }, []);
-
   const toggleStageSelection = useCallback(
     (portfolio: WorkflowPortfolio, stage: WorkflowStageKey) => {
       setSelectedStages((current) => {
@@ -6953,12 +6923,19 @@ ${zerodhaExecutionMode === "direct_market"
         reloadBoard();
         return;
       }
-      const customToRun = (board ? additionalBoardCards(board) : []).filter(d=>!runSpecificMode || recovery || customSelection.includes(d.id)) ?? [];
+      const excluded = excludedExtras[portfolio];
+      const mergeSelected = !recovery && !excluded.includes("merge");
+      const assignedScreens = market==="india" && !recovery ? screenLibrary?.assigned.og.filter(id=>id!=="swing" && !excluded.includes("screen/"+id)) : [];
+      if (!assignedScreens) {
+        setPreflightErrors(current=>({...current,[portfolio]:[screenLibraryIssue || "Loading assigned screeners. Try again when they appear."]}));
+        return;
+      }
+      const customToRun = (board ? additionalBoardCards(board) : []).filter(d=>recovery || !excluded.includes("card/"+d.id));
       if (board && !board.enabled.length && (!runSpecificMode || stagesToRun.has("actionables"))) {
         setPreflightErrors(current=>({...current,[portfolio]:["Add a scorecard in Stage 3 before running Final Actionables."]}));
         return;
       }
-      if (runSpecificMode && stagesToRun.size === 0 && !customToRun.length) {
+      if (runSpecificMode && !STAGE_ORDER.some(stage=>stagesToRun.has(stage) && (!board || !isCard(stage) || board.enabled.includes(stage))) && !customToRun.length && !assignedScreens.length && !mergeSelected) {
         window.alert("Select at least one stage to run.");
         return;
       }
@@ -7018,11 +6995,11 @@ ${zerodhaExecutionMode === "direct_market"
           if (!Number.isFinite(budget) || budget < 0.01 || budget > 100000) throw new Error("Enter a Pairwise planning budget between ₹0.01 and ₹100,000, or leave it blank.");
         }});
       }
-      if (!shouldRunCurrentStage("swing") && (customToRun.length || cards.some(shouldRunCurrentStage) || shouldRunCurrentStage("actionables"))) {
+      if (!mergeSelected && (customToRun.length || cards.some(shouldRunCurrentStage) || shouldRunCurrentStage("actionables"))) {
         checks.push({label:"Stage 2 publication", run:async()=>{
           const id=recovery?.revision ?? sourceSelections[portfolio];
           if (id) { await scorecardApi(apiService, portfolio==="zerodha"?"india":"indmoney_us").read(id); return; }
-          if (![...selectedInputs[portfolio].rebalance].some(key=>/^run:[1-9]\d*:job:[1-9]\d*$/.test(key))) throw new Error("Select a Stage 2 revision or choose Swing to publish one.");
+          throw new Error("Select a saved Stage 2 revision or check Merge contenders.");
         }});
       }
       if (portfolio === "indmoneyUs" && shouldRunCurrentStage("sync")) {
@@ -7064,7 +7041,7 @@ ${zerodhaExecutionMode === "direct_market"
       const startingStage =
         STAGE_ORDER.find((stage) => shouldRunCurrentStage(stage)) ?? "sync";
       currentStage = startingStage;
-      updateStage(portfolio, startingStage, {
+      if (shouldRunCurrentStage(startingStage)) updateStage(portfolio, startingStage, {
         state: "running",
         startedAt: new Date().toISOString(),
         runStatus:
@@ -7272,9 +7249,9 @@ ${zerodhaExecutionMode === "direct_market"
         if (stopIfRequested()) return;
 
         currentStage = "swing";
-        if (shouldRunCurrentStage("swing")) {
+        if (shouldRunCurrentStage("swing") || assignedScreens.length || (market==="india" && mergeSelected)) {
           try {
-            markRunning(portfolio, "swing", {
+            if (shouldRunCurrentStage("swing")) markRunning(portfolio, "swing", {
               totalLlms: swingTargets.length,
               completedLlms: 0,
             });
@@ -7282,7 +7259,7 @@ ${zerodhaExecutionMode === "direct_market"
             const runAssignedScreens = async () => {
               if (portfolio !== "zerodha") return;
               const url = screenerApi() + "/workflow/" + runMetadata.auto_rebalance_sequence;
-              let outputs = await retryWorkflowRead(() => apiService.post<WorkflowScreens>(url, {}), "Stage 2 screeners", stopped);
+              let outputs = await retryWorkflowRead(() => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens}), "Stage 2 screeners", stopped);
               while (Object.values(outputs).some(screen => ["queued", "running"].includes(screen.status))) {
                 await sleep(POLL_INTERVAL_MS);
                 outputs = await retryWorkflowRead(() => apiService.get<WorkflowScreens>(url), "Stage 2 results", stopped);
@@ -7301,9 +7278,10 @@ ${zerodhaExecutionMode === "direct_market"
               });
               return run;
             };
-            const [swing, screens] = await Promise.allSettled([runSwing(), runAssignedScreens()]);
+            const [swing, screens] = await Promise.allSettled([shouldRunCurrentStage("swing") ? runSwing() : Promise.resolve(null), runAssignedScreens()]);
             if (swing.status === "rejected") throw swing.reason;
             generatedSwingRun = swing.value;
+            if (!shouldRunCurrentStage("swing")) completeSkippedStage(portfolio,"swing","Swing not selected");
             if (screens.status === "rejected") {
               throw new RecordedWorkflowStageFailure("Merge contenders blocked. " + normalizeError(screens.reason), screens.reason);
             }
@@ -7326,7 +7304,7 @@ ${zerodhaExecutionMode === "direct_market"
         const sequence = runMetadata.auto_rebalance_sequence;
         const api = scorecardApi(apiService, broker);
         const selectedCards = cards.filter(shouldRunCurrentStage);
-        if (generatedSwingRun || selectedCards.length || customToRun.length || shouldRunCurrentStage("actionables")) {
+        if (mergeSelected || selectedCards.length || customToRun.length || shouldRunCurrentStage("actionables")) {
           if (selectedCards.length) currentStage = selectedCards[0];
           else if (shouldRunCurrentStage("actionables")) currentStage = "actionables";
           let revision = recovery?.revision ?? sourceSelections[portfolio];
@@ -7336,7 +7314,7 @@ ${zerodhaExecutionMode === "direct_market"
             return match ? [Number(match[1])] : [];
           });
           // Selecting a saved Stage 2 publication never re-reads holdings or Swing.
-          if (generatedSwingRun || (!revision && (explicitJobs.length || (broker === "india" && !recovery && (selectedCards.length || customToRun.length))))) {
+          if (mergeSelected) {
             const snapshot = workflowSnapshot ?? (portfolio === "zerodha" ? await apiService.zerodhaPortfolioOverview() : await apiService.indmoneyUsPortfolioOverview()).latest;
             if (!snapshot) throw new Error("Stage 2 requires a portfolio snapshot.");
             const currentJobs = generatedSwingRun?.run_jobs ?? [];
@@ -7350,7 +7328,7 @@ ${zerodhaExecutionMode === "direct_market"
             }
             revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at,
               ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}),
-              ...(broker === "india" && generatedSwingRun ? {workflow_swing_id:generatedSwingRun.id} : {}), swing_job_ids:selectedIds})).id;
+              ...(broker === "india" ? {workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id} : {}), swing_job_ids:selectedIds})).id;
             setSourceSelections(prev=>({...prev,[portfolio]:revision}));
           }
           if (!revision) throw new Error("Select a saved Stage 2 revision in Merge contenders, or run Swing to publish a new one.");
@@ -7515,11 +7493,7 @@ ${zerodhaExecutionMode === "direct_market"
               }, {} as WorkflowState),
             };
           });
-          setSpecificMode((current) => ({ ...current, [portfolio]: false }));
-          setSelectedStages((current) => ({
-            ...current,
-            [portfolio]: new Set(),
-          }));
+
           setSelectedInputs((current) => ({
             ...current,
             [portfolio]: {
@@ -7568,11 +7542,7 @@ ${zerodhaExecutionMode === "direct_market"
               return acc;
             }, {} as WorkflowState),
           }));
-          setSpecificMode((current) => ({ ...current, [portfolio]: false }));
-          setSelectedStages((current) => ({
-            ...current,
-            [portfolio]: new Set(),
-          }));
+
         }, WORKFLOW_COMPLETION_RESET_DELAY_MS);
       } finally {
         // Pauses, cancellations and genuine model failures also retain their
@@ -7618,11 +7588,7 @@ ${zerodhaExecutionMode === "direct_market"
                 return acc;
               }, {} as WorkflowState),
             }));
-            setSpecificMode((current) => ({ ...current, [portfolio]: false }));
-            setSelectedStages((current) => ({
-              ...current,
-              [portfolio]: new Set(),
-            }));
+
           }, WORKFLOW_COMPLETION_RESET_DELAY_MS);
         }
       }
@@ -7639,7 +7605,7 @@ ${zerodhaExecutionMode === "direct_market"
       recordAutoRebalanceStage,
       resetPortfolio,
       selectedInputs,
-      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, customSelection, pairSchedule, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
+      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, excludedExtras, screenLibrary, screenLibraryIssue, pairSchedule, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
       specificMode,
       updateStage,
       usdInrRate,
@@ -7849,13 +7815,23 @@ ${zerodhaExecutionMode === "direct_market"
       states[section.portfolio],
     );
 
+    const checked = (id:string) => STAGE_ORDER.includes(id as WorkflowStageKey)
+      ? selectedStages[section.portfolio].has(id as WorkflowStageKey) : !excludedExtras[section.portfolio].includes(id);
+    const toggle = (id:string) => {
+      if (STAGE_ORDER.includes(id as WorkflowStageKey)) { toggleStageSelection(section.portfolio,id as WorkflowStageKey); return; }
+      setExcludedExtras(prev=>({...prev,[section.portfolio]:checked(id)?[...prev[section.portfolio],id]:prev[section.portfolio].filter(key=>key!==id)}));
+    };
+    const tileIds = [...STAGE_ORDER.filter(stage=>section.portfolio!=="zerodha" || !isCard(stage) || indiaBoard?.enabled.includes(stage)),"merge",
+      ...(section.portfolio==="zerodha" ? [...(screenLibrary?.assigned.og ?? []).filter(id=>id!=="swing").map(id=>"screen/"+id),
+      ...(indiaBoard?.enabled ?? []).filter(id=>!isCard(id)).map(id=>"card/"+id)] : [])];
     const runButton = (
       <Button
         type="button"
-        disabled={isBusy}
+        disabled={isBusy || !tileIds.some(checked)}
         onClick={() => {
           if (isBusy) return;
           if (section.portfolio === "indmoneyUs") {
+            if (!checked("sync")) { void runWorkflow("indmoneyUs"); return; }
             setDialogError(null);
             setIndMoneySyncOnly(false);
             setDialogOpen(true);
@@ -8009,24 +7985,13 @@ ${zerodhaExecutionMode === "direct_market"
                     Kill
                   </Button>
                 </>
-              ) : section.portfolio === "zerodha" ? (
+              ) : section.portfolio === "zerodha" && checked("sync") ? (
                 <ZerodhaRunGate getStatus={getBrokerStatus} connect={connectBroker} disabled={isBusy}>{runButton}</ZerodhaRunGate>
               ) : runButton}
             </div>
             {(!surface || section.portfolio === "zerodha") && <AnalysisOnlyRunControl checked={analysisOnlyRuns[section.portfolio]} disabled={isBusy}
               onChange={checked => setAnalysisOnlyRuns(current => ({ ...current, [section.portfolio]: checked }))} />}
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => toggleSpecificMode(section.portfolio)}
-              className={
-                specificMode[section.portfolio]
-                  ? "rounded-full bg-blue-950 px-3 py-1 text-xs font-extrabold text-white shadow-sm hover:bg-blue-900 disabled:opacity-50"
-                  : "text-xs font-semibold text-slate-700 underline-offset-4 hover:underline disabled:opacity-50"
-              }
-            >
-              Run specific Stages
-            </button>
+
           </div>
         </div>
 
@@ -8064,10 +8029,9 @@ ${zerodhaExecutionMode === "direct_market"
           </div>
         )}
 
-        <WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
+        <TileRunSelection.Provider value={{checked,toggle,disabled:isBusy}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
           customTiles={section.portfolio==="zerodha" ? <CustomBoardTiles board={indiaBoard} issue={boardIssue} reload={reloadBoard}
-            client={apiService} finalSummary={finalStage.finalSummary} status={customStatus} selectable={specificMode.zerodha && !isBusy} selected={customSelection}
-            toggle={id=>setCustomSelection(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
+            client={apiService} finalSummary={finalStage.finalSummary} status={customStatus}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
           {STAGE_ORDER.map((stage) => (
             <WorkflowStageTile
               key={stage}
@@ -8135,7 +8099,7 @@ ${zerodhaExecutionMode === "direct_market"
               }
             />
           ))}
-        </WorkflowStageLedger>
+        </WorkflowStageLedger></TileRunSelection.Provider>
         {showQuotaLlmSwitchWarning ? (
           <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm leading-6 text-amber-950 shadow-sm">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">

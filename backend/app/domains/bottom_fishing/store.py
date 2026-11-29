@@ -57,7 +57,13 @@ class CapturedResults(BaseModel):
     rows: list[CapturedCompany] = Field(min_length=1, max_length=5000)
 
 
+Stage = Literal["sync", "screen", "score", "actionables"]
+STAGES = ("sync", "screen", "score", "actionables")
+STAGE_OUTPUT = "bottom_fishing.stage."
+
+
 class RunInputs(BaseModel):
+    stages: list[Stage] | None = Field(default=None, min_length=1, max_length=4)
     capture: CapturedResults | None = None
     version: int | None = Field(default=None, ge=0)
 
@@ -83,7 +89,7 @@ def append(db, owner, action, data):
 
 
 def public_request(request_id, job):
-    fields = ("status", "stage", "requested_at", "started_at", "finished_at", "error", "kite_sync", "last_run_at")
+    fields = ("stages", "status", "stage", "requested_at", "started_at", "finished_at", "error", "kite_sync", "last_run_at")
     return dict(id=request_id, **{key: job[key] for key in fields if key in job})
 
 
@@ -114,7 +120,13 @@ async def snapshot(db, owner, *, include_review=True):
     version, settings = await latest(db,owner,CONFIG,Settings().model_dump())
     _, state = await latest(db,owner,CYCLE,{})
     manual_id, manual = await latest(db,owner,MANUAL,{})
-    _, review = await latest(db,owner,REVIEW,None) if include_review else (0,None)
+    review_id, review = await latest(db,owner,REVIEW,None) if include_review else (0,None)
+    stage_outputs = {}
+    if include_review:
+        for stage in STAGES:
+            key, saved = await latest(db, owner, STAGE_OUTPUT + stage, None)
+            if saved and key > review_id:
+                stage_outputs[stage] = saved
     await restore_review_details(db, owner, review)
     column_version, names = await latest(db,owner,columns.PREF,columns.DEFAULT)
     live = None
@@ -125,7 +137,7 @@ async def snapshot(db, owner, *, include_review=True):
         from redis.exceptions import RedisError
         from app.domains.zerodha.upstox_quote_guard import redis_client
         from .display_worker import overlay
-        for output in (live, review):
+        for output in (live, review, *stage_outputs.values()):
             state_out = (output or {}).get("state", {})
             report = state_out.get("original_results")
             stamp = state_out.get("market_as_of")
@@ -144,7 +156,7 @@ async def snapshot(db, owner, *, include_review=True):
                     logging.getLogger(__name__).exception("Screen display cache unavailable")
     session = ((live or review or {}).get("state",{}).get("market_as_of") or "")[:10]
     _, imported = await latest(db,owner,columns.IMPORT+session,{}) if session else (0,{})
-    return dict(columns=dict(version=column_version,names=names,session=session,imported=imported), live=live, review=review, version=version, settings=Settings.model_validate(settings).model_dump(),
+    return dict(stage_outputs=stage_outputs, columns=dict(version=column_version,names=names,session=session,imported=imported), live=live, review=review, version=version, settings=Settings.model_validate(settings).model_dump(),
                 query_fields=list(FIELDS), state=state, mode="paper", formula_version=1,
                 manual=public_request(manual_id, manual) if manual_id else None)
 
@@ -152,12 +164,15 @@ async def snapshot(db, owner, *, include_review=True):
 @router.post("/run", status_code=202)
 async def request_run(request: Request, db=Depends(get_async_db), user=Depends(get_current_user), body: RunInputs | None = None):
     from app.domains.zerodha.upstox_quotes import configured_for
-    if not configured_for(user.id,user.username):
+    selected = [stage for stage in STAGES if not body or body.stages is None or stage in body.stages]
+    if any(stage in selected for stage in ("screen","score")) and not configured_for(user.id,user.username):
         raise HTTPException(409,"Market data is unavailable for this account.")
     await lock(db,user.id)
     request_id, manual = await latest(db,user.id,MANUAL,{})
     version, settings = await latest(db,user.id,CONFIG,Settings().model_dump())
     active = manual.get("status") in {"queued","running"}
+    if active and selected != manual.get("stages", list(STAGES)):
+        raise HTTPException(409, "A review with a different tile selection is already running.")
     if body and body.version is not None:
         if body.version != version:
             raise HTTPException(409,"Settings changed. Reload the query before running.")
@@ -173,7 +188,7 @@ async def request_run(request: Request, db=Depends(get_async_db), user=Depends(g
                 or len({r.symbol for r in capture.rows}) != capture.total):
             raise HTTPException(422, "The pasted results must match the saved query, quarter option and full result count.")
     if not active:
-        manual = dict(status="queued", last_run_at=manual.get("last_run_at", {}), requested_at=datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
+        manual = dict(status="queued", stages=selected, last_run_at=manual.get("last_run_at", {}), requested_at=datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
                       version=version, settings=Settings.model_validate(settings).model_dump())
         if capture:
             manual["original_results"] = dict(at=manual["requested_at"], source="Pasted Screener results",
@@ -299,8 +314,10 @@ async def ready_requests(db, now):
 
 
 @router.get("/history")
-async def history(before: int | None = Query(default=None, gt=0), db=Depends(get_async_db), user=Depends(get_current_user), reviews_only: bool=False, include_cloud: bool=False):
+async def history(before: int | None = Query(default=None, gt=0), db=Depends(get_async_db), user=Depends(get_current_user), reviews_only: bool=False, include_cloud: bool=False, stage: Stage | None=None):
     actions = [REVIEW] if reviews_only else [CYCLE, REVIEW]
+    if stage:
+        actions.append(STAGE_OUTPUT + stage)
     if include_cloud:
         actions.append(LIVE)
     query = select(ActivityLog.id, ActivityLog.action, ActivityLog.details).where(
@@ -312,7 +329,7 @@ async def history(before: int | None = Query(default=None, gt=0), db=Depends(get
     for key, action, details in records[:20]:
         data = json.loads(details)
         state = data if action == CYCLE else data["state"]
-        actionables = saved_summary(state) if action == REVIEW else None
+        actionables = saved_summary(state) if action in (REVIEW, STAGE_OUTPUT+"actionables") else None
         items.append(dict(actionables_status=actionables["status"] if actionables else None, id=key, mode="Paper cycle" if action == CYCLE else data.get("mode","Manual review"),
                           at=data.get("finished_at") or (state.get("attempt") if state.get("status") == "failed" else None) or state.get("at"),
                           kite_captured_at=(state.get("kite_sync") or {}).get("captured_at"),
@@ -326,7 +343,7 @@ async def history(before: int | None = Query(default=None, gt=0), db=Depends(get
 @router.get("/history/{record_id}")
 async def history_record(record_id:int, db=Depends(get_async_db), user=Depends(get_current_user)):
     record = (await db.execute(select(ActivityLog.action, ActivityLog.details).where(
-        ActivityLog.id == record_id, ActivityLog.user_id == user.id, ActivityLog.action.in_((CYCLE, REVIEW, LIVE))))).first()
+        ActivityLog.id == record_id, ActivityLog.user_id == user.id, ActivityLog.action.in_((CYCLE, REVIEW, LIVE, *(STAGE_OUTPUT + stage for stage in STAGES)))))).first()
     if not record:
         raise HTTPException(404, "Saved run unavailable")
     data = json.loads(record.details)

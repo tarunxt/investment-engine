@@ -19,7 +19,7 @@ const mocks = {
         automatic:!(id in prefs),selected:prefs[id]??[15],latest:[15],pinned_older:[],
         runs:[15,14,13,12,11].map(n=>({id:n,at:"2026-11-26T10:00:00Z",status:"completed",count:2}))}))};
     }
-    export const apiService={get:async path=>path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.endsWith("/result")?JSON.parse(sessionStorage.result||"null"):read(),
+    export const apiService={get:async path=>path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.endsWith("/result")?JSON.parse(sessionStorage.result||"null"):read(),
       post:async(path,body)=>{
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
         if(path.endsWith("/run")) {sessionStorage.result=JSON.stringify({status:"partial",report:{total:1,unknown:2,universe_size:10,rows:[{symbol:"ONE",exchange:"NSE",name:"One Company"}]}});return {status:"queued"};}
@@ -94,8 +94,8 @@ try {
   await page.goto(origin+"/og-run");
   const lane=page.getByRole("heading",{name:"2 · Screeners"}).locator("..");
   const swingTile=lane.locator("article").filter({hasText:"Swing Scan"});
-  const bottom=lane.getByRole("link",{name:/Bottom Fishing Screen/});
-  const custom=lane.getByRole("link",{name:/Liquid stocks/});
+  const bottom=lane.getByRole("article").filter({hasText:"Bottom Fishing Screen"});
+  const custom=lane.getByRole("article").filter({hasText:"Liquid stocks"});
   for (const tile of [swingTile,bottom,custom]) {
     await tile.getByRole("img",{name:"queued"}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-sky-50/);
@@ -106,7 +106,10 @@ try {
     assert.match(await tile.getAttribute("class"),/bg-yellow-50/);
   }
   await page.evaluate(()=>{window.screenStatus="completed";});
-  await bottom.getByText("completed · 4 matches").waitFor();
+  await bottom.getByText("4",{exact:true}).waitFor();
+  assert.deepEqual(await bottom.locator("dt").allTextContents(),["Market data (IST)","Last run (IST)","Query matches"]);
+  assert.match(await bottom.locator("dd").nth(0).innerText(),/15:30:00/);
+  assert.match(await bottom.locator("dd").nth(1).innerText(),/14:28:00/);
   assert.match(await bottom.getAttribute("class"),/bg-emerald-50/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
   console.log("PASS Stage 2 waiting colours, parallel running tiles, and independent completion.");
