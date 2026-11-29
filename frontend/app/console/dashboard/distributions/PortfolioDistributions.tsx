@@ -1,0 +1,389 @@
+"use client";
+import { useEffect, useState } from "react";
+import { URLs } from "@/lib/urls";
+import { apiService } from "@/services/api";
+import { AllocationChart } from "./AllocationChart";
+import { DistributionHistory } from "./DistributionHistory";
+import {
+  breakdown,
+  families,
+  industries,
+  ist,
+  marketNames,
+  money,
+  pieces,
+  sum,
+  titles,
+  type Basis,
+  type Market,
+  type Piece,
+  type Scope,
+  type Slice,
+  type Snapshot,
+  type Style,
+} from "./model";
+import s from "./distribution.module.css";
+
+type Props = {
+  india: boolean;
+  us: boolean;
+  fx: number | null;
+  fxAt: string | null;
+  visible: boolean;
+  refresh: number;
+};
+export default function PortfolioDistributions({
+  india,
+  us,
+  fx,
+  fxAt,
+  visible,
+  refresh,
+}: Props) {
+  const [data, setData] = useState<Partial<Record<Market, Snapshot>>>({}),
+    [failed, setFailed] = useState<Market[]>([]);
+  const [cash, setCash] = useState(true),
+    [basis, setBasis] = useState<Basis>("cost"),
+    [style, setStyle] = useState<Style>("Doughnuts"),
+    [mobile, setMobile] = useState<Scope>("combined");
+  const markets: Market[] = [
+    ...(india ? ["india" as const] : []),
+    ...(us ? ["us" as const] : []),
+  ];
+  useEffect(() => {
+    let stopped = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    async function read(m: Market) {
+      try {
+        const d = await apiService.get<Snapshot>(
+          URLs.dashboard.distributions(m),
+          { cache: "no-store" },
+        );
+        if (stopped) return;
+        setData((prev) => ({ ...prev, [m]: d }));
+        setFailed((prev) => prev.filter((k) => k !== m));
+        if (d.evidence_state === "pending")
+          timers.push(setTimeout(() => void read(m), 12000));
+      } catch {
+        if (!stopped)
+          setFailed((prev) => (prev.includes(m) ? prev : [...prev, m]));
+      }
+    }
+    if (india) void read("india");
+    if (us) void read("us");
+    return () => {
+      stopped = true;
+      timers.forEach(clearTimeout);
+    };
+  }, [india, us, refresh]);
+  const scopes: Scope[] = ["combined", ...markets];
+  const perMarket = {
+    india: pieces(data.india, basis, cash, fx),
+    us: pieces(data.us, basis, cash, fx),
+  };
+  const error = (m: Market) =>
+    failed.includes(m)
+      ? "Snapshot request failed"
+      : !data[m]
+        ? "Loading saved snapshot…"
+        : perMarket[m].error;
+  const issues = markets
+    .map((m) => (error(m) ? marketNames[m] + " · " + error(m) : null))
+    .filter(Boolean);
+  const all = markets.flatMap((m) => perMarket[m].items);
+  const top = industries(all);
+  const selected = (scope: Scope) =>
+    scope === "combined" ? all : perMarket[scope].items;
+  const problem = (scope: Scope) =>
+    scope === "combined" ? issues.join(" · ") : error(scope);
+  const dates = (scope: Scope) =>
+    markets
+      .filter((m) => scope === "combined" || scope === m)
+      .map(
+        (m) =>
+          marketNames[m] +
+          " snapshot " +
+          ist(data[m]?.at) +
+          (cash && data[m]?.cash_at !== data[m]?.at
+            ? " · Cash " + ist(data[m]?.cash_at)
+            : ""),
+      )
+      .join(" · ");
+  const common = { visible, cash, basis, style };
+  const regionSlices: Slice[] = markets.map((m) => ({
+    label: marketNames[m],
+    color: m === "india" ? "#409b96" : "#9c8bd3",
+    amount: sum(perMarket[m].items),
+    items: perMarket[m].items,
+  }));
+  const totals = sum(all);
+  const ranked = [...all.filter((r) => !r.cash)].sort(
+    (a, b) => b.value - a.value,
+  );
+  const ranks: Slice[] = ranked.slice(0, 5).map((r, i) => ({
+    label: (r.holding?.listing ?? "Holding") + " · " + marketNames[r.market],
+    amount: r.value,
+    items: [r],
+    color: ["#5489b7", "#8f81c2", "#48a89c", "#e8ab6e", "#a8b99b"][i],
+  }));
+  const other = ranked.slice(5);
+  if (other.length)
+    ranks.push({
+      label: "Remaining holdings",
+      amount: sum(other),
+      items: other,
+      color: "#b7c4cb",
+    });
+  if (cash) {
+    const balances = all.filter((r) => r.cash);
+    ranks.push({
+      label: "Cash",
+      amount: sum(balances),
+      items: balances,
+      color: "#d0ae5b",
+    });
+  }
+  const latest = (rows: Piece[]) =>
+    rows
+      .map((r) => r.holding?.signal?.as_of)
+      .filter((v): v is string => !!v)
+      .sort()
+      .at(-1);
+  return (
+    <section className={s.panel} aria-label="Portfolio distributions">
+      <div className={s.head}>
+        <div>
+          <h2>Portfolio distributions</h2>
+          <p>{markets.map((m) => marketNames[m]).join(" + ")} · INR lakhs</p>
+        </div>
+        <div className={s.controls}>
+          <button
+            className={s.switch}
+            aria-label="Include/Exclude Cash"
+            aria-pressed={cash}
+            onClick={() => setCash(!cash)}
+          >
+            Include/Exclude Cash <b>{cash ? "On" : "Off"}</b>
+          </button>
+          <select
+            className={s.control}
+            aria-label="Amount basis"
+            value={basis}
+            onChange={(e) => setBasis(e.target.value as Basis)}
+          >
+            <option value="cost">Invested cost</option>
+            <option value="value">Market value</option>
+          </select>
+        </div>
+      </div>
+      <div className={s.intro}>
+        <div>
+          <h3>India vs US</h3>
+          <p>
+            {basis === "cost" ? "Invested cost" : "Market value"} · Cash{" "}
+            {cash ? "included" : "excluded"}
+          </p>
+          <strong>{issues.length ? "—" : money(totals, visible)}</strong>
+          <p>
+            {!issues.length && (
+              <>
+                {money(sum(all.filter((v) => !v.cash)), visible)} holdings
+                {cash &&
+                  " + " +
+                    money(sum(all.filter((v) => v.cash)), visible) +
+                    " cash"}
+              </>
+            )}
+          </p>
+        </div>
+        <AllocationChart
+          {...common}
+          title="Market allocation"
+          family="region"
+          scope="combined"
+          slices={regionSlices}
+          error={problem("combined")}
+          dates={dates("combined")}
+        />
+      </div>
+      <table className={s.balances}>
+        <thead>
+          <tr>
+            <th>Market</th>
+            <th>Holdings</th>
+            {cash && <th>Cash</th>}
+            <th>Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {markets.map((m) => (
+            <tr key={m}>
+              <th>{marketNames[m]}</th>
+              <td>
+                {error(m)
+                  ? "—"
+                  : money(
+                      sum(perMarket[m].items.filter((r) => !r.cash)),
+                      visible,
+                    )}
+              </td>
+              {cash && (
+                <td>
+                  {error(m)
+                    ? "—"
+                    : money(
+                        sum(perMarket[m].items.filter((r) => r.cash)),
+                        visible,
+                      )}
+                </td>
+              )}
+              <td>
+                {error(m) ? "—" : money(sum(perMarket[m].items), visible)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className={s.timestamps}>
+        {markets.map((m) => (
+          <span key={m}>
+            <b>{marketNames[m]}</b> snapshot {ist(data[m]?.at)}
+            {cash && <> · Cash {ist(data[m]?.cash_at)}</>}
+            {data[m]?.enriched_at && (
+              <> · Classifications last run {ist(data[m]?.enriched_at)}</>
+            )}
+          </span>
+        ))}
+        {us && (
+          <span>
+            USD/INR {fx?.toFixed(4) ?? "unavailable"} · {ist(fxAt)}
+          </span>
+        )}
+      </div>
+      {markets.map((m) => {
+        const d = data[m],
+          reported = basis === "cost" ? d?.reported_cost : d?.reported_value;
+        if (
+          !d?.complete ||
+          reported == null ||
+          !d.rows?.every((r) => r[basis] != null)
+        )
+          return null;
+        const delta = d.rows.reduce((x, r) => x + r[basis]!, 0) - reported;
+        if (Math.abs(delta) < 0.005) return null;
+        const native = m === "us" ? "US$" : "₹";
+        return (
+          <p key={m} className={s.notice}>
+            {marketNames[m]} reconciliation · holdings sum differs from broker
+            summary by {visible ? native + delta.toFixed(2) : "••••"}. Charts
+            use holdings rows.
+          </p>
+        );
+      })}
+      {markets.some((m) => data[m]?.evidence_state === "pending") && (
+        <p role="status">Refreshing classifications from market sources…</p>
+      )}
+      {markets.some((m) => data[m]?.evidence_state === "unavailable") && (
+        <p role="status">
+          Classification service temporarily unavailable. Broker totals are
+          available.
+        </p>
+      )}
+      <div className={s.head}>
+        <h3>Holdings breakdowns</h3>
+        <div className={s.controls}>
+          {(["Doughnuts", "100% bars", "Tables"] as Style[]).map((v) => (
+            <button
+              key={v}
+              className={s.control}
+              aria-pressed={style === v}
+              onClick={() => setStyle(v)}
+            >
+              {v}
+            </button>
+          ))}
+          <select
+            aria-label="Mobile market scope"
+            className={s.mobile}
+            value={mobile}
+            onChange={(e) => setMobile(e.target.value as Scope)}
+          >
+            {scopes.map((v) => (
+              <option key={v} value={v}>
+                {marketNames[v]}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {families.map((f) => (
+        <section key={f} className={s.group}>
+          <div className={s.groupHead}>
+            <h3>{titles[f]}</h3>
+            {f === "action" && (
+              <small>OGS · Latest scored run {ist(latest(all))}</small>
+            )}
+          </div>
+          <div className={s.grid}>
+            {scopes.map((scope) => (
+              <div
+                key={scope}
+                className={scope === mobile ? s.selected : s.desktop}
+              >
+                <AllocationChart
+                  {...common}
+                  title={marketNames[scope]}
+                  scope={scope}
+                  family={f}
+                  slices={breakdown(f, selected(scope), top, cash)}
+                  error={problem(scope)}
+                  dates={
+                    dates(scope) +
+                    (f === "action"
+                      ? " · Latest scored run " + ist(latest(selected(scope)))
+                      : " · Data last checked " +
+                        markets
+                          .filter((m) => scope === "combined" || m === scope)
+                          .map(
+                            (m) =>
+                              marketNames[m] + " " + ist(data[m]?.enriched_at),
+                          )
+                          .join(" · "))
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+      <h3>Largest positions</h3>
+      <p>
+        Top five holdings ·{" "}
+        {issues.length
+          ? "Unavailable"
+          : money(sum(ranked.slice(0, 5)), visible)}
+        {!issues.length && totals > 0
+          ? " · " + ((100 * sum(ranked.slice(0, 5))) / totals).toFixed(2) + "%"
+          : ""}
+      </p>
+      <AllocationChart
+        {...common}
+        style={style === "Tables" ? style : "100% bars"}
+        title="Portfolio concentration"
+        scope="combined"
+        family="positions"
+        slices={ranks}
+        error={problem("combined")}
+        dates={dates("combined")}
+      />
+      {!issues.length && (
+        <DistributionHistory
+          data={data}
+          basis={basis}
+          cash={cash}
+          visible={visible}
+        />
+      )}
+    </section>
+  );
+}
