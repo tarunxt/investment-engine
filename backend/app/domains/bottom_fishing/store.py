@@ -83,7 +83,7 @@ def append(db, owner, action, data):
 
 
 def public_request(request_id, job):
-    fields = ("status", "stage", "requested_at", "started_at", "finished_at", "error", "kite_sync")
+    fields = ("status", "stage", "requested_at", "started_at", "finished_at", "error", "kite_sync", "last_run_at")
     return dict(id=request_id, **{key: job[key] for key in fields if key in job})
 
 
@@ -173,7 +173,7 @@ async def request_run(request: Request, db=Depends(get_async_db), user=Depends(g
                 or len({r.symbol for r in capture.rows}) != capture.total):
             raise HTTPException(422, "The pasted results must match the saved query, quarter option and full result count.")
     if not active:
-        manual = dict(status="queued", requested_at=datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
+        manual = dict(status="queued", last_run_at=manual.get("last_run_at", {}), requested_at=datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
                       version=version, settings=Settings.model_validate(settings).model_dump())
         if capture:
             manual["original_results"] = dict(at=manual["requested_at"], source="Pasted Screener results",

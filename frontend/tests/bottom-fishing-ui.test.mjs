@@ -15,12 +15,16 @@ const mocks = {
     state.rows.push({symbol:"NSE:TENNIND",sources:["bottom"],score:70.72,price:449.75,breakout:459,max_buy:434.1,stop:411.91,target:483.81,rr:.8137,reason:"Closing score only"});
     state.setups["NSE:TENNIND"]={low:419.10,high:491,tick:.05,breakout_highs:[455,458.95,457]};
     const cutoff="2026-11-26T15:30:00+05:30";
+    data.review.finished_at="2026-11-27T01:30:43Z";
+    state.actionables={status:"completed",evaluated:3,sized:1,blocked:[]};
+    Object.assign(data.live.state.original_results,{source:"Cred-X cloud",at:"2026-11-27T01:10:21Z"});
     const empty = location.search.includes("empty-cloud");
-    Object.assign(data.live.state,{screen_status:"partial",score_status:"completed",scored_at:cutoff,at:cutoff,
+    Object.assign(data.live.state,{screen_status:"partial",score_status:"completed",scored_at:"2026-11-27T01:20:32Z",at:cutoff,
       market_as_of:cutoff,rows:empty?[]:[{...row,score:79,points:{bounce:20,proximity:15,strength:15,recovery:0,roce:12,sales:9,profit:0,leverage:8},qty:undefined,reason:"Waiting for fresh breakout"}],
       setups:empty?{}:state.setups});
     if (location.search.includes("partial-tiles")) {
       data.manual={id:42,status:"partial",stage:"actionables"};
+      delete state.actionables;
       Object.assign(state,{status:"partial",screen_status:"partial",score_status:"completed",
         original_results:{rows:[],complete:false,unknown:4}});
       Object.assign(data.live.state.original_results,{complete:false,unknown:7,error:"Daily history unavailable (ReadTimeout)."});
@@ -29,7 +33,7 @@ const mocks = {
       Object.assign(data.live.state,{screen_status:"completed",score_status:"partial",rows:state.rows});
     }
     if (location.search.includes("failed-sync")) {
-      data.manual={id:51,status:"failed",stage:"sync",error:"Connect Kite and retry."};
+      data.manual={id:51,status:"failed",stage:"sync",finished_at:"2026-11-28T01:00:00Z",error:"Connect Kite and retry."};
       Object.assign(state,{status:"completed",error:"Previous review failed."});
     }
     if (location.search.includes("no-saved-sync")) {
@@ -110,6 +114,7 @@ try {
   await assertTileError("Sync Kite portfolio",["Connect Kite and retry.","Run #51"],"Previous review failed.");
   assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"failed");
   assert.equal(await syncTile.getByRole("definition").first().innerText(),"—");
+  assert.match(await syncTile.getByRole("definition").nth(1).innerText(),/06:30:00/);
   await page.goto(root+"?no-saved-sync");
   await page.getByText("Latest manual run · partial",{exact:true}).waitFor();
   assert.equal(await syncTile.getByRole("img").getAttribute("aria-label"),"idle");
@@ -132,6 +137,14 @@ try {
   await page.goto(root);
   await page.getByRole("heading",{name:"Bottom fishing",exact:true}).waitFor();
   assert.equal(await page.locator("article").count(),4);
+  for (const [title,expected] of Object.entries({
+    "Sync Kite portfolio":"15:30:00","Bottom Fishing Screen":"06:40:21",
+    "Bottom Fishing Scorecard":"06:50:32","Bottom Fishing Actionables":"07:00:43",
+  })) {
+    const card = tile(title);
+    assert.equal(await card.locator("dt").nth(1).innerText(),"Last run (IST)");
+    assert.ok((await card.locator("dd").nth(1).innerText()).endsWith(expected));
+  }
   for (const [stage, title] of Object.entries({
     sync:"Sync Kite portfolio", screen:"Bottom Fishing Screen", score:"Bottom Fishing Scorecard", actionables:"Bottom Fishing Actionables",
   })) {

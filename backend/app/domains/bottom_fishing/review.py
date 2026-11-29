@@ -158,15 +158,21 @@ async def execute_review(sessions, owner, request_id):
 
     state = {}
     phase = "Kite portfolio sync"
-    async def checkpoint(stage=None, *, finish=False):
+    async def checkpoint(stage=None, *, finish=False, run_times=None):
         async with sessions() as db:
             await store.lock(db, owner)
             record = await db.get(ActivityLog, request_id)
             current = json.loads(record.details)
             if current.get("token") != token:
                 raise RuntimeError("Review claim expired")
+            times = current.setdefault("last_run_at", {})
+            for key, value in (run_times or {}).items():
+                if value and (key not in times or datetime.fromisoformat(value) > datetime.fromisoformat(times[key])):
+                    times[key] = value
             if finish:
                 finished = datetime.now(INDIA).isoformat()
+                if current.get("stage") == "actionables" or state["status"] == "failed":
+                    times[current["stage"]] = finished
                 result = dict(request_id=request_id, mode="Manual review", finished_at=finished,
                               settings=settings, version=version, state=state)
                 store.append(db, owner, store.REVIEW, result)
@@ -184,7 +190,7 @@ async def execute_review(sessions, owner, request_id):
             raise ValueError("Worker interrupted twice before this review could finish")
         kite = job.get("kite_sync") or await sync_kite_portfolio(owner)
         state["kite_sync"] = kite
-        await checkpoint("screen")
+        await checkpoint("screen", run_times={"sync": kite.get("captured_at")})
         phase = "market analysis"
         if not configured_for(owner,username):
             raise ValueError("Market data unavailable for this account")
@@ -202,7 +208,8 @@ async def execute_review(sessions, owner, request_id):
             if settings.get("screen_query", "").strip() and not capture:
                 phase = "cloud screen and scorecard"
                 scored = await review_cloud_score(sessions, owner, version, settings, client, cache, stamp, calendar, state)
-                await checkpoint("score")
+                await checkpoint("score", run_times={"screen": scored["original_results"].get("at")})
+                scored_at = scored["scored_at"]
                 # Keep the actual portfolio's reservations and risk limits for manual sizing.
                 for key in ("original_results", "screen_query", "screen_status", "score_status", "scored_at",
                             "rows", "setups", "scans", "sync", "at", "status"):
@@ -211,7 +218,7 @@ async def execute_review(sessions, owner, request_id):
             else:
                 levels, series, fundamentals, benchmark, coverage, native = await review_screen(
                     client, cache, owner, settings, stamp, calendar, state, capture)
-                await checkpoint("score")
+                await checkpoint("score", run_times={"screen": datetime.now(INDIA).isoformat()})
                 phase = "scorecard"
                 paper_cycle(state,score_inputs.scoring_settings(settings),stamp,levels,series,fundamentals,benchmark,coverage,calendar,preview=True)
                 score_inputs.record_inputs(state, settings, native)
@@ -220,7 +227,8 @@ async def execute_review(sessions, owner, request_id):
                         or coverage["current_candles"] < coverage["patterns"]
                         or any(row["reason"].startswith("Missing ") for row in state["rows"])):
                     state["status"] = "partial"
-            await checkpoint("actionables")
+                scored_at = datetime.now(INDIA).isoformat()
+            await checkpoint("actionables", run_times={"score": scored_at})
             phase = "final actionables"
             size_entries(state,settings,stamp,preview=True)
             state["actionables"] = summarize(state["rows"])

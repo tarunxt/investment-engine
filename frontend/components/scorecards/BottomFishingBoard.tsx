@@ -12,7 +12,7 @@ import {tileError} from "./bottomFishing/tileError";
 import {Button} from "@/components/ui/button";
 import {useAuth} from "@/hooks/useAuth";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
-import {date,stageOutput,latestOutput,route,stages,titles,type Manual,type Stage} from "./bottomFishing/model";
+import {date,stageLastRun,stageOutput,latestOutput,route,stages,titles,type Manual,type Stage} from "./bottomFishing/model";
 import {useBottomFishing} from "./bottomFishing/useBottomFishing";
 import {Inputs} from "./bottomFishing/Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./bottomFishing/StageOutput";
@@ -94,6 +94,7 @@ function Board({owner}:{owner:WorkflowOwner}){
               onClick={()=>setExpanded(v=>({...v,[stage]:!v[stage]}))} className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80"><Icon className="size-4"/></button>
           </WorkflowTileHeader>
           <dl className="mt-2 text-xs"><div className="flex justify-between gap-2"><dt>{stage==="sync"?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
+            <div className="flex justify-between gap-2"><dt>Last run (IST)</dt><dd>{date(data ? stageLastRun(data,stage) : undefined)}</dd></div>
             <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div>
             {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-red-700">
               <dt className="font-semibold">{errorRow.label}</dt>
