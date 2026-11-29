@@ -1,7 +1,9 @@
 "use client";
 
+import {TileRunCheckbox,TileRunSelection} from "@/components/shared/TileRunSelection";
+import {ScreenMetrics} from "./ScreenMetrics";
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { nativeScreeners, screenerHref, screenerApi, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
@@ -9,6 +11,7 @@ import { useScreenerLibrary } from "./useScreenerLibrary";
 
 type LaneProps = {
   strategy: Strategy;
+  extraStatus?:Record<string,string>;
   sequence?: number | null;
   active?: boolean;
   waitingState?: "idle" | "queued";
@@ -22,7 +25,8 @@ function screenInfo(status: string): StageInfo {
   return { state: "idle", runStatus: status };
 }
 
-function AssignedTiles({ owner, strategy, sequence, active: workflowActive, waitingState }: LaneProps & { owner: WorkflowOwner }) {
+function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState }: LaneProps & { owner: WorkflowOwner }) {
+  const selection = useContext(TileRunSelection);
   const { library, client, error, reload } = useScreenerLibrary(owner);
   const [outputs, setOutputs] = useState<WorkflowScreens>({});
   const [readFailed, setReadFailed] = useState(false);
@@ -54,21 +58,24 @@ function AssignedTiles({ owner, strategy, sequence, active: workflowActive, wait
     const card = library.screeners.find(item => item.id === id);
     if (!card) return null;
     const output = outputs[id];
-    const info = waitingState ? { state: waitingState } : output ? { ...screenInfo(output.status), error:output.error }
+    const skipped = workflowActive && selection && !selection.checked("screen/"+id);
+    const info = skipped ? {state:"idle" as const} : extraStatus?.[id] ? screenInfo(extraStatus[id]) : waitingState ? { state: waitingState } : output ? { ...screenInfo(output.status), error:output.error }
       : workflowActive ? { state: "queued" as const } : null;
-    const detail = waitingState ? null : readFailed ? "Couldn’t refresh screener status."
+    const detail = skipped ? "Skipped for this run" : extraStatus?.[id] ?? (waitingState ? null : readFailed ? "Couldn’t refresh screener status."
       : output ? [output.status, output.count != null ? output.count + " matches" : null, output.error].filter(Boolean).join(" · ")
-      : workflowActive ? "Waiting for screener launch" : card.summary;
+      : workflowActive ? "Waiting for screener launch" : card.summary);
     const tone = info ? getStageLedgerTone(info) : "bg-slate-50";
     const border = info ? stageTileBorder(info, "border border-slate-200") : "border border-slate-200";
-    return <Link key={id} href={screenerHref(strategy, id)} className={`mt-2 block rounded-lg p-3 hover:border-indigo-300 ${border} ${tone}`}>
-      <strong className="text-sm">{card.name}</strong>{info && <StageStatusIcon info={info} />}
-      {detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
-    </Link>;
+    return <article key={id} className={`mt-2 block rounded-lg p-3 hover:border-indigo-300 ${border} ${tone}`}>
+      <TileRunCheckbox id={"screen/"+id} title={card.name}/><Link href={screenerHref(strategy,id)} className="text-sm font-semibold hover:underline">{card.name}{info && <StageStatusIcon info={info} />}</Link>
+      {id==="bottom" && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output?.market_as_of} runAt={output?.last_run_at} count={output?.count}/></dl>}
+      {id==="bottom" && (readFailed || output?.error) && <p role="alert" className="text-xs">{readFailed?"Couldn’t refresh screener status.":output?.error}</p>}
+      {id!=="bottom" && detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
+    </article>;
   });
 }
 
-export function ScreenerLane({ strategy, sequence, active, waitingState }: LaneProps) {
+export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState }: LaneProps) {
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
   const anchor = useRef<HTMLDivElement>(null);
   const id = strategy + "-screeners";
@@ -76,7 +83,7 @@ export function ScreenerLane({ strategy, sequence, active, waitingState }: LaneP
     if (window.location.hash === "#" + id) anchor.current?.closest("section")?.scrollIntoView({block:"center"});
   }, [id]);
   return <>
-    {owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState}/>}
+    {owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState}/>}
     <div ref={anchor} id={id} className="mt-auto scroll-mt-20 pt-3">
       <Link href={screenerHref(strategy)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
     </div>

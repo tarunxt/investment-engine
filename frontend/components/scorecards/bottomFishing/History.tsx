@@ -14,7 +14,7 @@ export function History({stage,client,scorecards}:{stage:Stage;client:Model["cli
   const [error,setError]=useState("");
   useEffect(()=>{let current=true;
     setData(null);setError("");
-    client.get<Page>(apiPath()+"/history?reviews_only=true"+(stage==="score"||stage==="screen"?"&include_cloud=true":"")+(cursor?"&before="+cursor:"")).then(result=>{if(current)setData(result);}).catch(err=>{if(current)setError(String(err));});
+    client.get<Page>(apiPath()+"/history?reviews_only=true&stage="+stage+(stage==="score"||stage==="screen"?"&include_cloud=true":"")+(cursor?"&before="+cursor:"")).then(result=>{if(current)setData(result);}).catch(err=>{if(current)setError(String(err));});
     return ()=>{current=false;};
   },[client,cursor,stage]);
   if(error) return <p role="alert">{error}</p>;

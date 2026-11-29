@@ -44,10 +44,21 @@ async def result(key: CustomId, db=Depends(get_async_db), user=Depends(get_curre
 
 @router.post("/{key}/run", status_code=202)
 async def request_run(key: CustomId, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await queue_custom(key,request,db,user)
+
+
+@router.post("/bfs/{key}/run", status_code=202)
+async def run_bfs_tile(key: CustomId, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await queue_custom(key,request,db,user,require_bfs_tile=True)
+
+
+async def queue_custom(key, request, db, user, *, require_bfs_tile=False):
     if not configured_for(user.id, user.username):
         raise HTTPException(409, "Market data is unavailable for this account.")
     await store.lock(db, user.id)
     _, library = await read_library(db, user.id)
+    if require_bfs_tile and key not in library["assigned"]["bfs"]:
+        raise HTTPException(409, "This screener is no longer on the Bottom Fishing board.")
     definition = next((item for item in library["custom"] if item["id"] == key), None)
     if not definition:
         raise HTTPException(404, "This screener is unavailable.")
@@ -103,7 +114,7 @@ async def execute(sessions, record_id, owner, data):
                 async with sessions() as db:
                     _, export = await store.closing_input(db, owner, settings, stamp, calendar)
                 state = await scan(client, cache, owner, {**settings, "closing_export": export},
-                                   stamp, calendar, background_display=True)
+                                   stamp, calendar, background_display=True, screen_only=True)
                 report = state["original_results"]
                 status = state["screen_status"]
             else:
@@ -116,6 +127,7 @@ async def execute(sessions, record_id, owner, data):
         output = dict(status="failed", error=str(exc) if isinstance(exc, ValueError) else
                       f"Market-data scan failed ({type(exc).__name__}). Run it again.")
     async with sessions() as db:
+        output["finished_at"] = datetime.now(timezone.utc).isoformat()
         row = await db.get(ActivityLog, record_id, with_for_update=True)
         if row and row.action == RUNNING and json.loads(row.details)["token"] == data["token"]:
             row.action, row.details = FINISHED, json.dumps(output, allow_nan=False)

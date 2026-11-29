@@ -22,12 +22,16 @@ export type Actionables = {status:"completed"|"partial"; evaluated:number; sized
 export type State = {actionables?:Actionables; scorecard_inputs?:{current_bottom:boolean;runs:Record<string,number[]>};screen_status?:string; score_status?:string; scored_at?:string; original_results?:{closing_export?:{session:string;total:number;excluded:string[];unresolved:string[]};missing_counts?:Record<string,number>;pending_sample?:Record<string,string[]>;pending_inputs?:Record<string,{missing:string[]}>;discovery_undecided?:number;column_names?:string[];minimum?:number;column_schema?:number;at:string; source?:string; unknown?:number; universe_size?:number; total?:number; complete:boolean; error?:string; rows:ScreenMatch[]}; kite_sync?:KiteSync; screen_query?:{text:string;latest_results:boolean}; sync?:Coverage; at?:string; market_as_of?:string; error?:string; status?:string; scans?:Coverage[]; rows?:Row[]; setups?:Record<string,Setup>;
   positions?:Record<string,{qty:number; entry:string; price:number; stop:number; target:number}>; realized?:number; closed?:{symbol:string; qty:number; reason:string; pnl:number; end:string}[]};
 export type Output = {version?:number; request_id?:number; finished_at?:string; mode:string; settings?:Settings; state:State};
-export type Manual = {last_run_at?:Partial<Record<Stage,string>>; started_at?:string; finished_at?:string; kite_sync?:KiteSync; id:number; status:string; stage?:Stage; error?:string};
-export type Snapshot = {columns?:{names:string[];version:number;session:string;imported:Record<string,Record<string,number>>};live?:Output|null; query_fields?:string[]; version:number; settings:Settings; state:State; manual?:Manual; review?:Output};
+export type Manual = {stages?:Stage[];last_run_at?:Partial<Record<Stage,string>>; started_at?:string; finished_at?:string; kite_sync?:KiteSync; id:number; status:string; stage?:Stage; error?:string};
+export type Snapshot = {stage_outputs?:Partial<Record<Stage,Output>>;columns?:{names:string[];version:number;session:string;imported:Record<string,Record<string,number>>};live?:Output|null; query_fields?:string[]; version:number; settings:Settings; state:State; manual?:Manual; review?:Output};
 export const num = (x?:number) => x == null ? "—" : x.toLocaleString("en-IN",{maximumFractionDigits:2});
 export const date = (x?:string) => x ? new Date(x).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",hour12:false}) : "—";
-export const latestOutput = (data:Snapshot):Output => data.review ?? {mode:"Kite portfolio", state:{}};
+export const latestOutput = (data:Snapshot):Output => data.stage_outputs?.actionables ?? data.review ?? {mode:"Kite portfolio", state:{}};
 export function stageOutput(data:Snapshot, stage:Stage):Output {
+  const scoped = data.stage_outputs?.[stage];
+  if (scoped && (stage==="sync" || stage==="actionables" || scoped.version===data.version &&
+      (!data.live || (scoped.state.market_as_of ?? "") > (data.live.state.market_as_of ?? "") ||
+       scoped.state.market_as_of===data.live.state.market_as_of && (scoped.finished_at ?? "") >= (data.live.finished_at ?? "")))) return scoped;
   if (stage === "screen" || stage === "score") {
     const live = data.live;
     const review = data.review;
@@ -43,14 +47,14 @@ export function stageOutput(data:Snapshot, stage:Stage):Output {
   if (stage === "sync" && job?.kite_sync && pending(job.status)) {
     return {mode:"Manual review",request_id:job.id,state:{kite_sync:job.kite_sync,status:"completed"}};
   }
-  return latestOutput(data);
+  return data.review ?? {mode:"Manual review",state:{}};
 }
 export const pending = (status?:string) => status === "queued" || status === "running";
 
 /** Wall-clock receipts for the work each tile performed, including a failed attempt. */
 export function stageLastRun(data: Snapshot, stage: Stage): string | undefined {
   const {manual, review, live} = data;
-  const times = [manual?.last_run_at?.[stage]];
+  const times = [manual?.last_run_at?.[stage], data.stage_outputs?.[stage]?.finished_at];
   if (manual?.stage === stage && manual.status === "failed") times.push(manual.finished_at);
   if (stage === "sync") {
     times.push(manual?.kite_sync?.captured_at, review?.state.kite_sync?.captured_at);

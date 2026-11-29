@@ -8,9 +8,9 @@ import type { apiService } from "@/services/api";
 import { StageOutput } from "./bottomFishing/StageOutput";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
 
-export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,selectable,selected,toggle}:{
+export function CustomBoardTiles({board,issue,reload,client,status,finalSummary}:{
   board:Board|null;issue:string;reload:()=>void;client:typeof apiService;status:Record<string,string>;
-  finalSummary?: StageInfo["finalSummary"]; selectable:boolean;selected:string[];toggle:(id:string)=>void;
+  finalSummary?: StageInfo["finalSummary"];
 }) {
   const [result,setResult]=useState<CardResult|null>(null);
   const [error,setError]=useState("");
@@ -26,10 +26,9 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
       : recorded === "queued" || recorded === "pending" ? "queued" : recorded === "completed" || recorded === "partial" ? "completed"
       : value ? "failed" : "idle", runStatus:recorded, error:value};
     return <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
-      <WorkflowTileHeader title={d.name} status={(value || finalSummary?.contributors?.[d.id]) && <StageStatusIcon info={info} card={d.id} final={finalSummary}/>} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
+      <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={(value || finalSummary?.contributors?.[d.id]) && <StageStatusIcon info={info} card={d.id} final={finalSummary}/>} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>
       <p>{d.summary}</p><p>{board.weights[d.id]}% weight · {status[d.id] ?? last?.status ?? "Ready for first run"}</p>
       <p>Score Quality · {last?.quality ?? "Awaiting saved scores"}</p>
-      {selectable&&<label className="block"><input type="checkbox" checked={selected.includes(d.id)} onChange={()=>toggle(d.id)}/> Select for next run</label>}
       {last&&<button type="button" className="text-indigo-700 underline" onClick={async()=>{
         if(result?.id===last.id){setResult(null);return;}
         try{setError("");setResult(await scorecardApi(client,"india").result(last.id));}catch(e){setError(String(e));}

@@ -79,7 +79,7 @@ async def swing_runs(db, owner, ids=None, usable=False):
 async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False):
     query = select(ActivityLog.id, ActivityLog.created_at, ActivityLog.details, ActivityLog.action).where(ActivityLog.user_id == owner)
     if source == "bottom":
-        query = query.where(or_(ActivityLog.action.in_((store.LIVE, store.REVIEW, store.CYCLE)),
+        query = query.where(or_(ActivityLog.action.in_((store.LIVE, store.REVIEW, store.CYCLE, store.STAGE_OUTPUT + "screen")),
                                 (ActivityLog.action == FINISHED) & (ActivityLog.resource_type == "bottom")))
     else:
         query = query.where(ActivityLog.resource_type == source, ActivityLog.action.in_(("screeners.run.pending", "screeners.run.running", FINISHED)))

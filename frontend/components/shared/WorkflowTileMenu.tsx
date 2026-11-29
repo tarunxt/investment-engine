@@ -1,5 +1,6 @@
 "use client";
 
+import {TileRunCheckbox} from "./TileRunSelection";
 import Link from "next/link";
 import { useRef, type ReactNode } from "react";
 import { Menu } from "lucide-react";
@@ -13,7 +14,8 @@ export function stageMenuActions(actions: TileAction[], openStage: StageDestinat
 }
 
 // A stage supplies its destination once, for both the heading and its menu item.
-export function WorkflowTileHeader({ title, status, openStage, actions, children }: {
+export function WorkflowTileHeader({ tileId, title, status, openStage, actions, children }: {
+  tileId?: string;
   title: string;
   status?: ReactNode;
   openStage: StageDestination | undefined;
@@ -29,7 +31,7 @@ export function WorkflowTileHeader({ title, status, openStage, actions, children
       : <button type="button" onClick={openStage.onSelect} className={titleClass}>{label}</button>;
   }
   return <div className="flex items-start justify-between gap-2">
-    <h4 className="min-w-0 font-semibold">{heading}</h4>
+    <div className="flex min-w-0 items-center">{tileId && <TileRunCheckbox id={tileId} title={title}/>}<h4 className="min-w-0 font-semibold">{heading}</h4></div>
     <div className="flex shrink-0 items-center">
       {children}
       <WorkflowTileMenu title={title} actions={stageMenuActions(actions, openStage)} />

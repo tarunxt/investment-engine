@@ -27,4 +27,4 @@ export function nativeScreen(id: string) {
   return null;
 }
 
-export type WorkflowScreens = Record<string, {id: number; status: string; count: number | null; error: string | null}>;
+export type WorkflowScreens = Record<string, {id: number; status: string; market_as_of?:string; last_run_at?:string; count: number | null; error: string | null}>;

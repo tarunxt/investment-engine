@@ -190,7 +190,7 @@ def recovery_http_allowed(method, path):
             "/jobs", "/prompts", "/providers", "/api-usage",
         ))
     if method == "POST":
-        if re.fullmatch(r"/runs/scorecards/india/screeners/workflow/[1-9][0-9]*", path):
+        if re.fullmatch(r"/runs/scorecards/india/screeners/(?:workflow/[1-9][0-9]*|bfs/custom-[a-f0-9]{32}/run)", path):
             # Queue the authenticated workflow’s assigned market-data scans alongside Swing.
             return True
         if path == "/runs/scorecards/india/board" or re.fullmatch(r"/runs/scorecards/india/revisions/[1-9][0-9]*/custom/bottom/start", path):

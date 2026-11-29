@@ -73,7 +73,7 @@ async function until(check) {
   assert.ok(check(), "expected asynchronous checkpoint was reached");
 }
 
-function harness({ boardOverride, createSwing, startScreens, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
+function harness({ extraScreens=[], excluded, boardOverride, createSwing, startScreens, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
   const durable = new Map();
   const auditWrites = [];
   const emails = [];
@@ -135,7 +135,8 @@ function harness({ boardOverride, createSwing, startScreens, analysisOnly = fals
   };
   const bindings = {
     pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", scoreSupportedFactors: false,
-    indiaBoard, boardIssue:"", reloadBoard:()=>{}, customSelection:indiaBoard.custom.map(c=>c.id), setCustomStatus:()=>{},
+    indiaBoard, boardIssue:"", reloadBoard:()=>{}, screenLibrary:{assigned:{og:["swing",...extraScreens]}},screenLibraryIssue:"",
+    excludedExtras:{zerodha:excluded ?? (selection.includes("swing")?[]:["merge"]),indmoneyUs:selection.includes("swing")?[]:["merge"]}, setCustomStatus:()=>{},
     boardApi:()=>({read:async()=>indiaBoard,start:async(revision,card,sequence)=>scorecards.start(revision,card,{sequence})}),
     additionalBoardCards:boardExports.additionalBoardCards,
     boardWeights:b=>({rebalance:0,technical:0,threats:0,pairwise:0,...b.weights}),
@@ -389,7 +390,7 @@ test("workflow card retains pending status and omits the failed-history banner",
   const workflowStates = Object.fromEntries(stages.map((stage) => [stage, { state: "completed" }]));
   for (const status of ["pending", "failed"]) {
     const bindings = {
-      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatus:{},customSelection:[],CustomBoardTiles:()=>null,
+      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatus:{},excludedExtras:{zerodha:[]},screenLibrary:{assigned:{og:["swing"]}}, TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, preparedSwing: null, RunSideEffectPolicyNotice: () => null,
@@ -676,4 +677,16 @@ test("OG dispatches assigned screens while Swing is pending and merges after bot
   await workflow;
   assert.equal(h.publications.length, 1);
   assert.equal(h.publications[0].workflow_swing_id, 29);
+});
+
+
+test("a checked OGS screener runs alone without Swing, Merge or scorecards",async()=>{
+  const batches=[];
+  const h=harness({selection:[], extraScreens:["bottom","custom-x"], excluded:["merge","screen/custom-x"],
+    startScreens:async (_,body)=>{batches.push(body);return {bottom:{status:"completed",count:0}};}});
+  await h.runWorkflow("zerodha");
+  assert.deepEqual(batches,[{screen_ids:["bottom"]}]);
+  assert.deepEqual(h.modelCalls,[]);
+  assert.deepEqual(h.publications,[]);
+  assert.deepEqual(h.finals,[]);
 });

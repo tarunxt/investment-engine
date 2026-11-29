@@ -8,7 +8,7 @@ async def publish_with_screeners(db, owner, workflow, body):
     installed = await board.read_board(db, owner)
     cards = list(dict.fromkeys([*board.CARDS, *installed["enabled"]]))
     current = None
-    if body.workflow_swing_id is not None:
+    if body.workflow_swing_id is not None or body.workflow_screen_batch:
         from fastapi import HTTPException
         from sqlalchemy import select
         from app.domains.auth.models import ActivityLog
@@ -16,14 +16,22 @@ async def publish_with_screeners(db, owner, workflow, body):
         from .workflow_screeners import BATCH, outputs as screen_outputs
         marker = await db.scalar(select(ActivityLog.id).where(ActivityLog.action == BATCH,
             ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id))
-        swing = await db.scalar(select(Run).where(Run.id == body.workflow_swing_id, Run.user_id == owner,
-            Run.auto_rebalance_sequence == workflow.sequence, Run.auto_rebalance_portfolio == "india"))
-        if not marker or not swing or not await swing_runs(db, owner, {swing.id}, usable=True):
-            raise HTTPException(409, "Stage 2 is waiting for this workflow's screeners.")
+        if not marker:
+            raise HTTPException(409, "Stage 2 screener selection has not been recorded.")
+        current = {}
+        if body.workflow_swing_id is not None:
+            swing = await db.scalar(select(Run).where(Run.id == body.workflow_swing_id, Run.user_id == owner,
+                Run.auto_rebalance_sequence == workflow.sequence, Run.auto_rebalance_portfolio == "india"))
+            if not swing or not await swing_runs(db, owner, {swing.id}, usable=True):
+                raise HTTPException(409, "Stage 2 is waiting for this workflow's Swing output.")
+            current["swing"] = swing.id
         runs = await screen_outputs(db, owner, workflow.id)
         if any(row["status"] not in ("partial", "completed") for row in runs.values()):
             raise HTTPException(409, "All assigned screeners need usable results before merging.")
-        current = {"swing": swing.id, **{key: row["id"] for key, row in runs.items()}}
+        if current or runs:
+            current.update({key: row["id"] for key, row in runs.items()})
+        else:
+            current = None  # Merge-only uses the saved screener selections.
     choices, outputs, _ = await selections(db, owner, "og", cards, workflow_outputs=current)
     jobs = sorted({job for run in outputs.get("swing", {}).values() for job in run["jobs"]})
     manifest = await publish_manifest(db, owner, workflow, body.model_copy(update={"swing_job_ids": jobs}))
@@ -46,6 +54,8 @@ async def publish_with_screeners(db, owner, workflow, body):
                 sources = stock.setdefault("screener_runs", [])
                 if key not in sources:
                     sources.append(key)
+    if body.workflow_screen_batch:
+        manifest["workflow_screen_batch"] = True
     if current is not None:
         manifest.update(workflow_swing_id=body.workflow_swing_id, workflow_screener_runs=current)
     manifest.update(stocks=[stocks[k] for k in sorted(stocks)], screener_inputs=choices, screener_runs=refs,

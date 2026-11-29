@@ -62,6 +62,7 @@ class VerifiedListing(Request):
 
 class Publication(Request):
     use_screeners: bool = False
+    workflow_screen_batch: bool = False
     workflow_swing_id: int | None = Field(default=None, gt=0)
     request_key: str = Field(min_length=1,max_length=80)
     sequence: int = Field(gt=0)
@@ -199,7 +200,7 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
     previous=await storage.by_key(db, "revision", body.request_key, workflow_id=w.id)
     if previous:
         m=previous.manifest
-        if m.get("workflow_swing_id") != body.workflow_swing_id or m.get("verified_listings",[]) != [v.model_dump() for v in body.verified_listings] or body.snapshot_id is not None and m["snapshot_id"]!=body.snapshot_id or m.get("requested_swing_jobs", m["swing_job_ids"])!=sorted(set(body.swing_job_ids)) or datetime.fromisoformat(m["snapshot_at"])!=body.captured_at:
+        if bool(m.get("workflow_screen_batch")) != body.workflow_screen_batch or m.get("workflow_swing_id") != body.workflow_swing_id or m.get("verified_listings",[]) != [v.model_dump() for v in body.verified_listings] or body.snapshot_id is not None and m["snapshot_id"]!=body.snapshot_id or m.get("requested_swing_jobs", m["swing_job_ids"])!=sorted(set(body.swing_job_ids)) or datetime.fromisoformat(m["snapshot_at"])!=body.captured_at:
             raise HTTPException(409,"Publication key already names different source inputs")
         return {"id":previous.id,"manifest":m,"digest":previous.digest}
     if portfolio == "india" and body.use_screeners:

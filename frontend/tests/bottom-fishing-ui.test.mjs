@@ -58,8 +58,8 @@ const mocks = {
     let selected;
     const inputState=()=>({version:selected===undefined?0:1,groups:[{id:"bottom",name:"Bottom Fishing Screen",runs:[{id:45,at:cutoff,status:"completed",count:1}],pinned_older:[],latest:[45],selected:selected??[45],automatic:selected===undefined}]});
     export const apiService={
-      get:async path=>path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
-      post:async (path,v)=>{if(path.endsWith("/screen/closing-export")){window.closingExport=v;return {total:v.total};}if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;data.manual={id:46,status:"queued"};return data.manual;}
+      get:async path=>path.endsWith("/screeners")?{assigned:{og:["swing"],bfs:["bottom"]},screeners:[]}:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
+      post:async (path,v)=>{if(path.endsWith("/screen/closing-export")){window.closingExport=v;return {total:v.total};}if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;window.runStages=v.stages;data.manual={id:46,status:"queued"};return data.manual;}
         data.settings=v;data.version++;return {...data};}
     };`,
 };
@@ -163,10 +163,16 @@ try {
   }
   console.log("PASS all four BFS title links open their menu destination by keyboard or status-icon click");
   const run=page.getByRole("button",{name:"Run Bottom fishing"});
+  const boxes = page.getByRole("checkbox",{name:/^Include .* in next run$/});
+  assert.equal(await boxes.count(),4);
+  for (const checkbox of await boxes.all()) { assert.equal(await checkbox.isChecked(),true); await checkbox.uncheck(); }
+  assert.equal(await run.isDisabled(),true);
+  await boxes.nth(1).check();
   await run.click();
   await page.getByText(/Queued for immediate analysis/).waitFor();
   assert.equal(await run.isDisabled(),true);
   assert.equal(await page.evaluate(()=>window.submits),1);
+  assert.deepEqual(await page.evaluate(()=>window.runStages),["screen"]);
   await page.getByRole("button",{name:"View Final Basket"}).click();
   const basket=page.getByRole("dialog",{name:"Bottom Fishing Final Basket"});
   async function verifyChart(scope) {
@@ -328,7 +334,7 @@ try {
   await page.goto(root+"?empty-cloud");
   const scoreTile=page.getByRole("article").filter({hasText:"Bottom Fishing Scorecard"});
   await scoreTile.getByRole("img",{name:"completed",exact:true}).waitFor();
-  assert.equal(await scoreTile.locator("dd").last().innerText(),"0");
+  assert.equal(await scoreTile.getByText("Scored listings",{exact:true}).locator("..").locator("dd").innerText(),"0");
   await scoreTile.getByRole("button",{name:"Bottom Fishing Scorecard actions"}).click();
   await page.getByRole("menuitem",{name:"Saved output",exact:true}).click();
   await page.getByRole("dialog").getByText("Scorecard ran. No eligible listings among the confirmed results.").waitFor();
