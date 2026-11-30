@@ -4,7 +4,6 @@ import json
 import logging
 import re
 from datetime import date, datetime, timedelta
-from functools import lru_cache
 from statistics import mean
 from urllib.parse import quote
 
@@ -16,6 +15,7 @@ from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, number,
 from app.domains.dashboard.distribution_us import common_equity, sec_directory
 from app.domains.indmoney_us.alpaca_quotes import MIC
 from .research import NEW_YORK, download
+from .us_market_sessions import completed_sessions
 
 UNIVERSE_LIMIT = 100
 SESSIONS = 21
@@ -96,21 +96,6 @@ def yahoo_history(data, url, end):
                 break
         return result
     return {}
-
-
-@lru_cache(maxsize=128)
-def session_schedule(today):
-    from exchange_calendars import get_calendar
-
-    calendar = get_calendar("XNYS")
-    return [(session.date(), calendar.session_close(session).to_pydatetime().astimezone(NEW_YORK))
-            for session in calendar.sessions_in_range(today - timedelta(days=45), today)]
-
-
-def completed_sessions(now):
-    local = now.astimezone(NEW_YORK)
-    completed = [(day, close) for day, close in session_schedule(local.date()) if close <= local]
-    return tuple(day for day, _ in completed[-SESSIONS:]), completed[-1][1]
 
 
 def usable_days(prices, sessions):
@@ -203,7 +188,7 @@ def evaluate(prices, sessions):
 
 
 async def discover(client, cache, now):
-    sessions, close = await asyncio.to_thread(completed_sessions, now)
+    sessions, close = completed_sessions(now, SESSIONS)
     key = f"screeners:us-bottom:v2:{sessions[-1]}"
     loop = asyncio.get_running_loop()
     started_at = loop.time()

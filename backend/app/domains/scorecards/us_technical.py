@@ -15,7 +15,7 @@ from .research import NEW_YORK, bar
 from .scoring import favorable
 from .signals import daily_series
 from .universe import digest
-from .us_bottom_screener import session_schedule
+from .us_market_sessions import session_schedule
 
 WINDOW = 5
 ALPACA_BARS = "https://data.alpaca.markets/v2/stocks/bars"

@@ -12,6 +12,7 @@ from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import router, screener_library, screener_runs, us_bottom_screener, workflow_screeners
 from app.domains.scorecards.basket_screeners import row_labels
+from app.domains.scorecards.us_market_sessions import completed_sessions
 from test_auto_rebalance_audit_durability import audit_db, anyio_backend
 
 OWNER = SimpleNamespace(id=7)
@@ -50,17 +51,28 @@ def test_completed_sessions_respect_thanksgiving_and_the_early_close():
     early = datetime(2026, 11, 27, 18, tzinfo=timezone.utc)
     previous = date(2026, 11, 25)
     friday = date(2026, 11, 27)
-    assert us_bottom_screener.completed_sessions(early - timedelta(minutes=1))[0][-1] == previous
-    days, close = us_bottom_screener.completed_sessions(early)
+    assert completed_sessions(early - timedelta(minutes=1), 21)[0][-1] == previous
+    days, close = completed_sessions(early, 21)
     assert len(days) == 21 and days[-1] == friday and close == early
     assert date(2026, 11, 26) not in days
-    assert us_bottom_screener.completed_sessions(STAMP - timedelta(minutes=1))[0][-1] == friday
-    assert us_bottom_screener.completed_sessions(STAMP)[0][-1] == DAY
+    assert completed_sessions(STAMP - timedelta(minutes=1), 21)[0][-1] == friday
+    assert completed_sessions(STAMP, 21)[0][-1] == DAY
+
+
+@pytest.mark.parametrize(("now", "actual_day", "close_hour"), [
+    (datetime(2027, 12, 24, 22, tzinfo=timezone.utc), date(2027, 12, 23), 16),
+    (datetime(2027, 12, 31, 22, tzinfo=timezone.utc), date(2027, 12, 31), 16),
+    (datetime(2028, 7, 3, 18, tzinfo=timezone.utc), date(2028, 7, 3), 13),
+    (datetime(2028, 4, 14, 21, tzinfo=timezone.utc), date(2028, 4, 13), 16),
+])
+def test_session_rules_follow_cash_equity_holidays(now, actual_day, close_hour):
+    days, close = completed_sessions(now, 21)
+    assert days[-1] == actual_day and close.hour == close_hour
 
 
 @pytest.mark.anyio
 async def test_price_fallback_checks_every_required_session(monkeypatch):
-    sessions, _ = us_bottom_screener.completed_sessions(STAMP)
+    sessions, _ = completed_sessions(STAMP, 21)
     opens = [int(datetime.combine(day, datetime.min.time(), us_bottom_screener.NEW_YORK).timestamp()) for day in sessions]
     chart = {"chart": {"result": [{
         "meta": {"symbol": "TEST", "currency": "USD", "exchangeName": "NYQ", "instrumentType": "EQUITY"},
@@ -83,7 +95,7 @@ async def test_price_fallback_checks_every_required_session(monkeypatch):
 
 @pytest.mark.anyio
 async def test_us_screen_uses_verified_venues_and_exact_completed_sessions(monkeypatch):
-    days, close = us_bottom_screener.completed_sessions(STAMP)
+    days, close = completed_sessions(STAMP, 21)
     closes = dict(zip(days, [(p, p) for p in [100] * 15 + [78, 77, 76, 75, 74, 80]], strict=True))
     monotone = dict(zip(days, [(p, p) for p in range(95, 116)], strict=True))
     candidates = {
