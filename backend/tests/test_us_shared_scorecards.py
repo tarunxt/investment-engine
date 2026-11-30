@@ -219,3 +219,18 @@ def test_nasdaq_fallback_keeps_a_continuous_closed_window():
     assert fallback[days[-1]]["as_of"] == "2026-11-27T13:00:00-05:00"
     assert us_market.nasdaq_records({**payload, "symbol": "OTHER"}, us_market.BENCHMARK,
                                     cutoff, schedule, "https://api.nasdaq.com/") == {}
+
+
+def test_us_debt_includes_separately_reported_short_borrowings():
+    from app.domains.scorecards.financials_us import bottom_facts
+
+    def point(value):
+        return {"units": {"USD": [{"end": "2026-09-30", "filed": "2026-10-17", "val": value,
+                                    "form": "10-K", "accn": "filing"}]}}
+
+    tags = {"StockholdersEquity": point(100), "LongTermDebtCurrent": point(12),
+            "LongTermDebtNoncurrent": point(25), "CommercialPaper": point(8)}
+    cutoff = datetime.fromisoformat("2026-11-27T18:00:00+00:00")
+    assert bottom_facts({"facts": {"us-gaap": tags}}, cutoff)["leverage"] == .45
+    tags["DebtCurrent"] = point(20)
+    assert bottom_facts({"facts": {"us-gaap": tags}}, cutoff)["leverage"] == .45

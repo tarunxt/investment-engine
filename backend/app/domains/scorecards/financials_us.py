@@ -11,7 +11,8 @@ TAGS = {
     "assets": ("Assets",),
     "current_liabilities": ("LiabilitiesCurrent",),
     "equity": ("StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"),
-    "current_debt": ("DebtCurrent", "LongTermDebtAndFinanceLeaseObligationsCurrent"),
+    "current_debt": ("DebtCurrent", "LongTermDebtAndFinanceLeaseObligationsCurrent", "LongTermDebtCurrent"),
+    "short_borrowings": ("ShortTermBorrowings", "CommercialPaper"),
     "long_debt": ("LongTermDebtAndFinanceLeaseObligationsNoncurrent", "LongTermDebtNoncurrent"),
 }
 FORMS = {"10-Q", "10-K", "20-F", "40-F", "6-K"}
@@ -79,8 +80,11 @@ def bottom_facts(issuer, cutoff):
         instant = max(periods, key=lambda period: period[1])
         equity, current, long = (facts[field][instant] for field in fields)
         if equity[0] > 0 and min(current[0], long[0]) >= 0:
-            result["leverage"] = (current[0] + long[0]) / equity[0]
-            traces["leverage"] = [equity[1], current[1], long[1]]
+            short = facts["short_borrowings"].get(instant) if current[2] != "DebtCurrent" else None
+            if short and short[0] < 0:
+                return {**result, "accessions": traces}
+            result["leverage"] = (current[0] + long[0] + (short[0] if short else 0)) / equity[0]
+            traces["leverage"] = [equity[1], current[1], long[1], *([short[1]] if short else [])]
     return {**result, "accessions": traces}
 
 
