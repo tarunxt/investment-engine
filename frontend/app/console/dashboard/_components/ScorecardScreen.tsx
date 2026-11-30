@@ -489,7 +489,7 @@ function Evidence({
         <section className="min-w-0 space-y-3">
           {card==="pairwise" && <><Feedback query={scores}/>{scores.data && <PairwiseStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks}/>}</>}
           <Feedback query={output} />
-          {output.data && !(market==="zerodha"&&card==="technical") && renderOutput(output.data, card)}
+          {output.data && card!=="technical" && renderOutput(output.data, card)}
           {!run && (
             <>
               {jobsTable(jobs)}
@@ -509,12 +509,12 @@ function Evidence({
           )}
           {card==="pairwise" && scores.data && <PairwiseCoverage result={scores.data}/>}
           {attempt && card!=="pairwise" && (
-            <details className={panel} open={(card==="technical"||card==="threats"||card==="rebalance")&&market==="zerodha"?true:undefined}>
+            <details className={panel} open={card==="technical"||((card==="threats"||card==="rebalance")&&market==="zerodha")?true:undefined}>
               <summary className="cursor-pointer font-semibold">
                 Saved stock scores · Output #{attempt.id}
               </summary>
               <Feedback query={scores} />
-              {scores.data?.rebalance_audit && card==="rebalance" ? <RebalanceStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" && market==="zerodha" ? (
+              {scores.data?.rebalance_audit && card==="rebalance" ? <RebalanceStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" ? (
                 <TechnicalStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} />
               ) : scores.data && card==="threats" && market==="zerodha" ? (
                 <ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} onRetry={revision && threatTarget ? async id=>{
@@ -525,22 +525,18 @@ function Evidence({
                 }:undefined} />
               ) : scores.data && (
                 <Table
-                  columns={["Listing", "Score /100", "Coverage", ...(card==="technical"?["Setup","Entry at close","Catalogue rating","5-session return %","20-session relative %","Relative volume","20-session volatility %","Distance to SMA50 %","Research score /100"]:[])]}
+                  columns={["Listing", "Score /100", "Coverage"]}
                   rows={scores.data.rows.map((r) => ({
                     key: r.listing,
-                    cells: [r.listing, r.score == null ? "—" : Number(r.score.toFixed(1)), r.coverage,
-                      ...(card==="technical"?[
-                        ...["setup","entry","catalogue_rating"].map(k=>String((r.readiness as Record<string,unknown>)?.[k]??"—")),
-                        ...["return_5_pct","relative_20_pct","relative_volume_20","volatility_20_pct","distance_sma50_pct","shadow_score"].map(k=>{const v=(r.features as Record<string,unknown>)?.[k];return typeof v==="number"?v.toFixed(2):"—";})
-                      ]:[])],
+                    cells: [r.listing, r.score == null ? "—" : Number(r.score.toFixed(1)), r.coverage],
                   }))}
                   empty="No scores recorded."
                 />
               )}
             </details>
           )}
-          {card==="technical"&&market==="zerodha"&&<><TechnicalValidation key={sequence} read={api.technicalValidation} executions={api.technicalExecutions}/>
-            {output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}</>}
+          {card==="technical"&&market==="zerodha"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={api.technicalExecutions}/>}
+          {card==="technical"&&output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
         </section>
       )}
       {tab === "duration" && (
