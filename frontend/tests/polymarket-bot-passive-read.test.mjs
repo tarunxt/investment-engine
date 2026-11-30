@@ -110,6 +110,7 @@ function renderColdPage(readSource, screen, options = {}) {
   const grids = [];
   const passthrough = ({ children }) => children;
   const modules = {
+    "@/components/shared/SortableDataTable": { SortableDataTable: "table" },
     react: {
       useState(initial) {
         const index = hook++;

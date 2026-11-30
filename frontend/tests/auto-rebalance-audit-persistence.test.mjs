@@ -58,7 +58,7 @@ function extract(start, end) {
   return workflowSource.slice(index, finish);
 }
 const callbacks = extract("  const getAuditSession = useCallback(", "  // Poll ownership changes");
-const workflow = extract("  const runWorkflow = useCallback(", "  const syncPortfolioNow = useCallback(");
+const workflow = extract("  const runWorkflow = useCallback(", "  const restoredIndia =");
 const executable = compile(`${callbacks}\n${workflow}\nreturn { getAuditSession, recordAutoRebalanceStage, markCompleted, runWorkflow };`);
 const stages = ["sync", "swing", "threats", "pairwise", "rebalance", "technical", "actionables"];
 const metadata = (portfolio = "india", sequence = 42) => ({ auto_rebalance_portfolio: portfolio, auto_rebalance_sequence: sequence, auto_rebalance_label: `${portfolio} ${sequence}` });
@@ -73,7 +73,7 @@ async function until(check) {
   assert.ok(check(), "expected asynchronous checkpoint was reached");
 }
 
-function harness({ extraScreens=[], excluded, boardOverride, createSwing, startScreens, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
+function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing, startScreens, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
   const durable = new Map();
   const auditWrites = [];
   const emails = [];
@@ -141,13 +141,15 @@ function harness({ extraScreens=[], excluded, boardOverride, createSwing, startS
     additionalBoardCards:boardExports.additionalBoardCards,
     boardWeights:b=>({rebalance:0,technical:0,threats:0,pairwise:0,...b.weights}),
     cards, isCard:key=>cards.includes(key), sourceSelections:{zerodha:17,indmoneyUs:17},setSourceSelections:()=>{},cardPolicies:{},scorecardApi:()=>scorecards,migratedPolicy:()=>({}), isUsableStageJob:()=>true,
+    claimIndiaCoordinator: async () => () => {}, saveIndiaCheckpoint: () => {}, clearIndiaCheckpoint: () => {},
+    workflowControlKey: () => "fixture", localStorage: {getItem: () => pause.current ? "pause" : null},
     runtimeOwner: { id: 7 }, isCurrentWorkflowOwner: () => true, requireWorkflowOwner: owner => owner,
     actionablesActivityKey: helperModule.exports.actionablesActivityKey, announceActionablesActivity: helperModule.exports.announceActionablesActivity,
     savedStageReadGeneration: {current:0}, setWorkflowHistoryError: set("historyError"),
     readLatestIndmoneySnapshot: () => apiService.indmoneyUsPortfolioOverview(),
     readIndmoneySnapshotSource, useCallback: (fn) => fn, technicalInputPlanIssue, AutoRebalanceAuditSession, assertAutoRebalanceRunMetadata, autoRebalanceAuditKey, assertIndmoneyHoldingsSnapshot,
     activeAutoRebalanceMetadataRef: active, auditSessionsRef: sessions,
-    apiService, sleep: async (ms) => { delays.push(ms); },
+    apiService, sleep: sleep ?? (async (ms) => { delays.push(ms); }),
     setAuditStates: set("audits"), setCompletionEmailWarnings: set("warnings"), setStates: set("states"),
     updateStage: (portfolio, stage, info) => { updates.push({ portfolio, stage, info }); view.states[portfolio][stage] = { ...view.states[portfolio][stage], ...info }; },
     withInrCost: (info) => info, usdInrRate: 1, verifiedRate: 1, STAGE_ORDER: stages,
@@ -479,22 +481,22 @@ test("malformed successful reservations cannot reach audit or model APIs and rel
   }
 });
 
-test("pause after a completed swing records the next selected unstarted stage without changing completed output", async () => {
-  let h;
-  h = harness({ intercept: ({ stage, payload }) => {
-    if (stage === "swing" && payload.status === "completed") h.pause.current = true;
-  } });
-  await h.runWorkflow("zerodha");
-  const paused = h.auditWrites.filter(({ payload }) => payload.status === "paused");
-  assert.equal(paused.length, 1, "the valid pause does not retry a terminal-stage conflict");
-  assert.equal(paused[0].stage, "rebalance");
+test("Zerodha pauses at a completed Swing boundary and resumes the same workflow", async () => {
+  const waiting = deferred(), resume = deferred();
+  const h = harness({ sleep: async () => { waiting.resolve(); await resume.promise; },
+    intercept: ({ stage, payload }) => {
+      if (stage === "swing" && payload.status === "completed") h.pause.current = true;
+    } });
+  const workflow = h.runWorkflow("zerodha");
+  await waiting.promise;
   assert.equal(h.durable.get("india:42:swing").status, "completed");
-  assert.equal(h.durable.get("india:42:rebalance").status, "paused");
-  assert.equal(h.view.states.zerodha.swing.state, "completed");
-  assert.equal(h.view.states.zerodha.rebalance.runStatus, "Paused before this stage");
-  assert.equal(h.view.audits.zerodha.status, "saved");
   assert.equal(h.modelCalls.length, 1);
   assert.equal(h.emails.length, 0);
+  h.pause.current = false;
+  resume.resolve();
+  await workflow;
+  assert.equal(h.finals.length, 1);
+  assert.equal(h.finals[0].sequence, 42);
 });
 
 test("pause after sync clears the premarked next stage without launching its model", async () => {
@@ -535,7 +537,7 @@ test("INDmoney's real holdings guard blocks invalid pasted and saved snapshots b
 
 test("pause after the last selected stage finishes metadata without a false terminal-stage pause", async () => {
   let h;
-  h = harness({ selection: ["swing"], intercept: ({ stage, payload }) => {
+  h = harness({ selection: ["swing"], sleep: async () => {h.pause.current = false;}, intercept: ({ stage, payload }) => {
     if (stage === "swing" && payload.status === "completed") h.pause.current = true;
   } });
   await h.runWorkflow("zerodha");

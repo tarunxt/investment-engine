@@ -164,7 +164,8 @@ test('running, partial and clean tiles have distinct presentation', () => {
   assert.equal(rows['Cost incurred'],'Awaiting token usage · still running');
   assert.ok(rows['LLMs Used']);
   assert.equal(ui.stageTileBorder(running,'normal'),'normal');
-  assert.match(ui.stageTileBorder({...running,state:'completed'},'normal'),/border-l-slate-400/);
+  assert.match(ui.stageTileBorder({...running,state:'completed'},'normal'),/border-l-orange-600/);
+  assert.equal(ui.getStageTileError({...running,state:'completed'}).value,'1 partial model response');
   assert.equal(ui.formatRecommendedStockProgress({recommendedStocks:28,commonStocks:11}),'28 (11 common)');
   for (const stage of ['sync','swing','technical','rebalance','threats','pairwise','actionables']) {
     assert.equal(ui.getIdleStageRows(stage,{state:'completed'},0).some(row => row.label==='Error'),false);

@@ -1,3 +1,4 @@
+import { chartBindings } from "./fixtures/tradingview-bindings.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -43,6 +44,7 @@ function workspace() {
   };
   const clientModule = { exports: {} };
   function dependency(name) {
+    if (name === "@/components/shared/SortableDataTable") return chartBindings;
     if (name === "react") return hooks;
     if (name === "react/jsx-runtime") return require(name);
     if (name === "next/link") return { default: element("a") };

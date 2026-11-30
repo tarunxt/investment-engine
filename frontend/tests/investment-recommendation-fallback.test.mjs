@@ -22,6 +22,7 @@ function loadParser() {
       },
     },
     '@/components/shared/TradingViewSymbolLink': chartBindings,
+    '@/components/shared/SortableDataTable': chartBindings,
     '@/lib/actionColorScheme': actionColors,
     '@/lib/utils': { cn: (...parts) => parts.filter(Boolean).join(' ') },
   };

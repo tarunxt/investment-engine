@@ -1,3 +1,4 @@
+import { chartBindings } from "./fixtures/tradingview-bindings.mjs";
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -6,6 +7,8 @@ import ts from 'typescript';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 
+// The saved HTML baseline was rendered in UTC.
+process.env.TZ = "UTC";
 const require=createRequire(import.meta.url);
 const file=new URL('../app/console/mails/page.tsx',import.meta.url);
 const source=readFileSync(file,'utf8');
@@ -16,7 +19,7 @@ function component(text){
   assert.equal(ast.parseDiagnostics.length,0);
   const functions=['formatActionStatus','SellBatchPreparation'].map(name=>ast.statements.find(node=>node.name?.text===name).getText(ast)).join('\n');
   const compiled=ts.transpileModule(functions,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
-  const exports={};new Function('exports','require',compiled+'\nexports.Component=SellBatchPreparation;')(exports,require);return exports.Component;
+  const exports={};new Function('exports','require','SortableDataTable',compiled+'\nexports.Component=SellBatchPreparation;')(exports,require,chartBindings.SortableDataTable);return exports.Component;
 }
 const Current=component(source);
 const render=(props={},Component=Current)=>renderToStaticMarkup(React.createElement(Component,{history:[],verified:false,loading:false,error:null,...props}));

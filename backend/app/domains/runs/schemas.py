@@ -397,6 +397,7 @@ from app.domains.recommendation_audit.schemas import AuditRunContext
 
 
 class RunCreate(BaseModel):
+    workflow_swing: bool = False
     recommendation_audit: AuditRunContext | None = None
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     targets: list[RunModelTarget] = Field(min_length=1, max_length=MAX_TARGETS)

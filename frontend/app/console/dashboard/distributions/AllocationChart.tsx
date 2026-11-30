@@ -1,6 +1,6 @@
 "use client";
-import { useState } from "react";
-import { Dialog } from "radix-ui";
+import { useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   ist,
   marketNames,
@@ -16,6 +16,8 @@ import {
   type Style,
 } from "./model";
 import s from "./distribution.module.css";
+
+const DashboardDetailDialog = dynamic(() => import("../_components/DashboardDetailDialog"));
 
 type Props = {
   title: string;
@@ -53,6 +55,7 @@ export function AllocationChart({
 }: Props) {
   const [hover, setHover] = useState<string | null>(null),
     [detail, setDetail] = useState<string | null>(null);
+  const trigger = useRef<HTMLElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const total = slices.reduce((n, v) => n + v.amount, 0);
   const legend = dashboardBreakdown && family !== "region" && family !== "positions"
@@ -73,6 +76,10 @@ export function AllocationChart({
   ].join(" · ");
   const sliceInfo = (v: Slice) =>
     `${v.label}: ${money(v.amount, visible)} of ${money(total, visible)} · ${percent(v.amount, total)}`;
+  function openDetails(label: string) {
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDetail(label);
+  }
   function events(v: Slice) {
     return {
       onMouseEnter: () => setHover(v.label),
@@ -81,7 +88,7 @@ export function AllocationChart({
       onBlur: () => setHover(null),
       onClick: () => {
         setHover(null);
-        setDetail(v.label);
+        openDetails(v.label);
       },
       "aria-label": sliceInfo(v),
     };
@@ -131,7 +138,7 @@ export function AllocationChart({
                       onKeyDown: (e: React.KeyboardEvent) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setDetail(v.label);
+                          openDetails(v.label);
                         }
                       },
                     };
@@ -244,21 +251,9 @@ export function AllocationChart({
           details
         </div>
       )}
-      <Dialog.Root
-        open={!!chosen}
-        onOpenChange={(v) => {
-          if (!v) setDetail(null);
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className={s.overlay} />
-          <Dialog.Content className={s.drawer}>
-            <Dialog.Title>
-              {chosen?.label} · {marketNames[scope]}
-            </Dialog.Title>
-            <Dialog.Description>
-              {info} · {chosen && sliceInfo(chosen)} · {dates}
-            </Dialog.Description>
+      {chosen && <DashboardDetailDialog title={chosen.label+" · "+marketNames[scope]}
+        description={info+" · "+sliceInfo(chosen)+" · "+dates} overlay={s.overlay} panel={s.drawer}
+        closeClass={s.control} trigger={trigger.current} onClose={() => setDetail(null)}>
             <div>
               {chosen?.items.map((p, i) => (
                 <div className={s.detail} key={i}>
@@ -275,10 +270,7 @@ export function AllocationChart({
                 <p>No invested holdings in this category.</p>
               )}
             </div>
-            <Dialog.Close className={s.control}>Close</Dialog.Close>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+      </DashboardDetailDialog>}
     </article>
   );
 }

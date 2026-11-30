@@ -1,3 +1,4 @@
+import { chartBindings } from "./fixtures/tradingview-bindings.mjs";
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -10,7 +11,7 @@ const source = readFileSync(new URL('../app/console/apis/page.tsx', import.meta.
 const modal = source.slice(source.indexOf('function LlmCostHistoryModal('), source.indexOf('export default function ApisPage'));
 const compiled = ts.transpileModule(`const API_TIMEZONE='Asia/Kolkata'; const X=()=>null; const formatFxTimestamp=()=>null; const getTodayIso=()=>''; const formatCalendarDate=x=>x; const formatConvertedCost=(inr,usd)=>'$'+usd; const formatHistoryTimestamp=x=>x; ${modal}; exports.Modal=LlmCostHistoryModal`, {compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
 const fixtureModule = {exports:{}};
-new Function('require','module','exports',compiled)(require,fixtureModule,fixtureModule.exports);
+new Function('require','module','exports','SortableDataTable',compiled)(require,fixtureModule,fixtureModule.exports,chartBindings.SortableDataTable);
 const history={name:'Synthetic provider',timezone:'Asia/Kolkata',fx_status:'unavailable',days:[],runs:[]};
 const render=(props)=>renderToStaticMarkup(React.createElement(fixtureModule.exports.Modal,{history:null,loading:false,error:null,activeTab:'day-wise',onTabChange(){},onClose(){},onSeeMoreDays(){},onSeeMoreRuns(){},...props}));
 for (const activeTab of ['day-wise','all-runs']) {

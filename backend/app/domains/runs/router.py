@@ -1128,6 +1128,26 @@ async def create_run(
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
+    if body.workflow_swing:
+        if body.auto_rebalance_portfolio != "india" or not body.auto_rebalance_sequence:
+            raise HTTPException(422, detail="Workflow Swing requires a reserved India sequence.")
+        parent = await db.scalar(select(AutoRebalanceWorkflow).where(
+            AutoRebalanceWorkflow.user_id == current_user.id,
+            AutoRebalanceWorkflow.portfolio == "india",
+            AutoRebalanceWorkflow.sequence == body.auto_rebalance_sequence,
+        ).with_for_update())
+        if not parent:
+            raise HTTPException(404, detail="Workflow not found.")
+        if body.auto_rebalance_label != f"{parent.label} (Swing Scan)":
+            raise HTTPException(409, detail="Swing label does not match the reserved workflow.")
+        prior = await db.scalar(select(Run.id).where(
+            Run.user_id == current_user.id, Run.auto_rebalance_portfolio == "india",
+            Run.auto_rebalance_sequence == parent.sequence, Run.auto_rebalance_label == body.auto_rebalance_label,
+        ).order_by(Run.id))
+        if prior:
+            return await PostgresRunRepository(db).get(prior)
+        if parent.status in AUTO_REBALANCE_TERMINAL_STATUSES:
+            raise HTTPException(409, detail="This workflow has already ended.")
     for t in body.targets:
         if not ProviderFactory.supports(t.provider):
             raise HTTPException(400, detail=f"Unsupported provider: '{t.provider}'")

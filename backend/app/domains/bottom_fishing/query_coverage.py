@@ -1,4 +1,5 @@
 """Continue a saved cloud query at one market cutoff, preserving its known decisions."""
+from bisect import bisect_right
 from collections import Counter
 from copy import deepcopy
 
@@ -28,7 +29,10 @@ def workset(stocks, master, prior):
         work = [key for key in sorted(stocks) if key not in confirmed and key not in pending]
         size = len(stocks | set(pending))
     else:
-        work = list(pending)[:BATCH_SIZE]
+        # JSON object order is not a durable queue (PostgreSQL JSONB may reorder it).
+        ordered = sorted(pending)
+        cursor = bisect_right(ordered, prior.get("last_examined", ""))
+        work = (ordered[cursor:] + ordered[:cursor])[:BATCH_SIZE]
         size = prior["universe_size"]
     return matches, pending, work, size
 

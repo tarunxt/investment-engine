@@ -13,6 +13,7 @@ const source = readFileSync(new URL('../components/InvestmentRecommendationTable
 const dependencies = {
   '@/components/shared/MarkdownRenderer': { default: ({ content }) => createElement('pre', null, content) },
   '@/components/shared/TradingViewSymbolLink': chartBindings,
+    '@/components/shared/SortableDataTable': chartBindings,
   '@/lib/actionColorScheme': actionColors,
   '@/lib/utils': { cn: (...parts) => parts.filter(Boolean).join(' ') },
 };

@@ -1,3 +1,4 @@
+import { chartBindings } from "./fixtures/tradingview-bindings.mjs";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -16,7 +17,7 @@ function load(path, bindings = {}, extraExports = [], transform = (value) => val
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   const loaded = { exports: {} };
-  const entries = Object.entries(bindings).filter(([key]) => key !== 'default' && /^[A-Za-z_$][\w$]*$/.test(key));
+  const entries = Object.entries({...chartBindings,...bindings}).filter(([key]) => key !== 'default' && /^[A-Za-z_$][\w$]*$/.test(key));
   new Function('exports', 'module', 'require', ...entries.map(([key]) => key), output)(
     loaded.exports, loaded, require, ...entries.map(([, value]) => value),
   );

@@ -18,6 +18,7 @@ try {
  await writeFile(path.join(temporary,'entry.tsx'),`
  import React,{useState} from 'react';
  import {createRoot} from 'react-dom/client';
+ import {TileRunSelection} from ${JSON.stringify(path.join(frontend,'components/shared/TileRunSelection.tsx'))};
  import {WorkflowStageLedger,WorkflowStageLedgerViews} from ${JSON.stringify(path.join(frontend,'components/shared/WorkflowStageLedger.tsx'))};
  import {ZerodhaRunGate} from ${JSON.stringify(path.join(frontend,'components/shared/ZerodhaRunGate.tsx'))};
  import {WorkflowStageTile,STAGE_ORDER} from ${JSON.stringify(path.join(frontend,'components/shared/WorkflowStageTile.tsx'))};
@@ -54,7 +55,7 @@ try {
  <label className="mb-3 block text-xs">Fixture state <select value={state} onChange={e=>setState(e.target.value)}>{['loaded','loading','empty','failed','stale','zero','selection','derived','recovered'].map(s=><option key={s}>{s}</option>)}</select></label>
  <article className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4"><div className="flex justify-between gap-3"><div><h2 className="text-xl font-bold text-slate-950">Run {market==='India'?'Zerodha':'Indmoney'} Auto-Rebalance</h2><p className="mt-2 text-sm">Last run: {state==='empty'?'n/a':'30 Oct 19:43'}</p></div><section aria-label="Run controls"><h3 className="text-sm font-semibold">Run controls</h3><ZerodhaRunGate getStatus={getStatus} connect={connect} disabled={false}><button className="mt-2 rounded-lg bg-indigo-700 px-4 py-2 text-white" onClick={call('run')}>Run</button></ZerodhaRunGate></section></div>
  <div data-palette-tiles hidden={!new URLSearchParams(location.search).has('palette')}>{stages}</div>
- <WorkflowStageLedger board={new URLSearchParams(location.search).has("board")} enabled view={view} market={market==='India'?'zerodha':'indmoneyUs'} historyHref="#history" onOpenStage={stage=>call('open:'+stage)()} onManageSource={call('open:source')} onStockFlowClick={call('flow')}>{stages}</WorkflowStageLedger>
+ <TileRunSelection.Provider value={{checked:id=>Boolean(checks[id]),toggle:id=>setChecks(old=>({...old,[id]:!old[id]})),disabled:false}}><WorkflowStageLedger board={new URLSearchParams(location.search).has("board")} enabled view={view} market={market==='India'?'zerodha':'indmoneyUs'} historyHref="#history" onOpenStage={stage=>call('open:'+stage)()} onManageSource={call('open:source')} onStockFlowClick={call('flow')}>{stages}</WorkflowStageLedger></TileRunSelection.Provider>
  <footer className="mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm">Cumulative LLM time: 00:08:39 · Total cost incurred in last Auto-rebalance: n/a</footer></article><p id="history">Offline fixture history destination</p></main>;
  }
  createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -106,12 +107,12 @@ try {
  assert.equal(await board.locator('section').count(),4);
  assert.equal(await board.getByRole('button',{name:/ actions$/}).count(),8);
  assert.equal(await page.getByRole('menuitem').count(),0);
- for (const heading of await board.getByRole('heading',{level:4}).all()) {
-   const title = heading.getByRole('button');
+ for (const tile of await board.locator('article').all()) {
+   const title = tile.getByRole('heading',{level:4}).getByRole('button');
    await title.press('Enter');
    const destination = await page.evaluate(()=>window.actions.at(-1));
    assert.match(destination,/^open:/);
-   await heading.locator('..').getByRole('button',{name:/ actions$/}).click();
+   await tile.getByRole('button',{name:/ actions$/}).click();
    await page.getByRole('menuitem',{name:'Open stage',exact:true}).click();
    assert.equal(await page.evaluate(()=>window.actions.at(-1)),destination);
  }
@@ -143,7 +144,9 @@ try {
  assert.equal(await page.evaluate(()=>window.actions.at(-1)),'order:US');
  await page.goto(origin);await page.getByRole('table').waitFor();
  assert.equal(await page.locator('tbody tr').count(),7);
- assert.deepEqual(await page.locator('thead th').allTextContents(),['Stage','Evidence time','Completion / inputs','Stocks','Duration','Error']);
+ const headers=['Stage','Evidence time','Completion / inputs','Stocks','Duration','Error'];
+ assert.equal(await page.getByRole('columnheader').count(),headers.length);
+ for (const [index,name] of headers.entries()) assert.equal(await page.getByRole('columnheader',{name,exact:true}).evaluate(el=>el.cellIndex),index);
  assert.equal(await page.getByRole('status').count(),0);
  const indiaError=page.getByRole('cell').getByRole('button',{name:'Show error details for Rebalance'});
  await indiaError.click();await page.getByRole('dialog').waitFor();await page.keyboard.press('Escape');await page.getByRole('dialog').waitFor({state:'detached'});
@@ -153,8 +156,9 @@ try {
  await page.getByRole('button',{name:'US stage ledger',exact:true}).focus();await page.keyboard.press('Enter');
  assert.equal(await page.getByRole('status').count(),0);
  if(mixedFailure){assert.match(await page.locator('tbody').innerText(),/Passed:1/);assert.match(await page.locator('tbody').innerText(),/Failed:1/);}
- assert.equal(await page.locator('tbody tr').filter({hasText:'LLM output partial'}).count(),1);
- assert.match(await page.locator('tbody tr').filter({hasText:'LLM output partial'}).getAttribute('class'),/\bbg-amber-50\b/);
+ const partialRow=page.locator('tbody tr').filter({hasText:mixedFailure?'1 model job failed':'1 partial model response'});
+ assert.equal(await partialRow.count(),1);
+ assert.match(await partialRow.getAttribute('class'),/\bbg-orange-50\b/);
  await page.screenshot({path:path.join(evidence,'us-partial-desktop.png'),fullPage:true});
  // Error dialog repeated opening, Escape and native focus restoration.
  const errors=page.getByRole('button',{name:/Show error details/});
@@ -173,7 +177,7 @@ try {
  for(const [name,action] of [['Inputs','inputs:rebalance'],['Models','models:rebalance'],['Prompt','prompt:rebalance'],['Saved output','output:rebalance'],['Stock Flow','flow'],['Open stage','open:rebalance']]){await page.getByRole('button',{name,exact:true}).click();assert.equal(await page.evaluate(()=>window.actions.at(-1)),action);}
  assert.equal(await page.evaluate(()=>window.actions.some(a=>a==='run'||a==='sync'||a.startsWith('order:'))),false);
  await page.getByRole('link',{name:'History',exact:true}).click();assert.match(page.url(),/#history$/);await page.goBack();assert.equal(await page.locator('tbody tr').count(),7);
- const duration=page.getByRole('button',{name:'Duration',exact:true});
+ const duration=page.getByRole('region',{name:'Saved evidence and configuration'}).getByRole('button',{name:'Duration',exact:true});
  for(let i=0;i<2;i++){await duration.click();const dialog=page.getByRole('dialog');await dialog.waitFor();assert.equal(await dialog.evaluate(el=>el.contains(document.activeElement)),true);await page.keyboard.press('Tab');assert.equal(await dialog.evaluate(el=>el.contains(document.activeElement)),true);await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});assert.equal(await duration.evaluate(el=>el===document.activeElement),true);}
  await page.getByRole('button',{name:'Saved evidence and configuration',exact:true}).click();await page.getByLabel('Stage',{exact:true}).selectOption('actionables');
  await page.getByRole('button',{name:'Calculation',exact:true}).click();assert.equal(await page.evaluate(()=>window.actions.at(-1)),'calculation');
@@ -186,7 +190,7 @@ try {
  if(state==='loading')assert.ok(await page.locator('tbody').getByRole('img',{name:'queued',exact:true}).count()>0);
  if(state==='empty'){assert.match(await page.locator('tbody').innerText(),/Not available/);assert.doesNotMatch(await page.locator('tbody').innerText(),/Passed:2/);}
  if(state==='failed')assert.equal(await page.locator('tbody tr').filter({hasText:'Request timed out'}).count(),1);
- if(state==='stale')assert.ok(await page.locator('tbody').getByRole('img',{name:'stale',exact:true}).count()>0);
+ if(state==='stale')assert.ok(await page.locator('tbody').getByText('Stale input',{exact:false}).count()>0);
  if(state==='zero'){assert.equal(await page.locator('tbody tr').nth(4).locator('td').nth(2).innerText(),'0');assert.equal(await page.locator('tbody tr').nth(1).locator('td').nth(2).innerText(),'0');}
  if(state==='selection'){const check=page.getByRole('checkbox',{name:/Select Rebalance/});await check.focus();await page.keyboard.press('Space');assert.equal(await check.isChecked(),true);await page.getByRole('button',{name:'Run and order controls',exact:true}).click();assert.match(await page.getByRole('region',{name:'Sync and order controls'}).innerText(),/Next run: Rebalance/);assert.equal(await page.getByRole('checkbox',{name:'Rebalance',exact:true}).isChecked(),true);await page.getByRole('button',{name:'India stage ledger',exact:true}).click();}
  }
