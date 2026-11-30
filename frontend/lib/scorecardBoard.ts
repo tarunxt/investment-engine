@@ -6,9 +6,13 @@ import type { CardFinal, CardKey, CardWeights } from "./independentScorecards";
 export const libraryPath = "/console/zerodha/scorecards/library";
 export const boardPath = "/console/zerodha#india-workflow";
 export const boardChanged = "zerodha-scorecard-board-changed";
-export function notifyWeightRefresh(owner:number, version:number, sequence?:number) {
-  window.dispatchEvent(new Event(boardChanged));
-  try { localStorage.setItem(boardChanged+":"+owner,JSON.stringify({version,sequence})); } catch { /* Storage may be disabled. */ }
+export type BoardMarket = "india" | "indmoney_us";
+export const boardEvent = (market:BoardMarket) => market === "india" ? boardChanged : "indmoney-scorecard-board-changed";
+export const usLibraryPath = "/console/indmoney-us/scorecards/library";
+export function notifyWeightRefresh(owner:number, version:number, sequence?:number, market:BoardMarket="india") {
+  const event = boardEvent(market);
+  window.dispatchEvent(new Event(event));
+  try { localStorage.setItem(event+":"+owner,JSON.stringify({version,sequence})); } catch { /* Storage may be disabled. */ }
 }
 export const sourceLabels = {listings:"Listing identity and price", positions:"Holdings and position sizes", swing:"Stage 2 Swing evidence"};
 export type SourceKey = keyof typeof sourceLabels;
@@ -18,14 +22,14 @@ export type Definition = Method & {sources:SourceKey[]; target:ProviderModelTarg
 export type Board = {removed?:string[]; manual_weights?:boolean;saved_profiles?:Record<string,Record<string,number>>; investor_presets?:Record<string,Record<string,number>>; investor_profile?:string|null; latest?:Record<string,{id:number;sequence:number;status:string;quality?:string;started_at?:string;duration_seconds?:number;error?:string;assessed?:number;expected?:number}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
 export type PackageEdit = {operation:"create"|"update"|"delete"; original?:string};
 export type Change = {remove?:string;package_edit?:PackageEdit;investor_profile?:string; version:number; add?:string; definition?:Definition; weights:Record<string,number>};
-export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
-  const base = URLs.runs.list()+"/scorecards/india";
+export function boardApi(client:Pick<typeof apiService,"get"|"post">, market:BoardMarket="india") {
+  const base = URLs.runs.list()+"/scorecards/"+market;
   return {
     savePackage:(version:number,name:string,weights:Record<string,number>)=>client.post<Board>(base+"/board/profiles",{version,name,weights}),
     preview:(finalId:number,profile:string)=>client.post<{rows:CardFinal["rows"]}>(base+"/finals/"+finalId+"/profile-preview",{investor_profile:profile}),
     read:(sequence?: number)=>client.get<Board>(base+"/board"+(sequence ? "?sequence="+sequence : "")),
     save:(change:Change)=>client.post<Board>(base+"/board",change),
-    refresh:(change:Change, expectedFinalId?:number)=>client.post<{board:Board;final:CardFinal|null}>(base+"/board/refresh",{...change,expected_final_id:expectedFinalId}),
+    refresh:(change:Change, expectedFinalId?:number, settingsOnly=false)=>client.post<{board:Board;final:CardFinal|null}>(base+"/board/refresh",{...change,expected_final_id:expectedFinalId,...(settingsOnly?{settings_only:true}:{})}),
     method:(id:string)=>client.get<Method>(base+"/methodology/"+encodeURIComponent(id)),
     start:(revision:number,id:string,sequence:number,version:number)=>client.post<{id:number;run_id:number|null}>(base+"/revisions/"+revision+"/custom/"+id+"/start",{sequence, board_version:version}),
   };

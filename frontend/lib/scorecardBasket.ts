@@ -35,10 +35,10 @@ export function routeIndiaFinal<T extends BasketFinal>(final:T|null, holdings:re
   return {...final,rows:[...rows.values()]};
 }
 
-export function includeFinalListings(stocks: StockConsensus[], final?: BasketFinal | null): StockConsensus[] {
+export function includeFinalListings(stocks: StockConsensus[], final?: BasketFinal | null, includeUnassessed = false): StockConsensus[] {
   if (!final) return stocks;
   const existing = new Set(stocks.map(stock => stock.exchange + ":" + stock.symbol));
-  const missing = final.rows.filter(row => !existing.has(row.listing) && usableIndiaBasketScore(row));
+  const missing = final.rows.filter(row => !existing.has(row.listing) && (includeUnassessed || usableIndiaBasketScore(row)));
   return [...stocks, ...missing.map((row): StockConsensus => {
     const position = {currentUnits: row.units, currentInvestmentAmount: row.value};
     return {

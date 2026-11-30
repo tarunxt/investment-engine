@@ -6,10 +6,10 @@ const defaultRisk = "Moderately aggressive";
 const defaultHorizon = "3–6 months";
 const defaultName = defaultRisk+" / "+defaultHorizon;
 const prefix = "Custom / ";
-type Props = {board:Board; finalId:number; saved?:string|null;
+type Props = {board:Board; finalId:number; saved?:string|null; autoApply?:boolean;
   onPending:(pending:boolean)=>void; onApply:(weights:Record<string,number>,version:number,profile:string,edit?:PackageEdit)=>Promise<unknown>};
 
-export function InvestorProfile({board,finalId,saved,onPending,onApply}:Props) {
+export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply=true}:Props) {
   const presets=board.investor_presets ?? {};
   const packages=board.saved_profiles ?? {};
   const profiles={...presets,...packages};
@@ -38,9 +38,9 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply}:Props) {
   useEffect(()=>{
     if(initialized.current===finalId || !profiles[name])return;
     initialized.current=finalId;
-    if(name && name!==saved)void apply(name);
+    if(autoApply && name && name!==saved)void apply(name);
     else onPending(false);
-  },[finalId,name,saved,board.version]);
+  },[finalId,name,saved,board.version,autoApply]);
 
   function edit(original?:string){
     const values=original ? packages[prefix+original] : weights;
@@ -59,6 +59,7 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply}:Props) {
     <div className="grid gap-4 md:grid-cols-2"><div>
       {options("Risk appetite",[...new Set(ids.map(id=>id.split(" / ")[0]))],risk,v=>{if(v!==risk)void apply(v+" / "+(activeCustom || !horizon?defaultHorizon:horizon));})}
       {options("Holding horizon",[...new Set(ids.map(id=>id.split(" / ")[1]))],activeCustom?"":horizon,v=>{if(v!==horizon || activeCustom)void apply((activeCustom || !risk?defaultRisk:risk)+" / "+v);})}
+      {!autoApply && finalId > 0 && name && name!==saved && <button type="button" disabled={busy} className="mt-2 rounded border px-3 py-1 text-sm" onClick={()=>void apply(name)}>Apply profile to saved final</button>}
       <section aria-label="Custom investor profiles" className="mt-4 border-t border-violet-200 pt-3">
         <button type="button" disabled={busy || !cards.length} className="rounded-lg bg-violet-700 px-4 py-1.5 text-sm font-semibold text-white" onClick={()=>edit()}>Custom</button>
         {Object.keys(packages).length>0 && options("Saved",Object.keys(packages).map(key=>key.slice(prefix.length)),activeCustom,label=>{if(label!==activeCustom)void apply(prefix+label);})}

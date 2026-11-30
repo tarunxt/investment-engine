@@ -10,7 +10,7 @@ import { TechnicalStockScores } from "./TechnicalStockScores";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
 import { apiService } from "@/services/api";
-import { boardApi, boardChanged, cardLabel, type Board } from "@/lib/scorecardBoard";
+import { boardApi, boardEvent, cardLabel, type Board } from "@/lib/scorecardBoard";
 import { scorecardApi, cards, isCard, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
 import { getCompatibleTargets, usesSingleScorecardJob, resolveStageModelKeys, type StageModelPreferences } from "@/lib/workflowStageModels";
 import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
@@ -42,7 +42,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const [comparison,setComparison]=useState<Record<string,unknown>[]>([]);
   const [chosen,setChosen]=useState<Record<string,number|undefined>>({});
   const [board,setBoard]=useState<Board|null>(null);
-  const reviewCards:readonly string[] = board?.version ? board.enabled : cards;
+  const reviewCards:readonly string[] = board && (board.version || broker === "indmoney_us") ? board.enabled : cards;
   const nameOf=(key:string)=>isCard(key)?titles[key]:board?cardLabel(board,key):key;
   const [policy,setPolicy]=useState<CardPolicy>(fallbackPolicy),[models,setModels]=useState<StageModelPreferences>({});
   const [providers,setProviders]=useState<ProviderModelTarget[]>([]),[swings,setSwings]=useState<RunListItem[]>([]),[jobs,setJobs]=useState<number[]>([]);
@@ -57,15 +57,15 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const pendingStarts=useRef(new Map<string,string>());
   const selectedOutput=useRef<number|null>(initialAttempt ?? null);
   useEffect(()=>{
-    if(broker!=="india") return;
+    const eventName=boardEvent(broker);
     const refresh=()=>setVersion(n=>n+1);
-    const external=(event:StorageEvent)=>{if(event.key===boardChanged+":"+owner?.id) refresh();};
-    window.addEventListener(boardChanged,refresh);window.addEventListener("storage",external);
-    return ()=>{window.removeEventListener(boardChanged,refresh);window.removeEventListener("storage",external);};
+    const external=(event:StorageEvent)=>{if(event.key===eventName+":"+owner?.id) refresh();};
+    window.addEventListener(eventName,refresh);window.addEventListener("storage",external);
+    return ()=>{window.removeEventListener(eventName,refresh);window.removeEventListener("storage",external);};
   },[broker,owner]);
   useEffect(()=>{const el=dialog.current;el?.showModal();return()=>el?.close();},[]);
   useEffect(()=>{let active=true; void (async()=>{
-    const values=await Promise.all([api.list(),client.getWorkflowModels(),client.getProviders({}),api.savedPolicy(),broker==="india"?boardApi(client).read():null]);
+    const values=await Promise.all([api.list(),client.getWorkflowModels(),client.getProviders({}),api.savedPolicy(),boardApi(client,broker).read()]);
     if(!active)return;setBoard(values[4]);setRevs(values[0]);setModels(values[1]);setProviders(getCompatibleTargets(values[2]));if(values[3])setPolicy(values[3]);
     setId(prev=>prev||values[0]?.[0]?.id||0);
   })().catch(e=>active&&setError(String(e)));return()=>{active=false;};},[api,client,version,broker]);

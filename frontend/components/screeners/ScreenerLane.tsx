@@ -83,17 +83,17 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
   });
 }
 
-export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState }: LaneProps) {
+export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india" }: LaneProps & {market?: "india" | "us"}) {
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
   const anchor = useRef<HTMLDivElement>(null);
-  const id = strategy + "-screeners";
+  const id = (market === "us" ? "us" : strategy) + "-screeners";
   useEffect(() => {
     if (window.location.hash === "#" + id) anchor.current?.closest("section")?.scrollIntoView({block:"center"});
   }, [id]);
   return <>
-    {owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState}/>}
+    {owner && market === "india" && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState}/>}
     <div ref={anchor} id={id} className="mt-auto scroll-mt-20 pt-3">
-      <Link href={screenerHref(strategy)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
+      <Link href={screenerHref(strategy,"",market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
     </div>
   </>;
 }

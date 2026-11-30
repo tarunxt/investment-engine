@@ -13,7 +13,7 @@ import { StageStatusIcon, stageTileBorder, getStageLedgerTone, getIdleStageRows,
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import Link from "next/link";
 import { isCard, type CardKey } from "@/lib/independentScorecards";
-import { libraryPath, type Board } from "@/lib/scorecardBoard";
+import { libraryPath, usLibraryPath, type Board } from "@/lib/scorecardBoard";
 import { cardNames, scorecardHref } from "@/lib/scorecardNavigation";
 
 type Stage = ComponentProps<typeof WorkflowStageTile>;
@@ -141,7 +141,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     const toggleLabel = `${expanded ? "Minimise" : "Expand"} ${title} details`;
     const Icon = expanded ? Minimize2 : Maximize2;
     return <WorkflowTileHeader tileId={key} title={title} status={<StageStatusIcon info={info} card={key} final={final} />} openStage={openStage} actions={actions}>
-        {market === "zerodha" && <button type="button" aria-label={toggleLabel} title={toggleLabel}
+        {market && <button type="button" aria-label={toggleLabel} title={toggleLabel}
           aria-expanded={expanded} aria-controls={`${detailId}-${key}`}
           onClick={() => setExpandedTiles(previous => ({ ...previous, [key]: !previous[key] }))}
           className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-indigo-600">
@@ -153,24 +153,29 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     const rebalance = stages.find(item => item.stage === "rebalance")?.info;
     const lanes = [
       { title: "Sync portfolio", keys: ["sync"] },
-      { title: market === "zerodha" ? "Screeners" : "Discover contenders", keys: ["swing"] },
+      { title: "Screeners", keys: ["swing"] },
       { title: "Scorecards", keys: ["rebalance", "technical", "threats", "pairwise"] },
-      { title: market === "zerodha" ? "Final Actionables" : "Build Actionables", keys: ["actionables"] },
+      { title: "Final Actionables", keys: ["actionables"] },
     ];
     return <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Rebalance workflow">
       {lanes.map((lane, index) => <section key={lane.title} className="flex min-w-0 flex-col items-stretch rounded-xl border border-slate-200 bg-white p-3">
         <h3 className="mb-3 font-semibold">{index + 1} · {lane.title === "Scorecards" && market ? <Link className="text-indigo-800 underline-offset-4 hover:underline" href={scorecardHref(market)}>Scorecards</Link> : lane.title}</h3>
         {lane.keys.map(key => {
-          if (market === "zerodha" && isCard(key) && scorecardBoard !== undefined && !scorecardBoard?.enabled.includes(key)) return null;
+          if (isCard(key) && (market === "zerodha" ? scorecardBoard !== undefined && !scorecardBoard?.enabled.includes(key)
+            : scorecardBoard && !scorecardBoard.enabled.includes(key))) return null;
           const item = stages.find(stage => stage.stage === key);
           if (!item) return null;
-          const rows = market === "zerodha" ? kiteBoardRows(item, rebalance) : getIdleStageRows(item.stage, item.info, item.now);
-          const compact = market === "zerodha" && !expandedTiles[key];
+          const rows = kiteBoardRows(item, market === "zerodha" ? rebalance : item.info);
+          const compact = Boolean(market) && !expandedTiles[key];
           const visibleRows = compact ? rows.filter(row => compactFields.has(row.label) ||
             item.stage === "technical" && /^(Stock close ·|Upstox history quota)/.test(row.label)) : rows;
           let title = getStageTileLabel(item.stage);
           if (market === "zerodha") {
             if (item.stage === "sync") title = "Sync Kite Portfolio";
+            if (item.stage !== "technical" && isCard(item.stage)) title = cardNames[item.stage];
+          }
+          if (market === "indmoneyUs") {
+            if (item.stage === "sync") title = "Sync IndMoney Portfolio";
             if (item.stage !== "technical" && isCard(item.stage)) title = cardNames[item.stage];
           }
           const ranking = item.info.frozenFinal?.actionable_ranking as { rows?: RankedListing[] } | undefined;
@@ -192,7 +197,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
                       data-workflow-passed={item.info.passedLlms ?? undefined} data-workflow-partial={item.info.partialLlms ?? undefined}
                       data-workflow-failed={item.info.failedLlms ?? undefined} className="text-indigo-700 underline">{row.value}</button> : row.value}{row.label === "Cost incurred" && row.value.endsWith("still running") && <span aria-hidden="true" className="ml-1 inline-block size-3 animate-spin rounded-full border border-current border-r-transparent" />}{row.detail && <StageErrorDetails stageLabel={title} info={item.info} row={row} />}</dd>
                   </div>)}</dl></>}
-                {market === "zerodha" && !compact && !rows.some(row => row.label === "Recorded execution") && <dl className="mt-1 text-xs">
+                {!compact && !rows.some(row => row.label === "Recorded execution") && <dl className="mt-1 text-xs">
                   <div className="flex justify-between gap-2"><dt>Stage status</dt><dd>{item.info.runStatus ?? item.info.state}</dd></div>
                   {item.info.workflowSequence != null && <div className="flex justify-between gap-2"><dt>Workflow run</dt><dd>#{item.info.workflowSequence}</dd></div>}
                 </dl>}
@@ -212,20 +217,21 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
               active={active || item.info.state === "running"}
               waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
                 ? item.info.state === "queued" ? "queued" : "idle" : undefined}/>}
+            {item.stage === "swing" && market === "indmoneyUs" && <ScreenerLane strategy="og" market="us"/>}
             {item.stage === "swing" && <div className="mt-4 rounded-lg border-t-2 border-indigo-300 bg-indigo-50 p-3 text-sm">
               <p className="mb-1 text-xs font-semibold text-indigo-700">Stage 2 output</p>
-              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], (market === "zerodha" ? item.info.sourceRevision != null : item.info.recommendedStocks != null) ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
+              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], item.info.sourceRevision != null ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
-                <p>{mergeSummary(item.info, market === "zerodha", Boolean(expandedTiles.merge))}</p>
-                {market === "zerodha" && expandedTiles.merge && <p className="text-xs">Swing listings · {item.info.recommendedStocks ?? "Not available"}</p>}
+                <p>{mergeSummary(item.info, true, Boolean(expandedTiles.merge))}</p>
+                {expandedTiles.merge && <p className="text-xs">Swing listings · {item.info.recommendedStocks ?? "Not available"}</p>}
               </div>
             </div>}
 
           </div>;
         })}
-        {lane.title === "Scorecards" && market === "zerodha" && <>
+        {lane.title === "Scorecards" && market && <>
           {customTiles}
-          <Link href={libraryPath} className={control+" self-start"}>Add Scorecard</Link>
+          <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>
         </>}
       </section>)}
       <StageDurationBreakdownDialog open={Boolean(durationStage)} stageLabel={durationStage ? STAGE_METADATA[durationStage.stage].idle : ""} info={durationStage?.info ?? { state: "idle" }} now={durationStage?.now ?? 0} onClose={() => setDurationStage(null)} />

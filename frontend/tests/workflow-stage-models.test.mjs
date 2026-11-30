@@ -27,6 +27,6 @@ test("Zerodha Technical, Threats and Pairwise keep one saved selection across du
   for (const stage of ["technical", "threats", "pairwise"]) {
     assert.deepEqual(resolveStageModelKeys(stage, { [stage]: keys }, "zerodha"), keys.slice(0, 1));
     assert.deepEqual(resolveStageModelKeys(stage, {}, "zerodha"), ["deepseek::deepseek-v4-flash"]);
-    assert.deepEqual(resolveStageModelKeys(stage, { [stage]: keys }, "indmoneyUs"), keys);
+    assert.deepEqual(resolveStageModelKeys(stage, { [stage]: keys }, "indmoneyUs"), stage === "pairwise" ? keys.slice(0, 1) : keys);
   }
 });

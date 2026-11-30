@@ -284,8 +284,10 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     finalize:async (id,seq,outputs)=>{results.push(outputs);return {id:5,rows:[],schema:"independent-scorecards-v1"};},
   };
   const bindings = {
-    indiaBoard:null,boardIssue:"",reloadBoard:noop,customSelection:[],excludedExtras:{indmoneyUs:stages.includes("swing")?[]:["merge"]},
-    cards,scorecardApi:()=>api,migratedPolicy:()=>({}),cardPolicies:{},sourceSelections:{indmoneyUs:revision},setSourceSelections:noop,isUsableStageJob,
+    indiaBoard:null,boardIssue:"",reloadBoard:noop,
+    usBoard:{version:0,enabled:cards,custom:[],catalog:[],weights:{rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
+    boardApi:()=>({read:async()=>bindings.usBoard}), additionalBoardCards:()=>[], boardWeights:board=>board.weights, workflowControlKey:()=>"fixture", localStorage:{getItem:()=>null},customSelection:[],excludedExtras:{indmoneyUs:stages.includes("swing")?[]:["merge"]},
+    cards,isCard:key=>cards.includes(key),scorecardApi:()=>api,migratedPolicy:()=>({}),cardPolicies:{},sourceSelections:{indmoneyUs:revision},setSourceSelections:noop,isUsableStageJob,
     parseApiTimestamp: value => value ? new Date(value) : null, captureUsValuation: async () => ({schema:"us-valuation-v1"}),
     requireWorkflowOwner: () => ({ id: 7 }), actionablesActivityKey: () => "test", announceActionablesActivity: () => () => {},
     readLatestIndmoneySnapshot: () => apiService.indmoneyUsPortfolioOverview(),

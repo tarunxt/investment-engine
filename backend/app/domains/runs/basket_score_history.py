@@ -64,9 +64,8 @@ def score_history_view(session, *, user_id, market, symbols, days, as_of, timezo
     if not symbols or len(symbols) > 500: raise ValueError('Select between 1 and 500 stock symbols')
     if basis == "workflow_final":
         from .workflow_final_history import workflow_final_history
-        if market != "india":
-            raise ValueError("Workflow final allocation history is available for Zerodha")
-        finals, truncated = workflow_final_history(session, user_id, set(symbols), start, end, current)
+        portfolio = "india" if market == "india" else "indmoney_us"
+        finals, truncated = workflow_final_history(session, user_id, set(symbols), start, end, current, portfolio)
         return {"basis": basis, "market": market, "symbols": symbols, "as_of": end.isoformat(),
                 "window_start": start.isoformat(), "timezone": timezone_name, "days": days,
                 "workflow_finals": finals, "observations": [], "truncated": truncated, "notes": []}

@@ -135,9 +135,10 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
   };
   const bindings = {
     pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", scoreSupportedFactors: false,
-    indiaBoard, boardIssue:"", reloadBoard:()=>{}, screenLibrary:{assigned:{og:["swing",...extraScreens]}},screenLibraryIssue:"",
+    indiaBoard, usBoard:{version:0,enabled:cards,custom:[],catalog:[],weights:{rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}},
+    usBoardIssue:"", reloadUsBoard:()=>{}, boardIssue:"", reloadBoard:()=>{}, screenLibrary:{assigned:{og:["swing",...extraScreens]}},screenLibraryIssue:"",
     excludedExtras:{zerodha:excluded ?? (selection.includes("swing")?[]:["merge"]),indmoneyUs:selection.includes("swing")?[]:["merge"]}, setCustomStatus:()=>{},
-    boardApi:()=>({read:async()=>indiaBoard,start:async(revision,card,sequence)=>scorecards.start(revision,card,{sequence})}),
+    boardApi:(_,market)=>({read:async()=>market==="indmoney_us"?bindings.usBoard:indiaBoard,start:async(revision,card,sequence)=>scorecards.start(revision,card,{sequence})}),
     additionalBoardCards:boardExports.additionalBoardCards,
     boardWeights:b=>({rebalance:0,technical:0,threats:0,pairwise:0,...b.weights}),
     cards, isCard:key=>cards.includes(key), sourceSelections:{zerodha:17,indmoneyUs:17},setSourceSelections:()=>{},cardPolicies:{},scorecardApi:()=>scorecards,migratedPolicy:()=>({}), isUsableStageJob:()=>true,
@@ -518,19 +519,24 @@ test("Zerodha pauses at a completed Swing boundary and resumes the same workflow
   assert.equal(h.finals[0].sequence, 42);
 });
 
-test("pause after sync clears the premarked next stage without launching its model", async () => {
-  let h;
-  h = harness({ selection: ["sync", "swing"], intercept: ({ stage, payload }) => {
-    if (stage === "sync" && payload.status === "completed") h.pause.current = true;
-  } });
-  await h.runWorkflow("indmoneyUs");
+test("IndMoney pauses after sync and resumes the same workflow before launching a model", async () => {
+  const waiting = deferred(), resume = deferred();
+  const h = harness({ selection: ["sync", "swing"],
+    sleep: async () => { waiting.resolve(); await resume.promise; },
+    intercept: ({ stage, payload }) => {
+      if (stage === "sync" && payload.status === "completed") h.pause.current = true;
+    },
+  });
+  const workflow = h.runWorkflow("indmoneyUs");
+  await waiting.promise;
   assert.equal(h.durable.get("indmoney_us:42:sync").status, "completed");
-  assert.equal(h.durable.get("indmoney_us:42:swing").status, "paused");
-  assert.equal(h.view.states.indmoneyUs.swing.state, "idle");
-  assert.equal(h.auditWrites.filter(({ payload }) => payload.status === "paused").length, 1);
-  assert.equal(h.view.audits.indmoneyUs.status, "saved");
   assert.equal(h.modelCalls.length, 0);
   assert.equal(h.emails.length, 0);
+  h.pause.current = false;
+  resume.resolve();
+  await workflow;
+  assert.equal(h.durable.get("indmoney_us:42:swing")?.status, "completed");
+  assert.equal(h.modelCalls.length, 1);
 });
 
 test("INDmoney's real holdings guard blocks invalid pasted and saved snapshots before models or a completed sync audit", async () => {
