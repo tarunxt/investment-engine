@@ -19,6 +19,12 @@ import {
 import s from "./distribution.module.css";
 
 const DashboardDetailDialog = dynamic(() => import("../_components/DashboardDetailDialog"));
+const usdMoney = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 type Props = {
   title: string;
@@ -33,7 +39,6 @@ type Props = {
   hideCashLabel?: boolean;
   error?: string | null;
   dates: string;
-  currency?: "india" | "us";
   onHolding?: (symbol: string) => void;
   controls?: React.ReactNode;
   basket?: boolean;
@@ -52,7 +57,6 @@ export function AllocationChart({
   dates,
   dashboardBreakdown = false,
   hideCashLabel = false,
-  currency,
   onHolding,
   controls,
   basket = false,
@@ -67,9 +71,8 @@ export function AllocationChart({
         (dashboardMoney(v.amount, true) !== dashboardMoney(0, true) || percent(v.amount, total) !== percent(0, total))))
     : slices;
   const limited = dashboardBreakdown && legend.length > 8;
-  const money = (n: number, shown: boolean) => currency && shown
-    ? new Intl.NumberFormat(currency === "india" ? "en-IN" : "en-US", {style:"currency",currency:currency === "india" ? "INR" : "USD"}).format(n)
-    : dashboardMoney(n, shown);
+  const inDollars = basket && scope === "us";
+  const money = (n: number) => inDollars && visible ? usdMoney.format(n) : dashboardMoney(n, visible);
   const chosen = slices.find((v) => v.label === detail?.label),
     active = slices.find((v) => v.label === hover);
   const signed = slices.some((v) => v.items.some((p) => p.value < 0)),
@@ -80,11 +83,11 @@ export function AllocationChart({
     ...(hideCashLabel ? [] : [cash ? "Cash included" : "Cash excluded"]),
   ].join(" · ");
   const stockCount = (count: number) => `${count} stock${count === 1 ? "" : "s"}`;
-  const sliceAmount = (v: Slice) => v.amountUnavailable ? "Unavailable" : money(v.amount, visible);
+  const sliceAmount = (v: Slice) => v.amountUnavailable ? "Unavailable" : money(v.amount);
   const sliceInfo = (v: Slice) => {
     const category = basket ? `${v.label} (${stockCount(v.items.length)})` : v.label;
     return incomplete ? `${category}: ${sliceAmount(v)}`
-      : `${category}: ${sliceAmount(v)} of ${money(total, visible)} · ${percent(v.amount, total)}`;
+      : `${category}: ${sliceAmount(v)} of ${money(total)} · ${percent(v.amount, total)}`;
   };
   function openDetails(label: string) {
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -177,12 +180,12 @@ export function AllocationChart({
                   })}
                 </svg>
                 <div className={s.center}>
-                  {money(total, visible)}
+                  {money(total)}
                   <small>Total</small>
                 </div>
               </div>
             ) : (
-              <div className={s.sum}>Total {incomplete ? "unavailable" : money(total, visible)}</div>
+              <div className={s.sum}>Total {incomplete ? "unavailable" : money(total)}</div>
             )}
             {showGraph && style === "100% bars" && (
               <div className={s.bar}>
@@ -204,7 +207,7 @@ export function AllocationChart({
               <thead>
                 <tr>
                   <th>Category</th>
-                  <th>{currency ? (currency === "india" ? "INR" : "USD") : "₹ Lacs"}</th>
+                  <th>{inDollars ? "USD" : "₹ Lacs"}</th>
                   <th>Share</th>
                 </tr>
               </thead>
@@ -244,15 +247,9 @@ export function AllocationChart({
           {scope === "combined" && !incomplete && (
             <>
               India{" "}
-              {money(
-                sum(active.items.filter((v) => v.market === "india")),
-                visible,
-              )}{" "}
+              {money(sum(active.items.filter((v) => v.market === "india")))}{" "}
               · US{" "}
-              {money(
-                sum(active.items.filter((v) => v.market === "us")),
-                visible,
-              )}
+              {money(sum(active.items.filter((v) => v.market === "us")))}
               <br />
             </>
           )}
@@ -284,7 +281,7 @@ export function AllocationChart({
                         </TradingViewSymbolLink>
                       ) : "Cash"} · {marketNames[market]}
                     </b>
-                    <strong>{p.basket?.amountUnavailable ? "Unavailable" : money(p.value, visible)}</strong>
+                    <strong>{p.basket?.amountUnavailable ? "Unavailable" : money(p.value)}</strong>
                     <small>
                       {visible && p.basket?.units != null && `${p.basket.units.toLocaleString("en-IN", {maximumFractionDigits: 8})} units · `}
                       {sourceDetail(p, family, visible)} · Snapshot {ist(p.at)}

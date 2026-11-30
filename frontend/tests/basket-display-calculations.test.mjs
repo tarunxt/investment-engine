@@ -1338,6 +1338,35 @@ test('basket chart retains zero-share trims, preview counts and estimated gross 
   assert.equal(orderBasketSlices([india,us],'combined',null).find(v=>v.label==='Buy New').amountUnavailable,true);
 });
 
+test('action charts display INR lakhs or native USD with two decimals', () => {
+  const model = load('../app/console/dashboard/distributions/model.ts');
+  const { AllocationChart } = load('../app/console/dashboard/distributions/AllocationChart.tsx', {
+    ...model, dashboardMoney: model.money, useState: React.useState, dynamic: () => () => null, s: {},
+  });
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const cases = [
+    { scope: 'combined', basket: true, amount: 345678.25, formatted: '₹3.46L', zero: '₹0.00L', unit: '₹ Lacs' },
+    { scope: 'india', basket: true, amount: 12567.83, formatted: '₹0.13L', zero: '₹0.00L', unit: '₹ Lacs' },
+    { scope: 'india', basket: false, amount: 100000, formatted: '₹1.00L', zero: '₹0.00L', unit: '₹ Lacs' },
+    { scope: 'us', basket: true, amount: 1234.5, formatted: '$1,234.50', zero: '$0.00', unit: 'USD' },
+  ];
+  for (const { scope, basket, amount, formatted, zero, unit } of cases) {
+    const render = visible => renderToStaticMarkup(React.createElement(AllocationChart, {
+      title: model.marketNames[scope], scope, basket, family: 'action', style: 'Doughnuts',
+      basis: 'value', cash: false, visible, dates: '', slices: [
+        { label: 'Sell All', color: 'red', amount, items: [] },
+        { label: 'Trim', color: 'orange', amount: 0, items: [] },
+      ],
+    }));
+    const markup = render(true);
+    assert.ok(markup.includes(`<th>${unit}</th>`));
+    assert.ok(markup.includes(`${formatted}<small>Total</small>`));
+    assert.ok(markup.includes(`<td>${formatted}</td><td>100.00%</td>`));
+    assert.ok(markup.includes(`<td>${zero}</td><td>0.00%</td>`));
+    assert.ok(!render(false).includes(formatted));
+  }
+});
+
 test('malformed legacy INDmoney holdings return unavailable without crashing the basket', () => {
   const snapshot={parse_status:'parsed',captured_at:end,holdings_count:1,reported_holdings_count:1,
     holdings:[{quantity:2,current_value:100,invested_value:80}]};

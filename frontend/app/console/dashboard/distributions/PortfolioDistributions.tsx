@@ -425,7 +425,6 @@ export default function PortfolioDistributions({
                     error={chartIssue}
                     notice={orders.length && missingBaskets ? missingBaskets : undefined}
                     basket={basket}
-                    currency={basket ? scope === "us" ? "us" : "india" : undefined}
                     dates={
                       dates(scope) +
                       (f === "action"
