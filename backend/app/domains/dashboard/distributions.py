@@ -12,6 +12,7 @@ from sqlalchemy import column, func, select, true
 from sqlalchemy.dialects.postgresql import JSON
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.domains.auth.models import ActivityLog
 from app.domains.dashboard.models import DashboardPortfolioDailySnapshot
 from app.domains.indmoney_us.alpaca_quotes import read_verified_listings
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
@@ -154,6 +155,38 @@ async def published_actions(db, owner, market, listings):
     return result
 
 
+async def bottom_fishing_actions(db, owner):
+    from app.domains.bottom_fishing.store import REVIEW, STAGE_OUTPUT
+
+    # Stage-only runs and full reviews publish the same frozen Final Basket.
+    state_json = func.cast(ActivityLog.details, JSON)["state"]
+    query = (
+        select(ActivityLog.id, ActivityLog.details)
+        .where(ActivityLog.user_id == owner,
+               ActivityLog.action.in_((REVIEW, STAGE_OUTPUT + "actionables")),
+               state_json["status"].astext.in_(("completed", "partial")))
+        .order_by(ActivityLog.id.desc()).limit(1)
+    )
+    receipt = (await db.execute(query)).first()
+    if not receipt:
+        return {}
+    revision, details = receipt
+    output = json.loads(details)
+    state = output["state"]
+    stamp = output.get("finished_at") or state.get("at")
+    signals = {}
+    for row in state.get("rows", []):
+        symbol = row.get("symbol")
+        if not symbol or not stamp:
+            continue
+        listing = symbol if ":" in symbol else "NSE:" + symbol
+        reason = row.get("reason")
+        signals[listing] = dict(action=reason, score=finite(row.get("score")),
+                                source="BFS Final Basket", status=state["status"],
+                                as_of=stamp, revision=revision)
+    return signals
+
+
 async def market_history(db, model, owner, india):
     cost = model.holdings_invested_value if india else model.invested_value
     value = model.holdings_market_value if india else model.current_value
@@ -266,7 +299,18 @@ async def load_distribution(db, owner, market):
         except SQLAlchemyError:
             log.exception("Dashboard action history unavailable")
             action_state = "unavailable"
+    bfs = {}
+    bfs_state = "ready"
+    if rows and india:
+        try:
+            async with db.begin_nested():
+                bfs = await bottom_fishing_actions(db, owner)
+        except SQLAlchemyError:
+            log.exception("Dashboard BFS basket unavailable")
+            bfs_state = "unavailable"
     for row in rows:
+        if india:
+            row["bfs_signal"] = bfs.get(row["listing"])
         row["facts"] = facts.get(row["listing"], {})
         row["signal"] = actions.get(action_key(row))
     return dict(
@@ -279,6 +323,7 @@ async def load_distribution(db, owner, market):
         complete=complete,
         evidence_state=state,
         action_state=action_state,
+        bfs_state=bfs_state,
         enriched_at=updated_at,
         history=history,
         fx_history=fx_history,

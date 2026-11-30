@@ -35,6 +35,7 @@ export type Holding = {
   cost: number | null;
   value: number | null;
   facts: Facts;
+  bfs_signal?: Holding["signal"];
   signal: {
     action: string | null;
     score: number | null;
@@ -63,6 +64,7 @@ export type Snapshot = {
   reported_cost?: number | null;
   reported_value?: number | null;
   enriched_at?: string | null;
+  bfs_state?: "ready" | "unavailable";
   action_state?: "ready" | "unavailable";
   evidence_state?: "pending" | "ready" | "unavailable";
   history?: History[];
@@ -198,7 +200,11 @@ export function breakdown(
       ? top.filter((name) =>
           items.some((p) => p.holding?.facts.industry === name),
         )
-      : categories[family];
+      : family === "action" && items.some(p => p.holding?.signal?.source === "BFS Final Basket")
+        ? [...new Set(items.filter(p => !p.cash).map(p => p.holding?.signal?.action ??
+            p.holding?.signal?.previous_tag?.action ?? (p.holding?.signal?.score != null ? "Scored · tag pending" : null))
+            .filter((label): label is string => !!label))]
+        : categories[family];
   const rows: Slice[] = [
     ...names,
     unknown[family],
@@ -214,7 +220,7 @@ export function breakdown(
           ? "#b7c4cb"
           : family === "industry"
             ? industryColor(top.indexOf(label))
-            : palette[family][i],
+            : palette[family][i % palette[family].length],
   }));
   for (const p of items) {
     const group = p.cash
@@ -276,13 +282,13 @@ const dateTime = new Intl.DateTimeFormat("en-IN", {
   hour12: true,
   timeZone: "Asia/Kolkata",
 });
-export function ist(input?: string | null) {
+export function ist(input?: string | null, showZone = true) {
   if (!input) return "Unavailable";
   if (/^\d{4}-\d{2}-\d{2}$/.test(input)) return input + " (source date)";
   const value = new Date(
     /(Z|[+-]\d\d:\d\d)$/i.test(input) ? input : input + "Z",
   );
   return Number.isFinite(value.getTime())
-    ? dateTime.format(value) + " IST"
+    ? dateTime.format(value) + (showZone ? " IST" : "")
     : "Unavailable";
 }

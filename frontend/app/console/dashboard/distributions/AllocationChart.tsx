@@ -7,6 +7,7 @@ import {
   money as dashboardMoney,
   percent,
   sourceDetail,
+  unknown,
   sum,
   type Basis,
   type Family,
@@ -25,6 +26,8 @@ type Props = {
   visible: boolean;
   basis: Basis;
   cash: boolean;
+  dashboardBreakdown?: boolean;
+  hideCashLabel?: boolean;
   error?: string | null;
   dates: string;
   currency?: "india" | "us";
@@ -42,23 +45,31 @@ export function AllocationChart({
   cash,
   error,
   dates,
+  dashboardBreakdown = false,
+  hideCashLabel = false,
   currency,
   onHolding,
   controls,
 }: Props) {
   const [hover, setHover] = useState<string | null>(null),
     [detail, setDetail] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const total = slices.reduce((n, v) => n + v.amount, 0);
+  const legend = dashboardBreakdown && family !== "region" && family !== "positions"
+    ? slices.filter(v => v.label !== unknown[family] || (v.amount !== 0 &&
+        (dashboardMoney(v.amount, true) !== dashboardMoney(0, true) || percent(v.amount, total) !== percent(0, total))))
+    : slices;
+  const limited = dashboardBreakdown && legend.length > 8;
   const money = (n: number, shown: boolean) => currency && shown
     ? new Intl.NumberFormat(currency === "india" ? "en-IN" : "en-US", {style:"currency",currency:currency === "india" ? "INR" : "USD"}).format(n)
     : dashboardMoney(n, shown);
-  const total = slices.reduce((n, v) => n + v.amount, 0);
   const chosen = slices.find((v) => v.label === detail),
     active = slices.find((v) => v.label === hover);
   const signed = slices.some((v) => v.items.some((p) => p.value < 0)),
     showGraph = !error && !signed && total > 0;
   const info = [
     basis === "cost" ? "Invested cost" : "Market value",
-    cash ? "Cash included" : "Cash excluded",
+    ...(hideCashLabel ? [] : [cash ? "Cash included" : "Cash excluded"]),
   ].join(" · ");
   const sliceInfo = (v: Slice) =>
     `${v.label}: ${money(v.amount, visible)} of ${money(total, visible)} · ${percent(v.amount, total)}`;
@@ -180,7 +191,7 @@ export function AllocationChart({
                 </tr>
               </thead>
               <tbody>
-                {slices.map((v) => (
+                {(limited && !expanded ? legend.slice(0, 8) : legend).map((v) => (
                   <tr key={v.label}>
                     <td>
                       <button {...events(v)}>
@@ -192,6 +203,11 @@ export function AllocationChart({
                     <td>{percent(v.amount, total)}</td>
                   </tr>
                 ))}
+                {limited && <tr><td colSpan={3}>
+                  <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                    {expanded ? "Less" : "More"}
+                  </button>
+                </td></tr>}
               </tbody>
             </table>
           </div>

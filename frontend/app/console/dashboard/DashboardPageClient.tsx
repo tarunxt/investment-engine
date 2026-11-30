@@ -1,5 +1,6 @@
 "use client";
 
+import { RefreshBoard } from "./_components/RefreshBoard";
 import { DashboardPreferences, useDashboardPreference } from "./preferences";
 import dynamic from "next/dynamic";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
@@ -188,12 +189,14 @@ function Board({
             status: hasValues ? "saved" : "empty",
           },
         }));
+        return true;
       } catch {
         if (mounted.current)
           setRows((current) => ({
             ...current,
             [source]: { ...current[source]!, status: "failed" },
           }));
+        return false;
       } finally {
         inFlight.current.delete(source);
       }
@@ -344,10 +347,31 @@ function Board({
       className="rounded-3xl border border-teal-100 bg-[#f3f8f7] p-4 text-slate-950 shadow-sm sm:p-5"
       data-performance-usable="dashboard-summary"
     >
-      <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-      <p className="mb-4 mt-1 text-sm text-slate-600">
-        Portfolio overview · Saved snapshots
-      </p>
+      <div className="mb-3 flex flex-wrap items-start gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+        {tab === "overview" && <>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={
+              showNumbers
+                ? "Hide investment numbers"
+                : "Show investment numbers"
+            }
+            aria-pressed={showNumbers}
+            onClick={() => setShowNumbers(!showNumbers)}
+          >
+            {showNumbers ? <EyeOff /> : <Eye />}
+          </Button>
+          <RefreshBoard india={sources.includes("zerodha")} us={sources.includes("indmoney")}
+            disabled={busy || !sources.length} reload={async () => {
+              const results = await Promise.all([...sources.map(source => refreshRow(source, true)), refreshFx()]);
+              if (mounted.current) setDistributionRefresh(n => n + 1);
+              if (results.includes(false)) throw new Error("Balance reload failed");
+            }} />
+        </>}
+      </div>
       <Tabs value={tab} onValueChange={changeTab} className="gap-3">
         <TabsList
           aria-label="Portfolio overview details"
@@ -361,7 +385,7 @@ function Board({
             <TabsTrigger
               key={id}
               value={id}
-              className="rounded-lg bg-[#deebe8] px-3 py-2 text-xs normal-case tracking-normal text-slate-700 data-active:bg-[#193e48] data-active:text-white"
+              className="rounded-lg bg-[#deebe8] px-3 py-2 text-xs normal-case tracking-normal text-slate-700 data-active:bg-[#193e48] hover:bg-[#c8dcd8] hover:text-slate-700 data-active:text-white data-active:hover:bg-[#295563] data-active:hover:text-white dark:data-active:hover:text-white"
             >
               {label}
               {id === "market-review" && (
@@ -379,53 +403,6 @@ function Board({
           </TabsContent>
         )}
         <TabsContent value="overview" className="space-y-3">
-          {needsFx && (
-            <p
-              className="rounded-xl border border-teal-100 bg-white px-4 py-2 text-xs"
-              data-fx-status={
-                fxRate ? "valid" : estimate ? "reference" : "unavailable"
-              }
-            >
-              {fxRate && fx
-                ? `USD/INR ${fxRate.toFixed(4)} · ${fx.source} · ${formatTs(fx.as_of)} IST`
-                : estimate
-                  ? `Reference USD/INR ${estimate.rate.toFixed(4)} · ${estimate.source} · ${estimate.date.slice(0, 10)}. Combined INR is an estimate.`
-                  : "USD/INR unavailable · USD balances shown in dollars"}
-            </p>
-          )}
-          {tab !== "market-review" && (
-            <div className="flex items-center gap-3">
-              <Button
-                type="button"
-                disabled={busy || !sources.length}
-                onClick={() => {
-                  setDistributionRefresh((n) => n + 1);
-                  for (const source of sources) void refreshRow(source, true);
-                  void refreshFx();
-                }}
-                className="bg-[#21665e] text-white hover:bg-[#194e49]"
-              >
-                <RefreshCw
-                  className={busy ? "size-4 animate-spin" : "size-4"}
-                />{" "}
-                Refresh Board
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label={
-                  showNumbers
-                    ? "Hide investment numbers"
-                    : "Show investment numbers"
-                }
-                aria-pressed={showNumbers}
-                onClick={() => setShowNumbers(!showNumbers)}
-              >
-                {showNumbers ? <EyeOff /> : <Eye />}
-              </Button>
-            </div>
-          )}
           {hasDistributions && (
             <>
               <PortfolioDistributions
@@ -581,8 +558,7 @@ function Board({
               </SortableDataTable>
             </div>
             <p className="mt-3 text-sm text-slate-600">
-              Refresh Board reloads the latest saved balances for the displayed
-              portfolios.{needsFx && " It also checks the USD/INR rate."}
+              Refresh Board updates balances from the enabled portfolios.{needsFx && " It also checks the USD/INR rate."}
               {sources.includes("bullpen") &&
                 " Bullpen requests a fresh wallet read."}{" "}
               Each amount shows its capture time.

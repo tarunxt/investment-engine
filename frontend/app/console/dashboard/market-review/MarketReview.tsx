@@ -55,12 +55,15 @@ const dateFormat = new Intl.DateTimeFormat("en-CA", {
   day: "2-digit",
 });
 const istToday = () => dateFormat.format(new Date());
-const stamp = (value: string) =>
-  new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value)) + " IST";
+function cutoffLabel(value: string) {
+  const at = new Date(value);
+  const options = {timeZone: "Asia/Kolkata"} as const;
+  const weekday = at.toLocaleDateString("en-GB", {...options, weekday: "long"});
+  const day = at.toLocaleDateString("en-GB", {...options, day: "numeric", month: "short"});
+  const year = at.toLocaleDateString("en-GB", {...options, year: "numeric"});
+  const time = at.toLocaleTimeString("en-US", {...options, hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true});
+  return `${weekday}, ${day}, ${year} | ${time}`;
+}
 const dayLabel = (value: string) =>
   new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
@@ -234,10 +237,6 @@ function Report({ data }: { data: Detail }) {
             <strong>{levels.find((r) => r.cells[0] === name)?.cells[1]}</strong>
           </div>
         ))}
-      </div>
-      <div className={styles.meta}>
-        Edition {dayLabel(e.date)} · Cutoff {stamp(e.cutoff)} · Cash session{" "}
-        {dayLabel(e.session)} · Published {stamp(data.published_at)}
       </div>
       <div className={styles.controls} aria-label="Report layout">
         {["Charts", "Tables", "Events"].map((x) => (
@@ -471,6 +470,7 @@ export default function MarketReview() {
             : day === today
               ? "Today’s Market Review"
               : "Archived market review"}
+          {!history && detail?.edition.date === day && ` (${cutoffLabel(detail.edition.cutoff)})`}
         </h2>
         <div className={styles.controls}>
           <button onClick={() => choose(today)}>Today</button>
