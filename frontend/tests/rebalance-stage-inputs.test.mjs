@@ -299,8 +299,12 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     swingPrompts: { indmoneyUs: "INDmoney Swing fixture" },
     runSpendLimit: "", analysisOnlyRuns: { indmoneyUs: false }, setAnalysisOnlyRuns: noop,
     specificMode: { indmoneyUs: true }, selectedStages: { indmoneyUs: new Set(stages) }, selectedInputs,
-    isWorkflowExecutingRef: { current: false }, activeExecutionRefsRef: { current: [] },
-    activeAutoRebalanceMetadataRef: { current: {} }, cancelRequestedRef, pauseRequestedRef: { current: false },
+    latestIndiaWorkflow:null,latestUsWorkflow:null,runningPortfolios:{},
+    claimIndmoneyCoordinator:async()=>()=>{},
+    workflowExecution:{current:{indmoneyUs:{executing:false,paused:false,jobs:[],
+      get cancelled(){return cancelRequestedRef.current;},set cancelled(value){cancelRequestedRef.current=value;},
+    }}},
+    activeAutoRebalanceMetadataRef: { current: {} },
     auditSessionsRef: { current: {} }, setAuditStates: noop, setCompletionEmailWarnings: noop,
     // Persistence behavior is exercised by auto-rebalance-audit-persistence;
     // this harness isolates the existing source-selection/model-call contract.

@@ -73,13 +73,13 @@ test("auto-rebalance shows the next stage before slow dashboard refresh work", (
 });
 
 test("auto-rebalance does not clear local run controls during stage handoffs", () => {
-  assert.match(source, /const isWorkflowExecutingRef = useRef\(false\);/);
+  assert.match(source, /const execution = workflowExecution.current\[runningPortfolio\];/);
   assert.match(
     source,
-    /if \(isWorkflowExecutingRef\.current\) return;[\s\S]*?const runningEntries = STAGE_ORDER\.flatMap/,
+    /if \(execution.executing \|\| !usHistoryReady \|\| !restoredUsCoordinatorReady\) return;[\s\S]*?const runningEntries = STAGE_ORDER\.flatMap/,
   );
-  assert.match(source, /isWorkflowExecutingRef\.current = true;/);
-  assert.match(source, /isWorkflowExecutingRef\.current = false;/);
+  assert.match(source, /execution.executing = true;/);
+  assert.match(source, /execution.executing = false;/);
 });
 
 test("a real stage failure is persisted and never feeds stale output to later stages", () => {

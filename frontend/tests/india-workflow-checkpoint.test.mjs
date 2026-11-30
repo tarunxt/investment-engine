@@ -28,6 +28,11 @@ test("a reload keeps the original stage plan, releases the coordinator lock and 
         stages:["sync","swing","actionables"], swingRunId:72, publishedRevision:81});
     });
     assert.equal(await other.evaluate(async () => await checkpoint.claimIndiaCoordinator(9) === null), true);
+    assert.equal(await other.evaluate(async () => {
+      window.releaseUs = await checkpoint.claimIndmoneyCoordinator(9);
+      return typeof window.releaseUs;
+    }), "function");
+    assert.equal(await page.evaluate(async () => await checkpoint.claimIndmoneyCoordinator(9) === null), true);
     await page.reload();
     const result = await page.evaluate(async () => {
       const plan = checkpoint.readIndiaCheckpoint(9);

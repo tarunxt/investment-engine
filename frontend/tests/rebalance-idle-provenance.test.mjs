@@ -24,7 +24,7 @@ async function hydrate({ runs = [], histories = [], usHistories = [], initial, h
   const context = {
     scorecardApi: () => ({ coverage: async () => ({ cards: {} }) }),
     setIndiaHistoryReady: () => {}, setLatestIndiaWorkflow: () => {}, setUsHistoryReady: () => {}, setLatestUsWorkflow: () => {}, setSavedRunCosts: () => {}, setWorkflowHistoryError: onError, normalizeError: error => error.message,
-    runningPortfolio, isWorkflowExecutingRef: {current: executing},
+    runningPortfolios:{[runningPortfolio]:true}, workflowExecution:{current:{zerodha:{executing},indmoneyUs:{executing:false}}},
     runtimeOwner: {}, isCurrentWorkflowOwner: () => true, savedStageReadGeneration: generation,
     apiService, fetchDashboardRecentFullRuns: async () => runs, useCallback: fn => fn, usdInrRate: 1,
     getLatestStageRun: (rows, stage, market) => rows.find(row => row.stage === stage && row.market === market),

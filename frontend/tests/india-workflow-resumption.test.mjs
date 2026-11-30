@@ -34,15 +34,15 @@ test("refresh resumes the reserved sequence through Final after Pause is release
     },
   };
   const context = {
-    WORKFLOW_COMPLETION_RESET_DELAY_MS:0, useCallback:fn=>fn, runtimeOwner:{id:9}, isCurrentWorkflowOwner:()=>true, isWorkflowExecutingRef:ref(false),
+    WORKFLOW_COMPLETION_RESET_DELAY_MS:0, useCallback:fn=>fn, runtimeOwner:{id:9}, isCurrentWorkflowOwner:()=>true, latestIndiaWorkflow:null,latestUsWorkflow:null,runningPortfolios:{},workflowExecution:ref({zerodha:{executing:false,paused:false,cancelled:false,jobs:[]}}),
     runSpendLimit:"",parseWorkflowSpendLimit:()=>undefined, specificMode:{zerodha:true}, cards:["technical"],
     indiaBoard:board, excludedExtras:{zerodha:[]}, additionalBoardCards:()=>[], isCard:key=>key==="technical",
     STAGE_ORDER:stageOrder, window:{dispatchEvent:noop,setTimeout:noop}, claimIndiaCoordinator:async()=>()=>events.push("released"),
     setPreflightPortfolio:noop,setPreflightErrors:noop,boardApi:()=>({read:async()=>board}),apiService:{
       post:async (_url,body) => {assert.deepEqual(body.screen_ids,["bottom"]);return {bottom:{status:"completed"}};},
     }, pairPlanningBudget:"", collectPreflightErrors:async checks=>{for(const check of checks) await check.run();return [];},
-    requireWorkflowOwner:noop, setRunningPortfolio:noop,resetPortfolio:noop,activeExecutionRefsRef:ref([]),
-    cancelRequestedRef:ref(false),pauseRequestedRef:ref(false),setWorkflowPaused:noop,updateStage:noop,
+    requireWorkflowOwner:noop, setRunningPortfolio:noop,resetPortfolio:noop,
+    setWorkflowPaused:noop,updateStage:noop,
     assertAutoRebalanceRunMetadata:noop,saveIndiaCheckpoint:noop,getAuditSession:()=>({verifyCompletion:async()=>true,drain:async()=>{}}),
     setAuditStates:noop,setCompletionEmailWarnings:noop,activeAutoRebalanceMetadataRef:ref({}),setActiveAutoRebalanceMetadata:noop,setCustomStatus:noop,
     workflowControlKey:()=>"",localStorage:{getItem:()=>signal},sleep:async()=>{assert.deepEqual(events,[]);events.push("paused");signal="resume";},

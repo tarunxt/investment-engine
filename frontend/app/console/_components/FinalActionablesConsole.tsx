@@ -1,4 +1,5 @@
 "use client";
+import { readWorkflowSnapshot } from "@/lib/workflowCompatibility";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { BasketResizeHandles } from "@/components/BasketResizeHandles";
 import { parseActionLabel } from '@/lib/actionColorScheme';
@@ -998,8 +999,6 @@ export const DEFAULT_SCORE_MATRIX_FORMULA_CONFIG: ScoreMatrixFormulaConfig = {
 
 const SCORE_MATRIX_FORMULA_CONFIG_STORAGE_KEY = "investment-engine:final-actionables:score-matrix-formula-config:v1";
 
-const DASHBOARD_WORKFLOW_STORAGE_KEY = "investment-engine:rebalance-workflow-state:v1";
-
 type DashboardActionablesRefreshDetail = {
   market?: SwingTradeMarket;
   completedAt?: string | null;
@@ -1008,14 +1007,14 @@ type DashboardActionablesRefreshDetail = {
 function readDashboardActionablesCompletedAt(market: SwingTradeMarket) {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(DASHBOARD_WORKFLOW_STORAGE_KEY);
+    const portfolio = market === "us" ? "indmoneyUs" : "zerodha";
+    const raw = readWorkflowSnapshot(window.localStorage, portfolio);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as {
       states?: Partial<Record<"zerodha" | "indmoneyUs", {
         actionables?: { completedAt?: string | null; endedAt?: string | null };
       }>>;
     };
-    const portfolio = market === "us" ? "indmoneyUs" : "zerodha";
     const actionables = parsed.states?.[portfolio]?.actionables;
     return actionables?.completedAt ?? actionables?.endedAt ?? null;
   } catch {

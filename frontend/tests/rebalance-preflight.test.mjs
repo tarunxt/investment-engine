@@ -51,7 +51,7 @@ test('Run checks and handles errors before resetting stages or reserving a workf
   assert.match(run.slice(0, checked), /unavailable selected models/);
   assert.match(run.slice(0, checked), /read\(id\)/);
   assert.match(source, /Pre-run checks found issues/);
-  assert.match(source, /preflightPortfolio === section.portfolio \? "Checking…"/);
+  assert.match(source, /preflightPortfolios\[portfolio\] \? "Checking…"/);
 });
 
 test('a blank budget remains optional and zero explicitly requests free work', () => {
