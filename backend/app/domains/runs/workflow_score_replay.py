@@ -9,16 +9,16 @@ from app.domains.scorecards.scoring import ACTION_SCORES, R_WEIGHTS, T_WEIGHTS, 
 Stage = storage.Stage
 
 
-async def active_policy(db, owner):
-    current = await board.read_board(db, owner)
+async def active_policy(db, owner, portfolio="india"):
+    current = await board.read_board(db, owner, portfolio)
     policy = await db.scalar(select(Stage.summary_json["result"]["policy"]).join(storage.Workflow).where(
-        storage.Workflow.user_id == owner, storage.Workflow.portfolio == "india", storage.of_kind("final")
+        storage.Workflow.user_id == owner, storage.Workflow.portfolio == portfolio, storage.of_kind("final")
     ).order_by(Stage.id.desc()).limit(1)) or {}
     name = current.get("investor_profile")
     weights = current["weights"]
     if not name and not current.get("manual_weights"):
-        name = "Moderately aggressive / 3–6 months"
-        weights = investor_profiles.remaining_weights(investor_profiles.PRESETS[name], current.get("removed", ()))
+        name = board.DEFAULT_PROFILE
+        weights = investor_profiles.remaining_weights(investor_profiles.PRESETS[name], board.excluded_profile_cards(portfolio, current.get("removed", ())))
     return dict(weights={**dict.fromkeys(investor_profiles.CORE, 0), **weights}, factors=policy.get("factors") or {},
                 actions=policy.get("actions") or ACTION_SCORES, investor_profile=name, formula_version=investor_profiles.VERSION)
 
@@ -42,7 +42,7 @@ def load_inputs(session, publications, listing=None):
             for i, w, rev, card, records, method, mode in session.execute(query) if isinstance(records, list)}
 
 
-def replay(rows, current, workflow, revision, pins, inputs, recorded_policy=None):
+def replay(rows, current, workflow, revision, pins, inputs, recorded_policy=None, portfolio="india"):
     outputs = {card: inputs[workflow, revision, card, i] for card, i in (pins or {}).items()
                if (workflow, revision, card, i) in inputs}
     # Older publications can contain a complete card score without its attempt.
@@ -58,11 +58,11 @@ def replay(rows, current, workflow, revision, pins, inputs, recorded_policy=None
         if saved and not current["factors"].get(card):
             outputs[card] = {"rows": saved}
     tables = {card: {r["listing"]: r for r in output["rows"]} for card, output in outputs.items()}
-    return [dict(listing=r["listing"], **score_listing(r["listing"], "india", tables, outputs, current)[0])
+    return [dict(listing=r["listing"], **score_listing(r["listing"], portfolio, tables, outputs, current)[0])
             for r in rows or [] if isinstance(r, dict) and isinstance(r.get("listing"), str)]
 
 
-def replay_signed(listing, detail, current):
+def replay_signed(listing, detail, current, portfolio="india"):
     """Map saved signed rationale and candle inputs into their corresponding cards."""
     signed = {t["name"]: number(t["score"], -3, 3) for t in detail["terms"]}
     reb = {k: favorable(signed.get(k)) for k in R_WEIGHTS}
@@ -76,4 +76,4 @@ def replay_signed(listing, detail, current):
         outputs[card] = {"rows": [dict(listing=listing, score=score, terms=terms,
                                        coverage="Complete" if divisor == sum(weights.values()) else "Partial")]}
     tables = {card: {listing: output["rows"][0]} for card, output in outputs.items()}
-    return dict(listing=listing, **score_listing(listing, "india", tables, outputs, current)[0])
+    return dict(listing=listing, **score_listing(listing, portfolio, tables, outputs, current)[0])

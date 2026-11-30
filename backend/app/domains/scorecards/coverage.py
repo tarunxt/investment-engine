@@ -107,7 +107,7 @@ async def available(db, owner, portfolio, sequence):
     else:
         projections=[rows_expr]
     items = (await db.execute(scoped(Stage.id,Stage.run_id,data["card"].as_string(),data["result"]["scoring_version"].as_integer(),data["result"]["pair_counts"],data["result"]["technical_counts"],data["result"]["technical_bullish"].as_integer(),data["result"]["status"].as_string(),data["result"]["threat_diagnostics"],data["result"]["jobs"].as_integer(),*projections)
-             .where(storage.of_kind("attempt",rev),data["card"].as_string().in_(["technical","pairwise","threats"] if portfolio=="india" else ["technical","pairwise"]))
+             .where(storage.of_kind("attempt",rev),data["card"].as_string().in_(["technical","pairwise","threats"]))
              .order_by(Stage.id.desc()))).all()
     cards = {}
     ranks={}
@@ -177,23 +177,22 @@ async def available(db, owner, portfolio, sequence):
         if packet.get("packets"):
             pair["pair_counts"]=summarize(result["rows"],packet["packets"],"full",calls=result["jobs"],errors=len(result.get("errors",[])))
     out={"revision_id":rev,"listing_count":listing_count,"cards":cards}
-    if portfolio=="india":
-        rebalance, final_summary = await rebalance_summary(db,scoped,rev,postgres,owner,portfolio)
-        if rebalance:
-            cards["rebalance"]=rebalance
-        if final_summary:
-            if pair and final and final[0]==final_summary["id"] and (used:=(final[1] or {}).get("pairwise")):
-                used_counts=await db.scalar(scoped(data["result"]["pair_counts"]).where(Stage.id==used,storage.of_kind("attempt",rev)))
-                if used_counts:
-                    final_summary["pairwise"]={"used":used,"judged":used_counts["judged"],"expected":used_counts["expected"]}
-                    available_counts=pair.get("pair_counts") or {}
-                    if (pair["output_id"]!=used and available_counts.get("mode")=="full" and pair["expected"] and
-                            pair["covered"]==pair["expected"] and not available_counts.get("errors")):
-                        final_summary["pairwise"]["completed_output"]=pair["output_id"]
-            for card, contribution in final_summary.get("contributors", {}).items():
-                if card in cards and cards[card]["output_id"] == contribution["output_id"]:
-                    cards[card]["used_listings"] = contribution["listings"]
-            out["final_summary"]=final_summary
+    rebalance, final_summary = await rebalance_summary(db,scoped,rev,postgres,owner,portfolio)
+    if rebalance:
+        cards["rebalance"]=rebalance
+    if final_summary:
+        if pair and final and final[0]==final_summary["id"] and (used:=(final[1] or {}).get("pairwise")):
+            used_counts=await db.scalar(scoped(data["result"]["pair_counts"]).where(Stage.id==used,storage.of_kind("attempt",rev)))
+            if used_counts:
+                final_summary["pairwise"]={"used":used,"judged":used_counts["judged"],"expected":used_counts["expected"]}
+                available_counts=pair.get("pair_counts") or {}
+                if (pair["output_id"]!=used and available_counts.get("mode")=="full" and pair["expected"] and
+                        pair["covered"]==pair["expected"] and not available_counts.get("errors")):
+                    final_summary["pairwise"]["completed_output"]=pair["output_id"]
+        for card, contribution in final_summary.get("contributors", {}).items():
+            if card in cards and cards[card]["output_id"] == contribution["output_id"]:
+                cards[card]["used_listings"] = contribution["listings"]
+        out["final_summary"]=final_summary
     return out
 
 

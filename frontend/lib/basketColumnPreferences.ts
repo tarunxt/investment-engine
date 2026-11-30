@@ -25,7 +25,7 @@ export function normalizeBasketColumnLayout(value: unknown): BasketColumnLayout 
   }
   return { hidden: labels(raw.hidden), order: labels(raw.order), names };
 }
-export function readBasketColumnLayout(scope: string): BasketColumnLayout {
+export function readBasketColumnLayout(scope: string, defaults = emptyBasketColumnLayout()): BasketColumnLayout {
   const key = 'credx:basket-layout:v2:' + scope;
   for (const store of ['localStorage', 'sessionStorage'] as const) {
     try {
@@ -37,7 +37,7 @@ export function readBasketColumnLayout(scope: string): BasketColumnLayout {
     } catch { /* Try the next available store. */ }
   }
   const hidden = readBasketColumnPreferences(scope);
-  const layout = { ...emptyBasketColumnLayout(), hidden };
+  const layout = hidden.length ? { ...emptyBasketColumnLayout(), hidden } : defaults;
   if (hidden.length) writeBasketColumnLayout(scope, layout);
   return layout;
 }

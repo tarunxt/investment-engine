@@ -21,7 +21,7 @@ export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStock
 export const stockIdentity = (symbol: string, exchange: string) => `${exchange.toUpperCase()}:${symbol.toUpperCase()}`;
 export function workflowFinalMean(history: BasketScoreHistory, symbol: string, exchange: string) {
   const start = Date.parse(history.window_start), end = Date.parse(history.as_of);
-  const rows = (history.basis === 'workflow_final' && history.market === 'india' ? history.workflow_finals ?? [] : []).filter((row): row is WorkflowFinalObservation & {score:number} =>
+  const rows = (history.basis === 'workflow_final' ? history.workflow_finals ?? [] : []).filter((row): row is WorkflowFinalObservation & {score:number} =>
     row.symbol === symbol && row.exchange === exchange && Number.isSafeInteger(row.sequence) && row.sequence > 0 &&
     typeof row.score === "number" && Number.isFinite(row.score) && row.score >= 0 && row.score <= 100 &&
     Date.parse(row.covered_at) > start && Date.parse(row.covered_at) <= end);
@@ -255,6 +255,18 @@ export function indmoneyActionSizing(targetWeight: number | null, totalAssets: n
   const amount = targetAmount !== null && valid(invested) && invested >= 0 && valid(targetAmount - invested) ? targetAmount - invested : null;
   const stocks = amount !== null && price !== null && valid(amount / price) ? amount / price : null;
   return { targetAmount, targetStocks: targetAmount !== null && price !== null && valid(targetAmount / price) ? targetAmount / price : null, amount, stocks, price };
+}
+
+/** Size the US workflow draft from actual held shares at the same quote as the target. */
+export function indmoneyPositionSizing(targetWeight: number | null, totalAssets: number | null, held: number | null, vendorLtp: number | null, weightDifference: number | null) {
+  const { targetAmount, targetStocks: quotedTarget, price } = indmoneyActionSizing(targetWeight, totalAssets, null, vendorLtp);
+  const targetStocks = targetAmount === 0 ? 0 : quotedTarget;
+  const raw = targetStocks !== null && held !== null && Number.isFinite(held) && held >= 0 ? targetStocks - held : null;
+  const stocks = raw !== null && Math.abs(raw) < 1e-10 ? 0 : raw;
+  const difference = stocks !== null && weightDifference !== null && Math.sign(stocks) !== Math.sign(weightDifference);
+  const directionConflict = Boolean(difference && stocks !== 0);
+  const amount = stocks === 0 ? 0 : stocks !== null && price !== null ? stocks * price : null;
+  return { targetAmount, targetStocks, stocks, amount, price, directionConflict };
 }
 
 /** A pasted holding has no venue. Attach it only to a unique explicit US listing in the basket. */

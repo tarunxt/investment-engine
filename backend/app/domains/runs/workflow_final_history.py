@@ -1,4 +1,4 @@
-"""Read a user's published Zerodha finals, once per workflow and exact listing."""
+"""Read a user's published finals, once per workflow and exact listing."""
 from datetime import datetime, timezone
 import math
 
@@ -7,6 +7,8 @@ from sqlalchemy import DateTime, func, literal, select, union_all
 from app.domains.scorecards.storage import of_kind
 from .workflow_score_replay import load_inputs, replay, replay_signed
 from .models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+
+US_VENUES = frozenset({"NASDAQ", "NYSE", "NYSEARCA", "NYSEAMERICAN"})
 
 
 def numeric(value):
@@ -34,7 +36,7 @@ def frozen_entries(record):
                                mode_action=inputs.get("modeAction"), pairwise=item.get("pairwise"), threat=item.get("stock_threat"))
 
 
-def entries(kind, rows, policy, status, original, corrected, end, current=None):
+def entries(kind, rows, policy, status, original, corrected, end, current=None, portfolio="india"):
     if kind == "independent":
         weights = (policy or {}).get("weights", {})
         for row in rows or []:
@@ -63,12 +65,12 @@ def entries(kind, rows, policy, status, original, corrected, end, current=None):
             if current is None:
                 yield listing, score, detail
             else:
-                row = replay_signed(listing, detail, current)
+                row = replay_signed(listing, detail, current, portfolio)
                 yield from entries("independent", [row], current, status, None, None, end)
 
 
-def candidates(session, user_id, start, end):
-    owner = (Workflow.user_id == user_id, Workflow.portfolio == "india")
+def candidates(session, user_id, start, end, portfolio="india"):
+    owner = (Workflow.user_id == user_id, Workflow.portfolio == portfolio)
     latest = select(func.max(Stage.id).label("id"), Stage.workflow_id).join(Workflow).where(
         *owner, of_kind("final"), Stage.status == "completed", Stage.created_at <= end.replace(tzinfo=None))
     # Use naive UTC for both arms of the UNION. PostgreSQL would otherwise
@@ -86,7 +88,7 @@ def candidates(session, user_id, start, end):
     return union_all(independent, legacy.where(Stage.workflow_id.not_in(select(newest.c.workflow_id)))).subquery()
 
 
-def observations(session, refs, symbols, end, current=None):
+def observations(session, refs, symbols, end, current=None, portfolio="india"):
     ids = [ref.id for ref in refs]
     result = Stage.summary_json["result"]
     payloads = {r.id: r for r in session.execute(select(
@@ -96,13 +98,13 @@ def observations(session, refs, symbols, end, current=None):
     for ref in refs:
         _, workflow, revision, pins, rows, policy, status, original, corrected = payloads[ref.id]
         if current and ref.kind == "independent":
-            rows = replay(rows, current, workflow, revision, pins, inputs, policy)
+            rows = replay(rows, current, workflow, revision, pins, inputs, policy, portfolio)
         found = {}
-        for listing, score, details in entries(ref.kind, rows, policy, status, original, corrected, end, current):
+        for listing, score, details in entries(ref.kind, rows, policy, status, original, corrected, end, current, portfolio):
             if not isinstance(listing, str) or ":" not in listing:
                 continue
             exchange, symbol = listing.upper().split(":", 1)
-            if exchange in {"NSE", "BSE"} and symbol in symbols:
+            if exchange in ({"NSE", "BSE"} if portfolio == "india" else US_VENUES) and symbol in symbols:
                 key = (exchange, symbol)
                 found[key] = None if key in found else (score, details)
         when = ref.stamp if ref.stamp.tzinfo else ref.stamp.replace(tzinfo=timezone.utc)
@@ -112,25 +114,25 @@ def observations(session, refs, symbols, end, current=None):
                            score=entry[0], calculation=entry[1])
 
 
-def workflow_final_history(session, user_id, symbols, start, end, current=None):
-    source = candidates(session, user_id, start, end)
+def workflow_final_history(session, user_id, symbols, start, end, current=None, portfolio="india"):
+    source = candidates(session, user_id, start, end, portfolio)
     refs = session.execute(select(source).limit(2001)).all()
     if len(refs) > 2000 or any(sum(r.kind == kind for r in refs) > 1000 for kind in ("independent", "legacy")):
         return [], True
-    rows = [row for i in range(0, len(refs), 32) for row in observations(session, refs[i:i+32], symbols, end, current)]
+    rows = [row for i in range(0, len(refs), 32) for row in observations(session, refs[i:i+32], symbols, end, current, portfolio)]
     return sorted(rows, key=lambda r: (r["covered_at"], r["sequence"], r["exchange"], r["symbol"])), False
 
 
-def older_workflow_scores(session, user_id, symbol, exchange, before, as_of, current=None):
+def older_workflow_scores(session, user_id, symbol, exchange, before, as_of, current=None, portfolio="india"):
     if not before.tzinfo or not as_of.tzinfo or before >= as_of or as_of > datetime.now(timezone.utc):
         raise ValueError("Choose a valid historical window with offset-aware timestamps")
-    source = candidates(session, user_id, None, as_of.astimezone(timezone.utc))
+    source = candidates(session, user_id, None, as_of.astimezone(timezone.utc), portfolio)
     # Only metadata is sorted. Load immutable documents in small batches and stop at 20 exact matches.
     query = select(source).where(source.c.stamp <= before.astimezone(timezone.utc).replace(tzinfo=None)).order_by(
         source.c.stamp.desc(), source.c.sequence.desc(), source.c.id.desc())
     rows = []
     for refs in session.execute(query.execution_options(yield_per=32)).partitions(32):
-        rows.extend(r for r in observations(session, refs, {symbol}, as_of, current) if r["exchange"] == exchange)
+        rows.extend(r for r in observations(session, refs, {symbol}, as_of, current, portfolio) if r["exchange"] == exchange)
         if len(rows) >= 20:
             break
     return rows[:20]

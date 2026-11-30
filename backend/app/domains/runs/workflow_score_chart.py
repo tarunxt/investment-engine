@@ -22,9 +22,9 @@ def chart_start(end, period):
     return end.replace(year=year, month=month + 1, day=min(end.day, monthrange(year, month + 1)[1]))
 
 
-def chart_scores(session, owner, symbol, exchange, start, end, current=None):
+def chart_scores(session, owner, symbol, exchange, start, end, current=None, portfolio="india"):
     listing = f"{exchange}:{symbol}"
-    source = candidates(session, owner, start - timedelta(microseconds=1), end)
+    source = candidates(session, owner, start - timedelta(microseconds=1), end, portfolio)
     result = Stage.summary_json["result"]
     original, corrected = Stage.summary_json["frozen_final"], Stage.summary_json["corrected_final_v2"]
     rows = result["rows"]
@@ -53,8 +53,8 @@ def chart_scores(session, owner, symbol, exchange, start, end, current=None):
         inputs = load_inputs(session, [r[3:6] for r in batch], listing) if current else {}
         for sequence, stamp, kind, workflow, revision, pins, status, independent, policy, orig, corr in batch:
             if current and kind == "independent":
-                independent = replay(independent, current, workflow, revision, pins, inputs, policy)
-            scores = [(score, detail) for key, score, detail in entries(kind, independent, policy, status, orig, corr, end, current)
+                independent = replay(independent, current, workflow, revision, pins, inputs, policy, portfolio)
+            scores = [(score, detail) for key, score, detail in entries(kind, independent, policy, status, orig, corr, end, current, portfolio)
                       if isinstance(key, str) and key.upper() == listing]
             if len(scores) == 1 and numeric(scores[0][0]) and 0 <= scores[0][0] <= 100:
                 points.append(dict(sequence=sequence, covered_at=stamp.replace(tzinfo=timezone.utc).isoformat(), score=scores[0][0],
@@ -62,13 +62,15 @@ def chart_scores(session, owner, symbol, exchange, start, end, current=None):
     return points
 
 
-def workflow_chart(session, owner, symbol, exchange, period, as_of, peer_listings=(), current=None):
+def workflow_chart(session, owner, symbol, exchange, period, as_of, peer_listings=(), current=None, portfolio="india"):
     if not as_of.tzinfo or as_of > datetime.now(timezone.utc) + timedelta(minutes=1):
         raise ValueError("A valid offset-aware chart timestamp is required")
     end = as_of.astimezone(timezone.utc)
     first = chart_start(end.astimezone(IST).date(), period)
     start = datetime.combine(first, time.min, IST).astimezone(timezone.utc)
-    points = chart_scores(session, owner, symbol, exchange, start, end, current)
+    points = chart_scores(session, owner, symbol, exchange, start, end, current, portfolio)
+    if portfolio == "indmoney_us":
+        return dict(start=first.isoformat(), end=end.astimezone(IST).date().isoformat(), scores=points, purchases=[])
     listings = {f"{exchange}:{symbol}", *peer_listings}
     purchases = []
     snapshots = select(Snapshot.snapshot_date, Snapshot.day_positions, Snapshot.captured_at).where(

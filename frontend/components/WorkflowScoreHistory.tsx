@@ -51,11 +51,11 @@ function ChartRange({asOf,symbol,exchange,peers}: {asOf:string;symbol:string;exc
       <option value="5d">5 days</option><option value="1m">1 month</option><option value="3m">3 months</option>
       <option value="6m">6 months</option><option value="1y">1 year</option>
     </select></label></div>
-    {current?.data ? <WorkflowScorePlot data={current.data}/> : current?.error ? <p role="alert">{current.error} <button className={link} onClick={()=>{setResult(undefined);setRetry(v=>v+1);}}>Retry chart</button></p> : <p role="status">Loading chart…</p>}
+    {current?.data ? <WorkflowScorePlot data={current.data} showPurchases={exchange === "NSE" || exchange === "BSE"}/> : current?.error ? <p role="alert">{current.error} <button className={link} onClick={()=>{setResult(undefined);setRetry(v=>v+1);}}>Retry chart</button></p> : <p role="status">Loading chart…</p>}
   </figure>;
 }
 
-export function WorkflowScorePlot({data}: {data: ChartData}) {
+export function WorkflowScorePlot({data, showPurchases=true}: {data: ChartData; showPurchases?:boolean}) {
   const [hover,setHover] = useState<string|null>(null);
   const [pinned,setPinned] = useState<string|null>(null);
   const rows = data.scores, last=dayIST(Date.parse(data.end)), first=dayIST(Date.parse(data.start));
@@ -122,7 +122,7 @@ export function WorkflowScorePlot({data}: {data: ChartData}) {
         {p.captured_at && <p>Snapshot recorded {workflowStamp(p.captured_at)}</p>}</section>)}
     </aside>}
     {!rows.length && <p>No saved scores in this range.</p>}
-    <small><span className="text-blue-600">★</span> Delivery buys recorded in saved Kite day positions</small>
+    {showPurchases && <small><span className="text-blue-600">★</span> Delivery buys recorded in saved Kite day positions</small>}
   </div>;
 }
 

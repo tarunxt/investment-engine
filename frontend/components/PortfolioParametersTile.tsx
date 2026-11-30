@@ -5,7 +5,7 @@ import { DEFAULT_MAXIMUM_STOCKS, parseMaximumStocks, defaultPortfolioParameters,
 
 import type { DisplayParameters } from "@/lib/basketDisplayCalculations";
 
-type Props = { valuationNote?: string; onDisplayParametersChange?: (value: DisplayParameters) => void; currency: "INR" | "USD"; portfolioValue: number | null; availableMargin: number | null; totalAssets: number | null; capturedAt: string | null };
+type Props = { inline?: boolean; valuationNote?: string; onDisplayParametersChange?: (value: DisplayParameters) => void; currency: "INR" | "USD"; portfolioValue: number | null; availableMargin: number | null; totalAssets: number | null; capturedAt: string | null };
 const labels: Record<PortfolioParameterKey, string> = { cash: "Min Cash in Portfolio", max: "Max Weight per Stock", normalised: "Normalised Max Weight per Stock" };
 export function PortfolioParametersTile(props: Props) {
   const [open, setOpen] = useState(false);
@@ -44,7 +44,7 @@ export function PortfolioParametersTile(props: Props) {
         return <div key={key}><label htmlFor={`${prefix}-${key}`} className="font-semibold">{labels[key]}</label><div className="mt-1 flex overflow-hidden rounded-lg border border-slate-300"><input id={`${prefix}-${key}`} type="number" inputMode="decimal" min="0" max="100" step="0.01" value={draft?.key === key ? draft.value : display.text} aria-describedby="portfolio-parameter-formula" aria-invalid={Boolean(error && draft?.key === key)} className="min-w-0 flex-1 appearance-textfield px-3 py-2 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" onBlur={() => { if (!error) setDraft(null); }} onChange={event => { const value = event.target.value; setDraft({ key, value }); const result = editPortfolioParameter(parameters, key, value); if (result.state) { setParameters(result.state); setError(null); } else setError(result.error); }} /><span className="self-center px-2">%</span><div className="flex flex-col border-l"><button type="button" aria-label={`Increase ${labels[key]}`} className="px-3" onClick={() => commit(stepPortfolioParameter(parameters, key, 1))}>▲</button><button type="button" aria-label={`Decrease ${labels[key]}`} className="px-3" onClick={() => commit(stepPortfolioParameter(parameters, key, -1))}>▼</button></div></div>{display.rounded ? <p className="mt-1 text-xs text-slate-500">Shown rounded; the full calculated value is retained.</p> : null}</div>;
         };
   return <>
-    {props.currency === "INR" ? <section className="min-w-0 rounded-2xl border border-violet-200 bg-violet-50 p-4">
+    {props.currency === "INR" || props.inline ? <section className="min-w-0 rounded-2xl border border-violet-200 bg-violet-50 p-4">
       <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" className="text-xs font-bold uppercase tracking-wide text-violet-800 underline">Portfolio Parameters</button>
       <div className="mt-2 grid gap-2 text-sm [&>div]:mt-0 [&_input]:py-1 [&_button]:leading-4 md:[&_label]:min-w-0 md:[&>div]:grid md:[&>div]:grid-cols-2 md:[&>div]:items-center md:[&>div]:gap-x-2">
         {stocksInput("basket-maximum-stocks")}

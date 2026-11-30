@@ -3,23 +3,25 @@
 import { useEffect, useState } from "react";
 import { scorecardApi, type CardFinal } from "@/lib/independentScorecards";
 import type { apiService } from "@/services/api";
+import type { AutoRebalancePortfolioKey } from "@/types/api";
 
-export function PublishedStockFlow({ client, sequence, finalId }: {
+export function PublishedStockFlow({ client, sequence, finalId, portfolio="india" }: {
   client: Pick<typeof apiService, "get" | "post">;
   sequence: number;
   finalId: number;
+  portfolio?: AutoRebalancePortfolioKey;
 }) {
   const [final, setFinal] = useState<CardFinal | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     let current = true;
-    scorecardApi(client, "india").final(finalId).then(result => {
+    scorecardApi(client, portfolio).final(finalId).then(result => {
       if (!current) return;
       if (result.sequence !== sequence || result.id !== finalId) throw new Error("The saved Final belongs to another workflow.");
       setFinal(result);
     }).catch(reason => { if (current) setError(reason instanceof Error ? reason.message : "Could not load the saved Final."); });
     return () => { current = false; };
-  }, [client, sequence, finalId]);
+  }, [client, sequence, finalId, portfolio]);
   if (error) return <p role="alert">{error}</p>;
   if (!final) return <p role="status">Loading Final #{finalId}…</p>;
   const cards = Object.keys(final.attempts) as (keyof CardFinal["attempts"])[];

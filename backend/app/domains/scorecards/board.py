@@ -17,6 +17,7 @@ from .final import DEFAULT_WEIGHTS
 from .prompts import CARDS
 
 ACTION = "scorecards.board_saved"
+DEFAULT_PROFILE = "Moderately aggressive / 3–6 months"
 CustomKey = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
 CardId = Literal["rebalance", "technical", "threats", "pairwise", "bottom"] | CustomKey
 Source = Literal["listings", "positions", "swing"]
@@ -30,6 +31,9 @@ INTRO = {
     "threats": ("Threats", "Checks eight risk categories against dated evidence and scores supported exposures."),
     "pairwise": ("Pairwise", "Compares contenders head to head and ranks listings using evidence-backed judgments."),
 }
+
+def excluded_profile_cards(portfolio, removed=()):
+    return set(removed) | ({"bottom"} if portfolio == "indmoney_us" else set())
 
 
 class Definition(BaseModel):
@@ -82,6 +86,12 @@ async def read_board(db, owner, portfolio="india"):
         ActivityLog.resource_type == portfolio).order_by(ActivityLog.id.desc()).limit(1))).first()
     if entry:
         return {"version": entry.id, **json.loads(entry.details)}
+    if portfolio == "indmoney_us":
+        return {
+            "version": 0, "enabled": list(CARDS), "custom": [],
+            "investor_profile": DEFAULT_PROFILE,
+            "weights": remaining_weights(PRESETS[DEFAULT_PROFILE], excluded_profile_cards(portfolio)),
+        }
     # Legacy Stage 3 always displayed all four cards. A previous final or Stage 3 execution
     # identifies a legacy board, including a board whose first run was only partial.
     stage = storage.Stage
@@ -135,7 +145,7 @@ class PackageEdit(BaseModel):
     original: Label | None = None
 
 
-def edit_packages(packages, edit, profile, weights):
+def edit_packages(packages, edit, profile, weights, portfolio="india"):
     packages = dict(packages)
     if edit.operation != "create":
         original = CUSTOM_PREFIX + (edit.original or "")
@@ -150,22 +160,24 @@ def edit_packages(packages, edit, profile, weights):
             raise HTTPException(422, "Enter a single-line profile name of up to 80 characters.")
         if any(key.casefold() == profile.casefold() for key in packages):
             raise HTTPException(409, "A profile with that name already exists.")
-        if sum(weights.get(k, 0) for k in PROFILE_CARDS) != 100:
-            raise HTTPException(422, "The five profile weights must total 100%.")
-        packages[profile] = {k: float(weights.get(k, 0)) for k in PROFILE_CARDS}
+        profile_cards = [k for k in PROFILE_CARDS if k not in excluded_profile_cards(portfolio)]
+        if sum(weights.get(k, 0) for k in profile_cards) != 100:
+            raise HTTPException(422, "The profile weights must total 100%.")
+        packages[profile] = {k: float(weights.get(k, 0)) for k in profile_cards}
     return packages
 
 
-async def save_board(db, owner, change, *, commit=True, package_edit=None):
+async def save_board(db, owner, change, *, commit=True, package_edit=None, portfolio="india"):
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
-    board = await read_board(db, owner)
+    board = await read_board(db, owner, portfolio)
     if change.version != board["version"]:
         raise HTTPException(409, "Your board changed. Reload its weights and try again.")
     if package_edit:
-        board["saved_profiles"] = edit_packages(board.get("saved_profiles", {}), package_edit, change.investor_profile, change.weights)
+        board["saved_profiles"] = edit_packages(board.get("saved_profiles", {}), package_edit, change.investor_profile, change.weights, portfolio)
     enabled = list(board["enabled"])
     custom = list(board["custom"])
     removed = set(board.get("removed", []))
+    unavailable = excluded_profile_cards(portfolio)
     if change.remove:
         if change.remove not in enabled:
             raise HTTPException(409, "This scorecard is already removed.")
@@ -175,11 +187,13 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None):
         base = PRESETS.get(profile) or board.get("saved_profiles", {}).get(profile, {})
         if profile and any(k in enabled for k in base):
             change.investor_profile = profile
-            change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed)}
+            change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed | unavailable)}
         else:
             change.weights = remaining_weights({k: board["weights"].get(k, 0) for k in enabled}, ())
 
     if change.add:
+        if portfolio == "indmoney_us" and change.add not in CARDS:
+            raise HTTPException(422, "This scorecard does not have a US evidence source.")
         removed.discard(change.add)
         if change.add in enabled:
             raise HTTPException(409, "This scorecard is already on your board.")
@@ -191,17 +205,17 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None):
             base = PRESETS.get(profile) or board.get("saved_profiles", {}).get(profile)
             if base:
                 change.investor_profile = profile
-                change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed)}
+                change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed | unavailable)}
             else:
                 change.weights = remaining_weights({k: board["weights"].get(k, 0) for k in enabled}, ())
         if change.definition:
             custom.append(change.definition.model_dump())
     if change.investor_profile:
         try:
-            check_profile(change.investor_profile, change.weights, board.get("saved_profiles"), removed)
+            check_profile(change.investor_profile, change.weights, board.get("saved_profiles"), removed | unavailable)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        enabled.extend(k for k in PROFILE_CARDS if k not in enabled and k not in removed)
+        enabled.extend(k for k in PROFILE_CARDS if k not in enabled and k not in removed | unavailable)
     if set(change.weights) != set(enabled):
         raise HTTPException(422, "Include every enabled scorecard and the new scorecard.")
     data = {"enabled": enabled, "weights": {k: float(change.weights[k]) for k in enabled}, "custom": custom}
@@ -213,7 +227,7 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None):
         data["saved_profiles"] = board["saved_profiles"]
     if change.investor_profile:
         data["investor_profile"] = change.investor_profile
-    entry = ActivityLog(user_id=owner, action=ACTION, resource_type="india", details=json.dumps(data))
+    entry = ActivityLog(user_id=owner, action=ACTION, resource_type=portfolio, details=json.dumps(data))
     db.add(entry)
     await db.flush()
     version = entry.id
@@ -222,13 +236,23 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None):
     return {"version": version, **data}
 
 
-def methodology(card):
+def methodology(card, portfolio="india"):
     from .rebalance_output import instructions
     from .technical_output import COLUMNS, prompt as technical_prompt
     from .prompts import HEADERS, build_prompt
     from types import SimpleNamespace
     rev = SimpleNamespace(id="{revision}", digest="{revision_hash}", manifest={
-        "market":"india", "as_of":"{cutoff_time}", "stocks":[], "evidence":[]})
+        "market":portfolio, "as_of":"{cutoff_time}", "stocks":[], "evidence":[]})
+    if portfolio == "indmoney_us":
+        inputs = {
+            "rebalance": "Saved IndMoney holdings and USD cash, Swing evidence and company fundamentals.",
+            "technical": "Verified US listings, completed US sessions and dated chart evidence.",
+            "threats": "Dated US filings, earnings and other company risk evidence.",
+            "pairwise": "Assigned US listing pairs and dated comparison evidence.",
+        }
+        prompt = build_prompt(rev, card, [], [], {}).rsplit("\n", 1)[0]
+        return {"id": card, "name": INTRO[card][0], "summary": INTRO[card][1], "inputs": inputs[card],
+                "prompt": prompt, "columns": list(HEADERS[card])}
     if card == "bottom":
         return {"id":card, "name":INTRO[card][0], "summary":INTRO[card][1],
                 "inputs":"Stage 2 listings, closed NSE candles, benchmark returns, issuer financials and saved Bottom Fishing weights.",
@@ -256,14 +280,14 @@ def methodology(card):
             "prompt": prompt.strip(), "columns": list(columns)}
 
 
-async def present(db, owner, board, *, sequence=None):
+async def present(db, owner, board, *, sequence=None, portfolio="india"):
     latest = {}
     extra = [key for key in board["enabled"] if key not in CARDS]
     if extra:
         stage = storage.Stage
         card = stage.summary_json["card"].as_string()
         from sqlalchemy import func
-        ids = select(func.max(stage.id)).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == "india",
+        ids = select(func.max(stage.id)).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio,
             storage.of_kind("attempt"), card.in_(extra))
         if sequence is not None:
             ids = ids.where(Workflow.sequence == sequence)
@@ -300,8 +324,9 @@ async def present(db, owner, board, *, sequence=None):
                         entry["error"] = counts["error"]
             latest[key] = entry
 
-    removed = board.get("removed", [])
+    excluded = excluded_profile_cards(portfolio)
+    removed = excluded_profile_cards(portfolio, board.get("removed", []))
     presets = {key: remaining_weights(w, removed) for key,w in PRESETS.items()} if removed else PRESETS
     packages = {key: remaining_weights(w, removed) for key,w in board.get("saved_profiles", {}).items()} if removed else board.get("saved_profiles", {})
     return {**board, "saved_profiles": packages, "investor_presets": presets, "latest": latest, "catalog": [{"id": key, "name": name, "summary": intro}
-                                for key, (name, intro) in INTRO.items()]}
+                                for key, (name, intro) in INTRO.items() if key not in excluded]}

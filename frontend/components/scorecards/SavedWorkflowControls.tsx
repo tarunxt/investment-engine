@@ -3,13 +3,13 @@
 import { useEffect, useState } from "react";
 import { Pause, Play, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { AutoRebalanceHistoryItemResponse } from "@/types/api";
+import type { AutoRebalanceHistoryItemResponse, AutoRebalancePortfolioKey } from "@/types/api";
 import type { apiService } from "@/services/api";
 
 const activeStates = new Set(["pending", "scheduled", "queued", "running", "processing"]);
 export const activeExecution = (status: string) => activeStates.has(status.toLowerCase());
-export const workflowControlKey = (owner: number, sequence: number) =>
-  `credx:zerodha:workflow-control:${owner}:${sequence}`;
+export const workflowControlKey = (owner: number, sequence: number, portfolio: AutoRebalancePortfolioKey = "india") =>
+  `credx:${portfolio === "india" ? "zerodha" : "indmoney-us"}:workflow-control:${owner}:${sequence}`;
 
 export function SavedWorkflowControls({ owner, workflow, client, refresh }: {
   owner: number;
@@ -17,7 +17,7 @@ export function SavedWorkflowControls({ owner, workflow, client, refresh }: {
   client: Pick<typeof apiService, "getAutoRebalanceHistoryDetail" | "cancelRun" | "cancelJob" | "updateAutoRebalanceStage">;
   refresh: () => Promise<void>;
 }) {
-  const key = workflowControlKey(owner, workflow.sequence);
+  const key = workflowControlKey(owner, workflow.sequence, workflow.portfolio);
   const [paused, setPaused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +32,7 @@ export function SavedWorkflowControls({ owner, workflow, client, refresh }: {
     setBusy(true);
     setError("");
     try {
-      const run = await client.getAutoRebalanceHistoryDetail("india", workflow.sequence);
+      const run = await client.getAutoRebalanceHistoryDetail(workflow.portfolio, workflow.sequence);
       if (activeExecution(run.status)) {
         window.localStorage.setItem(key, "kill");
         const workers = await Promise.allSettled([
@@ -42,7 +42,7 @@ export function SavedWorkflowControls({ owner, workflow, client, refresh }: {
         const failed = workers.find(result => result.status === "rejected");
         if (failed?.status === "rejected") throw failed.reason;
         for (const row of run.stages.filter(item => activeExecution(item.status))) {
-          await client.updateAutoRebalanceStage("india", run.sequence, row.stage, {
+          await client.updateAutoRebalanceStage(workflow.portfolio, run.sequence, row.stage, {
             status: "cancelled", completed_at: new Date().toISOString(),
             error_message: "Auto-rebalance flow was killed by user.",
           });

@@ -111,10 +111,10 @@ async def owned(db, uid, portfolio, kind, record_id, *, lock=False, card=None):
     return record
 
 
-@router.get("/india/board")
-async def scorecard_board(db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),
+@router.get("/{portfolio}/board")
+async def scorecard_board(portfolio:Portfolio, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),
                           sequence: int | None = None):
-    return await board.present(db, user.id, await board.read_board(db, user.id), sequence=sequence)
+    return await board.present(db, user.id, await board.read_board(db, user.id, portfolio), sequence=sequence, portfolio=portfolio)
 
 
 @router.get("/india/latest-basket")
@@ -124,9 +124,16 @@ async def latest_basket(cards: Annotated[list[board.CardId], Query(max_length=64
     return await assemble_basket(db, user.id, set(cards))
 
 
-@router.post("/india/board")
-async def update_board(body:board.BoardChange,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
-    return await board.present(db, user.id, await board.save_board(db, user.id, body))
+@router.get("/indmoney_us/latest-basket")
+async def us_basket(sequence: Annotated[int, Query(gt=0)], db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    from .basket_preview import us_basket_preview
+    final = await storage.latest_final(db, user.id, "indmoney_us", sequence)
+    return await final_response(db, final, user.id, "indmoney_us") if final else await us_basket_preview(db, user.id, sequence)
+
+
+@router.post("/{portfolio}/board")
+async def update_board(portfolio:Portfolio, body:board.BoardChange,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    return await board.present(db, user.id, await board.save_board(db, user.id, body, portfolio=portfolio), portfolio=portfolio)
 
 
 @router.post("/india/board/profiles")
@@ -138,31 +145,32 @@ async def save_profile_package(body: board.ProfilePackage, db: AsyncSession = De
 class RefreshWeights(board.BoardChange):
     package_edit: board.PackageEdit | None = None
     expected_final_id: int | None = Field(default=None, gt=0)
+    settings_only: bool = False
 
 
-@router.post("/india/board/refresh")
-async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user)):
-    updated = await board.save_board(db, user.id, body, commit=False, package_edit=body.package_edit)
-    latest = await storage.latest_final(db, user.id, "india")
+@router.post("/{portfolio}/board/refresh")
+async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user), portfolio:Portfolio="india"):
+    updated = await board.save_board(db, user.id, body, commit=False, package_edit=body.package_edit, portfolio=portfolio)
+    latest = None if body.settings_only else await storage.latest_final(db, user.id, portfolio)
     final = None
     if latest and updated["enabled"]:
         previous = latest.result_json
         # Serialize with Stage 4 and evidence recovery before reading the pinned outputs.
-        w = await workflow(db, user.id, "india", previous["sequence"])
-        latest = await storage.latest_final(db, user.id, "india")
-        if latest.row.workflow_id != w.id or body.expected_final_id not in (None, latest.id):
+        w = await workflow(db, user.id, portfolio, previous["sequence"])
+        latest = await storage.latest_final(db, user.id, portfolio)
+        if not latest or latest.row.workflow_id != w.id or body.expected_final_id not in (None, latest.id):
             raise HTTPException(409, "A newer final is available. Reopen the current basket before refreshing.")
         previous = latest.result_json
         weights = {**dict.fromkeys(CARDS, 0), **updated["weights"]}
         request = Finalize(sequence=w.sequence, attempts=previous["attempts"],
                            **{**previous["policy"], "weights": weights, "investor_profile": updated.get("investor_profile")})
-        final = await build_final("india", previous["revision_id"], request, db, user, board_version=updated["version"])
+        final = await build_final(portfolio, previous["revision_id"], request, db, user, board_version=updated["version"])
         # Verify the same publication read by the basket's allocation history.
         from app.domains.runs.workflow_final_history import workflow_final_history
         end = datetime.now(timezone.utc)
         symbols = {row["listing"].split(":", 1)[1] for row in final["rows"]}
         observations, truncated = await db.run_sync(lambda session: workflow_final_history(
-            session, user.id, symbols, end-timedelta(days=5), end))
+            session, user.id, symbols, end-timedelta(days=5), end, portfolio=portfolio))
         actual = {f"{r['exchange']}:{r['symbol']}": r["score"] for r in observations if r["sequence"] == w.sequence}
         expected = {r["listing"]: r["final"] for r in final["rows"] if r["final"] is not None}
         if truncated or actual != expected:
@@ -174,14 +182,16 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
             stage.summary_json = {**summary, "frozen_final": {**frozen, "final_id": final["id"]}}
     elif body.expected_final_id is not None:
         raise HTTPException(409, "This workflow final is no longer available.")
-    response = {"board": await board.present(db, user.id, updated), "final": final}
+    response = {"board": await board.present(db, user.id, updated, portfolio=portfolio), "final": final}
     await db.commit()
     return response
 
 
-@router.get("/india/methodology/{card}")
-async def card_methodology(card:Card | Literal["bottom"], user:User=Depends(get_current_user)):
-    return board.methodology(card)
+@router.get("/{portfolio}/methodology/{card}")
+async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom"], user:User=Depends(get_current_user)):
+    if card in board.excluded_profile_cards(portfolio):
+        raise HTTPException(404, "This scorecard has no verified US evidence source.")
+    return board.methodology(card, portfolio)
 
 
 @router.post("/india/revisions/{revision_id}/custom/{card}/start")
@@ -326,7 +336,7 @@ async def start(portfolio:Portfolio,revision_id:int,card:Card,body:Start,db:Asyn
 
 async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=False):
     owner = user.id
-    if portfolio == "india" and card in (await board.read_board(db, owner)).get("removed", []):
+    if card in (await board.read_board(db, owner, portfolio)).get("removed", []):
         raise HTTPException(409, "Add this scorecard to the strategy before starting a new attempt.")
     rev = await owned(db,owner,portfolio,"revision",revision_id,card=card)
     if not rev.manifest["stocks"]:
@@ -951,23 +961,25 @@ class ProfilePreview(Request):
     investor_profile: str
 
 
-@router.post("/india/finals/{final_id}/profile-preview")
+@router.post("/{portfolio}/finals/{final_id}/profile-preview")
 async def profile_preview(final_id: int, body: ProfilePreview, db: AsyncSession = Depends(get_async_db),
-                          user: User = Depends(get_current_user)):
+                          user: User = Depends(get_current_user), portfolio:Portfolio="india"):
     from .investor_profiles import PRESETS, VERSION
     weights = PRESETS.get(body.investor_profile)
     if weights is None:
-        current = await board.read_board(db, user.id)
+        current = await board.read_board(db, user.id, portfolio)
         weights = current.get("saved_profiles", {}).get(body.investor_profile)
     if weights is None:
         raise HTTPException(422, "Choose a listed investor profile")
-    item = await owned(db, user.id, "india", "final", final_id)
+    if portfolio == "indmoney_us":
+        weights = board.remaining_weights(weights, board.excluded_profile_cards(portfolio))
+    item = await owned(db, user.id, portfolio, "final", final_id)
     saved = item.result_json
-    rev = await owned(db, user.id, "india", "revision", saved["revision_id"])
+    rev = await owned(db, user.id, portfolio, "revision", saved["revision_id"])
     outputs = {}
     for card, attempt_id in saved["attempts"].items():
         if card in weights:
-            attempt = await owned(db, user.id, "india", "attempt", attempt_id)
+            attempt = await owned(db, user.id, portfolio, "attempt", attempt_id)
             outputs[card] = attempt.result_json
     config = {**saved["policy"], "weights": weights, "formula_version": VERSION,
               "investor_profile": body.investor_profile}
@@ -993,12 +1005,13 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         cfg=policy(body.weights,body.factors,body.actions,custom_cards=extra)
     except ValueError as exc:
         raise HTTPException(422,str(exc)) from exc
-    if portfolio == "india" and ("bottom" in body.weights or body.investor_profile or body.formula_version):
+    if "bottom" in body.weights or body.investor_profile or body.formula_version:
         from .investor_profiles import VERSION, check_profile
         if body.investor_profile:
             try:
-                current = await board.read_board(db, user.id)
-                check_profile(body.investor_profile, body.weights, current.get("saved_profiles"), current.get("removed", []))
+                current = await board.read_board(db, user.id, portfolio)
+                excluded = board.excluded_profile_cards(portfolio, current.get("removed", []))
+                check_profile(body.investor_profile, body.weights, current.get("saved_profiles"), excluded)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         cfg.update(formula_version=VERSION, investor_profile=body.investor_profile)
@@ -1071,6 +1084,11 @@ async def saved_policy(portfolio:Portfolio,db:AsyncSession=Depends(get_async_db)
         current = await board.read_board(db, user.id)
         if current["version"]:
             return {**(saved or {"factors": {}}), "weights": {**dict.fromkeys(CARDS, 0), **current["weights"]}}
+    else:
+        from .investor_profiles import VERSION
+        current = await board.read_board(db, user.id, portfolio)
+        return {**(saved or {"factors": {}}), "weights": {**dict.fromkeys(CARDS, 0), **current["weights"]},
+                "investor_profile": current.get("investor_profile"), "formula_version": VERSION}
     return saved
 
 

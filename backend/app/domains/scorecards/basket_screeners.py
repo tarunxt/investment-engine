@@ -22,19 +22,25 @@ def row_labels(row, jobs_run, names):
 async def final_response(db, item, owner, portfolio):
     from datetime import timezone
     result = {"id": item.id, "updated_at": item.row.created_at.replace(tzinfo=timezone.utc), **item.result_json}
-    if portfolio != "india" or not result.get("revision_id"):
+    if not result.get("revision_id"):
         return result
     manifest = Stage.summary_json["manifest"]
-    revision = (await db.execute(select(manifest["swing_job_ids"], manifest["screener_runs"], Stage.created_at)
+    fields = [manifest["swing_job_ids"], manifest["screener_runs"], Stage.created_at]
+    if portfolio == "indmoney_us":
+        fields.extend([manifest["snapshot_id"].as_integer(), manifest["snapshot_at"].as_string()])
+    revision = (await db.execute(select(*fields)
         .where(Stage.id == result["revision_id"], Stage.workflow_id == item.row.workflow_id, of_kind("revision")))).first()
     if revision is None:
         return result
-    jobs, refs, captured_at = revision
+    jobs, refs, captured_at = revision[:3]
     runs = [int(ref[6:]) for ref in refs or {} if ref.startswith("swing:") and ref[6:].isdigit()]
     pinned_runs = select(RunJob.run_id).where(RunJob.job_id.in_(jobs or []))
     job_ids = await db.scalars(select(Job.id).join(RunJob, RunJob.job_id == Job.id)
         .where(Job.user_id == owner, Job.created_at <= captured_at, RunJob.run_id.in_(runs or pinned_runs)))
     jobs_run = set(job_ids)
+    if portfolio == "indmoney_us":
+        return {**result, "snapshot_id": revision[3], "snapshot_at": revision[4],
+                "rows": [{**row, "screeners": row_labels(row, jobs_run, {})} for row in result["rows"]]}
     names = {}
     if any(ref.startswith("custom-") for ref in refs or {}):
         _, library = await read_library(db, owner)

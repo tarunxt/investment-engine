@@ -137,12 +137,61 @@ test('actual filtered-group handlers toggle only visible selectable IDs and pres
   selected=new Set(['B']);fn('Buy New',['A','locked','display-only','other']);assert.deepEqual([...selected].sort(),['A','B','display-only','locked','other']);
   fn('Buy New',[]);assert.deepEqual([...selected].sort(),['A','B','display-only','locked','other']);
   const all=callback(`toggleAll${cap}BasketOrders`,{useCallback:fn=>fn,[`${broker}BasketOrders`]:orders.filter(o=>o.selectable),[`setSelected${cap}BasketIds`]:fn=>{selected=fn(selected);},isWholeShareOrderSelectable:row=>row.selectable,...math});
-  selected=new Set(['B']);all();assert.deepEqual([...selected].sort(),['A','B','other']);all();assert.equal(selected.size,0);
+  selected=new Set(['B']);all(['A','B','other']);assert.deepEqual([...selected].sort(),['A','B','other']);all(['A','B','other']);assert.equal(selected.size,0);
  }
 });
 
-test('actual preparation callbacks clear prior display scope on reopen/failure and ignore stale completions for both brokers',async()=>{
- for(const [broker,cap,market]of[['zerodha','Zerodha','india'],['indmoney','Indmoney','us']]){
+test("IndMoney loads a pinned US final and ignores a response from a superseded basket", async () => {
+  const pending = new Map(), state = {};
+  const final = {
+    id: 51, sequence: 42, snapshot_id: 16, snapshot_at: end, updated_at: end, schema: "independent-scorecards-v1",
+    rows: [{listing:"NASDAQ:ONE", exchange:"NASDAQ", symbol:"ONE", settled:.75, final:70, status:"Provisional"}],
+    source_runs: {pairwise: null},
+  };
+  const setters = ["UsRevision","UsScanAt","IndmoneyAllocationUniverse","IndmoneyBasketHistoryRuns",
+    "SelectedIndmoneyBasketIds","IndmoneyBasketDetailsData","IndmoneyBasketOpen","IndmoneyBasketLoading","IndmoneyBasketError"];
+  const prepare = callback("openIndmoneyBasketPreview", {
+    useCallback: fn=>fn, indmoneyPreparation:{current:0}, activeUsBasketSequence:{current:0}, scoreMatrixFormulaConfig:{},
+    scorecardApi:()=>({usBasket:seq=>new Promise(resolve=>pending.set(seq,resolve))}),
+    fetchRebalanceStockFlowSource:async()=>({portfolioSnapshot:{id:99},verifiedUsListings:[]}),
+    apiService:{
+      getRun:()=>{throw new Error("The final contains only evidence sources");},
+      indmoneyUsPortfolioSnapshot:async id=>({id,captured_at:end}),
+      indmoneyUsEventsLatest:async()=>null, indmoneyUsThreatsLatest:async()=>null,
+    },
+    ...scorecardBasket,
+    getLatestMatchingRebalanceRuns: rows=>rows, buildConsensusRows:()=>[], buildTechnicalScanMap:()=>({}),
+    buildDashboardActionRows: stocks=>stocks.map(stock=>({stock,detail:{}})),
+    normalizeError:error=>error.message,
+    ...Object.fromEntries(setters.map(name=>["set"+name, value=>{state[name]=value;}])),
+  });
+  const older = prepare(41), current = prepare(42);
+  pending.get(42)(final);
+  await current;
+  pending.get(41)(null);
+  await older;
+  assert.equal(state.UsRevision.sequence,42);
+  assert.equal(state.IndmoneyBasketDetailsData.portfolioSnapshot.id,16);
+  assert.equal(state.IndmoneyAllocationUniverse[0].stock.key,"NASDAQ:ONE");
+  assert.equal(state.IndmoneyBasketLoading,false);
+});
+
+test("US workflow history and fractional sizing use saved scores and shares held", () => {
+  const observation = {sequence:42,exchange:"NASDAQ",symbol:"ONE",covered_at:end,score:70};
+  const receipt = {...history([]), market:"us", basis:"workflow_final", workflow_finals:[observation]};
+  assert.equal(math.workflowFinalMean(receipt,"ONE","NASDAQ").score,70);
+  assert.equal(math.workflowFinalMean(receipt,"ONE","NYSE").score,null);
+  const trade = math.indmoneyPositionSizing(.1,1000,1.75,100,-.075);
+  assert.deepEqual(trade,{targetAmount:100,targetStocks:1,stocks:-.75,amount:-75,price:100,directionConflict:false});
+  assert.equal(math.indmoneyPositionSizing(0,1000,.25,100,-.025).stocks,-.25);
+  assert.equal(math.indmoneyPositionSizing(.1,1000,2,100,.01).directionConflict,true);
+  const calendar = load("../lib/usEquitySession.ts");
+  assert.equal(calendar.usEquitySession(new Date("2026-11-27T18:00:00Z")),"closed");
+  assert.equal(calendar.usEquitySession(new Date("2026-07-06T14:00:00Z")),"open");
+});
+
+test('Zerodha preparation clears prior display scope on reopen or failure and ignores stale completions',async()=>{
+ for(const [broker,cap,market]of[['zerodha','Zerodha','india']]){
   const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');
   const begin=source.indexOf(`  const open${cap}BasketPreview =`),endIndex=source.indexOf('\n  }, [',begin),body=source.slice(begin,endIndex);
   let final = null;
@@ -242,7 +291,7 @@ test('actual broker preview renders US copy and labels without India routing con
  });
  const reviewDeltas = new Map();
  let sizingAssets;let providerQuotes=[];const tileComponent=()=>null;
- const bindings={...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
+ const bindings={usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
    const delta=reviewDeltas.get(stock.symbol);
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{}};
  } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{}});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
@@ -252,7 +301,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const us=result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'us',basketBrokerLabel:'IndMoney',basketTitle:'IndMoney Final Order Basket',previewLabel:'IndMoney Basket Preview',primaryButtonLabel:'Final Order',basketCurrency:'USD',onPlaceOrder});
  const {renderToStaticMarkup}=require('react-dom/server');const html=renderToStaticMarkup(us);
  assert.doesNotMatch(html,/Zerodha|NSE\/BSE|AMO|Kite|Protected LIMIT|Execution Mode|Refresh LTP/);
- assert.match(html,/IndMoney US basket review/);assert.match(html,/Select or deselect Hold IndMoney basket orders/);assert.match(html,/USD/);assert.equal(executions,0);
+ assert.match(html,/IndMoney US basket review/);assert.match(html,/Select or deselect Unavailable IndMoney basket orders/);assert.match(html,/USD/);assert.equal(executions,0);
  const button=find(us,n=>n.type===Button);assert.ok(button);assert.equal(typeof button.props.onClick,'function');
  const india=result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
  for (const market of ['india','us']) {
@@ -372,7 +421,7 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(usQuoted,/data-provider="alpaca-iex"[^>]*><div>USD 42.25/);
  assert.match(usQuoted,/>Stale last trade</);
  providerQuotes=[];
- assert.match(html,/>Alpaca IEX LTP<\/th>/);assert.match(html,/data-provider="alpaca-iex"[^>]*>Unavailable/);assert.match(html,/Verified US vendor price/);assert.match(html,/Action New has no buy or sell direction/);
+ assert.match(html,/>Alpaca IEX LTP<\/th>/);assert.match(html,/data-provider="alpaca-iex"[^>]*>Unavailable/);assert.match(html,/Verified US vendor price/);assert.match(html,/No calculated buy or sell quantity is available/);
  bindings.ZERODHA_BASKET_SECTION_ORDER.push('Sell All','Trim','Add more');
  const actions=['Sell All','Trim','Buy New','Add more','Hold'];
  const allocationUniverse=actions.map((action,index)=>({id:`display-${index}`,formulaAction:action,formulaScore:index/10,stock:{key:`NSE:FIXTURE${index}`,symbol:`FIXTURE${index}`,exchange:'NSE',rows:[]},detail:{calculatedScore:index/10}}));
@@ -621,12 +670,12 @@ test('Upstox enabled flag comes from owner-scoped capabilities and is dismissed 
 
 test('column preferences survive the actual keyed basket close/reopen and snapshot remount',()=>{
  const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('workflow.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
- const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ZerodhaBasketPreviewDialog');const compiled=ts.transpileModule(`${node.getText(ast)}\nexport {ZerodhaBasketPreviewDialog}`,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+ const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ZerodhaBasketPreviewDialog');const preset=ast.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>d.name.getText(ast)==='indmoneyBasketColumns')); const compiled=ts.transpileModule(`${preset.getText(ast)}\n${node.getText(ast)}\nexport {ZerodhaBasketPreviewDialog}`,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  const h=hooks(),loaded={exports:{}};new Function('exports','require','useState','useEffect','useAuth','readBasketColumnLayout','writeBasketColumnLayout','emptyBasketColumnLayout','ScopedZerodhaBasketPreviewDialog',compiled)(loaded.exports,require,h.bindings.useState,h.bindings.useEffect,()=>({user:{id:71}}),sharedColumnBindings.emptyBasketColumnLayout,()=>{},sharedColumnBindings.emptyBasketColumnLayout,()=>null);
  const props={open:true,detailsData:{portfolioSnapshot:{captured_at:end}},basketBrokerLabel:'Zerodha',tradingViewMarket:'india'};
  const render=(changes={})=>{h.start();return loaded.exports.ZerodhaBasketPreviewDialog({...props,...changes});};let view=render();const firstKey=view.key;view.props.columnPreferences.toggle('Status');view=render({open:false});assert.notEqual(view.key,firstKey);assert.deepEqual(view.props.columnPreferences.hiddenColumns,['Status']);
  view=render();assert.deepEqual(view.props.columnPreferences.hiddenColumns,['Status']);view=render({detailsData:{portfolioSnapshot:{captured_at:'2026-10-30T12:00:00Z'}}});assert.deepEqual(view.props.columnPreferences.hiddenColumns,['Status']);
- view=render({basketBrokerLabel:'IndMoney',tradingViewMarket:'us'});assert.deepEqual(view.props.columnPreferences.hiddenColumns,[]);view.props.columnPreferences.toggle('Amount');view=render();assert.deepEqual(view.props.columnPreferences.hiddenColumns,['Status']);
+ view=render({basketBrokerLabel:'IndMoney',tradingViewMarket:'us'});assert.deepEqual(view.props.columnPreferences.hiddenColumns,['Consensus','Action','Side','Action New','Quoted LTP','Limit Price','Status']);view.props.columnPreferences.toggle('Amount');view=render();assert.deepEqual(view.props.columnPreferences.hiddenColumns,['Status']);
  view.props.columnPreferences.toggle('Status');assert.deepEqual(render().props.columnPreferences.hiddenColumns,[]);
 });
 
@@ -733,7 +782,7 @@ test('Action New group identity is independent of original Side/action and misma
  assert.equal(math.basketActionGroup('Add More'),'Add more');assert.equal(math.basketActionGroup(null),'Unavailable');
  for(const [current,target,group]of[[500,0,'Sell All'],[500,.1,'Trim'],[0,.1,'Buy New'],[10,.1,'Add more'],[100,.1,'Hold']])assert.equal(math.basketActionGroup(math.weightComparison(current,1000,target).action),group);
  assert.equal(math.actionQuantityMatchesDraft(-5,'SELL',5),true);assert.equal(math.actionQuantityMatchesDraft(25,'BUY',25),true);for(const args of [[-5,'BUY',5],[25,'BUY',7],[null,'SELL',5],[0,'BUY',0],[-5,'SELL',2]])assert.equal(math.actionQuantityMatchesDraft(...args),false);
- const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');assert.match(source,/groupForOrder\(order\) === action/);assert.match(source,/disabled=\{orderBlockers.length > 0\}/);assert.match(source,/After sales: <strong>/);
+ const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');assert.match(source,/draftGroups\.get\(order\.id\) === action/);assert.match(source,/disabled=\{orderBlockers.length > 0\}/);assert.match(source,/After sales: <strong>/);
 });
 
 test('reordered and renamed table uses stable IDs for every cell and preserves selection controls',()=>{

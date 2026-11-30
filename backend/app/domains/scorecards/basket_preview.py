@@ -98,3 +98,47 @@ async def latest_basket(db, owner, selected):
                         for row in rows if row.get("isin") and row.get("venue_listings")},
         "rows": [{**row, "trade_eligible": False, "screeners": list(screeners[row["listing"]])} for row in rows],
     }
+
+
+async def us_basket_preview(db, owner, sequence):
+    """Preview eligible saved outputs pinned to one US Stage 2 publication."""
+    stage, workflow = storage.Stage, storage.Workflow
+    scope = (workflow.user_id == owner, workflow.portfolio == "indmoney_us", workflow.sequence == sequence)
+    latest = await db.scalar(select(stage).join(workflow).where(
+        *scope, storage.of_kind("revision"),
+    ).order_by(stage.id.desc()).limit(1))
+    if latest is None:
+        return None
+    revision = storage.Document(latest)
+    current = await board.read_board(db, owner, "indmoney_us")
+    saved_weights = {card: weight for card, weight in current["weights"].items() if weight > 0}
+    documents = await db.scalars(select(stage).join(workflow).where(
+        *scope, storage.of_kind("attempt", revision.id), stage.status.in_(("completed", "partial")),
+        stage.summary_json["card"].as_string().in_(saved_weights),
+    ).order_by(stage.id.desc()))
+    sources = {}
+    for row in documents:
+        item = storage.Document(row)
+        card = item.data["card"]
+        if card not in sources and any(r.get("score") is not None for r in (item.result_json or {}).get("rows", [])):
+            sources[card] = item
+    if not sources:
+        return None
+
+    final = await storage.latest_final(db, owner, "indmoney_us")
+    previous = final.result_json.get("policy", {}) if final else {}
+    weights = remaining_weights({card: saved_weights[card] for card in sources}, ())
+    config = policy({**dict.fromkeys(board.CARDS, 0), **weights}, previous.get("factors", {}), previous.get("actions"))
+    config.update(formula_version=VERSION, investor_profile=current.get("investor_profile"))
+    manifest = revision.manifest
+    rows = calculate_final(manifest, {card: item.result_json for card, item in sources.items()}, config)
+    jobs = set(manifest.get("swing_job_ids", []))
+    return {
+        "id": None, "preview": True, "schema": "independent-scorecards-v1", "portfolio": "indmoney_us",
+        "sequence": sequence, "revision_id": revision.id, "snapshot_id": manifest["snapshot_id"],
+        "snapshot_at": manifest["snapshot_at"],
+        "updated_at": max(utc(item.row.updated_at) for item in sources.values()),
+        "attempts": {card: item.id for card, item in sources.items()},
+        "source_runs": {card: item.row.run_id for card, item in sources.items()}, "policy": config,
+        "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, {})} for row in rows],
+    }

@@ -14,7 +14,7 @@ const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
 const field = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2";
 type Draft = Required<Pick<Screener, "name" | "summary" | "query" | "latest_results">>;
-type Props = { screen: string; strategy: Strategy };
+type Props = { screen: string; strategy: Strategy; market?: "india" | "us" };
 
 export function ScreenerLibrary(props: Props) {
   const { user } = useAuth();
@@ -23,15 +23,15 @@ export function ScreenerLibrary(props: Props) {
   return <LibraryPage key={owner.generation} {...props} owner={owner}/>;
 }
 
-function LibraryPage({ screen, strategy, owner }: Props & { owner: WorkflowOwner }) {
+function LibraryPage({ screen, strategy, owner, market="india" }: Props & { owner: WorkflowOwner }) {
   const router = useRouter();
-  const { library, setLibrary, client, error, reload } = useScreenerLibrary(owner);
+  const { library, setLibrary, client, error, reload } = useScreenerLibrary(owner, market);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
   const card = library?.screeners.find(item => item.id === screen);
-  const boardName = strategies[strategy];
-  const back = "/console/zerodha#" + (strategy === "bfs" ? "bfs-screeners" : "og-screeners");
+  const boardName = market === "us" ? "IndMoney US" : strategies[strategy];
+  const back = market === "us" ? "/console/indmoney-us#us-workflow" : "/console/zerodha#" + (strategy === "bfs" ? "bfs-screeners" : "og-screeners");
   async function save(change: { existing: string } | { definition: Draft }) {
     if (!library || busy) return;
     setBusy(true);
@@ -57,15 +57,15 @@ function LibraryPage({ screen, strategy, owner }: Props & { owner: WorkflowOwner
     <Link href={back} className="text-sm font-medium text-indigo-700 hover:underline">Back to {boardName} · Stage 2</Link>
     <div className="flex flex-wrap items-end justify-between gap-4">
       <h1 className="text-3xl font-semibold tracking-tight">{card?.name ?? "Add Screener"}</h1>
-      <label className="text-sm font-medium">Stage 2 board
+      {market === "india" && <label className="text-sm font-medium">Stage 2 board
         <select className={field} value={strategy} disabled={busy} onChange={e => router.push(screenerHref(e.target.value as Strategy, screen === "explore" ? "" : screen))}>
           {Object.entries(strategies).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
-      </label>
+      </label>}
     </div>
     <nav className="flex flex-wrap gap-2 border-b pb-3" aria-label="Screener library">
-      {([["explore", "Explore Screeners"], ["create", "Create New Screener"]] as const).map(([id, name]) =>
-        <Link key={id} href={screenerHref(strategy, id === "explore" ? "" : id)} aria-current={screen === id ? "page" : undefined}
+      {([["explore", "Explore Screeners"], ["create", "Create New Screener"]] as const).filter(([id])=>market==="india" || id==="explore").map(([id, name]) =>
+        <Link key={id} href={screenerHref(strategy, id === "explore" ? "" : id, market)} aria-current={screen === id ? "page" : undefined}
           className={screen === id ? active : button}>{name}</Link>)}
     </nav>
     {(error || problem) && <p role="alert" className="text-sm text-rose-800">{error || problem} {error && <button onClick={reload} className="underline">Retry</button>}</p>}
@@ -73,7 +73,7 @@ function LibraryPage({ screen, strategy, owner }: Props & { owner: WorkflowOwner
     {!library && !error && <p role="status">Loading your screeners…</p>}
     {library && screen === "explore" && <div className="grid gap-4 sm:grid-cols-2">{library.screeners.map(item =>
       <article key={item.id} className="flex flex-col items-start gap-3 rounded-xl border border-slate-200 bg-white p-5">
-        <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={screenerHref(strategy, item.id)}>{item.name}</Link></h2>
+        <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={screenerHref(strategy, item.id, market)}>{item.name}</Link></h2>
         <p className="flex-1 text-sm leading-6 text-slate-600">{item.summary}</p>{assign(item)}
       </article>)}</div>}
     {library && screen === "create" && <CreateForm fields={library.fields} boardName={boardName} busy={busy} onSave={definition => void save({ definition })}/>}
@@ -83,7 +83,7 @@ function LibraryPage({ screen, strategy, owner }: Props & { owner: WorkflowOwner
         <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm">{card.query}</pre>
         {card.latest_results && <p className="mt-2 text-sm">Requires the latest completed quarter’s results.</p>}</div>}
       <div className="flex flex-wrap items-center gap-4">{assign(card)}
-        {nativeScreen(card.id) && <Link href={nativeScreen(card.id)!} className={button}>Open {card.name}</Link>}
+        {nativeScreen(card.id, market) && <Link href={nativeScreen(card.id, market)!} className={button}>Open {card.name}</Link>}
       </div>
       {card.query && <ScreenerResults key={card.id} id={card.id} client={client}/>}
     </section>}
