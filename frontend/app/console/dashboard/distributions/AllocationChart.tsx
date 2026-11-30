@@ -1,6 +1,7 @@
 "use client";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import dynamic from "next/dynamic";
+import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import {
   ist,
   marketNames,
@@ -58,8 +59,7 @@ export function AllocationChart({
   notice,
 }: Props) {
   const [hover, setHover] = useState<string | null>(null),
-    [detail, setDetail] = useState<string | null>(null);
-  const trigger = useRef<HTMLElement | null>(null);
+    [detail, setDetail] = useState<{ label: string; trigger: HTMLElement | null } | null>(null);
   const [expanded, setExpanded] = useState(false);
   const total = slices.reduce((n, v) => n + v.amount, 0);
   const legend = dashboardBreakdown && family !== "region" && family !== "positions"
@@ -70,7 +70,7 @@ export function AllocationChart({
   const money = (n: number, shown: boolean) => currency && shown
     ? new Intl.NumberFormat(currency === "india" ? "en-IN" : "en-US", {style:"currency",currency:currency === "india" ? "INR" : "USD"}).format(n)
     : dashboardMoney(n, shown);
-  const chosen = slices.find((v) => v.label === detail),
+  const chosen = slices.find((v) => v.label === detail?.label),
     active = slices.find((v) => v.label === hover);
   const signed = slices.some((v) => v.items.some((p) => p.value < 0)),
     incomplete = slices.some((v) => v.amountUnavailable),
@@ -87,8 +87,8 @@ export function AllocationChart({
       : `${category}: ${sliceAmount(v)} of ${money(total, visible)} · ${percent(v.amount, total)}`;
   };
   function openDetails(label: string) {
-    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setDetail(label);
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDetail({ label, trigger });
   }
   function events(v: Slice) {
     return {
@@ -262,23 +262,37 @@ export function AllocationChart({
           details
         </div>
       )}
-      {chosen && <DashboardDetailDialog title={chosen.label+" · "+marketNames[scope]}
+      {detail && chosen && <DashboardDetailDialog title={chosen.label+" · "+marketNames[scope]}
         description={info+" · "+sliceInfo(chosen)+" · "+dates} overlay={s.overlay} panel={s.drawer}
-        closeClass={s.control} trigger={trigger.current} onClose={() => setDetail(null)}>
+        closeClass={s.control} trigger={detail.trigger} onClose={() => setDetail(null)}>
             <div>
-              {chosen?.items.map((p, i) => (
-                <div className={s.detail} key={i}>
-                  <b>
-                    {onHolding && p.holding ? <button onClick={() => { setDetail(null); onHolding(p.holding!.symbol); }}>{p.holding.listing}</button> : p.holding?.listing ?? "Cash"} · {marketNames[p.market]}
-                  </b>
-                  <strong>{p.basket?.amountUnavailable ? "Unavailable" : money(p.value, visible)}</strong>
-                  <small>
-                    {visible && p.basket?.units != null && `${p.basket.units.toLocaleString("en-IN", {maximumFractionDigits: 8})} units · `}
-                    {sourceDetail(p, family, visible)} · Snapshot {ist(p.at)}
-                  </small>
-                </div>
-              ))}
-              {!chosen?.items.length && (
+              {chosen.items.map((p, i) => {
+                const { holding, market } = p;
+                return (
+                  <div className={s.detail} key={i}>
+                    <b>
+                      {holding ? onHolding ? (
+                        <button type="button" onClick={() => { setDetail(null); onHolding(holding.symbol); }}>
+                          {holding.listing}
+                        </button>
+                      ) : (
+                        <TradingViewSymbolLink
+                          symbol={holding.listing.startsWith("INDIA:") ? holding.symbol : holding.listing}
+                          market={market}
+                        >
+                          {holding.listing}
+                        </TradingViewSymbolLink>
+                      ) : "Cash"} · {marketNames[market]}
+                    </b>
+                    <strong>{p.basket?.amountUnavailable ? "Unavailable" : money(p.value, visible)}</strong>
+                    <small>
+                      {visible && p.basket?.units != null && `${p.basket.units.toLocaleString("en-IN", {maximumFractionDigits: 8})} units · `}
+                      {sourceDetail(p, family, visible)} · Snapshot {ist(p.at)}
+                    </small>
+                  </div>
+                );
+              })}
+              {!chosen.items.length && (
                 <p>No invested holdings in this category.</p>
               )}
             </div>
