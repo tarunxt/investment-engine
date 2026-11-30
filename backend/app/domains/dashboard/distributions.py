@@ -212,7 +212,7 @@ async def market_history(db, model, owner, india):
 
 
 def cache_key(owner, market, snapshot_id, captured_at):
-    return f"distributions:v4:{owner}:{market}:{snapshot_id}:{captured_at}"
+    return f"distributions:v5:{owner}:{market}:{snapshot_id}:{captured_at}"
 
 
 async def evidence(owner, market, snapshot_id, captured_at, rows):

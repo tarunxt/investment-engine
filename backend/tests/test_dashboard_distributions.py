@@ -186,6 +186,47 @@ def test_missing_session_is_recovered_without_counting_older_bars_twice():
     assert completed_window(observed, days, cutoff) == (days[-200:], [gap])
 
 
+def test_alternate_close_requires_a_matching_price_basis_on_both_sides():
+    from app.domains.dashboard.distribution_india import comparable_closes
+
+    gap = "2026-11-08"
+    primary = {"2026-11-06": 100, "2026-11-09": 104}
+    alternate = {"2026-11-06": 100.01, gap: 102, "2026-11-09": 104}
+    assert comparable_closes(primary, alternate, [gap]) == {gap: 102}
+    alternate["2026-11-06"] = 200
+    assert comparable_closes(primary, alternate, [gap]) == {}
+
+
+def test_nasdaq_uses_screener_headers_and_retains_an_older_exchange_on_timeout(monkeypatch):
+    import asyncio
+    import json
+    import httpx
+    from app.domains.dashboard import distribution_reference as mod
+
+    today = date(2026, 11, 30)
+    store = {"distribution:nasdaq:1:2026-11-29": json.dumps({"PREV": [{
+        "venue": "NYSE", "name": "Previous Inc", "cap": 50, "industry": "Chemicals",
+    }]})}
+
+    class Cache:
+        async def get(self, key):
+            return store.get(key)
+
+        async def set(self, key, value, ex):
+            store[key] = value
+
+    async def download(_, url, _limit, *, headers, timeout):
+        assert headers["Origin"] == "https://www.nasdaq.com" and timeout >= 10
+        if "exchange=nasdaq" not in url:
+            raise httpx.ReadTimeout("Directory timed out")
+        return json.dumps({"data": {"rows": [{"symbol": "NEW", "marketCap": "100"}], "totalrecords": 1}})
+
+    monkeypatch.setattr(mod, "download", download)
+    records = asyncio.run(mod.us_directory(None, Cache(), today))
+    assert records["NEW"][0]["as_of"] == "2026-11-30"
+    assert records["PREV"][0]["as_of"] == "2026-11-29"
+
+
 def test_recent_verified_evidence_survives_a_failed_refresh_and_expires():
     from app.domains.dashboard.distribution_cache import holding_key, merge_recent
 

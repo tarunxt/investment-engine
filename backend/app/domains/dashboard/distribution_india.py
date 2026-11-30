@@ -5,10 +5,11 @@ import json
 import logging
 import math
 from datetime import date, time, timedelta
+from urllib.parse import quote
 from zipfile import BadZipFile
 
 from app.domains.bottom_fishing.market import calendar, issuer_actions
-from app.domains.scorecards.research import INDIA, download, supplement_indian_bars
+from app.domains.scorecards.research import INDIA, download, supplement_indian_bars, upstox_daily_bars
 from app.domains.scorecards.technical_sources import archive_url, extract_archive, nse_actions, session_calendar
 from app.domains.zerodha import upstox_quotes
 from .distribution_prices import public_prices, setup
@@ -98,6 +99,34 @@ async def adjust_upstox(prices, days, events, official):
     return result
 
 
+async def recent_upstox_closes(client, listing, isin, gaps, stamp):
+    segment = listing.split(":")[0] + "_EQ|" + isin
+    start = date.fromisoformat(gaps[0]) - timedelta(days=10)
+    end = min(stamp.astimezone(INDIA).date(), date.fromisoformat(gaps[-1]) + timedelta(days=10))
+    url = f"https://api.upstox.com/v3/historical-candle/{quote(segment, safe='')}/days/1/{end}/{start}"
+    payload = json.loads(await download(client, url))
+    if payload.get("status") != "success":
+        return {}
+    return {row["as_of"][:10]: row["close"] for row in upstox_daily_bars(payload, stamp, url, limit=200, optional_volume=True)}
+
+
+def comparable_closes(prices, alternate, gaps):
+    """Match the same venue and price basis on days surrounding each missing close."""
+    observed = sorted(day for day in prices.keys() & alternate.keys() if number(prices[day]))
+    verified = {}
+    for day in gaps:
+        close = number(alternate.get(day))
+        before = next((d for d in reversed(observed) if d < day), None)
+        after = next((d for d in observed if day < d), None)
+        if close and before and after and all(
+            abs((date.fromisoformat(anchor) - date.fromisoformat(day)).days) <= 7
+            and math.isclose(float(prices[anchor]), alternate[anchor], rel_tol=0.0005, abs_tol=0.03)
+            for anchor in (before, after)
+        ):
+            verified[day] = close
+    return verified
+
+
 async def indian_technicals(client, cache, owner, username, rows, stamp):
     async def source(operation, fallback):
         try:
@@ -163,18 +192,26 @@ async def indian_technicals(client, cache, owner, username, rows, stamp):
         async with price_gate:
             prices = await public_prices(client, listing, stamp, end)
         days, gaps = completed_window(prices, market_days, stamp)
+        sources = ["Yahoo Finance · split-adjusted daily closes"]
         if days and gaps and len(gaps) <= 3 and isin:
-            events = await ledger(isin, days)
-            if events is not None and all(number(e.get("multiplier")) for e in events):
-                for day in gaps:
-                    close = await official(day)
-                    if close is not None:
-                        prices[day] = close / math.prod(e["multiplier"] for e in events if day < e["date"])
-        if days:
-            label = "Yahoo Finance · split-adjusted daily closes"
+            if master.get(listing, {}).get("isin") == isin:
+                async with price_gate:
+                    alternate = await source(recent_upstox_closes(client, listing, isin, gaps, stamp), {})
+                recovered = comparable_closes(prices, alternate, gaps)
+                if recovered:
+                    prices.update(recovered)
+                    sources.append("Upstox daily closes for missing sessions")
+                    gaps = [d for d in gaps if d not in recovered]
             if gaps:
-                label += " and verified exchange closes"
-            facts = setup({d: prices.get(d) for d in days}, label)
+                events = await ledger(isin, days)
+                if events is not None and all(number(e.get("multiplier")) for e in events):
+                    for day in gaps:
+                        close = await official(day)
+                        if close is not None:
+                            prices[day] = close / math.prod(e["multiplier"] for e in events if day < e["date"])
+                    sources.append("verified exchange closes")
+        if days:
+            facts = setup({d: prices.get(d) for d in days}, " · ".join(sources))
             if facts:
                 return facts
 

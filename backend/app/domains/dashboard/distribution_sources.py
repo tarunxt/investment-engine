@@ -180,7 +180,7 @@ async def gather(owner, username, market, rows, cache, client):
         for listing, values in technicals.items():
             facts[listing].update(values)
     else:
-        directory = await source("Nasdaq listings", us_directory(client, cache, today), {}, 16)
+        directory = await source("Nasdaq listings", us_directory(client, cache, today), {}, 22)
         await asyncio.gather(
             us_reference(client, cache, rows, facts, today, directory),
             us_price_history(client, owner, rows, now, directory, facts),
