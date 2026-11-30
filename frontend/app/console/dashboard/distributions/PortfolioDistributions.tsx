@@ -15,6 +15,7 @@ import {
   ist,
   marketNames,
   money,
+  orderBasketSlices,
   pieces,
   sum,
   titles,
@@ -132,10 +133,8 @@ export default function PortfolioDistributions({
   const top = industries(all);
   const selected = (scope: Scope) =>
     scope === "combined" ? all : perMarket[scope].items;
-  const actionRows = (scope: Scope) => selected(scope).map(p => p.holding
-    ? {...p, holding: {...p.holding, signal: strategies[p.market] === "bfs"
-      ? p.holding.bfs_signal ?? null : allocations[p.market]?.snapshotAt === data[p.market]?.at
-        ? allocations[p.market]?.signals[p.holding.listing] ?? null : null}} : p);
+  const bottomFishingRows = perMarket.india.items.map(p => p.holding
+    ? {...p, holding: {...p.holding, signal: p.holding.bfs_signal ?? null}} : p);
   const problem = (scope: Scope) =>
     scope === "combined" ? issues.join(" · ") : error(scope);
   const dates = (scope: Scope) =>
@@ -152,14 +151,20 @@ export default function PortfolioDistributions({
       )
       .join(" · ");
   const mobileScope = scopes.includes(mobile) ? mobile : "combined";
-  const actionIssue = (scope: Scope) => markets
-    .filter(m => scope === "combined" || scope === m)
-    .map(m => {
-      if (strategies[m] === "bfs") return data[m]?.bfs_state === "unavailable" ? "Bottom Fishing Strategy basket unavailable." : null;
-      const allocation = allocations[m];
-      return allocation?.error || (allocation?.snapshotAt !== data[m]?.at || allocation?.loading
-        ? "Loading OG Strategy order-basket allocations…" : null);
-    }).filter(Boolean).join(" · ") || null;
+  const scopeMarkets = (scope: Scope) => markets.filter(m => scope === "combined" || scope === m);
+  const scopedBaskets = (scope: Scope) => scopeMarkets(scope).flatMap(m => {
+    const allocation = allocations[m];
+    return allocation && allocation.snapshotAt === data[m]?.at && !allocation.loading && !allocation.error
+      ? [{market: m, at: allocation.snapshotAt, asOf: allocation.asOf, rows: allocation.rows}] : [];
+  });
+  const basketIssues = (scope: Scope) => scopeMarkets(scope).flatMap(m => {
+    const allocation = allocations[m];
+    const issue = failed.includes(m) ? error(m)
+      : data[m] && !data[m]?.at ? "Broker snapshot unavailable."
+      : allocation?.error || (!allocation || allocation.snapshotAt !== data[m]?.at || allocation.loading
+        ? "Loading OG Strategy order basket…" : null);
+    return issue ? [marketNames[m] + " · " + issue] : [];
+  }).join(" · ");
   const common = { visible, cash, basis, style, hideCashLabel: true };
   const regionSlices: Slice[] = markets.map((m) => ({
     label: marketNames[m],
@@ -200,9 +205,10 @@ export default function PortfolioDistributions({
       .filter((v): v is string => !!v)
       .sort()
       .at(-1);
+  const latestBasket = (scope: Scope) => scopedBaskets(scope).map(basket => basket.asOf ?? basket.at).sort().at(-1);
   return (
     <section className={s.panel} aria-label="Portfolio distributions">
-      {markets.map(m => data[m]?.at && strategies[m] === "ogs" && (
+      {markets.map(m => data[m]?.at && (
         <ActionAllocation key={m + ":" + data[m]!.at + ":" + refresh} market={m} snapshotAt={data[m]!.at!} onChange={acceptAllocation} />
       ))}
       <div className={s.head}>
@@ -373,7 +379,7 @@ export default function PortfolioDistributions({
           <div className={s.groupHead}>
             <h3>{titles[f]}</h3>
             {f === "action" && (
-              <small>Latest available score or action {ist(latest(actionRows("combined")))}</small>
+              <small>Latest OG Strategy basket {ist(latestBasket("combined"))}</small>
             )}
           </div>
           {f === "technical" && (
@@ -385,48 +391,58 @@ export default function PortfolioDistributions({
           )}
           {f === "action" && (
             <p className={s.legendNote}>
-              OG Strategy uses the order basket’s current and target weights with the default five-day score window. Bottom Fishing Strategy uses its latest saved Final Basket decisions.
+              OG Strategy shows stock counts and suggested trade amounts from the default Place Order Basket. The combined chart uses OG Strategy for both markets. Bottom Fishing Strategy shows holdings by its latest saved Final Basket decisions.
             </p>
           )}
           <div className={s.grid}>
-            {scopes.map((scope) => (
-              <div
-                key={scope}
-                className={scope === mobileScope ? s.selected : s.desktop}
-              >
-                <AllocationChart
-                  {...common}
-                  title={marketNames[scope]}
-                  scope={scope}
-                  family={f}
-                  dashboardBreakdown
-                  controls={f === "action" && scope !== "combined" && portfolioStrategies[scope].length > 1 && (
-                    <select className={s.control} aria-label={marketNames[scope] + " action strategy"}
-                      value={strategies[scope]} onChange={e => setStrategies({...strategies, [scope]: e.target.value as PortfolioStrategy})}>
-                      {portfolioStrategies[scope].map(id => <option key={id} value={id}>{portfolioStrategyNames[id]}</option>)}
-                    </select>
-                  )}
-                  slices={breakdown(f, f === "action" ? actionRows(scope) : selected(scope), top, cash)}
-                  error={
-                    problem(scope) ||
-                    (f === "action" ? actionIssue(scope) : null)
-                  }
-                  dates={
-                    dates(scope) +
-                    (f === "action"
-                      ? " · Latest scored run " + ist(latest(actionRows(scope)))
-                      : " · Data last checked " +
-                        markets
-                          .filter((m) => scope === "combined" || m === scope)
-                          .map(
-                            (m) =>
-                              marketNames[m] + " " + ist(data[m]?.enriched_at),
-                          )
-                          .join(" · "))
-                  }
-                />
-              </div>
-            ))}
+            {scopes.map((scope) => {
+              const basket = f === "action" && (scope !== "india" || strategies.india === "ogs");
+              const orders = basket ? scopedBaskets(scope) : [];
+              const slices = basket ? orderBasketSlices(orders, scope, fx)
+                : breakdown(f, f === "action" ? bottomFishingRows : selected(scope), top, cash);
+              const missingBaskets = basket ? basketIssues(scope) : "";
+              const chartIssue = basket ? orders.length ? null : missingBaskets
+                : problem(scope) || (f === "action" && data.india?.bfs_state === "unavailable"
+                  ? "Bottom Fishing Strategy basket unavailable." : null);
+              return (
+                <div
+                  key={scope}
+                  className={scope === mobileScope ? s.selected : s.desktop}
+                >
+                  <AllocationChart
+                    {...common}
+                    title={marketNames[scope]}
+                    scope={scope}
+                    family={f}
+                    dashboardBreakdown
+                    controls={f === "action" && scope !== "combined" && portfolioStrategies[scope].length > 1 && (
+                      <select className={s.control} aria-label={marketNames[scope] + " action strategy"}
+                        value={strategies[scope]} onChange={e => setStrategies({...strategies, [scope]: e.target.value as PortfolioStrategy})}>
+                        {portfolioStrategies[scope].map(id => <option key={id} value={id}>{portfolioStrategyNames[id]}</option>)}
+                      </select>
+                    )}
+                    slices={slices}
+                    error={chartIssue}
+                    notice={orders.length && missingBaskets ? missingBaskets : undefined}
+                    basket={basket}
+                    currency={basket ? scope === "us" ? "us" : "india" : undefined}
+                    dates={
+                      dates(scope) +
+                      (f === "action"
+                        ? " · Latest basket " + ist(basket ? latestBasket(scope) : latest(bottomFishingRows))
+                        : " · Data last checked " +
+                          markets
+                            .filter((m) => scope === "combined" || m === scope)
+                            .map(
+                              (m) =>
+                                marketNames[m] + " " + ist(data[m]?.enriched_at),
+                            )
+                            .join(" · "))
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
         </section>
       ))}

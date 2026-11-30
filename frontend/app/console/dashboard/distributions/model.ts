@@ -1,3 +1,5 @@
+import type { StandardActionCategory } from "@/lib/actionColorScheme";
+
 export type Market = "india" | "us";
 export type Scope = Market | "combined";
 export type Basis = "cost" | "value";
@@ -76,12 +78,24 @@ export type Piece = {
   holding?: Holding;
   cash: boolean;
   at: string;
+  basket?: { units: number | null; amountUnavailable: boolean };
 };
 export type Slice = {
   label: string;
   color: string;
   amount: number;
   items: Piece[];
+  amountUnavailable?: boolean;
+};
+export type OrderBasketRow = {
+  listing: string;
+  orderListing: string;
+  symbol: string;
+  action: StandardActionCategory;
+  units: number | null;
+  amount: number | null;
+  score: number | null;
+  revision: number;
 };
 export const marketNames = { india: "India", us: "US", combined: "Combined" };
 export const families: Family[] = [
@@ -240,6 +254,32 @@ export function breakdown(
     target.amount += p.value;
   }
   return rows;
+}
+export function orderBasketSlices(
+  baskets: { market: Market; at: string; asOf?: string; rows: OrderBasketRow[] }[],
+  scope: Scope,
+  fx: number | null,
+): Slice[] {
+  const items = baskets.flatMap(({market, at, asOf, rows}) => rows.map((row): Piece => {
+    const rate = scope === "combined" && market === "us" ? fx : 1;
+    const amount = row.amount === 0 ? 0 : row.amount != null && rate != null && rate > 0 ? row.amount * rate : null;
+    const status = [
+      ...(row.listing !== row.orderListing ? ["Order via " + row.orderListing.split(":")[0]] : []),
+      row.units === 0 ? "No trade" : amount === null ? "Estimate unavailable" : "Suggested trade",
+    ].join(" · ");
+    return {
+      market, at, cash: false, value: amount ?? 0,
+      basket: { units: row.units, amountUnavailable: amount === null },
+      holding: {
+        listing: row.listing, symbol: row.symbol, name: row.symbol, cost: null, value: null, facts: {},
+        signal: { action: row.action, score: row.score, status, as_of: asOf ?? at,
+          revision: row.revision, source: "OG Strategy order basket" },
+      },
+    };
+  }));
+  return breakdown("action", items, [], false)
+    .filter(slice => slice.label !== "Scored · tag pending" && slice.label !== unknown.action)
+    .map(slice => ({ ...slice, amountUnavailable: slice.items.some(item => item.basket?.amountUnavailable) }));
 }
 export function sourceDetail(
   p: Piece,

@@ -3370,6 +3370,9 @@ function ScopedZerodhaBasketPreviewDialog({
                                 {displayCalculations.cells({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) })}
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700">
                                   <BasketDraftUnits fractional={tradingViewMarket === "us"} symbol={order.symbol} action={order.draftContext?.action ?? null} units={order.units} onChange={units => setManualDraftUnits(current => ({ ...current, [order.id]: units }))}>{displayCalculations.units?.({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) }, "Units action", order.units)}</BasketDraftUnits>
+                                  {isZerodhaPreview && order.units === 0 && order.baseUnits === 0 && draftDirection(order.draftContext?.action) && (
+                                    <small className="mt-1 block text-slate-600">No trade · whole-share target already held</small>
+                                  )}
                                 </td>
                                 <td className="px-4 py-3">
                                   <span>{formatBasketPercent(order.percent)}</span>
