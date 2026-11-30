@@ -4583,6 +4583,8 @@ export function RebalanceWorkflowSections({
   const {board:usBoard, issue:usBoardIssue, reload:reloadUsBoard, setBoard:setUsBoard} =
     useScorecardBoard(apiService, "indmoney_us", surface?.market !== "zerodha");
   const {library:screenLibrary, error:screenLibraryIssue} = useScreenerLibrary(runtimeOwner);
+  const {library:usScreenLibrary, error:usScreenLibraryIssue, reload:reloadUsScreeners} =
+    useScreenerLibrary(runtimeOwner, "us", surface?.market !== "zerodha");
   const [excludedExtras,setExcludedExtras] = useState<Record<WorkflowPortfolio,string[]>>({zerodha:[],indmoneyUs:[]});
   const [customStatus,setCustomStatus] = useState<{sequence?: number; cards?: Record<string, string>; screens?: Record<string, string>}>({});
   const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
@@ -7063,9 +7065,12 @@ ${zerodhaExecutionMode === "direct_market"
       }
       const excluded = excludedExtras[portfolio];
       const mergeSelected = resume?.merge ?? (!recovery && !excluded.includes("merge"));
-      const assignedScreens = resume?.screens ?? (market==="india" && !recovery ? screenLibrary?.assigned.og.filter(id=>id!=="swing" && !excluded.includes("screen/"+id)) : []);
+      const assignedScreens = resume?.screens ?? (recovery ? [] : (market === "india" ? screenLibrary : usScreenLibrary)
+        ?.assigned.og.filter(id => id !== "swing" && !excluded.includes("screen/" + id)));
       if (!assignedScreens) {
-        setPreflightErrors(current=>({...current,[portfolio]:[screenLibraryIssue || "Loading assigned screeners. Try again when they appear."]}));
+        const issue = market === "india" ? screenLibraryIssue : usScreenLibraryIssue;
+        setPreflightErrors(current=>({...current,[portfolio]:[issue || "Loading assigned screeners. Try again when they appear."]}));
+        if (market === "us" && issue) reloadUsScreeners();
         return;
       }
       const customToRun = (board ? additionalBoardCards(board) : []).filter(d=>resume ? resume.custom.includes(d.id) : recovery || !excluded.includes("card/"+d.id));
@@ -7456,10 +7461,10 @@ ${zerodhaExecutionMode === "direct_market"
             });
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             const runAssignedScreens = async () => {
-              if (portfolio !== "zerodha") return;
-              const url = screenerApi() + "/workflow/" + runMetadata.auto_rebalance_sequence;
+              if (market === "us" && !assignedScreens.length) return;
+              const url = screenerApi(market) + "/workflow/" + runMetadata.auto_rebalance_sequence;
               const showScreens = (outputs: WorkflowScreens) => {
-                if (stopped()) return;
+                if (market === "us" || stopped()) return;
                 setCustomStatus(old => old.sequence === runMetadata.auto_rebalance_sequence ? {
                   ...old, screens: Object.fromEntries(Object.entries(outputs).map(([id, output]) => [id, output.status])),
                 } : old);
@@ -7472,7 +7477,7 @@ ${zerodhaExecutionMode === "direct_market"
                 showScreens(outputs);
               }
               const failed = Object.entries(outputs).filter(([, screen]) => !["completed", "partial"].includes(screen.status));
-              if (failed.length) throw new Error(failed.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
+              if (market === "india" && failed.length) throw new Error(failed.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
             };
             const runSwing = async () => {
               const launch = () => apiService.createRun({
@@ -7547,7 +7552,7 @@ ${zerodhaExecutionMode === "direct_market"
             }
             revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at,
               ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}),
-              ...(broker === "india" ? {workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id} : {}), swing_job_ids:selectedIds})).id;
+              ...(broker === "india" || assignedScreens.length ? {workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id} : {}), swing_job_ids:selectedIds})).id;
             if (checkpoint) { checkpoint.publishedRevision = revision; saveIndiaCheckpoint(checkpoint); }
             setSourceSelections(prev=>({...prev,[portfolio]:revision}));
           }
@@ -7836,7 +7841,7 @@ ${zerodhaExecutionMode === "direct_market"
       recordAutoRebalanceStage,
       resetPortfolio,
       selectedInputs,
-      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, usBoard, usBoardIssue, reloadUsBoard, excludedExtras, screenLibrary, screenLibraryIssue, pairSchedule, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
+      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, usBoard, usBoardIssue, reloadUsBoard, excludedExtras, screenLibrary, screenLibraryIssue, usScreenLibrary, usScreenLibraryIssue, reloadUsScreeners, pairSchedule, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
       specificMode,
       updateStage,
       usdInrRate,
@@ -8112,9 +8117,10 @@ ${zerodhaExecutionMode === "direct_market"
       setExcludedExtras(prev=>({...prev,[section.portfolio]:checked(id)?[...prev[section.portfolio],id]:prev[section.portfolio].filter(key=>key!==id)}));
     };
     const board = isUs ? usBoard : indiaBoard;
+    const screeners = isUs ? usScreenLibrary : screenLibrary;
     const tileIds = [...STAGE_ORDER.filter(stage=>!isCard(stage) || board?.enabled.includes(stage)),"merge",
-      ...(section.portfolio==="zerodha" ? [...(screenLibrary?.assigned.og ?? []).filter(id=>id!=="swing").map(id=>"screen/"+id),
-      ...(indiaBoard?.enabled ?? []).filter(id=>!isCard(id)).map(id=>"card/"+id)] : [])];
+      ...(screeners?.assigned.og ?? []).filter(id=>id!=="swing").map(id=>"screen/"+id),
+      ...(isUs ? [] : (indiaBoard?.enabled ?? []).filter(id=>!isCard(id)).map(id=>"card/"+id))];
     const runButton = (
       <Button
         type="button"

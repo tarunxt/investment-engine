@@ -27,9 +27,9 @@ function screenInfo(status: string): StageInfo {
   return { state: "idle", runStatus: status };
 }
 
-function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState }: LaneProps & { owner: WorkflowOwner }) {
+function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState, market }: LaneProps & { owner: WorkflowOwner; market: "india" | "us" }) {
   const selection = useContext(TileRunSelection);
-  const { library, client, error, reload } = useScreenerLibrary(owner);
+  const { library, client, error, reload } = useScreenerLibrary(owner, market);
   const [outputs, setOutputs] = useState<WorkflowScreens>({});
   const [readFailed, setReadFailed] = useState(false);
   useEffect(() => {
@@ -38,7 +38,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const data = await client.get<WorkflowScreens>(screenerApi() + "/workflow/" + sequence);
+        const data = await client.get<WorkflowScreens>(screenerApi(market) + "/workflow/" + sequence);
         if (!active) return;
         setOutputs(data);
         setReadFailed(false);
@@ -54,7 +54,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     };
     void read();
     return () => { active = false; clearTimeout(timer); };
-  }, [client, library, sequence, strategy, workflowActive, waitingState]);
+  }, [client, library, market, sequence, strategy, workflowActive, waitingState]);
   if (error) return <p role="alert" className="my-2 text-xs text-rose-800">Couldn’t load added screeners. <button className="underline" onClick={reload}>Retry</button></p>;
   return library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy]).map(id => {
     const card = library.screeners.find(item => item.id === id);
@@ -68,6 +68,15 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       : workflowActive ? "Waiting for screener launch" : card.summary);
     const tone = info ? getStageLedgerTone(info) : "bg-slate-50";
     const border = info ? stageTileBorder(info, "border border-slate-200") : "border border-slate-200";
+    if (market === "us") {
+      const stage = screenerHref(strategy, id, market);
+      const results = output && sequence ? stage + "?sequence=" + sequence : stage;
+      return <article key={id} className={`mt-2 rounded-lg p-3 ${border} ${tone}`}>
+        <WorkflowTileHeader tileId={"screen/" + id} title={card.name} status={info && <StageStatusIcon info={info}/>}
+          openStage={{href:results}} actions={[{label:"Run screener on its own",href:stage}]}/>
+        {detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
+      </article>;
+    }
     return <article key={id} className={`mt-2 block rounded-lg p-3 hover:border-indigo-300 ${border} ${tone}`}>
       {id==="bottom" && strategy==="og" ? <WorkflowTileHeader tileId={"screen/"+id} title={card.name}
         status={info && <StageStatusIcon info={info}/>} openStage={{href:bottomFishingRoute+"/screen/"}} actions={[
@@ -91,7 +100,7 @@ export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingS
     if (window.location.hash === "#" + id) anchor.current?.closest("section")?.scrollIntoView({block:"center"});
   }, [id]);
   return <>
-    {owner && market === "india" && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState}/>}
+    {owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState} market={market}/>}
     <div ref={anchor} id={id} className="mt-auto scroll-mt-20 pt-3">
       <Link href={screenerHref(strategy,"",market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
     </div>
