@@ -8,13 +8,14 @@ import { useAuth } from "@/hooks/useAuth";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { nativeScreen, screenerApi, screenerHref, strategies, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
 import { useScreenerLibrary } from "./useScreenerLibrary";
+import { UsBottomFishingStage } from "./UsBottomFishingStage";
 import { ScreenerResults } from "./ScreenerResults";
 
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50";
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
 const field = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2";
 type Draft = Required<Pick<Screener, "name" | "summary" | "query" | "latest_results">>;
-type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number };
+type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number; record?: number; view?: string };
 
 export function ScreenerLibrary(props: Props) {
   const { user } = useAuth();
@@ -23,7 +24,7 @@ export function ScreenerLibrary(props: Props) {
   return <LibraryPage key={owner.generation} {...props} owner={owner}/>;
 }
 
-function LibraryPage({ screen, strategy, owner, market="india", sequence }: Props & { owner: WorkflowOwner }) {
+function LibraryPage({ screen, strategy, owner, market="india", sequence, record, view }: Props & { owner: WorkflowOwner }) {
   const router = useRouter();
   const { library, setLibrary, client, error, reload } = useScreenerLibrary(owner, market);
   const [busy, setBusy] = useState(false);
@@ -52,6 +53,10 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence }: Prop
       ? <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-800"><Check size={16}/>Added to {boardName}</span>
       : <button type="button" disabled={busy} className={button} onClick={() => void save({ existing: item.id })}><Plus size={15}/>Add Screener</button>;
   }
+
+  if (market === "us" && screen === "bottom") return <UsBottomFishingStage client={client} card={card}
+    sequence={sequence} record={record} view={view} ownerId={owner.id} assigned={library?.assigned.og.includes("bottom") ?? false}
+    assignment={card && assign(card)} issue={error || problem} notice={notice} reload={reload}/>;
 
   return <main className="mx-auto max-w-5xl space-y-5 p-4 text-slate-900 sm:p-7">
     <Link href={back} className="text-sm font-medium text-indigo-700 hover:underline">Back to {boardName} · Stage 2</Link>
@@ -87,8 +92,6 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence }: Prop
         {nativeScreen(card.id, market) && <Link href={nativeScreen(card.id, market)!} className={button}>Open {card.name}</Link>}
       </div>
       {card.query && <ScreenerResults key={card.id} id={card.id} client={client}/>}
-      {market === "us" && card.id === "bottom" && library?.assigned.og.includes(card.id) &&
-        <ScreenerResults key={sequence ?? card.id} id={card.id} client={client} market={market} sequence={sequence}/>}
     </section>}
     {library && !card && screen !== "explore" && screen !== "create" && <p role="alert">This screener is unavailable in your account.</p>}
   </main>;

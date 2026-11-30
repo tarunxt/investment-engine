@@ -15,9 +15,11 @@ from app.domains.bottom_fishing import market, store
 from app.domains.bottom_fishing.cloud_screen import query_matches
 from app.domains.bottom_fishing.review import candle_cutoff
 from app.domains.bottom_fishing.worker import INDIA
+from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import configured_for
 from app.infrastructure.database.session import get_async_db
+from .universe import utc
 from .screener_library import CustomId, read_library, read_us_library, router, us_router
 
 log = logging.getLogger(__name__)
@@ -52,7 +54,7 @@ def public_run(record):
     if not record:
         return None
     data = json.loads(record.details)
-    return {k: data[k] for k in ("status", "market_as_of", "report", "error") if k in data}
+    return {k: data[k] for k in ("status", "market_as_of", "report", "error", "finished_at") if k in data}
 
 
 @router.get("/{key}/result")
@@ -61,7 +63,15 @@ async def result(key: CustomId, db=Depends(get_async_db), user=Depends(get_curre
 
 
 @us_router.get("/bottom/result")
-async def us_result(sequence: int | None = None, db=Depends(get_async_db), user=Depends(get_current_user)):
+async def us_result(sequence: int | None = None, db=Depends(get_async_db), user=Depends(get_current_user),
+                    record: int | None = None):
+    if record is not None:
+        saved = await db.scalar(select(ActivityLog).where(
+            ActivityLog.id == record, ActivityLog.user_id == user.id, ActivityLog.action == FINISHED,
+            ActivityLog.resource_type == "us-bottom", ActivityLog.resource_id.is_(None)))
+        if not saved:
+            raise HTTPException(404, "Unknown standalone Bottom Fishing run.")
+        return public_run(saved)
     if sequence is None:
         return public_run(await latest_run(db, user.id, "us-bottom"))
     from .workflow_screeners import workflow_id
@@ -71,6 +81,35 @@ async def us_result(sequence: int | None = None, db=Depends(get_async_db), user=
         ActivityLog.user_id == user.id, ActivityLog.resource_id == key, ActivityLog.resource_type == "bottom",
         ActivityLog.action.in_((PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id.desc()).limit(1))
     return public_run(record)
+
+
+@us_router.get("/bottom/history")
+async def us_history(before: int | None = None, db=Depends(get_async_db), user=Depends(get_current_user)):
+    workflow = AutoRebalanceWorkflow
+    query = select(ActivityLog, workflow.sequence).outerjoin(
+        workflow, (workflow.id == ActivityLog.resource_id) & (workflow.user_id == user.id) &
+        (workflow.portfolio == "indmoney_us")
+    ).where(
+        ActivityLog.user_id == user.id, ActivityLog.action == FINISHED,
+        or_(
+            (ActivityLog.resource_type == "us-bottom") & ActivityLog.resource_id.is_(None),
+            (ActivityLog.resource_type == "bottom") & workflow.id.is_not(None),
+        ),
+    )
+    if before is not None:
+        query = query.where(ActivityLog.id < before)
+    rows = (await db.execute(query.order_by(ActivityLog.id.desc()).limit(21))).all()
+    items = []
+    for row, sequence in rows[:20]:
+        value = public_run(row)
+        report = value.get("report") or {}
+        items.append({
+            "id": row.id, "sequence": sequence, "status": value["status"],
+            "finished_at": value.get("finished_at") or utc(row.created_at).isoformat(),
+            "market_as_of": value.get("market_as_of"), "total": report.get("total"),
+            "universe_size": report.get("universe_size"), "unknown": report.get("unknown"),
+        })
+    return {"items": items, "next_before": rows[19][0].id if len(rows) > 20 else None}
 
 
 @us_router.post("/bottom/run", status_code=202)

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -45,9 +46,44 @@ def test_yahoo_history_recovers_shortened_session_and_excludes_incomplete_sessio
     assert us_bottom_screener.yahoo_history(data, url.replace("QQQ", "SPY"), early_close) == {}
 
 
+def test_completed_sessions_respect_thanksgiving_and_the_early_close():
+    early = datetime(2026, 11, 27, 18, tzinfo=timezone.utc)
+    previous = date(2026, 11, 25)
+    friday = date(2026, 11, 27)
+    assert us_bottom_screener.completed_sessions(early - timedelta(minutes=1))[0][-1] == previous
+    days, close = us_bottom_screener.completed_sessions(early)
+    assert len(days) == 21 and days[-1] == friday and close == early
+    assert date(2026, 11, 26) not in days
+    assert us_bottom_screener.completed_sessions(STAMP - timedelta(minutes=1))[0][-1] == friday
+    assert us_bottom_screener.completed_sessions(STAMP)[0][-1] == DAY
+
+
+@pytest.mark.anyio
+async def test_price_fallback_checks_every_required_session(monkeypatch):
+    sessions, _ = us_bottom_screener.completed_sessions(STAMP)
+    opens = [int(datetime.combine(day, datetime.min.time(), us_bottom_screener.NEW_YORK).timestamp()) for day in sessions]
+    chart = {"chart": {"result": [{
+        "meta": {"symbol": "TEST", "currency": "USD", "exchangeName": "NYQ", "instrumentType": "EQUITY"},
+        # Plenty of observations, but the latest completed session is missing.
+        "timestamp": [opens[0] - 3 * 86400, *opens[:-1]],
+        "indicators": {"quote": [{"close": [10] * 21}], "adjclose": [{"adjclose": [10] * 21}]},
+    }]}}
+    nasdaq = {"data": {"symbol": "TEST", "tradesTable": {"rows": [
+        {"date": day.strftime("%m/%d/%Y"), "close": "$10.00"} for day in sessions
+    ]}}}
+    download = AsyncMock(side_effect=lambda _, url, *args, **kwargs: json.dumps(
+        chart if "finance.yahoo.com" in url else nasdaq).encode())
+    monkeypatch.setattr(us_bottom_screener, "download", download)
+    prices, source, errors = await us_bottom_screener.fetch_closes(object(), "NYSE", "TEST", sessions)
+    assert tuple(prices) == sessions and source == "Nasdaq" and errors == {}
+    assert [call.args[1].split("/")[2] for call in download.await_args_list] == [
+        "query1.finance.yahoo.com", "query2.finance.yahoo.com", "api.nasdaq.com",
+    ]
+
+
 @pytest.mark.anyio
 async def test_us_screen_uses_verified_venues_and_exact_completed_sessions(monkeypatch):
-    days = [DAY - timedelta(days=n) for n in range(30, -1, -1) if (DAY - timedelta(days=n)).weekday() < 5][-21:]
+    days, close = us_bottom_screener.completed_sessions(STAMP)
     closes = dict(zip(days, [(p, p) for p in [100] * 15 + [78, 77, 76, 75, 74, 80]], strict=True))
     monotone = dict(zip(days, [(p, p) for p in range(95, 116)], strict=True))
     candidates = {
@@ -57,17 +93,29 @@ async def test_us_screen_uses_verified_venues_and_exact_completed_sessions(monke
     issuers = {"NASDAQ:REV": 1, "NYSE:TREND": 2, "NYSEAMERICAN:GAP": 3}
     monkeypatch.setattr(us_bottom_screener, "us_directory", AsyncMock(return_value=candidates))
     monkeypatch.setattr(us_bottom_screener, "sec_directory", AsyncMock(return_value=issuers))
-    fetch = AsyncMock(side_effect=lambda _, venue, ticker, end, **kwargs: {
-        "QQQ": closes, "REV": closes, "TREND": monotone, "GAP": dict(list(closes.items())[:-1]),
+    fetch = AsyncMock(side_effect=lambda _, venue, ticker, sessions: {
+        "REV": (closes, "Yahoo", {}), "TREND": (monotone, "Nasdaq", {}),
+        "GAP": ({}, None, {"Yahoo": "20/21 verified closes"}),
     }[ticker])
     monkeypatch.setattr(us_bottom_screener, "fetch_closes", fetch)
-    report = await us_bottom_screener.scan(object(), object(), DAY, DAY)
+    report = await us_bottom_screener.scan(object(), object(), DAY, days, close)
     assert report["status"] == "partial" and report["report"]["unknown"] == 1
+    assert report["market_as_of"] == close.isoformat()
     assert report["report"]["universe_size"] == 3 and report["report"]["total"] == 1
     match = report["report"]["rows"][0]
     assert (match["symbol"], match["close"], match["drawdown_percent"]) == ("REV", 80, 20)
     assert match["identity"]["instrument"] == "NASDAQ:REV"
-    assert all(call.args[3] == DAY for call in fetch.await_args_list)
+    assert all(call.args[3] == days for call in fetch.await_args_list)
+    assert [call.args[2] for call in fetch.await_args_list].count("GAP") == 2
+    unassessed = next(row for row in report["report"]["assessments"] if row["symbol"] == "GAP")
+    assert unassessed["provider_errors"] == {"Yahoo": "20/21 verified closes"}
+
+    fetch.reset_mock()
+    fetch.side_effect = None
+    fetch.return_value = (monotone, "Nasdaq", {})
+    recovered = await us_bottom_screener.scan(object(), object(), DAY, days, close, previous=report)
+    assert recovered["status"] == "completed" and recovered["report"]["unknown"] == 0
+    assert [call.args[2] for call in fetch.await_args_list] == ["GAP"]
 
 
 @pytest.mark.anyio
@@ -113,6 +161,11 @@ async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(a
     async with audit_db.sessions() as db:
         assert await screener_runs.us_result(None, db, OWNER) is None
         assert (await screener_runs.us_result(42, db, OWNER))["report"]["total"] == 2
+        history = await screener_runs.us_history(None, db, OWNER)
+        assert [(item["sequence"], item["total"]) for item in history["items"]] == [(42, 2)]
+        assert (await screener_runs.us_history(None, db, OTHER))["items"] == []
+        with pytest.raises(HTTPException, match="Unknown standalone"):
+            await screener_runs.us_result(None, db, OWNER, record=job[0])
         published = await router.publish("indmoney_us", body, db, OWNER)
         assert await router.publish("indmoney_us", body, db, OWNER) == published
         manifest = published["manifest"]
