@@ -7,6 +7,7 @@ import math
 import os
 import re
 from datetime import date, timedelta
+from xml.etree import ElementTree
 
 import httpx
 
@@ -17,6 +18,7 @@ from .distribution_reference import ERRORS, industry_group, number, relative, us
 log = logging.getLogger(__name__)
 DAY = 86400
 REQUEST_INTERVAL_MS = 200
+ECB_RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 SEC_VENUES = {"Nasdaq": "NASDAQ", "NYSE": "NYSE", "NYSE American": "NYSEAMERICAN"}
 FORMS = {"10-K", "10-Q", "20-F", "40-F", "6-K"}
 TAGS = {
@@ -93,13 +95,13 @@ def trailing_year(periods):
     return results
 
 
-def financials(payload, today):
+def financials(payload, today, currency="USD"):
     result = {}
     facts = payload["facts"]
     for metric, tags in TAGS.items():
         latest = None
         for taxonomy, tag in tags:
-            observations = facts.get(taxonomy, {}).get(tag, {}).get("units", {}).get("USD", [])
+            observations = facts.get(taxonomy, {}).get(tag, {}).get("units", {}).get(currency, [])
             periods = financial_periods(observations, today, instant=metric == "P/B")
             values = {end: v for (_, end), v in periods.items()} if metric == "P/B" else trailing_year(periods)
             if values:
@@ -108,6 +110,51 @@ def financials(payload, today):
                     latest = (end, values[end])
         if latest is not None:
             result[metric] = [latest[0].isoformat(), latest[1]]
+    return result
+
+
+def reporting_currencies(payload):
+    facts = payload["facts"]
+    return {
+        unit for tags in TAGS.values() for taxonomy, tag in tags
+        for unit in facts.get(taxonomy, {}).get(tag, {}).get("units", {})
+        if unit != "USD" and re.fullmatch(r"[A-Z]{3}", unit)
+    }
+
+
+def usd_reference_rates(xml, today):
+    for group in ElementTree.fromstring(xml).iter():
+        stamp = group.get("time")
+        if stamp is None or not 0 <= (today - date.fromisoformat(stamp)).days <= 7:
+            continue
+        eur_rates = {row.get("currency"): number(row.get("rate")) for row in group}
+        if usd := eur_rates.get("USD"):
+            return {"as_of": stamp, "rates": {"EUR": usd, **{c: usd / rate for c, rate in eur_rates.items() if c and rate}}}
+    return {}
+
+
+async def ecb_rates(client, cache, today):
+    key = f"distribution:ecb-rates:1:{today}"
+    saved = await cache.get(key)
+    if saved:
+        return json.loads(saved)
+    try:
+        values = usd_reference_rates(await download(client, ECB_RATES, 32_000), today)
+    except ERRORS + (ElementTree.ParseError,) as exc:
+        log.warning("Dashboard ECB rates unavailable (%s)", type(exc).__name__)
+        return {}
+    if values:
+        await cache.set(key, json.dumps(values), ex=DAY)
+    return values
+
+
+def normalize_financials(payload, today, domestic, foreign, reference):
+    result = dict(domestic)
+    rates = reference["rates"]
+    for currency in sorted(foreign & rates.keys()):
+        for metric, (period, value) in financials(payload, today, currency).items():
+            if metric not in result or period > result[metric][0]:
+                result[metric] = [period, value * rates[currency], currency, reference["as_of"]]
     return result
 
 
@@ -171,6 +218,7 @@ class SecPeers:
         self.today = today
         self.directory = [r for rows in directory.values() for r in rows if common_equity(r)]
         self.listings = None
+        self.reference_rates = None
         self.requests = {}
         self.gate = asyncio.Semaphore(5)
 
@@ -180,6 +228,8 @@ class SecPeers:
 
     async def __aexit__(self, *_):
         tasks = [self.listings, *self.requests.values()]
+        if self.reference_rates is not None:
+            tasks.append(self.reference_rates)
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -188,7 +238,7 @@ class SecPeers:
     async def _load(self, cik):
         key = f"distribution:sec:financials:1:{cik}"
         saved = json.loads(await self.cache.get(key) or "{}")
-        if saved.get("as_of") == self.today.isoformat():
+        if saved.get("as_of") == self.today.isoformat() and saved.get("valuation_fx_checked", bool(saved["values"])):
             return saved["values"]
         url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010}.json"
         try:
@@ -197,10 +247,19 @@ class SecPeers:
             if int(data.get("cik") or 0) != cik:
                 raise ValueError("Unexpected SEC filing company")
             values = await asyncio.to_thread(financials, data, self.today)
+            currencies = reporting_currencies(data)
+            rates = None
+            if currencies:
+                if self.reference_rates is None:
+                    self.reference_rates = asyncio.create_task(ecb_rates(self.client, self.cache, self.today))
+                rates = await asyncio.shield(self.reference_rates)
+                if rates:
+                    values = await asyncio.to_thread(normalize_financials, data, self.today, values, currencies, rates)
         except ERRORS as exc:
             log.info("Dashboard SEC financials unavailable for CIK %d (%s)", cik, type(exc).__name__)
             return saved.get("values", {})
-        await self.cache.set(key, json.dumps(dict(as_of=self.today.isoformat(), values=values)), ex=DAY * 7)
+        await self.cache.set(key, json.dumps(dict(as_of=self.today.isoformat(), values=values,
+                                                 valuation_fx_checked=not currencies or bool(rates))), ex=DAY * 7)
         return values
 
     async def _facts(self, cik):
@@ -211,7 +270,7 @@ class SecPeers:
     def _multiple(self, row, facts, metric):
         if metric not in facts:
             return None
-        period, value = facts[metric]
+        period, value = facts[metric][:2]
         denominator = number(value)
         age = (self.today - date.fromisoformat(period)).days
         # Foreign and annual-only filings can still be compared within their reporting cycle.
@@ -232,7 +291,7 @@ class SecPeers:
         metrics = ("P/B",) if is_bank(subject) else ("P/E", "P/S")
         multiples = {m: self._multiple(subject, own, m) for m in metrics}
         if not any(multiples.values()):
-            return {"valuation_reason": "No recent, positive USD filing multiple for this listing"}
+            return {"valuation_reason": "No recent, positive filing multiple in a supported currency"}
 
         own_size = math.log(subject["cap"])
         nearest = sorted(self.directory, key=lambda r: abs(math.log(r["cap"]) - own_size))
@@ -256,9 +315,13 @@ class SecPeers:
                             if (multiple := self._multiple(row, value, metric)) is not None]
                 result = relative(multiples[metric], [multiple for multiple, _ in compared], metric)
                 if result:
+                    source = f"SEC filings and Nasdaq market caps · {subject[group]} {group} peers by size"
+                    if len(own[metric]) == 4:
+                        _, _, currency, fx_day = own[metric]
+                        source += f" · {currency} converted to USD at the ECB reference rate on {fx_day}"
                     return {
                         **result,
-                        "valuation_source": f"SEC filings and Nasdaq market caps · {subject[group]} {group} peers by size",
+                        "valuation_source": source,
                         "valuation_asof": min(subject["as_of"], *(when for _, when in compared)),
                         "valuation_period": own[metric][0],
                     }
