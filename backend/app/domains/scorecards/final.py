@@ -21,6 +21,7 @@ def policy(weights, factors, actions=None, *, custom_cards=()):
 
 
 def score_listing(key, market, tables, attempts, config):
+    shared_us_output = market == "us" and any(a.get("shared_method_version") == 1 for a in attempts.values())
     scores,contributions,coverage={}, {}, {}
     for card in config["weights"]:
         data=tables.get(card,{}).get(key,{})
@@ -43,7 +44,7 @@ def score_listing(key, market, tables, attempts, config):
             score,divisor=weighted(terms,factors)
             if divisor < sum(factors.values()):
                 status="Partial"
-            elif card=="rebalance" and divisor and factors:
+            elif card=="rebalance" and divisor and factors and not (market == "us" and attempts.get(card, {}).get("rebalance_version") == 2):
                 status="Complete"
         if card=="pairwise" and (attempts.get(card,{}).get("pair_counts") or {}).get("mode")=="balanced":
             status="Balanced trial"
@@ -55,7 +56,7 @@ def score_listing(key, market, tables, attempts, config):
     profile_details = {}
     if config.get("formula_version") == profiles.VERSION:
         data = {k: tables.get(k, {}).get(key, {}) for k in scores}
-        final, available, details = profiles.adjusted_score(config["weights"], scores, coverage, data, config["factors"])
+        final, available, details = profiles.adjusted_score(config["weights"], scores, coverage, data, config["factors"], redistribute_missing=shared_us_output)
         contributions = {k: d["points"] if d["effective"] else None for k, d in details.items()}
         complete = all(config["weights"].get(k, 0) > 0 and coverage.get(k) == "Complete"
                        and (k != "rebalance" or data[k].get("coverage") == "Complete") and details[k]["evidence"] == 1 for k in profiles.CORE)
@@ -95,7 +96,7 @@ def calculate_final(manifest, attempts, config):
             is_us = manifest.get("market") == "us"
             reversal_entry = (action == "Buy New" and sources == {"bottom"} and not stock.get("sources")
                               and (not is_us or "bottom" in tables))
-            qualified = "Confirmed breakout" if is_us else "Qualified"
+            qualified = "Confirmed breakout" if is_us and attempts.get("bottom", {}).get("bottom_version") != 2 else "Qualified"
             if reversal_entry and tables.get("bottom", {}).get(key, {}).get("output", {}).get("Reason") != qualified:
                 eligibility = "Reversal entry needs a qualified support setup and breakout"
             if not complete or eligibility == "Reversal entry needs a qualified support setup and breakout":

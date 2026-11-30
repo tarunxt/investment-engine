@@ -13,7 +13,7 @@ from app.domains.dashboard.distribution_prices import chart_timezone
 from app.domains.dashboard.distribution_reference import us_ticker
 from app.domains.dashboard.distribution_us import sec_directory, sec_download
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from .research import NEW_YORK, bar, download
+from .research import NEW_YORK, bar
 from .us_market_sessions import session_schedule
 
 BENCHMARK = "NYSEARCA:SPY"
@@ -84,7 +84,7 @@ async def history(client, listing, cutoff, schedule):
     return best
 
 
-async def histories(listings, cutoff, count, previous=None):
+async def histories(listings, cutoff, count, previous=None, *, owner=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     prior = (previous or {}).get("listings", {})
@@ -115,7 +115,24 @@ async def histories(listings, cutoff, count, previous=None):
                     if not task.done():
                         task.cancel()
                 await asyncio.gather(*tasks.values(), return_exceptions=True)
-    return schedule, {key: task.result() if not task.cancelled() else {} for key, task in tasks.items()}
+        observed = {key: task.result() if not task.cancelled() else {} for key, task in tasks.items()}
+        pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
+        if owner is not None and pending and schedule:
+            from .us_technical import alpaca_history
+            closes = {datetime.fromisoformat(close).date(): datetime.fromisoformat(close) for close in schedule.values()}
+            # Keep each provider on its own adjustment and volume basis.
+            try:
+                fallback = await asyncio.wait_for(alpaca_history(client, owner, pending, cutoff, closes), timeout=9)
+            except (TimeoutError, *ERRORS):
+                fallback = {}
+            latest = next(reversed(schedule))
+            for key, raw in fallback.items():
+                rows = {day.isoformat(): {**item, "listing": key, "basis": "provider-split-adjusted"}
+                        for day, item in raw.items() if item}
+                earlier = observed[key]
+                if (latest in rows, len(rows)) > (latest in earlier, len(earlier)):
+                    observed[key] = rows
+    return schedule, observed
 
 
 def filing_index(payload, cik, cutoff):
@@ -173,7 +190,7 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
                     if documents:
                         for filing in index:
                             try:
-                                page = await download(client, filing["url"], 15_000_000)
+                                page = await sec_download(client, cache, filing["url"], 15_000_000, decode=False)
                                 excerpt = await asyncio.to_thread(filing_excerpt, page)
                             except ERRORS:
                                 continue

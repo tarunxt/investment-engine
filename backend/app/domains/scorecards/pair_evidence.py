@@ -21,16 +21,17 @@ def reconcile(manifest, history, prior):
     from .signals import features
     cutoff = manifest["as_of"]
     keys = [s["listing"] for s in manifest["stocks"]]
+    benchmark_key = history.get("benchmark_listing", BENCHMARK)
     original = prior.get("packets", {})
     packets = {}
     candle_sources = {}
     issues = {}
     gaps = {}
     normalized = {}
-    for key in dict.fromkeys([*keys,BENCHMARK]):
+    for key in dict.fromkeys([*keys,benchmark_key]):
         ledger = history.get("technical",{}).get(key,{})
         identity = ledger.get("sources",{}).get("stock",{})
-        if key == BENCHMARK and not identity:
+        if key == benchmark_key and not identity:
             identity = next((v.get("sources",{}).get("benchmark",{}) for v in history.get("technical",{}).values()),{})
         venue = key.split(":")[0]
         calendar = history.get("calendars", {}).get(venue, {})
@@ -44,7 +45,7 @@ def reconcile(manifest, history, prior):
             if day not in series or day in faults:
                 if len(tail) < 6:
                     from .technical_sources import archive_url
-                    source = by_day.get(day, {}).get("url") or archive_url(venue, day)
+                    source = by_day.get(day, {}).get("url") or (archive_url(venue, day) if manifest["market"] == "india" else "US price provider")
                     reason = faults.get(day, "No valid closed-session bar")
                     gaps[key] = f"{day} · {reason} · {source}"
                 break
@@ -59,7 +60,7 @@ def reconcile(manifest, history, prior):
             issues[key]="Corporate-action history unavailable"
         elif dates and dates[-1] in faults:
             issues[key]=faults[dates[-1]]
-    benchmark = normalized.get(BENCHMARK,[]) if BENCHMARK not in issues else []
+    benchmark = normalized.get(benchmark_key,[]) if benchmark_key not in issues else []
     for key in keys:
         rows=normalized[key]
         old=original.get(key,{})
@@ -90,7 +91,7 @@ def reconcile(manifest, history, prior):
             "listings":{k:[*normalized[k],*(r for r in prior.get("listings",{}).get(k,[])
                          if r.get("kind")!="daily_bar")] if ready(packets[k]) and normalized[k]
                          else prior.get("listings",{}).get(k,[]) for k in keys},
-            "benchmark":benchmark,"notices":list(dict.fromkeys(history.get("notices",[])+prior.get("notices",[]))),
+            "benchmark":benchmark,**({"benchmark_listing":benchmark_key} if benchmark_key != BENCHMARK else {}),"notices":list(dict.fromkeys(history.get("notices",[])+prior.get("notices",[]))),
             "provider_status":history.get("provider_status",{}),"as_of":cutoff,
             "observed_at":datetime.now().astimezone().isoformat()}
 
@@ -111,11 +112,11 @@ async def attempt_packet(db, original):
     return cfg.get("research",{})
 
 
-async def repair(db, original, owner, username, *, requested=None):
+async def repair(db, original, owner, username, *, requested=None, portfolio="india"):
     from .technical_sources import collect
     old=original.result_json
     rev_id=original.data["revision_id"]
-    rev=await storage.lookup(db,owner,"india","revision",rev_id,card="pairwise")
+    rev=await storage.lookup(db,owner,portfolio,"revision",rev_id,card="pairwise")
     manifest=rev.manifest
     wf=original.row.workflow_id
     source_id=original.id
@@ -131,8 +132,11 @@ async def repair(db, original, owner, username, *, requested=None):
         missing.intersection_update(requested)
     benchmark_missing=not any(p.get("features",{}).get("relative_20_pct") is not None for p in initial.get("packets",{}).values())
     from .technical_history import pairwise_prior_bars
-    seed = await pairwise_prior_bars(db, manifest, missing) if missing else {}
+    seed = await pairwise_prior_bars(db, manifest, missing) if missing and portfolio == "india" else {}
     await db.commit()
+    if portfolio != "india":
+        refreshed = await news(manifest, missing or keys)
+        prior = {**refreshed, "listings": {**prior.get("listings", {}), **refreshed["listings"]}, "packets": prior_packets}
     updated=previous
     if missing or benchmark_missing:
         action_only = {k for k in missing if previous and
@@ -142,7 +146,7 @@ async def repair(db, original, owner, username, *, requested=None):
     research=reconcile(manifest,updated,prior) if updated else initial
     signature=digest(research["packets"])
     identity=f"pairwise/evidence/{source_id}/{signature}"
-    rev=await storage.lookup(db,owner,"india","revision",rev_id,lock=True,card="pairwise")
+    rev=await storage.lookup(db,owner,portfolio,"revision",rev_id,lock=True,card="pairwise")
     if updated:
         await save_history(db,rev,wf,updated)
     if old.get("pair_protocol")==3 and digest(prior_packets)==signature and prior.get("candle_sources")==research.get("candle_sources"):
@@ -173,18 +177,26 @@ def finish(result,attempt,research,revision_id):
          "retry_after":max((v.get("retry_after") or 0 for v in research.get("provider_status",{}).values()),default=0),
          "as_of":research.get("as_of"),"observed_at":research.get("observed_at"),
          "research_notices":research.get("notices",[]),"evidence_readiness":evidence_detail(research["packets"],research.get("candle_sources"))}
+    if attempt.data["settings"].get("shared_scorecard"):
+        out["shared_method_version"] = 1
     attempt.row.status=status
     attempt.row.summary_json={**attempt.data,"result":out}
     return out
 
 
-async def news(manifest):
+async def news(manifest, keys=None):
     import asyncio
     import httpx
     from .research import BSE_NEWS, NSE_NEWS, download, indian_news
     from xml.etree.ElementTree import ParseError
     cutoff=datetime.fromisoformat(manifest["as_of"])
     stocks=manifest["stocks"]
+    if manifest.get("market") == "us":
+        from .us_market import issuer_packets
+        issuers = await issuer_packets(keys if keys is not None else [s["listing"] for s in stocks], cutoff, documents=True)
+        return {"listings": {key: [{**doc, "kind":"filing_excerpt", "text":doc["excerpt"]}
+                                   for doc in issuer.get("documents", [])] for key, issuer in issuers.items()
+                             if issuer.get("documents")}, "notices": []}
     observations={s["listing"]:[] for s in stocks}
     async with httpx.AsyncClient(timeout=4.5) as client:
         async def fetch(venue,url):

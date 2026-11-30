@@ -7586,7 +7586,7 @@ ${zerodhaExecutionMode === "direct_market"
             try {
               if (execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               if (cardModelErrors[card]) throw new Error(cardModelErrors[card]);
-              const scoreSupported = broker === "india" && card === "rebalance" && scoreSupportedFactors;
+              const scoreSupported = card === "rebalance" && scoreSupportedFactors && (broker === "india" || board?.shared_cards?.includes(card));
               const budget = broker === "india" && card === "pairwise" && pairPlanningBudget !== "" ? Number(pairPlanningBudget) : null;
               const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
               const confirming = (waiting:boolean) => {
@@ -7599,7 +7599,7 @@ ${zerodhaExecutionMode === "direct_market"
               let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,
                 queued.scoring_version===3 || card==="pairwise" || (broker==="indmoney_us" && card==="technical"));
               let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped,confirming);
-              if (card==="rebalance" && portfolio==="zerodha" && result.rebalance_readiness && result.status!=="completed" &&
+              if (card==="rebalance" && result.rebalance_readiness && result.status!=="completed" &&
                   (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !(await stopIfRequested())) {
                 // The preflight can finish after the initial cohort. Score only newly ready listings.
                 const original=result;
@@ -7610,7 +7610,7 @@ ${zerodhaExecutionMode === "direct_market"
                   if (await stopIfRequested() || !isCurrentWorkflowOwner(runtimeOwner)) return;
                   if ((refreshed.rebalance_readiness?.repairable ?? 0)>0) {
                     queued=await api.start(source.id,card,{sequence,request_key:"workflow-"+sequence+"-ready-"+refreshed.id,
-                      retry_attempt_id:refreshed.id,targets:targets[card]??[],score_supported_factors:scoreSupported});
+                      retry_attempt_id:refreshed.id,targets:targets[card]??[],score_supported_factors:Boolean(scoreSupported)});
                     run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,true);
                     result=await api.result(queued.id);
                   }
@@ -7634,7 +7634,7 @@ ${zerodhaExecutionMode === "direct_market"
                 ...(card==="technical" && result.technical_counts ? {published:{output_id:result.id,run_id:queued.run_id,
                   covered:result.scored??0,expected:result.rows.length,technical_counts:{...result.technical_counts,bullish:result.technical_bullish},
                   technical_recovery:result.recovery && "state" in result.recovery ? result.recovery : undefined,used_output_id:null,final_id:null}} : {}),
-                ...(result.pair_counts ? {published:{output_id:queued.id,run_id:queued.run_id,covered:result.pair_counts.judged,expected:result.pair_counts.expected,pair_counts:result.pair_counts,used_output_id:null,final_id:null}} : {}),
+                ...(result.pair_counts ? {published:{output_id:result.id,run_id:queued.run_id,covered:result.pair_counts.judged,expected:result.pair_counts.expected,pair_counts:result.pair_counts,used_output_id:null,final_id:null}} : {}),
                 ...(result.rebalance_audit?{published:{output_id:result.id,run_id:run?.id??null,covered:result.rebalance_audit.coverage.assessed,
                   expected:result.rows.length,used_output_id:null,final_id:null,counts:result.rebalance_audit.coverage,actions:result.rebalance_audit.actions,
                   leading_factor:result.rebalance_readiness?.leading_factor,affected:result.rebalance_readiness?.affected}}:{}),

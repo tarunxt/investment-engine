@@ -7,12 +7,12 @@ from .technical_sources import collect
 from .universe import digest
 
 
-async def recover(db, original, owner, username, only=None, commit=True):
+async def recover(db, original, owner, username, only=None, commit=True, portfolio="india"):
     old=original.result_json
     rev_id=original.data["revision_id"]
-    rev=await storage.lookup(db,owner,"india","revision",rev_id,card="technical")
+    rev=await storage.lookup(db,owner,portfolio,"revision",rev_id,card="technical")
     packet_id=original.data["settings"].get("packet_id")
-    packet=await storage.lookup(db,owner,"india","packet",packet_id) if packet_id else None
+    packet=await storage.lookup(db,owner,portfolio,"packet",packet_id) if packet_id else None
     previous=packet.data["research"] if packet else {}
     already_v3=old.get("scoring_version")==3
     requested={r["listing"] for r in old["rows"] if not already_v3 or r["coverage"]!="Complete"}
@@ -26,7 +26,7 @@ async def recover(db, original, owner, username, only=None, commit=True):
     original_id=original.id
     settings=dict(original.data["settings"])
     from .technical_history import prior_bars
-    prior=await prior_bars(db,manifest,requested)
+    prior=await prior_bars(db,manifest,requested) if portfolio == "india" else {}
     await db.commit()
     if previous and not already_v3:
         # Earlier packets hold raw exchange bars and provider bars of unknown adjustment basis.
@@ -56,7 +56,7 @@ async def recover(db, original, owner, username, only=None, commit=True):
     signature=digest([(k,r["input_hash"]) for k,r in sorted(updated["technical"].items())])
     if already_v3 and all(r["technical_v3"]["input_hash"]==updated["technical"][r["listing"]]["input_hash"] for r in old["rows"]):
         return old
-    await storage.lookup(db,owner,"india","revision",rev_id,lock=True)
+    await storage.lookup(db,owner,portfolio,"revision",rev_id,lock=True)
     identity=f"technical/recover/{original_id}/{signature}"
     existing=await storage.by_key(db,"attempt",identity,revision_id=rev_id)
     if existing:
@@ -80,6 +80,8 @@ async def recover(db, original, owner, username, only=None, commit=True):
     out={**result,"id":record.id,"revision_id":rev_id,"card":"technical","status":status,"scored":scored,
          "jobs":0,"completed":0,"research_notices":updated["notices"],"recovered_from":original_id,
          "stage4_method":old.get("stage4_method","legacy"),"source_hashes":{}}
+    if settings.get("shared_scorecard"):
+        out.update(shared_method_version=1, as_of=manifest["as_of"])
     record.row.status=status
     record.row.summary_json={**record.data,"result":out}
     if commit:

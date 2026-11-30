@@ -17,11 +17,12 @@ PLAN_FIELDS = ("delta","entry","stop","target","weeks","confidence")
 BUY = ("Add more","Buy New")
 
 
-def instructions(revision, packets, missing=None):
-    return (f"[INDEPENDENT_SCORECARD:india:rebalance:{revision}]\n[REBALANCE_RECORDS_V2]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
+def instructions(revision, packets, missing=None, *, market="india"):
+    return (f"[INDEPENDENT_SCORECARD:{market}:rebalance:{revision}]\n[REBALANCE_RECORDS_V2]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
         "Evaluate each assigned listing for a 2–12 week swing portfolio using only the supplied dated evidence. "
         "Use one JSON object per line with listing, action, delta (signed whole shares), entry, stop, target, weeks, confidence and factors. "
-        "Action is Buy New or Hold for an absent listing, Add, Trim, Sell All or Hold for a holding. "
+        +("For a full exit the server will use verified settled units, including a fractional holding. " if market == "us" else "")
+        +"Action is Buy New or Hold for an absent listing, Add, Trim, Sell All or Hold for a holding. "
         "Use actual portfolio units and value, trading capital and risk settings when provided. "
         "For a buy supply a positive delta, entry, stop below entry and target above entry. "
         "Each named factor is an object with score (integer -3 through 3), why (one short sentence), and ref (one allowed source ID). "

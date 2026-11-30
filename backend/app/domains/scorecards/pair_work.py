@@ -34,7 +34,7 @@ def missing_items(rows):
     return gaps
 
 
-async def register(db, attempt, owner, sequence, budget=None, *, judge_ready=False, admission_error=None):
+async def register(db, attempt, owner, sequence, budget=None, *, judge_ready=False, admission_error=None, portfolio="india"):
     """Called under the revision lock, in the same transaction as the first attempt."""
     identity = f"pairwise/work/{attempt.id}"
     revision = attempt.data["revision_id"]
@@ -47,6 +47,7 @@ async def register(db, attempt, owner, sequence, budget=None, *, judge_ready=Fal
         return found
     now = int(time.time())
     record = await storage.append(db, attempt.row.workflow_id, "pair_work", identity, {
+        **({"portfolio": portfolio} if portfolio != "india" else {}),
         "owner": owner, "sequence": sequence, "root": attempt.id, "current": attempt.id,
         "budget": budget, "judge_ready": judge_ready, "target": digest(attempt.data["settings"]["targets"]),
         "mode":attempt.data["settings"].get("pair_mode","full"), "spent_estimate": 0, "model_retries": 0,
@@ -126,7 +127,8 @@ def refresh_gaps(work, rows, now, visited=(), wait=0):
 async def step(db, work, now, work_id, token):
     from .router import attempt_result
     owner, revision = work["owner"], work["revision_id"]
-    current = await storage.lookup(db, owner, "india", "attempt", work["current"], sequence=work["sequence"])
+    portfolio = work.get("portfolio", "india")
+    current = await storage.lookup(db, owner, portfolio, "attempt", work["current"], sequence=work["sequence"])
     if not current or current.data["card"] != "pairwise" or current.data["revision_id"] != revision:
         raise HTTPException(422,"Pairwise output does not belong to this workflow and revision")
     user = await db.get(User, owner)
@@ -135,7 +137,7 @@ async def step(db, work, now, work_id, token):
     if work.get("launch"):
         return await dispatch_wave(db, work, user)
     settings = current.data["settings"]
-    out = current.result_json or await attempt_result("india", current.id, db, user)
+    out = current.result_json or await attempt_result(portfolio, current.id, db, user)
     if out["status"] == "processing":
         work["phase"] = "judging"
         # Warm only the missing frozen components while the current wave is running.
@@ -147,11 +149,11 @@ async def step(db, work, now, work_id, token):
         wanted = pending(work,now)
         if wanted and work.get("warmed") != current.id:
             from .technical_sources import collect
-            rev = await storage.lookup(db,owner,"india","revision",revision,card="pairwise")
+            rev = await storage.lookup(db,owner,portfolio,"revision",revision,card="pairwise")
             history = await pair_evidence.latest_history(db,revision)
             await db.commit()
             updated = await collect(rev.manifest,user.username,history,set(wanted),pair_repair=True)
-            await storage.lookup(db,owner,"india","revision",revision,lock=True)
+            await storage.lookup(db,owner,portfolio,"revision",revision,lock=True)
             await pair_evidence.save_history(db,rev,rev.row.workflow_id,updated)
             await db.commit()
             work["warmed"] = current.id
@@ -167,7 +169,7 @@ async def step(db, work, now, work_id, token):
     eligible_now = out["pair_counts"]["eligible"] > out["pair_counts"]["judged"]
     can_judge = not work.get("admission_error") and bool(work["budget"] or work.get("judge_ready"))
     if wanted and not (can_judge and eligible_now):
-        out = await pair_evidence.repair(db,current,owner,user.username,requested=set(wanted))
+        out = await pair_evidence.repair(db,current,owner,user.username,requested=set(wanted),**({"portfolio": portfolio} if portfolio != "india" else {}))
         work["current"] = out["id"]
         refresh_gaps(work,out["evidence_readiness"],now,wanted,out.get("retry_after",0))
     counts = out["pair_counts"]
@@ -207,7 +209,7 @@ async def step(db, work, now, work_id, token):
 
 async def dispatch_wave(db,work,user):
     from .router import Start, start_scorecard
-    child = await start_scorecard("india",work["revision_id"],"pairwise",Start(**work["launch"]),db,user,managed=True)
+    child = await start_scorecard(work.get("portfolio", "india"),work["revision_id"],"pairwise",Start(**work["launch"]),db,user,managed=True)
     work["current"], work["phase"] = child["id"], "judging"
     del work["launch"]
     return "queued", 45

@@ -227,6 +227,9 @@ def resolve_history_instruments(stocks, master, previous):
 
 
 async def collect(manifest, username, previous=None, requested=None, *, sessions=60, pair_repair=False, action_only=(), recovery_as_of=None):
+    if manifest.get("market") == "us":
+        from .technical_us import collect as collect_us
+        return await collect_us(manifest, previous, requested, count=sessions)
     cutoff=datetime.fromisoformat(manifest["as_of"])
     receipt=datetime.now(timezone.utc)
     availability_cutoff = recovery_as_of or (receipt if pair_repair else cutoff)

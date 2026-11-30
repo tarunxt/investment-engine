@@ -42,7 +42,7 @@ async def collect(manifest, wanted=None, *, previous=None):
     bar_keys = [key for key in keys if "C8" in targets[key]]
     issuers, (schedule, bars), releases = await asyncio.gather(
         us_market.issuer_packets(keys, cutoff, documents=True),
-        us_market.histories(bar_keys, cutoff, 5),
+        us_market.histories(bar_keys, cutoff, 5, owner=manifest.get("owner_id")),
         fed_releases(cutoff),
     )
 

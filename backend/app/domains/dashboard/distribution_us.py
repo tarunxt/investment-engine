@@ -158,7 +158,7 @@ def normalize_financials(payload, today, domestic, foreign, reference):
     return result
 
 
-async def sec_download(client, cache, url, limit):
+async def sec_download(client, cache, url, limit, *, decode=True):
     if await cache.get("distribution:sec:cooldown"):
         raise ValueError("SEC rate limit cooldown")
     while not await cache.set("distribution:sec:request", "1", nx=True, px=REQUEST_INTERVAL_MS):
@@ -167,7 +167,8 @@ async def sec_download(client, cache, url, limit):
             raise ValueError("SEC rate limit cooldown")
     try:
         agent = os.getenv("SEC_USER_AGENT") or "Cred-X Portfolio Research (https://cred-x.in)"
-        return json.loads(await download(client, url, limit, headers={"User-Agent": agent}))
+        data = await download(client, url, limit, headers={"User-Agent": agent})
+        return json.loads(data) if decode else data
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             delay = retry_after_seconds(exc.response.headers.get("Retry-After"))

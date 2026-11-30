@@ -6,7 +6,7 @@ from urllib.parse import quote
 import httpx
 
 from app.domains.bottom_fishing.discovery import DEFAULTS, Discovery, at_close, daily_pattern
-from app.domains.bottom_fishing.strategy import clamp
+from app.domains.bottom_fishing.strategy import WEIGHTS as SHARED_WEIGHTS, clamp, evaluate as score_setup
 from app.domains.dashboard.distribution_prices import chart_timezone
 from .research import NEW_YORK, bar
 
@@ -159,3 +159,50 @@ async def evaluate(stocks, cutoff):
                     job.cancel()
             await asyncio.gather(*jobs.values(), return_exceptions=True)
     return rows, benchmark[sessions[-1]]["as_of"]
+
+
+SHARED_METHODOLOGY = (
+    "Scores two support touches, proximity, SPY relative strength and recovery, plus ROCE, quarterly "
+    "sales and profit growth, and debt/equity. Uses published SEC financials and completed US "
+    "sessions. A stock without comparable required inputs remains unassessed."
+)
+
+
+def shared_score(listing, schedule, candles, benchmark, facts=None, *, weights=None):
+    days = list(schedule)
+    if len(days) != LOOKBACK + 1 or not all(candles.get(day) for day in days):
+        return row(listing, "missing", "Missing verified US daily candles in the SPY-aligned window")
+    prior, latest = days[-2:]
+    lookback = [candles[day] for day in days[:-1]]
+    previous, close = candles[prior]["close"], candles[latest]["close"]
+    evidence = {"session": latest, "listing_source": candles[latest]["url"], "score_close": close,
+                "previous_close": previous, "financials": facts or {}}
+    tick = .0001 if previous < 1 else .01
+    _, pattern = daily_pattern(lookback, tick, None, True, RULES)
+    if not pattern or not at_close(pattern, previous):
+        return row(listing, "no_setup", "No qualifying US support setup", evidence=evidence)
+    if close < pattern["low"]:
+        return row(listing, "no_setup", "Closed below support", evidence=evidence)
+    width = pattern["width"]
+    setup = {**pattern, "tick": tick, "discovery": previous, "previous": previous,
+             "stop": pattern["low"]-.1*width, "target": pattern["high"]-.1*width}
+    relative = benchmark[latest]["close"] / benchmark[prior]["close"] - 1 if all(d in benchmark for d in days[-2:]) else None
+    scored = score_setup(setup, close, previous, relative, facts, weights or SHARED_WEIGHTS, benchmark_name="SPY")
+    return row(listing, "scored" if "score" in scored else "missing", scored["reason"],
+               scored.get("score"), scored.get("points"), {**evidence, "support": pattern["low"],
+               "breakout": pattern["breakout"], "benchmark_source": (benchmark.get(latest) or {}).get("url")})
+
+
+async def evaluate_shared(stocks, cutoff, *, owner=None):
+    from . import us_market
+    from .financials_us import bottom_facts
+
+    keys = [stock["listing"] for stock in stocks]
+    schedule, history = await us_market.histories([*keys, BENCHMARK], cutoff, LOOKBACK + 1, owner=owner)
+    benchmark = history[BENCHMARK]
+    initial = [shared_score(key, schedule, history[key], benchmark) for key in keys]
+    eligible = [r["listing"] for r in initial if r["setup_state"] == "missing" and r.get("points")]
+    sources = await us_market.issuer_packets(eligible, cutoff, facts=True) if eligible else {}
+    rows = [shared_score(key, schedule, history[key], benchmark, bottom_facts(sources.get(key, {}), cutoff))
+            if key in sources else before for key, before in zip(keys, initial)]
+    return rows, next(reversed(schedule.values()), None)

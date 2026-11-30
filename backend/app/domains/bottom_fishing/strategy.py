@@ -55,7 +55,8 @@ def fundamental_factors(facts):
     return factors, missing
 
 
-def evaluate(setup, price, previous, benchmark_return, facts, weights):
+def evaluate(setup, price, previous, benchmark_return, facts, weights, *, benchmark_name="NIFTYBEES"):
+    """Score the same eight factors in either market."""
     low, width = setup["low"], setup["width"]
     risk = price*(1+COST) - setup["stop"]*(1-COST)
     reward = setup["target"]*(1-COST) - price*(1+COST)
@@ -69,7 +70,7 @@ def evaluate(setup, price, previous, benchmark_return, facts, weights):
                    recovery=(price-setup["discovery"])/(.25*width))
     missing = []
     if benchmark_return is None:
-        missing.append("NIFTYBEES return")
+        missing.append(f"{benchmark_name} return")
     else:
         factors["strength"] = .5+((price/setup["previous"]-1)-benchmark_return)/.04
     financial, missing_financials = fundamental_factors(facts)

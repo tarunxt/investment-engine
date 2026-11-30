@@ -20,7 +20,7 @@ from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
 from . import board, custom, technical_queue, us_technical
-from .market_policy import shared_us
+from .market_policy import shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_work, threat_coverage
 from .storage import Stage
 from .prompts import build_prompt, batches, CARDS, single_job_card
@@ -307,10 +307,12 @@ async def refresh_screeners(revision_id:int, db:AsyncSession=Depends(get_async_d
     return {"id": await refresh(db, user, revision_id)}
 
 
-@router.post("/india/revisions/{revision_id}/rebalance/readiness")
-async def rebalance_preflight(revision_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+@router.post("/{portfolio}/revisions/{revision_id}/rebalance/readiness")
+async def rebalance_preflight(revision_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),portfolio:Portfolio="india"):
+    if portfolio != "india" and not shared_us("rebalance"):
+        raise HTTPException(404,"Shared Rebalance readiness is unavailable for this portfolio")
     from .rebalance_readiness import prepare, checklist
-    rev=await owned(db,user.id,"india","revision",revision_id,card="rebalance")
+    rev=await owned(db,user.id,portfolio,"revision",revision_id,card="rebalance")
     packet=await prepare(db,rev,user.id,user.username)
     return checklist(packet.data["research"])
 
@@ -346,20 +348,20 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     if not rev.manifest["stocks"]:
         raise HTTPException(422,"Resolve the flagged Stage 2 listing identities before scoring")
     identity = card + "/" + body.request_key
-    if portfolio=="india" and card=="pairwise" and body.retry_attempt_id:
+    if card=="pairwise" and body.retry_attempt_id and (portfolio=="india" or shared_us(card)):
         identity=f"pairwise/resume/{body.sequence}/{body.retry_attempt_id}/{body.pair_mode}" + ("/evidence" if body.evidence_only else "")
-    technical_v3 = portfolio == "india" and card == "technical"
-    technical_us = portfolio == "indmoney_us" and card == "technical"
+    technical_v3 = card == "technical" and (portfolio == "india" or shared_us(card))
+    technical_us = portfolio == "indmoney_us" and card == "technical" and not technical_v3
     shared_threats = card == "threats" and (portfolio == "india" or shared_us(card))
-    pair_v3 = portfolio == "india" and card == "pairwise"
-    rebalance_v2 = portfolio == "india" and card == "rebalance"
+    pair_v3 = card == "pairwise" and (portfolio == "india" or shared_us(card))
+    rebalance_v2 = card == "rebalance" and (portfolio == "india" or shared_us(card))
     packet_key = "rebalance-preflight-v1" if rebalance_v2 else "pairwise-v3" if pair_v3 else "technical-v3" if technical_v3 else "market-v2"
-    shared = portfolio=="india" and card in ("technical","pairwise","rebalance")
+    shared = technical_v3 or pair_v3 or rebalance_v2
     repair_fields={}
     if rebalance_v2 and body.retry_attempt_id:
         from .rebalance_recovery import gaps
         original=await owned(db,owner,portfolio,"attempt",body.retry_attempt_id)
-        if original.data.get("revision_id")!=rev.id or original.data.get("card")!=card or not original.result_json:
+        if original.data.get("revision_id")!=rev.id or original.data.get("card")!=card or not original.result_json or (portfolio != "india" and original.result_json.get("rebalance_version")!=2):
             raise HTTPException(422,"Select a finished Rebalance output from this Stage 2 revision")
         if original.data["settings"].get("targets") != [t.model_dump() for t in body.targets]:
             raise HTTPException(422,"Use the original Rebalance model slots for repair")
@@ -402,7 +404,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         elif shared:
             history = await pair_evidence.latest_history(db,rev.id)
         seed=None
-        if pair_v3:
+        if pair_v3 and portfolio == "india":
             from .technical_history import pairwise_prior_bars
             seed = await pairwise_prior_bars(db, manifest, [s["listing"] for s in manifest["stocks"]])
         if technical_v3 and history and "screener_inputs" in manifest:
@@ -410,7 +412,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             required = {s["listing"] for s in manifest["stocks"]}
             if not required.issubset(history.get("technical", {})):
                 history = None
-        if technical_v3 and not history:
+        if technical_v3 and not history and portfolio == "india":
             from .technical_history import prior_bars
             seed=await prior_bars(db,manifest,[s["listing"] for s in manifest["stocks"]])
         await db.commit()
@@ -456,13 +458,15 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         config["score_supported_factors"] = True
     if rebalance_v2 and packet:
         config["packet_id"]=packet.id
+    if portfolio != "india" and (shared or shared_threats):
+        config["shared_scorecard"] = True
     if pair_v3:
         config.update(pair_mode=body.pair_mode,estimated_budget_inr=body.estimated_budget_inr)
         if body.evidence_only:
             config["evidence_only"]=True
     existing=await storage.by_key(db,"attempt",identity,revision_id=rev.id)
     if existing:
-        if bool(existing.data["settings"].get("check_pair_order"))!=body.check_pair_order or existing.row.workflow_id!=w.id or any(existing.data["settings"].get(k, "full" if k=="pair_mode" else None)!=v for k,v in config.items() if k!="packet_id"):
+        if bool(existing.data["settings"].get("check_pair_order"))!=body.check_pair_order or existing.row.workflow_id!=w.id or any(existing.data["settings"].get(k, "full" if k=="pair_mode" else None)!=v for k,v in config.items() if k not in ("packet_id", "shared_scorecard")):
             raise HTTPException(409,"Attempt key already names different inputs")
         return {"id":existing.id,"run_id":existing.row.run_id,**({"scoring_version":3} if technical_v3 else {})}
     if pair_v3 and not managed and not body.evidence_only:
@@ -531,7 +535,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
                 if body.pair_mode != parent.data["settings"].get("pair_mode","full"):
                     raise HTTPException(422,"Resume the original Pairwise schedule")
                 research=await pair_evidence.attempt_packet(db,parent)
-                if not research.get("packets"):
+                if not research.get("packets") or (portfolio != "india" and parent.data["settings"].get("pair_protocol") != 3):
                     raise HTTPException(422,"Repair missing evidence before judging legacy comparisons")
                 config["packet_id"]=parent.data["settings"].get("packet_id")
             if not missing and not pair_v3:
@@ -555,7 +559,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             if not repair_fields:
                 raise HTTPException(422,"No newly ready Rebalance fields. Check source recovery before scoring.")
             eligible=set(repair_fields)
-        assignments=[(sorted(eligible),[])] if eligible else []
+        assignments=[(sorted(eligible),[])] if eligible and (portfolio=="india" or not body.evidence_only) else []
     if technical_v3 and body.retry_attempt_id:
         # Commentary recovery reuses the exact packet, including its factor calculations.
         assignments=[([k for k in keys if k in retry_keys],[]) for keys,_ in assignments if any(k in retry_keys for k in keys)]
@@ -609,7 +613,8 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
                        if (ready := [k for k in keys if research["technical"][k]["score"] is not None])]
         if body.retry_attempt_id and not assignments:
             raise HTTPException(422, "No scored listings are ready for commentary. Recover missing evidence first.")
-        config["technical_validated"] = await stage4_validated(db, owner, rev.manifest["as_of"])
+        config["technical_validated"] = (await stage4_validated(db, owner, rev.manifest["as_of"])
+                                         if portfolio == "india" else us_technical_for_final())
     if technical_us:
         assignments = [(ready, []) for keys, _ in assignments
                        if (ready := [key for key in keys if research["listings"].get(key)]) and not body.evidence_only]
@@ -621,11 +626,12 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             return {"id":previous_retry.id,"run_id":previous_retry.row.run_id}
         identity = retry_identity
     attempt=await storage.append(db,w.id,"attempt",identity,{"card":card,"settings":config},revision_id=rev.id)
+    shared_metadata = {"shared_method_version": 1, "as_of": rev.manifest["as_of"]} if config.get("shared_scorecard") else {}
     if rebalance_v2 and not assignments:
         from .rebalance_output import project as project_records
         from .rebalance_readiness import annotate
         empty=project_records(rev.manifest,[])
-        result=annotate({**empty,"id":attempt.id,"card":card,"revision_id":rev.id,"status":"unassessed",
+        result=annotate({**empty,**shared_metadata,"id":attempt.id,"card":card,"revision_id":rev.id,"status":"unassessed",
             "jobs":0,"completed":0,"scored":0,"source_hashes":{},"research_notices":research["notices"]},research, score_supported_factors=body.score_supported_factors)
         attempt.row.summary_json={**attempt.data,"result":result,"data_recovery":True}
         attempt.row.status="unassessed"
@@ -638,12 +644,13 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         attempt.row.summary_json={**attempt.data,"data_recovery":True}
         if not managed and len(keys)>1 and (not complete_inputs or admission_error):
             await pair_work.register(db,attempt,owner,w.sequence,None if body.evidence_only else body.estimated_budget_inr,
-                                     judge_ready=not body.evidence_only, admission_error=admission_error)
+                                     judge_ready=not body.evidence_only, admission_error=admission_error,
+                                     **({"portfolio": portfolio} if portfolio != "india" else {}))
         await db.commit()
         return {"id":attempt.id,"run_id":None}
     if shared_threats and not assignments:
         from .threat_output import project as empty_threats
-        out = {**threat_coverage.annotate(empty_threats(rev.manifest,[]),research),"id":attempt.id,"revision_id":rev.id,"card":card,
+        out = {**threat_coverage.annotate(empty_threats(rev.manifest,[]),research),**shared_metadata,"id":attempt.id,"revision_id":rev.id,"card":card,
                "status":"unassessed","scored":0,"jobs":0,"completed":0,"source_hashes":{},
                "research_notices":[*research["notices"],"Evidence-only request. No model job started." if body.evidence_only else "No unverified category has usable evidence. Collect missing sources before scoring."]}
         attempt.row.summary_json = {**attempt.data,"result":out}
@@ -655,17 +662,18 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         data=saved_rows(rev.manifest,research,research.get("carried_comments",{}),[],[])
         counts=data["technical_counts"]
         status="completed" if counts["complete"]==counts["expected"] else "partial" if counts["complete"]+counts["provisional"] else "unassessed"
-        out={**data,"id":attempt.id,"revision_id":rev.id,"card":card,"status":status,
+        out={**data,**shared_metadata,"id":attempt.id,"revision_id":rev.id,"card":card,"status":status,
              "jobs":0,"completed":0,"scored":sum(r["score"] is not None for r in data["rows"]),"source_hashes":{},
              "stage4_method":"v3" if config["technical_validated"] else "legacy","research_notices":[*research.get("notices",[]),message]}
         attempt.row.summary_json={**attempt.data,"settings":{**config,"assignments":[]},"result":out,"data_recovery":True}
         attempt.row.status=status
-        await technical_queue.enqueue(db,attempt,out)
+        await technical_queue.enqueue(db,attempt,out,**({"portfolio": portfolio} if portfolio != "india" else {}))
         await db.commit()
         return {"id":attempt.id,"run_id":None,"scoring_version":3}
 
-    if technical_v3 and not assignments:
-        return await save_technical_evidence("Waiting for verified market data. No model commentary requested.")
+    if technical_v3 and (not assignments or (portfolio != "india" and body.evidence_only)):
+        message = "Scored from available verified candles. No model commentary requested." if body.evidence_only else "Waiting for verified market data. No model commentary requested."
+        return await save_technical_evidence(message)
     if technical_us and not assignments:
         us_technical.save(attempt, rev.manifest, research)
         await db.commit()
@@ -690,12 +698,13 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         estimate = await pair_evidence.check_budget(prompts,body.targets[0],body.estimated_budget_inr)
         attempt.row.summary_json = {**attempt.data,"settings":{**config,"wave_estimate":estimate}}
     if pair_v3 and not managed and (not complete_inputs or body.estimated_budget_inr is not None or capacity is not None):
-        await pair_work.register(db,attempt,owner,w.sequence,body.estimated_budget_inr,judge_ready=True)
+        await pair_work.register(db,attempt,owner,w.sequence,body.estimated_budget_inr,judge_ready=True,
+                                 **({"portfolio": portfolio} if portfolio != "india" else {}))
     if technical_v3:
         from .technical_output import saved_rows
         initial=saved_rows(rev.manifest,research,research.get("carried_comments",{}),[],[])
         attempt.row.summary_json = {**attempt.data, "technical_preview": initial["technical_counts"]}
-        await technical_queue.enqueue(db,attempt,initial)
+        await technical_queue.enqueue(db,attempt,initial,**({"portfolio": portfolio} if portfolio != "india" else {}))
     redis=_get_redis()
     try:
         result=await CreateRunUseCase(db,RedisLock(redis)).execute(CreateRunCommand(
@@ -751,10 +760,10 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     if a.data.get("card")=="bottom" and not a.result_json:
         return {"id":a.id,"status":"processing","rows":[],"jobs":0,"completed":0}
     if a.result_json:
-        if portfolio=="india" and a.result_json.get("scoring_version")==3:
+        if a.result_json.get("scoring_version")==3:
             work=await technical_queue.work_for(db,a)
             from .technical_history import closing_display
-            result = await closing_display(db, user.id, a.result_json)
+            result = await closing_display(db, user.id, a.result_json) if portfolio == "india" else a.result_json
             return {**result, "recovery": technical_queue.summary(work)}
         if portfolio=="india" and a.data["card"]=="pairwise" and not a.result_json.get("pair_counts"):
             packet=await pair_evidence.attempt_packet(db,a)
@@ -762,11 +771,11 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
                 out=a.result_json
                 counts=pair_plan.summarize(out["rows"],packet["packets"],"full",calls=out["jobs"],errors=len(out.get("errors",[])))
                 return {**out,"pair_counts":counts,"evidence_readiness":pair_plan.evidence_detail(packet["packets"])}
-        if portfolio=="india" and a.data["card"]=="pairwise":
+        if a.data["card"]=="pairwise" and (portfolio=="india" or a.data["settings"].get("pair_protocol")==3):
             progress=await pair_work.progress(db,a.data["revision_id"],a.row.workflow_id)
             if progress and a.id in (progress["root"],progress["output"]):
                 return {**a.result_json,"recovery":progress}
-        if portfolio=="india" and a.data["card"]=="rebalance" and not a.result_json.get("rebalance_readiness"):
+        if a.data["card"]=="rebalance" and (portfolio=="india" or a.result_json.get("rebalance_version")==2) and not a.result_json.get("rebalance_readiness"):
             from .rebalance_readiness import annotate
             frozen=await pair_evidence.attempt_packet(db,a) if a.data.get("settings") else {}
             if frozen.get("packets") and frozen.get("version")==4:
@@ -775,23 +784,25 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
             targets = a.data["settings"]["targets"]
             return {**a.result_json, "threat_target":targets[0] if targets else None,
                     "threat_diagnostics":a.result_json.get("threat_diagnostics") or threat_coverage.diagnostics(a.result_json["rows"])}
-        return replay(a.result_json) if portfolio=="india" else a.result_json
+        return replay(a.result_json) if portfolio=="india" or a.result_json.get("rebalance_version")==2 else a.result_json
     jobs=await observations(db,a,user.id,portfolio)
     done=sum(j.status in ("partial","completed","failed","cancelled") for j,*_ in jobs)
     base={"id":a.id,"revision_id":a.data["revision_id"],"card":a.data["card"],"jobs":len(jobs),"completed":done}
     if done!=len(jobs):
-        if portfolio == "india" and a.data["card"] == "technical" and jobs[-1][-1].get("technical"):
+        if a.data["card"] == "technical" and (jobs[-1][-1] or {}).get("technical"):
             from .technical_output import saved_rows
             from .technical_history import closing_display
             rev = await owned(db,user.id,portfolio,"revision",a.data["revision_id"],card=a.data["card"])
             packet = jobs[-1][-1]
             preview = saved_rows(rev.manifest,packet,packet.get("carried_comments",{}),[],[j.id for j,*_ in jobs])
-            return await closing_display(db,user.id,{**base,**preview,"status":"processing",
-                                         "scored":sum(r["score"] is not None for r in preview["rows"])})
+            out = {**base,**preview,"status":"processing","scored":sum(r["score"] is not None for r in preview["rows"])}
+            return await closing_display(db,user.id,out) if portfolio == "india" else out
         return {**base,"status":"processing","rows":[]}
     rev=await owned(db,user.id,portfolio,"revision",a.data["revision_id"],card=a.data["card"])
     definition = a.data["settings"].get("definition")
     result = custom.project(definition, rev.manifest, jobs) if definition else project(a.data["card"],rev.manifest,jobs)
+    if a.data["settings"].get("shared_scorecard"):
+        base.update(shared_method_version=1, as_of=rev.manifest["as_of"])
     if a.data["settings"].get("pair_protocol")==3:
         settings=a.data["settings"]
         packet=await pair_evidence.attempt_packet(db,a)
@@ -810,7 +821,7 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
         out=pair_evidence.finish(result,a,packet,rev.id)
         if out["pair_counts"]["judged"] and parent:
             from .final_recovery import refresh_pair_final
-            await refresh_pair_final(db, user, a, rev)
+            await refresh_pair_final(db, user, a, rev,**({"portfolio": portfolio} if portfolio != "india" else {}))
         await db.commit()
         return out
     if a.data["settings"].get("repair_fields"):
@@ -826,7 +837,7 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     )
     out={**base,**result,"status":status,
                    "research_notices":(research or {}).get("notices",[]),"scored":scored,"source_hashes":{str(j.id):digest(j.response or "") for j,*_ in jobs}}
-    if a.data["card"]=="rebalance" and portfolio=="india" and research and research.get("readiness_version"):
+    if a.data["card"]=="rebalance" and research and research.get("readiness_version"):
         from .rebalance_readiness import annotate
         annotate(out,research, score_supported_factors=a.data["settings"].get("score_supported_factors",False))
     if result.get("scoring_version")==3:
@@ -836,7 +847,7 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
         counts.setdefault("timing", {})["commentary_observed_complete"] = datetime.now(timezone.utc).isoformat()
         if counts["complete"]==counts["expected"]:
             out["status"]="completed"
-        work=await technical_queue.enqueue(db,a,out)
+        work=await technical_queue.enqueue(db,a,out,**({"portfolio": portfolio} if portfolio != "india" else {}))
         if work:
             out["recovery"]=technical_queue.summary(work)
     a.row.summary_json={**a.data,"result":out}
@@ -844,20 +855,22 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     await db.commit()
     if result.get("scoring_version")==3:
         from .technical_history import closing_display
-        return await closing_display(db, user.id, out)
-    return replay(out) if portfolio=="india" else out
+        return await closing_display(db, user.id, out) if portfolio == "india" else out
+    return replay(out) if portfolio=="india" or out.get("rebalance_version")==2 else out
 
 
-@router.post("/india/attempts/{attempt_id}/repair-pair-evidence")
-async def repair_pair_evidence(attempt_id:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
-    original=await owned(db,user.id,"india","attempt",attempt_id)
+@router.post("/{portfolio}/attempts/{attempt_id}/repair-pair-evidence")
+async def repair_pair_evidence(attempt_id:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),portfolio:Portfolio="india"):
+    original=await owned(db,user.id,portfolio,"attempt",attempt_id)
     if original.data["card"]!="pairwise" or not original.result_json:
         raise HTTPException(409,"Select a saved Pairwise output")
-    out = await pair_evidence.repair(db,original,user.id,user.username)
+    if portfolio != "india" and original.data["settings"].get("pair_protocol") != 3:
+        raise HTTPException(422,"Use a new Pairwise run for this historical scorecard version")
+    out = await pair_evidence.repair(db,original,user.id,user.username,**({"portfolio": portfolio} if portfolio != "india" else {}))
     if out["pair_counts"]["ready"] < out["pair_counts"]["listings"]:
-        revision = await owned(db,user.id,"india","revision",original.data["revision_id"],lock=True)
-        latest = await owned(db,user.id,"india","attempt",out["id"])
-        await pair_work.register(db,latest,user.id,revision.manifest["sequence"])
+        revision = await owned(db,user.id,portfolio,"revision",original.data["revision_id"],lock=True)
+        latest = await owned(db,user.id,portfolio,"attempt",out["id"])
+        await pair_work.register(db,latest,user.id,revision.manifest["sequence"],**({"portfolio": portfolio} if portfolio != "india" else {}))
         await db.commit()
     return out
 
@@ -916,12 +929,12 @@ async def repair_threat_evidence(attempt_id:int, db:AsyncSession=Depends(get_asy
 @router.post("/{portfolio}/attempts/{attempt_id}/recover")
 async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     original=await owned(db,user.id,portfolio,"attempt",attempt_id,lock=True)
-    if portfolio == "indmoney_us" and original.data["card"] == "technical" and original.result_json:
+    if portfolio == "indmoney_us" and original.data["card"] == "technical" and original.result_json and original.result_json.get("scoring_version") != 3:
         revision = await owned(db, user.id, portfolio, "revision", original.data["revision_id"], card="technical")
         return await us_technical.recover(db, original, revision, user.id)
-    if portfolio=="india" and original.data["card"]=="rebalance" and original.result_json:
+    if original.data["card"]=="rebalance" and original.result_json and (portfolio=="india" or original.result_json.get("rebalance_version")==2):
         from .rebalance_readiness import recover
-        return await recover(db,original,user.id,user.username)
+        return await recover(db,original,user.id,user.username,**({"portfolio": portfolio} if portfolio != "india" else {}))
     if original.data["card"]=="threats" and original.result_json and (portfolio=="india" or original.result_json.get("assessment_version")==3):
         if original.result_json.get("assessment_version")==3:
             return original.result_json
@@ -944,23 +957,23 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
         record.row.summary_json = {**record.data,"result":out}
         await db.commit()
         return out
-    if portfolio=="india" and original.data["card"]=="technical" and original.result_json:
+    if original.data["card"]=="technical" and original.result_json and (portfolio=="india" or original.result_json.get("scoring_version")==3):
         from .technical_recovery import recover
         from .technical_history import closing_display
         if original.result_json.get("scoring_version")==3:
-            work=await technical_queue.enqueue(db,original,original.result_json,immediate=True)
+            work=await technical_queue.enqueue(db,original,original.result_json,immediate=True,**({"portfolio": portfolio} if portfolio != "india" else {}))
             if work:
                 await db.commit()
                 result = await technical_queue.process(db,work.id,user.id,user.username,manual=True)
-                return await closing_display(db, user.id, result)
-        result=await recover(db, original, user.id, user.username)
+                return await closing_display(db, user.id, result) if portfolio == "india" else result
+        result=await recover(db, original, user.id, user.username,**({"portfolio": portfolio} if portfolio != "india" else {}))
         if result.get("scoring_version")==3 and result["id"]!=original.id:
             new=await owned(db,user.id,portfolio,"attempt",result["id"])
-            work=await technical_queue.enqueue(db,new,result)
+            work=await technical_queue.enqueue(db,new,result,**({"portfolio": portfolio} if portfolio != "india" else {}))
             if work:
                 result={**result,"recovery":technical_queue.summary(work)}
             await db.commit()
-        return await closing_display(db, user.id, result)
+        return await closing_display(db, user.id, result) if portfolio == "india" else result
     if original.data["card"]!="pairwise" or not original.result_json:
         raise HTTPException(409,"A terminal Pairwise output is required")
     rev_id=original.data["revision_id"]
@@ -1090,7 +1103,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
 async def prompt_preview(portfolio:Portfolio,revision_id:int,card:Card,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     rev=await owned(db,user.id,portfolio,"revision",revision_id,card=card)
     first=next(batches(rev.manifest["stocks"],card,portfolio=portfolio),([],[]))
-    packet_key = {"technical":"technical-v3","pairwise":"pairwise-v3","threats":"threats-v3","rebalance":"rebalance-v2"}.get(card,"market-v2") if portfolio=="india" else "threats-v3" if card=="threats" else "market-v2"
+    packet_key = {"technical":"technical-v3","pairwise":"pairwise-v3","threats":"threats-v3","rebalance":"rebalance-v2"}.get(card,"market-v2") if portfolio=="india" else {"technical":"technical-v3","pairwise":"pairwise-v3","threats":"threats-v3","rebalance":"rebalance-preflight-v1"}.get(card,"market-v2")
     packet = await storage.by_key(db,"packet",packet_key,revision_id=rev.id)
     if packet is None and portfolio=="india" and card=="threats":
         packet = await storage.by_key(db,"packet","threats-v2",revision_id=rev.id)
