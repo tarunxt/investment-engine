@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from app.core.recovery import recovery_http_allowed
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import router, screener_library, screener_runs, us_bottom_screener, workflow_screeners
@@ -16,6 +17,17 @@ OWNER = SimpleNamespace(id=7)
 OTHER = SimpleNamespace(id=8)
 STAMP = datetime(2026, 11, 30, 21, tzinfo=timezone.utc)
 DAY = STAMP.date()
+
+
+def test_recovery_permits_only_the_us_screener_settings_and_scan_writes():
+    base = "/runs/scorecards/indmoney_us/screeners"
+    for path in (base, base + "/bottom/run", base + "/workflow/42"):
+        assert recovery_http_allowed("POST", path)
+        assert not recovery_http_allowed("PUT", path)
+        assert not recovery_http_allowed("DELETE", path)
+    for path in (base + "/bottom/result", base + "/swing/run", base + "/workflow/0",
+                 base + "/workflow/42/orders", "/indmoney-us/orders"):
+        assert not recovery_http_allowed("POST", path)
 
 
 def test_yahoo_history_recovers_shortened_session_and_excludes_incomplete_session():
