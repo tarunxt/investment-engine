@@ -107,11 +107,11 @@ test('every stage combines partial and error details in a single concise Error r
     assert.equal(errors[0].detail, info.error+'\n\n'+info.partialNotice);
     assert.deepEqual(errors[0].errorDetails,info.errorDetails); assert.deepEqual(info,before);
     const partial=ui.getStageTileError({state:'completed',partialNotice:'LLM output is partially used: long original explanation.'});
-    assert.equal(partial.value,'Partial output · cause unrecorded'); assert.match(partial.detail,/long original explanation/);
+    assert.equal(partial.value,'LLM output is partially used: long original explanation.'); assert.match(partial.detail,/long original explanation/);
   }
   assert.equal(ui.getStageTileError({state:'idle'}).value,'-');
   assert.equal(ui.getStageTileError({state:'completed',error:'None'}).value,'-');
-  assert.equal(ui.getStageTileError({state:'completed',runStatus:'partial'}).value,'Partial output · cause unrecorded');
+  assert.equal(ui.getStageTileError({state:'completed',runStatus:'partial'}).value,'Partial output · saved run has no diagnostic');
   assert.match(ui.getStageTileError({state:'failed',errorDetails:[{message:'only diagnostic'}]}).detail,/only diagnostic/);
   for (const message of ['quota exceeded','Insufficient balance','authentication failed','invalid output contract','cancelled','unclassified failure']) {
     const words=ui.formatBriefTileError(message).split(/\s+/);assert.ok(words.length>=2&&words.length<=3,message);
@@ -263,7 +263,7 @@ test('cause borders distinguish saved coverage, handoff, terminal failure and re
     [{state:'failed',error:'No verified all-in INR ceiling; dispatch declined'},'failure','Spend limit blocked dispatch'],
     [{state:'running',runStatus:'confirming execution'},'recovery','Confirming execution'],
     [{runStatus:'cancelled'},'neutral','Cancelled'],
-    [{runStatus:'partial'},'neutral','Partial output · cause unrecorded'],
+    [{runStatus:'partial'},'neutral','Partial output · saved run has no diagnostic'],
   ]) {
     const cause=diagnose({state:'completed',...info});
     assert.equal(cause?.family,family);

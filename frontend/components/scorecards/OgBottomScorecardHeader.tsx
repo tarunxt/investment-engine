@@ -51,7 +51,7 @@ function Evidence({panel, client, last}: {panel: Panel; client: Client; last?: A
     <div><dt>Elapsed time</dt><dd>{last.duration_seconds == null ? "Awaiting recorded duration" : last.duration_seconds + " seconds"}</dd></div>
   </dl>;
   if (!result) return <p role="status">Loading saved scores…</p>;
-  if (result.error) return <p role="alert">{result.error}</p>;
+  if (result.error && !result.rows.length) return <p role="alert">{result.error}</p>;
   const output = result.native_output;
   if (panel === "Calculation") {
     if (!output?.state.rows?.length) return <p>No factor breakdown was recorded for this run.</p>;

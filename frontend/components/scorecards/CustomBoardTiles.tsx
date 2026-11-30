@@ -27,7 +27,7 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
     const recorded = value?.split(" · ")[0].toLowerCase();
     const info: StageInfo = {state:recorded === "processing" || recorded === "running" ? "running"
       : recorded === "queued" || recorded === "pending" ? "queued" : recorded === "completed" || recorded === "partial" ? "completed"
-      : value ? "failed" : "idle", runStatus:recorded, error:value};
+      : value ? "failed" : "idle", runStatus:recorded, error:last?.error ?? value};
     const icon = (value || finalSummary?.contributors?.[d.id]) && <StageStatusIcon info={info} card={d.id} final={finalSummary}/>;
     return <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
       {d.id === "bottom" ? <OgBottomScorecardHeader client={client} last={last} status={icon} onStockFlow={onStockFlow}/> :

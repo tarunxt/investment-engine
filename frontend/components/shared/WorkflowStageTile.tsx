@@ -438,7 +438,7 @@ export function getStageTileError(info: StageInfo): StageTileRow {
   const detail = [error, partial && partial !== error ? partial : null].filter(Boolean).join("\n\n") ||
     (info.errorDetails?.length ? info.errorDetails.map(item => item.message).join("\n\n") : null);
   const diagnostic = detail && stageDiagnostic(info, getStageOutcome(info));
-  return { label: "Error", value: diagnostic ? diagnostic.label : error ? formatBriefTileError(error) : partial ? "Partial output · cause unrecorded" : detail ? "Stage execution failed" : "-", detail, errorDetails: info.errorDetails };
+  return { label: "Error", value: diagnostic ? diagnostic.label : error ? formatBriefTileError(error) : partial ? "Partial output · saved run has no diagnostic" : detail ? "Stage execution failed" : "-", detail, errorDetails: info.errorDetails };
 }
 
 function stageErrorRows(info: StageInfo): StageTileRow[] {

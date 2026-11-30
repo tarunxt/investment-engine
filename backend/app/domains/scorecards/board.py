@@ -274,6 +274,13 @@ async def present(db, owner, board):
                     entry["duration_seconds"] = max(0, round((updated_at-started).total_seconds()))
                 if error:
                     entry["error"] = error
+                elif isinstance(saved, list) and status in ("partial", "unassessed"):
+                    from collections import Counter
+                    reasons = Counter(
+                        row.get("output", {}).get("Reason") or "Missing verified support evidence"
+                        for row in saved if row.get("score") is None
+                    )
+                    entry["error"] = "; ".join(f"{reason} ({count} listings)" for reason, count in sorted(reasons.items()))
             if isinstance(saved, list):
                 complete = sum(row.get("score") is not None and row.get("coverage") == "Complete" for row in saved)
                 assessed = sum(row.get("score") is not None for row in saved)
