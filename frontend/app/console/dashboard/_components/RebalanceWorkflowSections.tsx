@@ -7597,7 +7597,7 @@ ${zerodhaExecutionMode === "direct_market"
             try {
               if (execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               if (cardModelErrors[card]) throw new Error(cardModelErrors[card]);
-              const scoreSupported = card === "rebalance" && scoreSupportedFactors && (broker === "india" || board?.shared_cards?.includes(card));
+              const scoreSupported = card === "rebalance" && (broker === "india" || board?.shared_cards?.includes(card)) && scoreSupportedFactors;
               const budget = broker === "india" && card === "pairwise" && pairPlanningBudget !== "" ? Number(pairPlanningBudget) : null;
               const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
               const confirming = (waiting:boolean) => {
