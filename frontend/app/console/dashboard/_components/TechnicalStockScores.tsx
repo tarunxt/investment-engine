@@ -13,6 +13,7 @@ type Source = {instrument?:string; history_hash?:string; tick?:number; master?:s
 type Ledger = {canonical_listing?:string;identity_source?:string;version:number; direction:string; coverage_pct:number; range:[number,number]|null; as_of:string; session:string|null;
   input_hash:string; observed_at?:string; vintage:string; flags:string[]; reason:string; readiness:Record<string,string|number|null>;
   factors:Record<string,Factor>; sources:{stock:Source; benchmark:Source}};
+type UsCandleEvidence = {candles:{as_of:string;close:number;url:string}[];rule_based:boolean;move:number;average_true_range:number};
 const fmt = (n:unknown, digits=1) => typeof n==="number" && Number.isFinite(n) ? n.toFixed(digits) : "—";
 const at = (s?:string) => s ? new Intl.DateTimeFormat("en-IN",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Kolkata"}).format(new Date(s))+" IST" : "—";
 function lines(row:CardRow) {return row.technical_v3 as Ledger|undefined;}
@@ -41,6 +42,7 @@ export function TechnicalStockScores({result,revision,onRecover,onRetryCommentar
   const recovery=current.recovery && "state" in current.recovery ? current.recovery : undefined;
   const counts=current.technical_counts;
   const data=selection&&lines(selection);
+  const usEvidence=selection?.us_candle_evidence as UsCandleEvidence|undefined;
   const original=selection?.original_annotation as {row:Record<string,string>;job:number}|undefined;
   const annotation=(selection?.raw_rows as Record<string,string>[]|undefined)?.[0]??original?.row;
   const rank={Complete:0,Provisional:1};
@@ -51,7 +53,8 @@ export function TechnicalStockScores({result,revision,onRecover,onRetryCommentar
     <p className="font-semibold">{counts?`${counts.source_rows??counts.expected} source rows · ${counts.expected} unique listings · ${counts.complete} complete · ${counts.provisional} provisional · ${counts.insufficient} insufficient · ${counts.commentary} model rows`:
       `${current.rows.length} expected · ${current.rows.length-unfilled} saved scores · ${unfilled} without a score`}</p>
     {recovery?.state&&<p role="status">Evidence recovery · {recovery.state}{recovery.next_retry&&" · next check "+at(recovery.next_retry)}</p>}
-    {counts&&<p>20-session direction · Stage 2 #{revision??current.revision_id} · Output #{current.id} · {current.stage4_method==="v3"?"Validated for Stage 4":"Shadow evaluation · Stage 4 uses the legacy score"}</p>}
+    {current.us_technical_version ? <p>Five completed US sessions · Stage 2 #{revision??current.revision_id} · Output #{current.id}</p> :
+      counts&&<p>20-session direction · Stage 2 #{revision??current.revision_id} · Output #{current.id} · {current.stage4_method==="v3"?"Validated for Stage 4":"Shadow evaluation · Stage 4 uses the legacy score"}</p>}
     <div className="overflow-x-auto"><SortableDataTable className="w-full text-left"><thead className="bg-slate-100"><tr>
       {["Listing","Score /100","Coverage","Setup / entry","Reason"].map(k=><th key={k} className={cell}>{k}</th>)}</tr></thead>
       <tbody>{ordered.map(r=>{const v=lines(r);const previous=r.previous_close_score as {score:number;session:string}|undefined;const ready=r.readiness as {setup?:string;entry?:string}|undefined;
@@ -86,6 +89,11 @@ export function TechnicalStockScores({result,revision,onRecover,onRetryCommentar
         {annotation&&<dl>{["Strongest driver","Contrary evidence or missing input","Trigger / invalidation","Evidence IDs"].map(k=><div key={k}><dt className="font-semibold">{k}</dt><dd>{annotation[k]??"—"}</dd></div>)}</dl>}
         <Evidence name="Stock" source={data.sources.stock}/><Evidence name="Benchmark" source={data.sources.benchmark}/>
         <p className="break-all text-xs">Calculation input hash {data.input_hash}</p></>:
+        usEvidence ? <><p>{usEvidence.rule_based?"Five-candle rule":"Model trend based on verified candles"} · Trend {fmt((selection.signed_terms as {candles?:number}|undefined)?.candles,0)} · Score {fmt(selection.score)} /100.</p>
+          {usEvidence.rule_based&&<p>Net move {fmt(usEvidence.move,2)} USD · Average true range {fmt(usEvidence.average_true_range,2)} USD.</p>}
+          <p>Completed session closes</p>
+          <ul className="list-disc pl-5">{usEvidence.candles.map(candle=><li key={candle.as_of}>{candle.as_of.slice(0,10)} ET · {fmt(candle.close,2)} USD</li>)}</ul>
+          {usEvidence.candles.at(-1)?.url.startsWith("https://")&&<a className={link} href={usEvidence.candles.at(-1)?.url} target="_blank" rel="noreferrer">Candle source</a>}</>:
         <><p>Score = (mean accepted last-five-candle trend + 3) × 100 ÷ 6.</p><p>Mean trend {fmt((selection.signed_terms as {candles?:number}|undefined)?.candles,2)} · saved score {fmt(selection.score)}. Catalogue ratings have zero weight in this saved score.</p>
         {selection.features!=null&&<details><summary>Saved technical indicators</summary><dl>{Object.entries(selection.features).map(([key,value])=><div key={key}><dt className="font-semibold">{key.replaceAll("_"," ")}</dt><dd>{typeof value==="number"?fmt(value,3):JSON.stringify(value)??"—"}</dd></div>)}</dl></details>}
         {selection.reason!=null&&<p>{technicalReason(String(selection.reason))}</p>}</>}

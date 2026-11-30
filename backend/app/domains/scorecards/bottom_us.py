@@ -26,7 +26,7 @@ METHODOLOGY = (
 )
 
 
-def chart_bars(result, ticker, venue, cutoff, url):
+def chart_bars(result, ticker, venue, cutoff, url, *, closes=None):
     if chart_timezone(result, ticker, venue) != NEW_YORK:
         return {}
     times = result["timestamp"]
@@ -37,16 +37,17 @@ def chart_bars(result, ticker, venue, cutoff, url):
     bars, seen = {}, set()
     for timestamp, *fields in zip(times, *values):
         session = datetime.fromtimestamp(timestamp, NEW_YORK).date()
-        if session.weekday() >= 5 or datetime.combine(session, time(16), NEW_YORK) > cutoff:
+        close = closes.get(session) if closes is not None else datetime.combine(session, time(16), NEW_YORK)
+        if session.weekday() >= 5 or close is None or close > cutoff:
             continue
         if session in seen:
             return {}
         seen.add(session)
-        bars[session] = bar(session, NEW_YORK, fields, url, cutoff)
+        bars[session] = bar(session, NEW_YORK, fields, url, cutoff, close_at=close.isoformat())
     return bars
 
 
-async def history(client, listing, cutoff, sessions=None):
+async def history(client, listing, cutoff, sessions=None, *, window_size=LOOKBACK + 1, closes=None):
     venue, _, symbol = listing.partition(":")
     ticker = symbol.replace(".", "-")
     best = {}
@@ -54,16 +55,17 @@ async def history(client, listing, cutoff, sessions=None):
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
         try:
             end = cutoff.astimezone(NEW_YORK)
+            start = datetime.combine(min(closes), time(), NEW_YORK) if closes else end - timedelta(days=60)
             response = await client.get(url, params={
-                "period1": int((end - timedelta(days=60)).timestamp()),
+                "period1": int(start.timestamp()),
                 "period2": int(end.timestamp()), "interval": "1d",
             })
             response.raise_for_status()
-            rows = chart_bars(response.json()["chart"]["result"][0], ticker, venue, cutoff, str(response.request.url))
+            rows = chart_bars(response.json()["chart"]["result"][0], ticker, venue, cutoff, str(response.request.url), closes=closes)
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, OSError, OverflowError):
             continue
-        window = sessions if sessions is not None else sorted(rows)[-(LOOKBACK + 1):]
-        if len(window) == LOOKBACK + 1 and all(rows.get(day) for day in window) and recent(window[-1], cutoff):
+        window = sessions if sessions is not None else sorted(rows)[-window_size:]
+        if len(window) == window_size and all(rows.get(day) for day in window) and (closes is not None or recent(window[-1], cutoff)):
             return rows
         if sum(bool(bar) for bar in rows.values()) > sum(bool(bar) for bar in best.values()):
             best = rows

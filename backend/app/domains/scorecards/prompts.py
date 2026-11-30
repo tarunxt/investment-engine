@@ -150,12 +150,19 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
         template += 'Each source_refs entry must contain url and as_of (ISO 8601). The first listing owns each ordered pair.\n'
     if card == "technical":
         template += 'Evidence source and as-of must contain the underlying URL and ISO 8601 candle or quote timestamp including time zone.\n'
+        if research and research.get("us_technical_version"):
+            template += ("Use only the five verified completed daily candles supplied for each listing. "
+                         "Copy the exact URL and as_of of the latest supplied candle into Evidence source and as-of. "
+                         "Premarket data is unavailable in this packet. Leave that factor unassessed.\n")
     # Keep the provider's standard holdings validator on the same Stage 2 batch.
     if card == "rebalance":
         template += "\nAnalyst/Source must include the specific source URL and an ISO 8601 publication or quote time with a zone.\n"
         template += "\n## 1. Latest Portfolio Snapshot\n| Exchange | Stock Symbol | Current Units |\n|---|---|---|\n"
         template += "\n".join(f"| {r['exchange']} | {r['symbol']} | {r['units']} |" for r in rows if r["origin"] in ("holding","both"))
         template += "\n## 2. Stage 2 evidence\n"
-    web_marker = "\n" if card=="threats" and research and research.get("threat_version")==2 else "\n[ENABLE_WEB_SEARCH]\n"
+    if card == "technical" and research and research.get("us_technical_version"):
+        web_marker = "\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
+    else:
+        web_marker = "\n" if card=="threats" and research and research.get("threat_version")==2 else "\n[ENABLE_WEB_SEARCH]\n"
     return marker + web_marker + template + "\n" + json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
 

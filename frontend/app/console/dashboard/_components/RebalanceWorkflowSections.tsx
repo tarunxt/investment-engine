@@ -7592,7 +7592,8 @@ ${zerodhaExecutionMode === "direct_market"
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
                 ...(broker === "india" && card === "pairwise" ? {pair_mode:pairSchedule} : {}),
                 ...(budget !== null ? {estimated_budget_inr:budget} : {})}), card+" start confirmation", stopped,confirming);
-              let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,queued.scoring_version===3 || card==="pairwise");
+              let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,
+                queued.scoring_version===3 || card==="pairwise" || (broker==="indmoney_us" && card==="technical"));
               let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped,confirming);
               if (card==="rebalance" && portfolio==="zerodha" && result.rebalance_readiness && result.status!=="completed" &&
                   (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !(await stopIfRequested())) {

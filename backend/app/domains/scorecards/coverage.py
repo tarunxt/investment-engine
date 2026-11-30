@@ -61,7 +61,7 @@ async def technical_catalogue(db, owner, portfolio, sequences):
     for sequence, _, output, run, revision, card, version, counts, scored, length in docs:
         if card != "technical" or not length or revision != max(revision_ids.get(sequence, 0), latest_attempts.get(sequence, 0)):
             continue
-        rank = output_rank(version == 3, counts, scored or 0, output)
+        rank = output_rank(version == 3, counts if portfolio == "india" else None, scored or 0, output)
         if sequence in ranks and ranks[sequence] >= rank:
             continue
         ranks[sequence] = rank
@@ -127,7 +127,7 @@ async def available(db, owner, portfolio, sequence):
             pair_counts = {**pair_counts, "scored_stocks": (scored or 0) if postgres else sum(r.get("score") is not None for r in info[0])}
             got,total=pair_counts["judged"],pair_counts["expected"]
         v3=(card=="technical" and version==3) or bool(pair_counts)
-        rank=output_rank(v3,technical_counts,got,output)
+        rank=output_rank(v3,technical_counts if portfolio == "india" else None,got,output)
         if card in cards and ranks[card]>=rank:
             continue
         ranks[card]=rank

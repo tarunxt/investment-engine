@@ -249,6 +249,10 @@ def supported_row(row, card, key, research, job):
     if card=="technical":
         evidence = row.get("Evidence source and as-of")
         daily = [r for r in records if r["kind"]=="daily_bar"]
+        if research.get("us_technical_version"):
+            if len(daily) != 5 or not cited(evidence, {daily[-1]["url"]}) or daily[-1]["as_of"] not in evidence:
+                return None
+            return {**row, "Premarket trend": "—"}
         if not cited(evidence,provider_sources) and (len({r["as_of"][:10] for r in daily})<5 or not cited(evidence,{r["url"] for r in daily})):
             return None
     if card=="threats":
