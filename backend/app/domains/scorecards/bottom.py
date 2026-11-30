@@ -33,9 +33,21 @@ def score_rows(stocks, state):
                     and evidence.get("qualified") is False and not undecided(evidence, discovery.get("minimum", 5)))
         setup_state = "scored" if score is not None else "no_setup" if no_setup else "missing"
         reason = row.get("reason") or ("No qualifying support setup" if no_setup else "Missing verified support evidence")
-        rows.append({"listing": key, "score": score, "coverage": "Complete" if score is not None else "Unassessed",
+        rows.append({"listing": key, "score": score, "coverage": "Complete" if score is not None or no_setup else "Unassessed",
                      "setup_state": setup_state, "output": {"Listing": key, "Score /100": score, "Reason": reason}, "points": row.get("points", {})})
     return rows
+
+
+def assessment(rows):
+    """A verified rejection is assessed, without inventing an eight-factor score."""
+    scored = sum(row.get("score") is not None for row in rows)
+    rejected = sum(row.get("score") is None and row.get("setup_state") == "no_setup" for row in rows)
+    missing = len(rows) - scored - rejected
+    reasons = Counter(row.get("output", {}).get("Reason") or "Missing verified support evidence"
+                      for row in rows if row.get("score") is None and row.get("setup_state") != "no_setup")
+    return {"scored": scored, "no_setup": rejected, "assessed": scored + rejected, "missing": missing,
+            "status": "completed" if rows and not missing else "partial" if scored + rejected else "unassessed",
+            "error": "; ".join(f"{reason} ({count} listings)" for reason, count in sorted(reasons.items()))}
 
 
 async def start(db, user, revision_id, launch, background):
@@ -94,13 +106,14 @@ async def execute(owner, attempt_id, revision_id, lease):
             state = await evaluate(owner, stocks, cutoff, settings)
         rows = score_rows(stocks, state)
         scored = sum(row["score"] is not None for row in rows)
-        status = "completed" if rows and scored==len(rows) else "partial" if scored else "unassessed"
+        counts = assessment(rows)
+        status = counts["status"]
         native = {"mode":"OG Strategy", "settings":settings,
                   "state":{k:state[k] for k in ("rows","scored_at","market_as_of","score_status") if k in state}}
         result = {"native_output":native, "rows":rows, "scored":scored, "as_of":state["market_as_of"]}
-        if scored < len(rows):
-            reasons = Counter(row["output"]["Reason"] for row in rows if row["score"] is None)
-            result["error"] = "; ".join(f"{reason} ({count} listings)" for reason, count in sorted(reasons.items()))
+        result["assessment"] = counts
+        if counts["error"]:
+            result["error"] = counts["error"]
 
     except Exception as exc:
         logging.getLogger(__name__).exception("Bottom Fishing scorecard %s failed", attempt_id)

@@ -46,11 +46,18 @@ def listings(master):
 
 async def quotes(client, guard, keys, stamp):
     result = {}
+    deadline = asyncio.get_running_loop().time() + 35
     for start in range(0, len(keys), 200):
+        if asyncio.get_running_loop().time() >= deadline:
+            break
         batch = keys[start:start+200]
         if not await guard.admit():
             break
-        response = await client.send(build_quote_request(client, batch, os.environ["UPSTOX_ANALYTICS_TOKEN"]))
+        try:
+            async with asyncio.timeout(max(.01, deadline-asyncio.get_running_loop().time())):
+                response = await client.send(build_quote_request(client, batch, os.environ["UPSTOX_ANALYTICS_TOKEN"]))
+        except (httpx.HTTPError, TimeoutError):
+            break  # Preserve earlier batches when a later request stalls.
         if response.status_code == 429:
             await guard.backoff(response.headers.get("Retry-After"))
             break
@@ -150,14 +157,19 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     quarter = (stamp.replace(month=(stamp.month-1)//3*3+1,day=1)-timedelta(days=1)).strftime("%b %Y")
     facts_needed = settings.get("latest_results") or fields-{"price","day_return","macd","previous_macd"}
     facts_keys = ["bottom:cloud:issuer:"+master[k]["isin"] for k in stocks]
-    # Undated company pages cannot establish historical fundamentals on a later day.
+    # The current closing edition uses fundamentals observed at evaluation time,
+    # separately from its frozen price candle. Historical editions still require
+    # observations recorded by their cutoff; never backdate a newly fetched page.
     live_window = 0 <= (datetime.now(INDIA) - stamp).total_seconds() < 300
+    closing_edition = at_close and datetime.now(INDIA).date() == stamp.date()
+    evidence_at = datetime.now(INDIA) if closing_edition else stamp
+    report["issuer_evidence_as_of"] = evidence_at.isoformat()
     def as_of(raw):
         if not raw:
             return {}
         obs = json.loads(raw)
         recorded = obs.get("_observed_at")
-        if recorded and (datetime.fromisoformat(recorded) <= stamp or live_window):
+        if recorded and (datetime.fromisoformat(recorded) <= evidence_at or live_window):
             return obs
         return obs if live_window and not recorded else {}
 
@@ -165,8 +177,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     # Cold data is filled in bounded batches; unresolved companies are counted.
     # Cache failures briefly so one missing issuer cannot starve later listings.
     warm = [(k,key,i) for i,(k,key,raw) in enumerate(zip(stocks,facts_keys,cached))
-            if facts_needed and live_window and raw is None
-            and evaluate(root, {**previous_inputs[k].get("values", {}), **prices.get(instruments[k], {})}) is not False][:40]
+            if facts_needed and (live_window or closing_edition) and raw is None
+            and evaluate(root, {**previous_inputs[k].get("values", {}), **prices.get(instruments[k], {})}) is not False][:query_coverage.BATCH_SIZE]
     gate = asyncio.Semaphore(3)
     async def warm_issuer(k,key,i):
         async with gate:
@@ -185,6 +197,9 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             await asyncio.gather(*(warm_issuer(*item) for item in warm))
     except TimeoutError:
         pass
+    if closing_edition:
+        evidence_at = datetime.now(INDIA)
+        report["issuer_evidence_as_of"] = evidence_at.isoformat()
     # Keep time for classifying and saving the remaining listings if a provider stalls.
     evidence_deadline = asyncio.get_running_loop().time() + 55
     # Read the two cache flags in one round trip per batch. Thousands of
@@ -298,7 +313,9 @@ async def refresh(sessions,owner):
                 receipt = saved.get("original_results") or {}
                 # Cover at least one full pass over the saved close. Keep the
                 # existing three discovery retries for an imported closing file.
-                retries = 3 if export else math.ceil(receipt.get("universe_size", 0) / query_coverage.BATCH_SIZE)
+                # Missing issuer pages and provider backoffs can take more than
+                # one pass. Keep bounded five-minute batches until this day ends.
+                retries = 3 if export else 288
                 pending_close = bool(export or receipt.get("pending_inputs"))
                 if (not pending_close or now.date() != stamp.date()
                         or saved.get("screen_status") == "completed" or recovery_round > retries):

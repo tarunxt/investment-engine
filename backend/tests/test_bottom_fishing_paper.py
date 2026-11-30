@@ -163,7 +163,9 @@ async def test_legacy_queue_runs_all_four_stages_once_and_freezes_review(monkeyp
     async def kite(user_id):
         assert user_id == owner.id
         return {"captured_at": T.isoformat(), "holdings_count": 7, "holdings": []}
-    monkeypatch.setattr(review,"sync_kite_portfolio",traced(kite,"kite"))
+    async def resumed_kite(owner, job, persist, now):
+        return await traced(kite,"kite")(owner)
+    monkeypatch.setattr("app.domains.bottom_fishing.sync_request.resume", resumed_kite)
     monkeypatch.setattr(review,"prepared_market",traced(prepared,"sync"))
     monkeypatch.setattr(review,"collect_evidence",traced(evidence,"screen"))
     def trace_sync(func,name):

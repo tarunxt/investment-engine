@@ -29,11 +29,11 @@ async def saved_input(sessions, owner, version, stage):
     return max(candidates, key=lambda item:item[:2])[2]
 
 
-async def run_selected(sessions, owner, job, settings, portfolio, now, begin, save):
+async def run_selected(sessions, owner, job, settings, portfolio, now, begin, save, *, sync=None):
     stages = job["stages"]
     if "sync" in stages:
         await begin("sync")
-        kite = job.get("kite_sync") or await sync_kite_portfolio(owner)
+        kite = job.get("kite_sync") or await (sync() if sync else sync_kite_portfolio(owner))
         await save("sync", {"kite_sync":kite, "status":"completed"})
 
     scored = None

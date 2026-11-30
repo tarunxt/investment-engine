@@ -15,6 +15,22 @@ DEFINITION = dict(id=KEY, name="Liquidity", summary="Liquidity score", sources=[
 
 
 @pytest.mark.anyio
+async def test_legacy_bottom_no_setup_is_presented_as_assessed_without_rewriting(audit_db):
+    async with audit_db.sessions() as db:
+        saved_rows = [{"listing":"NSE:A", "score":None, "coverage":"Unassessed",
+                       "setup_state":"no_setup", "output":{"Reason":"No qualifying support setup"}}]
+        attempt = await storage.append(db,7001,"attempt","bottom",{"card":"bottom",
+            "result":{"rows":saved_rows,"status":"unassessed","error":"No qualifying support setup (1 listings)"}})
+        attempt.row.status = "unassessed"
+        await db.commit()
+        shown = await board.present(db,7,{"version":0,"enabled":["bottom"],"weights":{"bottom":100},"custom":[]})
+        entry = shown["latest"]["bottom"]
+        assert entry["status"] == "completed" and entry["assessed"] == 1
+        assert entry["quality"] == "0 scored · 1 no setup · 0 unassessed" and "error" not in entry
+        assert attempt.row.status == "unassessed" and attempt.result_json["rows"] == saved_rows
+
+
+@pytest.mark.anyio
 async def test_migrate_install_save_and_isolate(audit_db):
     async with audit_db.sessions() as db:
         old = {"rebalance":55.25, "technical":30, "threats":9.75, "pairwise":5}
