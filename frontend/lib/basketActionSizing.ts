@@ -52,6 +52,9 @@ export function basketActionSizing(input: BasketActionSizingInput) {
     result.stocks = signedUnits;
     result.amount = result.stocks * price!;
     result.direction = result.stocks > 0 ? "Buy" : result.stocks < 0 ? "Sell" : "Hold";
+    if (signedUnits === 0 && difference !== 0) {
+      result.reason = "The whole-share target matches the current holding. The weight difference produces no order.";
+    }
     return result;
   }
   result.rawStocks = rawAmount! / price!;

@@ -2,7 +2,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useBasketDisplayCalculations, useBasketDisplayQuotes } from "@/components/BasketDisplayCalculations";
-import { kiteWeightContext, indmoneyHolding, verifiedFetchedDisplayQuote } from "@/lib/basketDisplayCalculations";
+import { basketActionGroup, kiteHoldingQuantity, kiteWeightContext, indmoneyHolding, stockIdentity, verifiedFetchedDisplayQuote } from "@/lib/basketDisplayCalculations";
+import { editableDraftAmount, suggestedDraftUnits } from "@/lib/basketEditableDraft";
+import { parseActionLabel } from "@/lib/actionColorScheme";
 import { portfolioParameterAssets, portfolioParameterMargin } from "@/lib/portfolioParameters";
 import { scorecardApi, type CardFinal, type FinalRow } from "@/lib/independentScorecards";
 import { routeIndiaFinal } from "@/lib/scorecardBasket";
@@ -11,13 +13,14 @@ import { resolveUsIdentity, type VerifiedUsListing } from "@/lib/usSecurityIdent
 import { parseApiTimestamp } from "@/lib/datetime";
 import { apiService } from "@/services/api";
 import type { IndMoneyUsPortfolioSnapshotDetail, ZerodhaPortfolioSnapshotDetail } from "@/types/api";
-import type { Holding, Market } from "./model";
+import type { Market, OrderBasketRow } from "./model";
 
 type Stock = Parameters<typeof useBasketDisplayCalculations>[2][number];
 export type AllocationResult = {
   market: Market;
   snapshotAt: string;
-  signals: Record<string, Holding["signal"]>;
+  rows: OrderBasketRow[];
+  asOf?: string;
   error?: string;
   loading?: boolean;
 };
@@ -36,13 +39,13 @@ type Source = {
   runs: Awaited<ReturnType<typeof apiService.getRun>>[];
 };
 
-/** Project the same current/target-weight grouping used by the order basket. */
+/** Read the saved sources for the default order basket. */
 export default function ActionAllocation(props: Props) {
   const [source, setSource] = useState<Source | null>(null);
   useEffect(() => {
     let active = true;
     const {market, snapshotAt, onChange} = props;
-    onChange({market, snapshotAt, signals: {}, loading: true});
+    onChange({market, snapshotAt, rows: [], loading: true});
     async function read() {
       const india = market === "india";
       const [final, overview, registry] = await Promise.all([
@@ -89,7 +92,7 @@ export default function ActionAllocation(props: Props) {
       if (active) setSource({final: routed, rows: routed.rows, snapshot, listings: registry.listings, runs});
     }
     void read().catch(error => {
-      if (active) props.onChange({market: props.market, snapshotAt: props.snapshotAt, signals: {},
+      if (active) props.onChange({market: props.market, snapshotAt: props.snapshotAt, rows: [],
         error: error instanceof Error ? error.message : "Order basket unavailable."});
     });
     return () => { active = false; };
@@ -112,10 +115,14 @@ export function CalculatedAllocation({market, snapshotAt, onChange, source}: Pro
     const key = row.listing;
     const display = verifiedFetchedDisplayQuote(quote.quotes, row.symbol, row.exchange);
     const upstox = verifiedFetchedDisplayQuote(quote.upstoxQuotes, row.symbol, row.exchange);
-    const venues = row.verified_venues?.listings ?? [key];
-    const held = indiaSnapshot?.holdings.filter(h => venues.includes(h.exchange + ":" + h.tradingsymbol)) ?? [];
-    const ids = new Set([...held.map(h => h.isin), upstox?.isin].filter((v): v is string => !!v));
+    const exact = indiaSnapshot?.holdings.filter(h => stockIdentity(h.tradingsymbol, h.exchange) === key) ?? [];
+    const ids = new Set([...exact.map(h => h.isin), upstox?.isin].filter((v): v is string => !!v));
     const isin = ids.size === 1 ? [...ids][0] : null;
+    const venues = isin && row.verified_venues?.isin === isin ? row.verified_venues.listings : [key];
+    const quantities = india ? venues.map(venue => {
+      const [exchange, symbol] = venue.split(":");
+      return kiteHoldingQuantity(indiaSnapshot, symbol, exchange);
+    }) : [];
     const outside = isin && indiaSnapshot?.holdings.some(h => h.isin === isin &&
       !venues.includes(h.exchange + ":" + h.tradingsymbol) &&
       !finalRows.has(h.exchange + ":" + h.tradingsymbol));
@@ -128,7 +135,8 @@ export function CalculatedAllocation({market, snapshotAt, onChange, source}: Pro
       ltp: display?.price ?? null, ltpAsOf: display?.asOf, ltpSource: display?.source,
       isin: outside || row.verified_venues && row.verified_venues.isin !== isin ? null : isin,
       currentValue: india ? context.valid ? venues.reduce((sum, venue) => sum + (context.values.get(venue) ?? 0), 0) : null : us?.currentValue ?? null,
-      holdingQuantity: india ? context.valid ? held.reduce((sum, h) => sum + (h.quantity ?? 0) + (h.t1_quantity ?? 0), 0) : null : us?.quantity ?? null,
+      holdingQuantity: india ? quantities.every(holding => holding != null)
+        ? quantities.reduce((sum, holding) => sum + (holding?.quantity ?? 0), 0) : null : us?.quantity ?? null,
       upstoxLtp: upstox?.price ?? null, upstoxSource: upstox?.source, upstoxAsOf: upstox?.asOf,
       investedValue: us?.investedValue ?? null,
       identityIssue: identity?.issue,
@@ -146,21 +154,28 @@ export function CalculatedAllocation({market, snapshotAt, onChange, source}: Pro
   const calculations = useBasketDisplayCalculations(true, market, stocks, assets.totalAssets,
     snapshotAt, india ? "Zerodha" : "INDmoney", assets, india ? "issuer-v2" : "listing-v1",
     final?.id, final ? finalRows : undefined);
-  const signals: AllocationResult["signals"] = {};
-  for (const stock of stocks) {
+  const asOf = final?.updated_at ?? runs.map(run => parseApiTimestamp(run.created_at)?.toISOString())
+    .filter((date): date is string => !!date).sort().at(-1) ?? snapshotAt;
+  const revision = final?.id ?? Math.max(0, ...runs.map(run => run.id));
+  const orders = stocks.flatMap((stock): OrderBasketRow[] => {
     const metrics = calculations.metrics(stock);
-    const action = metrics.comparison.action === "Add More" ? "Add more" : metrics.comparison.action;
-    const signal: Holding["signal"] = action ? {
-      action, score: metrics.mean?.score ?? null, status: "Current allocation",
-      as_of: final?.updated_at ?? snapshotAt, revision: final?.id ?? Math.max(0, ...runs.map(run => run.id)), source: "OG Strategy order basket",
-    } : null;
-    const row = rows.find(row => row.listing === stock.exchange + ":" + stock.symbol)!;
-    for (const key of row.verified_venues?.listings ?? [row.listing]) signals[key] = signal;
-  }
+    const listing = stockIdentity(stock.symbol, stock.exchange);
+    const saved = finalRows.get(listing);
+    const action = parseActionLabel(!india && saved ? saved.action ?? "" : basketActionGroup(
+      metrics.comparison.action, india ? metrics.comparison.current : undefined, india ? metrics.target : undefined,
+    ));
+    if (!action) return [];
+    const units = action === "Hold" ? 0 : suggestedDraftUnits(metrics.actionSizing.stocks);
+    return [{
+      listing: saved?.research_listing ?? listing, orderListing: listing, symbol: stock.symbol,
+      action, units, amount: units === 0 ? 0 : editableDraftAmount(units, metrics.actionSizing.price),
+      score: metrics.mean?.score ?? null, revision,
+    }];
+  });
   const result = JSON.stringify({
-    market, snapshotAt, signals,
+    market, snapshotAt, asOf, rows: orders,
     loading: calculations.loading || quote.loading,
-    error: calculations.error,
+    error: calculations.historyIssue || (!orders.length ? quote.error : undefined),
   });
   useEffect(() => { onChange(JSON.parse(result)); }, [result, onChange]);
   return null;

@@ -1249,7 +1249,7 @@ test('Zerodha includes provisional saved listings for funding without requiring 
  assert.equal(scorecardBasket.usableIndiaBasketScore({...base,sizing_reason:'Reversal entry needs a qualified support setup and breakout'}),false);
 });
 
-test('dashboard action tags reuse basket rank cutoff for India and target-weight actions for US', async () => {
+test('dashboard uses basket ranks and order amounts, including previously unheld listings', async () => {
   for (const market of ['india', 'us']) {
     const h = hooks(), updates = [];
     const india = market === 'india', count = india ? 22 : 2;
@@ -1257,13 +1257,17 @@ test('dashboard action tags reuse basket rank cutoff for India and target-weight
       const symbol = india ? ['CGPOWER','ONGC'][i] ?? 'STOCK'+i : 'US'+i;
       return {listing:(india?'NSE:':'NASDAQ:')+symbol, symbol, exchange:india?'NSE':'NASDAQ',
         status:'Provisional', sizing_reason:'Incomplete positive-weight scores', final:45+i,
-        signed:1, action:india?'Hold':'Sell All', units:1, settled:1, value:1000};
+        signed:1, action:india?'Hold':i === 0 ? 'Trim' : 'Buy New', units:1, settled:1, value:1000};
     });
     const holdings = rows.map((r,i)=>({tradingsymbol:r.symbol,symbol:r.symbol,exchange:r.exchange,
       isin:'IN'+String(i).padStart(10,'0'),quantity:1,t1_quantity:0,last_price:1000,
-      current_value:100,invested_value:80}));
-    const snapshot = {captured_at:end,holdings_count:count,holdings,available_margin:78000,
-      holdings_market_value:22000,parse_status:'parsed',reported_holdings_count:count,wallet_balance:800};
+      current_value:100,invested_value:100})).filter((_, i) => i !== count - 1);
+    const quoteRows = rows.map((r,i)=>({
+      instrument:r.listing,isin:'IN'+String(i).padStart(10,'0'),price:1000,as_of:end,source:'Upstox quote',
+    }));
+    const margin = india ? 79000 : 900;
+    const snapshot = {captured_at:end,holdings_count:holdings.length,holdings,available_margin:margin,
+      holdings_market_value:21000,parse_status:'parsed',reported_holdings_count:holdings.length,wallet_balance:margin};
     const final={id:7,updated_at:end,sequence:7,source_runs:{rebalance:10},rows};
     const data = {...history([]), market, symbols:rows.map(r=>r.symbol).sort(),
       ...(india?{basis:'workflow_final',workflow_finals:rows.map(r=>({
@@ -1275,11 +1279,11 @@ test('dashboard action tags reuse basket rank cutoff for India and target-weight
     });
     const parameterMath=load('../lib/portfolioParameters.ts');
     const app=load('../app/console/dashboard/distributions/ActionAllocation.tsx',{
-      ...h.bindings,...math,...parameterMath,
+      ...h.bindings,...math,...parameterMath,...draftMath,...dateMath,...load('../lib/actionColorScheme.ts'),
       useBasketDisplayCalculations:shared.useBasketDisplayCalculations,
-      useBasketDisplayQuotes:()=>({loading:false,quotes:[],upstoxQuotes:rows.map((r,i)=>({
-        instrument:r.listing,isin:holdings[i].isin,price:1000,as_of:end,source:'Upstox quote',
-      }))}),
+      useBasketDisplayQuotes:()=>({loading:false,quotes:india?[]:quoteRows.map(quote=>({
+        ...quote,price:100,source:'US vendor Alpaca',
+      })),upstoxQuotes:india?quoteRows:[]}),
       isAnalysisRunForStage:()=>true,
       resolveUsIdentity:()=>({holdingSafe:true,listing:{security_id:'verified'},issue:null}),
     });
@@ -1288,16 +1292,50 @@ test('dashboard action tags reuse basket rank cutoff for India and target-weight
     for(let i=0;i<4;i++){h.start();app.CalculatedAllocation(props);h.flush();await tick();}
     const result=updates.at(-1);
     assert.equal(result.loading,false);
+    const byListing=new Map(result.rows.map(row=>[row.listing,row]));
     if(india){
-      assert.equal(result.signals['NSE:CGPOWER'].action,'Sell All');
-      assert.equal(result.signals['NSE:ONGC'].action,'Sell All');
-      assert.equal(Object.values(result.signals).filter(r=>r?.action==='Sell All').length,2);
-      assert.equal(result.signals['NSE:STOCK21'].action,'Add more');
+      assert.equal(byListing.get('NSE:CGPOWER').action,'Sell All');
+      assert.equal(byListing.get('NSE:ONGC').action,'Sell All');
+      assert.equal(result.rows.filter(row=>row.action==='Sell All').length,2);
+      assert.equal(byListing.get('NSE:STOCK21').action,'Buy New');
+      assert.ok(byListing.get('NSE:STOCK21').amount>0);
     } else {
-      assert.equal(result.signals['NASDAQ:US0'].action,'Trim');
-      assert.equal(result.signals['NASDAQ:US1'].action,'Trim');
+      assert.equal(byListing.get('NASDAQ:US0').action,'Trim');
+      assert.equal(byListing.get('NASDAQ:US0').amount,5);
+      assert.equal(byListing.get('NASDAQ:US1').action,'Buy New');
+      assert.equal(byListing.get('NASDAQ:US1').amount,95);
     }
   }
+});
+
+test('basket chart retains zero-share trims, preview counts and estimated gross trade values', () => {
+  const {orderBasketSlices}=load('../app/console/dashboard/distributions/model.ts');
+  const row=(listing,action,units,amount)=>({
+    listing,orderListing:listing,symbol:listing.split(':')[1],action,units,amount,score:50,revision:7,
+  });
+  const noTrade={...row('NSE:ABC','Trim',0,0),orderListing:'BSE:ABC'};
+  const sizing=math.basketActionSizing({targetShares:2,holdingQuantity:2,totalAssets:10000,
+    currentWeight:0.025,targetWeight:0.022,upstoxLtp:125});
+  assert.equal(sizing.stocks,0);
+  assert.match(sizing.reason,/whole-share target matches the current holding/);
+  const india={market:'india',at:end,rows:[
+    noTrade,row('NSE:EXIT','Sell All',5,625),row('NSE:ADD','Add more',2,250),
+    ...Array.from({length:3},(_,i)=>row('NSE:NEW'+i,'Buy New',5,1000)),
+  ]};
+  const us={market:'us',at:end,rows:[row('NASDAQ:US','Buy New',0.2,10)]};
+  const slices=orderBasketSlices([india,us],'combined',93);
+  const buy=slices.find(v=>v.label==='Buy New');
+  assert.equal(buy.items.length,4);
+  assert.equal(buy.amount,3930);
+  const trim=slices.find(v=>v.label==='Trim');
+  assert.equal(trim.amount,0);
+  assert.equal(trim.amountUnavailable,false);
+  assert.equal(trim.items.length,1);
+  assert.equal(trim.items[0].holding.signal.status,'Order via BSE · No trade');
+  assert.equal(slices.find(v=>v.label==='Sell All').amount,625);
+  assert.equal(slices.find(v=>v.label==='Add more').amount,250);
+  assert.equal(orderBasketSlices([us],'us',null).find(v=>v.label==='Buy New').amount,10);
+  assert.equal(orderBasketSlices([india,us],'combined',null).find(v=>v.label==='Buy New').amountUnavailable,true);
 });
 
 test('malformed legacy INDmoney holdings return unavailable without crashing the basket', () => {
