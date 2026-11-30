@@ -32,6 +32,7 @@ INTRO = {
     "pairwise": ("Pairwise", "Compares contenders head to head and ranks listings using evidence-backed judgments."),
 }
 US_BOTTOM_SUMMARY = "Scores US support and reversal setups from completed daily candles and SPY-relative returns."
+US_SHARED_BOTTOM_SUMMARY = "Scores US support and reversal setups using eight factors from completed US candles, SPY and SEC filings."
 
 
 def us_bottom_weights(weights):
@@ -266,7 +267,7 @@ def methodology(card, portfolio="india"):
             from .market_policy import shared_us
             if shared_us(card):
                 from app.domains.bottom_fishing.strategy import WEIGHTS
-                return {"id": card, "name": INTRO[card][0], "summary": INTRO[card][1],
+                return {"id": card, "name": INTRO[card][0], "summary": US_SHARED_BOTTOM_SUMMARY,
                         "inputs": "Verified US candles, SPY and comparable SEC filings.", "prompt": SHARED_METHODOLOGY,
                         "columns": ["Listing", "Score /100", "Coverage", "Reason", *WEIGHTS]}
             return {"id": card, "name": INTRO[card][0], "summary": US_BOTTOM_SUMMARY,
@@ -374,7 +375,8 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
     packages = {key: remaining_weights(w, removed) for key,w in board.get("saved_profiles", {}).items()} if removed else board.get("saved_profiles", {})
     from .market_policy import shared_us
     capabilities = {"shared_cards": [card for card in INTRO if shared_us(card)]} if portfolio == "indmoney_us" else {}
+    us_bottom_summary = US_SHARED_BOTTOM_SUMMARY if "bottom" in capabilities.get("shared_cards", []) else US_BOTTOM_SUMMARY
     return {**board, **capabilities, "saved_profiles": packages, "investor_presets": presets, "latest": latest,
             "catalog": [{"id": key, "name": name,
-                         "summary": US_BOTTOM_SUMMARY if portfolio == "indmoney_us" and key == "bottom" and not shared_us(key) else intro}
+                         "summary": us_bottom_summary if portfolio == "indmoney_us" and key == "bottom" else intro}
                         for key, (name, intro) in INTRO.items()]}
