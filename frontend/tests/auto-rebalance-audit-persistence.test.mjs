@@ -46,9 +46,10 @@ const holdingsSnapshot = {
 const swingExports = {};
 new Function("exports", compile(readFileSync(new URL("../lib/swingTrade.ts", import.meta.url), "utf8")))(swingExports);
 const fixtureSwingSettings = { stockCount: "8", investmentAmount: "1,25,000", horizon: "2–6 weeks" };
+const fixtureUsSwingSettings = { stockCount: "12", investmentAmount: "2,50,000", horizon: "4–8 weeks" };
 const swingPrompts = {
   zerodha: swingExports.buildSwingTradePrompt("india", fixtureSwingSettings.investmentAmount, fixtureSwingSettings),
-  indmoneyUs: swingExports.buildSwingTradePrompt("us"),
+  indmoneyUs: swingExports.buildSwingTradePrompt("us", fixtureUsSwingSettings.investmentAmount, fixtureUsSwingSettings, { rate: 100, label: "Fixture rate" }),
 };
 const workflowSource = readFileSync(new URL("../app/console/dashboard/_components/RebalanceWorkflowSections.tsx", import.meta.url), "utf8");
 function extract(start, end) {
@@ -566,6 +567,11 @@ test("IndMoney pauses after sync and resumes the same workflow before launching 
   await workflow;
   assert.equal(h.durable.get("indmoney_us:42:swing")?.status, "completed");
   assert.equal(h.modelCalls.length, 1);
+  const { prompt } = h.modelCalls[0];
+  assert.equal(prompt, swingPrompts.indmoneyUs);
+  assert.match(prompt, /Choose exactly 12 stocks/);
+  assert.match(prompt, /USD 2,500 \(the estimated equivalent of INR 2,50,000\)/);
+  assert.match(prompt, /reaching target in 4–8 weeks/);
 });
 
 test("INDmoney workflow displays and records all synced holdings from pasted and saved snapshots", async () => {

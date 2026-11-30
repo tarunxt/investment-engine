@@ -2,15 +2,17 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { buildSwingTradePrompt, validateZerodhaSwingSettings, type ZerodhaSwingSettings } from "../../../../lib/swingTrade";
+import { buildSwingTradePrompt, validateSwingScanSettings, type SwingScanFxQuote, type SwingScanSettings, type SwingTradeMarket } from "../../../../lib/swingTrade";
 
-export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swingSettings, onSaveSwingSettings }: {
+export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swingSettings, onSaveSwingSettings, swingMarket = "india", usdInrQuote }: {
   title: string;
   body: string;
   onClose: () => void;
   onReviewInputs: () => void;
-  swingSettings?: ZerodhaSwingSettings;
-  onSaveSwingSettings?: (settings: ZerodhaSwingSettings) => void;
+  swingSettings?: SwingScanSettings;
+  onSaveSwingSettings?: (settings: SwingScanSettings) => void;
+  swingMarket?: SwingTradeMarket;
+  usdInrQuote?: SwingScanFxQuote;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -18,11 +20,11 @@ export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swi
 
   const [draft, setDraft] = useState(swingSettings);
   const [saveStatus, setSaveStatus] = useState("");
-  const validated = draft && validateZerodhaSwingSettings(draft);
+  const validated = draft && validateSwingScanSettings(draft);
   const preview = validated?.settings
-    ? buildSwingTradePrompt("india", validated.settings.investmentAmount, validated.settings)
+    ? buildSwingTradePrompt(swingMarket, validated.settings.investmentAmount, validated.settings, usdInrQuote)
     : body;
-  const dirty = draft && swingSettings && (Object.keys(draft) as (keyof ZerodhaSwingSettings)[])
+  const dirty = draft && swingSettings && (Object.keys(draft) as (keyof SwingScanSettings)[])
     .some(key => draft[key] !== swingSettings[key]);
 
   function save() {
@@ -30,7 +32,8 @@ export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swi
     try {
       onSaveSwingSettings(validated.settings);
       setDraft(validated.settings);
-      setSaveStatus("Saved for your next Zerodha Swing Scan in this browser.");
+      const portfolioLabel = swingMarket === "us" ? "INDmoney US" : "Zerodha";
+      setSaveStatus(`Saved for your next ${portfolioLabel} Swing Scan in this browser.`);
     } catch {
       setSaveStatus("Could not save these settings. Check your browser storage and signed-in account, then try again.");
     }

@@ -5,20 +5,21 @@ const DEFAULT_INVESTMENT_AMOUNT: Record<SwingTradeMarket, string> = {
   us: '100',
 };
 
-export type ZerodhaSwingSettings = {
+export type SwingScanSettings = {
   stockCount: string;
   investmentAmount: string;
   horizon: string;
 };
 
-export const DEFAULT_ZERODHA_SWING_SETTINGS: ZerodhaSwingSettings = {
-  stockCount: '5',
-  investmentAmount: DEFAULT_INVESTMENT_AMOUNT.india,
-  horizon: '1–3 months',
+const DEFAULT_SWING_SCAN_SETTINGS: Record<SwingTradeMarket, SwingScanSettings> = {
+  india: { stockCount: '5', investmentAmount: DEFAULT_INVESTMENT_AMOUNT.india, horizon: '1–3 months' },
+  us: { stockCount: '20', investmentAmount: '5,00,000', horizon: '1–3 months' },
 };
 
-export function validateZerodhaSwingSettings(draft: ZerodhaSwingSettings):
-  { settings: ZerodhaSwingSettings; error?: undefined } | { settings?: undefined; error: string } {
+export type SwingScanFxQuote = { rate: number; label: string };
+
+export function validateSwingScanSettings(draft: SwingScanSettings):
+  { settings: SwingScanSettings; error?: undefined } | { settings?: undefined; error: string } {
   const count = draft.stockCount.trim();
   if (!/^\d+$/.test(count) || !Number.isSafeInteger(Number(count)) || Number(count) < 1) {
     return { error: 'Enter a whole number of stocks greater than zero.' };
@@ -41,18 +42,23 @@ export function validateZerodhaSwingSettings(draft: ZerodhaSwingSettings):
   } };
 }
 
-export function readZerodhaSwingSettings(ownerId?: number): ZerodhaSwingSettings {
+export function readSwingScanSettings(market: SwingTradeMarket, ownerId?: number): SwingScanSettings {
+  const defaults = DEFAULT_SWING_SCAN_SETTINGS[market];
   if (ownerId && typeof window !== 'undefined') {
     try {
-      const raw = window.localStorage.getItem(zerodhaSwingSettingsKey(ownerId));
-      if (raw) return validateZerodhaSwingSettings(JSON.parse(raw)).settings ?? DEFAULT_ZERODHA_SWING_SETTINGS;
-    } catch { /* Missing or invalid settings use the original scan defaults. */ }
+      const raw = window.localStorage.getItem(swingScanSettingsKey(market, ownerId));
+      if (raw) return validateSwingScanSettings(JSON.parse(raw)).settings ?? defaults;
+    } catch { /* Missing or invalid settings use the market's scan defaults. */ }
   }
-  return DEFAULT_ZERODHA_SWING_SETTINGS;
+  return defaults;
 }
 
-export function zerodhaSwingSettingsKey(ownerId: number) {
-  return `zerodha-swing-settings:${ownerId}`;
+export function readZerodhaSwingSettings(ownerId?: number) {
+  return readSwingScanSettings('india', ownerId);
+}
+
+export function swingScanSettingsKey(market: SwingTradeMarket, ownerId: number) {
+  return `${market === 'india' ? 'zerodha' : 'indmoney-us'}-swing-settings:${ownerId}`;
 }
 
 const EXPORT_SHEET_SUFFIX: Record<SwingTradeMarket, string> = {
@@ -112,21 +118,29 @@ export function normalizeSwingTradeInvestmentAmount(
 export function buildSwingTradePrompt(
   market: SwingTradeMarket,
   rawInvestmentAmount?: string | null,
-  selection?: Pick<ZerodhaSwingSettings, 'stockCount' | 'horizon'>,
+  selection?: Pick<SwingScanSettings, 'stockCount' | 'horizon'>,
+  usdInrQuote?: SwingScanFxQuote,
 ) {
-  const investmentAmount = normalizeSwingTradeInvestmentAmount(market, rawInvestmentAmount);
+  const inputAmount = normalizeSwingTradeInvestmentAmount(market, rawInvestmentAmount);
+  const quote = market === 'us' ? usdInrQuote : undefined;
+  const usdAmount = quote ? Number(inputAmount.replaceAll(',', '')) / quote.rate : null;
+  const investmentAmount = usdAmount?.toLocaleString('en-US', { maximumFractionDigits: usdAmount < 0.01 ? 6 : 2 }) ?? inputAmount;
+  const budgetBasis = quote ? ` (the estimated equivalent of INR ${inputAmount})` : '';
+  const fxInstructions = quote
+    ? `- Use the calculated USD amount above for sizing (${quote.label}). Report all prices and buy amounts in USD.\n`
+    : '';
   const currencyCode = CURRENCY_CODE[market];
   const marketLabel = market === 'india' ? 'India' : 'US';
 
-  const count = selection?.stockCount ?? DEFAULT_ZERODHA_SWING_SETTINGS.stockCount;
-  const horizon = selection?.horizon ?? DEFAULT_ZERODHA_SWING_SETTINGS.horizon;
+  const count = selection?.stockCount ?? DEFAULT_SWING_SCAN_SETTINGS.india.stockCount;
+  const horizon = selection?.horizon ?? DEFAULT_SWING_SCAN_SETTINGS.india.horizon;
   // The worker accepts this stable alias and maps it back to the export column.
   const shortTermColumn = selection ? 'Rationale Technical Short Term' : 'Rationale Technical Setup Short Term 1–3 Months';
 
   return `Act as a top-tier ${marketLabel} aggressive swing-trading strategist combining the skills of a hedge fund trader, technical analyst, momentum screener, and sell-side strategist.
 
 Objective:
-Identify the BEST long aggressive swing-trade opportunities in ${marketLabel} equities right now for deploying exactly ${currencyCode} ${investmentAmount} today, targeting maximum returns over the next ${horizon}.
+Identify the BEST long aggressive swing-trade opportunities in ${marketLabel} equities right now for deploying exactly ${currencyCode} ${investmentAmount}${budgetBasis} today, targeting maximum returns over the next ${horizon}.
 
 Use only fresh, recent, and credible market intelligence such as:
 - Brokerage upgrades/downgrades
@@ -152,7 +166,7 @@ Selection Rules:
 
 Capital Allocation Rules:
 - Total capital = ${currencyCode} ${investmentAmount} only
-- Use fractional shares if needed
+${fxInstructions}- Use fractional shares if needed
 - Optimize for expected return, not diversification for its own sake
 
 Analysis Method:

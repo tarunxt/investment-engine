@@ -17,16 +17,20 @@ const entry = `
 import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {PromptTemplateDialog} from ${JSON.stringify(path.join(frontend,'app/console/automated-rebalance/_components/PromptTemplateDialog.tsx'))};
-import {readZerodhaSwingSettings,zerodhaSwingSettingsKey} from ${JSON.stringify(path.join(frontend,'lib/swingTrade.ts'))};
+import {readSwingScanSettings,swingScanSettingsKey} from ${JSON.stringify(path.join(frontend,'lib/swingTrade.ts'))};
 function App(){
   const [open,setOpen]=useState(null);
-  const [settings,setSettings]=useState(()=>readZerodhaSwingSettings(42));
+  const [settings,setSettings]=useState(()=>({india:readSwingScanSettings('india',42),us:readSwingScanSettings('us',42)}));
+  const market=open==='us'?'us':'india';
+  const label=market==='us'?'INDmoney US':'Zerodha';
   return <>
     <button onClick={()=>setOpen('threats')}>Open preview</button>
-    <button onClick={()=>setOpen('swing')}>Edit Swing Scan</button>
-    {open&&<PromptTemplateDialog title={'Zerodha '+open+' prompt'} body="TOKEN_FIXTURE_ONLY"
-      swingSettings={open==='swing'?settings:undefined}
-      onSaveSwingSettings={value=>{localStorage.setItem(zerodhaSwingSettingsKey(42),JSON.stringify(value));setSettings(value)}}
+    <button onClick={()=>setOpen('india')}>Edit Zerodha Swing Scan</button>
+    <button onClick={()=>setOpen('us')}>Edit INDmoney US Swing Scan</button>
+    {open&&<PromptTemplateDialog title={label+' prompt'} body="TOKEN_FIXTURE_ONLY"
+      swingSettings={open==='threats'?undefined:settings[market]} swingMarket={market}
+      usdInrQuote={market==='us'?{rate:100,label:'Fixture rate'}:undefined}
+      onSaveSwingSettings={value=>{localStorage.setItem(swingScanSettingsKey(market,42),JSON.stringify(value));setSettings({...settings,[market]:value})}}
       onClose={()=>setOpen(null)} onReviewInputs={()=>{window.reviewed=true;setOpen(null)}}/>}
   </>;
 }
@@ -64,7 +68,7 @@ try {
     await page.getByRole('button',{name:'Review selected inputs'}).click();
     await dialog.waitFor({state:'detached'});assert.equal(await page.evaluate(()=>window.reviewed),true);
   }
-  const edit = page.getByRole('button',{name:'Edit Swing Scan'});
+  const edit = page.getByRole('button',{name:'Edit Zerodha Swing Scan'});
   const count = dialog.getByLabel('Stocks to search');
   const amount = dialog.getByLabel('Amount to invest');
   const horizon = dialog.getByLabel('Swing horizon');
@@ -95,6 +99,32 @@ try {
   await page.keyboard.press('Escape');
   await edit.click();
   assert.equal(await count.inputValue(),'8');
+  await page.keyboard.press('Escape');
+
+  const editUs = page.getByRole('button',{name:'Edit INDmoney US Swing Scan'});
+  await editUs.click();
+  assert.deepEqual(await Promise.all([count.inputValue(),amount.inputValue(),horizon.inputValue()]),['20','5,00,000','1–3 months']);
+  assert.match(await dialog.locator('pre').innerText(),/USD 5,000 \(the estimated equivalent of INR 5,00,000\)/);
+  await count.fill('12');
+  await amount.fill('₹250000');
+  await horizon.fill('4–8 weeks');
+  assert.equal(await dialog.getByRole('button',{name:'Review selected inputs'}).isDisabled(),true);
+  const usPreview = await dialog.locator('pre').innerText();
+  assert.match(usPreview,/US equities/);
+  assert.match(usPreview,/Choose exactly 12 stocks/);
+  assert.match(usPreview,/USD 2,500 \(the estimated equivalent of INR 2,50,000\)/);
+  assert.match(usPreview,/Report all prices and buy amounts in USD/);
+  assert.match(usPreview,/reaching target in 4–8 weeks/);
+  await save.click();
+  await dialog.getByText('Saved for your next INDmoney US Swing Scan in this browser.').waitFor();
+  await dialog.getByRole('button',{name:'Review selected inputs'}).click();
+  await dialog.waitFor({state:'detached'});
+  await page.reload();
+  await editUs.click();
+  assert.deepEqual(await Promise.all([count.inputValue(),amount.inputValue(),horizon.inputValue()]),['12','2,50,000','4–8 weeks']);
+  await page.keyboard.press('Escape');
+  await edit.click();
+  assert.deepEqual(await Promise.all([count.inputValue(),amount.inputValue(),horizon.inputValue()]),['8','1,25,000','2–6 weeks']);
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-  console.log('PASS: template review on desktop and mobile, live Swing inputs, invalid values, save, reload and discard.');
+  console.log('PASS: template review on desktop and mobile, Swing inputs and USD sizing, validation, independent saves, reload and discard.');
 } finally {await browser?.close();await new Promise(r=>server?server.close(r):r());await rm(temporary,{recursive:true,force:true});}

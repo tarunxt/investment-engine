@@ -142,8 +142,8 @@ import {
 import {
   buildSwingTradePrompt,
   getSwingTradeDefaultExportSheetName,
-  readZerodhaSwingSettings,
-  zerodhaSwingSettingsKey,
+  readSwingScanSettings,
+  swingScanSettingsKey,
   type SwingTradeMarket,
 } from "@/lib/swingTrade";
 import {
@@ -4573,11 +4573,16 @@ export function RebalanceWorkflowSections({
   }, []);
   const [preflightErrors, setPreflightErrors] = useState<Partial<Record<WorkflowPortfolio, string[]>>>({});
   const [runtimeOwner] = useState(captureWorkflowOwner);
-  const [zerodhaSwingSettings, setZerodhaSwingSettings] = useState(() => readZerodhaSwingSettings(runtimeOwner?.id));
+  const [swingSettings, setSwingSettings] = useState(() => ({
+    india: readSwingScanSettings("india", runtimeOwner?.id),
+    us: readSwingScanSettings("us", runtimeOwner?.id),
+  }));
+  const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
+  const swingUsdInrQuote = useMemo(() => ({ rate: usdInrRate, label: costRateLabel }), [usdInrRate, costRateLabel]);
   const swingPrompts = useMemo(() => ({
-    zerodha: buildSwingTradePrompt("india", zerodhaSwingSettings.investmentAmount, zerodhaSwingSettings),
-    indmoneyUs: buildSwingTradePrompt("us"),
-  }), [zerodhaSwingSettings]);
+    zerodha: buildSwingTradePrompt("india", swingSettings.india.investmentAmount, swingSettings.india),
+    indmoneyUs: buildSwingTradePrompt("us", swingSettings.us.investmentAmount, swingSettings.us, swingUsdInrQuote),
+  }), [swingSettings, swingUsdInrQuote]);
   const apiService = useMemo(() => workflowOwnedApi(workflowApiService, runtimeOwner), [runtimeOwner]);
   const {board:indiaBoard, issue:boardIssue, reload:reloadBoard,setBoard:setIndiaBoard} = useScorecardBoard(apiService);
   const {board:usBoard, issue:usBoardIssue, reload:reloadUsBoard, setBoard:setUsBoard} =
@@ -4589,7 +4594,6 @@ export function RebalanceWorkflowSections({
   const [customStatuses,setCustomStatuses] = useState<Partial<Record<WorkflowPortfolio, {
     sequence: number; cards: Record<string, string>; screens: Record<string, string>;
   }>>>({});
-  const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
   const { user: basketOwner } = useAuth();
   const basketSafety = useBasketSubmissionSafety(basketOwner?.id ?? null);
   const [initialPersisted] = useState(() => runtimeOwner ? readPersistedWorkflow("indmoneyUs", runtimeOwner.id) : null);
@@ -4763,6 +4767,7 @@ export function RebalanceWorkflowSections({
     stage: PromptPreviewStage;
     title: string;
   } | null>(null);
+  const promptMarket = promptDialog?.portfolio === "indmoneyUs" ? "us" : "india";
   const [zerodhaBasketOpen, setZerodhaBasketOpen] = useState(false);
   const [zerodhaBasketLoading, setZerodhaBasketLoading] = useState(false);
   const [zerodhaBasketPlacing, setZerodhaBasketPlacing] = useState(false);
@@ -8744,11 +8749,13 @@ ${zerodhaExecutionMode === "direct_market"
         <PromptTemplateDialog
           title={promptDialog.title}
           body={getStagePromptPreview(promptDialog.portfolio, promptDialog.stage, swingPrompts[promptDialog.portfolio])}
-          swingSettings={promptDialog.portfolio === "zerodha" && promptDialog.stage === "swing" ? zerodhaSwingSettings : undefined}
+          swingSettings={promptDialog.stage === "swing" ? swingSettings[promptMarket] : undefined}
+          swingMarket={promptMarket}
+          usdInrQuote={promptMarket === "us" ? swingUsdInrQuote : undefined}
           onSaveSwingSettings={settings => {
             const owner = requireWorkflowOwner(runtimeOwner);
-            window.localStorage.setItem(zerodhaSwingSettingsKey(owner.id), JSON.stringify(settings));
-            setZerodhaSwingSettings(settings);
+            window.localStorage.setItem(swingScanSettingsKey(promptMarket, owner.id), JSON.stringify(settings));
+            setSwingSettings(current => ({ ...current, [promptMarket]: settings }));
           }}
           onReviewInputs={() => {
             const { portfolio, stage } = promptDialog;
