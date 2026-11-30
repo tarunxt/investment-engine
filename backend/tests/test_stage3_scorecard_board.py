@@ -25,7 +25,7 @@ async def test_legacy_bottom_no_setup_is_presented_as_assessed_without_rewriting
         await db.commit()
         shown = await board.present(db,7,{"version":0,"enabled":["bottom"],"weights":{"bottom":100},"custom":[]})
         entry = shown["latest"]["bottom"]
-        assert entry["status"] == "completed" and entry["assessed"] == 1
+        assert entry["status"] == "completed" and entry["assessed"] == 0
         assert entry["quality"] == "0 scored · 1 no setup · 0 unassessed" and "error" not in entry
         assert attempt.row.status == "unassessed" and attempt.result_json["rows"] == saved_rows
 

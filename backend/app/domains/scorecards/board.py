@@ -290,7 +290,7 @@ async def present(db, owner, board):
                 if key == "bottom" and status in ("completed", "partial", "unassessed"):
                     from .bottom import assessment
                     counts = assessment(saved)
-                    entry.update(status=counts["status"], assessed=counts["assessed"],
+                    entry.update(status=counts["status"],
                                  quality=f"{counts['scored']} scored · {counts['no_setup']} no setup · {counts['missing']} unassessed")
                     entry.pop("error", None)
                     if counts["error"]:
