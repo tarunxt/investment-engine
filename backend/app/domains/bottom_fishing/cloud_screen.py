@@ -187,6 +187,19 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
         pass
     # Keep time for classifying and saving the remaining listings if a provider stalls.
     evidence_deadline = asyncio.get_running_loop().time() + 55
+    # Read the two cache flags in one round trip per batch. Thousands of
+    # sequential Redis calls used to consume the evidence deadline before the
+    # later listings could use their already-cached daily closes.
+    history_flags = {}
+    if fields & {"macd", "previous_macd"}:
+        for start in range(0, len(stocks), 250):
+            batch = stocks[start:start + 250]
+            async with cache.pipeline(transaction=False) as pipe:
+                for k in batch:
+                    pipe.exists(f"bottom:query-closes:v1:{instruments[k]}:{last_session}")
+                    pipe.exists(f"bottom:cloud:history-missing:{instruments[k]}:{last_session}")
+                flags = await pipe.execute()
+            history_flags.update(zip(batch, zip(flags[::2], flags[1::2])))
     archive_requests = 0
     history_requests = 0
     for k, cache_key, raw in zip(stocks,facts_keys,cached):
@@ -209,10 +222,11 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             except (httpx.HTTPError, ValueError, KeyError):
                 pass
             matched = evaluate(root, values)
-        if can_fetch and matched is None and "price" in values and fields & {"macd","previous_macd"}:
+        if (can_fetch and matched is None and "price" in values and k in history_flags and
+                not (fields & {"macd", "previous_macd"}) <= values.keys()):
             unavailable_key = f"bottom:cloud:history-missing:{instruments[k]}:{last_session}"
-            cached_history = await cache.exists(f"bottom:query-closes:v1:{instruments[k]}:{last_session}")
-            if not await cache.exists(unavailable_key) and (cached_history or history_requests < 30):
+            cached_history, recently_missing = history_flags[k]
+            if not recently_missing and (cached_history or history_requests < 30):
                 history_requests += int(not cached_history)
                 try:
                     history = await daily_closes(client,cache,guard,instruments[k],stamp,last_session)

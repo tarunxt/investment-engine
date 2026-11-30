@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+import app.models  # register mapped relationship targets for SQL compilation
 from app.domains.runs import router
 from app.domains.runs.schemas import RunCreate
 
