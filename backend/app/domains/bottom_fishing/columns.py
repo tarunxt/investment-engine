@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
+from app.domains.zerodha.upstox_history import BASE as UPSTOX_HISTORY_URL, daily_history
 from .column_facts import number, ratio
 from .issuer import issuer
 
@@ -128,38 +129,25 @@ async def price_facts(client, cache, guard, instrument, stamp, calendar, session
     raw=await cache.get(key)
     if raw:
         return json.loads(raw)
-    same_day=end==stamp.date().isoformat()
-    history_end=max(d for d in calendar if d<end) if same_day else end
-    base="https://api.upstox.com/v3/historical-candle/"
-    token=quote(instrument,safe="")
-    async def candles(path, start, until):
-        if not await guard.admit():
-            return {}
-        response=await client.get(base+path,headers={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]})
-        if response.status_code==429:
-            await guard.backoff(response.headers.get("Retry-After"))
-        response.raise_for_status()
-        return parse_candles(response.json(),start,until)
-
-    history_key=f"bottom:display:daily-range:v1:{instrument}:{history_end}"
-    past=await cache.get(history_key)
-    days=json.loads(past) if past else {}
-    if not days:
-        start=(date.fromisoformat(end)-timedelta(days=380)).isoformat()
-        days=await candles(f"{token}/days/1/{end}/{start}",start,end)
-        if history_end in days and len(days) >= 201 and min(days) <= (date.fromisoformat(end)-timedelta(days=365)).isoformat():
-            await cache.set(history_key,json.dumps({d:v for d,v in days.items() if d<=history_end}),ex=172800)
-    if same_day and history_end in days and end not in days:
+    same_day = end == stamp.date().isoformat()
+    first = (date.fromisoformat(end) - timedelta(days=380)).isoformat()
+    history = await daily_history(client, cache, guard, instrument, first, end,
+                                  calendar=calendar if instrument.startswith("NSE_EQ|") else ())
+    days = {day: candle.values[4:6] for day, candle in history.candles.items()}
+    if end not in days and same_day:
         from app.domains.scorecards.research import INDIA
-        today=datetime.now(INDIA).date().isoformat()
-        try:
-            current=await candles(f"intraday/{token}/days/1" if end==today else f"{token}/days/1/{end}/{end}",end,end)
-        except (httpx.HTTPError,KeyError,ValueError):
-            current={}
-        days.update(current)
-        # The full quote includes cumulative day volume from the same venue and session.
+        if end == datetime.now(INDIA).date().isoformat() and await guard.admit():
+            url = f"{UPSTOX_HISTORY_URL}/intraday/{quote(instrument, safe='')}/days/1"
+            try:
+                response = await client.get(url, headers={"Authorization": "Bearer " + os.environ["UPSTOX_ANALYTICS_TOKEN"]})
+                if response.status_code == 429:
+                    await guard.backoff(response.headers.get("Retry-After"))
+                response.raise_for_status()
+                days.update(parse_candles(response.json(), end, end))
+            except (httpx.HTTPError, KeyError, ValueError):
+                pass
         if end not in days and session_volume is not None:
-            days[end]=[None,session_volume]
+            days[end] = [None, session_volume]
     if official_close and official_close["day"] == end and not (days.get(end) or [None])[0]:
         days[end] = [official_close["price"], official_close.get("quote_volume", session_volume)]
     data=price_columns(days,end)

@@ -4,14 +4,16 @@ import asyncio
 import json
 import logging
 import math
+import os
 from datetime import date, time, timedelta
-from urllib.parse import quote
 from zipfile import BadZipFile
 
 from app.domains.bottom_fishing.market import calendar, issuer_actions
-from app.domains.scorecards.research import INDIA, download, supplement_indian_bars, upstox_daily_bars
+from app.domains.scorecards.research import INDIA, download, supplement_indian_bars
 from app.domains.scorecards.technical_sources import archive_url, extract_archive, nse_actions, session_calendar
 from app.domains.zerodha import upstox_quotes
+from app.domains.zerodha.upstox_history import daily_history
+from app.domains.zerodha.upstox_quote_guard import QuoteGuard
 from .distribution_prices import public_prices, setup
 from .distribution_reference import ERRORS, number
 
@@ -99,15 +101,12 @@ async def adjust_upstox(prices, days, events, official):
     return result
 
 
-async def recent_upstox_closes(client, listing, isin, gaps, stamp):
+async def recent_upstox_closes(client, cache, guard, listing, isin, gaps, completed):
     segment = listing.split(":")[0] + "_EQ|" + isin
     start = date.fromisoformat(gaps[0]) - timedelta(days=10)
-    end = min(stamp.astimezone(INDIA).date(), date.fromisoformat(gaps[-1]) + timedelta(days=10))
-    url = f"https://api.upstox.com/v3/historical-candle/{quote(segment, safe='')}/days/1/{end}/{start}"
-    payload = json.loads(await download(client, url))
-    if payload.get("status") != "success":
-        return {}
-    return {row["as_of"][:10]: row["close"] for row in upstox_daily_bars(payload, stamp, url, limit=200, optional_volume=True)}
+    end = date.fromisoformat(gaps[-1]) + timedelta(days=10)
+    history = await daily_history(client, cache, guard, segment, start.isoformat(), end.isoformat(), sessions=completed)
+    return {day: candle.values[4] for day, candle in history.candles.items()}
 
 
 def comparable_closes(prices, alternate, gaps):
@@ -148,6 +147,7 @@ async def indian_technicals(client, cache, owner, username, rows, stamp):
 
     plans = {row["listing"]: history_listings(row, master, by_isin) for row in rows}
     use_upstox = upstox_quotes.configured_for(owner, username)
+    history_guard = QuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "history", []) if use_upstox else None
     price_gate = asyncio.Semaphore(5)
     archive_gate = asyncio.Semaphore(4)
     bulk_actions = None
@@ -196,7 +196,7 @@ async def indian_technicals(client, cache, owner, username, rows, stamp):
         if days and gaps and len(gaps) <= 3 and isin:
             if master.get(listing, {}).get("isin") == isin:
                 async with price_gate:
-                    alternate = await source(recent_upstox_closes(client, listing, isin, gaps, stamp), {})
+                    alternate = await source(recent_upstox_closes(client, cache, history_guard, listing, isin, gaps, market_days), {})
                 recovered = comparable_closes(prices, alternate, gaps)
                 if recovered:
                     prices.update(recovered)

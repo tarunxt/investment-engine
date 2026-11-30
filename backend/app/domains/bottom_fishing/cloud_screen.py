@@ -244,7 +244,7 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             if not recently_missing and (cached_history or history_requests < 30):
                 history_requests += int(not cached_history)
                 try:
-                    history = await daily_closes(client,cache,guard,instruments[k],stamp,last_session)
+                    history = await daily_closes(client,cache,guard,instruments[k],stamp,last_session,calendar)
                     values.update(macd(history, values["price"]))
                     if not history:
                         await cache.set(unavailable_key,"1",ex=900)
