@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { acquireZerodhaLogin } from "@/lib/zerodhaLoginArbitration";
 import { apiService, APIError } from "@/services/api";
 import type { IndMoneyUsPortfolioSnapshotCreateRequest } from "@/types/api";
-import { IndMoneySnapshotDialog } from "./IndMoneySnapshotDialog";
+import dynamic from "next/dynamic";
+
+const IndMoneySnapshotDialog = dynamic(() => import("./IndMoneySnapshotDialog").then(module => module.IndMoneySnapshotDialog));
 
 type Step = "idle" | "kite" | "login" | "connecting" | "indmoney" | "saving" | "reload";
 
@@ -149,10 +151,10 @@ export function RefreshBoard({ india, us, disabled, reload }: {
     </Button>
     {message && <p role="status" className="mt-1 text-xs text-slate-600">{message}</p>}
     <div className="text-left">
-      <IndMoneySnapshotDialog open={step === "indmoney" || step === "saving"} saving={step === "saving"}
+      {(step === "indmoney" || step === "saving") && <IndMoneySnapshotDialog open saving={step === "saving"}
         error={importError} loadSnapshot={loadSnapshot} context="dashboard"
         onClose={() => { if (!saving.current) void finish("INDmoney import skipped. Dashboard reloaded with saved balances."); }}
-        onContinue={(mode, payload) => void submit(mode, payload)} />
+        onContinue={(mode, payload) => void submit(mode, payload)} />}
     </div>
   </div>;
 }

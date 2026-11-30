@@ -27,6 +27,7 @@ async def test_resume_rotates_only_unknown_listings_and_keeps_cutoff_decisions(m
     assert first["missing_counts"] == {"Current price": 2}
     second, *_ = await cloud_screen.query_matches(*args, first)
     assert list(second["pending_inputs"]) == ["NSE:C", "NSE:B"]
+    second["pending_inputs"] = dict(sorted(second["pending_inputs"].items()))
     final, *_ = await cloud_screen.query_matches(*args, second)
     assert quotes.await_args_list[1].args[2] == [token(1)]
     assert quotes.await_args_list[2].args[2] == [token(2)]

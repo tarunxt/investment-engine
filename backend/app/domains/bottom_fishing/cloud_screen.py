@@ -116,7 +116,11 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             instruments[market.BENCH] = "NSE_EQ|" + master[market.BENCH]["isin"]
         return report, instruments, guard
     matches, pending, work, size = query_coverage.workset(set(stocks), master, prior or {})
-    # Batches rotate by moving unresolved items to the back of the receipt.
+    # Rotate the initial market-wide pass as the five-minute cutoff moves.
+    # Provider limits for quotes, issuer pages and daily history share this order.
+    if work and not prior:
+        offset = (int(stamp.timestamp()) // 300 * 41) % len(work)
+        work = work[offset:] + work[:offset]
     previous_inputs = {key: pending.pop(key, {}) for key in work}
     eligible = []
     for key in work:
@@ -171,11 +175,11 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
                 fields,_ = await issuer(client,cache,issuer_key)
             except (httpx.HTTPError, ValueError, KeyError, IndexError):
                 fields = {}
-            observed = {k: v for k, v in fields.items() if k in LABEL_FIELDS}
+            observed = {k: v for k, v in fields.items() if k in LABEL_FIELDS and v is not None}
             if observed:
                 observed["_observed_at"] = datetime.now(INDIA).isoformat()
             cached[i] = json.dumps(observed)
-            await cache.set(key,cached[i],ex=86400 if fields else 1800)
+            await cache.set(key,cached[i],ex=86400 if observed else 1800)
     try:
         async with asyncio.timeout(80):
             await asyncio.gather(*(warm_issuer(*item) for item in warm))
@@ -235,6 +239,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
                                        **({"universe":rules.check("universe",**{f"nifty_{n}_member":0 for n in INDEX_SIZES},nse_equity=0,isin_match=1)} if k.startswith("BSE:") else {})))
     if prior and "pending_inputs" not in prior and prior.get("unknown"):
         report["rebuilt_from_legacy_unknown"] = prior["unknown"]
+    if prior and work:
+        report["last_examined"] = work[-1]
     query_coverage.summarize(report, pending)
     benchmark = master.get(market.BENCH)
     if benchmark:
@@ -275,7 +281,13 @@ async def refresh(sessions,owner):
                 # Retry a transient discovery failure on an imported close. Preserve
                 # the final-candle score recovery once the screen has settled.
                 recovery_round = previous.get("closing_screen_retries", 0) + 1
-                if not export or saved.get("screen_status") == "completed" or recovery_round > 3:
+                receipt = saved.get("original_results") or {}
+                # Cover at least one full pass over the saved close. Keep the
+                # existing three discovery retries for an imported closing file.
+                retries = 3 if export else math.ceil(receipt.get("universe_size", 0) / query_coverage.BATCH_SIZE)
+                pending_close = bool(export or receipt.get("pending_inputs"))
+                if (not pending_close or now.date() != stamp.date()
+                        or saved.get("screen_status") == "completed" or recovery_round > retries):
                     if now.date() == stamp.date():
                         await closing_scores.recover(sessions, owner, previous_id, previous, cache)
                     return

@@ -1,3 +1,4 @@
+import { chartBindings } from "./fixtures/tradingview-bindings.mjs";
 // VISUAL-API-RECOVERY-CONTROLS: scoped copy and unchanged request/guard boundaries.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -21,7 +22,7 @@ for (const [loading, error, label] of [[true, null, 'Refreshing daily breakdownâ
     const hooks = { ...React, useState: () => [values[cursor++], () => {}], useRef: () => ({ current: 0 }), useCallback: fn => fn, useMemo: fn => fn(), useEffect() {} };
     const code = ts.transpileModule(daily, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
     const mod = { exports: {} };
-    new Function('require', 'module', 'exports', code)(name => name === 'react' ? hooks : require(name), mod, mod.exports);
+    new Function('require', 'module', 'exports', code)(name => name === 'react' ? hooks : name === '@/components/shared/SortableDataTable' ? chartBindings : require(name), mod, mod.exports);
     const tree = mod.exports.default();
     const html = renderToStaticMarkup(tree);
     assert.match(html, new RegExp(label));

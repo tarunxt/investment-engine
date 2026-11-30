@@ -32,6 +32,7 @@ function mount(readRankingJson, search = '') {
   };
   const jsx = (type, props) => ({ type, props });
   const modules = {
+    "@/components/shared/SortableDataTable": { SortableDataTable: "table" },
     react,
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     // DOM focus behavior is covered by the actual-page diagnostics browser fixture.

@@ -116,6 +116,7 @@ import {
   type StockConsensus,
 } from "@/app/console/_components/FinalActionablesConsole";
 import { PublishedStockFlow } from "@/components/scorecards/PublishedStockFlow";
+import { claimIndiaCoordinator, clearIndiaCheckpoint, readIndiaCheckpoint, saveIndiaCheckpoint, type IndiaWorkflowCheckpoint } from "@/lib/indiaWorkflowCheckpoint";
 import { SavedWorkflowControls, activeExecution, workflowControlKey } from "@/components/scorecards/SavedWorkflowControls";
 import { Button } from "@/components/ui/button";
 import { TradingViewSymbolLink, tradingViewText } from "@/components/shared/TradingViewSymbolLink";
@@ -6983,6 +6984,7 @@ ${zerodhaExecutionMode === "direct_market"
       indmoneyPayload?: IndMoneyUsPortfolioSnapshotCreateRequest,
       savedSnapshot?: IndMoneyUsPortfolioSnapshotDetail,
       recovery?: { sequence: number; revision: number; analysisOnly: boolean; maxCostInr?: number | null },
+      resume?: IndiaWorkflowCheckpoint,
     ) => {
       if (!isCurrentWorkflowOwner(runtimeOwner)) return;
       // Kill may clear the visible running portfolio before its asynchronous
@@ -6992,14 +6994,14 @@ ${zerodhaExecutionMode === "direct_market"
       let maxCostInr: number | undefined;
       if (market === "india") {
         try {
-          maxCostInr = parseWorkflowSpendLimit(runSpendLimit) ?? recovery?.maxCostInr ?? undefined;
+          maxCostInr = resume?.budget?.max_cost_inr ?? parseWorkflowSpendLimit(runSpendLimit) ?? recovery?.maxCostInr ?? undefined;
         } catch (error) {
           setPreflightErrors(current => ({ ...current, [portfolio]: [normalizeError(error)] }));
           return;
         }
       }
       const runSpecificMode = Boolean(recovery) || specificMode[portfolio];
-      const stagesToRun = new Set<WorkflowStageKey>(recovery ? [...cards, "actionables"] : selectedStages[portfolio]);
+      const stagesToRun = new Set<WorkflowStageKey>(resume?.stages ?? (recovery ? [...cards, "actionables"] : selectedStages[portfolio]));
       const board = market === "india" ? indiaBoard : null;
       if (market === "india" && !board) {
         setPreflightErrors(current=>({...current,[portfolio]:[boardIssue || "The Stage 3 board is loading. Try again when it is ready."]}));
@@ -7007,13 +7009,13 @@ ${zerodhaExecutionMode === "direct_market"
         return;
       }
       const excluded = excludedExtras[portfolio];
-      const mergeSelected = !recovery && !excluded.includes("merge");
-      const assignedScreens = market==="india" && !recovery ? screenLibrary?.assigned.og.filter(id=>id!=="swing" && !excluded.includes("screen/"+id)) : [];
+      const mergeSelected = resume?.merge ?? (!recovery && !excluded.includes("merge"));
+      const assignedScreens = resume?.screens ?? (market==="india" && !recovery ? screenLibrary?.assigned.og.filter(id=>id!=="swing" && !excluded.includes("screen/"+id)) : []);
       if (!assignedScreens) {
         setPreflightErrors(current=>({...current,[portfolio]:[screenLibraryIssue || "Loading assigned screeners. Try again when they appear."]}));
         return;
       }
-      const customToRun = (board ? additionalBoardCards(board) : []).filter(d=>recovery || !excluded.includes("card/"+d.id));
+      const customToRun = (board ? additionalBoardCards(board) : []).filter(d=>resume ? resume.custom.includes(d.id) : recovery || !excluded.includes("card/"+d.id));
       if (board && !board.enabled.length && (!runSpecificMode || stagesToRun.has("actionables"))) {
         setPreflightErrors(current=>({...current,[portfolio]:["Add a scorecard in Stage 3 before running Final Actionables."]}));
         return;
@@ -7030,17 +7032,28 @@ ${zerodhaExecutionMode === "direct_market"
       // Waiting for the run-label reservation first loses the browser user gesture
       // and Chrome/Safari can block the popup, making Run appear to do nothing.
       const zerodhaPopup =
-        portfolio === "zerodha" && shouldRunCurrentStage("sync")
+        portfolio === "zerodha" && !resume && shouldRunCurrentStage("sync")
           ? window.open("about:blank", "zerodha-workflow-connect", buildZerodhaPopupFeatures())
           : null;
 
       isWorkflowExecutingRef.current = true;
+      let releaseCoordinator: (() => void) | null = null;
+      if (portfolio === "zerodha" && runtimeOwner) {
+        releaseCoordinator = await claimIndiaCoordinator(runtimeOwner.id);
+        if (!releaseCoordinator) {
+          zerodhaPopup?.close();
+          isWorkflowExecutingRef.current = false;
+          setPreflightErrors(current => ({...current, [portfolio]: ["Another tab controls this workflow, or the browser could not acquire its execution lock."]}));
+          return;
+        }
+      }
       setPreflightPortfolio(portfolio);
       setPreflightErrors(previous => ({ ...previous, [portfolio]: [] }));
-      const targets: Partial<Record<WorkflowStageKey, ProviderModelTarget[]>> = {};
-      const cardModelErrors: Partial<Record<CardKey,string>> = {};
+      const targets: Partial<Record<WorkflowStageKey, ProviderModelTarget[]>> = resume?.targets ?? {};
+      const cardModelErrors: Partial<Record<CardKey,string>> = resume?.modelErrors ?? {};
       const checks: PreflightCheck[] = [
         { label: "LLM configuration", run: async () => {
+          if (resume) return;
           const modelStages = (["swing", ...cards] as const).filter(shouldRunCurrentStage);
           if (!modelStages.length) return;
           const [providers, saved] = await Promise.all([
@@ -7068,7 +7081,7 @@ ${zerodhaExecutionMode === "direct_market"
       ];
       if (board) checks.push({label:"Stage 3 board",run:async()=>{
         const fresh=await boardApi(apiService).read();
-        if (fresh.version!==board.version || fresh.enabled.join()!==board.enabled.join()) {
+        if (fresh.version!==(resume?.boardVersion ?? board.version) || fresh.enabled.join()!==board.enabled.join()) {
           reloadBoard();throw new Error("Your scorecard board changed. Review the updated board and run again.");
         }
       }});
@@ -7080,7 +7093,7 @@ ${zerodhaExecutionMode === "direct_market"
       }
       if (!mergeSelected && (customToRun.length || cards.some(shouldRunCurrentStage) || shouldRunCurrentStage("actionables"))) {
         checks.push({label:"Stage 2 publication", run:async()=>{
-          const id=recovery?.revision ?? sourceSelections[portfolio];
+          const id=resume?.revision ?? recovery?.revision ?? sourceSelections[portfolio];
           if (id) { await scorecardApi(apiService, portfolio==="zerodha"?"india":"indmoney_us").read(id); return; }
           throw new Error("Select a saved Stage 2 revision or check Merge contenders.");
         }});
@@ -7098,7 +7111,7 @@ ${zerodhaExecutionMode === "direct_market"
       let errors: string[];
       try {
         errors = await collectPreflightErrors(checks);
-        if (!errors.length && portfolio === "zerodha" && shouldRunCurrentStage("sync")) {
+        if (!errors.length && portfolio === "zerodha" && !resume && shouldRunCurrentStage("sync")) {
           await ensureZerodhaConnectedForSync(zerodhaPopup);
         }
         requireWorkflowOwner(runtimeOwner);
@@ -7107,6 +7120,7 @@ ${zerodhaExecutionMode === "direct_market"
       }
       setPreflightPortfolio(null);
       if (errors.length || !isCurrentWorkflowOwner(runtimeOwner)) {
+        releaseCoordinator?.();
         zerodhaPopup?.close();
         isWorkflowExecutingRef.current = false;
         if (isCurrentWorkflowOwner(runtimeOwner)) setPreflightErrors(previous => ({ ...previous, [portfolio]: errors }));
@@ -7134,17 +7148,30 @@ ${zerodhaExecutionMode === "direct_market"
         error: null,
       });
 
-      const suppressRunOutputs = Boolean(recovery?.analysisOnly || analysisOnlyRuns[portfolio]);
+      const suppressRunOutputs = resume?.analysisOnly ?? Boolean(recovery?.analysisOnly || analysisOnlyRuns[portfolio]);
       let runMetadata: AutoRebalanceRunMetadata;
-      let confirmedBudget: WorkflowSpendLimit | undefined;
+      let confirmedBudget: WorkflowSpendLimit | undefined = resume?.budget;
+      let checkpoint = resume;
       let auditSession: AutoRebalanceAuditSession;
       try {
-        runMetadata = await reserveAutoRebalanceRunMetadata(portfolio, suppressRunOutputs, maxCostInr, recovery?.sequence,
+        runMetadata = resume?.metadata ?? await reserveAutoRebalanceRunMetadata(portfolio, suppressRunOutputs, maxCostInr, recovery?.sequence,
           budget => { confirmedBudget = budget; });
         assertAutoRebalanceRunMetadata(runMetadata, portfolio === "zerodha" ? "india" : "indmoney_us");
+        if (portfolio === "zerodha" && board && runtimeOwner) {
+          checkpoint ??= {
+            owner: runtimeOwner.id, metadata: runMetadata, boardVersion: board.version,
+            stages: STAGE_ORDER.filter(shouldRunCurrentStage), screens: assignedScreens, merge: mergeSelected,
+            custom: customToRun.map(item => item.id), selectedInputs: [...selectedInputs[portfolio].rebalance],
+            revision: recovery?.revision ?? sourceSelections[portfolio], targets, modelErrors: cardModelErrors,
+            swingPrompt: swingPrompts[portfolio], analysisOnly: suppressRunOutputs, budget: confirmedBudget,
+            policy: cardPolicies[portfolio],
+          };
+          saveIndiaCheckpoint(checkpoint);
+        }
         auditSession = getAuditSession(portfolio, runMetadata);
       } catch (error) {
         zerodhaPopup?.close();
+        releaseCoordinator?.();
         const failedAt = new Date().toISOString();
         const message = `Could not start ${
           portfolio === "zerodha" ? "Zerodha" : "INDmoney"
@@ -7178,7 +7205,21 @@ ${zerodhaExecutionMode === "direct_market"
         [portfolio]: { ...runMetadata, notificationSuppressionConfirmed: suppressRunOutputs, confirmedBudget },
       }));
       const finishedStages = new Set<WorkflowStageKey>();
-      const stopIfRequested = () => {
+      const stopIfRequested = async () => {
+        if (checkpoint) {
+          const key = workflowControlKey(checkpoint.owner, checkpoint.metadata.auto_rebalance_sequence);
+          while (isCurrentWorkflowOwner(runtimeOwner) && !cancelRequestedRef.current) {
+            const signal = localStorage.getItem(key);
+            if (signal === "kill") { cancelRequestedRef.current = true; break; }
+            if (signal !== "pause") break;
+            pauseRequestedRef.current = true;
+            setWorkflowPaused(true);
+            await sleep(500);
+          }
+          if (!isCurrentWorkflowOwner(runtimeOwner)) return true;
+          pauseRequestedRef.current = false;
+          setWorkflowPaused(false);
+        }
         const wasCancelled = cancelRequestedRef.current;
         if (!pauseRequestedRef.current && !wasCancelled) return false;
         const stoppedStage = STAGE_ORDER.find((stage) => !finishedStages.has(stage) && (wasCancelled || shouldRunCurrentStage(stage)));
@@ -7259,7 +7300,7 @@ ${zerodhaExecutionMode === "direct_market"
         if (portfolio === "indmoneyUs" && savedSnapshot && !indmoneyPayload) {
           workflowSnapshot = await readIndmoneySnapshotSource(readLatestIndmoneySnapshot, savedSnapshot);
         }
-        if (stopIfRequested()) {
+        if (await stopIfRequested()) {
           zerodhaPopup?.close();
           return;
         }
@@ -7267,18 +7308,30 @@ ${zerodhaExecutionMode === "direct_market"
         if (shouldRunCurrentStage("sync")) {
           markRunning(portfolio, "sync");
           if (portfolio === "zerodha") {
-            const previousOverview = await apiService.zerodhaPortfolioOverview();
-            await queueZerodhaPortfolioSyncWithAuthRetry(runtimeOwner);
-            const overview = await waitForZerodhaPortfolioSync(
-              previousOverview.latest?.captured_at,
-              () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner),
-              runtimeOwner,
-            );
-            workflowSnapshot = overview.latest;
+            let snapshot = checkpoint?.snapshot;
+            if (!snapshot && checkpoint) {
+              // Record the baseline before sending the sync. A reload during the
+              // response polls the same snapshot transition without submitting twice.
+              if (checkpoint.syncBaseline === undefined) {
+                checkpoint.syncBaseline = (await apiService.zerodhaPortfolioOverview()).latest?.captured_at ?? null;
+                saveIndiaCheckpoint(checkpoint);
+                await queueZerodhaPortfolioSyncWithAuthRetry(runtimeOwner);
+              }
+              const overview = await waitForZerodhaPortfolioSync(
+                checkpoint.syncBaseline,
+                () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner),
+                runtimeOwner,
+              );
+              if (!overview.latest) throw new Error("The confirmed Zerodha snapshot is missing.");
+              snapshot = { captured_at: overview.latest.captured_at, holdings_count: overview.latest.holdings_count };
+              checkpoint.snapshot = snapshot;
+              saveIndiaCheckpoint(checkpoint);
+            }
+            if (!snapshot) throw new Error("The saved Zerodha snapshot is missing.");
             await markCompleted(portfolio, "sync", {
-              completedAt: overview.latest?.captured_at,
-              portfolioStockCount: overview.latest?.holdings_count ?? null,
-              finalInputs: { snapshot_at: overview.latest?.captured_at },
+              completedAt: snapshot.captured_at,
+              portfolioStockCount: snapshot.holdings_count,
+              finalInputs: { snapshot_at: snapshot.captured_at },
               runStatus: "synced",
             });
           } else if (indmoneyPayload) {
@@ -7329,7 +7382,7 @@ ${zerodhaExecutionMode === "direct_market"
           });
         }
 
-        if (stopIfRequested()) return;
+        if (await stopIfRequested()) return;
 
         currentStage = "swing";
         if (shouldRunCurrentStage("swing") || assignedScreens.length || (market==="india" && mergeSelected)) {
@@ -7351,10 +7404,16 @@ ${zerodhaExecutionMode === "direct_market"
               if (failed.length) throw new Error(failed.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
             };
             const runSwing = async () => {
-              const swingRun = await apiService.createRun(buildRunPayload({
-                prompt: swingPrompts[portfolio], targets: swingTargets,
-                sheetName: getSwingTradeDefaultExportSheetName(market), runMetadata, scanLabel: "Swing Scan",
-              }));
+              const launch = () => apiService.createRun({
+                ...buildRunPayload({
+                  prompt: checkpoint?.swingPrompt ?? swingPrompts[portfolio], targets: swingTargets,
+                  sheetName: getSwingTradeDefaultExportSheetName(market), runMetadata, scanLabel: "Swing Scan",
+                }),
+                ...(checkpoint ? {workflow_swing:true} : {}),
+              });
+              const swingRun = checkpoint?.swingRunId ? {id:checkpoint.swingRunId}
+                : checkpoint ? await retryWorkflowRead(launch, "Swing start confirmation", stopped) : await launch();
+              if (checkpoint) { checkpoint.swingRunId = swingRun.id; saveIndiaCheckpoint(checkpoint); }
               const run = await waitForRunWithStageHandling(portfolio, "swing", swingRun.id);
               await markCompleted(portfolio, "swing", {
                 ...summarizeRun(run), ...getRunProgress(run), lastRunId: run.id, ...swingRecommendationCounts(run),
@@ -7381,7 +7440,7 @@ ${zerodhaExecutionMode === "direct_market"
         }
 
         finishedStages.add("swing");
-        if (stopIfRequested()) return;
+        if (await stopIfRequested()) return;
 
         const broker = runMetadata.auto_rebalance_portfolio;
         const sequence = runMetadata.auto_rebalance_sequence;
@@ -7390,15 +7449,17 @@ ${zerodhaExecutionMode === "direct_market"
         if (mergeSelected || selectedCards.length || customToRun.length || shouldRunCurrentStage("actionables")) {
           if (selectedCards.length) currentStage = selectedCards[0];
           else if (shouldRunCurrentStage("actionables")) currentStage = "actionables";
-          let revision = recovery?.revision ?? sourceSelections[portfolio];
-          const swingSelection = selectedInputs[portfolio].rebalance;
+          let revision = checkpoint?.revision ?? recovery?.revision ?? sourceSelections[portfolio];
+          const swingSelection = checkpoint?.selectedInputs ?? selectedInputs[portfolio].rebalance;
           const explicitJobs = [...swingSelection].flatMap(key => {
             const match = /^run:[1-9]\d*:job:([1-9]\d*)$/.exec(key);
             return match ? [Number(match[1])] : [];
           });
           // Selecting a saved Stage 2 publication never re-reads holdings or Swing.
-          if (mergeSelected) {
-            const snapshot = workflowSnapshot ?? (portfolio === "zerodha" ? await apiService.zerodhaPortfolioOverview() : await apiService.indmoneyUsPortfolioOverview()).latest;
+          if (checkpoint?.publishedRevision) {
+            revision = checkpoint.publishedRevision;
+          } else if (mergeSelected) {
+            const snapshot = checkpoint?.snapshot ?? workflowSnapshot ?? (portfolio === "zerodha" ? await apiService.zerodhaPortfolioOverview() : await apiService.indmoneyUsPortfolioOverview()).latest;
             if (!snapshot) throw new Error("Stage 2 requires a portfolio snapshot.");
             const currentJobs = generatedSwingRun?.run_jobs ?? [];
             const currentIds = new Set(currentJobs.map(link => link.job_id));
@@ -7409,15 +7470,20 @@ ${zerodhaExecutionMode === "direct_market"
             if (generatedSwingRun && !selectedIds.length) {
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
             }
+            if (checkpoint && !checkpoint.snapshot) {
+              checkpoint.snapshot = {captured_at:snapshot.captured_at, holdings_count:snapshot.holdings_count};
+              saveIndiaCheckpoint(checkpoint);
+            }
             revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at,
               ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}),
               ...(broker === "india" ? {workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id} : {}), swing_job_ids:selectedIds})).id;
+            if (checkpoint) { checkpoint.publishedRevision = revision; saveIndiaCheckpoint(checkpoint); }
             setSourceSelections(prev=>({...prev,[portfolio]:revision}));
           }
           if (!revision) throw new Error("Select a saved Stage 2 revision in Merge contenders, or run Swing to publish a new one.");
-          if (stopIfRequested()) return;
+          if (await stopIfRequested()) return;
           const source = await api.read(revision);
-          if (stopIfRequested()) return;
+          if (await stopIfRequested()) return;
           updateStage(portfolio, "swing", {sourceRevision: source.id, sourceListingCount: source.manifest.stocks.length});
           const chosen: BoardRunChoices = {};
           for (const item of source.attempts) if (item.terminal !== false && (!board || board.enabled.includes(item.card)) && !chosen[item.card]) chosen[item.card]=item.id;
@@ -7442,14 +7508,14 @@ ${zerodhaExecutionMode === "direct_market"
               let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,queued.scoring_version===3 || card==="pairwise");
               let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped,confirming);
               if (card==="rebalance" && portfolio==="zerodha" && result.rebalance_readiness && result.status!=="completed" &&
-                  (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !stopIfRequested()) {
+                  (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !(await stopIfRequested())) {
                 // The preflight can finish after the initial cohort. Score only newly ready listings.
                 const original=result;
                 const priorQueued=queued;
                 const priorRun=run;
                 try {
                   const refreshed=await api.recover(result.id);
-                  if (stopIfRequested() || !isCurrentWorkflowOwner(runtimeOwner)) return;
+                  if (await stopIfRequested() || !isCurrentWorkflowOwner(runtimeOwner)) return;
                   if ((refreshed.rebalance_readiness?.repairable ?? 0)>0) {
                     queued=await api.start(source.id,card,{sequence,request_key:"workflow-"+sequence+"-ready-"+refreshed.id,
                       retry_attempt_id:refreshed.id,targets:targets[card]??[],score_supported_factors:scoreSupported});
@@ -7515,12 +7581,13 @@ ${zerodhaExecutionMode === "direct_market"
           };
           await Promise.allSettled([...cards.map(runCard),...customToRun.map(runCustom)]);
           if (customToRun.length) reloadBoard();
-          if (stopIfRequested()) return;
+          if (await stopIfRequested()) return;
           currentStage="actionables";
           if (shouldRunCurrentStage("actionables")) {
             markRunning(portfolio,"actionables");
             const previous = source.finals[0] ? await api.final(source.finals[0].id) : null;
-            const priorPolicy = cardPolicies[portfolio] ?? previous?.policy ?? await api.savedPolicy() ?? migratedPolicy(scoreMatrixFormulaConfig);
+            const priorPolicy = checkpoint?.policy ?? cardPolicies[portfolio] ?? previous?.policy ?? await api.savedPolicy() ?? migratedPolicy(scoreMatrixFormulaConfig);
+            if (checkpoint) { checkpoint.policy = priorPolicy; saveIndiaCheckpoint(checkpoint); }
             const config = board?.version ? {...priorPolicy,weights:boardWeights(board),investor_profile:board.investor_profile ?? null} : priorPolicy;
             const final=await api.finalize(source.id,sequence,chosen,config,broker==="india");
             const frozenCoverage = portfolio === "zerodha" ? await api.coverage?.(sequence).catch(() => null) : null;
@@ -7630,7 +7697,10 @@ ${zerodhaExecutionMode === "direct_market"
       } finally {
         // Pauses, cancellations and genuine model failures also retain their
         // pending audit writes until bounded persistence attempts finish.
-        await auditSession.drain();
+        try {
+          await auditSession.drain();
+          if (checkpoint) clearIndiaCheckpoint(checkpoint);
+        } finally { releaseCoordinator?.(); }
         setAnalysisOnlyRuns(current => ({ ...current, [portfolio]: false }));
         const wasCancelled = cancelRequestedRef.current;
         activeExecutionRefsRef.current = [];
@@ -7695,6 +7765,19 @@ ${zerodhaExecutionMode === "direct_market"
       waitForRunWithStageHandling,
     ],
   );
+
+  const restoredIndia = useRef<number | null>(null);
+  useEffect(() => {
+    if (!runtimeOwner || !indiaHistoryReady || !indiaBoard || !latestIndiaWorkflow || isWorkflowExecutingRef.current) return;
+    const plan = readIndiaCheckpoint(runtimeOwner.id);
+    if (!plan || restoredIndia.current === plan.metadata.auto_rebalance_sequence) return;
+    if (latestIndiaWorkflow.sequence !== plan.metadata.auto_rebalance_sequence || !activeExecution(latestIndiaWorkflow.status)) {
+      clearIndiaCheckpoint(plan);
+      return;
+    }
+    restoredIndia.current = latestIndiaWorkflow.sequence;
+    void runWorkflow("zerodha", undefined, undefined, undefined, plan);
+  }, [runtimeOwner, indiaHistoryReady, indiaBoard, latestIndiaWorkflow, runWorkflow]);
 
   const syncPortfolioNow = useCallback(
     async (
@@ -8029,6 +8112,10 @@ ${zerodhaExecutionMode === "direct_market"
                       const portfolio = section.portfolio;
                       const timestamp = new Date().toISOString();
 
+                      const sequence = activeAutoRebalanceMetadata.zerodha?.auto_rebalance_sequence;
+                      if (portfolio === "zerodha" && runtimeOwner && sequence) {
+                        localStorage.setItem(workflowControlKey(runtimeOwner.id, sequence), "kill");
+                      }
                       cancelRequestedRef.current = true;
                       pauseRequestedRef.current = false;
                       setWorkflowPaused(false);

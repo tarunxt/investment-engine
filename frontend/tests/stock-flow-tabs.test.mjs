@@ -60,7 +60,7 @@ test("stock-flow tabs expose all stages and summary-detail switching", () => {
 });
 
 test("summary view uses scrollable stage tables and standard action colours", () => {
-  assert.match(stockFlowSource, /<table/);
+  assert.match(stockFlowSource, /<SortableDataTable/);
   assert.match(stockFlowSource, /Stock Symbol/);
   assert.match(stockFlowSource, /Final Score/);
   assert.match(stockFlowSource, /sticky top-0/);

@@ -6,7 +6,6 @@ import dynamic from "next/dynamic";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Info, RefreshCw, Star } from "lucide-react";
-import { Dialog } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/hooks/useAuth";
@@ -34,6 +33,7 @@ import {
   type Source,
 } from "./_components/dashboardBalances";
 
+const DashboardDetailDialog = dynamic(() => import("./_components/DashboardDetailDialog"));
 const MarketReview = dynamic(() => import("./market-review/MarketReview"));
 
 const PortfolioDistributions = dynamic(
@@ -144,6 +144,7 @@ function Board({
     }
     window.history.replaceState(window.history.state, "", url);
   };
+  const [balanceDetail, setBalanceDetail] = useState<{source: Source; trigger: HTMLElement} | null>(null);
   const hasDistributions =
     process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS !== "false" &&
     (sources.includes("zerodha") || sources.includes("indmoney"));
@@ -347,6 +348,11 @@ function Board({
       className="rounded-3xl border border-teal-100 bg-[#f3f8f7] p-4 text-slate-950 shadow-sm sm:p-5"
       data-performance-usable="dashboard-summary"
     >
+      {balanceDetail && <DashboardDetailDialog title={labels[balanceDetail.source]+" balance details"}
+        description={explanations[balanceDetail.source]} trigger={balanceDetail.trigger}
+        onClose={() => setBalanceDetail(null)} overlay="fixed inset-0 z-50 bg-slate-950/50"
+        panel="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white p-5 text-slate-950 shadow-xl"
+        closeClass="rounded-md border px-3 py-2 text-sm font-semibold" />}
       <div className="mb-3 flex flex-wrap items-start gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
         {tab === "overview" && <>
@@ -468,31 +474,11 @@ function Board({
                         <th scope="row">
                           <div className="flex items-center gap-2">
                             {source === "zerodha" ? "India" : labels[source]}
-                            <Dialog.Root>
-                              <Dialog.Trigger asChild>
-                                <button
-                                  type="button"
-                                  className="rounded p-1"
-                                  aria-label={`${labels[source]} balance details`}
-                                >
-                                  <Info className="size-4" />
-                                </button>
-                              </Dialog.Trigger>
-                              <Dialog.Portal>
-                                <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/50" />
-                                <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white p-5 text-slate-950 shadow-xl">
-                                  <Dialog.Title className="font-semibold">
-                                    {labels[source]} balance details
-                                  </Dialog.Title>
-                                  <Dialog.Description className="my-3 text-sm">
-                                    {explanations[source]}
-                                  </Dialog.Description>
-                                  <Dialog.Close asChild>
-                                    <Button variant="outline">Close</Button>
-                                  </Dialog.Close>
-                                </Dialog.Content>
-                              </Dialog.Portal>
-                            </Dialog.Root>
+                            <button type="button" className="rounded p-1" aria-haspopup="dialog"
+                              aria-label={`${labels[source]} balance details`}
+                              onClick={event => setBalanceDetail({source, trigger:event.currentTarget})}>
+                              <Info className="size-4" />
+                            </button>
                             <button
                               type="button"
                               aria-label={`Refresh ${labels[source]}`}
