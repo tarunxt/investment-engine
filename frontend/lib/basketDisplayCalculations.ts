@@ -14,17 +14,21 @@ export type WorkflowCalculation = {
   divisor?: number | null; signed?: number | null; rationale?: number | null; mean_action?: number | null;
   pairwise?: number | null; threat?: number | null;
 };
-export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number | null };
+export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number | null; currentBasket?: boolean };
 export type BasketScoreHistory = { basis?: 'workflow_final'; workflow_finals?: WorkflowFinalObservation[]; market: 'india' | 'us'; symbols: string[]; as_of: string; window_start: string; timezone: string; days: number; truncated: boolean; observations: SavedScoreObservation[]; notes: string[] };
 export type DisplayParameters = { maximumStocks: number; days: number; cash: number; normalised: number; valid: boolean };
 export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: 20, days: 5, cash: 5, normalised: 9.5, valid: true });
 export const stockIdentity = (symbol: string, exchange: string) => `${exchange.toUpperCase()}:${symbol.toUpperCase()}`;
-export function workflowFinalMean(history: BasketScoreHistory, symbol: string, exchange: string) {
+export function workflowFinalMean(history: BasketScoreHistory, symbol: string, exchange: string, current?: WorkflowFinalObservation) {
   const start = Date.parse(history.window_start), end = Date.parse(history.as_of);
-  const rows = (history.basis === 'workflow_final' ? history.workflow_finals ?? [] : []).filter((row): row is WorkflowFinalObservation & {score:number} =>
+  const eligible = (row: WorkflowFinalObservation): row is WorkflowFinalObservation & {score:number} =>
     row.symbol === symbol && row.exchange === exchange && Number.isSafeInteger(row.sequence) && row.sequence > 0 &&
     typeof row.score === "number" && Number.isFinite(row.score) && row.score >= 0 && row.score <= 100 &&
-    Date.parse(row.covered_at) > start && Date.parse(row.covered_at) <= end);
+    Date.parse(row.covered_at) > start && Date.parse(row.covered_at) <= end;
+  const saved = (history.basis === 'workflow_final' ? history.workflow_finals ?? [] : []).filter(eligible);
+  const rows = current && eligible(current) && !history.truncated
+    ? [...saved.filter(row => row.sequence !== current.sequence), {...current, currentBasket: true}]
+    : saved;
   const sum = rows.reduce((total, row) => total + row.score, 0);
   const complete = !history.truncated && rows.length > 0 && new Set(rows.map(row => row.sequence)).size === rows.length;
   return { rows, sum, score: complete ? sum / rows.length : null };
@@ -85,15 +89,39 @@ export function scoreSourceIssues(history: BasketScoreHistory, sources: CurrentS
     return issues;
   });
 }
-export function allocateDisplayScores(stocks: { key: string; score: number | null }[], parameters: DisplayParameters) {
+export function allocateDisplayScores(stocks: { key: string; score: number | null }[], parameters: DisplayParameters, reservedWeight = 0) {
   const ranked = parameters.valid && Number.isSafeInteger(parameters.maximumStocks) && parameters.maximumStocks > 0 ?  stocks.filter(row => typeof row.score === 'number' && Number.isFinite(row.score) && row.score > 0).sort((a, b) => b.score! - a.score! || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) : [];
   const selected = ranked.slice(0, parameters.maximumStocks);
   const denominator = selected.reduce((sum, row) => sum + row.score!, 0);
   const weights = new Map<string, number>();
   if (Number.isFinite(denominator) && denominator > 0 && parameters.cash >= 0 && parameters.cash <= 100 && parameters.normalised >= 0 && parameters.normalised <= 100) {
-    for (const row of selected) weights.set(row.key, Math.min(row.score! * (1 - parameters.cash / 100) / denominator, parameters.normalised / 100));
+    const availableWeight = Math.max(0, 1 - parameters.cash / 100 - reservedWeight);
+    for (const row of selected) weights.set(row.key, Math.min(row.score! * availableWeight / denominator, parameters.normalised / 100));
   }
   return { denominator, selected, ranked, weights };
+}
+
+export function allocateUsWorkflowBasket(
+  stocks: {key: string; score: number; currentValue: number}[],
+  parameters: DisplayParameters,
+  assets: number | null,
+  portfolioValue: number | null,
+) {
+  const allocatedHoldings = stocks.reduce((sum, stock) => sum + stock.currentValue, 0);
+  if (!parameters.valid || !Number.isSafeInteger(parameters.maximumStocks) || parameters.maximumStocks <= 0
+    || !Number.isFinite(parameters.cash) || parameters.cash < 0 || parameters.cash > 100
+    || !Number.isFinite(parameters.normalised) || parameters.normalised < 0 || parameters.normalised > 100
+    || assets == null || !Number.isFinite(assets) || assets <= 0
+    || portfolioValue == null || !Number.isFinite(portfolioValue) || portfolioValue < 0
+    || allocatedHoldings > portfolioValue + 1e-7) return null;
+
+  const carried = Math.max(0, portfolioValue - allocatedHoldings);
+  // Cap each target against total assets and size the scored portion from the
+  // funds remaining after reserving cash and the value of untouched positions.
+  const allocation = allocateDisplayScores(stocks, parameters, carried / assets);
+  const targetWeight = [...allocation.weights.values()].reduce((sum, weight) => sum + weight, 0);
+  const investments = carried + targetWeight * assets;
+  return { allocation, carried, investments, cash: assets - investments };
 }
 // Excel ROUND(x, 0): halfway values round away from zero. Display allocations are nonnegative.
 export const excelRound = (value: number) => Math.sign(value) * Math.floor(Math.abs(value) + 0.5);
@@ -283,6 +311,17 @@ export function indmoneyHolding(snapshot: { parse_status: string; captured_at: s
   const holding = matches[0];
   const value = (input: number | null | undefined) => typeof input === 'number' && Number.isFinite(input) && input >= 0 ? input : null;
   return holding ? { currentValue: value(holding.current_value), investedValue: value(holding.invested_value), quantity: value(holding.quantity) } : { currentValue: 0, investedValue: 0, quantity: 0 };
+}
+
+export function indmoneyBasketHolding(
+  snapshot: Parameters<typeof indmoneyHolding>[0],
+  row: {symbol: string; exchange: string; settled: number | null},
+  universe: Parameters<typeof indmoneyHolding>[3],
+  identitySafe: boolean,
+) {
+  if (!identitySafe || row.settled == null) return null;
+  const holding = indmoneyHolding(snapshot, row.symbol, row.exchange, universe);
+  return holding?.quantity === row.settled ? holding : null;
 }
 
 export type IndiaAllocationListing = {

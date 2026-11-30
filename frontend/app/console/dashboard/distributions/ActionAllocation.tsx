@@ -2,13 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useBasketDisplayCalculations, useBasketDisplayQuotes } from "@/components/BasketDisplayCalculations";
-import { basketActionGroup, kiteHoldingQuantity, kiteWeightContext, indmoneyHolding, stockIdentity, verifiedFetchedDisplayQuote } from "@/lib/basketDisplayCalculations";
+import { basketActionGroup, kiteHoldingQuantity, kiteWeightContext, indmoneyBasketHolding, stockIdentity, verifiedFetchedDisplayQuote } from "@/lib/basketDisplayCalculations";
 import { editableDraftAmount, suggestedDraftUnits } from "@/lib/basketEditableDraft";
 import { parseActionLabel } from "@/lib/actionColorScheme";
 import { portfolioParameterAssets, portfolioParameterMargin } from "@/lib/portfolioParameters";
-import { scorecardApi, type CardFinal, type FinalRow } from "@/lib/independentScorecards";
+import { scorecardApi, type BasketFinal } from "@/lib/independentScorecards";
 import { routeIndiaFinal } from "@/lib/scorecardBasket";
-import { isAnalysisRunForStage } from "@/lib/rebalanceRunIdentity";
 import { resolveUsIdentity, type VerifiedUsListing } from "@/lib/usSecurityIdentity";
 import { parseApiTimestamp } from "@/lib/datetime";
 import { apiService } from "@/services/api";
@@ -29,14 +28,10 @@ type Props = {
   snapshotAt: string;
   onChange: (result: AllocationResult) => void;
 };
-type ProjectionRow = Pick<FinalRow, "listing" | "symbol" | "exchange" | "signed" | "action"> &
-  Partial<Pick<FinalRow, "verified_venues">> & {sourceRunIds?: number[]};
 type Source = {
-  final: CardFinal | null;
-  rows: ProjectionRow[];
+  final: BasketFinal;
   snapshot: ZerodhaPortfolioSnapshotDetail | IndMoneyUsPortfolioSnapshotDetail;
   listings: VerifiedUsListing[];
-  runs: Awaited<ReturnType<typeof apiService.getRun>>[];
 };
 
 /** Read the saved sources for the default order basket. */
@@ -44,73 +39,74 @@ export default function ActionAllocation(props: Props) {
   const [source, setSource] = useState<Source | null>(null);
   useEffect(() => {
     let active = true;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const {market, snapshotAt, onChange} = props;
+    const india = market === "india";
     onChange({market, snapshotAt, rows: [], loading: true});
-    async function read() {
-      const india = market === "india";
-      const [final, overview, registry] = await Promise.all([
-        scorecardApi(apiService, india ? "india" : "indmoney_us").latestFinal(),
-        india ? apiService.zerodhaPortfolioOverview() : apiService.indmoneyUsPortfolioOverview(),
-        india ? Promise.resolve({listings: []}) : apiService.indmoneyVerifiedListings(),
-      ]);
-      if (!overview.latest || india && !final) throw new Error("Saved order basket unavailable.");
-      if (parseApiTimestamp(overview.latest.captured_at)?.getTime() !== parseApiTimestamp(snapshotAt)?.getTime()) throw new Error("Broker snapshot changed. Refresh Board to reload.");
-      const snapshot = overview.latest;
-      if (!final) {
-        const [flow, helpers] = await Promise.all([
-          import("../_components/StockFlowTabs").then(module => module.fetchRebalanceStockFlowSource("indmoneyUs")),
-          import("@/app/console/_components/FinalActionablesConsole"),
+    const load = async (): Promise<Source> => {
+      if (india) {
+        const [final, overview] = await Promise.all([
+          scorecardApi(apiService, "india").latestFinal(), apiService.zerodhaPortfolioOverview(),
         ]);
-        if (flow.warning) throw new Error(flow.warning);
-        const rebalance = helpers.getLatestMatchingRuns(flow.runs, "us");
-        const stocks = helpers.buildConsensusRows(rebalance, "us", snapshot, flow.runs, flow.verifiedUsListings ?? []);
-        const scans = helpers.buildTechnicalScanMap(flow.runs);
-        let formula = helpers.loadScoreMatrixFormulaConfig();
-        let actionRows = helpers.buildDashboardActionRows(stocks, "us", scans, formula);
-        const technicalIds = new Set(actionRows.map(row => row.detail.technicalScanSourceRunId));
-        const technical = technicalIds.size === 1 ? flow.runs.find(run => technicalIds.has(run.id)) : null;
-        if (technical?.auto_rebalance_sequence) {
-          const verification = await apiService.getScoreVerification("indmoney_us", technical.auto_rebalance_sequence);
-          if (verification.verified && verification.record?.formula) {
-            formula = helpers.normalizeScoreMatrixFormulaConfig(verification.record.formula);
-            actionRows = helpers.buildDashboardActionRows(stocks, "us", scans, formula);
-          }
-        }
-        if (!actionRows.length) throw new Error("Saved US order basket unavailable.");
-        const rows = actionRows.map(row => ({
-          listing: row.stock.exchange + ":" + row.stock.symbol, symbol: row.stock.symbol, exchange: row.stock.exchange,
-          signed: row.formulaScore, action: row.formulaAction,
-          sourceRunIds: [...new Set([...row.stock.rows.map(source => source.meta.runId),
-            ...(row.detail.technicalScanSourceRunId ? [row.detail.technicalScanSourceRunId] : [])])],
-        }));
-        if (active) setSource({final: null, rows, snapshot, listings: registry.listings, runs: flow.runs});
-        return;
+        if (!final || !overview.latest) throw new Error("Saved order basket unavailable.");
+        if (parseApiTimestamp(overview.latest.captured_at)?.getTime() !== parseApiTimestamp(snapshotAt)?.getTime()) throw new Error("Broker snapshot changed. Refresh Board to reload.");
+        return {final: routeIndiaFinal(final, overview.latest.holdings)!, snapshot: overview.latest, listings: []};
       }
-      const routed = india ? routeIndiaFinal(final, (snapshot as ZerodhaPortfolioSnapshotDetail).holdings)! : final;
-      const runs = india ? [] : await Promise.all([...new Set([final.source_runs.rebalance, final.source_runs.technical]
-        .filter((id): id is number => id != null))].map(id => apiService.getRun(id)));
-      if (active) setSource({final: routed, rows: routed.rows, snapshot, listings: registry.listings, runs});
-    }
-    void read().catch(error => {
-      if (active) props.onChange({market: props.market, snapshotAt: props.snapshotAt, rows: [],
-        error: error instanceof Error ? error.message : "Order basket unavailable."});
-    });
-    return () => { active = false; };
+
+      const read = scorecardApi(apiService, "indmoney_us");
+      const [history, registry] = await Promise.all([
+        apiService.getAutoRebalanceHistory("indmoney_us", {limit: 1}), apiService.indmoneyVerifiedListings(),
+      ]);
+      const sequence = history.items[0]?.sequence;
+      const final = (sequence ? await read.usBasket(sequence) : null) ?? await read.latestFinal();
+      if (!final?.snapshot_id) throw new Error("No US order basket with a saved broker snapshot is available.");
+      const snapshot = await apiService.indmoneyUsPortfolioSnapshot(final.snapshot_id);
+      if (!snapshot || (final.snapshot_at && parseApiTimestamp(snapshot.captured_at)?.getTime() !== parseApiTimestamp(final.snapshot_at)?.getTime())) {
+        throw new Error("The saved US order basket snapshot is unavailable.");
+      }
+      return {final, snapshot, listings: registry.listings};
+    };
+    const refresh = async () => {
+      if (!active || inFlight || !india && document.visibilityState === "hidden") return;
+      inFlight = true;
+      clearTimeout(timer);
+      try {
+        const result = await load();
+        if (active) setSource(result);
+      } catch (error) {
+        if (active) {
+          setSource(null);
+          onChange({market, snapshotAt, rows: [], error: error instanceof Error ? error.message : "Order basket unavailable."});
+        }
+      } finally {
+        inFlight = false;
+        if (active && !india) timer = setTimeout(refresh, 60_000);
+      }
+    };
+    void refresh();
+    if (!india) document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      if (!india) document.removeEventListener("visibilitychange", refresh);
+    };
   }, [props.market, props.snapshotAt, props.onChange]);
   return source ? <CalculatedAllocation {...props} source={source} /> : null;
 }
 
 export function CalculatedAllocation({market, snapshotAt, onChange, source}: Props & {source: Source}) {
   const india = market === "india";
-  const {final, rows, snapshot, listings, runs} = source;
-  const quote = useBasketDisplayQuotes(true, market, rows.map(row => row.listing), String(final?.id ?? snapshotAt));
+  const {final, snapshot, listings} = source;
+  const {rows} = final;
+  const quote = useBasketDisplayQuotes(true, market, rows.map(row => row.listing), String(final.id ?? final.updated_at ?? final.revision_id));
   const indiaSnapshot = india ? snapshot as ZerodhaPortfolioSnapshotDetail : null;
   const context = useMemo(() => kiteWeightContext(indiaSnapshot), [indiaSnapshot]);
   const assets = india
     ? {totalAssets: context.totalAssets, portfolioValue: context.portfolioValue,
         availableMargin: indiaSnapshot?.available_margin ?? null}
     : portfolioParameterAssets(snapshot, market, portfolioParameterMargin(snapshot, market));
-  const finalRows = useMemo(() => new Map((final?.rows ?? []).map(row => [row.listing, row])), [final]);
+  const finalRows = useMemo(() => new Map(rows.map(row => [row.listing, row])), [rows]);
   const stocks: Stock[] = rows.map(row => {
     const key = row.listing;
     const display = verifiedFetchedDisplayQuote(quote.quotes, row.symbol, row.exchange);
@@ -127,9 +123,7 @@ export function CalculatedAllocation({market, snapshotAt, onChange, source}: Pro
       !venues.includes(h.exchange + ":" + h.tradingsymbol) &&
       !finalRows.has(h.exchange + ":" + h.tradingsymbol));
     const identity = !india ? resolveUsIdentity(row, listings) : null;
-    const us = !india && identity?.holdingSafe
-      ? indmoneyHolding(snapshot as IndMoneyUsPortfolioSnapshotDetail, row.symbol, row.exchange, rows)
-      : null;
+    const us = india ? null : indmoneyBasketHolding(snapshot as IndMoneyUsPortfolioSnapshotDetail, row, rows, identity?.holdingSafe === true);
     return {
       symbol: row.symbol, exchange: row.exchange, score: row.signed, action: row.action,
       ltp: display?.price ?? null, ltpAsOf: display?.asOf, ltpSource: display?.source,
@@ -143,29 +137,23 @@ export function CalculatedAllocation({market, snapshotAt, onChange, source}: Pro
       verifiedUsIdentity: identity?.listing ? {securityId: identity.listing.security_id,
         exchangeAliases: identity.holdingSafe ? ["US"] : []} : undefined,
       vendorLtp: !india ? display?.price ?? null : null, vendorAsOf: display?.asOf, vendorSource: display?.source,
-      scoreSources: runs.filter(run => !row.sourceRunIds || row.sourceRunIds.includes(run.id)).map(run => ({
-        runId: run.id, createdAt: /(?:Z|[+-]\d\d:\d\d)$/i.test(run.created_at) ? run.created_at : run.created_at + "Z",
-        completed: run.status === "completed", status: run.status,
-        market: (["rebalance", "technical", "swing", "threats"] as const)
-          .some(stage => isAnalysisRunForStage(run, stage, market)) ? market : null,
-      })),
     };
   });
   const calculations = useBasketDisplayCalculations(true, market, stocks, assets.totalAssets,
-    snapshotAt, india ? "Zerodha" : "INDmoney", assets, india ? "issuer-v2" : "listing-v1",
-    final?.id, final ? finalRows : undefined);
-  const asOf = final?.updated_at ?? runs.map(run => parseApiTimestamp(run.created_at)?.toISOString())
-    .filter((date): date is string => !!date).sort().at(-1) ?? snapshotAt;
-  const revision = final?.id ?? Math.max(0, ...runs.map(run => run.id));
+    snapshot.captured_at, india ? "Zerodha" : "IndMoney", assets, india ? "issuer-v2" : "listing-final",
+    final.id ?? undefined, finalRows, india ? undefined : {
+      sequence: final.sequence, at: final.updated_at ?? null, policyKey: JSON.stringify(final.policy?.weights),
+    });
+  const asOf = final.updated_at ?? snapshot.captured_at;
+  const revision = final.id ?? final.revision_id;
   const orders = stocks.flatMap((stock): OrderBasketRow[] => {
     const metrics = calculations.metrics(stock);
     const listing = stockIdentity(stock.symbol, stock.exchange);
     const saved = finalRows.get(listing);
-    const action = parseActionLabel(!india && saved ? saved.action ?? "" : basketActionGroup(
-      metrics.comparison.action, india ? metrics.comparison.current : undefined, india ? metrics.target : undefined,
-    ));
+    const action = parseActionLabel(basketActionGroup(metrics.comparison.action, metrics.comparison.current, metrics.target));
     if (!action) return [];
-    const units = action === "Hold" ? 0 : suggestedDraftUnits(metrics.actionSizing.stocks);
+    const conflict = !india && "directionConflict" in metrics.actionSizing && metrics.actionSizing.directionConflict;
+    const units = action === "Hold" ? 0 : conflict ? null : suggestedDraftUnits(metrics.actionSizing.stocks);
     return [{
       listing: saved?.research_listing ?? listing, orderListing: listing, symbol: stock.symbol,
       action, units, amount: units === 0 ? 0 : editableDraftAmount(units, metrics.actionSizing.price),

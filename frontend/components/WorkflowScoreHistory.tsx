@@ -23,7 +23,7 @@ function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score
     <tbody>{rows.map(({end,score}) => <tr key={score ? "run"+score.sequence : end}>
       <td data-sort-value={end}>{stamp.format(end)}</td>
       <td data-sort-value={score ? Date.parse(score.covered_at) : ""}>{score ? <>{"#"+score.sequence+" · "+stamp.format(Date.parse(score.covered_at))}
-        <small className="block">{score.calculation?.investor_profile ?? "Custom weights"} · {score.calculation?.formula_version ?? "Legacy formula"}</small></> : "No saved score"}</td>
+        <small className="block">{score.currentBasket ? "Current basket · " : ""}{score.calculation?.investor_profile ?? "Custom weights"} · {score.calculation?.formula_version ?? "Legacy formula"}</small></> : "No saved score"}</td>
       <td data-sort-value={score?.score}>{score ? <button type="button" className={link} aria-haspopup="dialog" onClick={()=>onSelect(score)}>{num(score.score)}</button> : "—"}</td>
     </tr>)}</tbody></SortableDataTable>;
 }
@@ -147,7 +147,8 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   const rows = mean.rows.slice().sort(latest);
   const bucketEnd = (iso:string) => start + Math.ceil((Date.parse(iso)-start)/day)*day;
   const groups = new Map<number, TableRow[]>();
-  const unavailable=(history.workflow_finals ?? []).filter(row=>row.exchange===exchange && row.symbol===symbol && row.score==null);
+  const included = new Set(rows.map(row => row.sequence));
+  const unavailable=(history.workflow_finals ?? []).filter(row=>row.exchange===exchange && row.symbol===symbol && row.score==null && !included.has(row.sequence));
   for (const score of [...rows,...unavailable].sort(latest)) {
     const bucket = bucketEnd(score.covered_at);
     const items = groups.get(bucket) ?? [];
@@ -158,7 +159,7 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   table.sort((a,b)=>Number(Boolean(b.score))-Number(Boolean(a.score)));
   return <section aria-label="Workflow mean calculation">
     <h3>Scores in the {history.days}-day window</h3>
-    <p>Historical scores use the current investor profile and each workflow’s saved evidence. Captures without usable scorecard inputs are excluded from the mean.</p>
+    <p>Historical scores use the current investor profile and each workflow’s saved evidence. {rows.some(row => row.currentBasket) && "This basket contributes its displayed score once."}</p>
     <ScoreTable rows={table} onSelect={onSelect}/>
     {mean.score != null && <p><strong>Mean</strong> = ({mean.rows.map(r=>num(r.score)).join(" + ")}) ÷ {rows.length} = {num(mean.sum)} ÷ {rows.length} = <strong>{num(mean.score)}</strong> / 100.</p>}
     <ChartRange asOf={history.as_of} symbol={symbol} exchange={exchange} peers={peers}/>

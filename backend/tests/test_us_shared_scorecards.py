@@ -201,3 +201,21 @@ async def test_us_normal_entry_points_snapshot_shared_versions(audit_db, monkeyp
             assert result[version] == value and result["shared_method_version"] == 1
             assert result["rows"][0]["listing"] == listing
         launch.assert_not_awaited()
+
+
+def test_nasdaq_fallback_keeps_a_continuous_closed_window():
+    cutoff = datetime.fromisoformat("2026-11-27T18:00:00+00:00")
+    schedule = us_market.sessions(cutoff, 5)
+    days = list(schedule)
+    candles = [
+        {"date": datetime.fromisoformat(day).strftime("%m/%d/%Y"),
+         "open": f"${price}", "high": f"${price+2}", "low": f"${price-2}",
+         "close": f"${price}", "volume": "100,000"}
+        for day, price in zip(days, (50, 51, 100, 102, 103))
+    ]
+    payload = {"symbol": "SPY", "tradesTable": {"rows": candles}}
+    fallback = us_market.nasdaq_records(payload, us_market.BENCHMARK, cutoff, schedule, "https://api.nasdaq.com/")
+    assert list(fallback) == days[2:]
+    assert fallback[days[-1]]["as_of"] == "2026-11-27T13:00:00-05:00"
+    assert us_market.nasdaq_records({**payload, "symbol": "OTHER"}, us_market.BENCHMARK,
+                                    cutoff, schedule, "https://api.nasdaq.com/") == {}

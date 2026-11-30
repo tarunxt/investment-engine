@@ -5,7 +5,7 @@ CARDS = frozenset(("threats", "technical", "pairwise", "bottom", "rebalance"))
 
 
 def us_technical_for_final():
-    return os.getenv("CREDX_US_TECHNICAL_STAGE4", "").strip().lower() in {"1", "true"}
+    return os.getenv("CREDX_US_TECHNICAL_STAGE4", "true").strip().lower() in {"1", "true"}
 
 
 def shared_us(card):

@@ -13,7 +13,7 @@ import { BasketActionSizingPopup } from "./BasketActionSizingPopup";
 import { basketActionSizing } from "@/lib/basketActionSizing";
 import type { UsVendorDisplayQuote } from "@/types/api";
 import { apiService } from "@/services/api";
-import { ALLOCATION_SCORE_POLICY, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
+import { ALLOCATION_SCORE_POLICY, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateUsWorkflowBasket, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
 
 function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: string }[], timezone: string) {
   const current = rows.filter(row => Array.isArray(row.source_run_ids)).length;
@@ -145,7 +145,7 @@ export function CalculationPopup({ title, children, onClose }: { title: string; 
   }}><section className="max-h-[85vh] w-full max-w-4xl overflow-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()}><div className="flex items-start justify-between gap-4"><h2 className="text-lg font-bold">{title}</h2><button type="button" onClick={onClose} className="rounded border px-3 py-2">Close</button></div>{children}</section></div>, document.body);
 }
 const number = (value: number | null | undefined) => value === null || value === undefined ? "Unavailable" : value.toLocaleString("en-IN", { maximumFractionDigits: 12 });
-export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?:Map<string,FinalRow>, preview?:{sequence:number;at:string|null}, historyAt?:string|null) {
+export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?:Map<string,FinalRow>, preview?:{sequence:number;at:string|null;policyKey?:string}, historyAt?:string|null) {
   const [parameters, setParameters] = useState(defaultDisplayParameters);
   const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string }>({ request: null });
   const [retry, setRetry] = useState(0);
@@ -168,9 +168,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       return source.market === market && (source.completed || source.status === "partial") && Number.isFinite(timestamp)
         ? Math.max(time, timestamp) : time;
     }, latest), 0) : 0;
-  const scanAsOf = historyAt ?? (latestSourceTime ? new Date(latestSourceTime).toISOString() : undefined);
+  const scanAsOf = historyAt ?? (usFinals ? preview?.at ?? undefined : (latestSourceTime ? new Date(latestSourceTime).toISOString() : undefined));
   const asOfTime = scanAsOf ? Date.parse(scanAsOf) : undefined;
-  const signature = `${market}:${policy}:${finalId ?? ""}:${scanAsOf ?? ""}:${symbols}:${parameters.days}:${retry}:${snapshot ?? "missing"}:${currentSignature}`;
+  const signature = `${market}:${policy}:${finalId ?? ""}:${scanAsOf ?? ""}:${preview?.sequence ?? ""}:${preview?.policyKey ?? ""}:${symbols}:${parameters.days}:${retry}:${snapshot ?? "missing"}:${currentSignature}`;
   // A scope may return to the same signature after close/empty preparation.
   // Bind results to this request cycle, not just its reusable scope string.
   const request = useMemo(() => ({ open, signature, valid: parameters.valid }), [open, signature, parameters.valid]);
@@ -187,9 +187,20 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const data = open && result.request === request && parameters.valid ? result.data : undefined;
   const error = open && result.request === request ? result.error : undefined;
   const runMeans = useMemo(() => new Map(stocks.map(stock => [stockIdentity(stock.symbol, stock.exchange), data && !useFinals ? historicalMean(data, stock.symbol, stock.exchange, { symbol: stock.symbol, exchange: stock.exchange, market, score: stock.score, ...allocationScoreContract(stock.score), action: stock.action, calculatedAt: data.as_of, sources: stock.identityIssue ? [] : stock.scoreSources ?? [] }, stock.verifiedUsIdentity) : { rows: [], sum: 0, score: null, excludedRows: [] }])), [stocks, data, market, useFinals]);
-  const finalMeans = useMemo(() => new Map(useFinals && data ? stocks.map(stock => [
-    stockIdentity(stock.symbol, stock.exchange), workflowFinalMean(data, researchListing(stock).symbol, researchListing(stock).exchange),
-  ]) : []), [stocks, data, useFinals,finalRows]);
+  const finalMeans = useMemo(() => new Map(useFinals && data ? stocks.map(stock => {
+    const key = stockIdentity(stock.symbol, stock.exchange);
+    const { symbol, exchange } = researchListing(stock);
+    const current = usFinals && preview?.at ? finalRows?.get(key) : undefined;
+    return [key, workflowFinalMean(data, symbol, exchange, current && preview?.at ? {
+      symbol, exchange, sequence: preview.sequence, covered_at: preview.at, score: current.final,
+      calculation: current.score_details ? {
+        kind: "coverage", investor_profile: current.investor_profile ?? undefined, formula_version: current.formula_version,
+        divisor: current.available_weight, terms: Object.entries(current.score_details).map(([name, detail]) => ({
+          name, score: detail.used, weight: detail.effective, ...detail,
+        })),
+      } : undefined,
+    } : undefined)] as const;
+  }) : []), [stocks, data, useFinals, finalRows, usFinals, preview]);
   const means = useFinals ? finalMeans : runMeans;
   const listingEligible = (stock: Stock) => market === "india" || !stock.identityIssue && ['NASDAQ', 'NYSE', 'NYSEARCA', 'NYSEAMERICAN'].includes(stock.exchange.toUpperCase()) && new Set(stocks.filter(row => row.symbol.toUpperCase() === stock.symbol.toUpperCase()).map(row => row.exchange.toUpperCase())).size === 1;
   // History remains immutable. Only the allocation preview substitutes this workflow's observation.
@@ -208,10 +219,10 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const row=finalRows?.get(key);
     return !row || usableIndiaBasketScore(row);
   };
-  const listingAllocation = allocateDisplayScores(stocks.map(stock => {
+  const listingScores = stocks.map(stock => {
     const key = stockIdentity(stock.symbol, stock.exchange);
     return { key, score: listingEligible(stock) && coreEligible(key) ? means.get(key)?.score ?? null : null };
-  }), parameters);
+  });
   const indiaInputs = policy === "issuer-v2" ? JSON.stringify(stocks.map(stock => {
     const key = stockIdentity(stock.symbol, stock.exchange);
     return {key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null, score: coreEligible(key) ? allocationMean(key) : null};
@@ -220,11 +231,19 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const india = useMemo(() => indiaInputs === null ? null :
     allocateIndiaEquities(JSON.parse(indiaInputs), parameters, totalAssets, margin),
     [indiaInputs, parameters, totalAssets, margin]);
+  const validUsPosition = (stock: Stock) => stock.currentValue != null && Number.isFinite(stock.currentValue) && stock.currentValue >= 0
+    && stock.holdingQuantity != null && Number.isFinite(stock.holdingQuantity) && stock.holdingQuantity >= 0;
+  const us = usFinals && data && !data.truncated
+    ? allocateUsWorkflowBasket(stocks.flatMap((stock, index) => {
+      const { key, score } = listingScores[index];
+      return score != null && validUsPosition(stock) ? [{key, score, currentValue: stock.currentValue!}] : [];
+    }), parameters, totalAssets, assetInputs?.portfolioValue ?? null)
+    : null;
   const allocation = india ? {
     denominator: india.denominator,
     weights: new Map(Array.from(india.venues, ([key, venue]) => [key, venue.weight])),
     selected: Array.from(india.venues, ([key, venue]) => ({key, score: venue.issuerScore})).filter(row => india.venues.get(row.key)!.weight > 0),
-  } : listingAllocation;
+  } : us?.allocation ?? allocateDisplayScores(usFinals ? [] : listingScores, parameters);
   const loading = Boolean(open && symbols && parameters.valid && !data && !error);
   const metrics = (stock: Stock) => {
     const key = stockIdentity(stock.symbol, stock.exchange), mean = means.get(key), weight = allocation.weights.get(key);
@@ -232,7 +251,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const vendorVerified = sourceStock.vendorSource?.startsWith("US vendor ") && Number.isFinite(Date.parse(sourceStock.vendorAsOf ?? ""));
     const pricing = displaySizingPrice(market === "india" ? stock.ltp : vendorVerified ? sourceStock.vendorLtp : null, market === "india" ? stock.limitPrice : null), amount = brokerDisplayAllocation(weight, totalAssets, pricing.price, market);
     const venue = india?.venues.get(key);
-    const target = coreEligible(key) && (!india || venue && venue.issuerScore != null && venue.shares != null) && listingEligible(sourceStock) && !loading && !error && data && !data.truncated && parameters.valid && mean?.score != null ? weight ?? 0 : null;
+    const target = coreEligible(key) && (!india || venue && venue.issuerScore != null && venue.shares != null) && listingEligible(sourceStock)
+      && (!usFinals || us && validUsPosition(sourceStock)) && !loading && !error && data && !data.truncated
+      && parameters.valid && mean?.score != null ? weight ?? 0 : null;
     const comparison = weightComparison(sourceStock.currentValue, totalAssets, target);
     const held = market === "india" ? sellHoldingDisplay(sourceStock) : null;
     // Target columns always use target sizing; current holdings are separate popup evidence.
@@ -251,7 +272,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     if (india) return metrics(stock).shown?.amount ?? null;
     const price = metrics(stock).pricing;
     return stock.quoteLoading && price.basis !== "limit_estimate" ? null : brokerDisplayAllocation(allocation.weights.get(key), totalAssets, price.price, market)?.amount ?? null;
-  }), totalAssets, Boolean(open && data && !data.truncated && !loading && !error && parameters.valid && stocks.length > 0 && Number.isSafeInteger(parameters.maximumStocks) && parameters.maximumStocks > 0 && Number.isFinite(parameters.cash) && parameters.cash >= 0 && parameters.cash <= 100 && Number.isFinite(parameters.normalised) && parameters.normalised >= 0 && parameters.normalised <= 100 && stocks.every(stock => (!india || metrics(stock).target != null) && means.get(stockIdentity(stock.symbol, stock.exchange))?.score != null)));
+  }), totalAssets, Boolean(us || open && data && !data.truncated && !loading && !error && parameters.valid && stocks.length > 0 && Number.isSafeInteger(parameters.maximumStocks) && parameters.maximumStocks > 0 && Number.isFinite(parameters.cash) && parameters.cash >= 0 && parameters.cash <= 100 && Number.isFinite(parameters.normalised) && parameters.normalised >= 0 && parameters.normalised <= 100 && stocks.every(stock => (!india || metrics(stock).target != null) && means.get(stockIdentity(stock.symbol, stock.exchange))?.score != null)));
   const percentAggregate = (value: number | null) => value === null ? "Unavailable" : `${number(value * 100)}%`;
   const unavailableScores = data && !loading && !error && !data.truncated
     ? stocks.filter(stock => means.get(stockIdentity(stock.symbol, stock.exchange))?.score == null) : [];
@@ -261,20 +282,14 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const noEligibleTargets = Boolean(india && !loading && !error && data && !data.truncated && parameters.valid
     && totalAssets != null && margin != null && stocks.length && [...india.venues.values()].every(v=>v.issuerScore == null));
   const recommendedCash = india?.cashPlan?.cash ?? (noEligibleTargets ? margin : null);
-  const carriedUsHoldings = usFinals && assetInputs?.portfolioValue != null
-    ? Math.max(0, assetInputs.portfolioValue - stocks.reduce((sum, stock) => {
-      const value = metrics(stock);
-      return sum + (value.target != null ? stock.currentValue ?? 0 : 0);
-    }, 0)) : 0;
-  const usAllocated = aggregate.roundedAmount == null ? null : aggregate.roundedAmount + carriedUsHoldings;
   const recommendedInvestments = india
     ? india.cashPlan && totalAssets != null ? totalAssets - india.cashPlan.cash - india.cashPlan.fees : noEligibleTargets ? assetInputs?.portfolioValue : null
-    : usFinals ? usAllocated : aggregate.roundedAmount;
+    : usFinals ? us?.investments : aggregate.roundedAmount;
   const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
     return <section aria-label="Allocation disclosure" className="my-3 text-sm">
       {renderBasketAllocation(
         { investments: assetInputs?.portfolioValue, cash: assetInputs?.availableMargin },
-        { investments: recommendedInvestments, cash: india ? recommendedCash : usFinals && usAllocated != null && totalAssets != null ? totalAssets - usAllocated : aggregate.roundedResidual },
+        { investments: recommendedInvestments, cash: india ? recommendedCash : usFinals ? us?.cash : aggregate.roundedResidual },
         {
           investments: assetInputs?.portfolioValue != null && netPurchases != null ? assetInputs.portfolioValue + netPurchases : null,
           cash: assetInputs?.availableMargin != null && netPurchases != null && selectedFees != null ? assetInputs.availableMargin - netPurchases - selectedFees : null,
@@ -286,9 +301,12 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         : noEligibleTargets ? "No listings qualify for a funded order in this basket. Holdings and cash carry forward at their current values."
         : "Cash allocation unavailable. Check score coverage, holdings, prices and whether available funds can cover the reserve and estimated charges."}
     </p>}
+    {us && us.carried > 0 && <p className="mb-3" aria-label="Unchanged US holdings">
+      Recommended investments include {formatBasketDisplayCurrency(us.carried, "USD")} in holdings carried at their saved values.
+    </p>}
     {unavailableScores.length > 0 && data ? <section aria-label="Unavailable score reasons" className="mb-3 rounded border border-amber-500 p-3 text-amber-900 dark:text-amber-200">
       <h3 className="font-semibold">{unavailableScores.length} stock(s) need eligible score evidence</h3>
-      <p>Selected score window: ({data.window_start}, {data.as_of}] · {data.timezone}. Missing scores are not zero or a recommendation to sell.</p>
+      <p>Selected score window: ({data.window_start}, {data.as_of}] · {data.timezone}. {usFinals ? "Existing holdings without eligible evidence carry forward at their saved value." : "Missing scores are not zero or a recommendation to sell."}</p>
       {usFinals ? <details><summary>Details by listing</summary><ul>{unavailableScores.map(stock => (
         <li key={stockIdentity(stock.symbol, stock.exchange)}><TradingViewSymbolLink symbol={stock.symbol} exchange={stock.exchange} market={market}>{stockIdentity(stock.symbol, stock.exchange)}</TradingViewSymbolLink>
           {" · "}{finalRows?.get(stockIdentity(stock.symbol,stock.exchange))?.sizing_reason || "No eligible saved workflow final in this window."}</li>
@@ -301,7 +319,8 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
           : "No usable saved workflow final score for this listing in the selected window. Excluded from allocation."] : scoreSourceIssues(data, stock.scoreSources ?? []);
         return <li key={stockIdentity(stock.symbol, stock.exchange)}><strong><TradingViewSymbolLink symbol={stock.symbol} exchange={stock.exchange} market={market}>{stockIdentity(stock.symbol, stock.exchange)}</TradingViewSymbolLink></strong>: {reasons.length ? reasons.join(' ') : 'No eligible saved observation or usable current calculation exists for this exact listing.'}</li>;
       })}</ul>}
-      <p>Next: review the source runs in Saved evidence and configuration. Current recommendations need eligible analysis in this window; a new scan requires separate review and may incur LLM costs. Opening this basket does not run a scan or refresh old evidence.</p>
+      {usFinals ? <p>See Saved evidence and configuration for scorecard coverage by workflow.</p>
+        : <p>Next: review the source runs in Saved evidence and configuration. Current recommendations need eligible analysis in this window; a new scan requires separate review and may incur LLM costs. Opening this basket does not run a scan or refresh old evidence.</p>}
     </section> : null}
     {comparing && <details open><summary>Saved and current settings compared at the same holdings and prices</summary>
       <SortableDataTable><thead><tr><th>Listing</th><th>Score /100 (saved → current)</th><th>Divisor (saved → current)</th><th>Target shares from workflow history</th></tr></thead>
@@ -328,7 +347,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const actionAmount = market === "india" ? formatBasketIntegerCurrency(actionSizing.amount, true) : actionSizing.amount === null ? "Unavailable" : `${actionSizing.amount > 0 ? "+" : ""}${formatBasketDisplayCurrency(actionSizing.amount, "USD")}`;
     const targetAmount = market === "india" ? formatBasketIntegerCurrency(targetShown?.amount) : formatBasketDisplayCurrency(targetShown?.amount, "USD");
     return <>
-      <td className="whitespace-nowrap px-4 py-3">{button("Historical Weighted Score", mean?.score, mean?.score == null ? "Unavailable" : mean.score.toLocaleString("en-IN", { minimumFractionDigits: useFinals ? 5 : 1, maximumFractionDigits: useFinals ? 5 : 1 }))}
+      <td className="whitespace-nowrap px-4 py-3">{button("Historical Weighted Score", mean?.score, mean?.score == null
+        ? usFinals && data && !data.truncated && !mean?.rows.length ? "No eligible score" : "Unavailable"
+        : mean.score.toLocaleString("en-IN", { minimumFractionDigits: useFinals ? 5 : 1, maximumFractionDigits: useFinals ? 5 : 1 }))}
         {useFinals && data && !loading && !error && <small className="block text-slate-600">
           {data.truncated ? "Incomplete history" : mean ? `${mean.rows.length} workflow final(s) · out of 100` : "Coverage unavailable"}
         </small>}
@@ -378,7 +399,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         summary={{label: "Mean Workflow final score", value: loading ? "Loading…" : concise(final?.score),
           subtitle: "Out of 100 · equal weight per workflow",
           metrics: [{label: "Lookback", value: `${parameters.days} days`}, {label: "Workflows", value: String(rows.length)}],
-          notice: error || (data?.truncated ? "History limit reached." : rows.length ? "Each workflow contributes one score recalculated with the current investor profile." : "No score could be calculated from the saved evidence in this window."),
+          notice: error || (data?.truncated ? "History limit reached." : rows.length ? "Each workflow contributes one score. The current basket score is included when available." : "No score could be calculated from the saved evidence in this window."),
           warning: Boolean(error || data?.truncated || !rows.length)}}>
         {data && <p>Window ({data.window_start}, {data.as_of}]</p>}
         <SortableDataTable className="my-3 w-full text-left"><thead><tr><th>Workflow</th><th>Recorded at</th><th>Final score /100</th></tr></thead>
@@ -392,7 +413,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       label: history ? "Historical weighted score" : isWeight ? "Portfolio allocation" : isShares ? "Calculated shares" : "Calculated allocation amount",
       value: loading ? "Loading…" : history ? concise(mean?.score) : isWeight ? percent(weight) : isShares ? concise(derived?.stocks) : market === "india" ? formatBasketIntegerCurrency(derived?.amount) : currency(derived?.amount),
       subtitle: history ? historyCoverage(mean?.rows ?? [], data?.timezone ?? "UTC") : isWeight ? weight === undefined ? "No eligible allocation" : capped ? "Capped at the maximum weight" : "Score-based allocation" : isShares ? `At ${currency(pricing.price)} per share` : market === "india" ? `${concise(derived?.stocks)} shares × ${currency(pricing.price)}` : "Portfolio allocation in USD; full calculation precision",
-      metrics: history ? [{ label: "Lookback", value: scanAsOf ? `${parameters.days} days ending ${new Date(scanAsOf).toLocaleDateString("en-IN", { timeZone: data?.timezone ?? "UTC" })}` : `${parameters.days} days` }, { label: "Observations", value: String(count) }, { label: "Action", value: stock.action ?? "Unavailable" }, { label: "Raw formula score", value: concise(currentObservation?.rawScore) }, { label: "Effective allocation score", value: concise(currentObservation?.effectiveScore) }] : isWeight ? [{ label: useFinals ? meanLabel + " (/100)" : "Score", value: concise(values.mean?.score) }, { label: "Weight cap", value: `${parameters.normalised}%` }, { label: "Min. cash", value: `${parameters.cash}%` }, { label: "Residual cash before rounding", value: percentAggregate(aggregate.residualWeight) }, { label: "Rounded aggregate target amount", value: formatBasketDisplayCurrency(aggregate.roundedAmount, market === "india" ? "INR" : "USD") }] : [{ label: isShares ? "Target weight" : "Shares", value: isShares ? percent(weight) : concise(derived?.stocks) }, { label: "Used price", value: currency(pricing.price) }, { label: isShares ? "Amount" : "Target weight", value: isShares ? currency(derived?.amount) : percent(weight) }],
+      metrics: history ? [{ label: "Lookback", value: scanAsOf ? `${parameters.days} days ending ${new Date(scanAsOf).toLocaleDateString("en-IN", { timeZone: data?.timezone ?? "UTC" })}` : `${parameters.days} days` }, { label: "Observations", value: String(count) }, { label: "Action", value: stock.action ?? "Unavailable" }, { label: "Raw formula score", value: concise(currentObservation?.rawScore) }, { label: "Effective allocation score", value: concise(currentObservation?.effectiveScore) }] : isWeight ? [{ label: useFinals ? meanLabel + " (/100)" : "Score", value: concise(values.mean?.score) }, { label: "Weight cap", value: `${parameters.normalised}%` }, { label: "Min. cash", value: `${parameters.cash}%` }, { label: "Residual cash before rounding", value: percentAggregate(us && totalAssets ? us.cash / totalAssets : aggregate.residualWeight) }, { label: "Rounded aggregate target amount", value: formatBasketDisplayCurrency(aggregate.roundedAmount, market === "india" ? "INR" : "USD") }] : [{ label: isShares ? "Target weight" : "Shares", value: isShares ? percent(weight) : concise(derived?.stocks) }, { label: "Used price", value: currency(pricing.price) }, { label: isShares ? "Amount" : "Target weight", value: isShares ? currency(derived?.amount) : percent(weight) }],
       notice: loading ? "Loading saved history…" : error ? error : data?.truncated ? "History limit reached. Incomplete scores and allocations are unavailable." : !data ? "Valid portfolio inputs and saved history are required." : weight === 0 && !history && !isWeight && market === "india" ? "Zero Target Weight gives zero Target Stocks and Target Amount, independently of current holdings or price availability." : history ? count === 0 ? "No eligible observations are available in this window." : count === 1 ? "Only one eligible observation contributes in this view." : `${count} eligible observations contribute; overlapping runs count once.` : isWeight && india ? values.venue?.reason ?? "Verified issuer identity unavailable." : isWeight ? weight === undefined ? "This stock has no eligible positive-score allocation." : capped ? "The allocation has reached its configured cap." : "Allocation uses the eligible positive scores in this basket." : pricing.basis === "limit_estimate" ? "Uses the limit price. Live LTP is unavailable." : pricing.basis === "unavailable" ? "No valid price is available. See calculation details." : "Uses the quoted LTP shown in this row. See details for its timestamp.",
       warning: Boolean(error || data?.truncated || history && count <= 1 || !history && !isWeight && pricing.basis !== "quoted_ltp"),
       status: loading ? "loading" as const : error || data?.truncated ? "error" as const : undefined,
@@ -429,7 +450,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         })} parameters={parameters} assets={totalAssets} />}><>{history ? <AllocationScoreContext rawScore={stock.score} /> : null}{held && <section aria-label="Current holdings"><h3>Current Holdings</h3><p>Original basket action: {stock.action}. Current holding quantity: {number(held.stocks)}. Current holding value: {currency(held.amount)}.</p><p>Holding source: {stock.holdingSource ?? "Unavailable"}. Snapshot as of: {stock.holdingAsOf ?? "Unavailable"}. Settled and T1 holdings are included; this does not assert that T1 units can be sold.</p><p>Current holding value = quantity × genuine price = {number(held.stocks)} × {currency(held.price)} = {currency(held.amount)}. Price source: {held.source}. Price as of: {held.asOf ?? "Unavailable"}. No Limit Price estimate is used for current holdings.</p><p>{held.explanation} Current holdings are separate from Target sizing.</p></section>}<p className="my-3 text-sm">{broker} · {market === "india" ? "INR" : "USD"} · <TradingViewSymbolLink symbol={stock.symbol} exchange={stock.exchange} market={market}>{stock.exchange}:{stock.symbol}</TradingViewSymbolLink> · Portfolio snapshot {snapshot ?? "unavailable"} · LTP as of {stock.ltpAsOf ?? "unavailable"} · Quote source {stock.ltpSource ?? "No verified exact-venue quote"}</p>{loading ? <p role="status">Loading saved history…</p> : error ? <p role="alert">{error}</p> : !data ? <p>Valid portfolio inputs and saved history are required.</p> : <><p className="my-2 text-sm">{scanAsOf ? "Saved basket score window" : "Window"}: ({data.window_start}, {data.as_of}] · {data.timezone} · rolling {parameters.days} × 24 hours.</p>{history ? <><div className="overflow-x-auto"><SortableDataTable className="w-full text-left text-sm"><thead><tr><th>Run</th><th>Recorded / server-observed at</th><th>Action</th>{market === "us" ? <th>Original listing</th> : null}<th>Raw / original score</th><th>Score used in mean</th><th>Saved context</th></tr></thead><tbody>{mean?.rows.map(row => <tr key={row.id}><td>{row.source_run_ids ? `Current calculation · source runs ${row.source_run_ids.map(id => `#${id}`).join(", ")}` : `#${row.run_id}`}</td><td>{new Date(row.covered_at).toLocaleString("en-IN", { timeZone: data.timezone })}</td><td>{row.action ?? "Unavailable"}</td>{market === "us" ? <td><TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange} market={market}>{row.exchange}:{row.symbol}</TradingViewSymbolLink></td> : null}<td>{number(row.source_run_ids && row.scorePolicy === ALLOCATION_SCORE_POLICY ? row.rawScore : row.score)}</td><td>{number(row.score)}</td><td>{row.formula_version}</td></tr>)}</tbody></SortableDataTable></div>{mean?.excludedRows.length ? <section aria-label="Excluded original scores" className="mt-3 text-sm"><h3>Excluded original scores</h3><ul>{mean.excludedRows.map(({ row, reason }, index) => <li key={`${row.id}:${index}`}>Run #{row.run_id} · {market === "us" && <><TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange}>{row.exchange}:{row.symbol}</TradingViewSymbolLink> · </>}original score {number(row.score)} · {reason}</li>)}</ul></section> : null}<p className="mt-3 text-xs text-slate-600">Current calculation is observed at the server response as-of timestamp shown above. The browser clock is not used for eligibility. Original saved scores retain their original timestamps.</p><p className="mt-4">{india ? `${parameters.days}-day mean score` : "Historical Weighted Score"} = (effective score of the new current calculation, counted once + eligible original saved scores from other completed or partial runs) ÷ number of observations. Overlapping source runs are counted only in the current calculation.</p><p className="mt-2 break-words">({mean?.rows.map(row => number(row.score)).join(" + ") || "No observations"}) ÷ {mean?.rows.length ?? 0} = {number(mean?.score)}.</p></> : <div className="space-y-3">{renderDisclosure(netPurchases, selectedFees)}{india ? <section><p>{values.venue?.reason ?? "Verified ISIN unavailable"}. ISIN {values.venue?.issuer ?? "unavailable"}. Issuer mean Workflow final score {concise(values.venue?.issuerScore)} / 100. Positive issuer denominator {concise(allocation.denominator)}.</p>
       <p>Issuer target weight = issuer mean ÷ sum of selected positive issuer means × (1 − cash reserve), capped at {parameters.normalised}%.</p>
       <p>Issuer target {percent(values.venue?.issuerWeight)} · venue allocation {percent(weight)} · maximum {parameters.normalised}% · cash reserve {parameters.cash}%.</p>
-      <p>Keep existing shares first. Route additions to one venue. Use the verified Upstox price to compare whole-share quantities across the basket, subject to the cash floor, estimated delivery charges, buying power and issuer cap. Final target {concise(values.shown?.stocks)} shares at {currency(values.venue?.price)} = {currency(values.shown?.amount)}.</p></section> : <><p>Top {parameters.maximumStocks} strictly positive scores; ties use canonical exchange:symbol order. Denominator = {number(allocation.denominator)}. No cap redistribution.</p><p>Target Weight = MIN(score × (1 − Min Cash / 100) / denominator, Normalised Max Weight / 100)</p><p>MIN({number(values.mean?.score)} × (1 − {parameters.cash} / 100) / {number(allocation.denominator)}, {parameters.normalised} / 100) = {number(weight)} ({number(weight === undefined ? undefined : weight * 100)}%).</p>{market === "india" ? <p className={pricing.basis === "limit_estimate" ? "font-semibold text-amber-800" : ""}>{pricing.label}. Used price = {number(pricing.price)}. Quoted LTP = {number(stock.ltp)}; row Limit Price = {number(stock.limitPrice)}. Neither quoted price field is replaced by this display estimate.</p> : null}<p>Total Assets = {number(totalAssets)} {market === "india" ? "INR" : "USD"}; LTP = {number(market === "india" ? stock.ltp : pricing.price)}. Unrounded weight × assets = {number(derived?.unroundedAmount)}.</p>{market === "india" ? <><p>Target Zerodha Stocks = ROUND((Target Weight × Total Assets) / Used price, 0) = ROUND({number(derived?.unroundedStocks)}, 0) = {number(derived?.stocks)}.</p><p>Target Zerodha Amount = Target Zerodha Stocks × Used price = {number(derived?.stocks)} × {number(pricing.price)} = {formatBasketDisplayCurrency(derived?.amount, "INR")}.</p></> : <><p>Target Indmoney Amount (USD) = Target Weight × Total Assets = {number(derived?.unroundedAmount)} = {formatBasketDisplayCurrency(derived?.amount, "USD")}.</p><p>Target Indmoney Stocks = Amount / Alpaca IEX LTP = {number(derived?.amount)} / {number(pricing.price)} = {number(derived?.stocks)} (fractional).</p></>}<p>{weight === 0 && market === "india" ? "Zero Target Weight makes Target Zerodha Stocks and Target Zerodha Amount zero, independently of holdings or price availability. Current holdings and sell-all action quantities remain separate. " : ""}{market === "india" ? "Amount display rounds to nearest integer; intermediate values retain full precision." : "USD display rounds to cents; intermediate values and fractional shares retain full precision."}</p><p>{market === "india" ? "ROUND uses nearest whole number, with halves away from zero. " : "Fractional shares have no one-share minimum. "}Missing assets or a usable price remain unavailable; zero is shown only when actually calculated.</p></>}</div>}{data.notes.map(note => <p key={note} className="mt-3 text-xs text-slate-600">{note}</p>)}{data.truncated ? <p role="alert">History limit reached; incomplete averages and allocations are unavailable.</p> : null}</>}<p className="mt-4 font-semibold">Display calculation only. No order quantity or amount is changed.</p></></BasketMetricPopup>;
+      <p>Keep existing shares first. Route additions to one venue. Use the verified Upstox price to compare whole-share quantities across the basket, subject to the cash floor, estimated delivery charges, buying power and issuer cap. Final target {concise(values.shown?.stocks)} shares at {currency(values.venue?.price)} = {currency(values.shown?.amount)}.</p></section> : <><p>Top {parameters.maximumStocks} strictly positive scores; ties use canonical exchange:symbol order. Denominator = {number(allocation.denominator)}. No cap redistribution.</p>{us && totalAssets ? <><p>Investable weight = max(0, 1 − minimum cash weight − carried holdings weight).</p><p>Target weight = score ÷ sum of selected scores × investable weight, capped at {parameters.normalised}%.</p><p>{number(values.mean?.score)} ÷ {number(allocation.denominator)} × {percent(Math.max(0, 1 - parameters.cash / 100 - us.carried / totalAssets))} gives a capped target of {percent(weight)}.</p></> : <><p>Target Weight = MIN(score × (1 − Min Cash / 100) / denominator, Normalised Max Weight / 100)</p><p>MIN({number(values.mean?.score)} × (1 − {parameters.cash} / 100) / {number(allocation.denominator)}, {parameters.normalised} / 100) = {number(weight)} ({number(weight === undefined ? undefined : weight * 100)}%).</p></>}{market === "india" ? <p className={pricing.basis === "limit_estimate" ? "font-semibold text-amber-800" : ""}>{pricing.label}. Used price = {number(pricing.price)}. Quoted LTP = {number(stock.ltp)}; row Limit Price = {number(stock.limitPrice)}. Neither quoted price field is replaced by this display estimate.</p> : null}<p>Total Assets = {number(totalAssets)} {market === "india" ? "INR" : "USD"}; LTP = {number(market === "india" ? stock.ltp : pricing.price)}. Unrounded weight × assets = {number(derived?.unroundedAmount)}.</p>{market === "india" ? <><p>Target Zerodha Stocks = ROUND((Target Weight × Total Assets) / Used price, 0) = ROUND({number(derived?.unroundedStocks)}, 0) = {number(derived?.stocks)}.</p><p>Target Zerodha Amount = Target Zerodha Stocks × Used price = {number(derived?.stocks)} × {number(pricing.price)} = {formatBasketDisplayCurrency(derived?.amount, "INR")}.</p></> : <><p>Target Indmoney Amount (USD) = Target Weight × Total Assets = {number(derived?.unroundedAmount)} = {formatBasketDisplayCurrency(derived?.amount, "USD")}.</p><p>Target Indmoney Stocks = Amount / Alpaca IEX LTP = {number(derived?.amount)} / {number(pricing.price)} = {number(derived?.stocks)} (fractional).</p></>}<p>{weight === 0 && market === "india" ? "Zero Target Weight makes Target Zerodha Stocks and Target Zerodha Amount zero, independently of holdings or price availability. Current holdings and sell-all action quantities remain separate. " : ""}{market === "india" ? "Amount display rounds to nearest integer; intermediate values retain full precision." : "USD display rounds to cents; intermediate values and fractional shares retain full precision."}</p><p>{market === "india" ? "ROUND uses nearest whole number, with halves away from zero. " : "Fractional shares have no one-share minimum. "}Missing assets or a usable price remain unavailable; zero is shown only when actually calculated.</p></>}</div>}{data.notes.map(note => <p key={note} className="mt-3 text-xs text-slate-600">{note}</p>)}{data.truncated ? <p role="alert">History limit reached; incomplete averages and allocations are unavailable.</p> : null}</>}<p className="mt-4 font-semibold">Display calculation only. No order quantity or amount is changed.</p></></BasketMetricPopup>;
   }
   }
   return popupContent;

@@ -56,7 +56,7 @@ import { draftDirection, suggestedDraftUnits, editableDraftAmount, editableDraft
 import { useAuth } from "@/hooks/useAuth";
 import { readBasketColumnLayout, writeBasketColumnLayout, emptyBasketColumnLayout, type BasketColumnLayout } from "@/lib/basketColumnPreferences";
 import { useBasketDisplayQuotes, useBasketDisplayCalculations } from "@/components/BasketDisplayCalculations";
-import { basketActionGroup, indmoneyHolding, kiteWeightContext, kiteHoldingQuantity, stockIdentity, validDisplayPrice, verifiedFetchedDisplayQuote, formatBasketDisplayCurrency, displayScoreAccepted, toggleVisibleSelection, verifiedDisplayQuote } from "@/lib/basketDisplayCalculations";
+import { basketActionGroup, indmoneyBasketHolding, kiteWeightContext, kiteHoldingQuantity, stockIdentity, validDisplayPrice, verifiedFetchedDisplayQuote, formatBasketDisplayCurrency, displayScoreAccepted, toggleVisibleSelection, verifiedDisplayQuote } from "@/lib/basketDisplayCalculations";
 import { PortfolioParametersTile } from "@/components/PortfolioParametersTile";
 import { portfolioParameterAssets, portfolioParameterMargin } from "@/lib/portfolioParameters";
 import { checkSwingRequestBudget, collectPreflightErrors, parseWorkflowSpendLimit, type PreflightCheck } from "@/lib/rebalancePreflight";
@@ -175,6 +175,7 @@ import {
 import { readWorkflowSnapshot, workflowSnapshotKey } from "@/lib/workflowCompatibility";
 import { URLs } from "@/lib/urls";
 import { parseApiTimestamp, formatApiTimestamp, formatCompactQuoteTime, formatCompactStageTime } from "@/lib/datetime";
+import { resolveUsIdentity } from "@/lib/usSecurityIdentity";
 import { INDIA_TIMEZONE } from "../_context";
 import { cn } from "@/lib/utils";
 import type {
@@ -2928,7 +2929,10 @@ function ScopedZerodhaBasketPreviewDialog({
       fields: Object.entries(cells).filter(([header, value]) => header.startsWith("Score Rationale") && /^-?\d+(?:\.\d+)?$/.test(String(value).trim()) && Math.abs(Number(value)) <= 3).length,
     }));
     const sourceRow = scoreRevision?.finalRows?.get(stockIdentity(row.stock.symbol, row.stock.exchange));
-    const usHolding = usBasket && sourceRow?.settled != null && !row.stock.identityIssue && row.stock.usIdentity?.holdingSafe !== false ? indmoneyHolding(detailsData.portfolioSnapshot as IndMoneyUsPortfolioSnapshotDetail | null, row.stock.symbol, row.stock.exchange, allocationUniverse.map(item => item.stock)) : null;
+    const usHolding = usBasket && sourceRow ? indmoneyBasketHolding(
+      detailsData.portfolioSnapshot as IndMoneyUsPortfolioSnapshotDetail | null,
+      sourceRow, quoteRows, !row.stock.identityIssue && row.stock.usIdentity?.holdingSafe === true,
+    ) : null;
     const vendor = tradingViewMarket === "us" ? verifiedFetchedDisplayQuote(quoteRead.quotes, row.stock.symbol, row.stock.exchange) : null;
     const ids = [...new Set([...row.stock.rows.map(source => source.meta.runId), ...(currentDetail.technicalScanSourceRunId ? [currentDetail.technicalScanSourceRunId] : [])])];
     const scoreSources = ids.map(runId => {
@@ -2950,7 +2954,9 @@ function ScopedZerodhaBasketPreviewDialog({
       upstoxAsOf:upstox?.asOf, upstoxSource:upstox?.source};
   });
   const displayCalculations = useBasketDisplayCalculations(open, tradingViewMarket, [...calculationStocks, ...finalOnlyStocks], portfolioAssets.totalAssets, detailsData.portfolioSnapshot?.captured_at ?? null, basketBrokerLabel, { portfolioValue: portfolioAssets.portfolioValue, availableMargin: portfolioAssets.availableMargin }, tradingViewMarket === "india" ? "issuer-v2" : "listing-final", scoreRevision?.finalId,
-    scoreRevision?.finalRows, undefined, usBasket ? scoreRevision?.capturedAt : undefined);
+    scoreRevision?.finalRows, usBasket && scoreRevision?.sequence
+      ? {sequence: scoreRevision.sequence, at: scoreRevision.capturedAt, policyKey: JSON.stringify(scoreRevision.weights)}
+      : undefined);
   const legacyDisplayOnlyRows = allocationUniverse.filter(row => {
     const final = scoreRevision?.finalRows?.get(stockIdentity(row.stock.symbol,row.stock.exchange));
     return (final ? usableIndiaBasketScore(final) : row.independentEligible !== false)
@@ -2967,7 +2973,8 @@ function ScopedZerodhaBasketPreviewDialog({
     draftGroups.set(id, basketActionGroup(action, metrics?.comparison.current, metrics?.target));
     const units = Object.hasOwn(manualDraftUnits, id) ? manualDraftUnits[id] : suggested;
     const price = metrics?.actionSizing.price ?? null;
-    const holding = tradingViewMarket === "india" ? kiteHoldingQuantity(detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null, stock.symbol, stock.exchange) : (() => { if (metrics?.sourceStock.identityIssue) return null; const found = indmoneyHolding(detailsData.portfolioSnapshot as IndMoneyUsPortfolioSnapshotDetail | null, stock.symbol, stock.exchange, allocationUniverse.map(item => item.stock)); return found?.quantity == null ? null : { quantity: found.quantity }; })();
+    const holding = tradingViewMarket === "india" ? kiteHoldingQuantity(detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null, stock.symbol, stock.exchange)
+      : {quantity: metrics?.sourceStock.holdingQuantity ?? null};
     const upstox = verifiedFetchedDisplayQuote((quoteRead.upstoxQuotes ?? []).filter(quote => quote.source.startsWith("Upstox ")), stock.symbol, stock.exchange);
     return { ...existing, id, symbol: stock.symbol, exchange: stock.exchange,
       action: (basketActionGroup(action) === 'Unavailable' ? 'Hold' : basketActionGroup(action)) as ActionCategory,
@@ -5268,7 +5275,11 @@ export function RebalanceWorkflowSections({
       }
       const technical = buildTechnicalScanMap(runs);
       const stocks = buildConsensusRows(getLatestMatchingRebalanceRuns(runs, "us"), "us", snapshot, runs, stockFlow.verifiedUsListings ?? []);
-      const all = includeFinalListings(stocks, final, true);
+      const all = includeFinalListings(stocks, final, true).map(stock => {
+        if (stock.usIdentity) return stock;
+        const identity = resolveUsIdentity(stock, stockFlow.verifiedUsListings ?? []);
+        return {...stock, usIdentity: identity, identityIssue: stock.identityIssue ?? identity.issue};
+      });
       const bound = bindIndependentBasket(buildDashboardActionRows(all, "us", technical, formula), final, formula);
       setUsRevision(bound.revision);
       setUsScanAt(final.updated_at ?? null);
