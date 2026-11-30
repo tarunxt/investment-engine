@@ -30,6 +30,24 @@ async def latest_run(db, owner, key):
         ActivityLog.action.in_((PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id.desc()).limit(1))
 
 
+def screen_diagnostic(data):
+    report = data.get("report") or {}
+    if data.get("error"):
+        return data["error"]
+    if data.get("status") != "partial":
+        return None
+    reasons = [report["error"]] if report.get("error") else []
+    if report.get("unknown"):
+        reasons.append(f"{report['unknown']} listings have missing query inputs.")
+    fields = report.get("missing_counts") or {}
+    if fields:
+        reasons.append("Missing inputs: " + ", ".join(
+            f"{name} ({count})" for name, count in sorted(fields.items(), key=lambda pair: (-pair[1], pair[0]))))
+    if report.get("discovery_undecided"):
+        reasons.append(f"Discovery evidence incomplete for {report['discovery_undecided']} listings.")
+    return " ".join(reasons) or "The saved partial screener result omitted its input coverage and provider error."
+
+
 def public_run(record):
     if not record:
         return None
@@ -113,20 +131,18 @@ async def execute(sessions, record_id, owner, data):
                 settings = store.Settings.model_validate(data["bottom_settings"]).model_dump()
                 async with sessions() as db:
                     _, export = await store.closing_input(db, owner, settings, stamp, calendar)
+                    _, cloud = await store.latest(db, owner, store.LIVE, {})
                 state = await scan(client, cache, owner, {**settings, "closing_export": export},
-                                   stamp, calendar, background_display=True, screen_only=True)
+                                   stamp, calendar, previous=cloud.get("state"), background_display=True, screen_only=True)
                 report = state["original_results"]
                 status = state["screen_status"]
             else:
                 report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
                 status = "completed" if report["complete"] else "partial"
         output = dict(status=status, market_as_of=stamp.isoformat(),
-                      report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "discovery_undecided", "error") if k in report})
+                      report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error") if k in report})
         if status == "partial":
-            output["error"] = report.get("error") or (
-                f"Screen coverage incomplete. {report.get('unknown', 0)} listings have missing query inputs. "
-                f"{report.get('discovery_undecided', 0)} listings await discovery evidence."
-            )
+            output["error"] = screen_diagnostic(output)
     except Exception as exc:
         log.exception("Library screener run %s failed", record_id)
         output = dict(status="failed", error=str(exc) if isinstance(exc, ValueError) else

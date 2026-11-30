@@ -160,3 +160,12 @@ async def test_workflow_freezes_only_checked_screeners(audit_db):
         with pytest.raises(HTTPException, match="different screener selection"):
             await workflow.start_runs(42,request,db,OWNER,workflow.ScreenSelection(screen_ids=["bottom"]))
     assert await runs.claim(audit_db.sessions) is None
+
+
+def test_partial_screener_diagnostics_use_the_saved_run_receipt():
+    legacy = {"status": "partial", "report": {"total": 0, "unknown": 412}}
+    assert runs.screen_diagnostic(legacy) == "412 listings have missing query inputs."
+    legacy["report"].update(missing_counts={"MACD": 7}, discovery_undecided=2)
+    cause = runs.screen_diagnostic(legacy)
+    assert "MACD (7)" in cause and "2 listings" in cause
+    assert runs.screen_diagnostic({"status": "completed", "report": {"total": 0}}) is None

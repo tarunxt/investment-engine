@@ -705,6 +705,7 @@ export function RebalanceStockFlowTrigger({
 
 export function RebalanceStockFlowDialog({
   portfolio,
+  publishedFlow,
   formulaConfig,
   buyThresholds,
   buyThresholdDrafts,
@@ -714,6 +715,7 @@ export function RebalanceStockFlowDialog({
   onClose,
 }: {
   portfolio: RebalanceStockFlowPortfolio | null;
+  publishedFlow?: ReactNode;
   formulaConfig: ScoreMatrixFormulaConfig;
   buyThresholds: Record<RebalanceStockFlowPortfolio, number>;
   buyThresholdDrafts: Record<RebalanceStockFlowPortfolio, string>;
@@ -736,6 +738,15 @@ export function RebalanceStockFlowDialog({
 
   if (!portfolio) return null;
   const title = PORTFOLIOS.find((item) => item.id === portfolio)!.title;
+
+  const indiaFlow = <ZerodhaRebalanceStockFlowWidget
+              formulaConfig={formulaConfig}
+              buyThreshold={buyThresholds.zerodha}
+              buyThresholdDraft={buyThresholdDrafts.zerodha}
+              onBuyThresholdDraftChange={(value) => onBuyThresholdDraftChange("zerodha", value)}
+              buyThresholdSaveError={buyThresholdSaveError}
+              buyThresholdPersistence={buyThresholdPersistence}
+            />;
 
   return (
     <div
@@ -773,15 +784,9 @@ export function RebalanceStockFlowDialog({
           </button>
         </header>
         <div className="min-h-0 min-w-0 overflow-auto p-3 sm:p-5">
+          {publishedFlow}
           {portfolio === "zerodha" ? (
-            <ZerodhaRebalanceStockFlowWidget
-              formulaConfig={formulaConfig}
-              buyThreshold={buyThresholds.zerodha}
-              buyThresholdDraft={buyThresholdDrafts.zerodha}
-              onBuyThresholdDraftChange={(value) => onBuyThresholdDraftChange("zerodha", value)}
-              buyThresholdSaveError={buyThresholdSaveError}
-              buyThresholdPersistence={buyThresholdPersistence}
-            />
+            publishedFlow ? <details className="mt-5"><summary>Current formula comparison</summary>{indiaFlow}</details> : indiaFlow
           ) : (
             <IndMoneyRebalanceStockFlowWidget
               formulaConfig={formulaConfig}
