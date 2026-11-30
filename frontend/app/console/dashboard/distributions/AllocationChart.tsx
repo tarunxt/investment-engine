@@ -77,13 +77,15 @@ export function AllocationChart({
     active = slices.find((v) => v.label === hover);
   const signed = slices.some((v) => v.items.some((p) => p.value < 0)),
     incomplete = slices.some((v) => v.amountUnavailable),
-    showGraph = !error && !signed && !incomplete && total > 0;
+    showGraph = !error && !signed && (basket || !incomplete) && total > 0;
   const info = [
     basket ? "Estimated trade amount" : basis === "cost" ? "Invested cost" : "Market value",
     ...(hideCashLabel ? [] : [cash ? "Cash included" : "Cash excluded"]),
   ].join(" · ");
   const stockCount = (count: number) => `${count} stock${count === 1 ? "" : "s"}`;
-  const sliceAmount = (v: Slice) => v.amountUnavailable ? "Unavailable" : money(v.amount);
+  const sliceAmount = (v: Slice) => v.amountUnavailable
+    ? v.amount > 0 ? money(v.amount) + " priced" : "Unavailable"
+    : money(v.amount);
   const sliceInfo = (v: Slice) => {
     const category = basket ? `${v.label} (${stockCount(v.items.length)})` : v.label;
     return incomplete ? `${category}: ${sliceAmount(v)}`
@@ -181,11 +183,11 @@ export function AllocationChart({
                 </svg>
                 <div className={s.center}>
                   {money(total)}
-                  <small>Total</small>
+                  <small>{incomplete ? "Priced trades" : "Total"}</small>
                 </div>
               </div>
             ) : (
-              <div className={s.sum}>Total {incomplete ? "unavailable" : money(total)}</div>
+              <div className={s.sum}>{incomplete ? total > 0 ? "Priced trades " + money(total) : "Trade amounts unavailable" : "Total " + money(total)}</div>
             )}
             {showGraph && style === "100% bars" && (
               <div className={s.bar}>
@@ -233,6 +235,7 @@ export function AllocationChart({
             </table>
           </div>
           {signed && <p>Signed balances shown in the table.</p>}
+          {basket && incomplete && <p>Stock counts include all available action tags. Amounts cover trades with a usable price estimate.</p>}
           {!incomplete && total === 0 && <p>{basket ? "No estimated trades in this basket." : "Zero allocation in this scope."}</p>}
         </>
       )}

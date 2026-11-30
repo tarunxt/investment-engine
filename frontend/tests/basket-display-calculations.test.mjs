@@ -160,6 +160,7 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
       indmoneyUsEventsLatest:async()=>null, indmoneyUsThreatsLatest:async()=>null,
     },
     ...scorecardBasket,
+    resolveUsIdentity:()=>({holdingSafe:false,issue:"Mapping missing"}),
     getLatestMatchingRebalanceRuns: rows=>rows, buildConsensusRows:()=>[], buildTechnicalScanMap:()=>({}),
     buildDashboardActionRows: stocks=>stocks.map(stock=>({stock,detail:{}})),
     normalizeError:error=>error.message,
@@ -181,6 +182,15 @@ test("US workflow history and fractional sizing use saved scores and shares held
   const receipt = {...history([]), market:"us", basis:"workflow_final", workflow_finals:[observation]};
   assert.equal(math.workflowFinalMean(receipt,"ONE","NASDAQ").score,70);
   assert.equal(math.workflowFinalMean(receipt,"ONE","NYSE").score,null);
+  const preview = {...observation, score:50};
+  const prior = {...observation, sequence:41, covered_at:"2026-10-27T12:00:00Z", score:90};
+  const merged = math.workflowFinalMean({...receipt,workflow_finals:[observation,prior]}, "ONE","NASDAQ",preview);
+  assert.equal(merged.score,70);
+  assert.deepEqual(merged.rows.map(row=>[row.sequence,row.score]),[[41,90],[42,50]]);
+  assert.equal(merged.rows[1].currentBasket,true);
+  assert.equal(math.workflowFinalMean({...receipt,workflow_finals:[]},"ONE","NASDAQ",preview).score,50);
+  assert.equal(math.workflowFinalMean({...receipt,workflow_finals:[]},"ONE","NASDAQ",{...preview,covered_at:start}).score,null);
+  assert.equal(math.workflowFinalMean({...receipt,truncated:true},"ONE","NASDAQ",preview).score,null);
   const trade = math.indmoneyPositionSizing(.1,1000,1.75,100,-.075);
   assert.deepEqual(trade,{targetAmount:100,targetStocks:1,stocks:-.75,amount:-75,price:100,directionConflict:false});
   assert.equal(math.indmoneyPositionSizing(0,1000,.25,100,-.025).stocks,-.25);
@@ -188,6 +198,47 @@ test("US workflow history and fractional sizing use saved scores and shares held
   const calendar = load("../lib/usEquitySession.ts");
   assert.equal(calendar.usEquitySession(new Date("2026-11-27T18:00:00Z")),"closed");
   assert.equal(calendar.usEquitySession(new Date("2026-07-06T14:00:00Z")),"open");
+});
+
+test('US basket displays the current score in the mean and reserves unscored holdings in its recommended allocation', async () => {
+  const h = hooks();
+  const rows = new Map([
+    ["NASDAQ:SCORED", {final:60,status:"Provisional",sizing_reason:"Incomplete core scorecard evidence"}],
+    ["NASDAQ:UNCOVERED", {final:null,status:"Unassessed"}],
+  ]);
+  const stocks = [
+    {symbol:"SCORED",exchange:"NASDAQ",currentValue:50,holdingQuantity:0.5,score:0.6,ltp:null},
+    {symbol:"UNCOVERED",exchange:"NASDAQ",currentValue:400,holdingQuantity:4,score:null,ltp:null},
+  ];
+  let request;
+  const component = load('../components/BasketDisplayCalculations.tsx', {
+    ...h.bindings, ...math, apiService:{getBasketScoreHistory:async value => {
+      request = value;
+      return {...history([]),market:"us",symbols:["SCORED","UNCOVERED"],basis:"workflow_final",workflow_finals:[]};
+    }},
+  });
+  const render = () => {
+    h.start();
+    return component.useBasketDisplayCalculations(true,"us",stocks,1000,end,"IndMoney",
+      {portfolioValue:450,availableMargin:550},"listing-final",undefined,rows,{sequence:135,at:end});
+  };
+  render();
+  h.flush();
+  await tick();
+  let state = render();
+  state.setParameters({...state.parameters,normalised:95});
+  state = render();
+  assert.equal(request.as_of,end);
+  assert.equal(state.metrics(stocks[0]).mean.score,60);
+  assert.ok(Math.abs(state.metrics(stocks[0]).target - 0.55) < 1e-12);
+  assert.equal(state.metrics(stocks[0]).actionSizing.stocks,null);
+  assert.equal(state.metrics(stocks[1]).target,null);
+  assert.match(JSON.stringify(state.cells(stocks[1])),/No eligible score/);
+  const {renderToStaticMarkup} = require("react-dom/server");
+  const html=renderToStaticMarkup(state.renderDisclosure());
+  assert.match(html,/\$950\.00 \(95\.00%\)/);
+  assert.match(html,/\$50\.00 \(5\.00%\)/);
+  assert.match(html,/\$400\.00 in holdings carried/);
 });
 
 test('Zerodha preparation clears prior display scope on reopen or failure and ignores stale completions',async()=>{
@@ -1306,7 +1357,7 @@ test('dashboard uses basket ranks and order amounts, including previously unheld
       const symbol = india ? ['CGPOWER','ONGC'][i] ?? 'STOCK'+i : 'US'+i;
       return {listing:(india?'NSE:':'NASDAQ:')+symbol, symbol, exchange:india?'NSE':'NASDAQ',
         status:'Provisional', sizing_reason:'Incomplete positive-weight scores', final:45+i,
-        signed:1, action:india?'Hold':i === 0 ? 'Trim' : 'Buy New', units:1, settled:1, value:1000};
+        signed:1, action:'Hold', units:1, settled:!india && i === count-1 ? 0 : 1, value:1000};
     });
     const holdings = rows.map((r,i)=>({tradingsymbol:r.symbol,symbol:r.symbol,exchange:r.exchange,
       isin:'IN'+String(i).padStart(10,'0'),quantity:1,t1_quantity:0,last_price:1000,
@@ -1317,11 +1368,11 @@ test('dashboard uses basket ranks and order amounts, including previously unheld
     const margin = india ? 79000 : 900;
     const snapshot = {captured_at:end,holdings_count:holdings.length,holdings,available_margin:margin,
       holdings_market_value:21000,parse_status:'parsed',reported_holdings_count:holdings.length,wallet_balance:margin};
-    const final={id:7,updated_at:end,sequence:7,source_runs:{rebalance:10},rows};
+    const final={id:india ? 7 : null,updated_at:end,sequence:7,revision_id:10,source_runs:{rebalance:10},rows};
     const data = {...history([]), market, symbols:rows.map(r=>r.symbol).sort(),
-      ...(india?{basis:'workflow_final',workflow_finals:rows.map(r=>({
+      basis:'workflow_final',workflow_finals:india ? rows.map(r=>({
         sequence:7,symbol:r.symbol,exchange:r.exchange,covered_at:end,score:r.final,
-      }))}:{}),
+      })) : [],
     };
     const shared=load('../components/BasketDisplayCalculations.tsx',{
       ...h.bindings,...math,apiService:{getBasketScoreHistory:async()=>data},
@@ -1333,11 +1384,10 @@ test('dashboard uses basket ranks and order amounts, including previously unheld
       useBasketDisplayQuotes:()=>({loading:false,quotes:india?[]:quoteRows.map(quote=>({
         ...quote,price:100,source:'US vendor Alpaca',
       })),upstoxQuotes:india?quoteRows:[]}),
-      isAnalysisRunForStage:()=>true,
       resolveUsIdentity:()=>({holdingSafe:true,listing:{security_id:'verified'},issue:null}),
     });
     const props={market,snapshotAt:end,onChange:r=>updates.push(r),
-      source:{final,rows:final.rows,snapshot,listings:[],runs:india?[]:[{id:10,created_at:end,status:'completed'}]}};
+      source:{final,snapshot,listings:[]}};
     for(let i=0;i<4;i++){h.start();app.CalculatedAllocation(props);h.flush();await tick();}
     const result=updates.at(-1);
     assert.equal(result.loading,false);
@@ -1350,11 +1400,42 @@ test('dashboard uses basket ranks and order amounts, including previously unheld
       assert.ok(byListing.get('NSE:STOCK21').amount>0);
     } else {
       assert.equal(byListing.get('NASDAQ:US0').action,'Trim');
-      assert.equal(byListing.get('NASDAQ:US0').amount,5);
+      assert.ok(Math.abs(byListing.get('NASDAQ:US0').amount-5)<1e-10);
       assert.equal(byListing.get('NASDAQ:US1').action,'Buy New');
       assert.equal(byListing.get('NASDAQ:US1').amount,95);
     }
   }
+});
+
+test('US dashboard follows the newest workflow preview and refreshes even with the same portfolio capture', async () => {
+  const h = hooks();
+  const reads = [];
+  let sequence = 135;
+  const pinned = {...history([]),captured_at:'2026-10-27T12:00:00Z'};
+  const app = load('../app/console/dashboard/distributions/ActionAllocation.tsx',{
+    ...h.bindings, ...dateMath,
+    scorecardApi:()=>({
+      usBasket:async seq=>{reads.push(['basket',seq]);return {id:null,sequence:seq,snapshot_id:16,snapshot_at:pinned.captured_at};},
+      latestFinal:()=>{throw Error('Published fallback should be skipped when a preview is available.');},
+    }),
+    apiService:{
+      getAutoRebalanceHistory:async()=>({items:[{sequence}]}),
+      indmoneyVerifiedListings:async()=>({listings:[]}),
+      indmoneyUsPortfolioSnapshot:async id=>{reads.push(['snapshot',id]);return pinned;},
+    },
+  });
+  const props={market:'us',snapshotAt:end,onChange:()=>{}};
+  const render=()=>{h.start();const element=app.default(props);h.flush();return element;};
+  assert.equal(render(),null);
+  await tick();
+  assert.equal(render().props.source.snapshot,pinned);
+  assert.equal(render().props.source.final.sequence,135);
+  sequence=136;
+  assert.equal(h.fireTimer(),60_000);
+  await tick();
+  assert.equal(render().props.source.final.sequence,136);
+  assert.deepEqual(reads,[['basket',135],['snapshot',16],['basket',136],['snapshot',16]]);
+  h.unmount();
 });
 
 test('basket chart retains zero-share trims, preview counts and estimated gross trade values', () => {
