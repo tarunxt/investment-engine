@@ -40,7 +40,7 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
     if (record && !id.includes("history")) query.set("record", String(record));
     return route+"/"+stage+(query.size?"?"+query:"");
   }
-  return <main className={scorecardPage}>
+  return <div className={scorecardPage}>
     <nav aria-label="Bottom Fishing breadcrumbs" className={scorecardBreadcrumbs}>
       <Link href="/console/zerodha#india-workflow" className="text-indigo-700 underline">Zerodha workflow</Link>
       <span aria-hidden="true">›</span>
@@ -73,5 +73,5 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
             {id!=="actionables" && !(id==="sync" && shown.state.kite_sync) && shown.state.error && <p role="alert">{shown.state.error}</p>}
             {currentView==="stock-flow"?<StockFlow output={shown}/>:<StageOutput stage={id} output={shown}/>}</>}
       </section>})}
-  </main>;
+  </div>;
 }
