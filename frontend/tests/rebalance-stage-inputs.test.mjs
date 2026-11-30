@@ -235,7 +235,7 @@ const callbackSource = declarations.get('runWorkflow').initializer.arguments[0].
 const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${declarations.get('RecordedWorkflowStageFailure').getText(ast)}\nexport const STAGE_ORDER = ${declarations.get('STAGE_ORDER').initializer.getText(ast)};\nexport { buildRunPayload, RecordedWorkflowStageFailure };`, { recommendationAuditEnabled: false });
 
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
-  sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false }, rebalanceStatus = "completed" } = {}) {
+  sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false }, rebalanceStatus = "completed", screenStatus } = {}) {
   const created = [];
   const alerts = [];
   let reservations = 0;
@@ -245,6 +245,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const threatReads = [];
   const runReads = [];
   const consensusInputs = [];
+  const screenerRequests = [];
   const generatedSwing = swingResult ?? run();
   const generatedRebalance = run(60, [601, 602], 'rebalance');
   generatedRebalance.status = rebalanceStatus;
@@ -259,6 +260,10 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const targets = [{ provider: 'openai', model: 'same-model' }, { provider: 'openai', model: 'same-model' }];
   const noop = () => {};
   const apiService = {
+    post: async (path, body) => {
+      screenerRequests.push({path, body});
+      return {bottom: {status: screenStatus}};
+    },
     indmoneyVerifiedListings: async () => ({listings:[]}),
     getProviders: async () => [],
     indmoneyUsPortfolioOverview: async () => ({ latest: snapshot }),
@@ -286,6 +291,8 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const bindings = {
     indiaBoard:null,boardIssue:"",reloadBoard:noop,
     usBoard:{version:0,enabled:cards,custom:[],catalog:[],weights:{rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
+    usScreenLibrary:{assigned:{og:screenStatus ? ["swing","bottom"] : ["swing"]}},
+    screenerApi:market=>"/screeners/"+market,
     boardApi:()=>({read:async()=>bindings.usBoard}), additionalBoardCards:()=>[], boardWeights:board=>board.weights, workflowControlKey:()=>"fixture", localStorage:{getItem:()=>null},customSelection:[],excludedExtras:{indmoneyUs:stages.includes("swing")?[]:["merge"]},
     cards,isCard:key=>cards.includes(key),scorecardApi:()=>api,migratedPolicy:()=>({}),cardPolicies:{},sourceSelections:{indmoneyUs:revision},setSourceSelections:noop,isUsableStageJob,
     parseApiTimestamp: value => value ? new Date(value) : null, captureUsValuation: async () => ({schema:"us-valuation-v1"}),
@@ -336,7 +343,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,created, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets };
+  return { publications, results,created, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests };
 }
 
 test('invalid saved INDmoney snapshot fails sync before any paid stage is queued', async () => {
@@ -355,6 +362,17 @@ test('one Stage 2 publication feeds four independent jobs with the selected Swin
   assert.ok(r.created.slice(1).every(c=>c.revision===77 && c.targets.length===2));
   assert.deepEqual(r.runReads,[]);
 });
+
+for (const screenStatus of ["completed", "failed"]) {
+  test(`US Stage 2 records the Bottom Fishing batch when discovery ${screenStatus}`, async () => {
+    const result = await executeWorkflow({screenStatus});
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"]}}]);
+    assert.equal(result.publications[0].workflow_screen_batch, true);
+    assert.deepEqual(result.publications[0].swing_job_ids.sort(), [501, 502, 503]);
+    assert.equal(result.results.length, 1);
+  });
+}
 
 test('a partial Swing run publishes only eligible saved results even when a failed sibling retains diagnostic text', async () => {
   const swing = run(50, [501, 502, 504]);
