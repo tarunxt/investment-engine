@@ -93,9 +93,10 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         states["bottom"] = {"id": run_id, "status": output["status"], "error": output.get("error")}
         if output["status"] in ("completed", "partial"):
             report = output["report"]
-            rows = report["rows"]
+            rows = [] if report.get("stale") else report["rows"]
             refs[f"bottom:{run_id}"] = {"jobs": [], "market_as_of": output["market_as_of"],
-                                      "total": report["total"], "source": report["source"]}
+                                      "total": len(rows), "source": report["source"],
+                                      **({"stale": True} if report.get("stale") else {})}
         elif not body.swing_job_ids:
             raise HTTPException(409, output.get("error") or "Bottom Fishing did not return usable results.")
     manifest = await publish_manifest(db, owner, workflow, body, us_screener_rows=rows, us_screener_ref=next(iter(refs), None))

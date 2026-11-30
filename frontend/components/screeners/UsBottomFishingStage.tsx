@@ -48,6 +48,7 @@ type Run = {
     total: number;
     universe_size: number;
     unknown: number;
+    stale?: boolean;
     source?: string;
     summary?: string;
     methodology?: string;
@@ -225,7 +226,7 @@ function Results({ client, card, assigned, sequence, record, view, columns, assi
     {busy && !run && (assigned || archived) && <p role="status">Loading saved output…</p>}
     {!busy && !run && !error && <p>{archived ? "This run has no saved Bottom Fishing output." : "Run this screener to see matching US stocks."}</p>}
     {report && <>
-      <p className="text-sm">{report.total} matches across {report.universe_size} listings · {report.unknown} unassessed
+      <p className="text-sm">{report.total} {report.stale ? "prior-session matches" : "matches"} across {report.universe_size} listings · {report.unknown} unassessed
         {run.market_as_of && <> · US session {run.market_as_of.slice(0, 10)} · Candle cutoff {dateIST(run.market_as_of)} IST</>}
       </p>
       {report.source && <p className="text-sm text-slate-600">{report.source}</p>}

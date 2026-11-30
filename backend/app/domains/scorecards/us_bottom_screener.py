@@ -15,7 +15,7 @@ from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, number,
 from app.domains.dashboard.distribution_us import common_equity, sec_directory
 from app.domains.indmoney_us.alpaca_quotes import MIC
 from .research import NEW_YORK, download
-from .us_market_sessions import completed_sessions
+from .us_market_sessions import completed_sessions, session_schedule
 
 UNIVERSE_LIMIT = 100
 SESSIONS = 21
@@ -105,13 +105,12 @@ def usable_days(prices, sessions):
     )
 
 
-async def fetch_closes(client, venue, symbol, sessions):
+async def fetch_closes(client, venue, symbol, sessions, *, prior_sessions=()):
     end = sessions[-1]
     ticker = us_ticker(symbol)
     yahoo = quote(ticker, safe="")
     nasdaq = quote(symbol, safe="")
-    start_epoch = int(datetime.combine(sessions[0], datetime.min.time(), NEW_YORK).timestamp())
-    end_epoch = int(datetime.combine(end + timedelta(days=1), datetime.min.time(), NEW_YORK).timestamp())
+    start = (prior_sessions or sessions)[0]
 
     def chart(response):
         return daily_closes(json.loads(response)["chart"]["result"][0], venue, ticker, end)
@@ -126,7 +125,7 @@ async def fetch_closes(client, venue, symbol, sessions):
             f"https://api.nasdaq.com/api/quote/{nasdaq}/historical",
             lambda response: nasdaq_closes(json.loads(response)["data"], symbol, end),
             headers=NASDAQ_HEADERS,
-            params={"assetclass": "stocks", "fromdate": sessions[0].isoformat(),
+            params={"assetclass": "stocks", "fromdate": start.isoformat(),
                     "todate": (end + timedelta(days=1)).isoformat(), "limit": 50},
         )
 
@@ -139,7 +138,7 @@ async def fetch_closes(client, venue, symbol, sessions):
         for host in ("query1", "query2"):
             try:
                 prices = await fetch(f"https://{host}.finance.yahoo.com/v8/finance/chart/{yahoo}", chart,
-                                     params={"period1": start_epoch, "period2": end_epoch, "interval": "1d"})
+                                     params={"range": "3mo", "interval": "1d"})
                 if usable_days(prices, sessions) == len(sessions) or host == "query2":
                     return prices
             except PUBLIC_ERRORS:
@@ -149,20 +148,25 @@ async def fetch_closes(client, venue, symbol, sessions):
     sources = (("Yahoo Finance chart", fetch_yahoo_chart), ("Nasdaq", fetch_nasdaq),
                ("Yahoo Finance history", fetch_yahoo_page))
     gaps = {}
+    prior_prices, prior_source = {}, None
     for source, fetch_prices in sources:
         try:
             prices = await fetch_prices()
             covered = usable_days(prices, sessions)
             if covered == len(sessions):
                 return prices, source, {}
-            gaps[source] = f"{covered}/{len(sessions)} verified closes"
+            missing = [day.isoformat() for day in sessions if not usable_days(prices, (day,))]
+            listed = ", ".join(missing[:3]) + ("…" if len(missing) > 3 else "")
+            gaps[source] = f"{covered}/{len(sessions)} verified closes (missing {listed})"
+            if not prior_source and prior_sessions and usable_days(prices, prior_sessions) == len(prior_sessions):
+                prior_prices, prior_source = prices, source
         except httpx.HTTPStatusError as exc:
             gaps[source] = f"HTTP {exc.response.status_code}"
         except (TimeoutError, httpx.TimeoutException):
             gaps[source] = "Request timed out"
         except PUBLIC_ERRORS as exc:
             gaps[source] = f"Unusable response ({type(exc).__name__})"
-    return {}, None, gaps
+    return prior_prices, prior_source, gaps
 
 
 def evaluate(prices, sessions):
@@ -188,8 +192,11 @@ def evaluate(prices, sessions):
 
 
 async def discover(client, cache, now):
-    sessions, close = completed_sessions(now, SESSIONS)
-    key = f"screeners:us-bottom:v2:{sessions[-1]}"
+    calendar_days, close = completed_sessions(now, SESSIONS + 1)
+    prior_sessions, sessions = calendar_days[:-1], calendar_days[1:]
+    today = now.astimezone(NEW_YORK).date()
+    prior_close = dict(session_schedule(today))[prior_sessions[-1]]
+    key = f"screeners:us-bottom:v3:{sessions[-1]}"
     loop = asyncio.get_running_loop()
     started_at = loop.time()
     async with cache.lock(key + ":lock", timeout=245, blocking_timeout=200):
@@ -197,15 +204,15 @@ async def discover(client, cache, now):
         result = saved.get("result")
         if result and (result["status"] == "completed" or saved["retry_after"] > now.timestamp() + loop.time() - started_at):
             return result
-        result = await scan(client, cache, now.astimezone(NEW_YORK).date(), sessions, close,
-                            previous=result)
+        result = await scan(client, cache, today, sessions, close, previous=result,
+                            prior_sessions=prior_sessions, prior_close=prior_close)
         retry_after = now.timestamp() + loop.time() - started_at + 60
         await cache.set(key, json.dumps({"result": result, "retry_after": retry_after},
                                         allow_nan=False), ex=3600)
         return result
 
 
-async def scan(client, cache, today, sessions, close, *, previous=None):
+async def scan(client, cache, today, sessions, close, *, previous=None, prior_sessions=(), prior_close=None):
     directory, issuers = await asyncio.gather(us_directory(client, cache, today), sec_directory(client, cache, today))
     if not directory or not issuers:
         raise ValueError("The Nasdaq or SEC US listing directory is unavailable.")
@@ -214,25 +221,26 @@ async def scan(client, cache, today, sessions, close, *, previous=None):
         raise ValueError("No current US equities could be verified against both listing directories.")
     gate = asyncio.Semaphore(12)
 
-    async def check(row):
-        async with gate:
-            prices, source, errors = await fetch_closes(client, row["venue"], row["symbol"], sessions)
-        if not source:
-            return {"outcome": "unassessed", "provider_errors": errors}
-        values = evaluate(prices, sessions)
+    def outcome(prices, dates, source):
+        values = evaluate(prices, dates)
         return {**values, "outcome": "matched" if all(values["filters"].values()) else "excluded",
                 "price_source": source}
 
     def listing(row):
         return row["identity"]["instrument"]
 
-    recovered = {listing(row): row for row in (previous or {}).get("report", {}).get("assessments", [])
+    previous = previous or {}
+    recovered = {listing(row): row for row in previous.get("report", {}).get("assessments", [])
                  if row["outcome"] != "unassessed"}
-    assessed = {}
+    assessed, fallback = {}, {}
     for row in candidates:
-        prior = recovered.get(listing(row))
-        if prior and prior["identity"] == row["identity"]:
-            assessed[listing(row)] = prior
+        saved = recovered.get(listing(row))
+        if not saved or saved["identity"] != row["identity"]:
+            continue
+        if previous.get("market_as_of") == close.isoformat():
+            assessed[listing(row)] = saved
+        elif prior_close and previous.get("market_as_of") == prior_close.isoformat():
+            fallback[listing(row)] = saved
 
     async def run_pending():
         pending = [row for row in candidates
@@ -247,7 +255,16 @@ async def scan(client, cache, today, sessions, close, *, previous=None):
             }
 
         async def save_outcome(row):
-            assessed[listing(row)] = recorded(row, await check(row))
+            key = listing(row)
+            async with gate:
+                prices, source, errors = await fetch_closes(
+                    client, row["venue"], row["symbol"], sessions, prior_sessions=prior_sessions)
+            if source and not errors:
+                assessed[key] = recorded(row, outcome(prices, sessions, source))
+            else:
+                assessed[key] = recorded(row, {"outcome": "unassessed", "provider_errors": errors})
+                if source and key not in fallback:
+                    fallback[key] = recorded(row, outcome(prices, prior_sessions, source))
 
         try:
             async with asyncio.timeout(80):
@@ -267,7 +284,14 @@ async def scan(client, cache, today, sessions, close, *, previous=None):
         await asyncio.sleep(2)
         await run_pending()
 
-    assessments = [assessed[listing(row)] for row in candidates]
+    latest = [assessed[listing(row)] for row in candidates]
+    latest_unknown = sum(row["outcome"] == "unassessed" for row in latest)
+    stale = latest_unknown == len(latest) and bool(fallback) and prior_close is not None
+    # Keep a single cutoff for every result in a report.
+    assessments = [
+        {**row, **fallback.get(listing(row), {}), "provider_errors": row["provider_errors"]}
+        for row in latest
+    ] if stale else latest
     unknown = sum(row["outcome"] == "unassessed" for row in assessments)
     matches = sorted((row for row in assessments if row["outcome"] == "matched"),
                      key=lambda row: (-row["drawdown_percent"], row["exchange"], row["symbol"]))
@@ -277,15 +301,18 @@ async def scan(client, cache, today, sessions, close, *, previous=None):
     issues = []
     if absent:
         issues.append("Listing directory unavailable for " + ", ".join(sorted(absent)) + ".")
-    if unknown:
-        issues.append(f"{unknown} listings lack a verified 21-session price history through {sessions[-1]}.")
+    if latest_unknown:
+        issues.append(f"{latest_unknown} listings lack a verified 21-session price history through {sessions[-1]}.")
         log.warning("US Bottom Fishing session %s assessed %s/%s listings",
-                    sessions[-1], len(candidates) - unknown, len(candidates))
+                    sessions[-1], len(candidates) - latest_unknown, len(candidates))
+    if stale:
+        issues.append(f"Showing verified {prior_sessions[-1]} matches for review. Current Stage 2 receives no Bottom Fishing matches.")
     return {
         "status": "failed" if unknown == len(candidates) else "partial" if issues else "completed",
-        "market_as_of": close.isoformat(),
+        "market_as_of": (prior_close if stale else close).isoformat(),
         "report": {"rows": matches, "assessments": assessments, "total": len(matches),
                    "universe_size": len(candidates), "unknown": unknown, "source": SOURCE,
-                   "summary": SUMMARY, "methodology": METHOD},
+                   "summary": SUMMARY, "methodology": METHOD,
+                   **({"stale": True, "expected_session": sessions[-1].isoformat()} if stale else {})},
         **({"error": " ".join(issues)} if issues else {}),
     }
