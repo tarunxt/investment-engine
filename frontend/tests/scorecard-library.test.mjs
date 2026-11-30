@@ -12,7 +12,8 @@ const mocks = {
   "@/services/api": `export class APIError extends Error {}; export const apiService={
     get:async path=> path.endsWith("/methodology/bottom") ? {prompt:"Saved factor methodology"} :
       path.endsWith("/attempts/71") ? {id:71,rows:[],native_output:{mode:"OG Strategy",state:{rows:[{symbol:"NSE:OGTEST",score:72,reason:"OG saved row"}]}}} :
-      path.includes("/screeners/inputs/") ? {version:0,groups:[]} : path.endsWith("/board") ? JSON.parse(sessionStorage.board) : {id:"technical",name:"Technical",summary:"Price evidence",inputs:"OHLCV",prompt:"Assess the price",columns:["Listing","Score /100"]},
+      path.includes("/screeners/inputs/") ? {version:0,groups:[]} :
+      path.endsWith("/board?sequence=272") ? {latest:{}} : path.endsWith("/board") ? JSON.parse(sessionStorage.board) : {id:"technical",name:"Technical",summary:"Price evidence",inputs:"OHLCV",prompt:"Assess the price",columns:["Listing","Score /100"]},
     getProviders:async()=>[{configured:true,name:"fixture",models:["offline"]}],
     post:async (path,change)=>{const b=JSON.parse(sessionStorage.board);b.weights=change.add?{...b.weights,[change.add]:0}:change.weights;b.version++;
       if(change.add)b.enabled.push(change.add);if(change.definition)b.custom.push(change.definition);
@@ -52,7 +53,18 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
     calculation:{kind:"weighted",divisor:100,terms:[{name:"technical",score:75,weight:100}]}};
   const bottomBoard={catalog:[{id:"bottom",name:"Bottom Fishing Scorecard"}],enabled:["bottom"],weights:{bottom:5},custom:[],
     latest:{bottom:{id:71,sequence:271,status:"partial",duration_seconds:19}}};
-  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<CustomBoardTiles board={bottomBoard} client={apiService} status={{}} onStockFlow={()=>document.body.dataset.flow="og"}/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
+  function BottomTile(){
+    const [sequence,setSequence]=React.useState(272);
+    const [status,setStatus]=React.useState({});
+    return <>
+      <CustomBoardTiles board={bottomBoard} client={apiService} status={status} sequence={sequence}
+        active={sequence===272} selected={()=>true} onStockFlow={()=>document.body.dataset.flow="og"}/>
+      <button onClick={()=>setStatus({bottom:"Running"})}>Start scoring</button>
+      <button onClick={()=>setStatus({bottom:"completed · 8 listings scored"})}>Finish scoring</button>
+      <button onClick={()=>{setStatus({});setSequence(271);}}>Open saved run</button>
+    </>;
+  }
+  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<BottomTile/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -74,6 +86,15 @@ try {
   const title = page.getByRole("link", {name:/Bottom Fishing Scorecard/});
   await title.waitFor();
   assert.equal(await title.getAttribute("href"), scorePath);
+  const tile = page.locator("article").filter({has:title});
+  await tile.getByRole("img",{name:"queued"}).waitFor();
+  assert.equal(await tile.getByText("Last Scan").count(),0);
+  await page.getByRole("button",{name:"Start scoring"}).click();
+  await tile.getByText("(Running)").waitFor();
+  await page.getByRole("button",{name:"Finish scoring"}).click();
+  await tile.getByRole("img",{name:"completed"}).waitFor();
+  await page.getByRole("button",{name:"Open saved run"}).click();
+  await tile.getByText("Last Scan").waitFor();
   assert.equal(await page.getByText("Saved output · workflow #271").count(), 0);
   const menu = page.getByRole("button", {name:"Bottom Fishing Scorecard actions"});
   const destinations = {"History":"/console/auto-rebalance-runs/zerodha","Scorecard history":scorePath+"?view=scorecard-history",

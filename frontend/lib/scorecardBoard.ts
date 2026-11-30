@@ -23,7 +23,7 @@ export function boardApi(client:Pick<typeof apiService,"get"|"post">) {
   return {
     savePackage:(version:number,name:string,weights:Record<string,number>)=>client.post<Board>(base+"/board/profiles",{version,name,weights}),
     preview:(finalId:number,profile:string)=>client.post<{rows:CardFinal["rows"]}>(base+"/finals/"+finalId+"/profile-preview",{investor_profile:profile}),
-    read:()=>client.get<Board>(base+"/board"),
+    read:(sequence?: number)=>client.get<Board>(base+"/board"+(sequence ? "?sequence="+sequence : "")),
     save:(change:Change)=>client.post<Board>(base+"/board",change),
     refresh:(change:Change, expectedFinalId?:number)=>client.post<{board:Board;final:CardFinal|null}>(base+"/board/refresh",{...change,expected_final_id:expectedFinalId}),
     method:(id:string)=>client.get<Method>(base+"/methodology/"+encodeURIComponent(id)),

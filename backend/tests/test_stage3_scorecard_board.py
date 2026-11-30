@@ -210,3 +210,71 @@ async def test_refresh_weights_republishes_pinned_final_and_verifies_basket(audi
         await db.rollback()
         assert (await board.read_board(db,7))["version"] == version
         assert (await router.saved_final("india",original["id"],db,owner))["rows"][0]["final"] == 20
+
+
+@pytest.mark.anyio
+async def test_og_basket_uses_latest_selected_outputs_before_actionables(audit_db):
+    from sqlalchemy import func, select
+
+    owner = SimpleNamespace(id=7)
+    a = {"listing": "NSE:A", "symbol": "A", "exchange": "NSE", "settled": 0, "units": 0}
+    b = {**a, "listing": "NSE:B", "symbol": "B"}
+    async with audit_db.sessions() as db:
+        db.add_all([storage.Workflow(id=7002, user_id=7, portfolio="india", sequence=43, label="Standalone scorecard"),
+                    storage.Workflow(id=7003, user_id=8, portfolio="india", sequence=43, label="Other account")])
+        await db.flush()
+
+        async def add(workflow, card, stock, score, *, status="completed"):
+            rev = await storage.append(db, workflow, "revision", f"{card}:{score}:{status}",
+                                       {"manifest": {"market": "india", "stocks": [stock]}, "digest": "fixture"})
+            row = {"listing": stock["listing"], "score": score, "coverage": "Complete"}
+            attempt = await storage.append(db, workflow, "attempt", f"{card}:{rev.id}", {
+                "card": card, "result": {"rows": [row], "scored": int(score is not None), "status": status},
+            }, revision_id=rev.id)
+            attempt.row.status = status
+            return attempt
+
+        tech = await add(7001, "technical", a, 80)
+        current = await board.save_board(db, 7, board.BoardChange(
+            version=0, add="bottom", weights={"bottom": 50, "technical": 30, "rebalance": 20, "pairwise": 0, "threats": 0}
+        ))
+        previous = await add(7001, "bottom", a, 65)
+        bottom = await add(7002, "bottom", b, 72, status="partial")
+        await add(7002, "bottom", b, None, status="failed")
+        await add(7003, "bottom", a, 99)
+        await db.commit()
+
+        assert (await board.present(db, 7, current, sequence=42))["latest"]["bottom"]["id"] == previous.id
+        assert (await board.present(db, 7, current, sequence=999))["latest"] == {}
+        assert await router.latest_basket(["rebalance"], db, owner) is None
+        assert await router.latest_basket(["technical"], db, SimpleNamespace(id=8)) is None
+        result = await router.latest_basket(["rebalance", "technical", "bottom"], db, owner)
+        assert result["id"] is None and result["preview"]
+        assert result["attempts"] == {"bottom": bottom.id, "technical": tech.id}
+        assert result["source_sequences"] == {"bottom": 43, "technical": 42}
+        assert result["policy"]["weights"] == {"bottom": 62.5, "technical": 37.5, "rebalance": 0, "pairwise": 0, "threats": 0}
+        assert {row["listing"]: row["final"] for row in result["rows"]} == {"NSE:A": 61.25, "NSE:B": 63.75}
+        assert all(not row["trade_eligible"] for row in result["rows"])
+
+        standalone = await router.latest_basket(["bottom"], db, owner)
+        assert standalone["attempts"] == {"bottom": bottom.id}
+        assert [(row["listing"], row["final"]) for row in standalone["rows"]] == [("NSE:B", 72)]
+        assert await db.scalar(select(func.count()).select_from(storage.Stage).where(storage.of_kind("final"))) == 0
+
+
+@pytest.mark.anyio
+async def test_og_basket_reopens_matching_published_final(audit_db):
+    owner = SimpleNamespace(id=7)
+    stock = {"listing": "NSE:A", "symbol": "A", "exchange": "NSE", "settled": 0, "units": 0}
+    async with audit_db.sessions() as db:
+        await board.save_board(db, 7, board.BoardChange(version=0, add="technical", weights={"technical": 100}))
+        rev = await storage.append(db, 7001, "revision", "current", {
+            "manifest": {"market": "india", "stocks": [stock]}, "digest": "fixture",
+        })
+        attempt = await storage.append(db, 7001, "attempt", "technical", {"card": "technical",
+            "result": {"rows": [{"listing": "NSE:A", "score": 80, "coverage": "Complete"}], "status": "completed"},
+        }, revision_id=rev.id)
+        attempt.row.status = "completed"
+        saved = await router.finalize("india", rev.id, router.Finalize(sequence=42, attempts={"technical": attempt.id},
+            weights={**dict.fromkeys(board.CARDS, 0), "technical": 100}), db, owner)
+        assert await router.latest_basket(["technical"], db, owner) == saved

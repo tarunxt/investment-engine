@@ -9,7 +9,7 @@ import type {PackageEdit} from "@/lib/scorecardBoard";
 import { InvestorProfile } from "@/components/scorecards/InvestorProfile";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, routeIndiaFinal, usableIndiaBasketScore } from "@/lib/scorecardBasket";
-import { additionalBoardCards, boardApi, boardChanged, boardWeights, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
+import { additionalBoardCards, boardApi, boardChanged, boardWeights, cardLabel, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
 import { CustomBoardTiles } from "@/components/scorecards/CustomBoardTiles";
 import { cards, isCard, migratedPolicy, scorecardApi, type FinalRow, type CardKey, type CardPolicy } from "@/lib/independentScorecards";
@@ -3499,7 +3499,7 @@ function ScopedZerodhaBasketPreviewDialog({
       </div>
     </div>
     {scoreRow && <WeightDialog key={scoreRow.listing+":"+Boolean(weightBoard)} row={scoreRow} weights={scoreRevision?.weights} board={weightBoard} onCancel={()=>setScoreListing(null)}
-      onSave={weightBoard && refreshWeights ? async (weights,version)=>{
+      onSave={weightBoard && refreshWeights && scoreRevision?.finalId ? async (weights,version)=>{
         const receipt=await refreshWeights(weights,version);
         setManualDraftUnits({});setPriceReviews(new Set());return receipt;
       } : undefined}
@@ -4502,7 +4502,7 @@ export function RebalanceWorkflowSections({
   const {board:indiaBoard, issue:boardIssue, reload:reloadBoard,setBoard:setIndiaBoard} = useScorecardBoard(apiService);
   const {library:screenLibrary, error:screenLibraryIssue} = useScreenerLibrary(runtimeOwner);
   const [excludedExtras,setExcludedExtras] = useState<Record<WorkflowPortfolio,string[]>>({zerodha:[],indmoneyUs:[]});
-  const [customStatus,setCustomStatus] = useState<Record<string,string>>({});
+  const [customStatus,setCustomStatus] = useState<{sequence?: number; cards?: Record<string, string>}>({});
   const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
   const { user: basketOwner } = useAuth();
   const basketSafety = useBasketSubmissionSafety(basketOwner?.id ?? null);
@@ -4998,7 +4998,10 @@ export function RebalanceWorkflowSections({
     const issue = problems.length ? "Could not match " + problems.filter(problem => !String(problem).endsWith(" action or score")).concat(problems.some(problem => String(problem).endsWith(" action or score")) ? ["listing actions or scores"] : []).join(", ") + "." : null;
     return {actionRows, formula, revision, issue};
   }, [apiService]);
-  const openZerodhaBasketPreview = useCallback(async (requested?: {sequence: number; formula: ScoreMatrixFormulaConfig}) => {
+  const openZerodhaBasketPreview = useCallback(async (options?:
+    {sequence: number; formula: ScoreMatrixFormulaConfig} | {selectedCards: string[]}) => {
+    const selected = options && "selectedCards" in options ? options.selectedCards : undefined;
+    const requested = options && "sequence" in options ? options : undefined;
     let formula = requested?.formula ?? scoreMatrixFormulaConfig;
     setLocalBasketFormula(requested?.formula ?? null);
     const generation = ++zerodhaPreparation.current;
@@ -5018,17 +5021,31 @@ export function RebalanceWorkflowSections({
     setZerodhaBasketScoreScanCompletedAt(null);
     setZerodhaDirectMarketAvailable(false);
     try {
-      const [stockFlowResult, statusResult, loginResult] = await Promise.allSettled([
-        fetchRebalanceStockFlowSource("zerodha"),
+      if (selected?.length === 0) {
+        setZerodhaBasketError("Select at least one OG Strategy scorecard to view the Final Basket.");
+        return;
+      }
+      const scorecards = scorecardApi(apiService, "india");
+      const [stockFlowResult, statusResult, loginResult, finalResult] = await Promise.allSettled([
+        selected ? apiService.zerodhaPortfolioOverview().then(overview => ({
+          portfolioSnapshot: overview.latest, runs: [] as RunResponse[], warning: undefined,
+        })).catch(() => ({ portfolioSnapshot: null, runs: [] as RunResponse[], warning: "Could not read the latest Kite snapshot." }))
+          : fetchRebalanceStockFlowSource("zerodha"),
         apiService.zerodhaStatus(),
         apiService.zerodhaLoginUrl(),
+        selected ? scorecards.latestBasket(selected) : scorecards.latestFinal(requested?.sequence),
       ]);
-      if (stockFlowResult.status === "rejected") throw stockFlowResult.reason;
       if (generation !== zerodhaPreparation.current) return;
-      const independent=routeIndiaFinal(await scorecardApi(apiService,"india").latestFinal(requested?.sequence),(stockFlowResult.value.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail|null)?.holdings ?? []);
-      if(generation!==zerodhaPreparation.current)return;
+      if (stockFlowResult.status === "rejected") throw stockFlowResult.reason;
+      if (finalResult.status === "rejected") throw finalResult.reason;
+      if (selected && !finalResult.value) {
+        setZerodhaBasketError("No usable saved output is available for the selected OG Strategy scorecards yet.");
+        return;
+      }
+      const independent=routeIndiaFinal(finalResult.value,(stockFlowResult.value.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail|null)?.holdings ?? []);
+      const preview = independent && "preview" in independent ? independent : null;
       const portfolioSnapshot=stockFlowResult.value.portfolioSnapshot;
-      const runs = independent
+      const runs = independent && !preview
         ? await Promise.all(basketSourceRunIds(independent).map(id => apiService.getRun(id)))
         : stockFlowResult.value.runs;
       if (generation !== zerodhaPreparation.current) return;
@@ -5069,7 +5086,17 @@ export function RebalanceWorkflowSections({
       const technical = technicalIds.length === 1 ? runs.find(run => run.id === technicalIds[0]) : null;
       if(independent){
         const verified=bindIndependentBasket(actionRows,independent,formula);
-        actionRows=verified.rows;setScoreRevision(verified.revision);setVerifiedBasketFormula(canonicalBasketInputs(formula));
+        actionRows=verified.rows;
+        setScoreRevision(verified.revision);
+        if (preview) {
+          const sources = Object.entries(preview.source_sequences).map(([card, sequence]) =>
+            `${indiaBoard ? cardLabel(indiaBoard, card) : card} #${sequence}`).join(", ");
+          setVerificationIssue(`Preview from saved scorecards (${sources}). Kite orders require a published Final Actionables result for these inputs.`);
+        } else if (stockFlowResult.value.warning) {
+          setVerificationIssue(stockFlowResult.value.warning);
+        } else {
+          setVerifiedBasketFormula(canonicalBasketInputs(formula));
+        }
       } else if (technical?.auto_rebalance_sequence && !stockFlowResult.value.warning) {
         const sequence = technical.auto_rebalance_sequence;
         try {
@@ -5085,7 +5112,7 @@ export function RebalanceWorkflowSections({
         }
       }
       if (generation !== zerodhaPreparation.current) return;
-      const orders = buildZerodhaBasketPreviewOrders(
+      const orders = preview ? [] : buildZerodhaBasketPreviewOrders(
         actionRows,
         technicalScans,
         portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null,
@@ -5115,7 +5142,7 @@ export function RebalanceWorkflowSections({
     } finally {
       if (generation === zerodhaPreparation.current) setZerodhaBasketLoading(false);
     }
-  }, [apiService, scoreMatrixFormulaConfig, zerodhaBasketBuyThreshold, verifyBasketRevision]);
+  }, [apiService, indiaBoard, scoreMatrixFormulaConfig, zerodhaBasketBuyThreshold, verifyBasketRevision]);
 
   useEffect(()=>{
     const update=(event:StorageEvent)=>{
@@ -7128,6 +7155,7 @@ ${zerodhaExecutionMode === "direct_market"
       }
       const swingTargets = targets.swing ?? [];
 
+      if (portfolio === "zerodha") setCustomStatus({ cards: Object.fromEntries(customToRun.map(item => [item.id, "queued"])) });
       setRunningPortfolio(portfolio);
       resetPortfolio(portfolio);
       activeExecutionRefsRef.current = [];
@@ -7158,6 +7186,10 @@ ${zerodhaExecutionMode === "direct_market"
           budget => { confirmedBudget = budget; });
         assertAutoRebalanceRunMetadata(runMetadata, portfolio === "zerodha" ? "india" : "indmoney_us");
         if (portfolio === "zerodha" && board && runtimeOwner) {
+          setCustomStatus({
+            sequence: runMetadata.auto_rebalance_sequence,
+            cards: Object.fromEntries(customToRun.map(item => [item.id, "queued"])),
+          });
           checkpoint ??= {
             owner: runtimeOwner.id, metadata: runMetadata, boardVersion: board.version,
             stages: STAGE_ORDER.filter(shouldRunCurrentStage), screens: assignedScreens, merge: mergeSelected,
@@ -7557,7 +7589,8 @@ ${zerodhaExecutionMode === "direct_market"
             const id = definition.id;
             delete chosen[id];
             const setStatus = (text:string) => {
-              if(isCurrentWorkflowOwner(runtimeOwner)) setCustomStatus(old=>({...old,[id]:text}));
+              if (isCurrentWorkflowOwner(runtimeOwner)) setCustomStatus(old => old.sequence === sequence
+                ? {...old, cards: {...old.cards, [id]: text}} : old);
             };
             try {
               if (!board || cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner)) return;
@@ -8188,7 +8221,10 @@ ${zerodhaExecutionMode === "direct_market"
 
         <TileRunSelection.Provider value={{checked,toggle,disabled:isBusy}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={section.portfolio==="zerodha"?indiaBoard:undefined}
           customTiles={section.portfolio==="zerodha" ? <CustomBoardTiles board={indiaBoard} issue={boardIssue} reload={reloadBoard}
-            client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary} status={customStatus}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
+            client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary}
+            sequence={displayedWorkflowSequence} active={showPauseKillControls || Boolean(savedActive)}
+            selected={id => isSectionRunning && customStatus.cards ? Object.hasOwn(customStatus.cards, id) : checked("card/" + id)}
+            status={(customStatus.sequence ?? null) === displayedWorkflowSequence ? customStatus.cards ?? {} : {}}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
           {STAGE_ORDER.map((stage) => (
             <WorkflowStageTile
               key={stage}
@@ -8234,9 +8270,11 @@ ${zerodhaExecutionMode === "direct_market"
                   : undefined
               }
               onPlaceOrderClick={
-                stage === "actionables" && !(section.portfolio === "zerodha" && finalStage.runStatus === "not started")
+                stage === "actionables"
                   ? section.portfolio === "zerodha"
-                    ? () => void openZerodhaBasketPreview(displayedWorkflowSequence ? {sequence:displayedWorkflowSequence, formula:scoreMatrixFormulaConfig} : undefined)
+                    ? () => void openZerodhaBasketPreview({
+                      selectedCards: indiaBoard?.enabled.filter(card => checked(isCard(card) ? card : "card/" + card)) ?? [],
+                    })
                     : () => void openIndmoneyBasketPreview(displayedWorkflowSequence ? {sequence:displayedWorkflowSequence, formula:scoreMatrixFormulaConfig} : undefined)
                   : undefined
               }

@@ -146,9 +146,12 @@ test('actual preparation callbacks clear prior display scope on reopen/failure a
   const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');
   const begin=source.indexOf(`  const open${cap}BasketPreview =`),endIndex=source.indexOf('\n  }, [',begin),body=source.slice(begin,endIndex);
   let final = null;
-  const requestedRuns = [];
-  const state={},pending=[],generation={current:0},bindings={...scorecardBasket,canonicalBasketInputs:JSON.stringify,verifyBasketRevision:async()=>{throw new Error("Unexpected saved revision");},useCallback:fn=>fn,[`${broker}Preparation`]:generation,scoreMatrixFormulaConfig:{},zerodhaBasketBuyThreshold:2.5,indmoneyBasketBuyThreshold:2.5,
-   fetchRebalanceStockFlowSource:()=>new Promise((resolve,reject)=>pending.push({resolve,reject})),scorecardApi:()=>({latestFinal:async()=>final}),apiService:{
+  const requestedRuns = [], requestedCards = [];
+  const state={},pending=[],generation={current:0},bindings={...scorecardBasket,canonicalBasketInputs:JSON.stringify,verifyBasketRevision:async()=>{throw new Error("Unexpected saved revision");},useCallback:fn=>fn,[`${broker}Preparation`]:generation,scoreMatrixFormulaConfig:{},indiaBoard:null,zerodhaBasketBuyThreshold:2.5,indmoneyBasketBuyThreshold:2.5,
+   fetchRebalanceStockFlowSource:()=>new Promise((resolve,reject)=>pending.push({resolve,reject})),scorecardApi:()=>({
+     latestFinal:async()=>final,latestBasket:async cards=>{requestedCards.push(cards);return final;}
+   }),apiService:{
+    zerodhaPortfolioOverview:async()=>({latest:{captured_at:end,holdings:[]}}),
     getRun:async id=>{
       requestedRuns.push(id);
       if (id === 99) throw new Error('Source run unavailable');
@@ -195,6 +198,19 @@ test('actual preparation callbacks clear prior display scope on reopen/failure a
   await openSaved();
   assert.deepEqual(requestedRuns,[51,99]);
   assert.match(state[`set${cap}BasketError`],/Source run unavailable/);
+  if (broker === 'zerodha') {
+    final = {...final,id:null,preview:true,source_sequences:{bottom:43}};
+    await prepare({selectedCards:['bottom']});
+    assert.deepEqual(requestedCards,[['bottom']]);
+    assert.deepEqual(requestedRuns,[51,99]);
+    assert.equal(state.setScoreRevision.finalRows.get(savedRow.listing),savedRow);
+    assert.equal(state.setVerifiedBasketFormula,null);
+    assert.deepEqual(state.setZerodhaBasketOrders,[]);
+    assert.match(state.setVerificationIssue,/bottom #43/);
+    final = null;
+    await prepare({selectedCards:['bottom']});
+    assert.match(state.setZerodhaBasketError,/No usable saved output/);
+  }
  }
 });
 

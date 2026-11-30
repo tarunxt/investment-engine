@@ -256,7 +256,7 @@ def methodology(card):
             "prompt": prompt.strip(), "columns": list(columns)}
 
 
-async def present(db, owner, board):
+async def present(db, owner, board, *, sequence=None):
     latest = {}
     extra = [key for key in board["enabled"] if key not in CARDS]
     if extra:
@@ -264,7 +264,10 @@ async def present(db, owner, board):
         card = stage.summary_json["card"].as_string()
         from sqlalchemy import func
         ids = select(func.max(stage.id)).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == "india",
-            storage.of_kind("attempt"), card.in_(extra)).group_by(card)
+            storage.of_kind("attempt"), card.in_(extra))
+        if sequence is not None:
+            ids = ids.where(Workflow.sequence == sequence)
+        ids = ids.group_by(card)
         rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.created_at, stage.updated_at, stage.summary_json["result"]["error"].as_string(), stage.summary_json["result"]["rows"]).join(Workflow).where(stage.id.in_(ids)))
         for key, i, seq, status, started, updated_at, error, saved in rows:
             entry = {"id": i, "sequence": seq, "status": status}
