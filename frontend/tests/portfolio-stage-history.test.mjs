@@ -206,7 +206,7 @@ test('run completeness reflects saved stages across both markets without changin
     const html = renderToStaticMarkup(React.createElement(PortfolioWorkflowHistoryCard, { group: partial, runs: [], onOpen() {} }));
     assert.match(html, /Finished with partial results/);
     assert.match(html, /Execution: completed/);
-    assert.match(html, /Partial output · cause unrecorded/);
+    assert.match(html, /Partial output · saved run has no diagnostic/);
     assert.deepEqual(full, before);
   }
 });
@@ -226,3 +226,4 @@ test('ledger preserves failed, queued, unavailable and unfinished evidence witho
   assert.doesNotMatch(html, /Show duration breakdown/);
   assert.deepEqual(item, before);
 });
+
