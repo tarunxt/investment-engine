@@ -234,3 +234,18 @@ def test_us_debt_includes_separately_reported_short_borrowings():
     assert bottom_facts({"facts": {"us-gaap": tags}}, cutoff)["leverage"] == .45
     tags["DebtCurrent"] = point(20)
     assert bottom_facts({"facts": {"us-gaap": tags}}, cutoff)["leverage"] == .45
+
+
+@pytest.mark.anyio
+async def test_bottom_fishing_us_library_and_method_share_the_local_market(audit_db, monkeypatch):
+    from app.domains.scorecards import board
+
+    monkeypatch.setenv("CREDX_US_SHARED_SCORECARDS", "bottom")
+    async with audit_db.sessions() as db:
+        settings = await board.read_board(db, 7, "indmoney_us")
+        catalogue = await board.present(db, 7, settings, portfolio="indmoney_us")
+    summary = next(item["summary"] for item in catalogue["catalog"] if item["id"] == "bottom")
+    us = board.methodology("bottom", "indmoney_us")
+    assert us["summary"] == summary and "eight factors" in summary
+    assert "SPY" in summary and "SEC" in summary and "NSE" not in summary
+    assert "ROCE" in us["prompt"] and "NSE" in board.methodology("bottom", "india")["summary"]
