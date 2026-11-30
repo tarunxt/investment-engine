@@ -225,7 +225,7 @@ async def progress(db, revision, workflow_id):
     if not row:
         return None
     w = row.summary_json
-    return {"output":w["current"],"root":w["root"],"phase":w["phase"],"next_at":w["next_at"],
+    return {"output":w["current"],"root":w["root"],"status":row.status,"phase":w["phase"],"next_at":w["next_at"],
             "error":w.get("error") or w.get("admission_error"),"listings":{
                 k:{**v,"next_retry":v["next_retry"] if v["attempts"]<MAX_PASSES and row.status!="failed" else None}
                 for k,v in w["gaps"].items()}}

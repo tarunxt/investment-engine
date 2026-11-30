@@ -4502,7 +4502,7 @@ export function RebalanceWorkflowSections({
   const {board:indiaBoard, issue:boardIssue, reload:reloadBoard,setBoard:setIndiaBoard} = useScorecardBoard(apiService);
   const {library:screenLibrary, error:screenLibraryIssue} = useScreenerLibrary(runtimeOwner);
   const [excludedExtras,setExcludedExtras] = useState<Record<WorkflowPortfolio,string[]>>({zerodha:[],indmoneyUs:[]});
-  const [customStatus,setCustomStatus] = useState<{sequence?: number; cards?: Record<string, string>}>({});
+  const [customStatus,setCustomStatus] = useState<{sequence?: number; cards?: Record<string, string>; screens?: Record<string, string>}>({});
   const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
   const { user: basketOwner } = useAuth();
   const basketSafety = useBasketSubmissionSafety(basketOwner?.id ?? null);
@@ -5939,13 +5939,16 @@ ${zerodhaExecutionMode === "direct_market"
   }, [loadLatestIdleStageInfo]);
 
   const technicalRecoveryActive=["scheduled","recovering"].includes(states.zerodha.technical.published?.technical_recovery?.state??"");
+  const pairRecovery = states.zerodha.pairwise.published?.recovery;
+  const pairRecoveryActive = Boolean(pairRecovery && (pairRecovery.status
+    ? activeExecution(pairRecovery.status) : pairRecovery.next_at > 0));
   useEffect(() => {
-    if (runningPortfolio || !latestIndiaWorkflow || (!technicalRecoveryActive&&!["pending", "queued", "processing", "running"].includes(latestIndiaWorkflow.status))) return;
+    if (runningPortfolio || !latestIndiaWorkflow || (!technicalRecoveryActive && !pairRecoveryActive && !activeExecution(latestIndiaWorkflow.status))) return;
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") void loadLatestIdleStageInfo().catch(() => {});
     }, 15000);
     return () => window.clearInterval(interval);
-  }, [runningPortfolio, latestIndiaWorkflow?.status, technicalRecoveryActive, loadLatestIdleStageInfo]);
+  }, [runningPortfolio, latestIndiaWorkflow?.status, technicalRecoveryActive, pairRecoveryActive, loadLatestIdleStageInfo]);
 
   useEffect(() => {
     if (runningPortfolio !== "zerodha") return;
@@ -7189,6 +7192,7 @@ ${zerodhaExecutionMode === "direct_market"
           setCustomStatus({
             sequence: runMetadata.auto_rebalance_sequence,
             cards: Object.fromEntries(customToRun.map(item => [item.id, "queued"])),
+            screens: Object.fromEntries(assignedScreens.map(id => [id, "queued"])),
           });
           checkpoint ??= {
             owner: runtimeOwner.id, metadata: runMetadata, boardVersion: board.version,
@@ -7427,10 +7431,18 @@ ${zerodhaExecutionMode === "direct_market"
             const runAssignedScreens = async () => {
               if (portfolio !== "zerodha") return;
               const url = screenerApi() + "/workflow/" + runMetadata.auto_rebalance_sequence;
+              const showScreens = (outputs: WorkflowScreens) => {
+                if (stopped()) return;
+                setCustomStatus(old => old.sequence === runMetadata.auto_rebalance_sequence ? {
+                  ...old, screens: Object.fromEntries(Object.entries(outputs).map(([id, output]) => [id, output.status])),
+                } : old);
+              };
               let outputs = await retryWorkflowRead(() => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens}), "Stage 2 screeners", stopped);
+              showScreens(outputs);
               while (Object.values(outputs).some(screen => ["queued", "running"].includes(screen.status))) {
                 await sleep(POLL_INTERVAL_MS);
                 outputs = await retryWorkflowRead(() => apiService.get<WorkflowScreens>(url), "Stage 2 results", stopped);
+                showScreens(outputs);
               }
               const failed = Object.entries(outputs).filter(([, screen]) => !["completed", "partial"].includes(screen.status));
               if (failed.length) throw new Error(failed.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
@@ -7566,7 +7578,8 @@ ${zerodhaExecutionMode === "direct_market"
                 result = await retryWorkflowRead(() => api.result(queued.id), card + " saved output", stopped,confirming);
               }
               chosen[card]=result.id;
-              await markCompleted(portfolio,card,{...(run?{...summarizeRun(run),...getRunProgress(run),lastRunId:run.id}:{totalLlms:0,completedLlms:0}),
+              await markCompleted(portfolio,card,{...(run?{...summarizeRun(run),...getRunProgress(run),lastRunId:run.id}:{
+                totalLlms:0,completedLlms:0,...(broker === "india" ? {runStatus:result.status === "completed" ? "completed" : "partial"} : {})}),
                 ...(result.status !== "completed" ? {partialNotice:`Scorecard ${result.status}. ${result.scored ?? 0} of ${source.manifest.stocks.length} listings have verified scores.`} : {}),
                 ...(card==="threats" && result.threat_counts ? {threatCounts:{...result.threat_counts,diagnostics:result.threat_diagnostics,status:result.status}} : {}),
                 recommendedStocks:result.scored ?? 0,evidenceCoverage:result.pair_counts ? `${result.pair_counts.judged}/${result.pair_counts.expected} pairs judged` : String(result.scored ?? 0)+"/"+source.manifest.stocks.length+" scored",
@@ -8012,6 +8025,32 @@ ${zerodhaExecutionMode === "direct_market"
       specificMode,
       selectedStages,
     );
+    const activeStages: {name: string; status: string}[] = savedActive
+      ? savedActive.stages.filter(row => activeExecution(row.status)).map(row => ({name:getStageTileLabel(row.stage),status:row.status}))
+      : STAGE_ORDER.flatMap(stage => {
+        const state = queuedStages.has(stage) ? "queued" : states[section.portfolio][stage].state;
+        return activeExecution(state) ? [{name:getStageTileLabel(stage),status:state}] : [];
+      });
+    const customActivity = section.portfolio === "zerodha" && isSectionRunning && customStatus.sequence === displayedWorkflowSequence ? [
+      ...Object.entries(customStatus.screens ?? {}).filter(([,status]) => activeExecution(status))
+        .map(([id,status]) => ({name:screenLibrary?.screeners.find(screen => screen.id === id)?.name ?? id,status})),
+      ...Object.entries(customStatus.cards ?? {}).filter(([,status]) => activeExecution(status))
+        .map(([id,status]) => ({name:indiaBoard ? cardLabel(indiaBoard,id) : id,status})),
+    ] : [];
+    const workflowWork = [...activeStages, ...customActivity];
+    const runningTiles = workflowWork.filter(({status}) => status === "running" || status === "processing").map(({name}) => name);
+    const queuedTiles = workflowWork.filter(({status}) => status !== "running" && status !== "processing").map(({name}) => name);
+    const technicalRecovery = states.zerodha.technical.published?.technical_recovery;
+    const backgroundWork = section.portfolio === "zerodha" ? [
+      ...(technicalRecoveryActive && states.zerodha.technical.workflowSequence === displayedWorkflowSequence ? [
+        technicalRecovery?.state === "recovering" ? "Technical Scan checking evidence" :
+          `Technical Scan evidence retry ${formatCompactStageTime(technicalRecovery?.next_retry)} IST`,
+      ] : []),
+      ...(pairRecoveryActive && pairRecovery && states.zerodha.pairwise.workflowSequence === displayedWorkflowSequence ? [
+        pairRecovery.phase === "judging" ? "Pairwise judging pairs" : pairRecovery.status === "processing" ? "Pairwise checking evidence" :
+          `Pairwise next check ${formatCompactStageTime(new Date(pairRecovery.next_at * 1000).toISOString())} IST`,
+      ] : []),
+    ] : [];
     const showQuotaLlmSwitchWarning = shouldShowQuotaLlmSwitchWarning(
       states[section.portfolio],
     );
@@ -8071,6 +8110,13 @@ ${zerodhaExecutionMode === "direct_market"
               Last/Current run{displayedWorkflowSequence !== null ? ` #${displayedWorkflowSequence}` : ""}:{" "}
               {formatCompactStageTime(lastRunByPortfolio[section.portfolio])}
             </p>
+            {section.portfolio === "zerodha" && (showPauseKillControls || savedActive || backgroundWork.length > 0) &&
+              <div role="status" aria-label="Workflow activity" className="mt-2 space-y-1 text-sm text-slate-700">
+                {runningTiles.length > 0 && <p><strong>Running</strong> · {runningTiles.join(", ")}</p>}
+                {queuedTiles.length > 0 && <p><strong>Queued</strong> · {queuedTiles.join(", ")}</p>}
+                {workflowWork.length === 0 && <p>{showPauseKillControls || savedActive ? "Waiting for workflow stage confirmation" : "No workflow stages running"}</p>}
+                {backgroundWork.length > 0 && <p><strong>Background work</strong> · {backgroundWork.join(" · ")}</p>}
+              </div>}
             <RunSideEffectPolicyNotice policy={
               isSectionRunning && activeAutoRebalanceMetadata[section.portfolio]?.notificationSuppressionConfirmed
                 ? { version: 1, mode: "analysis_only" }

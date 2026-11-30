@@ -4,10 +4,73 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.jobs.models import Job
-from app.domains.runs.models import Run, RunJob
+from app.domains.runs.models import AutoRebalanceWorkflowStage as Stage, Run, RunJob
 from app.domains.runs.run_identity import analysis_run_identity
 
 LLM_STAGES = ("threats", "swing", "rebalance", "technical", "pairwise")
+INDEPENDENT_EVIDENCE_STAGES = {"technical", "pairwise", "rebalance", "threats"}
+
+
+def evidence_only_status(attempt, stage, revision_id):
+    from app.domains.scorecards.storage import prefix
+
+    if stage not in INDEPENDENT_EVIDENCE_STAGES or type(revision_id) is not int or not attempt:
+        return None
+    data = attempt.summary_json or {}
+    result = data.get("result") or {}
+    if (not attempt.stage.startswith(prefix("attempt", revision_id)) or attempt.run_id is not None
+            or attempt.job_id is not None or data.get("card") != stage or data.get("revision_id") != revision_id
+            or result.get("id") != attempt.id or result.get("jobs") != 0 or result.get("status") != attempt.status):
+        return None
+    if attempt.status == "completed":
+        return "completed"
+    if attempt.status in {"partial", "unassessed"}:
+        return "partial"
+
+
+async def evidence_only_stage_status(db, workflow, stage, summary, run_id, job_id):
+    if workflow.portfolio != "india" or stage not in INDEPENDENT_EVIDENCE_STAGES or run_id or job_id:
+        return None
+    receipt = summary.get("final_inputs")
+    if not isinstance(receipt, dict) or type(receipt.get("attempt")) is not int:
+        return None
+    attempt = await db.scalar(select(Stage).where(Stage.id == receipt["attempt"], Stage.workflow_id == workflow.id))
+    return evidence_only_status(attempt, stage, receipt.get("stage2_revision"))
+
+
+async def evidence_only_final_attempts(db, workflows):
+    """Find the exact saved inputs of a terminal final for older workflow history."""
+    from app.domains.scorecards.storage import of_kind
+
+    captures = {}
+    for workflow in workflows:
+        actionables = next((row for row in workflow.stages if row.stage == "actionables"), None)
+        if actionables and actionables.status in {"completed", "partial"}:
+            capture = (actionables.summary_json or {}).get("frozen_final") or {}
+            final_id = capture.get("final_id")
+            if (capture.get("schema") == "independent-scorecards-v1" and capture.get("workflow_sequence") == workflow.sequence
+                    and type(final_id) is int):
+                captures[workflow.id] = final_id
+    if not captures:
+        return {}
+    finals = (await db.scalars(select(Stage).where(Stage.id.in_(captures.values()), of_kind("final")))).all()
+    sources = {}
+    for final in finals:
+        if captures.get(final.workflow_id) != final.id:
+            continue
+        result = (final.summary_json or {}).get("result") or {}
+        for card, attempt_id in (result.get("attempts") or {}).items():
+            if card in INDEPENDENT_EVIDENCE_STAGES and type(attempt_id) is int:
+                sources[(final.workflow_id, attempt_id)] = (card, result.get("revision_id"))
+    if not sources:
+        return {}
+    attempts = (await db.scalars(select(Stage).where(Stage.id.in_({i for _, i in sources}), of_kind("attempt")))).all()
+    verified = {}
+    for attempt in attempts:
+        card, revision = sources.get((attempt.workflow_id, attempt.id), (None, None))
+        if status := evidence_only_status(attempt, card, revision):
+            verified.setdefault(attempt.workflow_id, {})[card] = (attempt, status)
+    return verified
 
 
 def _status(record):
