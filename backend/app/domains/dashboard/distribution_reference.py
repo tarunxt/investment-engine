@@ -7,7 +7,7 @@ import json
 import math
 import os
 import re
-from datetime import date
+from datetime import date, timedelta
 from statistics import median
 from zipfile import BadZipFile, ZipFile
 from urllib.parse import quote
@@ -19,6 +19,12 @@ from app.domains.bottom_fishing import screen_ratios
 from app.domains.scorecards.research import download
 
 ERRORS = (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError, etree.LxmlError)
+NASDAQ_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Referer": "https://www.nasdaq.com/market-activity/stocks/screener",
+    "Origin": "https://www.nasdaq.com",
+    "Accept": "application/json,text/plain,*/*",
+}
 
 
 def number(value):
@@ -204,21 +210,31 @@ async def india_issuer(client, cache, symbol, today):
 
 
 async def us_directory(client, cache, today):
+    legacy = {}
+    for day in (today, today - timedelta(days=1)):
+        previous = await cache.get(f"distribution:nasdaq:1:{day}")
+        if previous:
+            for symbol, rows in json.loads(previous).items():
+                for row in rows:
+                    legacy.setdefault(row["venue"], []).append({**row, "symbol": symbol, "as_of": day.isoformat()})
+            break
+
     async def exchange_records(venue):
         key = f"distribution:nasdaq:2:{venue}"
         saved = json.loads(await cache.get(key) or "{}")
         if saved.get("as_of") == today.isoformat():
             return saved["rows"]
+        exchange = "NYSEAMERICAN" if venue == "amex" else venue.upper()
         url = f"https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=0&exchange={venue}&download=true"
         try:
-            payload = json.loads(await download(client, url, 12_000_000))["data"]
+            payload = json.loads(await download(client, url, 12_000_000, headers=NASDAQ_HEADERS, timeout=16))["data"]
             rows = payload["rows"]
             if not rows or len(rows) < int(payload.get("totalrecords") or 0):
                 raise ValueError("Incomplete exchange directory")
             records = [
                 {
                     "symbol": row["symbol"].strip().upper(),
-                    "venue": {"amex": "NYSEAMERICAN"}.get(venue, venue.upper()),
+                    "venue": exchange,
                     "industry": row.get("industry"),
                     "sector": row.get("sector"),
                     "cap": number(row.get("marketCap")),
@@ -228,6 +244,9 @@ async def us_directory(client, cache, today):
                 for row in rows if row.get("symbol")
             ]
         except ERRORS:
+            earlier = legacy.get(exchange, [])
+            if earlier and earlier[0]["as_of"] > saved.get("as_of", ""):
+                return earlier
             return saved.get("rows", [])
         await cache.set(key, json.dumps(dict(as_of=today.isoformat(), rows=records)), ex=86400 * 7)
         return records
