@@ -70,10 +70,19 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     const border = info ? stageTileBorder(info, "border border-slate-200") : "border border-slate-200";
     if (market === "us") {
       const stage = screenerHref(strategy, id, market);
-      const results = output && sequence ? stage + "?sequence=" + sequence : stage;
+      const results = sequence && (output || workflowActive) ? stage + "?sequence=" + sequence : stage;
+      const view = (name: string) => results + (results.includes("?") ? "&" : "?") + "view=" + name;
       return <article key={id} className={`mt-2 rounded-lg p-3 ${border} ${tone}`}>
         <WorkflowTileHeader tileId={"screen/" + id} title={card.name} status={info && <StageStatusIcon info={info}/>}
-          openStage={{href:results}} actions={[{label:"Run screener on its own",href:stage}]}/>
+          openStage={{href:results}} actions={[
+            {label:"Inputs",href:view("inputs")},
+            {label:results === stage ? "Live results" : "Saved output",href:results},
+            {label:"Stock Flow",href:view("stock-flow")},
+            {label:"History",href:view("history")},
+            {label:"Run screener on its own",href:stage},
+          ]}/>
+        {output && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output.market_as_of} runAt={output.last_run_at} count={output.count}/></dl>}
+        {output?.error && extraStatus?.[id] && <p role="alert" className="text-xs">{output.error}</p>}
         {detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
       </article>;
     }

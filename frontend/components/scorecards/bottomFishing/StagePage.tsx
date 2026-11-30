@@ -6,7 +6,8 @@ import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from
 import {apiPath,date,stageOutput,latestOutput,route,stages,titles,type Output,type Stage} from "./model";
 import {useBottomFishing} from "./useBottomFishing";
 import {History} from "./History";
-import {Status, scorecardPanel, scorecardHeader, scorecardPage, scorecardBreadcrumbs, scorecardTab} from "../ScorecardPresentation";
+import {Status, scorecardPanel, scorecardPage, scorecardTab} from "../ScorecardPresentation";
+import {StageHeader} from "./StageHeader";
 import {ManageColumns} from "./ManageColumns";
 import {Inputs} from "./Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./StageOutput";
@@ -41,19 +42,10 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
     return route+"/"+stage+(query.size?"?"+query:"");
   }
   return <div className={scorecardPage}>
-    <nav aria-label="Bottom Fishing breadcrumbs" className={scorecardBreadcrumbs}>
-      <Link href="/console/zerodha#india-workflow" className="text-indigo-700 underline">Zerodha workflow</Link>
-      <span aria-hidden="true">›</span>
-      {stage ? <><Link href={route} className="text-indigo-700 underline">Bottom Fishing</Link><span aria-hidden="true">›</span></> : null}
-      <span aria-current="page">{heading}</span>
-    </nav>
-    <header className={scorecardHeader+"border-indigo-200 bg-indigo-50 text-indigo-900"}>
-      <Link className="text-sm underline" href="/console/zerodha">Zerodha India</Link>
-      <h1 className="mt-1 text-2xl font-semibold">{heading}</h1>
-    </header>
-    {stage ? <nav aria-label="Bottom Fishing sections" className="flex flex-wrap gap-2">{tabs.map(([id,label])=>
-      <Link key={id} scroll={false} aria-current={id===currentView?"page":undefined} className={scorecardTab(id===currentView)} href={tabHref(id)}>{label}</Link>)}</nav>
-      : <nav aria-label="Bottom Fishing stages" className="flex flex-wrap gap-2">{stages.map((id,i)=><Link className={scorecardTab(false)} key={id} href={route+"/"+id}>{i+1} · {titles[id]}</Link>)}</nav>}
+    <StageHeader heading={heading} workflow={{label:"Zerodha workflow",href:"/console/zerodha#india-workflow"}}
+      home={{label:"Zerodha India",href:"/console/zerodha"}} parent={stage?{label:"Bottom Fishing",href:route}:undefined}
+      tabs={stage?tabs:undefined} currentView={currentView} tabHref={tabHref}/>
+    {!stage && <nav aria-label="Bottom Fishing stages" className="flex flex-wrap gap-2">{stages.map((id,i)=><Link className={scorecardTab(false)} key={id} href={route+"/"+id}>{i+1} · {titles[id]}</Link>)}</nav>}
     {(model.error||issue)&&<p className="rounded-xl bg-rose-50 p-4 text-rose-900" role="alert">{issue||model.error}</p>}
     {currentView==="columns"?<ManageColumns model={model}/> : stage&&(currentView==="history"||currentView==="scorecard-history") ? <History stage={stage} client={client} scorecards={currentView==="scorecard-history"}/> :
       !data||!output ? (!issue&&<p role="status" className="text-sm text-indigo-700">Loading saved output…</p>) :
