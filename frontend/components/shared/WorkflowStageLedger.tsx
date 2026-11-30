@@ -213,11 +213,10 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
             {item.onPlaceOrderClick && <WorkflowBasketButton ready={basketReady && !active} onClick={item.onPlaceOrderClick}>
               {item.placeOrderLabel ?? "Place Order"}
             </WorkflowBasketButton>}
-            {item.stage === "swing" && market === "zerodha" && <ScreenerLane strategy="og" sequence={workflowSequence}
+            {item.stage === "swing" && market && <ScreenerLane strategy="og" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}
               active={active || item.info.state === "running"}
               waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
                 ? item.info.state === "queued" ? "queued" : "idle" : undefined}/>}
-            {item.stage === "swing" && market === "indmoneyUs" && <ScreenerLane strategy="og" market="us"/>}
             {item.stage === "swing" && <div className="mt-4 rounded-lg border-t-2 border-indigo-300 bg-indigo-50 p-3 text-sm">
               <p className="mb-1 text-xs font-semibold text-indigo-700">Stage 2 output</p>
               {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], item.info.sourceRevision != null ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}

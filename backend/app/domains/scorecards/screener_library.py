@@ -11,7 +11,9 @@ from app.domains.bottom_fishing.query import FIELDS, compile_query
 from app.infrastructure.database.session import get_async_db
 
 router = APIRouter(prefix="/runs/scorecards/india/screeners", tags=["equity-screeners"])
+us_router = APIRouter(prefix="/runs/scorecards/indmoney_us/screeners", tags=["equity-screeners"])
 ACTION = "india.screener_library.v1"
+US_ACTION = "indmoney_us.screener_library.v1"
 BUILTINS = [
     dict(id="swing", name="Swing Scan", summary="Find Indian swing-trade contenders using the configured research models and prompts."),
     dict(id="bottom", name="Bottom Fishing Screen", summary="Screen NSE and BSE equities with your saved query and inspect the bottom-fishing discovery filters."),
@@ -47,6 +49,48 @@ class AddScreener(BaseModel):
         if bool(self.existing) == bool(self.definition):
             raise ValueError("Choose one existing screener or enter a new definition.")
         return self
+
+
+class AddUsScreener(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    strategy: Literal["og"]
+    version: int = Field(ge=0)
+    existing: Literal["swing", "bottom"]
+
+
+async def read_us_library(db, owner):
+    return await store.latest(db, owner, US_ACTION, {"assigned": {"og": ["swing"], "bfs": []}})
+
+
+def present_us(version, data):
+    from .us_bottom_screener import METHOD, SUMMARY
+
+    screeners = [
+        dict(id="swing", name="Swing Scan", summary="Find US swing-trade contenders with the configured research models and prompts."),
+        dict(id="bottom", name="Bottom Fishing Screener", summary=SUMMARY, methodology=METHOD),
+    ]
+    return dict(version=version, assigned=data["assigned"], screeners=screeners, fields=[])
+
+
+@us_router.get("")
+async def us_library(db=Depends(get_async_db), user=Depends(get_current_user)):
+    return present_us(*await read_us_library(db, user.id))
+
+
+@us_router.post("")
+async def add_us(body: AddUsScreener, db=Depends(get_async_db), user=Depends(get_current_user)):
+    await store.lock(db, user.id)
+    version, data = await read_us_library(db, user.id)
+    if version != body.version:
+        raise HTTPException(409, "Your screener library changed. Reload it and try again.")
+    if body.existing in data["assigned"]["og"]:
+        return present_us(version, data)
+    data["assigned"]["og"].append(body.existing)
+    record = store.append(db, user.id, US_ACTION, data)
+    await db.flush()
+    result = present_us(record.id, data)
+    await db.commit()
+    return result
 
 
 async def read_library(db, owner):

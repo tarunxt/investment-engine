@@ -18,7 +18,7 @@ from app.domains.bottom_fishing.worker import INDIA
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import configured_for
 from app.infrastructure.database.session import get_async_db
-from .screener_library import CustomId, read_library, router
+from .screener_library import CustomId, read_library, read_us_library, router, us_router
 
 log = logging.getLogger(__name__)
 PENDING, RUNNING, FINISHED = ("screeners.run." + name for name in ("pending", "running", "finished"))
@@ -58,6 +58,36 @@ def public_run(record):
 @router.get("/{key}/result")
 async def result(key: CustomId, db=Depends(get_async_db), user=Depends(get_current_user)):
     return public_run(await latest_run(db, user.id, key))
+
+
+@us_router.get("/bottom/result")
+async def us_result(sequence: int | None = None, db=Depends(get_async_db), user=Depends(get_current_user)):
+    if sequence is None:
+        return public_run(await latest_run(db, user.id, "us-bottom"))
+    from .workflow_screeners import workflow_id
+
+    key = await workflow_id(db, user.id, sequence, "indmoney_us")
+    record = await db.scalar(select(ActivityLog).where(
+        ActivityLog.user_id == user.id, ActivityLog.resource_id == key, ActivityLog.resource_type == "bottom",
+        ActivityLog.action.in_((PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id.desc()).limit(1))
+    return public_run(record)
+
+
+@us_router.post("/bottom/run", status_code=202)
+async def queue_us_bottom(request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    await store.lock(db, user.id)
+    _, library = await read_us_library(db, user.id)
+    if "bottom" not in library["assigned"]["og"]:
+        raise HTTPException(409, "Add Bottom Fishing to your IndMoney US board before running it.")
+    work = await latest_run(db, user.id, "us-bottom")
+    if not work or work.action == FINISHED:
+        work = ActivityLog(user_id=user.id, action=PENDING, resource_type="us-bottom",
+                           details=json.dumps({"status": "queued", "market": "us"}))
+        db.add(work)
+    response = public_run(work)
+    await db.commit()
+    request.app.state.screener_wake.set()
+    return response
 
 
 @router.post("/{key}/run", status_code=202)
@@ -112,36 +142,51 @@ async def claim(sessions):
         return job
 
 
+async def execute_india(sessions, owner, data):
+    async with sessions() as db:
+        username = await db.scalar(select(User.username).where(User.id == owner))
+    if not configured_for(owner, username):
+        raise ValueError("Market data is unavailable for this account.")
+    async with redis_client() as cache, httpx.AsyncClient(timeout=8) as client:
+        now = datetime.now(INDIA)
+        stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
+        settings = dict(screen_query=data["query"], latest_results=data["latest_results"])
+        if "bottom_settings" in data:
+            from app.domains.bottom_fishing.cloud_screen import scan
+            if not data["query"].strip():
+                raise ValueError("Save a Bottom Fishing screen query before running OGS.")
+            settings = store.Settings.model_validate(data["bottom_settings"]).model_dump()
+            async with sessions() as db:
+                _, export = await store.closing_input(db, owner, settings, stamp, calendar)
+                _, cloud = await store.latest(db, owner, store.LIVE, {})
+            state = await scan(client, cache, owner, {**settings, "closing_export": export},
+                               stamp, calendar, previous=cloud.get("state"), background_display=True, screen_only=True)
+            report = state["original_results"]
+            status = state["screen_status"]
+        else:
+            report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
+            status = "completed" if report["complete"] else "partial"
+    return dict(status=status, market_as_of=stamp.isoformat(),
+                report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error") if k in report})
+
+
+async def execute_us():
+    from .us_bottom_screener import discover
+
+    async with redis_client() as cache, httpx.AsyncClient(timeout=8, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+    }) as client:
+        return await discover(client, cache, datetime.now(timezone.utc))
+
+
 async def execute(sessions, record_id, owner, data):
     try:
-        async with sessions() as db:
-            username = await db.scalar(select(User.username).where(User.id == owner))
-        if not configured_for(owner, username):
-            raise ValueError("Market data is unavailable for this account.")
         if data["attempts"] > 2:
             raise ValueError("The scan was interrupted twice. Run it again.")
-        async with asyncio.timeout(240), redis_client() as cache, httpx.AsyncClient(timeout=8) as client:
-            now = datetime.now(INDIA)
-            stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
-            settings = dict(screen_query=data["query"], latest_results=data["latest_results"])
-            if "bottom_settings" in data:
-                from app.domains.bottom_fishing.cloud_screen import scan
-                if not data["query"].strip():
-                    raise ValueError("Save a Bottom Fishing screen query before running OGS.")
-                settings = store.Settings.model_validate(data["bottom_settings"]).model_dump()
-                async with sessions() as db:
-                    _, export = await store.closing_input(db, owner, settings, stamp, calendar)
-                    _, cloud = await store.latest(db, owner, store.LIVE, {})
-                state = await scan(client, cache, owner, {**settings, "closing_export": export},
-                                   stamp, calendar, previous=cloud.get("state"), background_display=True, screen_only=True)
-                report = state["original_results"]
-                status = state["screen_status"]
-            else:
-                report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
-                status = "completed" if report["complete"] else "partial"
-        output = dict(status=status, market_as_of=stamp.isoformat(),
-                      report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error") if k in report})
-        if status == "partial":
+        async with asyncio.timeout(240):
+            output = await (execute_us() if data.get("market") == "us" else execute_india(sessions, owner, data))
+        if output["status"] == "partial":
             output["error"] = screen_diagnostic(output)
     except Exception as exc:
         log.exception("Library screener run %s failed", record_id)

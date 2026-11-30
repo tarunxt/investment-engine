@@ -236,7 +236,7 @@ const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${dec
 
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
   sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false },
-  rebalanceStatus = "completed", bottom = false, skipBottom = false } = {}) {
+  rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus } = {}) {
   const created = [];
   const bottomStarts = [];
   const alerts = [];
@@ -247,6 +247,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const threatReads = [];
   const runReads = [];
   const consensusInputs = [];
+  const screenerRequests = [];
   const generatedSwing = swingResult ?? run();
   const generatedRebalance = run(60, [601, 602], 'rebalance');
   generatedRebalance.status = rebalanceStatus;
@@ -261,6 +262,10 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const targets = [{ provider: 'openai', model: 'same-model' }, { provider: 'openai', model: 'same-model' }];
   const noop = () => {};
   const apiService = {
+    post: async (path, body) => {
+      screenerRequests.push({path, body});
+      return {bottom: {status: screenStatus}};
+    },
     indmoneyVerifiedListings: async () => ({listings:[]}),
     getProviders: async () => [],
     indmoneyUsPortfolioOverview: async () => ({ latest: snapshot }),
@@ -289,6 +294,8 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
     usBoard:{version:bottom ? 8 : 0,enabled:bottom ? [...cards,"bottom"] : cards,custom:[],catalog:[],
       weights:bottom ? {rebalance:45,technical:20,threats:20,pairwise:5,bottom:10} : {rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
+    usScreenLibrary:{assigned:{og:screenStatus ? ["swing","bottom"] : ["swing"]}},
+    screenerApi:market=>"/screeners/"+market,
     boardApi:(_,broker)=>({read:async()=>bindings.usBoard,start:async(revision,card,sequence,version)=>{
       bottomStarts.push({broker,revision,card,sequence,version});return {id:81,run_id:null};
     }}),
@@ -344,7 +351,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets };
+  return { publications, results,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests };
 }
 
 test('invalid saved INDmoney snapshot fails sync before any paid stage is queued', async () => {
@@ -364,9 +371,21 @@ test('one Stage 2 publication feeds four independent jobs with the selected Swin
   assert.deepEqual(r.runReads,[]);
 });
 
+for (const screenStatus of ["completed", "failed"]) {
+  test(`US Stage 2 records the Bottom Fishing batch when discovery ${screenStatus}`, async () => {
+    const result = await executeWorkflow({screenStatus});
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"]}}]);
+    assert.equal(result.publications[0].workflow_screen_batch, true);
+    assert.deepEqual(result.publications[0].swing_job_ids.sort(), [501, 502, 503]);
+    assert.equal(result.results.length, 1);
+  });
+}
+
 test('INDmoney launches the selected Bottom Fishing scorecard against the same Stage 2 revision', async () => {
-  const run = await executeWorkflow({bottom:true});
+  const run = await executeWorkflow({bottom:true,screenStatus:"completed"});
   assert.deepEqual(run.errors, []);
+  assert.equal(run.publications[0].workflow_screen_batch, true);
   assert.deepEqual(run.bottomStarts, [{broker:"indmoney_us",revision:77,card:"bottom",sequence:100,version:8}]);
   assert.equal(run.results[0].bottom, 81);
   const unchecked = await executeWorkflow({bottom:true,skipBottom:true});

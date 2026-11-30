@@ -64,6 +64,46 @@ async def publish_with_screeners(db, owner, workflow, body):
     return await merge_dual_venues(manifest)
 
 
+async def publish_us_with_screeners(db, owner, workflow, body):
+    import json
+
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from app.domains.auth.models import ActivityLog
+    from .screener_runs import FINISHED, PENDING, RUNNING
+    from .workflow_screeners import BATCH
+
+    records = await db.scalars(select(ActivityLog).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id,
+        ActivityLog.action.in_((BATCH, PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id))
+    batch = None
+    result = None
+    for record in records:
+        if record.action == BATCH:
+            batch = json.loads(record.details)["screen_ids"]
+        elif record.resource_type == "bottom":
+            result = (record.id, json.loads(record.details))
+    if batch is None:
+        raise HTTPException(409, "IndMoney US Stage 2 screener selection has not been recorded.")
+    rows, refs, states = [], {}, {}
+    if "bottom" in batch:
+        if result is None or result[1]["status"] in ("queued", "running"):
+            raise HTTPException(409, "IndMoney US Stage 2 is waiting for Bottom Fishing results.")
+        run_id, output = result
+        states["bottom"] = {"id": run_id, "status": output["status"], "error": output.get("error")}
+        if output["status"] in ("completed", "partial"):
+            report = output["report"]
+            rows = report["rows"]
+            refs[f"bottom:{run_id}"] = {"jobs": [], "market_as_of": output["market_as_of"],
+                                      "total": report["total"], "source": report["source"]}
+        elif not body.swing_job_ids:
+            raise HTTPException(409, output.get("error") or "Bottom Fishing did not return usable results.")
+    manifest = await publish_manifest(db, owner, workflow, body, us_screener_rows=rows, us_screener_ref=next(iter(refs), None))
+    manifest.update(workflow_screen_batch=True, workflow_swing_id=body.workflow_swing_id,
+                    workflow_screener_runs=states, screener_runs=refs)
+    return manifest
+
+
 def project(manifest, card):
     plans = manifest.get("screener_inputs")
     if plans is None or card is None:

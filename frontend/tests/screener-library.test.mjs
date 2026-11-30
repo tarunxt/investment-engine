@@ -12,20 +12,25 @@ const mocks = {
   "@/services/api": `const key="custom-"+"a".repeat(32);
     const initial={version:0, fields:["Current price"], assigned:{og:["swing"],bfs:["bottom"]},
       screeners:[{id:"swing",name:"Swing Scan",summary:"Research"},{id:"bottom",name:"Bottom Fishing Screen",summary:"Query"}]};
-    const read=()=>JSON.parse(sessionStorage.board||JSON.stringify(initial));
+    const initialUs={version:0, fields:[], assigned:{og:["swing"],bfs:[]},
+      screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"}]};
+    const market=path=>path.includes("/indmoney_us/")?"us":"india";
+    const read=path=>JSON.parse(sessionStorage[market(path)+"board"]||JSON.stringify(market(path)==="us"?initialUs:initial));
+    const usReport={status:"completed",report:{total:1,unknown:0,universe_size:100,
+      rows:[{symbol:"USONE",exchange:"NASDAQ",name:"US Company",close:20,drawdown_percent:18.1}]}};
     function inputs(path) {
       const prefs=JSON.parse(sessionStorage.getItem(path)||"{}");
       return {version:1,groups:["swing","bottom"].map(id=>({id,name:id==="swing"?"Swing Scan":"Bottom Fishing Screen",
         automatic:!(id in prefs),selected:prefs[id]??[15],latest:[15],pinned_older:[],
         runs:[15,14,13,12,11].map(n=>({id:n,at:"2026-11-26T10:00:00Z",status:"completed",count:2}))}))};
     }
-    export const apiService={get:async path=>path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.endsWith("/result")?JSON.parse(sessionStorage.result||"null"):read(),
+    export const apiService={get:async path=>path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.includes("/result")?(path.includes("?sequence=")?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
-        if(path.endsWith("/run")) {sessionStorage.result=JSON.stringify({status:"partial",report:{total:1,unknown:2,universe_size:10,rows:[{symbol:"ONE",exchange:"NSE",name:"One Company"}]}});return {status:"queued"};}
-        const board=read();if(body.version!==board.version)throw Error("stale update");
+        if(path.endsWith("/run")) {sessionStorage[market(path)+"result"]=JSON.stringify(market(path)==="us"?usReport:{status:"partial",report:{total:1,unknown:2,universe_size:10,rows:[{symbol:"ONE",exchange:"NSE",name:"One Company"}]}});return {status:"queued"};}
+        const board=read(path);if(body.version!==board.version)throw Error("stale update");
         if(body.definition)board.screeners.push({id:key,...body.definition});
-        board.assigned[body.strategy].push(body.existing||key);board.version++;sessionStorage.board=JSON.stringify(board);return board;
+        board.assigned[body.strategy].push(body.existing||key);board.version++;sessionStorage[market(path)+"board"]=JSON.stringify(board);return board;
       }};`,
 };
 const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
@@ -46,12 +51,15 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  }
  import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
  setWorkflowOwner(7);
- const route="/console/zerodha/screener-library";
+ const market=location.pathname.startsWith("/console/indmoney-us")?"us":"india";
+ const route=(market==="us"?"/console/indmoney-us":"/console/zerodha")+"/screener-library";
  const screen=location.pathname.slice(route.length+1)||"explore";
- const strategy=new URLSearchParams(location.search).get("strategy")||"og";
+ const query=new URLSearchParams(location.search);
+ const strategy=query.get("strategy")||"og";
+ if(market==="us")window.screenStatus="completed";
  createRoot(document.querySelector("main")).render(location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.startsWith(route)
-   ? <ScreenerLibrary screen={screen} strategy={strategy}/>
-   : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
+   ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined}/>
+   : market==="us"? <ScreenerLane strategy="og" market="us" sequence={42}/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
  `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,write:false,plugins:[{
   name:"mock-api",setup(b) {
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/}, args=>({path:args.path,namespace:"fixture"}));
@@ -90,7 +98,7 @@ try {
   await page.getByRole("region",{name:"OG"}).getByRole("link",{name:/Liquid stocks/}).waitFor();
   assert.equal(await page.getByRole("region",{name:"BFS"}).getByRole("link",{name:/Liquid stocks/}).count(),0);
   const origin=new URL(page.url()).origin;
-  await page.evaluate(()=>{const board=JSON.parse(sessionStorage.board);board.assigned.og.push("bottom");sessionStorage.board=JSON.stringify(board);});
+  await page.evaluate(()=>{const board=JSON.parse(sessionStorage.indiaboard);board.assigned.og.push("bottom");sessionStorage.indiaboard=JSON.stringify(board);});
   await page.goto(origin+"/og-run");
   const lane=page.getByRole("heading",{name:"2 · Screeners"}).locator("..");
   const swingTile=lane.locator("article").filter({hasText:"Swing Scan"});
@@ -134,6 +142,21 @@ try {
   await page.goto(origin+"/inputs?card=rebalance");
   assert.equal(await group.getByRole("checkbox",{name:/Run #14/}).isChecked(),false);
   assert.equal(await group.getByRole("checkbox",{name:/Run #15/}).isChecked(),true);
+  await page.goto(origin+"/console/indmoney-us/screener-library");
+  const usScreener=page.getByRole("article").filter({hasText:"Bottom Fishing Screener"});
+  await usScreener.getByRole("button",{name:"Add Screener"}).click();
+  await usScreener.getByText("Added to IndMoney US").waitFor();
+  await usScreener.getByRole("link",{name:"Bottom Fishing Screener"}).click();
+  await page.getByRole("button",{name:"Run screener"}).click();
+  await page.getByRole("cell",{name:"NASDAQ:USONE"}).waitFor();
+  assert.equal(await page.getByRole("cell",{name:"18.10%"}).count(),1);
+  await page.getByRole("link",{name:"Back to IndMoney US · Stage 2"}).click();
+  await page.getByText("completed · 4 matches").waitFor();
+  await page.getByRole("link",{name:"Bottom Fishing Screener"}).click();
+  assert.match(page.url(),/bottom\?sequence=42$/);
+  await page.getByRole("cell",{name:"US Company"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Run screener"}).count(),0);
+  console.log("PASS IndMoney US assignment, standalone run, and saved workflow results.");
   console.log("PASS independent per-card choices across five screener runs and reload.");
   console.log("PASS both board entry points, built-ins, cross-assignment, custom creation, results and reload.");
 } finally { await browser?.close(); server.close(); }

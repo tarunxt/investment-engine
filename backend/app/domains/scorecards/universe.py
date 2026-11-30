@@ -29,7 +29,7 @@ def finite(value):
     return value if type(value) in (float, int) and math.isfinite(value) and value >= 0 else None
 
 
-async def publish_manifest(db, owner, workflow, body):
+async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us_screener_ref=None):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
     model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
@@ -59,6 +59,9 @@ async def publish_manifest(db, owner, workflow, body):
             raise HTTPException(422, f"Conflicting listing identity for {venue}:{symbol}")
         if not existing:
             registry.append(match)
+    if us_screener_rows:
+        listed = {row["instrument"] for row in registry}
+        registry.extend(row["identity"] for row in us_screener_rows if row["identity"]["instrument"] not in listed)
     listings, evidence, unresolved = {}, [], []
     def listing(venue, ticker, name, origin):
         venue, ticker = str(venue or "").strip().upper(), str(ticker or "").strip().upper()
@@ -115,6 +118,12 @@ async def publish_manifest(db, owner, workflow, body):
             original = dict(zip(block.headers, block.rows[observation.source.row-1]))
             evidence.append({"original_headers":list(block.headers),"original_row":original,"listing": row["listing"], "run_id": run.id, "job_id": job.id, "model": job.model,
                              "source_time": utc(job.updated_at).isoformat(), "row": {k: str(v) if v is not None else None for k,v in raw.items()}})
+    for match in us_screener_rows:
+        row = listing(match["exchange"], match["symbol"], match["name"], "bottom")
+        if row:
+            if row["origin"] == "holding":
+                row["origin"] = "both"
+            row["screener_runs"] = [us_screener_ref]
     aliases = {}
     if india:
         from .rebalance_identity import publication_aliases

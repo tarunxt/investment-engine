@@ -1,4 +1,4 @@
-"""Freeze and enqueue the non-model screeners installed for one India workflow."""
+"""Freeze and enqueue the non-model screeners installed for one workflow."""
 import json
 
 from .universe import utc
@@ -12,7 +12,7 @@ from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.infrastructure.database.session import get_async_db
-from .screener_library import ScreenerId, read_library, router
+from .screener_library import ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import FINISHED, PENDING, RUNNING, screen_diagnostic
 
 BATCH = "screeners.workflow.v1"
@@ -22,9 +22,9 @@ class ScreenSelection(BaseModel):
     screen_ids: list[ScreenerId] | None = None
 
 
-async def workflow_id(db, owner, sequence):
+async def workflow_id(db, owner, sequence, portfolio="india"):
     key = await db.scalar(select(AutoRebalanceWorkflow.id).where(
-        AutoRebalanceWorkflow.user_id == owner, AutoRebalanceWorkflow.portfolio == "india",
+        AutoRebalanceWorkflow.user_id == owner, AutoRebalanceWorkflow.portfolio == portfolio,
         AutoRebalanceWorkflow.sequence == sequence))
     if key is None:
         raise HTTPException(404, "Unknown OGS workflow.")
@@ -50,22 +50,39 @@ async def read_runs(sequence: int, db=Depends(get_async_db), user=Depends(get_cu
     return await outputs(db, user.id, await workflow_id(db, user.id, sequence))
 
 
+@us_router.get("/workflow/{sequence}")
+async def read_us_runs(sequence: int, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await outputs(db, user.id, await workflow_id(db, user.id, sequence, "indmoney_us"))
+
+
 @router.post("/workflow/{sequence}", status_code=202)
 async def start_runs(sequence: int, request: Request, db=Depends(get_async_db), user=Depends(get_current_user),
                      body: ScreenSelection | None = None):
+    return await start_workflow_runs(sequence, request, db, user, body, "india")
+
+
+@us_router.post("/workflow/{sequence}", status_code=202)
+async def start_us_runs(sequence: int, request: Request, db=Depends(get_async_db), user=Depends(get_current_user),
+                        body: ScreenSelection | None = None):
+    return await start_workflow_runs(sequence, request, db, user, body, "indmoney_us")
+
+
+async def start_workflow_runs(sequence, request, db, user, body, portfolio):
     await store.lock(db, user.id)
-    key = await workflow_id(db, user.id, sequence)
+    key = await workflow_id(db, user.id, sequence, portfolio)
     marker = await db.scalar(select(ActivityLog).where(ActivityLog.user_id == user.id,
         ActivityLog.resource_id == key, ActivityLog.action == BATCH))
     selected = set(body.screen_ids) if body and body.screen_ids is not None else None
     if not marker:
-        _, library = await read_library(db, user.id)
-        custom = {s["id"]: s for s in library["custom"]}
+        _, library = await (read_us_library if portfolio == "indmoney_us" else read_library)(db, user.id)
+        custom = {s["id"]: s for s in library.get("custom", [])}
         assigned = set(library["assigned"]["og"]) - {"swing"}
         if selected is not None and not selected <= assigned:
             raise HTTPException(409, "Screener selection changed. Refresh the board.")
         for screen in sorted(assigned if selected is None else selected):
-            if screen == "bottom":
+            if portfolio == "indmoney_us":
+                data = dict(market="us")
+            elif screen == "bottom":
                 _, settings = await store.latest(db, user.id, store.CONFIG, {})
                 data = dict(bottom_settings=settings, query=settings.get("screen_query", ""),
                             latest_results=settings.get("latest_results", False))

@@ -14,7 +14,7 @@ const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
 const field = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2";
 type Draft = Required<Pick<Screener, "name" | "summary" | "query" | "latest_results">>;
-type Props = { screen: string; strategy: Strategy; market?: "india" | "us" };
+type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number };
 
 export function ScreenerLibrary(props: Props) {
   const { user } = useAuth();
@@ -23,7 +23,7 @@ export function ScreenerLibrary(props: Props) {
   return <LibraryPage key={owner.generation} {...props} owner={owner}/>;
 }
 
-function LibraryPage({ screen, strategy, owner, market="india" }: Props & { owner: WorkflowOwner }) {
+function LibraryPage({ screen, strategy, owner, market="india", sequence }: Props & { owner: WorkflowOwner }) {
   const router = useRouter();
   const { library, setLibrary, client, error, reload } = useScreenerLibrary(owner, market);
   const [busy, setBusy] = useState(false);
@@ -31,13 +31,13 @@ function LibraryPage({ screen, strategy, owner, market="india" }: Props & { owne
   const [notice, setNotice] = useState("");
   const card = library?.screeners.find(item => item.id === screen);
   const boardName = market === "us" ? "IndMoney US" : strategies[strategy];
-  const back = market === "us" ? "/console/indmoney-us#us-workflow" : "/console/zerodha#" + (strategy === "bfs" ? "bfs-screeners" : "og-screeners");
+  const back = market === "us" ? "/console/indmoney-us#us-screeners" : "/console/zerodha#" + (strategy === "bfs" ? "bfs-screeners" : "og-screeners");
   async function save(change: { existing: string } | { definition: Draft }) {
     if (!library || busy) return;
     setBusy(true);
     setProblem(""); setNotice("");
     try {
-      const updated = await client.post<Library>(screenerApi(), { version: library.version, strategy, ...change });
+      const updated = await client.post<Library>(screenerApi(market), { version: library.version, strategy, ...change });
       setLibrary(updated);
       window.dispatchEvent(new Event("screener-library-changed"));
       if ("definition" in change) router.push(screenerHref(strategy, updated.assigned[strategy].at(-1)));
@@ -79,6 +79,7 @@ function LibraryPage({ screen, strategy, owner, market="india" }: Props & { owne
     {library && screen === "create" && <CreateForm fields={library.fields} boardName={boardName} busy={busy} onSave={definition => void save({ definition })}/>}
     {card && <section className="space-y-4 rounded-xl border bg-white p-5">
       <p className="text-slate-700">{card.summary}</p>
+      {card.methodology && <p className="text-sm text-slate-700">{card.methodology}</p>}
       {card.query && <div><h2 className="font-semibold">Screening query</h2>
         <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm">{card.query}</pre>
         {card.latest_results && <p className="mt-2 text-sm">Requires the latest completed quarter’s results.</p>}</div>}
@@ -86,6 +87,8 @@ function LibraryPage({ screen, strategy, owner, market="india" }: Props & { owne
         {nativeScreen(card.id, market) && <Link href={nativeScreen(card.id, market)!} className={button}>Open {card.name}</Link>}
       </div>
       {card.query && <ScreenerResults key={card.id} id={card.id} client={client}/>}
+      {market === "us" && card.id === "bottom" && library?.assigned.og.includes(card.id) &&
+        <ScreenerResults key={sequence ?? card.id} id={card.id} client={client} market={market} sequence={sequence}/>}
     </section>}
     {library && !card && screen !== "explore" && screen !== "create" && <p role="alert">This screener is unavailable in your account.</p>}
   </main>;
