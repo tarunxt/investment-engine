@@ -42,9 +42,9 @@ def market_holidays(year):
 
 
 @lru_cache(maxsize=128)
-def session_schedule(today):
+def session_schedule(today, lookback_days=45):
     schedule = []
-    for offset in range(45, -1, -1):
+    for offset in range(lookback_days, -1, -1):
         day = today - timedelta(days=offset)
         holidays, shortened = market_holidays(day.year)
         if day.weekday() < 5 and day not in holidays:

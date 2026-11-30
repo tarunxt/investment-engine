@@ -20,7 +20,9 @@ HEADERS = {
 
 
 def single_job_card(portfolio, card):
-    return portfolio == "india" and card in ("technical", "threats", "pairwise")
+    from .market_policy import shared_us
+    return (portfolio == "india" and card in ("technical", "threats", "pairwise")
+            or portfolio == "indmoney_us" and card in ("technical", "threats", "pairwise") and shared_us(card))
 
 
 def batches(stocks, card, *, pairs=None, portfolio=None):
@@ -122,7 +124,7 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
                          "and exposure_quote copied from that issuer document, showing the affected business, market or facility. "
                          "Explain the causal link. For a physical alert match the location. For CLEAR include clear_quote copied from the assigned source explicitly establishing zero exposure "
                          "for the whole category. An empty search is unknown.")
-        bundle.update(category_sources=matrix, sources={sid:research["sources"][sid] for sid in sorted(ids)})
+        bundle.update(category_sources=matrix, sources={sid:research.get("sources", {})[sid] for sid in sorted(ids)})
         template += "\n"+CONFIDENCE_CONTRACT+"\n"
         template += ("\nUse only the supplied frozen sources for the assigned categories. Cite source_id in each Evidence "
                      "JSON object. Source IDs point to documents and prices, never to an assumed exposure. Give each "

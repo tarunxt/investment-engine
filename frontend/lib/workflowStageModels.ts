@@ -14,7 +14,7 @@ export function defaultStageModelKeys(stage: ModelStage): string[] {
 
 export function usesSingleScorecardJob(stage: string, portfolio?: string | null) {
   return (portfolio === "zerodha" && (stage === "technical" || stage === "threats" || stage === "pairwise"))
-    || (portfolio === "indmoneyUs" && stage === "pairwise");
+    || (portfolio === "indmoneyUs" && (stage === "pairwise" || stage === "threats"));
 }
 
 export function resolveStageModelKeys(stage: ModelStage, saved: StageModelPreferences, portfolio?: string | null) {

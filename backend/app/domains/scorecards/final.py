@@ -39,7 +39,7 @@ def score_listing(key, market, tables, attempts, config):
                 score=data.get("legacy_score")
                 status="Complete" if score is not None else "Unassessed"
                 terms={"candles":score}
-        if factors and (card != "threats" or market != "india" or score is not None):
+        if factors and (card != "threats" or (market != "india" and attempts.get(card, {}).get("assessment_version") != 3) or score is not None):
             score,divisor=weighted(terms,factors)
             if divisor < sum(factors.values()):
                 status="Partial"

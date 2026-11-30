@@ -5900,6 +5900,10 @@ ${zerodhaExecutionMode === "direct_market"
         if(stage.workflowSequence && stage.workflowSequence!==sequence) continue;
         stage.published=output;
         if(card==="threats") {
+          if (portfolio === "indmoneyUs" && output.run_id != null) {
+            const run = await apiService.getRun(output.run_id).catch(() => null);
+            if (run?.id === output.run_id) Object.assign(stage, getRunProgress(run), { lastRunId: run.id });
+          }
           stage.threatCounts={diagnostics:output.threat_diagnostics,expected:output.expected,returned:output.threat_returned??0,scored:output.covered,complete:output.threat_complete??0,status:output.threat_status??"unassessed"};
         }
         stage.evidenceCoverage=`${output.covered}/${output.expected} ${card==="pairwise"?"pairs judged":"stocks scored"}`;
