@@ -1298,3 +1298,20 @@ test("Kite holding reader rejects a US snapshot passed through shared basket ren
     holdings:[{symbol:"ABC",quantity:2,current_value:100,invested_value:80}]};
   assert.equal(math.kiteHoldingQuantity(snapshot,"ABC","NASDAQ"),null);
 });
+
+test('dashboard snapshot guard compares naive UTC and Z API timestamps as the same instant', async () => {
+  for (const expected of ['2026-10-28T12:00:00', '2026-10-28T12:00:01']) {
+    const h=hooks(), updates=[];
+    const component=load('../app/console/dashboard/distributions/ActionAllocation.tsx',{
+      ...h.bindings,parseApiTimestamp:dateMath.parseApiTimestamp,
+      routeIndiaFinal:scorecardBasket.routeIndiaFinal,
+      scorecardApi:()=>({latestFinal:async()=>({id:1,rows:[],source_runs:{}})}),
+      apiService:{zerodhaPortfolioOverview:async()=>({latest:{captured_at:end,holdings:[]}})},
+    });
+    const props={market:'india',snapshotAt:expected,onChange:r=>updates.push(r)};
+    h.start();component.default(props);h.flush();await tick();
+    h.start();const view=component.default(props);
+    if(expected.endsWith('00'))assert.ok(view?.props.source,'Same UTC snapshot must load its allocation source');
+    else assert.match(updates.at(-1).error,/snapshot changed/);
+  }
+});

@@ -8,6 +8,7 @@ import { scorecardApi, type CardFinal, type FinalRow } from "@/lib/independentSc
 import { routeIndiaFinal } from "@/lib/scorecardBasket";
 import { isAnalysisRunForStage } from "@/lib/rebalanceRunIdentity";
 import { resolveUsIdentity, type VerifiedUsListing } from "@/lib/usSecurityIdentity";
+import { parseApiTimestamp } from "@/lib/datetime";
 import { apiService } from "@/services/api";
 import type { IndMoneyUsPortfolioSnapshotDetail, ZerodhaPortfolioSnapshotDetail } from "@/types/api";
 import type { Holding, Market } from "./model";
@@ -50,7 +51,7 @@ export default function ActionAllocation(props: Props) {
         india ? Promise.resolve({listings: []}) : apiService.indmoneyVerifiedListings(),
       ]);
       if (!overview.latest || india && !final) throw new Error("Saved order basket unavailable.");
-      if (overview.latest.captured_at !== snapshotAt) throw new Error("Broker snapshot changed. Refresh Board to reload.");
+      if (parseApiTimestamp(overview.latest.captured_at)?.getTime() !== parseApiTimestamp(snapshotAt)?.getTime()) throw new Error("Broker snapshot changed. Refresh Board to reload.");
       const snapshot = overview.latest;
       if (!final) {
         const [flow, helpers] = await Promise.all([
