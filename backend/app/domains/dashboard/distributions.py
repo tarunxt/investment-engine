@@ -6,6 +6,7 @@ import logging
 import math
 from datetime import timedelta, timezone, datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from redis.exceptions import RedisError
 from sqlalchemy import column, func, select, true
@@ -22,6 +23,7 @@ from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.scorecards import storage
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.upstox_quote_guard import redis_client
+from .distribution_cache import remembered
 
 Market = Literal["india", "us"]
 MODELS = {"india": ZerodhaPortfolioSnapshot, "us": IndMoneyUsPortfolioSnapshot}
@@ -41,8 +43,10 @@ def holdings(snapshot, market, owner):
         symbol = str(raw.get("tradingsymbol" if india else "symbol") or "").upper()
         venue, sep, ticker = symbol.partition(":")
         symbol = ticker if sep else venue
-        venue = raw.get("exchange") if india else venue if sep else "US"
-        if not india:
+        if india:
+            venue = str(raw.get("exchange") or (venue if sep else "")).strip().upper()
+        else:
+            venue = venue if sep else "US"
             (venue, _), _, _ = resolve_listing((venue, symbol), registry)
         listing = f"{venue or market.upper()}:{symbol}"
         quantity, avg = finite(raw.get("quantity")), finite(raw.get("average_price"))
@@ -208,10 +212,10 @@ async def market_history(db, model, owner, india):
 
 
 def cache_key(owner, market, snapshot_id, captured_at):
-    return f"distributions:v3:{owner}:{market}:{snapshot_id}:{captured_at}"
+    return f"distributions:v4:{owner}:{market}:{snapshot_id}:{captured_at}"
 
 
-async def evidence(owner, market, snapshot_id, captured_at):
+async def evidence(owner, market, snapshot_id, captured_at, rows):
     from .tasks import collect_distribution_evidence
 
     key = cache_key(owner, market, snapshot_id, captured_at)
@@ -221,6 +225,8 @@ async def evidence(owner, market, snapshot_id, captured_at):
             if raw:
                 data = json.loads(raw)
                 return data["facts"], data["state"], data["updated_at"]
+            zone = ZoneInfo("Asia/Kolkata" if market == "india" else "America/New_York")
+            facts = await remembered(cache, owner, market, rows, datetime.now(zone).date())
             if await cache.set(key + ":queued", "1", ex=240, nx=True):
                 try:
                     await asyncio.to_thread(
@@ -232,8 +238,8 @@ async def evidence(owner, market, snapshot_id, captured_at):
                 except Exception:
                     await cache.delete(key + ":queued")
                     log.exception("Could not queue dashboard classification")
-                    return {}, "unavailable", None
-            return {}, "pending", None
+                    return facts, "unavailable", None
+            return facts, "pending", None
     except (RedisError, OSError, ValueError, RuntimeError):
         log.warning("Dashboard classification cache unavailable")
         return {}, "unavailable", None
@@ -282,7 +288,7 @@ async def load_distribution(db, owner, market):
         and snap.parse_status == "parsed"
     )
     facts, state, updated_at = (
-        await evidence(owner, market, snap.id, snap.captured_at.isoformat())
+        await evidence(owner, market, snap.id, snap.captured_at.isoformat(), rows)
         if rows
         else ({}, "ready", None)
     )

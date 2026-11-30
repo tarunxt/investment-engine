@@ -4,6 +4,8 @@ export type Market = "india" | "us";
 export type Scope = Market | "combined";
 export type Basis = "cost" | "value";
 export type Style = "Doughnuts" | "100% bars" | "Tables";
+export const evidencePollInterval = 12_000;
+export const evidenceRefreshInterval = 10 * 60_000;
 export type Family = "cap" | "industry" | "valuation" | "technical" | "action";
 export type Facts = Partial<
   Record<
@@ -18,8 +20,11 @@ export type Facts = Partial<
     | "industry_asof"
     | "industry_source"
     | "valuation_asof"
+    | "valuation_period"
+    | "valuation_reason"
     | "valuation_source"
     | "technical_asof"
+    | "technical_reason"
     | "technical_source",
     string
   >
@@ -301,9 +306,10 @@ export function sourceDetail(
   if (family === "technical" && f.technical)
     return `${f.technical_source} · ${f.technical_asof} · close ${f.close?.toFixed(2)} · DMA 50 / 200 ${f.sma50?.toFixed(2)} / ${f.sma200?.toFixed(2)}`;
   if (family === "technical")
-    return "Verified 200-session daily price history unavailable";
+    return f.technical_reason ?? "Verified 200-session daily price history unavailable";
   if (family === "valuation" && f.valuation)
-    return `${f.metric} ${f.multiple?.toFixed(2)}× · peer median ${f.median?.toFixed(2)}× · ${f.peers} peers · ${f.valuation_asof} · ${f.valuation_source}`;
+    return `${f.metric} ${f.multiple?.toFixed(2)}× · peer median ${f.median?.toFixed(2)}× · ${f.peers} peers · ${f.valuation_asof} · ${f.valuation_source}${f.valuation_period ? ` · Filing period ended ${f.valuation_period}` : ""}`;
+  if (family === "valuation" && f.valuation_reason) return f.valuation_reason;
   if (family === "cap" && f.cap) return `${f.cap_source} · ${f.cap_asof}`;
   if (family === "industry" && f.industry)
     return `${f.source_industry} · ${f.industry_source} · ${f.industry_asof}`;

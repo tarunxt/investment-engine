@@ -5,6 +5,8 @@ import { URLs } from "@/lib/urls";
 import { AllocationChart } from "../../dashboard/distributions/AllocationChart";
 import {
   breakdown,
+  evidencePollInterval,
+  evidenceRefreshInterval,
   families,
   industries,
   ist,
@@ -47,7 +49,9 @@ export function BrokerDistributions({
         if (stopped) return;
         setResult(next);
         setFailed(false);
-        if (next.evidence_state === "pending") timer = setTimeout(read, 12000);
+        if (next.snapshot) {
+          timer = setTimeout(read, next.evidence_state === "pending" ? evidencePollInterval : evidenceRefreshInterval);
+        }
       } catch {
         if (!stopped) setFailed(true);
       }

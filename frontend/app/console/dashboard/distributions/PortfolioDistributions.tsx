@@ -10,6 +10,8 @@ import { AllocationChart } from "./AllocationChart";
 import { DistributionHistory } from "./DistributionHistory";
 import {
   breakdown,
+  evidencePollInterval,
+  evidenceRefreshInterval,
   families,
   industries,
   ist,
@@ -83,7 +85,10 @@ export default function PortfolioDistributions({
   ];
   useEffect(() => {
     let stopped = false;
-    const timers: ReturnType<typeof setTimeout>[] = [];
+    const timers = new Map<Market, ReturnType<typeof setTimeout>>();
+    function schedule(m: Market, delay: number, attempt = 0) {
+      timers.set(m, setTimeout(() => void read(m, attempt), delay));
+    }
     async function read(m: Market, attempt = 0) {
       try {
         const d = await apiService.get<Snapshot>(
@@ -93,19 +98,18 @@ export default function PortfolioDistributions({
         if (stopped) return;
         setData((prev) => ({ ...prev, [m]: d }));
         setFailed((prev) => prev.filter((k) => k !== m));
-        if (d.evidence_state === "pending")
-          timers.push(setTimeout(() => void read(m), 12000));
+        if (d.snapshot)
+          schedule(m, d.evidence_state === "pending" ? evidencePollInterval : evidenceRefreshInterval);
       } catch (err) {
         if (stopped) return;
         const transient =
           !(err instanceof APIError) || err.status >= 500 || err.status === 429;
         if (transient && attempt < 3) {
-          timers.push(
-            setTimeout(() => void read(m, attempt + 1), 3000 * 2 ** attempt),
-          );
+          schedule(m, 3000 * 2 ** attempt, attempt + 1);
           return;
         }
         setFailed((prev) => (prev.includes(m) ? prev : [...prev, m]));
+        if (transient) schedule(m, evidenceRefreshInterval);
       }
     }
     if (india) void read("india");
