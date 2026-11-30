@@ -65,6 +65,10 @@ async def sync_kite_portfolio(owner):
 
     task = await asyncio.to_thread(sync_portfolio_snapshot_task.delay, owner, "bottom_fishing")
     result = await asyncio.to_thread(task.get, timeout=300)
+    return kite_sync_result(result)
+
+
+def kite_sync_result(result):
     if result.get("status") != "completed":
         reason = result.get("reason", "sync failed")
         if reason in {"session_expired", "not_connected", "missing_token"}:
@@ -159,6 +163,21 @@ async def execute_review(sessions, owner, request_id):
 
     state = {}
     phase = "Kite portfolio sync"
+    async def persist_sync(updated):
+        async with sessions() as db:
+            await store.lock(db, owner)
+            record = await db.get(ActivityLog, request_id)
+            current = json.loads(record.details)
+            if current.get("token") != token:
+                raise RuntimeError("Review claim expired")
+            current.update(sync_task_id=updated["sync_task_id"], sync_queued_at=updated["sync_queued_at"])
+            record.details = json.dumps(current)
+            await db.commit()
+
+    async def sync_review():
+        from .sync_request import resume
+        return await resume(owner, job, persist_sync, datetime.now(INDIA))
+
     async def checkpoint(stage=None, *, finish=False, run_times=None, stage_output=None):
         async with sessions() as db:
             await store.lock(db, owner)
@@ -209,10 +228,10 @@ async def execute_review(sessions, owner, request_id):
                     state["kite_sync"] = result["kite_sync"]
                 await checkpoint(stage, run_times={stage:datetime.now(INDIA).isoformat()}, stage_output=(stage,result))
             async with asyncio.timeout(525):
-                await run_selected(sessions, owner, job, settings, portfolio, now, begin, save)
+                await run_selected(sessions, owner, job, settings, portfolio, now, begin, save, sync=sync_review)
             await checkpoint(finish=True)
             return
-        kite = job.get("kite_sync") or await sync_kite_portfolio(owner)
+        kite = job.get("kite_sync") or await sync_review()
         state["kite_sync"] = kite
         await checkpoint("screen", run_times={"sync": kite.get("captured_at")})
         phase = "market analysis"
@@ -259,6 +278,19 @@ async def execute_review(sessions, owner, request_id):
             if state["actionables"]["status"] == "partial":
                 state["status"] = "partial"
     except Exception as exc:
+        from .sync_request import SyncPending
+        if isinstance(exc, SyncPending):
+            async with sessions() as db:
+                await store.lock(db, owner)
+                record = await db.get(ActivityLog, request_id)
+                current = json.loads(record.details)
+                if current.get("token") == token:
+                    current.update(status="queued", attempts=max(0, current.get("attempts", 1)-1), error=None)
+                    current.pop("token", None)
+                    current.pop("lease_until", None)
+                    record.details = json.dumps(current)
+                    await db.commit()
+            return
         log.exception("Bottom Fishing review failed for request %s", request_id)
         if isinstance(exc, httpx.HTTPStatusError):
             reason = f"{exc.request.url.host} returned HTTP {exc.response.status_code}"
