@@ -110,7 +110,8 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
     async with AsyncSessionLocal() as db:
         attempt = await storage.lookup(db,owner,portfolio,"attempt",attempt_id)
         revision = await storage.lookup(db,owner,portfolio,"revision",revision_id,card="bottom")
-        if not attempt or not revision or attempt.result_json or attempt.data.get("lease") != lease:
+        if (not attempt or not revision or attempt.result_json or attempt.data.get("lease") != lease
+                or attempt.data.get("card") != "bottom" or attempt.data.get("revision_id") != revision_id):
             return
         settings = attempt.data["settings"]
         stocks = revision.manifest["stocks"]

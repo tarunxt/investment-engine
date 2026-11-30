@@ -6,7 +6,8 @@ from celery import Celery, Task
 from kombu.transport.redis import PrefixedStrictRedis
 
 from app.core.recovery import (
-    ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, PAPER_TASK, DISTRIBUTION_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
+    ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
+    DISTRIBUTION_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
     RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
     require_indmoney_analysis,
 )
@@ -315,7 +316,9 @@ def test_transport_prefix_keeps_legacy_reservations_outside_recovery(recovery):
         assert prefixed[1] not in legacy
     assert app.backend.get_key_for_task("fixture").startswith(TRANSPORT_PREFIX.encode())
     assert app.conf.task_create_missing_queues is False
-    assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, PAPER_TASK, DISTRIBUTION_TASK}
+    assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, US_BOTTOM_SCORECARD_TASK,
+                                         PAPER_TASK, DISTRIBUTION_TASK}
+    assert "app.domains.scorecards.tasks" in app.conf.imports
     assert app.conf.beat_schedule == {}
     assert app.conf.worker_enable_remote_control is False
 
@@ -456,6 +459,13 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/runs/scorecards/india/finals/271/place-orders", False),
     ("DELETE", "/runs/scorecards/india/finals/271/profile-preview", False),
     ("POST", "/runs/scorecards/india/board/refresh-orders", False),
+    ("POST", "/runs/scorecards/indmoney_us/board", True),
+    ("POST", "/runs/scorecards/indmoney_us/board/refresh", True),
+    ("POST", "/runs/scorecards/indmoney_us/finals/271/profile-preview", True),
+    ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/bottom/start", True),
+    ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/custom-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/start", False),
+    ("POST", "/runs/scorecards/indmoney_us/finals/271/place-orders", False),
+    ("POST", "/runs/scorecards/indmoney_us/board/refresh-orders", False),
     ("POST", "/unrecognized/new-financial-route", False),
 ])
 def test_http_boundary_prevents_handler_execution(recovery, method, path, allowed):
