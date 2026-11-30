@@ -75,7 +75,10 @@ assert.match(source, /zerodhaPlaceProtectedMarketOrdersSequenced/);
 assert.match(source, /selectedRows.*SELL|side === "SELL"/s);
 assert.match(source, /allowFractionalSellUnits\?: boolean/);
 assert.match(source, /allowFractionalUnits \? availableUnits : Math\.floor\(availableUnits\)/);
-assert.match(source, /buildZerodhaBasketPreviewOrders\(actionRows, technicalScans, null, \{ allowFractionalSellUnits: true \}\)/);
+assert.match(source, /<BasketDraftUnits fractional={tradingViewMarket === "us"}/);
+const usBasket = source.slice(source.indexOf("const openIndmoneyBasketPreview"), source.indexOf("const updateZerodhaBasketBuyThresholdDraft"));
+assert.match(usBasket, /indmoneyUsPortfolioSnapshot/);
+assert.doesNotMatch(usBasket, /postZerodhaKiteBasket|prepareZerodhaBasketOrdersForKite/);
 
 assert.match(source, /function hasActiveWorkflowStage\(/);
 assert.match(source, /\["queued", "running"\]\.includes\(states\[portfolio\]\[stage\]\.state\)/);

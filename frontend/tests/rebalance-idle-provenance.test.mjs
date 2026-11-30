@@ -23,7 +23,7 @@ async function hydrate({ runs = [], histories = [], initial, historyFailure, sna
   apiService.getAutoRebalanceHistory = async market => { await readBarrier; if (historyFailure) throw historyFailure; return { items: market === 'india' ? histories : [] }; };
   const context = {
     scorecardApi: () => ({ coverage: async () => ({ cards: {} }) }),
-    setIndiaHistoryReady: () => {}, setLatestIndiaWorkflow: () => {}, setSavedRunCosts: () => {}, setWorkflowHistoryError: onError, normalizeError: error => error.message,
+    setIndiaHistoryReady: () => {}, setLatestIndiaWorkflow: () => {}, setUsHistoryReady: () => {}, setLatestUsWorkflow: () => {}, setSavedRunCosts: () => {}, setWorkflowHistoryError: onError, normalizeError: error => error.message,
     runningPortfolio, isWorkflowExecutingRef: {current: executing},
     runtimeOwner: {}, isCurrentWorkflowOwner: () => true, savedStageReadGeneration: generation,
     apiService, fetchDashboardRecentFullRuns: async () => runs, useCallback: fn => fn, usdInrRate: 1,
