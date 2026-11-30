@@ -36,17 +36,17 @@ def _calendar_days(first, last):
     return [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
 
 
-def _buckets(instrument, days):
+def _buckets(key_prefix, days):
     buckets = defaultdict(list)
     for day in days:
-        buckets[f"upstox:candles:v1:{instrument}:{day[:4]}"].append(day)
+        buckets[f"{key_prefix}:{day[:4]}"].append(day)
     return buckets
 
 
-async def _read(cache, instrument, days, use_empty_days):
+async def _read(cache, key_prefix, days, use_empty_days):
     candles, empty_days = {}, set()
     cutoff = datetime.now(timezone.utc) - EMPTY_DAY_RECHECK
-    for key, dates in _buckets(instrument, days).items():
+    for key, dates in _buckets(key_prefix, days).items():
         values = await cache.hmget(key, dates)
         for day, raw in zip(dates, values, strict=True):
             if raw is None:
@@ -104,8 +104,8 @@ def _unpack(payload, first, last):
     return candles
 
 
-async def _write(cache, instrument, records):
-    for key, days in _buckets(instrument, records).items():
+async def _write(cache, key_prefix, records):
+    for key, days in _buckets(key_prefix, records).items():
         async with cache.pipeline(transaction=True) as pipe:
             pipe.hset(key, mapping={d: records[d] for d in days})
             pipe.expire(key, RETENTION)
@@ -132,8 +132,12 @@ async def daily_history(client, cache, guard, instrument, first, last, *,
     if not days:
         return History()
 
+    # Anonymous dashboard requests must not inherit data from the restricted token.
+    namespace = "upstox:public-candles" if guard is None else "upstox:candles"
+    key_prefix = f"{namespace}:v1:{instrument}"
+
     async def available():
-        saved, empty_days = await _read(cache, instrument, days, sessions is None)
+        saved, empty_days = await _read(cache, key_prefix, days, sessions is None)
         if require_volume:
             saved = {day: candle for day, candle in saved.items() if candle.values[5] is not None}
         return saved, set(known) | saved.keys() | (empty_days - verified_sessions)
@@ -142,7 +146,7 @@ async def daily_history(client, cache, guard, instrument, first, last, *,
     if all(day in covered for day in days):
         return History(saved)
 
-    lock = cache.lock(f"upstox:candles:v1:{instrument}:lock", timeout=120, blocking_timeout=2)
+    lock = cache.lock(f"{key_prefix}:lock", timeout=120, blocking_timeout=2)
     if not await lock.acquire():
         saved, covered = await available()
         return History(saved) if all(day in covered for day in days) else History(saved, "Upstox history fetch in progress")
@@ -175,7 +179,7 @@ async def daily_history(client, cache, guard, instrument, first, last, *,
                 # Leave trailing gaps open. The latest completed candle may still be arriving.
                 for day in _calendar_days(start, max(fetched)):
                     records.setdefault(day, json.dumps(received))
-            await _write(cache, instrument, records)
+            await _write(cache, key_prefix, records)
             saved.update({d: Candle(v, received, url) for d, v in fetched.items()
                           if (sessions is None or d in days) and (not require_volume or v[5] is not None)})
         return History(saved)

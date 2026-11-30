@@ -170,9 +170,12 @@ async def test_scorecard_history_uses_exchange_dates_and_saves_broker_receipts(m
         assert data["NSE:HAL"][0]["as_of"] == close[TUESDAY]
         assert calls == [f"/v3/historical-candle/{NSE}/days/1/{TUESDAY}/{TUESDAY}"]
         async with FakeRedis(server=server, decode_responses=True) as cache:
-            warm = await daily_history(client, cache, None, NSE, TUESDAY, TUESDAY, sessions=(TUESDAY,))
+            guard = upstox_quote_guard.QuoteGuard(cache, 1, "history", [])
+            warm = await daily_history(client, cache, guard, NSE, TUESDAY, TUESDAY, sessions=(TUESDAY,))
             assert warm.candles[TUESDAY].received_at == data["NSE:HAL"][0]["received_at"]
-        assert len(calls) == 1
+            assert len(calls) == 1
+            await daily_history(client, cache, None, NSE, TUESDAY, TUESDAY, sessions=(TUESDAY,))
+            assert len(calls) == 2
 
 
 @pytest.mark.asyncio
