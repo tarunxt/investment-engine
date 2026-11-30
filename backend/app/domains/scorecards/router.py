@@ -189,17 +189,17 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
 
 @router.get("/{portfolio}/methodology/{card}")
 async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom"], user:User=Depends(get_current_user)):
-    if card in board.excluded_profile_cards(portfolio):
-        raise HTTPException(404, "This scorecard has no verified US evidence source.")
     return board.methodology(card, portfolio)
 
 
-@router.post("/india/revisions/{revision_id}/custom/{card}/start")
+@router.post("/{portfolio}/revisions/{revision_id}/custom/{card}/start")
 async def start_custom(background:BackgroundTasks,revision_id:int,card:board.CustomKey | Literal["bottom"],body:custom.Launch,
-                       db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+                       db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),portfolio:Portfolio="india"):
     if card == "bottom":
         from . import bottom
-        return await bottom.start(db, user, revision_id, body, background)
+        return await bottom.start(db, user, revision_id, body, background, portfolio)
+    if portfolio != "india":
+        raise HTTPException(404, "This custom scorecard is unavailable for this portfolio")
     return await custom.start(db, user, revision_id, card, body)
 
 
@@ -965,14 +965,14 @@ class ProfilePreview(Request):
 async def profile_preview(final_id: int, body: ProfilePreview, db: AsyncSession = Depends(get_async_db),
                           user: User = Depends(get_current_user), portfolio:Portfolio="india"):
     from .investor_profiles import PRESETS, VERSION
+    current = await board.read_board(db, user.id, portfolio)
     weights = PRESETS.get(body.investor_profile)
     if weights is None:
-        current = await board.read_board(db, user.id, portfolio)
         weights = current.get("saved_profiles", {}).get(body.investor_profile)
     if weights is None:
         raise HTTPException(422, "Choose a listed investor profile")
     if portfolio == "indmoney_us":
-        weights = board.remaining_weights(weights, board.excluded_profile_cards(portfolio))
+        weights = board.remaining_weights(weights, current.get("removed", []))
     item = await owned(db, user.id, portfolio, "final", final_id)
     saved = item.result_json
     rev = await owned(db, user.id, portfolio, "revision", saved["revision_id"])
@@ -1010,7 +1010,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         if body.investor_profile:
             try:
                 current = await board.read_board(db, user.id, portfolio)
-                excluded = board.excluded_profile_cards(portfolio, current.get("removed", []))
+                excluded = current.get("removed", [])
                 check_profile(body.investor_profile, body.weights, current.get("saved_profiles"), excluded)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc

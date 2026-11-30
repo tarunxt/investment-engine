@@ -4584,7 +4584,9 @@ export function RebalanceWorkflowSections({
     useScorecardBoard(apiService, "indmoney_us", surface?.market !== "zerodha");
   const {library:screenLibrary, error:screenLibraryIssue} = useScreenerLibrary(runtimeOwner);
   const [excludedExtras,setExcludedExtras] = useState<Record<WorkflowPortfolio,string[]>>({zerodha:[],indmoneyUs:[]});
-  const [customStatus,setCustomStatus] = useState<{sequence?: number; cards?: Record<string, string>; screens?: Record<string, string>}>({});
+  const [customStatuses,setCustomStatuses] = useState<Partial<Record<WorkflowPortfolio, {
+    sequence: number; cards: Record<string, string>; screens: Record<string, string>;
+  }>>>({});
   const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
   const { user: basketOwner } = useAuth();
   const basketSafety = useBasketSubmissionSafety(basketOwner?.id ?? null);
@@ -7183,7 +7185,6 @@ ${zerodhaExecutionMode === "direct_market"
       }
       const swingTargets = targets.swing ?? [];
 
-      if (portfolio === "zerodha") setCustomStatus({ cards: Object.fromEntries(customToRun.map(item => [item.id, "queued"])) });
       setRunningPortfolio(portfolio, true);
       resetPortfolio(portfolio);
       execution.jobs = [];
@@ -7213,12 +7214,14 @@ ${zerodhaExecutionMode === "direct_market"
         runMetadata = resume?.metadata ?? await reserveAutoRebalanceRunMetadata(portfolio, suppressRunOutputs, maxCostInr, recovery?.sequence,
           budget => { confirmedBudget = budget; });
         assertAutoRebalanceRunMetadata(runMetadata, portfolio === "zerodha" ? "india" : "indmoney_us");
-        if (portfolio === "zerodha" && board && runtimeOwner) {
-          setCustomStatus({
+        setCustomStatuses(old => ({
+          ...old, [portfolio]: {
             sequence: runMetadata.auto_rebalance_sequence,
             cards: Object.fromEntries(customToRun.map(item => [item.id, "queued"])),
             screens: Object.fromEntries(assignedScreens.map(id => [id, "queued"])),
-          });
+          },
+        }));
+        if (portfolio === "zerodha" && board && runtimeOwner) {
           checkpoint ??= {
             owner: runtimeOwner.id, metadata: runMetadata, boardVersion: board.version,
             stages: STAGE_ORDER.filter(shouldRunCurrentStage), screens: assignedScreens, merge: mergeSelected,
@@ -7460,9 +7463,12 @@ ${zerodhaExecutionMode === "direct_market"
               const url = screenerApi() + "/workflow/" + runMetadata.auto_rebalance_sequence;
               const showScreens = (outputs: WorkflowScreens) => {
                 if (stopped()) return;
-                setCustomStatus(old => old.sequence === runMetadata.auto_rebalance_sequence ? {
-                  ...old, screens: Object.fromEntries(Object.entries(outputs).map(([id, output]) => [id, output.status])),
-                } : old);
+                setCustomStatuses(old => {
+                  const current = old[portfolio];
+                  if (current?.sequence !== runMetadata.auto_rebalance_sequence) return old;
+                  const screens = Object.fromEntries(Object.entries(outputs).map(([id, output]) => [id, output.status]));
+                  return {...old, [portfolio]: {...current, screens}};
+                });
               };
               let outputs = await retryWorkflowRead(() => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens}), "Stage 2 screeners", stopped);
               showScreens(outputs);
@@ -7629,13 +7635,16 @@ ${zerodhaExecutionMode === "direct_market"
             const id = definition.id;
             delete chosen[id];
             const setStatus = (text:string) => {
-              if (isCurrentWorkflowOwner(runtimeOwner)) setCustomStatus(old => old.sequence === sequence
-                ? {...old, cards: {...old.cards, [id]: text}} : old);
+              if (isCurrentWorkflowOwner(runtimeOwner)) setCustomStatuses(old => {
+                const current = old[portfolio];
+                if (current?.sequence !== sequence) return old;
+                return {...old, [portfolio]: {...current, cards: {...current.cards, [id]: text}}};
+              });
             };
             try {
               if (!board || execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
-              setStatus("Running");
-              const launch = () => boardApi(apiService).start(source.id,id,sequence,board.version);
+              setStatus("running");
+              const launch = () => boardApi(apiService,broker).start(source.id,id,sequence,board.version);
               const queued = await launch();
               let checkedAt = Date.now();
               const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
@@ -7653,7 +7662,7 @@ ${zerodhaExecutionMode === "direct_market"
             } catch(error) {setStatus(normalizeError(error));}
           };
           await Promise.allSettled([...cards.map(runCard),...customToRun.map(runCustom)]);
-          if (customToRun.length) reloadBoard();
+          if (customToRun.length) (broker === "india" ? reloadBoard : reloadUsBoard)();
           if (await stopIfRequested()) return;
           currentStage="actionables";
           if (shouldRunCurrentStage("actionables")) {
@@ -8050,6 +8059,8 @@ ${zerodhaExecutionMode === "direct_market"
       else navigateForStage(section.portfolio, stage);
     };
     const finalStage = states[section.portfolio].actionables;
+    const board = isUs ? usBoard : indiaBoard;
+    const customStatus = customStatuses[section.portfolio];
     const basketRevision = section.portfolio === "zerodha" ? scoreRevision : usRevision;
     const preparedOrders = section.portfolio === "zerodha" ? zerodhaBasketOrders : indmoneyAllocationUniverse;
     const basketReady = displayedWorkflowSequence !== null && finalStage.state === "completed" && !finalStage.error &&
@@ -8076,11 +8087,11 @@ ${zerodhaExecutionMode === "direct_market"
         const state = queuedStages.has(stage) ? "queued" : states[section.portfolio][stage].state;
         return activeExecution(state) ? [{name:getStageTileLabel(stage),status:state}] : [];
       });
-    const customActivity = section.portfolio === "zerodha" && isSectionRunning && customStatus.sequence === displayedWorkflowSequence ? [
-      ...Object.entries(customStatus.screens ?? {}).filter(([,status]) => activeExecution(status))
+    const customActivity = isSectionRunning && customStatus && customStatus.sequence === displayedWorkflowSequence ? [
+      ...Object.entries(customStatus.screens).filter(([,status]) => activeExecution(status))
         .map(([id,status]) => ({name:screenLibrary?.screeners.find(screen => screen.id === id)?.name ?? id,status})),
-      ...Object.entries(customStatus.cards ?? {}).filter(([,status]) => activeExecution(status))
-        .map(([id,status]) => ({name:indiaBoard ? cardLabel(indiaBoard,id) : id,status})),
+      ...Object.entries(customStatus.cards).filter(([,status]) => activeExecution(status))
+        .map(([id,status]) => ({name:board ? cardLabel(board,id) : id,status})),
     ] : [];
     const workflowWork = [...activeStages, ...customActivity];
     const runningTiles = workflowWork.filter(({status}) => status === "running" || status === "processing").map(({name}) => name);
@@ -8111,10 +8122,9 @@ ${zerodhaExecutionMode === "direct_market"
       if (STAGE_ORDER.includes(id as WorkflowStageKey)) { toggleStageSelection(section.portfolio,id as WorkflowStageKey); return; }
       setExcludedExtras(prev=>({...prev,[section.portfolio]:checked(id)?[...prev[section.portfolio],id]:prev[section.portfolio].filter(key=>key!==id)}));
     };
-    const board = isUs ? usBoard : indiaBoard;
     const tileIds = [...STAGE_ORDER.filter(stage=>!isCard(stage) || board?.enabled.includes(stage)),"merge",
-      ...(section.portfolio==="zerodha" ? [...(screenLibrary?.assigned.og ?? []).filter(id=>id!=="swing").map(id=>"screen/"+id),
-      ...(indiaBoard?.enabled ?? []).filter(id=>!isCard(id)).map(id=>"card/"+id)] : [])];
+      ...(section.portfolio==="zerodha" ? (screenLibrary?.assigned.og ?? []).filter(id=>id!=="swing").map(id=>"screen/"+id) : []),
+      ...(board?.enabled ?? []).filter(id=>!isCard(id)).map(id=>"card/"+id)];
     const runButton = (
       <Button
         type="button"
@@ -8314,11 +8324,12 @@ ${zerodhaExecutionMode === "direct_market"
         )}
 
         <TileRunSelection.Provider value={{checked,toggle,disabled:isBusy}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
-          customTiles={section.portfolio==="zerodha" ? <CustomBoardTiles board={indiaBoard} issue={boardIssue} reload={reloadBoard}
+          customTiles={<CustomBoardTiles board={board} market={isUs ? "indmoney_us" : "india"}
+            issue={isUs ? usBoardIssue : boardIssue} reload={isUs ? reloadUsBoard : reloadBoard}
             client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary}
             sequence={displayedWorkflowSequence} active={showPauseKillControls || Boolean(savedActive)}
-            selected={id => isSectionRunning && customStatus.cards ? Object.hasOwn(customStatus.cards, id) : checked("card/" + id)}
-            status={(customStatus.sequence ?? null) === displayedWorkflowSequence ? customStatus.cards ?? {} : {}}/> : null} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
+            selected={id => isSectionRunning && customStatus ? Object.hasOwn(customStatus.cards, id) : checked("card/" + id)}
+            status={customStatus?.sequence === displayedWorkflowSequence ? customStatus?.cards ?? {} : {}}/>} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
           {STAGE_ORDER.map((stage) => (
             <WorkflowStageTile
               key={stage}

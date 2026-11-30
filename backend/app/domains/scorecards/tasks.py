@@ -9,6 +9,24 @@ from app.infrastructure.messaging.celery_app import celery
 log=logging.getLogger(__name__)
 
 
+@celery.task(bind=True, max_retries=1, soft_time_limit=245, time_limit=260, acks_late=True)
+def run_us_bottom_scorecard(self, owner, attempt_id, revision_id, lease):
+    from app.infrastructure.database.session import async_engine
+    from .bottom import execute
+
+    async def run():
+        try:
+            await execute(owner, attempt_id, revision_id, lease, "indmoney_us")
+        finally:
+            await async_engine.dispose()
+
+    try:
+        asyncio.run(run())
+    except Exception as exc:
+        log.exception("US Bottom Fishing worker failed for output %s", attempt_id)
+        raise self.retry(exc=exc, countdown=10)
+
+
 async def _recover(owner, output_id):
     from app.infrastructure.database.session import AsyncSessionLocal, async_engine
     from . import storage, technical_queue

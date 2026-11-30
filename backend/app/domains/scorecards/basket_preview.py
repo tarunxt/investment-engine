@@ -120,7 +120,10 @@ async def us_basket_preview(db, owner, sequence):
     for row in documents:
         item = storage.Document(row)
         card = item.data["card"]
-        if card not in sources and any(r.get("score") is not None for r in (item.result_json or {}).get("rows", [])):
+        if card not in sources and any(
+            r.get("score") is not None or (card == "bottom" and r.get("setup_state") == "no_setup")
+            for r in (item.result_json or {}).get("rows", [])
+        ):
             sources[card] = item
     if not sources:
         return None
@@ -128,7 +131,8 @@ async def us_basket_preview(db, owner, sequence):
     final = await storage.latest_final(db, owner, "indmoney_us")
     previous = final.result_json.get("policy", {}) if final else {}
     weights = remaining_weights({card: saved_weights[card] for card in sources}, ())
-    config = policy({**dict.fromkeys(board.CARDS, 0), **weights}, previous.get("factors", {}), previous.get("actions"))
+    config = policy({**dict.fromkeys(board.CARDS, 0), **weights}, previous.get("factors", {}),
+                    previous.get("actions"), custom_cards=set(weights) - set(board.CARDS))
     config.update(formula_version=VERSION, investor_profile=current.get("investor_profile"))
     manifest = revision.manifest
     rows = calculate_final(manifest, {card: item.result_json for card, item in sources.items()}, config)

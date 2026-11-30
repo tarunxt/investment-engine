@@ -138,7 +138,7 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", scoreSupportedFactors: false,
     indiaBoard, usBoard:{version:0,enabled:cards,custom:[],catalog:[],weights:{rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}},
     usBoardIssue:"", reloadUsBoard:()=>{}, boardIssue:"", reloadBoard:()=>{}, screenLibrary:{assigned:{og:["swing",...extraScreens]}},screenLibraryIssue:"",
-    excludedExtras:{zerodha:excluded ?? (selection.includes("swing")?[]:["merge"]),indmoneyUs:selection.includes("swing")?[]:["merge"]}, setCustomStatus:()=>{},
+    excludedExtras:{zerodha:excluded ?? (selection.includes("swing")?[]:["merge"]),indmoneyUs:selection.includes("swing")?[]:["merge"]}, setCustomStatuses:()=>{},
     boardApi:(_,market)=>({read:async()=>market==="indmoney_us"?bindings.usBoard:indiaBoard,start:async(revision,card,sequence)=>scorecards.start(revision,card,{sequence})}),
     additionalBoardCards:boardExports.additionalBoardCards,
     boardWeights:b=>({rebalance:0,technical:0,threats:0,pairwise:0,...b.weights}),
@@ -423,7 +423,7 @@ test("workflow card retains pending status and omits the failed-history banner",
     : { state: "completed" }]));
   for (const status of ["pending", "failed"]) {
     const bindings = {
-      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatus:{},excludedExtras:{zerodha:[]},screenLibrary:{assigned:{og:["swing"]}}, TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
+      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatuses:{},excludedExtras:{zerodha:[]},screenLibrary:{assigned:{og:["swing"]}}, TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, RunSideEffectPolicyNotice: () => null,
