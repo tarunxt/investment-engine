@@ -40,7 +40,7 @@ const snapshotExports = {};
 new Function("exports", "require", compile(readFileSync(new URL("../lib/indmoneySnapshotSource.ts", import.meta.url), "utf8")))(snapshotExports, () => holdingsExports);
 const { readIndmoneySnapshotSource } = snapshotExports;
 const holdingsSnapshot = {
-  id: 7001, parse_status: "parsed", reported_holdings_count: 1, captured_at: "2025-01-15T12:00:00Z",
+  id: 7001, parse_status: "parsed", holdings_count: 1, reported_holdings_count: 1, captured_at: "2025-01-15T12:00:00Z",
   holdings: [{ symbol: "ABC", quantity: 0.125 }],
 };
 const swingExports = {};
@@ -537,6 +537,23 @@ test("IndMoney pauses after sync and resumes the same workflow before launching 
   await workflow;
   assert.equal(h.durable.get("indmoney_us:42:swing")?.status, "completed");
   assert.equal(h.modelCalls.length, 1);
+});
+
+test("INDmoney workflow displays and records all synced holdings from pasted and saved snapshots", async () => {
+  const snapshot = {
+    ...holdingsSnapshot,
+    holdings_count: 18,
+    reported_holdings_count: 18,
+    holdings: Array.from({ length: 18 }, (_, index) => ({ symbol: `TEST${index}`, quantity: 0.125 })),
+  };
+  for (const [payload, saved] of [[{ raw_text: "synthetic holdings" }, undefined], [undefined, snapshot], [undefined, undefined]]) {
+    const h = harness({ snapshot, selection: ["sync"] });
+    await h.runWorkflow("indmoneyUs", payload, saved);
+    assert.equal(h.view.states.indmoneyUs.sync.portfolioStockCount, 18);
+    assert.equal(h.view.states.indmoneyUs.sync.completedAt, snapshot.captured_at);
+    assert.equal(h.durable.get("indmoney_us:42:sync").summary.portfolio_stock_count, 18);
+    assert.equal(h.modelCalls.length, 0);
+  }
 });
 
 test("INDmoney's real holdings guard blocks invalid pasted and saved snapshots before models or a completed sync audit", async () => {
