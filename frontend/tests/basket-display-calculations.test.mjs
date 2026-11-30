@@ -1291,3 +1291,10 @@ test('malformed legacy INDmoney holdings return unavailable without crashing the
   assert.equal(math.indmoneyHolding({...snapshot,holdings:[{symbol:'ABC',quantity:2,current_value:100,invested_value:80}]},
     'ABC','NASDAQ',[{exchange:'NASDAQ'}]),null);
 });
+
+
+test("Kite holding reader rejects a US snapshot passed through shared basket rendering", () => {
+  const snapshot = {captured_at:end,holdings_count:1,
+    holdings:[{symbol:"ABC",quantity:2,current_value:100,invested_value:80}]};
+  assert.equal(math.kiteHoldingQuantity(snapshot,"ABC","NASDAQ"),null);
+});

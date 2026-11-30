@@ -169,6 +169,8 @@ export function displaySizingPrice(quoted: number | null | undefined, limit: num
 
 export function kiteHoldingQuantity(snapshot: { holdings: { exchange: string; tradingsymbol: string; quantity: number | null; t1_quantity: number | null }[]; holdings_count: number; captured_at: string } | null, symbol: string, exchange: string) {
   if (!snapshot || !Array.isArray(snapshot.holdings) || snapshot.holdings_count !== snapshot.holdings.length || !Number.isFinite(Date.parse(snapshot.captured_at))) return null;
+  if (typeof symbol !== "string" || typeof exchange !== "string" ||
+      snapshot.holdings.some(row => typeof row?.tradingsymbol !== "string" || typeof row.exchange !== "string")) return null;
   const matches = snapshot.holdings.filter(row => stockIdentity(row.tradingsymbol.trim(), row.exchange.trim()) === stockIdentity(symbol.trim(), exchange.trim()));
   let quantity = 0;
   for (const row of matches) {
