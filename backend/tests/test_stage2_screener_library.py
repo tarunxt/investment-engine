@@ -67,7 +67,9 @@ async def test_scan_queue_deduplicates_claims_and_reports_partial_matches_only_t
     assert scanned.await_args.args[3] == {"screen_query": DEFINITION["query"], "latest_results": False}
     async with audit_db.sessions() as db:
         assert (await runs.result(key, db, OWNER))["report"]["total"] == 1
-        assert (await runs.result(key, db, OWNER))["status"] == "partial"
+        saved = await runs.result(key, db, OWNER)
+        assert saved["status"] == "partial"
+        assert "3 listings have missing query inputs" in saved["error"]
         assert await runs.result(key, db, OTHER) is None
         assert await runs.claim(audit_db.sessions) is None
 

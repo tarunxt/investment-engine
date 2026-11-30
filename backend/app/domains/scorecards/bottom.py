@@ -1,6 +1,8 @@
 """Run the native Bottom Fishing scorecard against a strategy's frozen listing set."""
 from datetime import datetime
 import os
+import logging
+from collections import Counter
 import time
 from uuid import uuid4
 
@@ -96,7 +98,12 @@ async def execute(owner, attempt_id, revision_id, lease):
         native = {"mode":"OG Strategy", "settings":settings,
                   "state":{k:state[k] for k in ("rows","scored_at","market_as_of","score_status") if k in state}}
         result = {"native_output":native, "rows":rows, "scored":scored, "as_of":state["market_as_of"]}
+        if scored < len(rows):
+            reasons = Counter(row["output"]["Reason"] for row in rows if row["score"] is None)
+            result["error"] = "; ".join(f"{reason} ({count} listings)" for reason, count in sorted(reasons.items()))
+
     except Exception as exc:
+        logging.getLogger(__name__).exception("Bottom Fishing scorecard %s failed", attempt_id)
         status = "failed"
         result = {"rows":[], "scored":0, "error":f"Bottom Fishing market evidence could not be prepared ({type(exc).__name__})."}
     async with AsyncSessionLocal() as db:

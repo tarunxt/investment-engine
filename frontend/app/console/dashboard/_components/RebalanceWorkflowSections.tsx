@@ -25,7 +25,6 @@ import { IndMoneySnapshotDialog } from "./IndMoneySnapshotDialog";
 import { readIndmoneySnapshotSource } from "@/lib/indmoneySnapshotSource";
 
 import { AnalysisOnlyRunControl, RunSideEffectPolicyNotice } from "@/components/shared/AnalysisOnlyRunControl";
-import { RunSpendLimitNotice } from "@/components/shared/RunSpendLimitNotice";
 
 import { WorkflowStageLedger, WorkflowStageLedgerViews, type WorkflowLedgerView } from "@/components/shared/WorkflowStageLedger";
 import { WorkflowRunBoundary } from "@/app/console/automated-rebalance/_components/WorkflowRunBoundary";
@@ -4482,10 +4481,10 @@ export function RebalanceWorkflowSections({
   const [preparingSwing, setPreparingSwing] = useState(false);
   const [recoveryIssue, setRecoveryIssue] = useState("");
   const [sourceSelections,setSourceSelections] = useState<Partial<Record<WorkflowPortfolio,number>>>({});
-  const [scoreSupportedFactors,setScoreSupportedFactors] = useState(true);
-  const [pairSchedule,setPairSchedule] = useState<"balanced"|"full">("balanced");
-  const [pairPlanningBudget,setPairPlanningBudget] = useState("");
-  const [runSpendLimit, setRunSpendLimit] = useState("");
+  const [scoreSupportedFactors] = useState(true);
+  const [pairSchedule] = useState<"balanced"|"full">("balanced");
+  const [pairPlanningBudget] = useState("");
+  const [runSpendLimit] = useState("");
   const [cardPolicies,setCardPolicies] = useState<Partial<Record<WorkflowPortfolio,CardPolicy>>>({});
   const [preflightPortfolio, setPreflightPortfolio] = useState<WorkflowPortfolio | null>(null);
   const [preflightErrors, setPreflightErrors] = useState<Partial<Record<WorkflowPortfolio, string[]>>>({});
@@ -8052,35 +8051,12 @@ ${zerodhaExecutionMode === "direct_market"
                 <ZerodhaRunGate getStatus={getBrokerStatus} connect={connectBroker} disabled={isBusy}>{runButton}</ZerodhaRunGate>
               ) : runButton}
             </div>
-            {(!surface || section.portfolio === "zerodha") && <AnalysisOnlyRunControl checked={analysisOnlyRuns[section.portfolio]} disabled={isBusy}
+            {section.portfolio !== "zerodha" && !surface && <AnalysisOnlyRunControl checked={analysisOnlyRuns[section.portfolio]} disabled={isBusy}
               onChange={checked => setAnalysisOnlyRuns(current => ({ ...current, [section.portfolio]: checked }))} />}
 
           </div>
         </div>
 
-        {section.portfolio === "zerodha" && <div className="mt-3 space-y-1">
-          <label className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
-            Total model spending limit (₹)
-            <input type="text" inputMode="decimal" value={runSpendLimit} disabled={isBusy}
-              className="w-28 rounded border bg-white px-2 py-1" placeholder="Optional"
-              aria-describedby="zerodha-run-budget-help" onChange={event => setRunSpendLimit(event.target.value)} />
-          </label>
-          <p id="zerodha-run-budget-help" className="text-xs text-slate-600">
-            Covers all stages and retries. Enter 0 for free work only. A blank limit on a new run allows uncapped model spend.
-          </p>
-          <RunSpendLimitNotice budget={latestIndiaWorkflow?.sequence === displayedWorkflowSequence
-            ? latestIndiaWorkflow
-            : isSectionRunning ? activeAutoRebalanceMetadata.zerodha?.confirmedBudget : null} />
-        </div>}
-        {section.portfolio === "zerodha" && <details className="mt-2 text-sm">
-          <summary className="cursor-pointer">Scorecard run settings</summary>
-          <fieldset disabled={isBusy} className="mt-2 space-y-2">
-            <label className="block"><input type="checkbox" checked={scoreSupportedFactors} onChange={e=>setScoreSupportedFactors(e.target.checked)} /> Score available Rebalance factors when a filing or price history is missing</label>
-            <label className="block">Pairwise schedule <select value={pairSchedule} onChange={e=>setPairSchedule(e.target.value as "balanced"|"full")}><option value="balanced">Balanced · up to 8 opponents per listing</option><option value="full">Full round robin</option></select></label>
-            <label className="block">Pairwise budget for early judgments (₹) <input className="w-24 rounded border p-1" type="number" min="0.01" max="100000" step="0.01" value={pairPlanningBudget} onChange={e=>setPairPlanningBudget(e.target.value)} /></label>
-            <p>Ready pairs can be judged while other listings recover. Enter an optional planning budget to limit the estimated cost. The total run spending limit applies to every request.</p>
-          </fieldset>
-        </details>}
         {preflightPortfolio === section.portfolio && <p role="status" className="mt-4 text-sm text-blue-800">Checking configuration, stage dependencies and saved inputs before starting…</p>}
         {Boolean(preflightErrors[section.portfolio]?.length) && (
           <div role="alert" className="my-4 rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-950">

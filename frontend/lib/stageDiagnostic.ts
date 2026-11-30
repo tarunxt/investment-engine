@@ -71,7 +71,7 @@ export function stageDiagnostic(info: StageInfo, outcome: Outcome): Cause | null
     // A surviving output may coexist with an individual provider failure.
     return cause(failed ? "failure" : family === "failure" ? "validation" : family, icon, label);
   }
-  if (failed) return cause("failure", "×", "Execution failed");
+  if (failed) return cause("failure", "×", message.trim().split("\n")[0] || "Execution failed · diagnostic unavailable");
   if (info.threatCounts) {
     const t = info.threatCounts;
     if (t.diagnostics?.confidence_rejected && t.diagnostics.scoreable >= t.expected) return cause("validation", "⌕", "Assessment rejected");
@@ -84,5 +84,6 @@ export function stageDiagnostic(info: StageInfo, outcome: Outcome): Cause | null
     return cause("validation", "◐", p.errors ? "Verdicts rejected" : "Awaiting judgments");
   }
   if ((info.failedLlms ?? 0) > 0) return cause("validation", "◐", "Batch coverage partial");
-  return cause("neutral", "ⓘ", outcome === "unassessed" ? "Unassessed · cause unrecorded" : "Partial output · cause unrecorded");
+  if (message.trim()) return cause(failed ? "failure" : "evidence", "ⓘ", message.trim().split("\n")[0]);
+  return cause("neutral", "ⓘ", outcome === "unassessed" ? "Unassessed · saved run has no diagnostic" : "Partial output · saved run has no diagnostic");
 }

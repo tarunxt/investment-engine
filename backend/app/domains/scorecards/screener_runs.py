@@ -121,7 +121,12 @@ async def execute(sessions, record_id, owner, data):
                 report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
                 status = "completed" if report["complete"] else "partial"
         output = dict(status=status, market_as_of=stamp.isoformat(),
-                      report={k: report[k] for k in ("rows", "total", "universe_size", "unknown")})
+                      report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "discovery_undecided", "error") if k in report})
+        if status == "partial":
+            output["error"] = report.get("error") or (
+                f"Screen coverage incomplete. {report.get('unknown', 0)} listings have missing query inputs. "
+                f"{report.get('discovery_undecided', 0)} listings await discovery evidence."
+            )
     except Exception as exc:
         log.exception("Library screener run %s failed", record_id)
         output = dict(status="failed", error=str(exc) if isinstance(exc, ValueError) else
