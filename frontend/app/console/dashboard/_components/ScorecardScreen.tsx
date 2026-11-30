@@ -280,8 +280,8 @@ function Evidence({
   const { runs, standalone } =
     history.data && stage ? stageExecutions(history.data, stage) : { runs: [], standalone: [] };
   const readCoverage = useCallback(()=>api.coverage(sequence),[api,sequence,refresh]);
-  const coverage = useRead(readCoverage,card==="technical" || card==="pairwise" || ((card==="threats" || card==="rebalance") && market==="zerodha"));
-  const published = card==="technical" || card==="pairwise" || ((card==="threats" || card==="rebalance") && market==="zerodha") ? coverage.data?.cards[card] : undefined;
+  const coverage = useRead(readCoverage,card!=="rebalance" || market==="zerodha");
+  const published = card!=="rebalance" || market==="zerodha" ? coverage.data?.cards[card] : undefined;
   const run =
     published && execution===null && !published.run_id ? undefined : execution !== null
       ? runs.find((r) => r.id === execution)
@@ -311,6 +311,7 @@ function Evidence({
     return ()=>window.clearInterval(timer);
   },[watchingRecovery,sequence,attemptId]);
   const threatTarget=scores.data?.threat_target ?? jobs[0];
+  const sharedUsThreats = card==="threats" && market!=="zerodha" && scores.data?.threat_version===2;
   if (!history.data) return <Feedback query={history} />;
   if (!stage) return <p className={panel}>This workflow has no recorded {cardNames[card]} scorecard.</p>;
   if (execution !== null && !run)
@@ -489,7 +490,7 @@ function Evidence({
         <section className="min-w-0 space-y-3">
           {card==="pairwise" && <><Feedback query={scores}/>{scores.data && <PairwiseStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks}/>}</>}
           <Feedback query={output} />
-          {output.data && !(market==="zerodha"&&card==="technical") && renderOutput(output.data, card)}
+          {output.data && !sharedUsThreats && !(market==="zerodha"&&card==="technical") && renderOutput(output.data, card)}
           {!run && (
             <>
               {jobsTable(jobs)}
@@ -509,14 +510,14 @@ function Evidence({
           )}
           {card==="pairwise" && scores.data && <PairwiseCoverage result={scores.data}/>}
           {attempt && card!=="pairwise" && (
-            <details className={panel} open={(card==="technical"||card==="threats"||card==="rebalance")&&market==="zerodha"?true:undefined}>
+            <details className={panel} open={market==="zerodha" || sharedUsThreats ? true : undefined}>
               <summary className="cursor-pointer font-semibold">
                 Saved stock scores · Output #{attempt.id}
               </summary>
               <Feedback query={scores} />
               {scores.data?.rebalance_audit && card==="rebalance" ? <RebalanceStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" && market==="zerodha" ? (
                 <TechnicalStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} />
-              ) : scores.data && card==="threats" && market==="zerodha" ? (
+              ) : scores.data && card==="threats" && (market==="zerodha" || sharedUsThreats) ? (
                 <ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} onRetry={revision && threatTarget ? async id=>{
                   const key=retryKeys.current.get(id)??crypto.randomUUID();
                   retryKeys.current.set(id,key);
@@ -539,6 +540,7 @@ function Evidence({
               )}
             </details>
           )}
+          {sharedUsThreats && output.data && <details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
           {card==="technical"&&market==="zerodha"&&<><TechnicalValidation key={sequence} read={api.technicalValidation} executions={api.technicalExecutions}/>
             {output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}</>}
         </section>

@@ -272,7 +272,11 @@ def methodology(card, portfolio="india"):
             "threats": "Dated US filings, earnings and other company risk evidence.",
             "pairwise": "Assigned US listing pairs and dated comparison evidence.",
         }
-        prompt = build_prompt(rev, card, [], [], {}).rsplit("\n", 1)[0]
+        from .market_policy import shared_us
+        rev.manifest["market"] = "us"
+        research = {"threat_version": 2, "exposure_required": True} if card == "threats" and shared_us(card) else {}
+        prompt = build_prompt(rev, card, [], [], research).rsplit("\n", 1)[0]
+        prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith("["))
         return {"id": card, "name": INTRO[card][0], "summary": INTRO[card][1], "inputs": inputs[card],
                 "prompt": prompt, "columns": list(HEADERS[card])}
     if card == "bottom":

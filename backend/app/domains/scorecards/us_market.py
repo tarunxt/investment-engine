@@ -1,0 +1,215 @@
+"""Point-in-time US market observations for the common equity scorecards."""
+import asyncio
+from datetime import datetime, timedelta
+from functools import lru_cache
+import json
+import re
+from urllib.parse import quote
+
+import httpx
+from lxml import etree, html
+from redis.exceptions import RedisError
+
+from app.domains.dashboard.distribution_prices import chart_timezone
+from app.domains.dashboard.distribution_reference import us_ticker
+from app.domains.dashboard.distribution_us import sec_directory, sec_download
+from app.domains.zerodha.upstox_quote_guard import redis_client
+from .research import NEW_YORK, bar, download
+
+BENCHMARK = "NYSEARCA:SPY"
+AGENT = "Cred-X Market Research (https://cred-x.in)"
+ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, etree.LxmlError, RedisError)
+FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
+
+
+@lru_cache(maxsize=256)
+def session_schedule(day, count):
+    from exchange_calendars import get_calendar
+
+    calendar = get_calendar("XNYS")
+    dates = calendar.sessions_in_range(day - timedelta(days=count * 2 + 15), day)
+    return tuple(
+        (session.date().isoformat(), calendar.session_close(session).to_pydatetime().astimezone(NEW_YORK))
+        for session in dates
+    )
+
+
+def sessions(cutoff, count):
+    local = cutoff.astimezone(NEW_YORK)
+    completed = [(day, close.isoformat()) for day, close in session_schedule(local.date(), count) if close <= local]
+    return dict(completed[-count:])
+
+
+def chart_records(result, listing, cutoff, schedule, url):
+    venue, symbol = listing.split(":", 1)
+    ticker = us_ticker(symbol)
+    if chart_timezone(result, ticker, venue) != NEW_YORK:
+        return {}
+    timestamps = result["timestamp"]
+    values = result["indicators"]["quote"][0]
+    columns = [values[k] for k in ("open", "high", "low", "close", "volume")]
+    if any(len(col) != len(timestamps) for col in columns):
+        return {}
+    rows, seen = {}, set()
+    for epoch, *candle in zip(timestamps, *columns):
+        day = datetime.fromtimestamp(epoch, NEW_YORK).date()
+        day_key = day.isoformat()
+        if day_key not in schedule:
+            continue
+        if day_key in seen:
+            return {}
+        seen.add(day_key)
+        observation = bar(day, NEW_YORK, candle, url, cutoff, close_at=schedule[day_key])
+        if observation:
+            # Historical chart OHLC are presented on the provider's split-adjusted basis.
+            # Never apply the same split events a second time.
+            rows[day_key] = {**observation, "listing": listing, "basis": "provider-split-adjusted"}
+    # A vendor can later restate history for a split after the frozen decision.
+    # Leave that vintage unassessed unless an archived pre-split series exists.
+    for event in result.get("events", {}).get("splits", {}).values():
+        if datetime.fromtimestamp(event["date"], NEW_YORK) > cutoff:
+            return {}
+    return rows
+
+
+async def history(client, listing, cutoff, schedule):
+    if not schedule:
+        return {}
+    ticker = us_ticker(listing.split(":", 1)[1])
+    start = datetime.fromisoformat(next(iter(schedule))).replace(hour=0, minute=0, second=0)
+    end = datetime.now(NEW_YORK).replace(hour=0, minute=0, second=0) + timedelta(days=1)
+    params = {"period1": int(start.timestamp()), "period2": int(end.timestamp()), "interval": "1d", "events": "splits"}
+    best = {}
+    for host in ("query2", "query1"):
+        url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
+        try:
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule, str(response.request.url))
+        except ERRORS:
+            continue
+        last = next(reversed(schedule))
+        if (last in rows, len(rows)) > (last in best, len(best)):
+            best = rows
+        if len(best) == len(schedule):
+            break
+    return best
+
+
+async def histories(listings, cutoff, count, previous=None):
+    schedule = sessions(cutoff, count)
+    keys = sorted(set(listings))
+    prior = (previous or {}).get("listings", {})
+    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
+        gate = asyncio.Semaphore(8)
+
+        async def load(key):
+            archived = {row["as_of"][:10]: row for row in prior.get(key, [])
+                        if row.get("listing") == key and row["as_of"][:10] in schedule}
+            if len(archived) == len(schedule):
+                return archived
+            async with gate:
+                fresh = await history(client, key, cutoff, schedule)
+            # Fill gaps only if the provider and archived prices agree on their overlapping basis.
+            overlap = archived.keys() & fresh.keys()
+            fields = ("open", "high", "low", "close", "volume")
+            if overlap and all(all(archived[day][f] == fresh[day][f] for f in fields) for day in overlap):
+                return {**fresh, **archived}
+            last = next(reversed(schedule), None)
+            return max((archived, fresh), key=lambda rows: (last in rows, len(rows)))
+
+        tasks = {key: asyncio.create_task(load(key)) for key in keys}
+        if tasks:
+            try:
+                await asyncio.wait(tasks.values(), timeout=38)
+            finally:
+                for task in tasks.values():
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks.values(), return_exceptions=True)
+    return schedule, {key: task.result() if not task.cancelled() else {} for key, task in tasks.items()}
+
+
+def filing_index(payload, cik, cutoff):
+    if int(payload.get("cik") or 0) != cik:
+        return []
+    rows = payload["filings"]["recent"]
+    entries = zip(*(rows[field] for field in ("acceptanceDateTime", "form", "accessionNumber", "primaryDocument")))
+    filings = []
+    for stamp, form, accession, document in entries:
+        try:
+            at = datetime.fromisoformat(stamp)
+        except (ValueError, TypeError):
+            continue
+        if (form not in FILINGS or not at.tzinfo or not cutoff - timedelta(days=120) <= at <= cutoff
+                or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession)
+                or not re.fullmatch(r"[\w.-]+\.html?", document)):
+            continue
+        url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{document}"
+        filings.append({"form": form, "url": url, "as_of": at.isoformat(), "accession": accession})
+    filings.sort(key=lambda item: datetime.fromisoformat(item["as_of"]), reverse=True)
+    periodic = next((item for item in filings if item["form"] in ("10-K", "10-Q", "20-F", "40-F")), None)
+    return [*filings[:3]] if periodic in filings[:3] or periodic is None else [*filings[:2], periodic]
+
+
+def filing_excerpt(data):
+    document = html.fromstring(data)
+    for node in document.xpath("//*[local-name()='ix:header' or local-name()='ix:hidden']|//script|//style"):
+        node.drop_tree()
+    content = " ".join(" ".join(document.itertext()).split())
+    match = re.search(r"\b(?:Item\s+(?:1A|1\.01|2\.02|7\.01|8\.01)|Risk Factors|Results of Operations)\b", content, re.I)
+    start = max(0, match.start() - 300) if match else 0
+    excerpt = content[start:start + 2200]
+    return excerpt if len(excerpt) >= 100 else None
+
+
+async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
+    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
+        async with redis_client() as cache:
+            try:
+                directory = await sec_directory(client, cache, datetime.now(NEW_YORK).date())
+            except ERRORS:
+                return {}
+            keys = {key: directory.get(key.split(":")[0] + ":" + us_ticker(key.split(":")[1])) for key in listings}
+            gate = asyncio.Semaphore(6)
+
+            async def load(cik):
+                async with gate:
+                    url = f"https://data.sec.gov/submissions/CIK{cik:010}.json"
+                    try:
+                        submission = await sec_download(client, cache, url, 5_000_000)
+                        index = filing_index(submission, cik, cutoff)
+                    except ERRORS:
+                        return {"cik": cik, "documents": [], "issue": "SEC issuer filing index unavailable"}
+                    result = {"cik": cik, "documents": [], "index": index}
+                    if documents:
+                        for filing in index:
+                            try:
+                                page = await download(client, filing["url"], 15_000_000)
+                                excerpt = await asyncio.to_thread(filing_excerpt, page)
+                            except ERRORS:
+                                continue
+                            if excerpt:
+                                result["documents"].append({**filing, "title": f"SEC Form {filing['form']}", "excerpt": excerpt})
+                    if facts:
+                        url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010}.json"
+                        try:
+                            payload = await sec_download(client, cache, url, 20_000_000)
+                            if int(payload.get("cik") or 0) == cik:
+                                result["facts"] = payload.get("facts", {})
+                                result["facts_url"] = url
+                        except ERRORS:
+                            result["issue"] = "SEC company facts unavailable"
+                    return result
+
+            tasks = {cik: asyncio.create_task(load(cik)) for cik in set(keys.values()) if cik}
+            if tasks:
+                try:
+                    await asyncio.wait(tasks.values(), timeout=35)
+                finally:
+                    for task in tasks.values():
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks.values(), return_exceptions=True)
+            return {key: tasks[cik].result() if cik and not tasks[cik].cancelled() else {}
+                    for key, cik in keys.items()}

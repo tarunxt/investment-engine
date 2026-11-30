@@ -20,6 +20,7 @@ from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
 from . import board, custom, technical_queue
+from .market_policy import shared_us
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_work, threat_coverage
 from .storage import Stage
 from .prompts import build_prompt, batches, CARDS, single_job_card
@@ -348,7 +349,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     if portfolio=="india" and card=="pairwise" and body.retry_attempt_id:
         identity=f"pairwise/resume/{body.sequence}/{body.retry_attempt_id}/{body.pair_mode}" + ("/evidence" if body.evidence_only else "")
     technical_v3 = portfolio == "india" and card == "technical"
-    india_threats = portfolio == "india" and card == "threats"
+    shared_threats = card == "threats" and (portfolio == "india" or shared_us(card))
     pair_v3 = portfolio == "india" and card == "pairwise"
     rebalance_v2 = portfolio == "india" and card == "rebalance"
     packet_key = "rebalance-preflight-v1" if rebalance_v2 else "pairwise-v3" if pair_v3 else "technical-v3" if technical_v3 else "market-v2"
@@ -367,7 +368,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         identity=f"rebalance/repair/{body.retry_attempt_id}/{body.request_key}"
         packet_key="rebalance/repair/"+str(body.retry_attempt_id)+"/"+body.request_key
     packet = await storage.by_key(db,"packet",packet_key,revision_id=rev.id) if shared else None
-    if india_threats and not body.retry_attempt_id:
+    if shared_threats and not body.retry_attempt_id:
         packet = await storage.by_key(db,"packet","threats-v3",revision_id=rev.id)
     already_started = await storage.by_key(db,"attempt",identity,revision_id=rev.id)
     if not already_started and single_job_card(portfolio, card):
@@ -382,18 +383,20 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         manifest = rev.manifest
         username = user.username
         wanted = None
-        if india_threats and body.retry_attempt_id:
+        if shared_threats and body.retry_attempt_id:
             from .threat_output import target_gaps
             prior = await owned(db,owner,portfolio,"attempt",body.retry_attempt_id)
             if prior.data["revision_id"] != rev.id or prior.data["card"] != "threats" or not prior.result_json:
                 raise HTTPException(422,"Select a finished Threats output from this revision")
+            if portfolio != "india" and prior.result_json.get("assessment_version") != 3:
+                raise HTTPException(422,"Use a new Threats run for this historical scorecard version")
             if body.targets[0].model_dump() not in prior.data["settings"]["targets"]:
                 raise HTTPException(422,"Select the original Threats model for recovery")
             prior_packet = await pair_evidence.attempt_packet(db, prior)
             wanted = target_gaps(prior.result_json["rows"])
             if not wanted:
                 raise HTTPException(422,"All Threats categories are resolved")
-        if india_threats:
+        if shared_threats and portfolio == "india":
             history = await threat_recovery.saved_inputs(db,rev.id)
         elif shared:
             history = await pair_evidence.latest_history(db,rev.id)
@@ -410,9 +413,13 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             from .technical_history import prior_bars
             seed=await prior_bars(db,manifest,[s["listing"] for s in manifest["stocks"]])
         await db.commit()
-        if india_threats:
-            from .threat_sources import collect
-            research = await collect(manifest, username, wanted, previous=prior_packet, venue_history=history)
+        if shared_threats:
+            if portfolio == "india":
+                from .threat_sources import collect
+                research = await collect(manifest, username, wanted, previous=prior_packet, venue_history=history)
+            else:
+                from .threat_us import collect
+                research = await collect(manifest, wanted, previous=prior_packet)
         elif rebalance_v2:
             from .rebalance_readiness import prepare
             previous = None
@@ -468,7 +475,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     missing=None
     if body.retry_attempt_id:
         parent=await owned(db,user.id,portfolio,"attempt",body.retry_attempt_id)
-        if india_threats:
+        if shared_threats:
             # Compare against sources actually sent, including archived ancestors. A free
             # evidence refresh can make a listing eligible without consuming those sources.
             attempted = {}
@@ -527,7 +534,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             if not missing and not pair_v3:
                 raise HTTPException(422,"All pair assignments have been resolved")
     assignments=list(batches(rev.manifest["stocks"],card,pairs=missing,portfolio=portfolio))
-    if india_threats:
+    if shared_threats:
         if body.retry_attempt_id:
             assignments = [(sorted(research["targets"]),[])]
         elif not research["sources"]:
@@ -549,7 +556,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     if technical_v3 and body.retry_attempt_id:
         # Commentary recovery reuses the exact packet, including its factor calculations.
         assignments=[([k for k in keys if k in retry_keys],[]) for keys,_ in assignments if any(k in retry_keys for k in keys)]
-    if india_threats and not body.retry_attempt_id:
+    if shared_threats and not body.retry_attempt_id:
         packet = await storage.by_key(db,"packet","threats-v3",revision_id=rev.id)
         if not packet:
             packet = await storage.append(db,w.id,"packet","threats-v3",{"research":research},revision_id=rev.id)
@@ -601,7 +608,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             raise HTTPException(422, "No scored listings are ready for commentary. Recover missing evidence first.")
         config["technical_validated"] = await stage4_validated(db, owner, rev.manifest["as_of"])
     config["assignments"]=assignments
-    if india_threats and body.retry_attempt_id:
+    if shared_threats and body.retry_attempt_id:
         retry_identity = f"threats/retry/{body.retry_attempt_id}/" + digest({"targets":research["targets"],"sources":sorted(research["sources"])})
         previous_retry = await storage.by_key(db,"attempt",retry_identity,workflow_id=w.id,revision_id=rev.id)
         if previous_retry:
@@ -628,7 +635,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
                                      judge_ready=not body.evidence_only, admission_error=admission_error)
         await db.commit()
         return {"id":attempt.id,"run_id":None}
-    if india_threats and not assignments:
+    if shared_threats and not assignments:
         from .threat_output import project as empty_threats
         out = {**threat_coverage.annotate(empty_threats(rev.manifest,[]),research),"id":attempt.id,"revision_id":rev.id,"card":card,
                "status":"unassessed","scored":0,"jobs":0,"completed":0,"source_hashes":{},
@@ -750,7 +757,7 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
             frozen=await pair_evidence.attempt_packet(db,a) if a.data.get("settings") else {}
             if frozen.get("packets") and frozen.get("version")==4:
                 return replay(annotate(dict(a.result_json),frozen, score_supported_factors=a.data["settings"].get("score_supported_factors",False)))
-        if portfolio=="india" and a.data["card"]=="threats":
+        if a.data["card"]=="threats" and (portfolio=="india" or a.result_json.get("assessment_version")==3):
             targets = a.data["settings"]["targets"]
             return {**a.result_json, "threat_target":targets[0] if targets else None,
                     "threat_diagnostics":a.result_json.get("threat_diagnostics") or threat_coverage.diagnostics(a.result_json["rows"])}
@@ -836,34 +843,40 @@ async def repair_pair_evidence(attempt_id:int, db:AsyncSession=Depends(get_async
     return out
 
 
-@router.post("/india/attempts/{attempt_id}/repair-threat-evidence")
-async def repair_threat_evidence(attempt_id:int, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user)):
+@router.post("/{portfolio}/attempts/{attempt_id}/repair-threat-evidence")
+async def repair_threat_evidence(attempt_id:int, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user), portfolio:Portfolio="india"):
     from copy import deepcopy
-    from .threat_sources import collect
     from .threat_output import target_gaps
-    original = await owned(db,user.id,"india","attempt",attempt_id)
+    original = await owned(db,user.id,portfolio,"attempt",attempt_id)
     if original.data["card"]!="threats" or not original.result_json:
         raise HTTPException(409,"Select a saved Threats scorecard")
     result = deepcopy(original.result_json)
     if result.get("assessment_version") != 3:
-        result = await recover_pairs("india",attempt_id,db,user)
-        original = await owned(db,user.id,"india","attempt",result["id"])
+        if portfolio != "india":
+            raise HTTPException(422,"Use a new Threats run for this historical scorecard version")
+        result = await recover_pairs(portfolio,attempt_id,db,user)
+        original = await owned(db,user.id,portfolio,"attempt",result["id"])
         result = deepcopy(result)
     wanted = target_gaps(result["rows"])
     if not wanted:
         return result
     revision_id = original.data["revision_id"]
-    revision = await owned(db,user.id,"india","revision",revision_id,card="threats")
+    revision = await owned(db,user.id,portfolio,"revision",revision_id,card="threats")
     prior = await pair_evidence.attempt_packet(db,original)
     wf, parent, settings, manifest = original.row.workflow_id, original.id, dict(original.data["settings"]), revision.manifest
     owner, username = user.id,user.username
-    history = await threat_recovery.saved_inputs(db,revision_id)
+    history = await threat_recovery.saved_inputs(db,revision_id) if portfolio == "india" else None
     await db.commit()
-    packet = await collect(manifest,username,wanted,previous=prior,venue_history=history)
+    if portfolio == "india":
+        from .threat_sources import collect
+        packet = await collect(manifest,username,wanted,previous=prior,venue_history=history)
+    else:
+        from .threat_us import collect
+        packet = await collect(manifest,wanted,previous=prior)
     identity = f"threats/evidence/{parent}/"+digest([packet["matrix"],packet.get("issuer_sources"),packet["history_gaps"],packet.get("issuer_trace")])
     if all(packet.get(k)==prior.get(k) for k in ("matrix","issuer_sources","history_gaps","targets","exposure_required","issuer_trace")):
         return result
-    await owned(db,owner,"india","revision",revision_id,lock=True)
+    await owned(db,owner,portfolio,"revision",revision_id,lock=True)
     found = await storage.by_key(db,"attempt",identity,revision_id=revision_id)
     if found:
         return found.result_json
@@ -887,7 +900,7 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
     if portfolio=="india" and original.data["card"]=="rebalance" and original.result_json:
         from .rebalance_readiness import recover
         return await recover(db,original,user.id,user.username)
-    if portfolio=="india" and original.data["card"]=="threats" and original.result_json:
+    if original.data["card"]=="threats" and original.result_json and (portfolio=="india" or original.result_json.get("assessment_version")==3):
         if original.result_json.get("assessment_version")==3:
             return original.result_json
         key = f"threats/replay-v3/{attempt_id}"
@@ -1055,12 +1068,12 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
 async def prompt_preview(portfolio:Portfolio,revision_id:int,card:Card,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     rev=await owned(db,user.id,portfolio,"revision",revision_id,card=card)
     first=next(batches(rev.manifest["stocks"],card,portfolio=portfolio),([],[]))
-    packet_key = {"technical":"technical-v3","pairwise":"pairwise-v3","threats":"threats-v3","rebalance":"rebalance-v2"}.get(card,"market-v2") if portfolio=="india" else "market-v2"
-    packet = await storage.by_key(db,"packet",packet_key,revision_id=rev.id) if card in ("technical","pairwise","rebalance") or (portfolio=="india" and card=="threats") else None
+    packet_key = {"technical":"technical-v3","pairwise":"pairwise-v3","threats":"threats-v3","rebalance":"rebalance-v2"}.get(card,"market-v2") if portfolio=="india" else "threats-v3" if card=="threats" else "market-v2"
+    packet = await storage.by_key(db,"packet",packet_key,revision_id=rev.id)
     if packet is None and portfolio=="india" and card=="threats":
         packet = await storage.by_key(db,"packet","threats-v2",revision_id=rev.id)
     research = packet.data["research"] if packet else None
-    if portfolio=="india" and card=="threats" and research and research.get("exposure_required"):
+    if card=="threats" and research and research.get("exposure_required"):
         ready = threat_coverage.plan(research)
         if not ready:
             return {"prompt":"Awaiting usable sources for at least one risk category."}
