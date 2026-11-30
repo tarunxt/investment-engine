@@ -118,7 +118,7 @@ import {
   type StockConsensus,
 } from "@/app/console/_components/FinalActionablesConsole";
 import { PublishedStockFlow } from "@/components/scorecards/PublishedStockFlow";
-import { claimIndiaCoordinator, clearIndiaCheckpoint, readIndiaCheckpoint, saveIndiaCheckpoint, type IndiaWorkflowCheckpoint } from "@/lib/indiaWorkflowCheckpoint";
+import { claimIndiaCoordinator, claimIndmoneyCoordinator, clearIndiaCheckpoint, readIndiaCheckpoint, saveIndiaCheckpoint, type IndiaWorkflowCheckpoint } from "@/lib/indiaWorkflowCheckpoint";
 import { SavedWorkflowControls, activeExecution, workflowControlKey } from "@/components/scorecards/SavedWorkflowControls";
 import { Button } from "@/components/ui/button";
 import { TradingViewSymbolLink, tradingViewText } from "@/components/shared/TradingViewSymbolLink";
@@ -172,6 +172,7 @@ import {
   selectStageRunInputs,
   type ThreatStageInput,
 } from "@/lib/rebalanceStageInputs";
+import { readWorkflowSnapshot, workflowSnapshotKey } from "@/lib/workflowCompatibility";
 import { URLs } from "@/lib/urls";
 import { parseApiTimestamp, formatApiTimestamp, formatCompactQuoteTime, formatCompactStageTime } from "@/lib/datetime";
 import { INDIA_TIMEZONE } from "../_context";
@@ -325,7 +326,16 @@ const ZERODHA_AUTH_STATUS_POLL_MS = 500;
 const ZERODHA_AUTH_CLOSE_GRACE_MS = 15_000;
 const ZERODHA_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const ZERODHA_SYNC_AUTH_RETRY_DELAY_MS = 1_000;
-const WORKFLOW_STORAGE_KEY = "investment-engine:rebalance-workflow-state:v1";
+const workflowPortfolios = ["zerodha", "indmoneyUs"] as const;
+
+function newWorkflowExecution() {
+  return {
+    executing: false,
+    paused: false,
+    cancelled: false,
+    jobs: [] as Array<{ kind: "run" | "job"; id: number }>,
+  };
+}
 const WORKFLOW_COMPLETION_RESET_DELAY_MS = 10000;
 
 class RecordedWorkflowStageFailure extends Error {
@@ -393,10 +403,12 @@ function restoreCurrentWorkflowStages(stages: WorkflowState): WorkflowState {
   }, {} as WorkflowState);
 }
 
-function readPersistedWorkflow(): PersistedWorkflow | null {
+function readPersistedWorkflow(portfolio: WorkflowPortfolio, tabOwner?: number): PersistedWorkflow | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(WORKFLOW_STORAGE_KEY);
+    const raw = tabOwner === undefined
+      ? readWorkflowSnapshot(window.localStorage, portfolio)
+      : window.sessionStorage.getItem(workflowSnapshotKey(portfolio) + ":" + tabOwner);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistedWorkflow;
     if (!parsed?.states?.zerodha || !parsed?.states?.indmoneyUs) return null;
@@ -407,10 +419,17 @@ function readPersistedWorkflow(): PersistedWorkflow | null {
   }
 }
 
-function persistWorkflow(snapshot: PersistedWorkflow) {
+function persistWorkflow(portfolio: WorkflowPortfolio, snapshot: PersistedWorkflow, owner: number) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify(snapshot));
+    const key = workflowSnapshotKey(portfolio);
+    const serialized = JSON.stringify(snapshot);
+    window.localStorage.setItem(key, serialized);
+    if (portfolio === "indmoneyUs") {
+      const tabKey = key + ":" + owner;
+      if (snapshot.runningPortfolio) window.sessionStorage.setItem(tabKey, serialized);
+      else window.sessionStorage.removeItem(tabKey);
+    }
   } catch {
     // Progress persistence is best-effort; the visible in-memory state remains authoritative.
   }
@@ -4548,7 +4567,10 @@ export function RebalanceWorkflowSections({
   const [pairPlanningBudget] = useState("");
   const [runSpendLimit] = useState("");
   const [cardPolicies,setCardPolicies] = useState<Partial<Record<WorkflowPortfolio,CardPolicy>>>({});
-  const [preflightPortfolio, setPreflightPortfolio] = useState<WorkflowPortfolio | null>(null);
+  const [preflightPortfolios, setPreflightPortfolios] = useState({ zerodha: false, indmoneyUs: false });
+  const setPreflightPortfolio = useCallback((portfolio: WorkflowPortfolio, checking: boolean) => {
+    setPreflightPortfolios(current => ({ ...current, [portfolio]: checking }));
+  }, []);
   const [preflightErrors, setPreflightErrors] = useState<Partial<Record<WorkflowPortfolio, string[]>>>({});
   const [runtimeOwner] = useState(captureWorkflowOwner);
   const [zerodhaSwingSettings, setZerodhaSwingSettings] = useState(() => readZerodhaSwingSettings(runtimeOwner?.id));
@@ -4566,33 +4588,32 @@ export function RebalanceWorkflowSections({
   const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
   const { user: basketOwner } = useAuth();
   const basketSafety = useBasketSubmissionSafety(basketOwner?.id ?? null);
-  const [initialPersisted] = useState<PersistedWorkflow | null>(() =>
-    readPersistedWorkflow(),
-  );
-  const initialRunningPortfolio = useMemo(
-    (): WorkflowPortfolio | null => {
-      const portfolio = getRestorableRunningPortfolio(initialPersisted);
-      return portfolio === "zerodha" ? null : portfolio;
-    },
-    [initialPersisted],
-  );
-  const [states, setStates] = useState<
-    Record<WorkflowPortfolio, WorkflowState>
-  >(() =>
-    initialRunningPortfolio && initialPersisted?.states
-      ? { ...initialPersisted.states, [initialRunningPortfolio]: restoreCurrentWorkflowStages(initialPersisted.states[initialRunningPortfolio]) }
+  const [initialPersisted] = useState(() => runtimeOwner ? readPersistedWorkflow("indmoneyUs", runtimeOwner.id) : null);
+  // India uses its reserved-run checkpoint. US polling may restore only the
+  // initiating tab's snapshot; other tabs follow the broker's saved history.
+  const initialRunningPortfolio = getRestorableRunningPortfolio(initialPersisted) === "indmoneyUs" ? "indmoneyUs" : null;
+  const [states, setStates] = useState<Record<WorkflowPortfolio, WorkflowState>>(() =>
+    initialRunningPortfolio && initialPersisted
+      ? { ...buildInitialStates(), indmoneyUs: restoreCurrentWorkflowStages(initialPersisted.states.indmoneyUs) }
       : buildInitialStates(),
   );
   const [ledgerMarket, setLedgerMarket] = useState<WorkflowPortfolio>(() => initialRunningPortfolio ?? "zerodha");
   const [ledgerView, setLedgerView] = useState<WorkflowLedgerView>("ledger");
-  const [runningPortfolio, setRunningPortfolio] =
-    useState<WorkflowPortfolio | null>(() => initialRunningPortfolio);
+  const [runningPortfolios, setRunningPortfolios] = useState(() => ({
+    zerodha: false, indmoneyUs: initialRunningPortfolio !== null,
+  }));
+  const setRunningPortfolio = useCallback((portfolio: WorkflowPortfolio, running: boolean) => {
+    setRunningPortfolios(current => ({ ...current, [portfolio]: running }));
+  }, []);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [workflowHistoryError, setWorkflowHistoryError] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [indMoneySyncOnly, setIndMoneySyncOnly] = useState(false);
   const [now, setNow] = useState(0);
-  const [workflowPaused, setWorkflowPaused] = useState(false);
+  const [workflowPaused, setPausedPortfolios] = useState({ zerodha: false, indmoneyUs: false });
+  const setWorkflowPaused = useCallback((portfolio: WorkflowPortfolio, paused: boolean) => {
+    setPausedPortfolios(current => ({ ...current, [portfolio]: paused }));
+  }, []);
   const [analysisOnlyRuns, setAnalysisOnlyRuns] = useState<Record<WorkflowPortfolio, boolean>>({ zerodha: false, indmoneyUs: false });
   const [specificMode] = useState({zerodha:true, indmoneyUs:true});
   const [selectedStages,setSelectedStages] = useState<Record<WorkflowPortfolio,Set<WorkflowStageKey>>>(() => {
@@ -4604,37 +4625,11 @@ export function RebalanceWorkflowSections({
     Record<WorkflowPortfolio, Record<InputSelectionStage, Set<string>>>
   >(() => ({
     zerodha: {
-      threats: new Set(
-        initialRunningPortfolio === "zerodha"
-          ? (initialPersisted?.selectedInputs?.zerodha?.threats ?? ["threats:next"])
-          : ["threats:next"],
-      ),
-      swing: new Set(
-        initialRunningPortfolio === "zerodha"
-          ? (initialPersisted?.selectedInputs?.zerodha?.swing ?? ["swing:next"])
-          : ["swing:next"],
-      ),
-      rebalance: new Set(
-        initialRunningPortfolio === "zerodha"
-          ? (initialPersisted?.selectedInputs?.zerodha?.rebalance ?? [
-              "rebalance:next",
-            ])
-          : ["rebalance:next"],
-      ),
-      technical: new Set(
-        initialRunningPortfolio === "zerodha"
-          ? (initialPersisted?.selectedInputs?.zerodha?.technical ?? [
-              "technical:next",
-            ])
-          : ["technical:next"],
-      ),
-      actionables: new Set(
-        initialRunningPortfolio === "zerodha"
-          ? (initialPersisted?.selectedInputs?.zerodha?.actionables ?? [
-              "actionables:next",
-            ])
-          : ["actionables:next"],
-      ),
+      threats: new Set(["threats:next"]),
+      swing: new Set(["swing:next"]),
+      rebalance: new Set(["rebalance:next"]),
+      technical: new Set(["technical:next"]),
+      actionables: new Set(["actionables:next"]),
     },
     indmoneyUs: {
       threats: new Set(
@@ -4678,28 +4673,23 @@ export function RebalanceWorkflowSections({
   const [activeAutoRebalanceMetadata, setActiveAutoRebalanceMetadata] = useState<
     Partial<Record<WorkflowPortfolio, ActiveWorkflowMetadata>>
   >(() => {
-    const restored: Partial<Record<WorkflowPortfolio, AutoRebalanceRunMetadata>> = {};
-    if (!initialRunningPortfolio) return restored;
-    for (const portfolio of ["zerodha", "indmoneyUs"] as const) {
-      if (portfolio !== initialRunningPortfolio) continue;
-      const metadata = initialPersisted?.activeAutoRebalanceMetadata?.[portfolio];
-      try {
-        assertAutoRebalanceRunMetadata(metadata, portfolio === "zerodha" ? "india" : "indmoney_us");
-        restored[portfolio] = metadata;
-      } catch {
-        // Invalid cached identity is ignored; saved stage output stays visible.
-      }
+    const metadata = initialPersisted?.activeAutoRebalanceMetadata?.indmoneyUs;
+    if (!initialRunningPortfolio) return {};
+    try {
+      assertAutoRebalanceRunMetadata(metadata, "indmoney_us");
+      return { indmoneyUs: metadata };
+    } catch {
+      // Invalid cached identity is ignored; saved stage output stays visible.
+      return {};
     }
-    return restored;
   });
   const [auditStates, setAuditStates] = useState<
     Partial<Record<WorkflowPortfolio, AutoRebalanceAuditState>>
-  >(() => Object.fromEntries(
-    Object.entries(initialPersisted?.auditStates ?? {}).flatMap(([portfolio, state]) => {
-      const restored = restoreAutoRebalanceAuditState(state);
-      return restored && ["zerodha", "indmoneyUs"].includes(portfolio) ? [[portfolio, restored]] : [];
-    }),
-  ));
+  >(() => Object.fromEntries(workflowPortfolios.flatMap(portfolio => {
+    const audit = readPersistedWorkflow(portfolio)?.auditStates?.[portfolio];
+    const restored = restoreAutoRebalanceAuditState(audit);
+    return restored ? [[portfolio, restored]] : [];
+  })));
   const [completionEmailWarnings, setCompletionEmailWarnings] = useState<
     Partial<Record<WorkflowPortfolio, string>>
   >({});
@@ -4810,54 +4800,63 @@ export function RebalanceWorkflowSections({
     error: null,
   });
   const [selectedIndmoneyBasketIds, setSelectedIndmoneyBasketIds] = useState<Set<string>>(new Set());
-  const activeExecutionRefsRef = useRef<Array<{ kind: "run" | "job"; id: number }>>([]);
   const activeAutoRebalanceMetadataRef = useRef<
     Partial<Record<WorkflowPortfolio, AutoRebalanceRunMetadata>>
   >(activeAutoRebalanceMetadata);
   const auditSessionsRef = useRef<Partial<Record<WorkflowPortfolio, AutoRebalanceAuditSession>>>({});
-  const cancelRequestedRef = useRef(false);
-  const pauseRequestedRef = useRef(false);
-  const isWorkflowExecutingRef = useRef(false);
+  const workflowExecution = useRef({
+    zerodha: newWorkflowExecution(),
+    indmoneyUs: newWorkflowExecution(),
+  });
+  const persistedActive = useRef({ zerodha: false, indmoneyUs: false });
+  const [restoredUsCoordinatorReady, setRestoredUsCoordinatorReady] = useState(false);
+  const restoringUs = initialRunningPortfolio !== null && runningPortfolios.indmoneyUs && !workflowExecution.current.indmoneyUs.executing;
+  useEffect(() => {
+    if (!runtimeOwner || !restoringUs || !usHistoryReady) return;
+    let disposed = false;
+    let releaseCoordinator: (() => void) | null = null;
+    void claimIndmoneyCoordinator(runtimeOwner.id).then(release => {
+      if (disposed || !isCurrentWorkflowOwner(runtimeOwner)) {
+        release?.();
+        return;
+      }
+      if (!release) {
+        setRunningPortfolio("indmoneyUs", false);
+        return;
+      }
+      releaseCoordinator = release;
+      setRestoredUsCoordinatorReady(true);
+    });
+    return () => {
+      disposed = true;
+      releaseCoordinator?.();
+    };
+  }, [runtimeOwner, restoringUs, usHistoryReady, setRunningPortfolio]);
 
   useEffect(() => {
-    if (!isCurrentWorkflowOwner(runtimeOwner)) return;
-    persistWorkflow({
-      states,
-      runningPortfolio,
-      specificMode,
-      selectedStages: {
-        zerodha: Array.from(selectedStages.zerodha),
-        indmoneyUs: Array.from(selectedStages.indmoneyUs),
-      },
-      selectedInputs: {
-        zerodha: {
-          threats: Array.from(selectedInputs.zerodha.threats),
-          swing: Array.from(selectedInputs.zerodha.swing),
-          rebalance: Array.from(selectedInputs.zerodha.rebalance),
-          technical: Array.from(selectedInputs.zerodha.technical),
-          actionables: Array.from(selectedInputs.zerodha.actionables),
+    if (!runtimeOwner || !isCurrentWorkflowOwner(runtimeOwner)) return;
+    for (const portfolio of workflowPortfolios) {
+      const running = runningPortfolios[portfolio];
+      if (portfolio === "indmoneyUs" && restoringUs && !restoredUsCoordinatorReady) continue;
+      if (!running && !persistedActive.current[portfolio]) continue;
+      persistWorkflow(portfolio, {
+        states,
+        runningPortfolio: running ? portfolio : null,
+        specificMode,
+        selectedStages: {
+          zerodha: Array.from(selectedStages.zerodha),
+          indmoneyUs: Array.from(selectedStages.indmoneyUs),
         },
-        indmoneyUs: {
-          threats: Array.from(selectedInputs.indmoneyUs.threats),
-          swing: Array.from(selectedInputs.indmoneyUs.swing),
-          rebalance: Array.from(selectedInputs.indmoneyUs.rebalance),
-          technical: Array.from(selectedInputs.indmoneyUs.technical),
-          actionables: Array.from(selectedInputs.indmoneyUs.actionables),
-        },
-      },
-      activeAutoRebalanceMetadata,
-      auditStates,
-      savedAt: new Date().toISOString(),
-    });
-  }, [runtimeOwner,
-    activeAutoRebalanceMetadata,
-    auditStates,
-    runningPortfolio,
-    selectedInputs,
-    selectedStages,
-    specificMode,
-    states,
-  ]);
+        selectedInputs: Object.fromEntries(workflowPortfolios.map(key => [
+          key, Object.fromEntries(Object.entries(selectedInputs[key]).map(([stage, ids]) => [stage, Array.from(ids)])),
+        ])) as PersistedWorkflow["selectedInputs"],
+        activeAutoRebalanceMetadata,
+        auditStates,
+        savedAt: new Date().toISOString(),
+      }, runtimeOwner.id);
+      persistedActive.current[portfolio] = running;
+    }
+  }, [runtimeOwner, activeAutoRebalanceMetadata, auditStates, runningPortfolios, selectedInputs, selectedStages, specificMode, states, restoringUs, restoredUsCoordinatorReady]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -4865,22 +4864,22 @@ export function RebalanceWorkflowSections({
   }, []);
 
   useEffect(() => {
-    if (!runtimeOwner || !runningPortfolio) return;
-    const metadata = activeAutoRebalanceMetadata[runningPortfolio];
-    const sequence = metadata?.auto_rebalance_sequence;
-    if (!sequence) return;
-    const key = workflowControlKey(runtimeOwner.id, sequence, metadata.auto_rebalance_portfolio);
+    if (!runtimeOwner) return;
     const sync = (event: StorageEvent) => {
-      if (event.key !== key || !isCurrentWorkflowOwner(runtimeOwner)) return;
-      if (event.newValue === "kill") cancelRequestedRef.current = true;
-      pauseRequestedRef.current = event.newValue === "pause";
-      setWorkflowPaused(pauseRequestedRef.current);
+      if (!isCurrentWorkflowOwner(runtimeOwner)) return;
+      for (const portfolio of workflowPortfolios) {
+        const metadata = activeAutoRebalanceMetadata[portfolio];
+        if (!runningPortfolios[portfolio] || !metadata ||
+            event.key !== workflowControlKey(runtimeOwner.id, metadata.auto_rebalance_sequence, metadata.auto_rebalance_portfolio)) continue;
+        const execution = workflowExecution.current[portfolio];
+        if (event.newValue === "kill") execution.cancelled = true;
+        execution.paused = event.newValue === "pause";
+        setWorkflowPaused(portfolio, execution.paused);
+      }
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
-  }, [runtimeOwner, runningPortfolio, activeAutoRebalanceMetadata]);
-
-  const isBusy = Boolean(preflightPortfolio) || Boolean(runningPortfolio) || isWorkflowExecutingRef.current;
+  }, [runtimeOwner, runningPortfolios, activeAutoRebalanceMetadata, setWorkflowPaused]);
 
   const openAutoRebalanceCostHistory = useCallback(async (portfolio: WorkflowPortfolio) => {
     setCostHistoryPortfolio(portfolio);
@@ -5491,7 +5490,7 @@ ${zerodhaExecutionMode === "direct_market"
             const previousOverview = await retryWorkflowRead(
               () => apiService.zerodhaPortfolioOverview(),
               "Zerodha portfolio overview before sync",
-              () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner),
+              () => !isCurrentWorkflowOwner(runtimeOwner),
             );
             await apiService.zerodhaSyncPortfolio();
             const overview = await waitForZerodhaPortfolioSync(previousOverview.latest?.captured_at, () => !isCurrentWorkflowOwner(runtimeOwner), runtimeOwner);
@@ -5906,7 +5905,7 @@ ${zerodhaExecutionMode === "direct_market"
         STAGE_ORDER.forEach((stage) => {
           const existing = current[portfolio][stage];
           const incoming = nextByPortfolio[portfolio][stage];
-          if (isWorkflowExecutingRef.current || runningPortfolio === portfolio) {
+          if (workflowExecution.current[portfolio].executing || runningPortfolios[portfolio]) {
             // Older US runs kept the snapshot capture time but omitted the count.
             if (portfolio === "indmoneyUs" && stage === "sync" && existing.state === "completed"
                 && existing.portfolioStockCount == null && existing.completedAt) {
@@ -5940,7 +5939,7 @@ ${zerodhaExecutionMode === "direct_market"
       });
       return next;
     });
-  }, [apiService, runtimeOwner, usdInrRate, runningPortfolio]);
+  }, [apiService, runtimeOwner, usdInrRate, runningPortfolios]);
 
   useEffect(() => {
     const refreshSavedEvidence = () => {
@@ -5965,21 +5964,21 @@ ${zerodhaExecutionMode === "direct_market"
   useEffect(() => {
     const activeSaved = (latestIndiaWorkflow && activeExecution(latestIndiaWorkflow.status)) ||
       (surface?.market !== "zerodha" && latestUsWorkflow && activeExecution(latestUsWorkflow.status));
-    if (runningPortfolio || (!activeSaved && !technicalRecoveryActive && !pairRecoveryActive)) return;
+    if (!activeSaved && !technicalRecoveryActive && !pairRecoveryActive) return;
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") void loadLatestIdleStageInfo().catch(() => {});
     }, 15000);
     return () => window.clearInterval(interval);
-  }, [runningPortfolio, latestIndiaWorkflow?.status, latestUsWorkflow?.status, surface?.market, technicalRecoveryActive, pairRecoveryActive, loadLatestIdleStageInfo]);
+  }, [latestIndiaWorkflow?.status, latestUsWorkflow?.status, surface?.market, technicalRecoveryActive, pairRecoveryActive, loadLatestIdleStageInfo]);
 
   useEffect(() => {
-    if (runningPortfolio !== "zerodha") return;
+    if (!runningPortfolios.zerodha && !runningPortfolios.indmoneyUs) return;
     const warn = (event: BeforeUnloadEvent) => {
-      if (isWorkflowExecutingRef.current) { event.preventDefault(); event.returnValue = ""; }
+      if (workflowExecution.current.zerodha.executing || workflowExecution.current.indmoneyUs.executing) { event.preventDefault(); event.returnValue = ""; }
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [runningPortfolio]);
+  }, [runningPortfolios]);
 
   const updateStage = useCallback(
     (
@@ -5998,14 +5997,6 @@ ${zerodhaExecutionMode === "direct_market"
               workflowSequence: info.workflowSequence ?? activeAutoRebalanceMetadataRef.current[portfolio]?.auto_rebalance_sequence ?? current[portfolio][stage].workflowSequence },
           },
         };
-        const persisted = readPersistedWorkflow();
-        if (persisted) {
-          persistWorkflow({
-            ...persisted,
-            states: next,
-            savedAt: new Date().toISOString(),
-          });
-        }
         return next;
       });
     },
@@ -6211,7 +6202,11 @@ ${zerodhaExecutionMode === "direct_market"
   );
 
   // Poll ownership changes only with execution identity, never progress/cost/display updates.
-  const restoredPollingIdentity = JSON.stringify([runningPortfolio, runningPortfolio ? STAGE_ORDER.map(stage => [stage, states[runningPortfolio][stage].state, states[runningPortfolio][stage].activeRunId ?? null]) : null]);
+  const runningPortfolio = runningPortfolios.indmoneyUs ? "indmoneyUs" : null;
+  const restoredUsSequence = activeAutoRebalanceMetadata.indmoneyUs?.auto_rebalance_sequence;
+  const restoredUsCanPoll = restoredUsSequence != null && latestUsWorkflow?.sequence === restoredUsSequence
+    && activeExecution(latestUsWorkflow.status);
+  const restoredPollingIdentity = JSON.stringify([restoredUsCoordinatorReady, usHistoryReady, restoredUsCanPoll, runningPortfolio, runningPortfolio ? STAGE_ORDER.map(stage => [stage, states[runningPortfolio][stage].state, states[runningPortfolio][stage].activeRunId ?? null]) : null]);
   const restoredPollingContext = useRef({ states, specificMode, selectedStages, markCompleted, recordAutoRebalanceStage, updateStage, usdInrRate: verifiedRate });
   restoredPollingContext.current = { states, specificMode, selectedStages, markCompleted, recordAutoRebalanceStage, updateStage, usdInrRate: verifiedRate };
   useEffect(() => {
@@ -6221,7 +6216,13 @@ ${zerodhaExecutionMode === "direct_market"
     // Its stages briefly hand off from a completed job to the next queued job;
     // treating that normal gap as a restored/abandoned session clears the run
     // controls and strands the remaining stages.
-    if (isWorkflowExecutingRef.current) return;
+    const execution = workflowExecution.current[runningPortfolio];
+    if (execution.executing || !usHistoryReady || !restoredUsCoordinatorReady) return;
+    if (!restoredUsCanPoll) {
+      execution.jobs = [];
+      setRunningPortfolio(runningPortfolio, false);
+      return;
+    }
     const runningEntries = STAGE_ORDER.flatMap((stage) => {
       const info = states[runningPortfolio][stage];
       return info.state === "running" && info.activeRunId
@@ -6278,9 +6279,9 @@ ${zerodhaExecutionMode === "direct_market"
             return acc;
           }, {} as WorkflowState),
         }));
-        setRunningPortfolio(null);
-        setWorkflowPaused(false);
-        pauseRequestedRef.current = false;
+        setRunningPortfolio(runningPortfolio, false);
+        setWorkflowPaused(runningPortfolio, false);
+        execution.paused = false;
         delete activeAutoRebalanceMetadataRef.current[runningPortfolio];
         setActiveAutoRebalanceMetadata((current) => {
           const next = { ...current };
@@ -6291,7 +6292,7 @@ ${zerodhaExecutionMode === "direct_market"
       return;
     }
 
-    activeExecutionRefsRef.current = runningEntries.map(({ stage, runId }) => ({
+    execution.jobs = runningEntries.map(({ stage, runId }) => ({
       kind: stage === "threats" ? "job" : "run",
       id: runId,
     }));
@@ -6306,10 +6307,7 @@ ${zerodhaExecutionMode === "direct_market"
       await Promise.allSettled(
         runningEntries.map(async ({ stage, runId }) => {
           if (stage === "threats") {
-            const analysis =
-              runningPortfolio === "zerodha"
-                ? await apiService.zerodhaThreatJob(runId)
-                : await apiService.indmoneyUsThreatJob(runId);
+            const analysis = await apiService.indmoneyUsThreatJob(runId);
             if (cancelled) return;
             const status = (analysis.status || "").toLowerCase();
             updateStage(runningPortfolio, stage, {
@@ -6342,8 +6340,7 @@ ${zerodhaExecutionMode === "direct_market"
           const run = await apiService.getRun(runId);
           if (cancelled) return;
           const status = (run.status || "").toLowerCase();
-          const market: SwingTradeMarket =
-            runningPortfolio === "zerodha" ? "india" : "us";
+          const market: SwingTradeMarket = "us";
           const runSummary = withInrCost(
             {
               ...summarizeRun(run),
@@ -6561,8 +6558,9 @@ ${zerodhaExecutionMode === "direct_market"
       runId: number,
       backendScored = false,
     ) => {
-      activeExecutionRefsRef.current = [
-        ...activeExecutionRefsRef.current.filter(
+      const execution = workflowExecution.current[portfolio];
+      execution.jobs = [
+        ...execution.jobs.filter(
           (entry) => !(entry.kind === "run" && entry.id === runId),
         ),
         { kind: "run", id: runId },
@@ -6582,7 +6580,7 @@ ${zerodhaExecutionMode === "direct_market"
           runId,
           (progressRun) =>
             updateStage(portfolio, stage, getRunProgress(progressRun)),
-          () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner),
+          () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
         );
       } catch (error) {
         if (error instanceof APIError && error.status === 401) {
@@ -7041,7 +7039,10 @@ ${zerodhaExecutionMode === "direct_market"
       if (!isCurrentWorkflowOwner(runtimeOwner)) return;
       // Kill may clear the visible running portfolio before its asynchronous
       // work has unwound. Do not let a new run steal that work's identity.
-      if (isWorkflowExecutingRef.current) return;
+      const execution = workflowExecution.current[portfolio];
+      const savedWorkflow = portfolio === "zerodha" ? latestIndiaWorkflow : latestUsWorkflow;
+      if (execution.executing || runningPortfolios[portfolio] ||
+          (!resume && savedWorkflow && activeExecution(savedWorkflow.status))) return;
       const market: SwingTradeMarket = portfolio === "zerodha" ? "india" : "us";
       let maxCostInr: number | undefined;
       if (market === "india") {
@@ -7088,18 +7089,20 @@ ${zerodhaExecutionMode === "direct_market"
           ? window.open("about:blank", "zerodha-workflow-connect", buildZerodhaPopupFeatures())
           : null;
 
-      isWorkflowExecutingRef.current = true;
+      execution.executing = true;
       let releaseCoordinator: (() => void) | null = null;
-      if (portfolio === "zerodha" && runtimeOwner) {
-        releaseCoordinator = await claimIndiaCoordinator(runtimeOwner.id);
+      setPreflightPortfolio(portfolio, true);
+      if (runtimeOwner) {
+        const claim = portfolio === "zerodha" ? claimIndiaCoordinator : claimIndmoneyCoordinator;
+        releaseCoordinator = await claim(runtimeOwner.id);
         if (!releaseCoordinator) {
           zerodhaPopup?.close();
-          isWorkflowExecutingRef.current = false;
+          execution.executing = false;
+          setPreflightPortfolio(portfolio, false);
           setPreflightErrors(current => ({...current, [portfolio]: ["Another tab controls this workflow, or the browser could not acquire its execution lock."]}));
           return;
         }
       }
-      setPreflightPortfolio(portfolio);
       setPreflightErrors(previous => ({ ...previous, [portfolio]: [] }));
       const targets: Partial<Record<WorkflowStageKey, ProviderModelTarget[]>> = resume?.targets ?? {};
       const cardModelErrors: Partial<Record<CardKey,string>> = resume?.modelErrors ?? {};
@@ -7170,23 +7173,23 @@ ${zerodhaExecutionMode === "direct_market"
       } catch (error) {
         errors = [normalizeError(error)];
       }
-      setPreflightPortfolio(null);
+      setPreflightPortfolio(portfolio, false);
       if (errors.length || !isCurrentWorkflowOwner(runtimeOwner)) {
         releaseCoordinator?.();
         zerodhaPopup?.close();
-        isWorkflowExecutingRef.current = false;
+        execution.executing = false;
         if (isCurrentWorkflowOwner(runtimeOwner)) setPreflightErrors(previous => ({ ...previous, [portfolio]: errors }));
         return;
       }
       const swingTargets = targets.swing ?? [];
 
       if (portfolio === "zerodha") setCustomStatus({ cards: Object.fromEntries(customToRun.map(item => [item.id, "queued"])) });
-      setRunningPortfolio(portfolio);
+      setRunningPortfolio(portfolio, true);
       resetPortfolio(portfolio);
-      activeExecutionRefsRef.current = [];
-      cancelRequestedRef.current = false;
-      pauseRequestedRef.current = false;
-      setWorkflowPaused(false);
+      execution.jobs = [];
+      execution.cancelled = false;
+      execution.paused = false;
+      setWorkflowPaused(portfolio, false);
 
       const startingStage =
         STAGE_ORDER.find((stage) => shouldRunCurrentStage(stage)) ?? "sync";
@@ -7240,8 +7243,8 @@ ${zerodhaExecutionMode === "direct_market"
           runStatus: "start failed",
           error: message,
         });
-        isWorkflowExecutingRef.current = false;
-        setRunningPortfolio(null);
+        execution.executing = false;
+        setRunningPortfolio(portfolio, false);
         window.alert(message);
         return;
       }
@@ -7266,26 +7269,26 @@ ${zerodhaExecutionMode === "direct_market"
       const stopIfRequested = async () => {
         if (checkpoint || (portfolio === "indmoneyUs" && runtimeOwner)) {
           const key = workflowControlKey(checkpoint?.owner ?? runtimeOwner!.id, runMetadata.auto_rebalance_sequence, runMetadata.auto_rebalance_portfolio);
-          while (isCurrentWorkflowOwner(runtimeOwner) && !cancelRequestedRef.current) {
+          while (isCurrentWorkflowOwner(runtimeOwner) && !execution.cancelled) {
             const signal = localStorage.getItem(key);
-            if (signal === "kill") { cancelRequestedRef.current = true; break; }
+            if (signal === "kill") { execution.cancelled = true; break; }
             if (signal !== "pause") break;
-            pauseRequestedRef.current = true;
-            setWorkflowPaused(true);
+            execution.paused = true;
+            setWorkflowPaused(portfolio, true);
             await sleep(500);
           }
           if (!isCurrentWorkflowOwner(runtimeOwner)) return true;
-          pauseRequestedRef.current = false;
-          setWorkflowPaused(false);
+          execution.paused = false;
+          setWorkflowPaused(portfolio, false);
         }
-        const wasCancelled = cancelRequestedRef.current;
-        if (!pauseRequestedRef.current && !wasCancelled) return false;
+        const wasCancelled = execution.cancelled;
+        if (!execution.paused && !wasCancelled) return false;
         const stoppedStage = STAGE_ORDER.find((stage) => !finishedStages.has(stage) && (wasCancelled || shouldRunCurrentStage(stage)));
         if (!stoppedStage) {
           // The last selected stage has already finished. Only metadata for
           // skipped stages remains, so finish saving it without a false pause.
-          pauseRequestedRef.current = false;
-          setWorkflowPaused(false);
+          execution.paused = false;
+          setWorkflowPaused(portfolio, false);
           return false;
         }
         const timestamp = new Date().toISOString();
@@ -7319,14 +7322,14 @@ ${zerodhaExecutionMode === "direct_market"
             ? "Auto-rebalance flow was killed by user."
             : "Auto-rebalance was paused before this stage could be launched.",
         });
-        pauseRequestedRef.current = false;
+        execution.paused = false;
         return true;
       };
       const continueAfterStageFailure = (
         stage: WorkflowStageKey,
         error: unknown,
       ) => {
-        if (cancelRequestedRef.current) throw error;
+        if (execution.cancelled) throw error;
         const message = normalizeError(error);
         updateStage(portfolio, stage, {
           state: "failed",
@@ -7377,7 +7380,7 @@ ${zerodhaExecutionMode === "direct_market"
               }
               const overview = await waitForZerodhaPortfolioSync(
                 checkpoint.syncBaseline,
-                () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner),
+                () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
                 runtimeOwner,
               );
               if (!overview.latest) throw new Error("The confirmed Zerodha snapshot is missing.");
@@ -7408,7 +7411,7 @@ ${zerodhaExecutionMode === "direct_market"
             const overview = { latest: workflowSnapshot ?? await retryWorkflowRead(
               () => readIndmoneySnapshotSource(readLatestIndmoneySnapshot),
               "IndMoney portfolio overview",
-              () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner),
+              () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
             ) };
             workflowSnapshot = overview.latest;
             await markCompleted(portfolio, "sync", {
@@ -7451,7 +7454,7 @@ ${zerodhaExecutionMode === "direct_market"
               totalLlms: swingTargets.length,
               completedLlms: 0,
             });
-            const stopped = () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner);
+            const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             const runAssignedScreens = async () => {
               if (portfolio !== "zerodha") return;
               const url = screenerApi() + "/workflow/" + runMetadata.auto_rebalance_sequence;
@@ -7561,11 +7564,11 @@ ${zerodhaExecutionMode === "direct_market"
             // Never substitute a previous output when the explicitly requested rerun fails.
             delete chosen[card];
             try {
-              if (cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner)) return;
+              if (execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               if (cardModelErrors[card]) throw new Error(cardModelErrors[card]);
               const scoreSupported = broker === "india" && card === "rebalance" && scoreSupportedFactors;
               const budget = broker === "india" && card === "pairwise" && pairPlanningBudget !== "" ? Number(pairPlanningBudget) : null;
-              const stopped = () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner);
+              const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
               const confirming = (waiting:boolean) => {
                 if (!stopped()) updateStage(portfolio,card,{runStatus:waiting ? "confirming execution" : "processing"});
               };
@@ -7591,7 +7594,7 @@ ${zerodhaExecutionMode === "direct_market"
                     result=await api.result(queued.id);
                   }
                 } catch (error) {
-                  if (cancelRequestedRef.current) throw error;
+                  if (execution.cancelled) throw error;
                   // A failed follow-up does not invalidate the pinned original output.
                   result=original;queued=priorQueued;run=priorRun;
                 }
@@ -7616,7 +7619,7 @@ ${zerodhaExecutionMode === "direct_market"
                   leading_factor:result.rebalance_readiness?.leading_factor,affected:result.rebalance_readiness?.affected}}:{}),
                 finalInputs:{stage2_revision:source.id,attempt:result.id}});
             } catch (error) {
-              if (cancelRequestedRef.current) throw error;
+              if (execution.cancelled) throw error;
               const endedAt = new Date().toISOString();
               updateStage(portfolio,card,{state:"failed",runStatus:"failed",endedAt,error:normalizeError(error),activeRunId:null});
               await recordAutoRebalanceStage(portfolio,card,"failed",{runStatus:"failed",endedAt,error:normalizeError(error),finalInputs:{stage2_revision:source.id}});
@@ -7630,12 +7633,12 @@ ${zerodhaExecutionMode === "direct_market"
                 ? {...old, cards: {...old.cards, [id]: text}} : old);
             };
             try {
-              if (!board || cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner)) return;
+              if (!board || execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               setStatus("Running");
               const launch = () => boardApi(apiService).start(source.id,id,sequence,board.version);
               const queued = await launch();
               let checkedAt = Date.now();
-              const stopped = () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner);
+              const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
               const read = () => retryWorkflowRead(()=>api.result(queued.id),definition.name+" output",stopped);
               let result = await read();
               while(result.status==="processing" && !stopped()) {
@@ -7677,7 +7680,7 @@ ${zerodhaExecutionMode === "direct_market"
         // Computation is complete, but history and completion notifications
         // must wait for every metadata write and matching durable server truth.
         const historySaved = await auditSession.verifyCompletion(STAGE_ORDER);
-        if (!historySaved || cancelRequestedRef.current) return;
+        if (!historySaved || execution.cancelled) return;
         if (shouldRunCurrentStage("actionables") && !suppressRunOutputs) {
           try {
             await apiService.queueAutoRebalanceCompletionEmail({
@@ -7697,10 +7700,10 @@ ${zerodhaExecutionMode === "direct_market"
             console.error("Failed to queue auto-rebalance success email", emailError);
           }
         }
-        if (pauseRequestedRef.current) pauseRequestedRef.current = false;
-        setWorkflowPaused(false);
+        if (execution.paused) execution.paused = false;
+        setWorkflowPaused(portfolio, false);
         window.setTimeout(() => {
-          if (isWorkflowExecutingRef.current || auditSessionsRef.current[portfolio]?.key !== auditSession.key) return;
+          if (execution.executing || auditSessionsRef.current[portfolio]?.key !== auditSession.key) return;
           setStates((current) => {
             return {
               ...current,
@@ -7727,7 +7730,7 @@ ${zerodhaExecutionMode === "direct_market"
           }));
         }, WORKFLOW_COMPLETION_RESET_DELAY_MS);
       } catch (error) {
-        const wasCancelled = cancelRequestedRef.current;
+        const wasCancelled = execution.cancelled;
         const message = wasCancelled
           ? "Auto-rebalance flow was killed by user."
           : normalizeError(error);
@@ -7753,7 +7756,7 @@ ${zerodhaExecutionMode === "direct_market"
           );
         }
         window.setTimeout(() => {
-          if (isWorkflowExecutingRef.current || auditSessionsRef.current[portfolio]?.key !== auditSession.key) return;
+          if (execution.executing || auditSessionsRef.current[portfolio]?.key !== auditSession.key) return;
           setStates((current) => ({
             ...current,
             [portfolio]: STAGE_ORDER.reduce((acc, stage) => {
@@ -7771,18 +7774,22 @@ ${zerodhaExecutionMode === "direct_market"
         try {
           await auditSession.drain();
           if (checkpoint) clearIndiaCheckpoint(checkpoint);
-        } finally { releaseCoordinator?.(); }
+        } catch (error) {
+          setCompletionEmailWarnings(current => ({ ...current, [portfolio]: normalizeError(error) }));
+        } finally {
+          releaseCoordinator?.();
+          execution.executing = false;
+          setRunningPortfolio(portfolio, false);
+        }
         setAnalysisOnlyRuns(current => ({ ...current, [portfolio]: false }));
-        const wasCancelled = cancelRequestedRef.current;
-        activeExecutionRefsRef.current = [];
+        const wasCancelled = execution.cancelled;
+        execution.jobs = [];
         delete activeAutoRebalanceMetadataRef.current[portfolio];
         setActiveAutoRebalanceMetadata((current) => {
           const next = { ...current };
           delete next[portfolio];
           return next;
         });
-        isWorkflowExecutingRef.current = false;
-        setRunningPortfolio(null);
         if (wasCancelled) {
           const timestamp = new Date().toISOString();
           setStates((current) => ({
@@ -7802,7 +7809,7 @@ ${zerodhaExecutionMode === "direct_market"
             }, {} as WorkflowState),
           }));
           window.setTimeout(() => {
-            if (isWorkflowExecutingRef.current || auditSessionsRef.current[portfolio]?.key !== auditSession.key) return;
+            if (execution.executing || auditSessionsRef.current[portfolio]?.key !== auditSession.key) return;
             setStates((current) => ({
               ...current,
               [portfolio]: STAGE_ORDER.reduce((acc, stage) => {
@@ -7833,13 +7840,13 @@ ${zerodhaExecutionMode === "direct_market"
       specificMode,
       updateStage,
       usdInrRate,
-      waitForRunWithStageHandling,
+      waitForRunWithStageHandling, latestIndiaWorkflow, latestUsWorkflow, runningPortfolios, setRunningPortfolio, setPreflightPortfolio, setWorkflowPaused,
     ],
   );
 
   const restoredIndia = useRef<number | null>(null);
   useEffect(() => {
-    if (!runtimeOwner || !indiaHistoryReady || !indiaBoard || !latestIndiaWorkflow || isWorkflowExecutingRef.current) return;
+    if (!runtimeOwner || !indiaHistoryReady || !indiaBoard || !latestIndiaWorkflow || workflowExecution.current.zerodha.executing) return;
     const plan = readIndiaCheckpoint(runtimeOwner.id);
     if (!plan || restoredIndia.current === plan.metadata.auto_rebalance_sequence) return;
     if (latestIndiaWorkflow.sequence !== plan.metadata.auto_rebalance_sequence || !activeExecution(latestIndiaWorkflow.status)) {
@@ -7869,7 +7876,7 @@ ${zerodhaExecutionMode === "direct_market"
           await queueZerodhaPortfolioSyncWithAuthRetry(runtimeOwner);
           const overview = await waitForZerodhaPortfolioSync(
             previousOverview.latest?.captured_at,
-            () => cancelRequestedRef.current || !isCurrentWorkflowOwner(runtimeOwner),
+            () => !isCurrentWorkflowOwner(runtimeOwner),
             runtimeOwner,
           );
           markCompleted(portfolio, "sync", {
@@ -7916,11 +7923,11 @@ ${zerodhaExecutionMode === "direct_market"
 
   useEffect(() => {
     const handleZerodhaDashboardSync = () => {
-      if (runningPortfolio) return;
+      if (runningPortfolios.zerodha || workflowExecution.current.zerodha.executing || (latestIndiaWorkflow && activeExecution(latestIndiaWorkflow.status))) return;
       void syncPortfolioNow("zerodha");
     };
     const handleIndmoneyDashboardSync = () => {
-      if (runningPortfolio) return;
+      if (runningPortfolios.indmoneyUs || workflowExecution.current.indmoneyUs.executing || (latestUsWorkflow && activeExecution(latestUsWorkflow.status))) return;
       setIndMoneySyncOnly(true);
       setDialogError(null);
       setDialogOpen(true);
@@ -7943,7 +7950,7 @@ ${zerodhaExecutionMode === "direct_market"
         handleIndmoneyDashboardSync,
       );
     };
-  }, [runningPortfolio, syncPortfolioNow]);
+  }, [runningPortfolios, latestIndiaWorkflow, latestUsWorkflow, syncPortfolioNow]);
 
   const handleIndMoneyContinue = useCallback(
     (
@@ -8006,7 +8013,11 @@ ${zerodhaExecutionMode === "direct_market"
   );
 
   const renderSectionCard = (section: (typeof sections)[number]) => {
-    const audit = auditStates[section.portfolio];
+    const portfolio = section.portfolio;
+    const runningPortfolio = runningPortfolios[portfolio] ? portfolio : null;
+    const execution = workflowExecution.current[portfolio];
+    const isBusy = preflightPortfolios[portfolio] || runningPortfolios[portfolio] || execution.executing;
+    const audit = auditStates[portfolio];
     const savedWorkflowSequences = STAGE_ORDER.map(
       (stage) => states[section.portfolio][stage].workflowSequence,
     ).filter((sequence): sequence is number =>
@@ -8122,7 +8133,7 @@ ${zerodhaExecutionMode === "direct_market"
         className="h-11 w-full justify-center gap-3 rounded-full bg-slate-950 px-7 text-xs font-extrabold uppercase tracking-[0.18em] text-white shadow-lg shadow-slate-950/15 hover:bg-slate-900 disabled:opacity-50 xl:w-auto"
       >
         <Play className="size-4" />
-        {preflightPortfolio === section.portfolio ? "Checking…" : section.buttonLabel.toUpperCase()}
+        {preflightPortfolios[portfolio] ? "Checking…" : section.buttonLabel.toUpperCase()}
       </Button>
     );
 
@@ -8203,44 +8214,43 @@ ${zerodhaExecutionMode === "direct_market"
                 <>
                   <Button
                     type="button"
+                    disabled={execution.cancelled}
                     onClick={() => {
-                      pauseRequestedRef.current = !pauseRequestedRef.current;
+                      execution.paused = !execution.paused;
                       const sequence = activeAutoRebalanceMetadata[section.portfolio]?.auto_rebalance_sequence;
                       if (sequence && runtimeOwner) {
-                        window.localStorage.setItem(workflowControlKey(runtimeOwner.id, sequence, broker), pauseRequestedRef.current ? "pause" : "resume");
+                        window.localStorage.setItem(workflowControlKey(runtimeOwner.id, sequence, broker), execution.paused ? "pause" : "resume");
                       }
-                      setWorkflowPaused(pauseRequestedRef.current);
+                      setWorkflowPaused(portfolio, execution.paused);
                     }}
                     className={cn(
                       "h-auto w-full shrink-0 justify-center whitespace-normal rounded-full px-6 py-2 text-center leading-5 text-white shadow-sm transition",
-                      workflowPaused
+                      workflowPaused[portfolio]
                         ? "bg-emerald-600 hover:bg-emerald-700"
                         : "bg-orange-500 hover:bg-orange-600",
                     )}
                   >
-                    {workflowPaused ? (
+                    {workflowPaused[portfolio] ? (
                       <Play className="mr-2 size-4 fill-current" />
                     ) : (
                       <Pause className="mr-2 size-4 fill-current" />
                     )}
-                    {workflowPaused ? "Resume" : "Pause"}
+                    {workflowPaused[portfolio] ? "Resume" : "Pause"}
                   </Button>
                   <Button
                     type="button"
+                    disabled={execution.cancelled}
                     onClick={() => {
-                      const portfolio = section.portfolio;
                       const timestamp = new Date().toISOString();
 
                       const sequence = activeAutoRebalanceMetadata[portfolio]?.auto_rebalance_sequence;
                       if (runtimeOwner && sequence) {
                         localStorage.setItem(workflowControlKey(runtimeOwner.id, sequence, broker), "kill");
                       }
-                      cancelRequestedRef.current = true;
-                      pauseRequestedRef.current = false;
-                      setWorkflowPaused(false);
-                      if (runningPortfolio === portfolio) {
-                        setRunningPortfolio(null);
-                      }
+                      execution.cancelled = true;
+                      execution.paused = false;
+                      setWorkflowPaused(portfolio, false);
+                      if (!execution.executing) setRunningPortfolio(portfolio, false);
                       setStates((current) => ({
                         ...current,
                         [portfolio]: STAGE_ORDER.reduce((acc, stage) => {
@@ -8271,17 +8281,15 @@ ${zerodhaExecutionMode === "direct_market"
                         ),
                       );
                       void Promise.allSettled(
-                        activeExecutionRefsRef.current.map((execution) =>
-                          execution.kind === "job"
-                            ? apiService.cancelJob(execution.id)
-                            : apiService.cancelRun(execution.id),
+                        execution.jobs.map((job) =>
+                          job.kind === "job" ? apiService.cancelJob(job.id) : apiService.cancelRun(job.id),
                         ),
                       );
                     }}
                     className="h-auto w-full shrink-0 justify-center whitespace-normal rounded-full bg-red-600 px-6 py-2 text-center leading-5 text-white hover:bg-red-700"
                   >
                     <X className="mr-2 size-4" />
-                    Kill
+                    {execution.cancelled ? "Stopping…" : "Kill"}
                   </Button>
                 </>
               ) : section.portfolio === "zerodha" && checked("sync") ? (
@@ -8294,7 +8302,7 @@ ${zerodhaExecutionMode === "direct_market"
           </div>
         </div>
 
-        {preflightPortfolio === section.portfolio && <p role="status" className="mt-4 text-sm text-blue-800">Checking configuration, stage dependencies and saved inputs before starting…</p>}
+        {preflightPortfolios[portfolio] && <p role="status" className="mt-4 text-sm text-blue-800">Checking configuration, stage dependencies and saved inputs before starting…</p>}
         {Boolean(preflightErrors[section.portfolio]?.length) && (
           <div role="alert" className="my-4 rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-950">
             <h3 className="font-semibold">Pre-run checks found issues</h3>
@@ -8778,11 +8786,11 @@ ${zerodhaExecutionMode === "direct_market"
       {dialogOpen ? (
         <IndMoneySnapshotDialog
           open={dialogOpen}
-          saving={runningPortfolio === "indmoneyUs"}
+          saving={runningPortfolios.indmoneyUs}
           error={dialogError}
           loadSnapshot={readLatestIndmoneySnapshot}
           onClose={() => {
-            if (runningPortfolio === "indmoneyUs") return;
+            if (runningPortfolios.indmoneyUs) return;
             setDialogOpen(false);
             setIndMoneySyncOnly(false);
           }}

@@ -83,13 +83,14 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
   const timers = [];
   const updates = [];
   const alerts = [];
-  const view = { preflightErrors: {}, audits: {}, warnings: {}, running: null, states: Object.fromEntries(["zerodha", "indmoneyUs"].map((p) => [p, Object.fromEntries(stages.map((stage) => [stage, { state: "idle" }]))])) };
+  const view = { preflightErrors: {}, audits: {}, warnings: {}, running: {zerodha:false,indmoneyUs:false}, states: Object.fromEntries(["zerodha", "indmoneyUs"].map((p) => [p, Object.fromEntries(stages.map((stage) => [stage, { state: "idle" }]))])) };
   const set = (key) => (value) => { view[key] = typeof value === "function" ? value(view[key]) : value; };
   const active = { current: {} };
   const sessions = { current: {} };
-  const execution = { current: false };
-  const cancel = { current: false };
-  const pause = { current: false };
+  const executions = Object.fromEntries(["zerodha", "indmoneyUs"].map(portfolio => [
+    portfolio, {executing:false, cancelled:false, paused:false, jobs:[]},
+  ]));
+  const execution = executions.zerodha;
   const apiService = {
     post: startScreens ?? (async () => ({})),
     updateAutoRebalanceStage: async (portfolio, sequence, stage, payload) => {
@@ -120,7 +121,7 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     zerodhaThreatsLatest: async () => ({ analysis: { captured_at: "2026-10-29T09:17:00Z" } }),
     zerodhaDisplayQuotes: quoteRead ?? (async () => ({ quotes: [], missing: [] })),
     indmoneyUsCreatePortfolioSnapshot: async () => snapshot,
-    createRun: async (payload) => { modelCalls.push(payload); return createSwing ? createSwing() : { id: modelCalls.length }; },
+    createRun: async (payload) => { modelCalls.push(payload); return createSwing ? createSwing(payload) : { id: modelCalls.length }; },
   };
   const publications = [], finals = [];
   const cards = ["rebalance","technical","threats","pairwise"];
@@ -142,8 +143,8 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     additionalBoardCards:boardExports.additionalBoardCards,
     boardWeights:b=>({rebalance:0,technical:0,threats:0,pairwise:0,...b.weights}),
     cards, isCard:key=>cards.includes(key), sourceSelections:{zerodha:17,indmoneyUs:17},setSourceSelections:()=>{},cardPolicies:{},scorecardApi:()=>scorecards,migratedPolicy:()=>({}), isUsableStageJob:()=>true,
-    claimIndiaCoordinator: async () => () => {}, saveIndiaCheckpoint: () => {}, clearIndiaCheckpoint: () => {},
-    workflowControlKey: () => "fixture", localStorage: {getItem: () => pause.current ? "pause" : null},
+    claimIndiaCoordinator: async () => () => {}, claimIndmoneyCoordinator: async () => () => {}, saveIndiaCheckpoint: () => {}, clearIndiaCheckpoint: () => {},
+    workflowControlKey: (_owner,_sequence,market) => market, localStorage: {getItem: (market) => executions[market==="india"?"zerodha":"indmoneyUs"].paused ? "pause" : null},
     runtimeOwner: { id: 7 }, isCurrentWorkflowOwner: () => true, requireWorkflowOwner: owner => owner,
     actionablesActivityKey: helperModule.exports.actionablesActivityKey, announceActionablesActivity: helperModule.exports.announceActionablesActivity,
     savedStageReadGeneration: {current:0}, setWorkflowHistoryError: set("historyError"),
@@ -157,13 +158,13 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     specificMode: { zerodha: true, indmoneyUs: true },
     selectedStages: { zerodha: new Set(selection), indmoneyUs: new Set(selection) },
     selectedInputs: Object.fromEntries(["zerodha", "indmoneyUs"].map((p) => [p, Object.fromEntries(stages.map((stage) => [stage, new Set([`${stage}:next`])]))])),
-    isWorkflowExecutingRef: execution, activeExecutionRefsRef: { current: [] },
-    cancelRequestedRef: cancel, pauseRequestedRef: pause,
+    workflowExecution:{current:executions}, runningPortfolios:view.running,
+    latestIndiaWorkflow:null,latestUsWorkflow:null,
     ...preflightExports, validateTechnicalInstruments: priceExports.validateTechnicalInstruments,
     setPreflightPortfolio: set("checking"), setPreflightErrors: set("preflightErrors"),
     getCompatibleTargets: () => [{ provider: "existing", model: "chosen", sample_count: 3 }], targetKey: target => `${target.provider}::${target.model}`,
     loadModelPreferences: async () => ({}), resolveStageModelKeys: () => [{ provider: "existing", model: "chosen", sample_count: 3 }].map(target => `${target.provider}::${target.model}`),
-    setRunningPortfolio: set("running"), setWorkflowPaused: () => {},
+    setRunningPortfolio: (portfolio,running) => {view.running[portfolio]=running;}, setWorkflowPaused: () => {},
     reserveAutoRebalanceRunMetadata: reserve ?? (async (p) => metadata(p === "zerodha" ? "india" : "indmoney_us")),
     analysisOnlyRuns: { zerodha: analysisOnly, indmoneyUs: analysisOnly }, setAnalysisOnlyRuns: () => {}, setActiveAutoRebalanceMetadata: () => {}, setSpecificMode: () => {}, setSelectedStages: () => {}, setSelectedInputs: () => {}, setLastAutoRebalanceCosts: () => {},
     buildZerodhaPopupFeatures: () => "", ensureZerodhaConnectedForSync: async () => {},
@@ -195,7 +196,7 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     window: { setTimeout: (fn) => { timers.push(fn); }, dispatchEvent: () => {}, alert: (message) => { alerts.push(message); } },
     CustomEvent: class {}, console: { error: () => {} },
   };
-  return { publications,finals,...new Function(...Object.keys(bindings), executable)(...Object.values(bindings)), view, active, sessions, execution, cancel, pause, auditWrites, emails, modelCalls, consensusCalls, delays, timers, durable, updates, alerts };
+  return { publications,finals,...new Function(...Object.keys(bindings), executable)(...Object.values(bindings)), view, active, sessions, execution, executions, auditWrites, emails, modelCalls, consensusCalls, delays, timers, durable, updates, alerts };
 }
 
 for (const rejectedStage of ["sync", "actionables"]) {
@@ -220,7 +221,7 @@ for (const rejectedStage of ["sync", "actionables"]) {
     const failures = h.auditWrites.filter(({ stage, payload }) => stage === rejectedStage && ["skipped", "completed"].includes(payload.status));
     assert.equal(failures.length, 3);
     assert.deepEqual(failures[0], failures[2], "retry preserves identity and metadata");
-    assert.equal(h.execution.current, false);
+    assert.equal(h.execution.executing, false);
   });
 }
 
@@ -361,7 +362,7 @@ test("cancel during durable reconciliation cannot queue completion email", async
   const h = harness({ read: () => blocked.promise });
   const running = h.runWorkflow("zerodha");
   await until(() => h.durable.get("india:42:actionables")?.status === "completed");
-  h.cancel.current = true;
+  h.execution.cancelled = true;
   blocked.resolve({ portfolio: "india", sequence: 42, status: "completed", stages: [...h.durable.values()] });
   await running;
   assert.equal(h.emails.length, 0);
@@ -371,12 +372,39 @@ test("a second start and a previous run's reset timer cannot mutate an active ru
   const h = harness();
   await h.runWorkflow("zerodha");
   const before = structuredClone(h.view.states);
-  h.execution.current = true;
-  h.view.running = null; // Kill clears this while the original work unwinds.
-  await h.runWorkflow("indmoneyUs");
+  h.execution.executing = true;
+  await h.runWorkflow("zerodha");
   assert.equal(h.modelCalls.length, 3);
   h.timers[0]();
   assert.deepEqual(h.view.states, before);
+});
+
+test("both broker coordinators can dispatch at once and cancellation stays with its broker", async () => {
+  const swingIndia = deferred(), swingUs = deferred();
+  const h = harness({
+    selection: ["swing"],
+    createSwing: payload => payload.runMetadata.auto_rebalance_portfolio === "india" ? swingIndia.promise : swingUs.promise,
+  });
+  const india = h.runWorkflow("zerodha");
+  const us = h.runWorkflow("indmoneyUs");
+  await until(() => h.modelCalls.length === 2);
+  assert.deepEqual(new Set(h.modelCalls.map(call => call.runMetadata.auto_rebalance_portfolio)), new Set(["india", "indmoney_us"]));
+  assert.deepEqual(h.view.running, {zerodha:true,indmoneyUs:true});
+
+  await h.runWorkflow("zerodha");
+  await h.runWorkflow("indmoneyUs");
+  assert.equal(h.modelCalls.length, 2, "each broker still rejects a duplicate start");
+
+  h.executions.indmoneyUs.cancelled = true;
+  swingUs.resolve({id:82});
+  await us;
+  assert.deepEqual(h.view.running, {zerodha:true,indmoneyUs:false});
+  assert.equal(h.execution.cancelled, false);
+  swingIndia.resolve({id:81});
+  await india;
+  assert.deepEqual(h.view.running, {zerodha:false,indmoneyUs:false});
+  assert.equal(h.durable.get("india:42:swing")?.status, "completed");
+  assert.equal(h.auditWrites.some(({portfolio,payload}) => portfolio === "india" && payload.status === "cancelled"), false);
 });
 
 test("email failure is visible and does not turn completed model work into a failed stage", async () => {
@@ -400,7 +428,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, RunSideEffectPolicyNotice: () => null,
       auditStates: { zerodha: { key: "india:42", label: "India 42", status, message: "History not acknowledged" } },
-      activeAutoRebalanceMetadata: {}, preflightPortfolio: null, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolio: null, states: { zerodha: workflowStates },
+      activeAutoRebalanceMetadata: {}, preflightPortfolios: {}, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolios: {}, workflowExecution:{current:{zerodha:{}}}, states: { zerodha: workflowStates },
       hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(), activeExecution: value => ["queued", "running", "processing"].includes(value),
       technicalRecoveryActive: false, pairRecoveryActive: false, pairRecovery: undefined,
       pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", RunSpendLimitNotice: () => null, scoreSupportedFactors: true,
@@ -493,8 +521,8 @@ test("malformed successful reservations cannot reach audit or model APIs and rel
     assert.equal(h.modelCalls.length, 0);
     assert.equal(h.auditWrites.length, 0);
     assert.equal(h.emails.length, 0);
-    assert.equal(h.execution.current, false);
-    assert.equal(h.view.running, null);
+    assert.equal(h.execution.executing, false);
+    assert.equal(h.view.running.zerodha, false);
     assert.equal(h.view.states.zerodha.swing.runStatus, "start failed");
     assert.match(h.alerts[0], /invalid auto-rebalance reservation/);
     assert.deepEqual(h.active.current, {});
@@ -505,14 +533,14 @@ test("Zerodha pauses at a completed Swing boundary and resumes the same workflow
   const waiting = deferred(), resume = deferred();
   const h = harness({ sleep: async () => { waiting.resolve(); await resume.promise; },
     intercept: ({ stage, payload }) => {
-      if (stage === "swing" && payload.status === "completed") h.pause.current = true;
+      if (stage === "swing" && payload.status === "completed") h.execution.paused = true;
     } });
   const workflow = h.runWorkflow("zerodha");
   await waiting.promise;
   assert.equal(h.durable.get("india:42:swing").status, "completed");
   assert.equal(h.modelCalls.length, 1);
   assert.equal(h.emails.length, 0);
-  h.pause.current = false;
+  h.execution.paused = false;
   resume.resolve();
   await workflow;
   assert.equal(h.finals.length, 1);
@@ -524,7 +552,7 @@ test("IndMoney pauses after sync and resumes the same workflow before launching 
   const h = harness({ selection: ["sync", "swing"],
     sleep: async () => { waiting.resolve(); await resume.promise; },
     intercept: ({ stage, payload }) => {
-      if (stage === "sync" && payload.status === "completed") h.pause.current = true;
+      if (stage === "sync" && payload.status === "completed") h.executions.indmoneyUs.paused = true;
     },
   });
   const workflow = h.runWorkflow("indmoneyUs");
@@ -532,7 +560,7 @@ test("IndMoney pauses after sync and resumes the same workflow before launching 
   assert.equal(h.durable.get("indmoney_us:42:sync").status, "completed");
   assert.equal(h.modelCalls.length, 0);
   assert.equal(h.emails.length, 0);
-  h.pause.current = false;
+  h.executions.indmoneyUs.paused = false;
   resume.resolve();
   await workflow;
   assert.equal(h.durable.get("indmoney_us:42:swing")?.status, "completed");
@@ -579,8 +607,8 @@ test("INDmoney's real holdings guard blocks invalid pasted and saved snapshots b
 
 test("pause after the last selected stage finishes metadata without a false terminal-stage pause", async () => {
   let h;
-  h = harness({ selection: ["swing"], sleep: async () => {h.pause.current = false;}, intercept: ({ stage, payload }) => {
-    if (stage === "swing" && payload.status === "completed") h.pause.current = true;
+  h = harness({ selection: ["swing"], sleep: async () => {h.execution.paused = false;}, intercept: ({ stage, payload }) => {
+    if (stage === "swing" && payload.status === "completed") h.execution.paused = true;
   } });
   await h.runWorkflow("zerodha");
   assert.equal(h.auditWrites.filter(({ payload }) => payload.status === "paused").length, 0);
@@ -594,21 +622,21 @@ test("kill while reservation is pending cannot start model work after reservatio
   const reservation = deferred();
   const h = harness({ reserve: () => reservation.promise });
   const running = h.runWorkflow("zerodha");
-  await until(() => h.view.running === "zerodha");
-  h.cancel.current = true;
+  await until(() => h.view.running.zerodha);
+  h.execution.cancelled = true;
   reservation.resolve(metadata());
   await running;
   assert.equal(h.modelCalls.length, 0);
   assert.equal(h.emails.length, 0);
   assert.equal(h.auditWrites.filter(({ payload }) => payload.status === "cancelled").length, 1);
   assert.equal(h.view.audits.zerodha.status, "saved");
-  assert.equal(h.execution.current, false);
+  assert.equal(h.execution.executing, false);
 });
 
 test("kill during stage audit records cancellation on an unstarted stage and preserves completed output", async () => {
   let h;
   h = harness({ intercept: ({ stage, payload }) => {
-    if (stage === "swing" && payload.status === "completed") h.cancel.current = true;
+    if (stage === "swing" && payload.status === "completed") h.execution.cancelled = true;
   } });
   await h.runWorkflow("zerodha");
   assert.equal(h.durable.get("india:42:swing").status, "completed");
@@ -667,8 +695,8 @@ test('actual selective workflow clears cached evidence before each reservation a
     const stale={state:'failed',error:'Previous run failure',errorDetails:[{message:'Previous detail'}],lastRunId:900,completedAt:'2026-10-01T00:00:00Z',recommendedStocks:99,evidence:{kind:'saved',references:['Old run']}};
     for(const stage of stages)h.view.states.zerodha[stage]=structuredClone(stale);
     const running=h.runWorkflow('zerodha');
-    await until(() => h.view.running === 'zerodha');
-    assert.equal(h.view.running,'zerodha');
+    await until(() => h.view.running.zerodha);
+    assert.equal(h.view.running.zerodha,true);
     assert.equal(h.modelCalls.length,iteration,'reservation is still pending');
     for(const stage of stages) {
       const info=h.view.states.zerodha[stage];
@@ -677,7 +705,7 @@ test('actual selective workflow clears cached evidence before each reservation a
     }
     gate.resolve(metadata('india',42+iteration));
     await running;
-    assert.equal(h.view.running,null);
+    assert.equal(h.view.running.zerodha,false);
     assert.equal(h.view.states.zerodha.swing.state,'completed');
     assert.equal(h.modelCalls.length,iteration+1);
     gate=deferred();
