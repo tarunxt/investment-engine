@@ -16,11 +16,11 @@ const mergeStageEvidence = new Function(ts.transpileModule('function mergeStageE
 const stages = ['sync', 'threats', 'swing', 'rebalance', 'technical', 'actionables'];
 const oldTime = '2026-10-30T12:00:00Z', newTime = '2026-11-01T12:00:00Z';
 const record = (status, count) => ({ portfolio: 'india', sequence: 7, created_at: newTime, updated_at: newTime, completed_at: newTime, stages: [{ stage: 'actionables', status, started_at: newTime, completed_at: newTime, run_id: 10, job_id: 20, provider_count: 2, completed_provider_count: 1, failed_provider_count: 1, partial_provider_count: 0, estimated_cost: 0, summary: { recommended_stocks: count } }] });
-async function hydrate({ runs = [], histories = [], initial, historyFailure, snapshot, runningPortfolio = null, executing = false, readBarrier, generation = {current:0}, onError = () => {} } = {}) {
+async function hydrate({ runs = [], histories = [], usHistories = [], initial, historyFailure, snapshot, snapshotHistory = snapshot ? [snapshot] : [], runningPortfolio = null, executing = false, readBarrier, generation = {current:0}, onError = () => {} } = {}) {
   let states = initial ?? Object.fromEntries(['zerodha', 'indmoneyUs'].map(market => [market, Object.fromEntries(stages.map(stage => [stage, { state: 'idle' }]))]));
   const apiService = Object.fromEntries(['zerodhaPortfolioOverview', 'indmoneyUsPortfolioOverview', 'zerodhaThreatsLatest', 'indmoneyUsThreatsLatest'].map(key => [key, async () => ({})]));
-  apiService.zerodhaPortfolioOverview = apiService.indmoneyUsPortfolioOverview = async () => ({latest: snapshot});
-  apiService.getAutoRebalanceHistory = async market => { await readBarrier; if (historyFailure) throw historyFailure; return { items: market === 'india' ? histories : [] }; };
+  apiService.zerodhaPortfolioOverview = apiService.indmoneyUsPortfolioOverview = async () => ({latest: snapshot, history: snapshotHistory});
+  apiService.getAutoRebalanceHistory = async market => { await readBarrier; if (historyFailure) throw historyFailure; return { items: market === 'india' ? histories : usHistories }; };
   const context = {
     scorecardApi: () => ({ coverage: async () => ({ cards: {} }) }),
     setIndiaHistoryReady: () => {}, setLatestIndiaWorkflow: () => {}, setUsHistoryReady: () => {}, setLatestUsWorkflow: () => {}, setSavedRunCosts: () => {}, setWorkflowHistoryError: onError, normalizeError: error => error.message,
@@ -121,6 +121,29 @@ test('history cannot refill upcoming or failed stages while local or restored ex
     assert.deepEqual(result.zerodha, before.zerodha);
     const idle = await hydrate({initial:result, histories:[record('completed',3)]});
     assert.equal(idle.zerodha.actionables.evidence.kind, 'saved');
+  }
+});
+
+test('INDmoney sync reload uses the count recorded by the saved stage', async () => {
+  const history = record('completed', null);
+  history.portfolio = 'indmoney_us';
+  history.stages[0].stage = 'sync';
+  history.stages[0].summary = { portfolio_stock_count: 18 };
+  const result = await hydrate({ usHistories: [history] });
+  assert.equal(result.indmoneyUs.sync.portfolioStockCount, 18);
+});
+
+test('an older active INDmoney sync recovers its count from one matching snapshot', async () => {
+  const initial = await hydrate();
+  initial.indmoneyUs.sync = { state: 'completed', completedAt: oldTime };
+  const snapshot = { holdings_count: 24, captured_at: newTime };
+  const captured = { holdings_count: 18, captured_at: oldTime };
+  const opts = { initial, snapshot, runningPortfolio: 'indmoneyUs' };
+  const restored = await hydrate({ ...opts, snapshotHistory: [snapshot, captured] });
+  assert.deepEqual(restored.indmoneyUs.sync, { ...initial.indmoneyUs.sync, portfolioStockCount: 18 });
+  for (const snapshotHistory of [[snapshot], [snapshot, captured, { ...captured, holdings_count: 21 }]]) {
+    const unavailable = await hydrate({ ...opts, snapshotHistory });
+    assert.deepEqual(unavailable.indmoneyUs.sync, initial.indmoneyUs.sync);
   }
 });
 

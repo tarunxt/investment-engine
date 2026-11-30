@@ -1996,6 +1996,7 @@ function summarizeAutoRebalanceHistoryStage(
         "recommended_stocks",
       ),
       commonStocks: getAutoRebalanceSummaryNumber(summary, "common_stocks"),
+      ...(stage === "sync" ? { portfolioStockCount: getAutoRebalanceSummaryNumber(summary, "portfolio_stock_count") } : {}),
       rebalanceInputs: getAutoRebalanceSummaryNumber(
         summary,
         "rebalance_inputs",
@@ -5724,7 +5725,7 @@ ${zerodhaExecutionMode === "direct_market"
               const captured = zerodhaOverview?.latest;
               const time = parseTimestampMs(captured?.captured_at);
               const swingStart = latestIndia.stages.find(entry => entry.stage === "swing")?.started_at;
-              info.portfolioStockCount = getAutoRebalanceSummaryNumber(row.summary ?? {}, "portfolio_stock_count")
+              info.portfolioStockCount = info.portfolioStockCount
                 ?? (captured && time >= parseTimestampMs(latestIndia.created_at) && time <= parseTimestampMs(swingStart ?? row.completed_at) ? captured.holdings_count : null);
             }
             acc.zerodha[stage] = info;
@@ -5777,16 +5778,16 @@ ${zerodhaExecutionMode === "direct_market"
           .filter((value): value is string => Boolean(value))
           .sort((a, b) => parseTimestampMs(b) - parseTimestampMs(a))[0] ?? null;
 
+        const sync = mergeStageEvidence<Partial<StageInfo>>({
+          completedAt: overview?.latest?.captured_at ?? null,
+          runStatus: overview?.latest ? syncStatus : null,
+          evidence: overview?.latest ? { kind: "saved", references: [`Portfolio snapshot · ${overview.latest.captured_at}`] } : undefined,
+        }, historyInfo("sync"), true);
+        sync.portfolioStockCount ??= overview?.latest?.holdings_count;
+
         acc[portfolio] = {
           pairwise: historyInfo("pairwise"),
-          sync: {
-            ...mergeStageEvidence({
-              completedAt: overview?.latest?.captured_at ?? null,
-              runStatus: overview?.latest ? syncStatus : null,
-              evidence: overview?.latest ? { kind: "saved", references: [`Portfolio snapshot · ${overview.latest.captured_at}`] } : undefined,
-            } as Partial<StageInfo>, historyInfo("sync"), true),
-            ...(overview?.latest ? { portfolioStockCount: overview.latest.holdings_count } : {}),
-          },
+          sync,
           swing: mergeStageEvidence(
             { ...summarizeRunForIdleTile(latestSwingRun, usdInrRate),
               ...(latestSwingRun ? swingRecommendationCounts(latestSwingRun) : {}) },
@@ -5905,7 +5906,17 @@ ${zerodhaExecutionMode === "direct_market"
         STAGE_ORDER.forEach((stage) => {
           const existing = current[portfolio][stage];
           const incoming = nextByPortfolio[portfolio][stage];
-          if (isWorkflowExecutingRef.current || runningPortfolio === portfolio) return;
+          if (isWorkflowExecutingRef.current || runningPortfolio === portfolio) {
+            // Older US runs kept the snapshot capture time but omitted the count.
+            if (portfolio === "indmoneyUs" && stage === "sync" && existing.state === "completed"
+                && existing.portfolioStockCount == null && existing.completedAt) {
+              const matches = indmoneyOverview?.history.filter(snapshot => snapshot.captured_at === existing.completedAt);
+              if (matches?.length === 1) {
+                next[portfolio].sync = { ...existing, portfolioStockCount: matches[0].holdings_count };
+              }
+            }
+            return;
+          }
           if (portfolio === "zerodha") {
             if (latestIndia && (existing.workflowSequence ?? 0) <= latestIndia.sequence) {
               next[portfolio][stage] = { ...incoming, state: "idle" };
@@ -7390,6 +7401,7 @@ ${zerodhaExecutionMode === "direct_market"
             workflowSnapshot = snapshot;
             await markCompleted(portfolio, "sync", {
               completedAt: snapshot.captured_at,
+              portfolioStockCount: snapshot.holdings_count,
               runStatus: snapshot.parse_status,
             });
           } else {
@@ -7401,6 +7413,7 @@ ${zerodhaExecutionMode === "direct_market"
             workflowSnapshot = overview.latest;
             await markCompleted(portfolio, "sync", {
               completedAt: overview.latest?.captured_at,
+              portfolioStockCount: overview.latest.holdings_count,
               runStatus: overview.latest?.parse_status ?? "last snapshot",
             });
           }
