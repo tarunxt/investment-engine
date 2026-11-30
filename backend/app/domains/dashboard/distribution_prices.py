@@ -1,9 +1,12 @@
 """Daily closing-price history for the public, exchange-qualified listing."""
 from datetime import datetime, time, timedelta
+from statistics import mean
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
+
+from .distribution_reference import number
 
 VENUES = {
     "NSE": {"NSI"}, "BSE": {"BSE"},
@@ -12,13 +15,33 @@ VENUES = {
 }
 
 
-def chart_prices(result, ticker, venue, now):
+def setup(prices, source):
+    dates = sorted(prices)[-200:]
+    if len(dates) < 200 or any(number(prices[d]) is None for d in dates):
+        return {}
+    closes = [number(prices[d]) for d in dates]
+    close, fast, slow = closes[-1], mean(closes[-50:]), mean(closes)
+    if close >= fast:
+        category = "Above both" if close >= slow else "Recovery"
+    else:
+        category = "Pullback" if close >= slow else "Below both"
+    return dict(
+        technical=category,
+        close=close,
+        sma50=fast,
+        sma200=slow,
+        technical_asof=dates[-1],
+        technical_source=source,
+    )
+
+
+def chart_prices(result, ticker, venue, now, completed_day=None):
     meta = result["meta"]
     india = venue in {"NSE", "BSE"}
     zone = ZoneInfo("Asia/Kolkata" if india else "America/New_York")
     current = now.astimezone(zone)
-    end = current.date()
-    if current.time() < (time(15, 30) if india else time(16)):
+    end = completed_day or current.date()
+    if completed_day is None and current.time() < (time(15, 30) if india else time(16)):
         end -= timedelta(days=1)
     if (meta.get("symbol", "").upper() != ticker or meta.get("currency") != ("INR" if india else "USD")
             or meta.get("exchangeName") not in VENUES.get(venue, set())
@@ -37,17 +60,24 @@ def chart_prices(result, ticker, venue, now):
     return {day.isoformat(): v for day, v in dates.items()}
 
 
-async def public_prices(client, listing, now):
+async def public_prices(client, listing, now, completed_day=None):
     venue, _, symbol = listing.partition(":")
     if venue not in VENUES or not symbol:
         return {}
-    ticker = symbol.replace(".", "-") + {"NSE": ".NS", "BSE": ".BO"}.get(venue, "")
+    suffix = {"NSE": ".NS", "BSE": ".BO"}.get(venue)
+    ticker = symbol + suffix if suffix else symbol.replace(".", "-")
+    best = {}
     for host in ("query1", "query2"):
         try:
             reply = await client.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}",
                                      params={"range": "2y", "interval": "1d"}, timeout=5)
             reply.raise_for_status()
-            return chart_prices(reply.json()["chart"]["result"][0], ticker, venue, now)
+            prices = chart_prices(reply.json()["chart"]["result"][0], ticker, venue, now, completed_day)
+            recent = sorted(prices)[-200:]
+            if len(recent) == 200 and all(number(prices[d]) is not None for d in recent):
+                return prices
+            if len(prices) > len(best):
+                best = prices
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, OSError, OverflowError):
             continue
-    return {}
+    return best

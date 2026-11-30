@@ -18,7 +18,7 @@ from lxml import etree, html
 from app.domains.bottom_fishing import screen_ratios
 from app.domains.scorecards.research import download
 
-ERRORS = (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError)
+ERRORS = (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError, etree.LxmlError)
 
 
 def number(value):
@@ -27,6 +27,10 @@ def number(value):
         return n if math.isfinite(n) and n > 0 else None
     except (ValueError, TypeError):
         return None
+
+
+def us_ticker(value):
+    return re.sub(r"[./]", "-", value.upper())
 
 
 def industry_group(name):
@@ -200,36 +204,45 @@ async def india_issuer(client, cache, symbol, today):
 
 
 async def us_directory(client, cache, today):
-    key = f"distribution:nasdaq:1:{today}"
-    saved = await cache.get(key)
-    if saved:
-        return json.loads(saved)
-    result = {}
-    for venue in ("nasdaq", "nyse", "amex"):
+    async def exchange_records(venue):
+        key = f"distribution:nasdaq:2:{venue}"
+        saved = json.loads(await cache.get(key) or "{}")
+        if saved.get("as_of") == today.isoformat():
+            return saved["rows"]
         url = f"https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=0&exchange={venue}&download=true"
-        payload = json.loads(await download(client, url, 12_000_000))["data"]
-        rows = payload["rows"]
-        if not rows or (
-            payload.get("totalrecords") and len(rows) < int(payload["totalrecords"])
-        ):
-            raise ValueError("Incomplete exchange directory")
-        for row in rows:
-            symbol = row["symbol"].strip()
-            result.setdefault(symbol, []).append(
+        try:
+            payload = json.loads(await download(client, url, 12_000_000))["data"]
+            rows = payload["rows"]
+            if not rows or len(rows) < int(payload.get("totalrecords") or 0):
+                raise ValueError("Incomplete exchange directory")
+            records = [
                 {
+                    "symbol": row["symbol"].strip().upper(),
                     "venue": {"amex": "NYSEAMERICAN"}.get(venue, venue.upper()),
                     "industry": row.get("industry"),
+                    "sector": row.get("sector"),
                     "cap": number(row.get("marketCap")),
                     "name": row.get("name"),
+                    "as_of": today.isoformat(),
                 }
-            )
-    await cache.set(key, json.dumps(result), ex=86400)
+                for row in rows if row.get("symbol")
+            ]
+        except ERRORS:
+            return saved.get("rows", [])
+        await cache.set(key, json.dumps(dict(as_of=today.isoformat(), rows=records)), ex=86400 * 7)
+        return records
+
+    result = {}
+    for rows in await asyncio.gather(*(exchange_records(v) for v in ("nasdaq", "nyse", "amex"))):
+        for row in rows:
+            result.setdefault(us_ticker(row["symbol"]), []).append(row)
     return result
 
 
 def us_classification(row, today):
+    as_of = row.get("as_of") or today.isoformat()
     facts = dict(
-        industry_source="Nasdaq stock screener", industry_asof=today.isoformat()
+        industry_source="Nasdaq stock screener", industry_asof=as_of
     )
     industry = row.get("industry")
     if industry and industry.strip().lower() not in {"n/a", "na", "unknown", "-"}:
@@ -241,7 +254,7 @@ def us_classification(row, today):
                 "Large cap" if cap >= 1e10 else "Mid cap" if cap >= 2e9 else "Small cap"
             ),
             cap_source="Nasdaq USD market cap",
-            cap_asof=today.isoformat(),
+            cap_asof=as_of,
         )
     return facts
 

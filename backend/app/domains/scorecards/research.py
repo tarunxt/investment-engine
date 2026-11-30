@@ -26,8 +26,8 @@ BSE_NEWS = "https://www.bseindia.com/data/xml/announcements.xml"
 SEC_NAMES = "https://www.sec.gov/files/company_tickers_exchange.json"
 
 
-async def download(client, url, limit=MAX_BYTES):
-    async with client.stream("GET", url) as response:
+async def download(client, url, limit=MAX_BYTES, **request_options):
+    async with client.stream("GET", url, **request_options) as response:
         response.raise_for_status()
         data = bytearray()
         async for part in response.aiter_bytes():

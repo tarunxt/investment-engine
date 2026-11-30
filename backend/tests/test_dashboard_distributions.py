@@ -84,6 +84,123 @@ def test_daily_prices_require_matching_exchange_and_completed_session():
     assert not chart_prices(sample, "ABC", "NASDAQ", now + timedelta(days=14))
 
 
+def test_sec_uses_latest_filing_and_comparable_year_to_date():
+    from app.domains.dashboard.distribution_us import financials
+
+    def fact(start, end, amount, filed):
+        return {"start": start, "end": end, "filed": filed, "val": amount, "form": "10-Q"}
+
+    net_income = [
+        fact("2025-01-01", "2025-12-31", 200, "2026-01-30"),
+        fact("2025-01-01", "2025-06-30", 90, "2025-07-30"),
+        fact("2025-01-01", "2025-06-30", 100, "2026-07-30"),
+        fact("2026-01-01", "2026-06-30", 150, "2026-07-30"),
+        fact("2026-01-01", "2026-06-30", 999, "2026-12-01"),
+    ]
+    equity = {"end": "2026-06-30", "filed": "2026-07-30", "val": 330, "form": "10-Q"}
+    data = {"facts": {"us-gaap": {
+        "NetIncomeLoss": {"units": {"USD": net_income}},
+        "StockholdersEquity": {"units": {"USD": [equity]}},
+        "Revenues": {"units": {"EUR": net_income}},
+    }}}
+    assert financials(data, date(2026, 11, 30)) == {
+        "P/E": ["2026-06-30", 250], "P/B": ["2026-06-30", 330],
+    }
+
+
+def test_sec_compares_distinct_issuers_and_uses_sales_for_a_loss_maker(monkeypatch):
+    import asyncio
+    from app.domains.dashboard import distribution_us as mod
+
+    def listing(symbol, cap, industry="Semiconductors"):
+        return dict(symbol=symbol, venue="NASDAQ", cap=cap, name=symbol + " Common Stock",
+                    industry=industry, sector="Technology", as_of="2026-11-30")
+
+    items = [listing("OWN", 100), listing("OWN-A", 98), listing("ONE", 90), listing("TWO", 80),
+             listing("THREE", 70), listing("FOUR", 60), listing("FIVE", 50), listing("OTHER", 95, "Software")]
+    ciks = {"NASDAQ:" + row["symbol"]: i for i, row in enumerate(items, 1)}
+    ciks["NASDAQ:OWN-A"] = ciks["NASDAQ:OWN"]
+
+    async def directory(*_):
+        return ciks
+
+    async def financials(_, cik):
+        return {"P/E": ["2026-09-30", -1 if cik == 1 else 20], "P/S": ["2026-09-30", 20]}
+
+    monkeypatch.setattr(mod, "sec_directory", directory)
+    monkeypatch.setattr(mod.SecPeers, "_load", financials)
+
+    async def assess():
+        async with mod.SecPeers(None, None, date(2026, 11, 30), {row["symbol"]: [row] for row in items}) as peers:
+            return await peers.valuation(items[0])
+
+    result = asyncio.run(assess())
+    assert (result["valuation"], result["metric"], result["peers"], result["median"]) == ("Premium", "P/S", 5, 3.5)
+    assert "industry peers" in result["valuation_source"]
+
+
+def test_india_prices_recover_a_sparse_bse_chart_through_the_same_isin(monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+    from app.domains.dashboard import distribution_india as mod
+
+    isin = "INE090A01021"
+    master = {"BSE:ICICIBANK": {"isin": isin}, "NSE:ICICIBANK": {"isin": isin, "series": "EQ"},
+              "NSE:OTHER": {"isin": "INE012A01025", "series": "EQ"}}
+    days = {(date(2026, 1, 1) + timedelta(days=i)).isoformat(): 10 for i in range(200)}
+    newest = max(days)
+    seen = []
+
+    async def instruments(_):
+        return master
+
+    async def prices(_client, listing, _stamp, _completed_day):
+        seen.append(listing)
+        return {newest: 10} if listing.startswith("BSE:") else days
+
+    async def holidays(*_):
+        return []
+
+    monkeypatch.setattr(mod.upstox_quotes, "technical_instruments", instruments)
+    monkeypatch.setattr(mod.upstox_quotes, "configured_for", lambda *_: False)
+    monkeypatch.setattr(mod, "session_calendar", lambda *_: dict.fromkeys(days))
+    monkeypatch.setattr(mod, "calendar", holidays)
+    monkeypatch.setattr(mod, "public_prices", prices)
+    rows = [{"listing": "BSE:ICICIBANK", "isin": isin}]
+    stamp = datetime.fromisoformat(newest).replace(hour=14, tzinfo=timezone.utc)
+
+    result = asyncio.run(mod.indian_technicals(None, None, 1, None, rows, stamp))
+    assert seen == ["BSE:ICICIBANK", "NSE:ICICIBANK"]
+    assert result["BSE:ICICIBANK"]["technical"] == "Above both"
+    assert "NSE:ICICIBANK (same ISIN)" in result["BSE:ICICIBANK"]["technical_source"]
+
+
+def test_missing_session_is_recovered_without_counting_older_bars_twice():
+    from datetime import datetime, timezone
+    from app.domains.dashboard.distribution_india import completed_window
+
+    days = [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(202)]
+    gap = days[-25]
+    observed = {day: 10 for day in days if day != gap}
+    cutoff = datetime.fromisoformat(days[-1]).replace(hour=14, tzinfo=timezone.utc)
+    assert completed_window(observed, days, cutoff) == (days[-200:], [gap])
+
+
+def test_recent_verified_evidence_survives_a_failed_refresh_and_expires():
+    from app.domains.dashboard.distribution_cache import holding_key, merge_recent
+
+    today = date(2026, 11, 30)
+    previous = dict(technical="Recovery", technical_asof="2026-11-27", technical_source="Daily closes",
+                    valuation="Premium", valuation_asof="2026-11-20")
+    fresh = dict(technical_reason="No feed", valuation_reason="No peer directory")
+    result = merge_recent(previous, fresh, today)
+    assert result == dict(technical="Recovery", technical_asof="2026-11-27", technical_source="Daily closes",
+                          valuation_reason="No peer directory")
+    first = {"listing": "NSE:SAME", "isin": "INE000A01001"}
+    assert holding_key(1, "india", first) != holding_key(2, "india", first)
+    assert holding_key(1, "india", first) != holding_key(1, "india", {**first, "isin": "INE000A01002"})
+
+
 def test_dashboard_preferences_are_typed_and_available_in_recovery():
     from app.domains.dashboard.preferences import valid
     from app.core.recovery import recovery_http_allowed

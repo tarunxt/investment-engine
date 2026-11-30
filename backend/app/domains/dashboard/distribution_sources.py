@@ -1,131 +1,56 @@
-"""Fetch display evidence off the dashboard request path. Never place orders."""
+"""Fetch market evidence on the dashboard's background worker."""
 
 import asyncio
 import json
+import logging
 import os
 from datetime import datetime, time, timedelta, timezone
-from statistics import mean
 
 import httpx
 from sqlalchemy import select
 
 from app.domains.auth.models import User
-from app.domains.bottom_fishing.market import issuer_actions
 from app.domains.indmoney_us import alpaca_quotes
-from app.domains.scorecards.research import INDIA, NEW_YORK, supplement_indian_bars
-from app.domains.scorecards.technical_sources import session_calendar
-from app.domains.zerodha import upstox_quotes
+from app.domains.scorecards.research import INDIA, NEW_YORK
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
-from .distribution_reference import (
-    ERRORS,
-    amfi,
-    fmp_valuation,
-    india_issuer,
-    number,
-    us_classification,
-    us_directory,
-)
-from .distribution_prices import public_prices
+from .distribution_cache import TTL, holding_key, merge_recent, recent_facts, remembered
+from .distribution_india import indian_technicals
+from .distribution_prices import public_prices, setup
+from .distribution_reference import ERRORS, amfi, fmp_valuation, india_issuer, us_classification, us_directory, us_ticker
+from .distribution_us import SecPeers
 from .distributions import MODELS, cache_key, holdings
 
-
-def setup(prices, source):
-    dates = sorted(prices)[-200:]
-    if len(dates) < 200 or any(number(prices[d]) is None for d in dates):
-        return {}
-    closes = [float(prices[d]) for d in dates]
-    close, fast, slow = closes[-1], mean(closes[-50:]), mean(closes)
-    if close >= fast:
-        category = "Above both" if close >= slow else "Recovery"
-    else:
-        category = "Pullback" if close >= slow else "Below both"
-    return dict(
-        technical=category,
-        close=close,
-        sma50=fast,
-        sma200=slow,
-        technical_asof=dates[-1],
-        technical_source=source,
-    )
+log = logging.getLogger(__name__)
 
 
-async def indian_technicals(client, cache, owner, username, rows, stamp):
-    if not upstox_quotes.configured_for(owner, username):
-        return {}
-    master = await upstox_quotes.technical_instruments(client)
-    eligible = {
-        r["listing"]: r["isin"]
-        for r in rows
-        if r.get("isin") and master.get(r["listing"], {}).get("isin") == r["isin"]
-    }
-    bars = {k: [] for k in eligible}
-    if not bars:
-        return {}
-    calendars = {v: session_calendar(stamp, v, [], 200) for v in {"NSE", "BSE"}}
-    await supplement_indian_bars(
-        client,
-        bars,
-        stamp,
-        [],
-        owner,
-        sessions=200,
-        calendars=calendars,
-        optional_volume=True,
-    )
-    result = {}
-    for listing, series in bars.items():
-        days = list(calendars[listing.split(":")[0]])
-        prices = {r["as_of"][:10]: r["close"] for r in series}
-        if len(days) < 200 or not set(days) <= prices.keys():
-            continue
-        isin = eligible[listing]
-        events = (await issuer_actions(client, cache, [isin], days[0], days[-1]))[isin]
-        # Upstox's historical adjustment basis is not independently established on action dates.
-        # For those series require raw official closes and apply the verified ledger once.
-        if events is None or any(not e["multiplier"] for e in events):
-            continue
-        if events:
-            from app.domains.scorecards.technical_sources import (
-                archive_url,
-                extract_archive,
-            )
-            from app.domains.scorecards.research import download
-            import math
+async def source(name, operation, fallback, timeout):
+    try:
+        return await asyncio.wait_for(operation, timeout=timeout)
+    except ERRORS + (EOFError, RuntimeError) as exc:
+        log.info("Dashboard source %s could not refresh (%s)", name, type(exc).__name__)
+        return fallback
 
-            venue = listing.split(":")[0]
-            for day in days:
-                if not any(day < e["date"] for e in events):
-                    continue
-                key = f"dist:rawclose:1:{isin}:{venue}:{day}"
-                cached = await cache.get(key)
-                if cached is None:
-                    url = archive_url(venue, day)
-                    raw = extract_archive(
-                        await download(client, url),
-                        venue,
-                        day,
-                        calendars[venue][day],
-                        {listing: isin},
-                        url,
-                    )
-                    matches = raw.get(listing, [])
-                    if len(matches) != 1:
-                        break
-                    cached = matches[0]["close"]
-                    await cache.set(key, str(cached), ex=86400 * 30)
-                prices[day] = float(cached) / math.prod(
-                    e["multiplier"] for e in events if e["date"] > day
-                )
+
+async def collect_rows(name, rows, read, facts, timeout):
+    jobs = {asyncio.create_task(read(row)): row["listing"] for row in rows}
+    if not jobs:
+        return
+    try:
+        done, _ = await asyncio.wait(jobs, timeout=timeout)
+        for job in done:
+            error = job.exception()
+            if error is None:
+                facts[jobs[job]].update(job.result())
             else:
-                result[listing] = setup(
-                    prices, "Exchange closes and verified issuer action ledger"
-                )
-            continue
-        result[listing] = setup(
-            prices, "Upstox daily closes · verified action-free interval"
-        )
-    return result
+                log.warning("Dashboard %s could not refresh a listing (%s)", name, type(error).__name__)
+        if len(done) < len(jobs):
+            log.info("Dashboard %s reached its refresh budget with %d listings pending", name, len(jobs) - len(done))
+    finally:
+        for job in jobs:
+            if not job.done():
+                job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
 
 
 async def us_technicals(client, owner, rows, now):
@@ -167,119 +92,99 @@ async def us_technicals(client, owner, rows, now):
     return result
 
 
-async def gather(owner, username, market, rows, cache, client, key):
-    now = datetime.now(timezone.utc)
-    today = now.astimezone(INDIA if market == "india" else NEW_YORK).date()
-    india = market == "india"
-
-    async def attempt(awaitable, fallback):
-        try:
-            return await awaitable
-        except ERRORS:
-            return fallback
-
-    tech = asyncio.create_task(
-        attempt(
-            (
-                indian_technicals(client, cache, owner, username, rows, now)
-                if india
-                else us_technicals(client, owner, rows, now)
-            ),
-            {},
-        )
-    )
-    if india:
-        directory, dated = await attempt(amfi(client, cache, today), ({}, None))
-    else:
-        directory = await attempt(us_directory(client, cache, today), {})
+async def india_reference(client, cache, rows, facts, today):
+    directory, dated = await source("AMFI", amfi(client, cache, today), ({}, None), 25)
     gate = asyncio.Semaphore(4)
 
     async def classify(row):
-        facts = {}
-        symbol = row["symbol"]
+        cap = directory.get(row["isin"])
+        symbol = cap[1] if cap else row["symbol"] if (
+            row["listing"].startswith("NSE:") and (row.get("isin") or "").startswith("INE")
+        ) else None
+        if cap:
+            facts[row["listing"]].update(cap=cap[0], cap_asof=dated, cap_source="AMFI half-year classification")
+        if not symbol or symbol == "-":
+            return {}
         async with gate:
-            if india:
-                cap = directory.get(row["isin"])
-                if cap:
-                    facts.update(
-                        cap=cap[0],
-                        cap_asof=dated,
-                        cap_source="AMFI half-year classification",
-                    )
-                    if cap[1] and cap[1] != "-":
-                        facts.update(
-                            await attempt(
-                                india_issuer(client, cache, cap[1], today), {}
-                            )
-                        )
-                elif (
-                    row["listing"].startswith("NSE:")
-                    and row.get("isin", "")
-                    and row["isin"].startswith("INE")
-                ):
-                    facts.update(
-                        await attempt(india_issuer(client, cache, symbol, today), {})
-                    )
-            else:
-                venue = row["listing"].split(":")[0]
-                candidates = [
-                    c
-                    for c in directory.get(symbol, [])
-                    if venue == "US" or c["venue"] == venue
-                ]
-                if len(candidates) == 1:
-                    facts.update(
-                        us_classification(candidates[0], today),
-                        listing=candidates[0]["venue"] + ":" + symbol,
-                    )
-                if len(candidates) == 1 or venue != "US":
-                    facts.update(
-                        await attempt(fmp_valuation(client, cache, symbol, today), {})
-                    )
-        return row["listing"], facts
+            return await source("Screener", india_issuer(client, cache, symbol, today), {}, 40)
 
-    price_gate = asyncio.Semaphore(5)
-    async def public_setup(row):
+    await collect_rows("India issuer facts", rows, classify, facts, timeout=67)
+
+
+async def us_reference(client, cache, rows, facts, today, directory):
+    gate = asyncio.Semaphore(6)
+    matches = {}
+    for row in rows:
+        listing, symbol = row["listing"], row["symbol"]
+        venue = listing.split(":")[0]
+        candidates = [c for c in directory.get(us_ticker(symbol), []) if venue == "US" or c["venue"] == venue]
+        if len(candidates) == 1:
+            matches[listing] = candidates[0]
+            facts[listing].update(us_classification(candidates[0], today), listing=candidates[0]["venue"] + ":" + symbol)
+        facts[listing]["valuation_reason"] = "Peer sources did not respond within the refresh window" if listing in matches else (
+            "No unique US exchange listing in the market-cap directory"
+        )
+
+    async with SecPeers(client, cache, today, directory) as sec:
+        async def classify(row):
+            match = matches.get(row["listing"])
+            async with gate:
+                primary = await source("SEC peer valuations", sec.valuation(match), {}, 90) if match else {}
+                if primary.get("valuation"):
+                    return primary
+                if os.getenv("FMP_API_KEY") and (match or not row["listing"].startswith("US:")):
+                    alternate = await source("FMP valuations", fmp_valuation(client, cache, row["symbol"], today), {}, 8)
+                    if alternate.get("valuation"):
+                        return alternate
+                return primary or ({"valuation_reason": "Public filing or comparable peer data unavailable"} if match else {})
+
+        await collect_rows("US peer valuations", rows, classify, facts, timeout=108)
+
+
+async def us_price_history(client, owner, rows, now, directory, facts):
+    alpaca = asyncio.create_task(source("Alpaca bars", us_technicals(client, owner, rows, now), {}, 35))
+    gate = asyncio.Semaphore(5)
+
+    async def get(row):
         listing = row["listing"]
-        if not india and listing.startswith("US:"):
-            matches = directory.get(row["symbol"], [])
+        if listing.startswith("US:"):
+            matches = directory.get(us_ticker(row["symbol"]), [])
             if len(matches) != 1:
-                return listing, {}
+                return {}
             listing = matches[0]["venue"] + ":" + row["symbol"]
-        async with price_gate:
+        async with gate:
             prices = await public_prices(client, listing, now)
-            return row["listing"], setup(prices, "Yahoo Finance · split-adjusted daily closes")
+        return setup(prices, "Yahoo Finance · split-adjusted daily closes")
 
-    price_jobs = [asyncio.create_task(public_setup(row)) for row in rows]
-    jobs = [asyncio.create_task(classify(r)) for r in rows]
-    done, pending = await asyncio.wait(jobs, timeout=65) if jobs else (set(), set())
-    for job in pending:
-        job.cancel()
-    await asyncio.gather(*pending, return_exceptions=True)
-    facts = {r["listing"]: {} for r in rows}
-    for job in done:
-        listing, fields = job.result()
-        facts[listing] = fields
-    updated = datetime.now(timezone.utc).isoformat()
-    await cache.set(
-        key, json.dumps(dict(facts=facts, state="pending", updated_at=updated)), ex=200
-    )
     try:
-        technicals = await asyncio.wait_for(tech, timeout=30)
-    except asyncio.TimeoutError:
-        technicals = {}
-    if price_jobs:
-        await asyncio.wait(price_jobs, timeout=25)
-    for job in price_jobs:
-        if not job.done():
-            job.cancel()
-    for row in await asyncio.gather(*price_jobs, return_exceptions=True):
-        if isinstance(row, tuple):
-            listing, fields = row
-            facts[listing].update(fields)
-    for listing, value in technicals.items():
-        if value:
-            facts[listing].update(value)
+        await collect_rows("US price history", rows, get, facts, timeout=40)
+        for listing, value in (await alpaca).items():
+            if value:
+                facts[listing].update(value)
+    finally:
+        if not alpaca.done():
+            alpaca.cancel()
+            await asyncio.gather(alpaca, return_exceptions=True)
+
+
+async def gather(owner, username, market, rows, cache, client):
+    now = datetime.now(timezone.utc)
+    zone = INDIA if market == "india" else NEW_YORK
+    today = now.astimezone(zone).date()
+    facts = {r["listing"]: {} for r in rows}
+    if market == "india":
+        _, technicals = await asyncio.gather(
+            india_reference(client, cache, rows, facts, today),
+            source("India price history", indian_technicals(client, cache, owner, username, rows, now), {}, 110),
+        )
+        for listing, values in technicals.items():
+            facts[listing].update(values)
+    else:
+        directory = await source("Nasdaq listings", us_directory(client, cache, today), {}, 16)
+        await asyncio.gather(
+            us_reference(client, cache, rows, facts, today, directory),
+            us_price_history(client, owner, rows, now, directory, facts),
+        )
     return facts
 
 
@@ -295,24 +200,33 @@ async def collect(owner, market, snapshot_id, captured_at):
             rows = holdings(snap, market, owner)
             username = await db.scalar(select(User.username).where(User.id == owner))
         key = cache_key(owner, market, snapshot_id, captured_at)
+        today = datetime.now(INDIA if market == "india" else NEW_YORK).date()
         async with redis_client() as cache, httpx.AsyncClient(
             timeout=8,
             follow_redirects=False,
-            headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio research"},
+            headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio research (https://cred-x.in)"},
         ) as client:
-            facts = await gather(owner, username, market, rows, cache, client, key)
-            await cache.set(
-                key,
-                json.dumps(
-                    dict(
-                        facts=facts,
-                        state="ready",
-                        updated_at=datetime.now(timezone.utc).isoformat(),
-                    ),
-                    allow_nan=False,
-                ),
-                ex=14400 if any(facts.values()) else 600,
-            )
-            await cache.delete(key + ":queued")
+            await cache.expire(key + ":queued", 200)
+            last_known = await remembered(cache, owner, market, rows, today)
+            try:
+                fresh = await gather(owner, username, market, rows, cache, client)
+                facts = {
+                    listing: merge_recent(last_known.get(listing, {}), values, today)
+                    for listing, values in fresh.items()
+                }
+                needs_retry = any(not values.get("technical") or not values.get("valuation") for values in fresh.values())
+                async with cache.pipeline(transaction=True) as pipe:
+                    for row in rows:
+                        portable = recent_facts(facts[row["listing"]], today)
+                        if portable:
+                            pipe.set(holding_key(owner, market, row), json.dumps(portable, allow_nan=False), ex=TTL)
+                    pipe.set(key, json.dumps(dict(facts=facts, state="ready", updated_at=datetime.now(timezone.utc).isoformat()),
+                                             allow_nan=False), ex=600 if needs_retry else 14400)
+                    await pipe.execute()
+                log.info("Dashboard %s evidence refreshed: %d/%d valuations, %d/%d technical setups", market,
+                         sum(bool(row.get("valuation")) for row in facts.values()), len(rows),
+                         sum(bool(row.get("technical")) for row in facts.values()), len(rows))
+            finally:
+                await cache.delete(key + ":queued")
     finally:
         await async_engine.dispose()
