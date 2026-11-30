@@ -166,7 +166,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           if (!item) return null;
           const rows = market === "zerodha" ? kiteBoardRows(item, rebalance) : getIdleStageRows(item.stage, item.info, item.now);
           const compact = market === "zerodha" && !expandedTiles[key];
-          const visibleRows = compact ? rows.filter(row => compactFields.has(row.label)) : rows;
+          const visibleRows = compact ? rows.filter(row => compactFields.has(row.label) ||
+            item.stage === "technical" && /^(Stock close ·|Upstox history quota)/.test(row.label)) : rows;
           let title = getStageTileLabel(item.stage);
           if (market === "zerodha") {
             if (item.stage === "sync") title = "Sync Kite Portfolio";

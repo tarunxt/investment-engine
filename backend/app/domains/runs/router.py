@@ -24,7 +24,9 @@ from app.domains.runs.models import (
     RunJob,
 )
 from app.domains.runs.repository import PostgresRunRepository
-from app.domains.runs.auto_rebalance_audit import LLM_STAGES, validate_execution
+from app.domains.runs.auto_rebalance_audit import (
+    LLM_STAGES, evidence_only_final_attempts, evidence_only_stage_status, validate_execution,
+)
 from app.domains.runs.swing_reconciliation import reconcile_swing
 from app.domains.runs.run_identity import analysis_run_identity
 from app.domains.runs.schemas import (
@@ -398,6 +400,10 @@ async def _build_auto_rebalance_history(
     jobs = list((await db.execute(job_query)).scalars().all())
 
     budgets = await spend_guard.history_budgets(db, workflows)
+    verified_attempts = await evidence_only_final_attempts(db, [workflow for workflow in workflows
+        if portfolio == "india" and workflow.status in AUTO_REBALANCE_ACTIVE_STATUSES
+        and any(stage.stage in LLM_STAGES and stage.status in AUTO_REBALANCE_ACTIVE_STATUSES
+                and stage.run_id is None and stage.job_id is None for stage in workflow.stages)])
     grouped: dict[int, dict] = {}
     for workflow in workflows:
         grouped[workflow.sequence] = {
@@ -454,6 +460,19 @@ async def _build_auto_rebalance_history(
             for stage in AUTO_REBALANCE_STAGE_ORDER
             if stage in events or stage in runs_by_stage or stage in jobs_by_stage
         ]
+        recovered_audit = False
+        if workflow and (saved_attempts := verified_attempts.get(workflow.id)):
+            for stage in stage_responses:
+                if (stage.stage not in saved_attempts or stage.status not in AUTO_REBALANCE_ACTIVE_STATUSES
+                        or stage.run_id or stage.job_id or stage.provider_count):
+                    continue
+                attempt, status = saved_attempts[stage.stage]
+                stage.status = status
+                stage.completed_at = attempt.created_at
+                stage.summary = {**stage.summary, "run_status": status, "final_inputs": {
+                    "stage2_revision": attempt.summary_json["revision_id"], "attempt": attempt.id,
+                }}
+                recovered_audit = True
         active = [stage for stage in stage_responses if stage.status in AUTO_REBALANCE_ACTIVE_STATUSES]
         failed = [stage for stage in stage_responses if stage.status == "failed"]
         if failed:
@@ -484,6 +503,11 @@ async def _build_auto_rebalance_history(
         error_message = (
             workflow.error_message if workflow else (failed[-1].error_message if failed else None)
         )
+        completed_from_evidence = recovered_audit and all(
+            any(row.stage == required and row.completed_at is not None
+                and row.status in {"completed", "partial", "skipped"} for row in stage_responses)
+            for required in AUTO_REBALANCE_STAGE_ORDER
+        )
         result.append((
             AutoRebalanceHistoryItemResponse(
                 portfolio=portfolio,
@@ -494,13 +518,15 @@ async def _build_auto_rebalance_history(
                 # A subset of finished child jobs is not a finished workflow.
                 # Preserve the durable parent's lifecycle; derivation is only
                 # a compatibility fallback for runs predating workflow audits.
-                status=workflow.status if workflow else derived_status,
+                status=("partial" if any(stage.status == "partial" for stage in stage_responses) else "completed")
+                if completed_from_evidence else workflow.status if workflow else derived_status,
                 current_stage=workflow.current_stage if workflow else current_stage,
                 error_message=error_message,
                 created_at=created_at,
                 updated_at=updated_at,
                 completed_at=(
-                    workflow.completed_at if workflow else _latest_timestamp([stage.completed_at for stage in stage_responses])
+                    workflow.completed_at if workflow and not completed_from_evidence
+                    else _latest_timestamp([stage.completed_at for stage in stage_responses])
                 ),
                 total_estimated_cost=round(sum(job.estimated_cost or 0 for job in all_jobs), 8),
                 stages=stage_responses,
@@ -828,10 +854,14 @@ async def update_auto_rebalance_stage(
             db, user_id=current_user.id, portfolio=portfolio, sequence=sequence,
             stage=stage, run_id=body.run_id, job_id=body.job_id, verify_pair=False,
         )
+    expected_status = status if stage in LLM_STAGES and status in {"completed", "partial"} else None
+    receipt = (stage_record.summary_json or {}) if was_terminal and stage_record else body.summary
+    if expected_status and await evidence_only_stage_status(db, workflow, stage, receipt, effective_run_id, effective_job_id) == expected_status:
+        expected_status = None
     await validate_execution(
         db, user_id=current_user.id, portfolio=portfolio, sequence=sequence,
         stage=stage, run_id=effective_run_id, job_id=effective_job_id,
-        expected_status=status if stage in LLM_STAGES and status in {"completed", "partial"} else None,
+        expected_status=expected_status,
     )
     if {"corrected_final_v2", "previous_sizing_replay", "previous_valuation_replay", "previous_price_replay"} & body.summary.keys():
         raise HTTPException(422, detail="Corrected calculations are generated from saved sources")
@@ -1064,6 +1094,8 @@ async def queue_auto_rebalance_completion_email(
     for stage in LLM_STAGES:
         record = stages.get(stage)
         if record is None or record.status == "skipped":
+            continue
+        if await evidence_only_stage_status(db, workflow, stage, record.summary_json or {}, record.run_id, record.job_id) == record.status:
             continue
         try:
             await validate_execution(

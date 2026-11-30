@@ -719,6 +719,46 @@ async def test_llm_terminal_claim_without_execution_is_rejected_without_event(au
 
 
 @pytest.mark.anyio
+async def test_evidence_only_technical_closes_current_and_older_workflow_audits(audit_db):
+    from app.domains.scorecards import storage
+
+    async with audit_db.sessions() as db:
+        revision = await storage.append(db, 7001, "revision", "stage-2", {})
+        attempt = await storage.append(db, 7001, "attempt", "technical-test", {"card": "technical"}, revision_id=revision.id)
+        attempt.row.status = "unassessed"
+        attempt.row.summary_json = {**attempt.data, "result": {"id": attempt.id, "status": "unassessed", "jobs": 0}}
+        final = await storage.append(db, 7001, "final", "final-test", {"result": {
+            "revision_id": revision.id, "attempts": {"technical": attempt.id},
+        }}, revision_id=revision.id)
+        receipt = {"stage2_revision": revision.id, "attempt": attempt.id}
+        capture = {"schema": "independent-scorecards-v1", "final_id": final.id, "workflow_sequence": 42}
+        await db.commit()
+
+    await write(audit_db, "technical", "processing")
+    for stage in ("sync", "swing", "threats", "rebalance", "pairwise"):
+        await write(audit_db, stage, "skipped")
+    await write(audit_db, "actionables", "partial", summary={"frozen_final": capture})
+    with pytest.raises(HTTPException) as invalid:
+        await write(audit_db, "technical", "completed", summary={"final_inputs": receipt})
+    assert invalid.value.status_code == 409
+    with pytest.raises(HTTPException) as wrong_revision:
+        await write(audit_db, "technical", "partial", summary={"final_inputs": {**receipt, "stage2_revision": 999}})
+    assert wrong_revision.value.status_code == 409
+
+    async with audit_db.sessions() as db:
+        history, *_ = (await routes._build_auto_rebalance_history(db, user_id=7, portfolio="india", sequences={42}))[0]
+        assert history.status == "partial", [(row.stage, row.status, row.completed_at) for row in history.stages]
+        technical = next(row for row in history.stages if row.stage == "technical")
+        assert technical.status == "partial" and technical.completed_at is not None
+        assert technical.summary["final_inputs"] == receipt and technical.provider_count == 0
+        assert (await db.get(AutoRebalanceWorkflow, 7001)).status == "processing"
+
+    saved = await write(audit_db, "technical", "partial", summary={"final_inputs": receipt})
+    assert saved.status == "partial" and saved.provider_count == 0
+    assert (await snapshot(audit_db))[0].status == "partial"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("reference", ["run_id", "job_id"])
 @pytest.mark.parametrize("stage", routes.LLM_STAGES)
 async def test_llm_completion_and_stage_notification_wait_for_worker_evidence(audit_db, reference, stage):

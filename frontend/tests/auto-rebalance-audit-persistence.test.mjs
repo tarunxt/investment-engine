@@ -400,7 +400,8 @@ test("workflow card retains pending status and omits the failed-history banner",
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, RunSideEffectPolicyNotice: () => null,
       auditStates: { zerodha: { key: "india:42", label: "India 42", status, message: "History not acknowledged" } },
       activeAutoRebalanceMetadata: {}, preflightPortfolio: null, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolio: null, states: { zerodha: workflowStates },
-      hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(),
+      hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(), activeExecution: value => ["queued", "running", "processing"].includes(value),
+      technicalRecoveryActive: false, pairRecoveryActive: false, pairRecovery: undefined,
       pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", RunSpendLimitNotice: () => null, scoreSupportedFactors: true,
       analysisOnlyRuns: { zerodha: false }, AnalysisOnlyRunControl: () => createElement("input", { "aria-label": "Analysis only", type: "checkbox" }),
       specificMode: { zerodha: false }, selectedStages: { zerodha: new Set() },
@@ -430,6 +431,19 @@ test("workflow card retains pending status and omits the failed-history banner",
     const restoredHtml = renderToStaticMarkup(restoredCard({ portfolio:"zerodha",title:"OG Strategy",buttonLabel:"Run" }));
     assert.match(restoredHtml,/Pause and Kill 42/);
     assert.doesNotMatch(restoredHtml,/>RUN</);
+    const backoffStates = {
+      ...workflowStates,
+      technical: { state: "idle", workflowSequence: 42, published: { technical_recovery: { state: "scheduled", next_retry: "2026-11-30T13:00:00Z" } } },
+      pairwise: { state: "idle", workflowSequence: 42 },
+    };
+    const recovered = { ...restored, latestIndiaWorkflow: { sequence: 42, status: "partial", stages: [] },
+      states: { zerodha: backoffStates }, technicalRecoveryActive: true, pairRecoveryActive: true,
+      pairRecovery: { phase: "waiting for market evidence", next_at: 1796043600 } };
+    const recoveredCard = new Function(...Object.keys(recovered), source)(...Object.values(recovered));
+    const recoveredHtml = renderToStaticMarkup(recoveredCard({ portfolio:"zerodha",title:"OG Strategy",buttonLabel:"Run" }));
+    assert.match(recoveredHtml,/No workflow stages running/);
+    assert.match(recoveredHtml,/Technical Scan evidence retry .*Pairwise next check/);
+    assert.doesNotMatch(recoveredHtml,/Pause and Kill/);
     const specificBindings = { ...bindings, specificMode: { zerodha: true }, selectedStages: { zerodha: new Set(["technical"]) } };
     const specificCard = new Function(...Object.keys(specificBindings), source)(...Object.values(specificBindings));
     const specificHtml = renderToStaticMarkup(specificCard({ portfolio: "zerodha", title: "Run Zerodha Auto-Rebalance", buttonLabel: "Run" }));

@@ -24,7 +24,7 @@ export type RebalanceReadiness = {leading_factor?:string;affected?:number;ready:
 export type RebalanceCounts = {assessed:number; complete:number; provisional:number; unassessed:number};
 export type RebalanceAudit = {weights:Record<string,number>; coverage:RebalanceCounts; actions:Record<string,number>;
   jobs:{job_id:number;slot:number;model:string;listings:number;counts:Record<string,number>;fields:[string,string,string][]}[]};
-export type PairRecovery = {root:number;output:number;phase:string;next_at:number;error?:string|null;listings:Record<string,{needs:string[];reason:string;attempts:number;next_retry:number|null;last_attempt:number|null;last_success:number|null}>};
+export type PairRecovery = {root:number;output:number;status?:string;phase:string;next_at:number;error?:string|null;listings:Record<string,{needs:string[];reason:string;attempts:number;next_retry:number|null;last_attempt:number|null;last_success:number|null}>};
 export type FinalCounts = {contributors?:Record<string,{output_id:number;listings:number}>;scored?:number;pairwise?:{used:number;judged:number;expected:number;completed_output?:number};id:number;rebalance_output:number|null;rebalance_inputs:number|null;assessed:number;complete:number;holds:number;eligible:number;blocked:number};
 export type PairCounts = {scored_stocks?:number;mode:"full"|"balanced";listings:number;ready:number;expected:number;eligible:number;judged:number;returned:number;one_missing:number;both_missing:number;complete_stocks:number;jobs:number;errors:number;benchmark_ready:number;carried?:number};
 export type ThreatDiagnostics = {usable?:number; assessed?:number; scoreable:number; without_sources:number; confidence_rejected:number; confidence_recovered:number};

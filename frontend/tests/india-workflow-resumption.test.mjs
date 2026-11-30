@@ -44,7 +44,7 @@ test("refresh resumes the reserved sequence through Final after Pause is release
     requireWorkflowOwner:noop, setRunningPortfolio:noop,resetPortfolio:noop,activeExecutionRefsRef:ref([]),
     cancelRequestedRef:ref(false),pauseRequestedRef:ref(false),setWorkflowPaused:noop,updateStage:noop,
     assertAutoRebalanceRunMetadata:noop,saveIndiaCheckpoint:noop,getAuditSession:()=>({verifyCompletion:async()=>true,drain:async()=>{}}),
-    setAuditStates:noop,setCompletionEmailWarnings:noop,activeAutoRebalanceMetadataRef:ref({}),setActiveAutoRebalanceMetadata:noop,
+    setAuditStates:noop,setCompletionEmailWarnings:noop,activeAutoRebalanceMetadataRef:ref({}),setActiveAutoRebalanceMetadata:noop,setCustomStatus:noop,
     workflowControlKey:()=>"",localStorage:{getItem:()=>signal},sleep:async()=>{assert.deepEqual(events,[]);events.push("paused");signal="resume";},
     markRunning:noop,markCompleted:async (_market,stage)=>events.push("saved "+stage),onDashboardRefresh:async()=>{},
     screenerApi:()=>"/screens",retryWorkflowRead:fn=>fn(),waitForRunWithStageHandling:async (_market,stage,id)=>{
