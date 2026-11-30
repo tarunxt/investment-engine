@@ -8162,7 +8162,7 @@ function SortableActionHeader({
   );
 }
 
-function getLatestMatchingRuns(runs: RunResponse[], market: SwingTradeMarket) {
+export function getLatestMatchingRuns(runs: RunResponse[], market: SwingTradeMarket) {
   const marketRuns = runs
     .filter((run) => isCompletedRebalanceRun(run, market))
     .sort((a, b) => parseTimestampMs(b.created_at) - parseTimestampMs(a.created_at));
