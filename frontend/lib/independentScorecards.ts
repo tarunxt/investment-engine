@@ -39,6 +39,11 @@ export type CardResult = {error?:string;native_output?:import("@/components/scor
 export type ProfileFactor = {raw:number|null; used:number|null; assigned:number; effective:number; evidence:number; points:number; reason:string};
 export type FinalRow = StockInput & {research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; score_details?:Record<string,ProfileFactor>;screeners?:string[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<CardKey,number|null>;contributions:Record<CardKey,number|null>;status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;settled:number|null;price:number|null;value:number|null;available_weight:number};
 export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey,number>>;source_runs:Partial<Record<CardKey,number|null>>};
+export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
+  id: null;
+  preview: true;
+  source_sequences: Record<string, number>;
+});
 export const isCard = (value:string):value is CardKey => (cards as readonly string[]).includes(value);
 export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, market: AutoRebalancePortfolioKey) {
   const base=URLs.runs.list()+"/scorecards/"+market;
@@ -52,6 +57,9 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     performance:()=>client.get<{eligible_workflows:number;rows:Record<string,unknown>[];top_n:number;one_way_cost_bps:number;benchmark:string}>(base+"/research-performance"),
     savedPolicy:()=>client.get<CardPolicy|null>(base+"/saved-policy"),
     latestFinal:(seq?:number)=>client.get<CardFinal|null>(base+"/latest-final"+(seq?"?sequence="+seq:"")),
+    latestBasket:(selected: string[]) => client.get<BasketFinal | null>(
+      base + "/latest-basket?" + new URLSearchParams(selected.map(card => ["cards", card])),
+    ),
     prompt:(revision:number,card:CardKey)=>client.get<{prompt:string}>(base+"/revisions/"+revision+"/"+card+"/prompt"),
     list:()=>client.get<SourceRevision[]>(base+"/revisions"),
     read:(id:number,card?:string)=>client.get<SourceDetail>(base+"/revisions/"+id+(card?"?card="+encodeURIComponent(card):"")),

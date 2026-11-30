@@ -1,5 +1,5 @@
 import type { DashboardActionRow, ScoreMatrixFormulaConfig, StockConsensus } from "@/app/console/_components/FinalActionablesConsole";
-import type { CardFinal, FinalRow } from "./independentScorecards";
+import type { BasketFinal, FinalRow } from "./independentScorecards";
 import { parseActionLabel, STANDARD_ACTION_ORDER } from "./actionColorScheme";
 
 // The basket calculates its own whole-share order from the target allocation.
@@ -17,7 +17,7 @@ export function usableIndiaBasketScore(row: FinalRow) {
 
 // Score a verified dual listing once on NSE. Keep the broker's actual held
 // venue for quantities, quotes and drafts. Out-of-basket holdings still block routing.
-export function routeIndiaFinal(final:CardFinal|null, holdings:readonly {exchange:string;tradingsymbol:string;isin?:string|null;quantity:number|null;t1_quantity:number|null}[]) {
+export function routeIndiaFinal<T extends BasketFinal>(final:T|null, holdings:readonly {exchange:string;tradingsymbol:string;isin?:string|null;quantity:number|null;t1_quantity:number|null}[]): T|null {
   if (!final || !Object.keys(final.dual_venues ?? {}).length) return final;
   const rows=new Map(final.rows.map(row=>[row.listing,row]));
   for (const [canonical,group] of Object.entries(final.dual_venues ?? {})) {
@@ -35,7 +35,7 @@ export function routeIndiaFinal(final:CardFinal|null, holdings:readonly {exchang
   return {...final,rows:[...rows.values()]};
 }
 
-export function includeFinalListings(stocks: StockConsensus[], final?: CardFinal | null): StockConsensus[] {
+export function includeFinalListings(stocks: StockConsensus[], final?: BasketFinal | null): StockConsensus[] {
   if (!final) return stocks;
   const existing = new Set(stocks.map(stock => stock.exchange + ":" + stock.symbol));
   const missing = final.rows.filter(row => !existing.has(row.listing) && usableIndiaBasketScore(row));
@@ -53,7 +53,7 @@ export function includeFinalListings(stocks: StockConsensus[], final?: CardFinal
   })];
 }
 
-export function basketSourceRunIds(final: CardFinal): number[] {
+export function basketSourceRunIds(final: BasketFinal): number[] {
   const ids = new Set<number>();
   for (const [card, id] of Object.entries(final.source_runs)) {
     // Evidence-only scorecards have a saved output but no model run.
@@ -66,7 +66,7 @@ export function basketSourceRunIds(final: CardFinal): number[] {
   return [...ids];
 }
 
-export function bindIndependentBasket(rows:DashboardActionRow[], final:CardFinal, formula:ScoreMatrixFormulaConfig) {
+export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFinal, formula:ScoreMatrixFormulaConfig) {
   const evidence=new Map(final.rows.map(row=>[row.listing,row]));
   const saved=new Map<string,{score:number}>();
   for (const source of final.rows) {
@@ -87,7 +87,7 @@ export function bindIndependentBasket(rows:DashboardActionRow[], final:CardFinal
         calculatedAction:action,calculatedUnitsChange:units==null?null:action==="Sell All"||action==="Trim"?-units:units,
         technicalScanSourceRunId:final.source_runs.technical??null}}];
   });
-  return {rows:bound,revision:{investorProfile:final.policy?.investor_profile,finalId:final.id,sequence:final.sequence,version:final.schema,formula,weights:final.policy?.weights,capturedAt:final.updated_at ?? null,replayed:false,
+  return {rows:bound,revision:{investorProfile:final.policy?.investor_profile,finalId:final.id ?? undefined,sequence:final.sequence,version:final.schema,formula,weights:final.policy?.weights,capturedAt:final.updated_at ?? null,replayed:false,
     differences:[],divisors:[],originals:new Map<string,number>(),saved, finalRows:evidence}};
 }
 

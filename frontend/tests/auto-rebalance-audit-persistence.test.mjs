@@ -389,7 +389,9 @@ test("email failure is visible and does not turn completed model work into a fai
 
 test("workflow card retains pending status and omits the failed-history banner", () => {
   const source = compile(`${extract("  const renderSectionCard =", "  useEffect(() => {")}\nreturn renderSectionCard;`);
-  const workflowStates = Object.fromEntries(stages.map((stage) => [stage, { state: "completed" }]));
+  const workflowStates = Object.fromEntries(stages.map((stage) => [stage, stage === "actionables"
+    ? { state: "idle", runStatus: "not started" }
+    : { state: "completed" }]));
   for (const status of ["pending", "failed"]) {
     const bindings = {
       indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatus:{},excludedExtras:{zerodha:[]},screenLibrary:{assigned:{og:["swing"]}}, TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
@@ -406,7 +408,9 @@ test("workflow card retains pending status and omits the failed-history banner",
       URLs: { routes: { console: { autoRebalanceRuns: () => "/console/auto-rebalance-runs?portfolio=zerodha" } } },
       formatTimestamp: () => "03 Oct", formatCompactStageTime: () => "03 Oct 00:00", lastRunByPortfolio: { zerodha: null }, isBusy: false, STAGE_ORDER: stages, now: 0,
       ZerodhaRunGate: ({ children }) => children, getBrokerStatus: () => {}, connectBroker: () => {},
-      WorkflowStageTile: ({ stage }) => createElement("button", null, `View output ${stage}`),
+      WorkflowStageTile: ({ stage, onPlaceOrderClick, placeOrderLabel }) => createElement("div", null,
+        createElement("button", null, `View output ${stage}`),
+        onPlaceOrderClick && createElement("button", {onClick:onPlaceOrderClick}, placeOrderLabel)),
       stageLedger: false, ledgerView: "ledger", surface: undefined,
       WorkflowStageLedger: ({ children }) => createElement("div", null, children),
       RebalanceStockFlowTrigger: () => null, getWorkflowRunDuration: () => null,
@@ -436,6 +440,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       assert.doesNotMatch(html, /Check saved run history/);
     }
     assert.match(html, /View output actionables/);
+    assert.match(html, /View Final Basket/);
     assert.match(html, /View output swing/);
   }
 });

@@ -1,5 +1,5 @@
 import asyncio
-from typing import Literal
+from typing import Annotated, Literal
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -112,8 +112,16 @@ async def owned(db, uid, portfolio, kind, record_id, *, lock=False, card=None):
 
 
 @router.get("/india/board")
-async def scorecard_board(db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
-    return await board.present(db, user.id, await board.read_board(db, user.id))
+async def scorecard_board(db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),
+                          sequence: int | None = None):
+    return await board.present(db, user.id, await board.read_board(db, user.id), sequence=sequence)
+
+
+@router.get("/india/latest-basket")
+async def latest_basket(cards: Annotated[list[board.CardId], Query(max_length=64)],
+                        db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+    from .basket_preview import latest_basket as assemble_basket
+    return await assemble_basket(db, user.id, set(cards))
 
 
 @router.post("/india/board")

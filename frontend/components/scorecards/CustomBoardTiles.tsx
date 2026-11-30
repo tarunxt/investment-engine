@@ -1,8 +1,8 @@
 "use client";
 import { StageStatusIcon, getStageLedgerTone, stageTileBorder, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
-import { useState } from "react";
-import { additionalBoardCards, libraryPath, type Board } from "@/lib/scorecardBoard";
+import { useEffect, useState } from "react";
+import { additionalBoardCards, boardApi, libraryPath, type Board } from "@/lib/scorecardBoard";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
 import type { apiService } from "@/services/api";
 import { StageOutput } from "./bottomFishing/StageOutput";
@@ -10,29 +10,53 @@ import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
 
 import { OgBottomScorecardHeader } from "./OgBottomScorecardHeader";
 
-export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,onStockFlow}:{
+export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,onStockFlow,sequence,active,selected}:{
   board:Board|null;issue:string;reload:()=>void;client:typeof apiService;status:Record<string,string>;
+  sequence?: number | null;
+  active: boolean;
+  selected: (id: string) => boolean;
   onStockFlow: () => void;
   finalSummary?: StageInfo["finalSummary"];
 }) {
   const [result,setResult]=useState<CardResult|null>(null);
   const [error,setError]=useState("");
+  const [saved, setSaved] = useState<{sequence: number; latest: Board["latest"]}>();
+  useEffect(() => {
+    if (!sequence || !board) return;
+    let current = true;
+    let pending = false;
+    const read = () => {
+      if (pending) return;
+      pending = true;
+      void boardApi(client).read(sequence).then(value => {
+        if (current) setSaved({sequence, latest: value.latest});
+      }).catch(() => { /* The current run can still show its locally recorded state. */ })
+        .finally(() => { pending = false; });
+    };
+    read();
+    const timer = active ? window.setInterval(read, 8000) : undefined;
+    return () => { current = false; window.clearInterval(timer); };
+  }, [sequence, active, client, board]);
   if (issue) return <p role="alert" className="mb-3 text-sm">Couldn’t load your board. <button className="underline" onClick={reload}>Retry</button></p>;
   if (!board) return <p role="status" className="mb-3 text-sm">Loading scorecards…</p>;
   if (!board.enabled.length) return <p className="mb-3 text-sm text-slate-600">Add your first scorecard to Stage 3.</p>;
   return <>{additionalBoardCards(board).map(d=>{
-    const last=board.latest?.[d.id];
+    const latest = board.latest?.[d.id];
+    const scoped = saved?.sequence === sequence ? saved?.latest?.[d.id] : undefined;
+    const last = latest && latest.sequence === sequence && (!scoped || latest.id > scoped.id) ? latest : scoped;
     const stageHref=libraryPath+"/"+d.id;
-    const value = status[d.id] ?? last?.status;
+    const local = status[d.id];
+    const value = (local !== "queued" || active ? local : undefined) ?? last?.status ??
+      (active && selected(d.id) ? "queued" : undefined);
     const recorded = value?.split(" · ")[0].toLowerCase();
     const info: StageInfo = {state:recorded === "processing" || recorded === "running" ? "running"
       : recorded === "queued" || recorded === "pending" ? "queued" : recorded === "completed" || recorded === "partial" ? "completed"
-      : value ? "failed" : "idle", runStatus:recorded, error:last?.error ?? value};
-    const icon = (value || finalSummary?.contributors?.[d.id]) && <StageStatusIcon info={info} card={d.id} final={finalSummary}/>;
+      : value ? "failed" : "idle", runStatus:recorded, error:recorded === "queued" ? undefined : last?.error ?? value};
+    const icon = <StageStatusIcon info={info} card={d.id} final={info.state === "completed" ? finalSummary : undefined}/>;
     return <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
-      {d.id === "bottom" ? <OgBottomScorecardHeader client={client} last={last} status={icon} onStockFlow={onStockFlow}/> :
+      {d.id === "bottom" ? <OgBottomScorecardHeader client={client} last={last ?? latest} status={icon} onStockFlow={onStockFlow}/> :
         <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>}
-      {d.id === "bottom" ? <dl className="mt-2 text-xs">{[
+      {d.id === "bottom" ? info.state !== "queued" && (last || info.error && info.state === "failed") && <dl className="mt-2 text-xs">{[
         ["Last Scan", last?.started_at ? new Date(last.started_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hour12:false}) + " IST" : "—"],
         ["LLMs Used", last ? "0" : "—"],
         ["Model coverage", "Rules-based scorecard"],
@@ -40,8 +64,8 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
         ["Duration", last?.duration_seconds == null ? "—" : new Date(last.duration_seconds*1000).toISOString().slice(11,19)],
         ["Cost incurred", last ? "₹0 (model cost)" : "—"],
         ["Score Quality", last?.quality ?? "—"],
-        ...(last?.error ? [["Error",last.error]] : []),
-      ].map(([label,detail])=><div key={label} className="flex justify-between gap-2"><dt>{label}</dt><dd className="text-right">{detail}</dd></div>)}</dl> : <><p>{d.summary}</p><p>{board.weights[d.id]}% weight · {status[d.id] ?? last?.status ?? "Ready for first run"}</p>
+        ...(info.state === "failed" && info.error ? [["Error",info.error]] : last?.error ? [["Error",last.error]] : []),
+      ].map(([label,detail])=><div key={label} className="flex justify-between gap-2"><dt>{label}</dt><dd className="text-right">{detail}</dd></div>)}</dl> : <><p>{d.summary}</p><p>{board.weights[d.id]}% weight · {value ?? "Ready for first run"}</p>
       <p>Score Quality · {last?.quality ?? "Awaiting saved scores"}</p></>}
       {d.id !== "bottom" && last&&<button type="button" className="text-indigo-700 underline" onClick={async()=>{
         if(result?.id===last.id){setResult(null);return;}
