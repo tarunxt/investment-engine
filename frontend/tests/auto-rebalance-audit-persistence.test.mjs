@@ -393,7 +393,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatus:{},excludedExtras:{zerodha:[]},screenLibrary:{assigned:{og:["swing"]}}, TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
-      scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, preparedSwing: null, RunSideEffectPolicyNotice: () => null,
+      scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, RunSideEffectPolicyNotice: () => null,
       auditStates: { zerodha: { key: "india:42", label: "India 42", status, message: "History not acknowledged" } },
       activeAutoRebalanceMetadata: {}, preflightPortfolio: null, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolio: null, states: { zerodha: workflowStates },
       hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(),
@@ -416,7 +416,14 @@ test("workflow card retains pending status and omits the failed-history banner",
     const brokerBindings = { ...bindings, surface: { market: "india" } };
     const brokerCard = new Function(...Object.keys(brokerBindings), source)(...Object.values(brokerBindings));
     const brokerHtml = renderToStaticMarkup(brokerCard({ portfolio: "zerodha", title: "Run Zerodha Auto-Rebalance", buttonLabel: "Run" }));
-    assert.match(brokerHtml, /aria-label="Analysis only"/);
+    assert.doesNotMatch(brokerHtml, /aria-label="Analysis only"/);
+    const restored = { ...brokerBindings, latestIndiaWorkflow:{sequence:42,status:"processing",stages:[]},
+      activeExecution:value=>value==="processing", runtimeOwner:{id:7}, loadLatestIdleStageInfo:async()=>{},
+      SavedWorkflowControls:({workflow})=>createElement("button",null,"Pause and Kill "+workflow.sequence) };
+    const restoredCard = new Function(...Object.keys(restored), source)(...Object.values(restored));
+    const restoredHtml = renderToStaticMarkup(restoredCard({ portfolio:"zerodha",title:"OG Strategy",buttonLabel:"Run" }));
+    assert.match(restoredHtml,/Pause and Kill 42/);
+    assert.doesNotMatch(restoredHtml,/>RUN</);
     const specificBindings = { ...bindings, specificMode: { zerodha: true }, selectedStages: { zerodha: new Set(["technical"]) } };
     const specificCard = new Function(...Object.keys(specificBindings), source)(...Object.values(specificBindings));
     const specificHtml = renderToStaticMarkup(specificCard({ portfolio: "zerodha", title: "Run Zerodha Auto-Rebalance", buttonLabel: "Run" }));

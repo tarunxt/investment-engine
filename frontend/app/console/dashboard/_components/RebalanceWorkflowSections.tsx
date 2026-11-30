@@ -115,6 +115,8 @@ import {
   type TechnicalScanResult,
   type StockConsensus,
 } from "@/app/console/_components/FinalActionablesConsole";
+import { PublishedStockFlow } from "@/components/scorecards/PublishedStockFlow";
+import { SavedWorkflowControls, activeExecution, workflowControlKey } from "@/components/scorecards/SavedWorkflowControls";
 import { Button } from "@/components/ui/button";
 import { TradingViewSymbolLink, tradingViewText } from "@/components/shared/TradingViewSymbolLink";
 import { TradingViewUrlListButton } from "@/components/shared/TradingViewUrlListButton";
@@ -4476,6 +4478,7 @@ export function RebalanceWorkflowSections({
   const router = useRouter();
   const [cardEvidence, setCardEvidence] = useState<{market:WorkflowPortfolio; card:CardKey; sequence:number; tab:ScorecardTab}|null>(null);
   const [cardReview, setCardReview] = useState<{portfolio:WorkflowPortfolio;stage:CardKey|"actionables"|"source"; revision?: number; attempt?: number}|null>(null);
+  const [indiaHistoryReady, setIndiaHistoryReady] = useState(false);
   const [latestIndiaWorkflow, setLatestIndiaWorkflow] = useState<AutoRebalanceHistoryItemResponse | null>(null);
   const [preparedSwing, setPreparedSwing] = useState<{ id: number; sequence: number; listings: number; snapshot_id: number; swing_job_ids: number[] } | null>(null);
   const [preparingSwing, setPreparingSwing] = useState(false);
@@ -4800,6 +4803,21 @@ export function RebalanceWorkflowSections({
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!runtimeOwner || runningPortfolio !== "zerodha") return;
+    const sequence = activeAutoRebalanceMetadata.zerodha?.auto_rebalance_sequence;
+    if (!sequence) return;
+    const key = workflowControlKey(runtimeOwner.id, sequence);
+    const sync = (event: StorageEvent) => {
+      if (event.key !== key || !isCurrentWorkflowOwner(runtimeOwner)) return;
+      if (event.newValue === "kill") cancelRequestedRef.current = true;
+      pauseRequestedRef.current = event.newValue === "pause";
+      setWorkflowPaused(pauseRequestedRef.current);
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [runtimeOwner, runningPortfolio, activeAutoRebalanceMetadata]);
 
   const isBusy = Boolean(preflightPortfolio) || Boolean(runningPortfolio) || isWorkflowExecutingRef.current;
 
@@ -5625,7 +5643,10 @@ ${zerodhaExecutionMode === "direct_market"
 
     const latestIndia = historyByPortfolio.zerodha.reduce<AutoRebalanceHistoryItemResponse | null>(
       (latest, item) => !latest || item.sequence > latest.sequence ? item : latest, null);
-    if (zerodhaHistoryResult.status === "fulfilled") setLatestIndiaWorkflow(latestIndia);
+    if (zerodhaHistoryResult.status === "fulfilled") {
+      setLatestIndiaWorkflow(latestIndia);
+      setIndiaHistoryReady(true);
+    }
     setSavedRunCosts(current => {
       const next = { ...current };
       for (const portfolio of ["zerodha", "indmoneyUs"] as const) {
@@ -7866,6 +7887,8 @@ ${zerodhaExecutionMode === "direct_market"
     const isSectionRunning = runningPortfolio === section.portfolio;
     const hasActiveStage = hasActiveWorkflowStage(section.portfolio, states);
     const showPauseKillControls = isSectionRunning || hasActiveStage;
+    const savedActive = section.portfolio === "zerodha" && !isSectionRunning && latestIndiaWorkflow &&
+      activeExecution(latestIndiaWorkflow.status) ? latestIndiaWorkflow : null;
     const queuedStages = getQueuedStages(
       section.portfolio,
       states,
@@ -7970,12 +7993,20 @@ ${zerodhaExecutionMode === "direct_market"
                   : "flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end xl:w-auto"
               }
             >
-              {showPauseKillControls ? (
+              {savedActive && runtimeOwner ? <SavedWorkflowControls key={savedActive.sequence} owner={runtimeOwner.id}
+                workflow={savedActive} client={apiService} refresh={loadLatestIdleStageInfo}/>
+              : !showPauseKillControls && section.portfolio === "zerodha" && !indiaHistoryReady ?
+                <button type="button" onClick={() => void loadLatestIdleStageInfo()}>{workflowHistoryError ? "Retry workflow status" : "Checking workflow status…"}</button>
+              : showPauseKillControls ? (
                 <>
                   <Button
                     type="button"
                     onClick={() => {
                       pauseRequestedRef.current = !pauseRequestedRef.current;
+                      const sequence = activeAutoRebalanceMetadata.zerodha?.auto_rebalance_sequence;
+                      if (section.portfolio === "zerodha" && sequence && runtimeOwner) {
+                        window.localStorage.setItem(workflowControlKey(runtimeOwner.id, sequence), pauseRequestedRef.current ? "pause" : "resume");
+                      }
                       setWorkflowPaused(pauseRequestedRef.current);
                     }}
                     className={cn(
@@ -8258,6 +8289,10 @@ ${zerodhaExecutionMode === "direct_market"
 
       <RebalanceStockFlowDialog
         portfolio={stockFlowPortfolio}
+        publishedFlow={stockFlowPortfolio === "zerodha" && states.zerodha.actionables.finalSummary?.id && states.zerodha.actionables.workflowSequence &&
+          (!surface?.scorecards?.sequence || surface.scorecards.sequence === states.zerodha.actionables.workflowSequence)
+          ? <PublishedStockFlow key={states.zerodha.actionables.finalSummary.id} client={apiService}
+            sequence={states.zerodha.actionables.workflowSequence} finalId={states.zerodha.actionables.finalSummary.id}/> : undefined}
         formulaConfig={scoreMatrixFormulaConfig}
         buyThresholds={{
           zerodha: zerodhaBasketBuyThreshold,

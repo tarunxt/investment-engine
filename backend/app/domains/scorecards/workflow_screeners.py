@@ -13,7 +13,7 @@ from app.domains.bottom_fishing import store
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.infrastructure.database.session import get_async_db
 from .screener_library import ScreenerId, read_library, router
-from .screener_runs import FINISHED, PENDING, RUNNING
+from .screener_runs import FINISHED, PENDING, RUNNING, screen_diagnostic
 
 BATCH = "screeners.workflow.v1"
 
@@ -39,7 +39,7 @@ async def outputs(db, owner, key):
     for record in records:
         data = json.loads(record.details)
         result[record.resource_type] = dict(id=record.id, status=data["status"],
-            count=data.get("report", {}).get("total"), error=data.get("error"),
+            count=data.get("report", {}).get("total"), error=screen_diagnostic(data),
             market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
             utc(record.created_at).isoformat())
     return result
