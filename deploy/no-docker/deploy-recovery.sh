@@ -159,6 +159,13 @@ with sync_engine.connect() as connection:
     connection.execute(select(OutboxMessage.__table__).limit(0))
 print('Candidate scorecard ledger and existing analysis dispatch schema verified.')
 print('Candidate recovery queue and portfolio sync registration verified.')
+# Exercise the screener's calendar using the exact production virtualenv.
+from datetime import datetime, timezone
+from app.domains.scorecards.us_bottom_screener import SESSIONS
+from app.domains.scorecards.us_market_sessions import completed_sessions
+dates, close = completed_sessions(datetime.now(timezone.utc), SESSIONS)
+assert len(dates) == SESSIONS and dates[-1] == close.date()
+print('Candidate US Bottom Fishing market session calculation verified.')
 PY
 SH
 # Existing recovery units and their environment/queue policy stay in place.
