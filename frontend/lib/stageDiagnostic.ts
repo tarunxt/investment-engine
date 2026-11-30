@@ -83,7 +83,8 @@ export function stageDiagnostic(info: StageInfo, outcome: Outcome): Cause | null
     if (p.one_missing || p.both_missing) return cause("evidence", "◷", "Pair evidence missing");
     return cause("validation", "◐", p.errors ? "Verdicts rejected" : "Awaiting judgments");
   }
-  if ((info.failedLlms ?? 0) > 0) return cause("validation", "◐", "Batch coverage partial");
+  if ((info.failedLlms ?? 0) > 0) return cause("validation", "◐", `${info.failedLlms} model ${info.failedLlms === 1 ? "job" : "jobs"} failed`);
+  if ((info.partialLlms ?? 0) > 0) return cause("validation", "◐", `${info.partialLlms} partial model ${info.partialLlms === 1 ? "response" : "responses"}`);
   if (message.trim()) return cause(failed ? "failure" : "evidence", "ⓘ", message.trim().split("\n")[0]);
   return cause("neutral", "ⓘ", outcome === "unassessed" ? "Unassessed · saved run has no diagnostic" : "Partial output · saved run has no diagnostic");
 }

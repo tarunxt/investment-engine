@@ -120,7 +120,7 @@ try {
         await page.getByRole("button",{name:"Show investment numbers"}).click();
         await page.evaluate(() => { window.fail = true; });
         await page.getByRole("button",{name:"Refresh Board"}).click();
-        await overview.getByText("Refresh failed · Last-known values shown").first().waitFor();
+        await page.getByRole("status").filter({hasText:"Fixture source offline"}).waitFor();
         assert.ok((await overview.innerText()).includes("₹1.28L"));
       }
     }
