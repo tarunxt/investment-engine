@@ -35,18 +35,25 @@ def setup(prices, source):
     )
 
 
-def chart_prices(result, ticker, venue, now, completed_day=None):
+def chart_timezone(result, ticker, venue):
     meta = result["meta"]
     india = venue in {"NSE", "BSE"}
-    zone = ZoneInfo("Asia/Kolkata" if india else "America/New_York")
+    if (meta.get("symbol", "").upper() == ticker and meta.get("currency") == ("INR" if india else "USD")
+            and meta.get("exchangeName") in VENUES.get(venue, set())
+            and meta.get("instrumentType") in {"EQUITY", "ETF"}):
+        return ZoneInfo("Asia/Kolkata" if india else "America/New_York")
+    return None
+
+
+def chart_prices(result, ticker, venue, now, completed_day=None):
+    zone = chart_timezone(result, ticker, venue)
+    if zone is None:
+        return {}
+    india = venue in {"NSE", "BSE"}
     current = now.astimezone(zone)
     end = completed_day or current.date()
     if completed_day is None and current.time() < (time(15, 30) if india else time(16)):
         end -= timedelta(days=1)
-    if (meta.get("symbol", "").upper() != ticker or meta.get("currency") != ("INR" if india else "USD")
-            or meta.get("exchangeName") not in VENUES.get(venue, set())
-            or meta.get("instrumentType") not in {"EQUITY", "ETF"}):
-        return {}
     times = result["timestamp"]
     values = result["indicators"]["quote"][0]["close"]
     if len(times) != len(values):

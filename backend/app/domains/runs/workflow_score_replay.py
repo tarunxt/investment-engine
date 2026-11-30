@@ -18,7 +18,7 @@ async def active_policy(db, owner, portfolio="india"):
     weights = current["weights"]
     if not name and not current.get("manual_weights"):
         name = board.DEFAULT_PROFILE
-        weights = investor_profiles.remaining_weights(investor_profiles.PRESETS[name], board.excluded_profile_cards(portfolio, current.get("removed", ())))
+        weights = investor_profiles.remaining_weights(investor_profiles.PRESETS[name], current.get("removed", ()))
     return dict(weights={**dict.fromkeys(investor_profiles.CORE, 0), **weights}, factors=policy.get("factors") or {},
                 actions=policy.get("actions") or ACTION_SCORES, investor_profile=name, formula_version=investor_profiles.VERSION)
 

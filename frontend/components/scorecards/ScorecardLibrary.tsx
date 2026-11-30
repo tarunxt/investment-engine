@@ -59,7 +59,7 @@ function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market
     if(!board || removing)return;
     setRemoving(card.id);setNotice("");setError("");
     try {
-      const result=await api.refresh({version:board.version,add:card.id,definition,weights:{}});
+      const result=await api.refresh({version:board.version,add:card.id,definition,weights:{}}, undefined, us && card.id==="bottom");
       setBoard(result.board);notifyWeightRefresh(owner.id,result.board.version,result.final?.sequence,market);
       setNotice(card.name+" added to Stage 3.");setManual(false);setPending(true);
     } catch(reason){setError(String(reason));}
@@ -73,7 +73,7 @@ function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market
     if(!board || removing)return;
     setRemoving(card.id);setError("");
     try{
-      const result=await api.refresh({version:board.version,remove:card.id,weights:{}});
+      const result=await api.refresh({version:board.version,remove:card.id,weights:{}}, undefined, us && card.id==="bottom");
       setBoard(result.board);notifyWeightRefresh(owner.id,result.board.version,result.final?.sequence,market);
       setNotice(card.name+" removed from Stage 3.");
     }catch(reason){setError(String(reason));}
@@ -98,17 +98,14 @@ function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market
           className="absolute right-2 top-2 z-10 rounded-full p-1 text-red-600 hover:bg-red-50"><CircleMinus size={18}/></button>}
         <h3 className="pr-6 text-lg font-semibold"><Link href={path+"/"+card.id} className="after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2">{card.name}</Link></h3>
         <p className="flex-1 text-sm leading-6 text-slate-600">{card.summary}</p><div className="flex items-center justify-between gap-2">{action(card)}{added(card.id)&&<span className="text-sm text-slate-600">{Number(board.weights[card.id]?.toFixed(2))}% weight</span>}</div>
-      </article>)}{us && <article className="rounded-xl border border-slate-200 bg-slate-50 p-5">
-        <h3 className="text-lg font-semibold">Bottom Fishing Scorecard</h3>
-        <p className="mt-2 text-sm">Awaiting a verified US reversal evidence source. Its allocation is distributed among the supported scorecards.</p>
-      </article>}</div>
+      </article>)}</div>
     </>}
     {board&&screen==="create"&&<><h2 className="text-xl font-semibold">Create New Scorecard</h2><CreateScorecard client={client} onAssign={definition=>add(definition,definition)}/></>}
     {detail&&method&&board&&<><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-slate-600">{method.summary}</p>{action(method)}</div>
-      {(board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) && <div id="inputs"><ScorecardInputs strategy="og" card={method.id}/></div>}
+      {!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) && <div id="inputs"><ScorecardInputs strategy="og" card={method.id}/></div>}
       <section className="space-y-6 rounded-xl border bg-white p-5">
-        <div><h2 className="mb-2 font-semibold">Inputs</h2>{board.custom.find(c=>c.id===method.id)?.sources.map(s=><p key={s} className="text-sm">{sourceLabels[s]}</p>)}<p className="whitespace-pre-wrap">{method.inputs}</p></div>
-        <div><h2 className="mb-2 font-semibold">Prompt</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
+        <div id={us ? "inputs" : undefined}><h2 className="mb-2 font-semibold">Inputs</h2>{board.custom.find(c=>c.id===method.id)?.sources.map(s=><p key={s} className="text-sm">{sourceLabels[s]}</p>)}<p className="whitespace-pre-wrap">{method.inputs}</p></div>
+        <div><h2 className="mb-2 font-semibold">{us && method.id==="bottom" ? "Scoring rules" : "Prompt"}</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
         <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><SortableDataTable className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></SortableDataTable></div></div>
         {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
       </section></>}
