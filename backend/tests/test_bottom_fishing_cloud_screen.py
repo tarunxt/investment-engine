@@ -166,6 +166,7 @@ async def test_cloud_refresh_persists_pair_once_and_manual_reuses_only_exact_res
 async def test_benchmark_fallback_accepts_only_the_previous_session(monkeypatch, returned_date, expected):
     from unittest.mock import AsyncMock
     import httpx
+    from fakeredis.aioredis import FakeRedis
     from app.domains.bottom_fishing import market
 
     monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "test")
@@ -173,13 +174,12 @@ async def test_benchmark_fallback_accepts_only_the_previous_session(monkeypatch,
         assert request.url.path.endswith("/days/1/2026-11-26/2026-11-26")
         candle = [returned_date+"T00:00:00+05:30", 294, 296, 293, 295.33, 1050]
         return httpx.Response(200, json={"data":{"candles":[candle]}})
-    cache, guard = AsyncMock(), AsyncMock()
-    cache.get.return_value = None
+    guard = AsyncMock()
     guard.admit.return_value = True
-    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+    async with FakeRedis(decode_responses=True) as cache, httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
         result = await market.previous_session_close(client, cache, guard, "NSE_EQ|INF204KB14I2", "2026-11-26")
+        assert await cache.exists("upstox:candles:v1:NSE_EQ|INF204KB14I2:2026") == int(expected is not None)
     assert result == expected
-    assert cache.set.await_count == int(expected is not None)
 
 
 @pytest.mark.asyncio

@@ -4,15 +4,14 @@ import io
 import json
 import zipfile
 import math
-import os
 from datetime import datetime, timedelta
-from urllib.parse import quote
 
 import ast
 import asyncio
 
 import httpx
 from app.domains.scorecards.research import INDIA
+from app.domains.zerodha.upstox_history import daily_history
 from app.domains.zerodha.upstox_quotes import load_instruments
 from .issuer import issuer
 from .discovery import at_close
@@ -30,35 +29,18 @@ def macd(closes, current):
     return {"previous_macd":fast-slow, "macd":fast+2/13*(current-fast)-slow-2/27*(current-slow)}
 
 
-async def daily_closes(client,cache,guard,instrument,stamp,last_session):
+async def daily_closes(client,cache,guard,instrument,stamp,last_session,calendar=()):
     key = f"bottom:query-closes:v1:{instrument}:{last_session}"
     cached = await cache.get(key)
     if cached:
         return json.loads(cached)
-    if not await guard.admit():
+    first = (stamp.date() - timedelta(days=370)).isoformat()
+    history = await daily_history(client, cache, guard, instrument, first, last_session,
+                                  calendar=calendar if instrument.startswith("NSE_EQ|") else ())
+    if history.reason or last_session not in history.candles or len(history.candles) < 60:
         return []
-    first = (stamp.date()-timedelta(days=370)).isoformat()
-    url = f"https://api.upstox.com/v3/historical-candle/{quote(instrument,safe='')}/days/1/{last_session}/{first}"
-    response = await client.get(url,headers={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]})
-    if response.status_code==429:
-        await guard.backoff(response.headers.get("Retry-After"))
-    response.raise_for_status()
-    prices, volumes = {}, {}
-    for t, _, _, _, close, *rest in response.json()["data"]["candles"]:
-        day = datetime.fromisoformat(t).astimezone(INDIA).date().isoformat()
-        if first<=day<=last_session:
-            if day in prices or not math.isfinite(close) or close<=0:
-                raise ValueError("Invalid historical close")
-            prices[day] = close
-            if rest and isinstance(rest[0],(int,float)) and math.isfinite(rest[0]) and rest[0]>=0:
-                volumes[day]=rest[0]
-    if last_session not in prices or len(prices)<60:
-        return []
-    if volumes:
-        history={d:[prices[d],volumes.get(d)] for d in prices}
-        await cache.set(f"bottom:display:daily:{instrument}:{last_session}",json.dumps(history),ex=172800)
-    closes = [prices[d] for d in sorted(prices)]
-    await cache.set(key,json.dumps(closes),ex=86400)
+    closes = [history.candles[day].values[4] for day in sorted(history.candles)]
+    await cache.set(key, json.dumps(closes), ex=86400)
     return closes
 
 
@@ -112,27 +94,21 @@ async def exchange_close(client, cache, venue, day):
 
 async def closing_quote(client, cache, guard, instrument, day, previous_day):
     """Recover the actual closing session and preceding close from the same listing."""
-    from .columns import parse_candles
     key = f"bottom:query:closing-quote:{instrument}:{previous_day}:{day}"
     stored = await cache.get(key)
     if stored:
         return json.loads(stored)
-    if not await guard.admit():
-        return {}
-    url = f"https://api.upstox.com/v3/historical-candle/{quote(instrument,safe='')}/days/1/{day}/{previous_day}"
-    response = await client.get(url, headers={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]})
-    if response.status_code == 429:
-        await guard.backoff(response.headers.get("Retry-After"))
-    response.raise_for_status()
-    bars = parse_candles(response.json(), previous_day, day)
+    history = await daily_history(client, cache, guard, instrument, previous_day, day,
+                                  sessions=(previous_day, day))
+    bars = history.candles
     if day not in bars:
         return {}
-    close, volume = bars[day]
+    close, volume = bars[day].values[4:6]
     values = {"price": close}
     if volume is not None:
         values["quote_volume"] = volume
     if previous_day in bars:
-        values["day_return"] = 100 * (close / bars[previous_day][0] - 1)
+        values["day_return"] = 100 * (close / bars[previous_day].values[4] - 1)
         await cache.set(key, json.dumps(values), ex=3*86400)
     return values
 
@@ -183,7 +159,7 @@ async def apply_screen(client,cache,guard,settings,stamp,calendar,levels,series,
             result = evaluate(root,values)
             if result is None and need_macd and previous and k in master:
                 try:
-                    closes = await daily_closes(client,cache,guard,master[k],stamp,previous)
+                    closes = await daily_closes(client,cache,guard,master[k],stamp,previous,calendar)
                     values.update(macd(closes,close))
                     result = evaluate(root,values)
                 except (httpx.HTTPError,ValueError,KeyError,IndexError):

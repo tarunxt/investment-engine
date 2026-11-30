@@ -9,9 +9,11 @@ import os
 import httpx
 from datetime import datetime, timedelta
 from urllib.parse import quote
+from redis.exceptions import LockNotOwnedError
 
 from app.domains.scorecards.research import INDIA, download
 from app.domains.scorecards.technical_sources import archive_url, extract_archive, session_calendar, nse_actions, action_ledger, HOLIDAYS
+from app.domains.zerodha.upstox_history import BASE as UPSTOX_HISTORY_URL, daily_history
 from app.domains.zerodha.upstox_quotes import technical_instruments
 from .issuer import facts, financials  # preserve published market-data entry points
 from .discovery import DEFAULTS, Discovery, daily_pattern
@@ -209,43 +211,56 @@ async def previous_session_close(client, cache, guard, instrument, session):
     cached = await cache.get(key)
     if cached is not None:
         return float(cached)
-    if not await guard.admit():
-        return None
-    url = f"https://api.upstox.com/v3/historical-candle/{quote(instrument, safe='')}/days/1/{session}/{session}"
-    response = await client.get(url, headers={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]})
-    if response.status_code == 429:
-        await guard.backoff(response.headers.get("Retry-After"))
-    response.raise_for_status()
-    candles = response.json()["data"]["candles"]
-    if len(candles) != 1 or len(candles[0]) < 5:
-        return None
-    candle = candles[0]
-    end = datetime.fromisoformat(candle[0])
-    close = candle[4]
-    if (end.tzinfo is None or end.astimezone(INDIA).date().isoformat() != session
-            or type(close) not in (float, int) or not math.isfinite(close) or close <= 0):
-        return None
-    await cache.set(key, str(close), ex=3*86400)
-    return close
+    history = await daily_history(client, cache, guard, instrument, session, session, sessions=(session,))
+    candle = history.candles.get(session)
+    return candle.values[4] if candle is not None else None
 
 
 async def candles(client, key, stamp, guard):
-    if not await guard.admit():
-        return []
-    base = "https://api.upstox.com/v3/historical-candle/"
-    instrument = quote(key, safe="")
-    day = stamp.date().isoformat()
-    if stamp.date() == datetime.now(INDIA).date():
-        url = f"{base}intraday/{instrument}/minutes/5"
-    else:
-        url = f"{base}{instrument}/minutes/5/{day}/{day}"
-    response = await client.get(url, headers={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]})
-    if response.status_code == 429:
-        await guard.backoff(response.headers.get("Retry-After"))
-    response.raise_for_status()
-    bars = {}
-    for t, op, hi, lo, cl, vol, *_ in response.json()["data"]["candles"]:
-        end = datetime.fromisoformat(t).astimezone(INDIA)+timedelta(minutes=5)
-        if end.date()==stamp.date() and end<=stamp and 0<lo<=min(op,cl)<=max(op,cl)<=hi and vol>0:
-            bars[end.isoformat()] = dict(end=end.isoformat(), open=op, high=hi, low=lo, close=cl)
-    return [bars[k] for k in sorted(bars)]
+    stamp = stamp.astimezone(INDIA)
+    day, cutoff = stamp.date().isoformat(), stamp.isoformat()
+    cache = guard.redis
+    cache_key = f"upstox:five-minute:v1:{key}:{day}"
+
+    async def saved_bars():
+        raw = await cache.get(cache_key)
+        return json.loads(raw) if raw else {}
+
+    def through_cutoff(bars):
+        return [bars[end] for end in sorted(bars) if end <= cutoff]
+
+    bars = await saved_bars()
+    if bars and max(bars) >= cutoff:
+        return through_cutoff(bars)
+    lock = cache.lock(cache_key + ":lock", timeout=20, blocking_timeout=2)
+    if not await lock.acquire():
+        return through_cutoff(await saved_bars())
+    try:
+        bars = await saved_bars()
+        if (bars and max(bars) >= cutoff) or not await guard.admit():
+            return through_cutoff(bars)
+        instrument = quote(key, safe="")
+        if stamp.date() == datetime.now(INDIA).date():
+            url = f"{UPSTOX_HISTORY_URL}/intraday/{instrument}/minutes/5"
+        else:
+            url = f"{UPSTOX_HISTORY_URL}/{instrument}/minutes/5/{day}/{day}"
+        response = await client.get(url, headers={"Authorization": "Bearer " + os.environ["UPSTOX_ANALYTICS_TOKEN"]})
+        if response.status_code == 429:
+            await guard.backoff(response.headers.get("Retry-After"))
+        response.raise_for_status()
+        observed = datetime.now(INDIA)
+        for t, op, hi, lo, cl, vol, *_ in response.json()["data"]["candles"]:
+            start = datetime.fromisoformat(t)
+            if start.tzinfo is None:
+                continue
+            end = start.astimezone(INDIA) + timedelta(minutes=5)
+            if end.date() == stamp.date() and end <= observed and 0 < lo <= min(op, cl) <= max(op, cl) <= hi and vol > 0:
+                bars[end.isoformat()] = dict(end=end.isoformat(), open=op, high=hi, low=lo, close=cl)
+        if bars:
+            await cache.set(cache_key, json.dumps(bars), ex=7 * 86400)
+        return through_cutoff(bars)
+    finally:
+        try:
+            await lock.release()
+        except LockNotOwnedError:
+            pass

@@ -494,7 +494,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
         if eligible_token:
             def broker_key(k):
                 return f"broker-bars:v1:{manifest['owner_id']}:{k}:{master[k]['isin']}"
-            # Broker data is account-scoped. Reuse only exact-identity candles known at cutoff.
+            # Read pre-upgrade broker candles while their original cache is still available.
             async def reuse(k):
                 if k not in master:
                     return
@@ -504,24 +504,25 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 records[k].extend(r for r in saved if r["as_of"][:10] in schedule
                                   and r["as_of"][:10] not in existing and eligible_vintage(r,availability_cutoff))
             await asyncio.gather(*(reuse(k) for k in keys))
-            supplement={k:[] for k in sorted(keys) if k not in action_only and set(list(calendars[k.partition(":")[0]])[-(sessions if sessions>60 else 55):])-
-                         {r["as_of"][:10] for r in records[k]}}
+            known = {k: {r["as_of"][:10] for r in records[k]} for k in keys}
+            window = sessions if sessions > 60 or pair_repair else 55
+            supplement = {k: [] for k in sorted(keys) if k not in action_only
+                          and set(list(calendars[k.partition(":")[0]])[-window:]) - known[k]}
             if supplement:
                 try:
-                    await asyncio.wait_for(supplement_indian_bars(client,supplement,cutoff,notices,manifest["owner_id"],sessions=sessions,diagnostics=provider_status,
-                        **({"optional_volume":True} if pair_repair else {}), **({"verified_keys":pair_aliases} if pair_aliases else {}), **({"calendars":calendars} if sessions>60 or pair_repair else {})),25 if sessions>60 else 10)
-                except (*ERRORS,TimeoutError):
+                    await asyncio.wait_for(supplement_indian_bars(
+                        client, supplement, cutoff, notices, manifest["owner_id"], sessions=sessions,
+                        diagnostics=provider_status, optional_volume=pair_repair, verified_keys=pair_aliases,
+                        calendars=calendars, known_days=known,
+                    ), 25 if sessions > 60 else 10)
+                except (*ERRORS, TimeoutError):
                     notices.append("Alternate history unavailable")
-                for k,rows in supplement.items():
-                    official={r["as_of"][:10] for r in records[k] if r.get("basis")=="venue-raw"}
-                    dates=calendars.get(k.split(":")[0],{})
+                for k, rows in supplement.items():
+                    dates = calendars.get(k.split(":")[0], {})
                     for r in rows:
-                        day=r["as_of"][:10]
-                        if day in dates and day not in official:
-                            records[k]=[v for v in records[k] if v["as_of"][:10]!=day]
-                            records[k].append({**r,"as_of":dates[day],"received_at":receipt.isoformat(),"basis":"unverified-provider"})
-                    if rows and k in master:
-                        await cache(broker_key(k),[r for r in records[k] if r.get("basis")=="unverified-provider"],86400*7)
+                        day = r["as_of"][:10]
+                        if day in dates and day not in known[k]:
+                            records[k].append({**r, "as_of": dates[day], "basis": "unverified-provider"})
     if redis is not None:
         await redis.aclose()
     series={}

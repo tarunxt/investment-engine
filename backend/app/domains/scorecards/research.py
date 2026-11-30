@@ -8,9 +8,9 @@ import math
 import os
 import re
 import zipfile
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
@@ -44,10 +44,10 @@ def price(value):
     return result
 
 
-def bar(day, zone, values, url, cutoff, *, optional_volume=False):
+def bar(day, zone, values, url, cutoff, *, optional_volume=False, close_at=None):
     # Daily bars become usable only after that trading session has closed.
     close_time = time(15, 30) if zone == INDIA else time(16)
-    stamp = datetime.combine(day, close_time, tzinfo=zone)
+    stamp = datetime.fromisoformat(close_at) if close_at else datetime.combine(day, close_time, tzinfo=zone)
     if stamp > cutoff:
         return None
     try:
@@ -133,76 +133,58 @@ def upstox_daily_bars(payload, cutoff, url, limit=10, *, optional_volume=False):
     return [sessions[day] for day in sorted(sessions, reverse=True)[:limit]]
 
 
-async def supplement_indian_bars(client, result, cutoff, notices, owner, *, sessions=5, diagnostics=None, calendars=None, verified_keys=None, optional_volume=False):
+async def supplement_indian_bars(client, result, cutoff, notices, owner, *, sessions=5, diagnostics=None, calendars=None, verified_keys=None, optional_volume=False, known_days=None):
+    from app.domains.zerodha.upstox_history import daily_history
     from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
     from app.domains.zerodha.upstox_quotes import load_instruments
-    missing = [key for key, items in result.items() if len({r["as_of"][:10] for r in items if r["kind"] == "daily_bar"}) < sessions]
+
+    known_days = known_days or {}
+    missing = [key for key, items in result.items()
+               if len({r["as_of"][:10] for r in items if r["kind"] == "daily_bar"}) < sessions]
     if not missing:
         return
     mapping = await load_instruments(client)
     end = cutoff.astimezone(INDIA).date()
     semaphore = asyncio.Semaphore(4)
 
-    async def fetch(key, guard):
+    async def fetch(key, cache, guard):
         instrument = mapping.get((verified_keys or {}).get(key, key))
         if not instrument:
             if diagnostics is not None:
-                diagnostics[key]={"reason":"Exact venue instrument unavailable"}
+                diagnostics[key] = {"reason": "Exact venue instrument unavailable"}
             return
-        start = end-timedelta(days=400 if sessions>60 else 100 if sessions>5 else 24)
-        until = end
-        cached = {}
-        cache_key = "rebalance:bars:1:"+instrument
-        expected = list((calendars or {}).get(key.split(":")[0], {}))[-sessions:]
-        if expected:
-            try:
-                values = await redis.hmget(cache_key, expected)
-                cached = {day:json.loads(v) for day,v in zip(expected,values) if v}
-            except (RedisError, ValueError):
-                pass
-            absent = [day for day in expected if day not in cached]
-            result[key] = list(cached.values())
-            if not absent:
-                return
-            start, until = absent[0], absent[-1]
-        url = f"https://api.upstox.com/v3/historical-candle/{quote(instrument, safe='')}/days/1/{until}/{start}"
+        schedule = (calendars or {}).get(key.split(":")[0], {})
+        expected = list(schedule)[-sessions:] if schedule else None
+        # A normal close cutoff is used only by legacy consumers without a calendar.
+        last = expected[-1] if expected else (
+            end if cutoff.astimezone(INDIA).time() >= time(15, 30) else end - timedelta(days=1)
+        ).isoformat()
+        first = expected[0] if expected else (
+            end - timedelta(days=400 if sessions > 60 else 100 if sessions > 5 else 24)
+        ).isoformat()
+        rows = {r["as_of"][:10]: r for r in result[key] if r["kind"] == "daily_bar"}
         async with semaphore:
-            try:
-                if not await guard.admit():
-                    if diagnostics is not None:
-                        ttl=await redis.pttl(guard.cooldown)
-                        diagnostics[key]={"reason":"Upstox history quota", "retry_after":max(60,(ttl+999)//1000)}
-                    notices.append("Upstox historical requests limited")
-                    return
-                response = await client.get(url, headers={"Authorization": "Bearer " + os.environ["UPSTOX_ANALYTICS_TOKEN"]})
-                if response.status_code == 429:
-                    await guard.backoff(response.headers.get("Retry-After"))
-                    if diagnostics is not None:
-                        from app.domains.zerodha.upstox_quote_guard import retry_after_seconds
-                        diagnostics[key]={"reason":"Upstox HTTP 429","retry_after":retry_after_seconds(response.headers.get("Retry-After"))}
-                response.raise_for_status()
-                bars = upstox_daily_bars(response.json(), cutoff, url, limit=max(10,sessions),optional_volume=optional_volume)
-                if expected:
-                    dated = {r["as_of"][:10]:r for r in bars if r["as_of"][:10] in expected}
-                    result[key] = list((cached | dated).values())
-                    if dated:
-                        try:
-                            async with redis.pipeline(transaction=True) as pipe:
-                                pipe.hset(cache_key, mapping={d:json.dumps(r) for d,r in dated.items()})
-                                pipe.expire(cache_key, 86400*400)
-                                await pipe.execute()
-                        except RedisError:
-                            pass
-                    return
-                if len(bars) >= max(5, len({r["as_of"][:10] for r in result[key] if r["kind"]=="daily_bar"})):
-                    result[key] = [r for r in result[key] if r["kind"] != "daily_bar"] + bars
-            except (ValueError, TypeError, AttributeError, httpx.HTTPError):
-                if diagnostics is not None:
-                    diagnostics.setdefault(key,{"reason":"Upstox historical candles unavailable"})
-                notices.append("Historical candles unavailable: " + key)
-    async with redis_client() as redis:
-        guard = QuoteGuard(redis, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "history", missing)
-        await asyncio.gather(*(fetch(key, guard) for key in missing))
+            history = await daily_history(client, cache, guard, instrument, first, last, sessions=expected,
+                                          known=set(rows) | known_days.get(key, set()),
+                                          require_volume=not optional_volume)
+        if history.reason and diagnostics is not None:
+            diagnostics[key] = {"reason": history.reason, "retry_after": history.retry_after}
+        if history.reason:
+            notices.append(history.reason)
+        for day, record in history.candles.items():
+            if day in rows:
+                continue
+            item = bar(date.fromisoformat(day), INDIA, record.values[1:], record.url, cutoff,
+                       optional_volume=optional_volume, close_at=schedule.get(day))
+            if item:
+                rows[day] = {**item, "received_at": record.received_at}
+        result[key] = [r for r in result[key] if r["kind"] != "daily_bar"] + [
+            rows[day] for day in sorted(rows, reverse=True)[:max(10, sessions)]
+        ]
+
+    async with redis_client() as cache:
+        guard = QuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "history", missing)
+        await asyncio.gather(*(fetch(key, cache, guard) for key in missing))
 
 
 async def collect(manifest, card, *, username=None):
