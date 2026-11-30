@@ -50,12 +50,21 @@
   font-size: 13px;
   font-weight: 600;
 }
-.control[aria-pressed="true"],
-.switch[aria-pressed="true"] {
+.control[aria-pressed="true"] {
   background: #deefe9;
   color: #135b52;
   border-color: #7fae9e;
 }
+.switch {
+  background: white;
+  border-color: #336aba;
+  color: #174d99;
+}
+.switch[aria-pressed="true"] {
+  background: #245ea8;
+  color: white;
+}
+.cardHead select { margin-left: auto; }
 .switch b {
   padding-left: 6px;
 }

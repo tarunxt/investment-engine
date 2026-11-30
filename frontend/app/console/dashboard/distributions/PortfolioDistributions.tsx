@@ -1,6 +1,7 @@
 "use client";
 import { useDashboardPreference } from "../preferences";
 import { useEffect, useState } from "react";
+import { portfolioStrategies, type PortfolioStrategy } from "@/lib/portfolioStrategies";
 import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
 import { AllocationChart } from "./AllocationChart";
@@ -66,6 +67,7 @@ export default function PortfolioDistributions({
     10,
     [5, 10, 20],
   );
+  const [strategies, setStrategies] = useState<Record<Market, PortfolioStrategy>>({india: "ogs", us: "ogs"});
   const markets: Market[] = [
     ...(india ? ["india" as const] : []),
     ...(us ? ["us" as const] : []),
@@ -122,6 +124,8 @@ export default function PortfolioDistributions({
   const top = industries(all);
   const selected = (scope: Scope) =>
     scope === "combined" ? all : perMarket[scope].items;
+  const actionRows = (scope: Scope) => selected(scope).map(p => strategies[p.market] === "bfs" && p.holding
+    ? {...p, holding: {...p.holding, signal: p.holding.bfs_signal ?? null}} : p);
   const problem = (scope: Scope) =>
     scope === "combined" ? issues.join(" · ") : error(scope);
   const dates = (scope: Scope) =>
@@ -142,11 +146,11 @@ export default function PortfolioDistributions({
     markets.some(
       (m) =>
         (scope === "combined" || scope === m) &&
-        data[m]?.action_state === "unavailable",
+        (strategies[m] === "bfs" ? data[m]?.bfs_state : data[m]?.action_state) === "unavailable",
     )
       ? "Action history temporarily unavailable. Refresh board to retry."
       : null;
-  const common = { visible, cash, basis, style };
+  const common = { visible, cash, basis, style, hideCashLabel: true };
   const regionSlices: Slice[] = markets.map((m) => ({
     label: marketNames[m],
     color: m === "india" ? "#409b96" : "#9c8bd3",
@@ -217,8 +221,7 @@ export default function PortfolioDistributions({
         <div>
           <h3>India vs US</h3>
           <p>
-            {basis === "cost" ? "Invested cost" : "Market value"} · Cash{" "}
-            {cash ? "included" : "excluded"}
+            {basis === "cost" ? "Invested cost" : "Market value"}
           </p>
           <strong>{issues.length ? "—" : money(totals, visible)}</strong>
           <p>
@@ -284,10 +287,9 @@ export default function PortfolioDistributions({
       <div className={s.timestamps}>
         {markets.map((m) => (
           <span key={m}>
-            <b>{marketNames[m]}</b> snapshot {ist(data[m]?.at)}
-            {cash && <> · Cash {ist(data[m]?.cash_at)}</>}
+            <b>{marketNames[m]}</b> snapshot {ist(data[m]?.at, false)}
             {data[m]?.enriched_at && (
-              <> · Classifications last run {ist(data[m]?.enriched_at)}</>
+              <> · Classifications last run {ist(data[m]?.enriched_at, false)}</>
             )}
           </span>
         ))}
@@ -358,7 +360,7 @@ export default function PortfolioDistributions({
           <div className={s.groupHead}>
             <h3>{titles[f]}</h3>
             {f === "action" && (
-              <small>Latest available score or action {ist(latest(all))}</small>
+              <small>Latest available score or action {ist(latest(actionRows("combined")))}</small>
             )}
           </div>
           {f === "technical" && (
@@ -370,9 +372,7 @@ export default function PortfolioDistributions({
           )}
           {f === "action" && (
             <p className={s.legendNote}>
-              Latest published tag per holding. If a newer score is provisional,
-              the holding keeps its last dated published tag. Select a segment
-              to see both dates.
+              OGS uses the latest published tag for each holding. BFS uses the decision in its latest saved Final Basket.
             </p>
           )}
           <div className={s.grid}>
@@ -386,7 +386,14 @@ export default function PortfolioDistributions({
                   title={marketNames[scope]}
                   scope={scope}
                   family={f}
-                  slices={breakdown(f, selected(scope), top, cash)}
+                  dashboardBreakdown
+                  controls={f === "action" && scope !== "combined" && portfolioStrategies[scope].length > 1 && (
+                    <select className={s.control} aria-label={marketNames[scope] + " action strategy"}
+                      value={strategies[scope]} onChange={e => setStrategies({...strategies, [scope]: e.target.value as PortfolioStrategy})}>
+                      {portfolioStrategies[scope].map(id => <option key={id} value={id}>{id.toUpperCase()}</option>)}
+                    </select>
+                  )}
+                  slices={breakdown(f, f === "action" ? actionRows(scope) : selected(scope), top, cash)}
                   error={
                     problem(scope) ||
                     (f === "action" ? actionIssue(scope) : null)
@@ -394,7 +401,7 @@ export default function PortfolioDistributions({
                   dates={
                     dates(scope) +
                     (f === "action"
-                      ? " · Latest scored run " + ist(latest(selected(scope)))
+                      ? " · Latest scored run " + ist(latest(actionRows(scope)))
                       : " · Data last checked " +
                         markets
                           .filter((m) => scope === "combined" || m === scope)

@@ -1,6 +1,7 @@
 'use client';
 
 import { type ReactNode, useContext, useEffect, useSyncExternalStore } from 'react';
+import { portfolioStrategies } from "@/lib/portfolioStrategies";
 import { AuthContext } from '@/hooks/useAuth';
 import { BottomFishingBoard } from '@/components/scorecards/BottomFishingBoard';
 import { PortfolioWorkflowSlot, type WorkflowMarket } from './WorkflowSurfaceSlots';
@@ -59,7 +60,7 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow}>{children}</div>
       <div hidden={!showWorkflow}>
         <PortfolioWorkflowSlot market={market} />
-        {market === 'zerodha' && showWorkflow && <BottomFishingBoard />}
+        {portfolioStrategies[market === "zerodha" ? "india" : "us"].includes("bfs") && showWorkflow && <BottomFishingBoard />}
       </div>
     </>
   );

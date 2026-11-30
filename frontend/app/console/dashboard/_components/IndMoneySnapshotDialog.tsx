@@ -12,6 +12,7 @@ type IndMoneySyncMode = "paste" | "reuse";
 const formatTimestamp = (value: string) => formatApiTimestamp(value, { emptyValue: "Not available", locale: "en-IN", timeZone: "Asia/Kolkata", timeZoneName: "short" });
 
 type SnapshotDialogProps = {
+  context?: "dashboard" | "rebalance";
   open: boolean;
   saving: boolean;
   error: string | null;
@@ -30,6 +31,7 @@ export function IndMoneySnapshotDialog(props: SnapshotDialogProps) {
 
 function SnapshotDialogContent({
   open,
+  context,
   saving,
   error,
   loadSnapshot,
@@ -119,7 +121,7 @@ function SnapshotDialogContent({
             </h3>
             <p className="mt-1 text-sm text-slate-500">
               Continue with the last saved snapshot or paste the latest INDmoney
-              screen before the rebalance workflow runs.
+              screen {context === "dashboard" ? "to refresh dashboard figures." : "before the rebalance workflow runs."}
             </p>
           </div>
           <button
@@ -222,7 +224,7 @@ function SnapshotDialogContent({
             className="rounded-full bg-slate-950 px-7 font-extrabold uppercase tracking-[0.18em] text-white hover:bg-slate-800"
           >
             {saving ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
-            Continue Rebalance
+            {context === "dashboard" ? "Update dashboard" : "Continue Rebalance"}
           </Button>
         </div>
       </div>
