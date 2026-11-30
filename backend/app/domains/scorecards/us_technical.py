@@ -1,0 +1,209 @@
+"""Verified US candle inputs and a five-candle Technical score fallback."""
+import asyncio
+import math
+import os
+import re
+from datetime import datetime, timedelta
+from statistics import mean
+
+import httpx
+
+from app.domains.indmoney_us import alpaca_quotes
+from . import storage
+from .bottom_us import history
+from .research import NEW_YORK, bar
+from .scoring import favorable
+from .signals import daily_series
+from .universe import digest
+from .us_market_sessions import session_schedule
+
+WINDOW = 5
+ALPACA_BARS = "https://data.alpaca.markets/v2/stocks/bars"
+LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, OSError, OverflowError)
+
+
+async def alpaca_history(client, owner, listings, cutoff, closes):
+    if not alpaca_quotes.configured_for(owner):
+        return {}
+    verified = {r["instrument"]: r["vendor_symbol"] for r in alpaca_quotes.read_verified_listings(owner)["listings"]}
+    symbols = {verified[key]: key for key in listings if key in verified}
+    if not symbols:
+        return {}
+    first, last = min(closes), max(closes)
+    headers = {"APCA-API-KEY-ID": os.environ["ALPACA_DATA_KEY_ID"], "APCA-API-SECRET-KEY": os.environ["ALPACA_DATA_SECRET_KEY"]}
+
+    async def batch(vendors):
+        params = {
+            "symbols": ",".join(vendors), "timeframe": "1Day", "feed": "iex", "currency": "USD",
+            "adjustment": "split", "asof": last.isoformat(), "start": first.isoformat(),
+            "end": (last + timedelta(days=1)).isoformat(), "limit": 1000,
+        }
+        try:
+            response = await client.get(ALPACA_BARS, params=params, headers=headers)
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("next_page_token"):
+                return {}
+            result = {}
+            for vendor, candles in payload["bars"].items():
+                if vendor not in vendors:
+                    continue
+                dated = {}
+                for candle in candles:
+                    stamp = datetime.fromisoformat(candle["t"])
+                    if stamp.tzinfo is None:
+                        continue
+                    day = stamp.astimezone(NEW_YORK).date()
+                    if day not in closes:
+                        continue
+                    if day in dated:
+                        dated = {}
+                        break
+                    dated[day] = bar(day, NEW_YORK, [candle.get(k) for k in "ohlcv"], ALPACA_BARS, cutoff,
+                                     close_at=closes[day].isoformat())
+                result[symbols[vendor]] = dated
+            return result
+        except LOOKUP_ERRORS:
+            return {}
+
+    vendors = sorted(symbols)
+    results = await asyncio.gather(*(batch(vendors[i:i+40]) for i in range(0, len(vendors), 40)))
+    return {key: bars for result in results for key, bars in result.items()}
+
+
+def available_window(rows, sessions, cutoff):
+    missing = [day.isoformat() for day in sessions if not rows.get(day)]
+    if missing:
+        return [], "Missing verified US candles for " + ", ".join(missing)
+    bars, reason = daily_series([rows[d] for d in sessions], cutoff.isoformat())
+    return (bars, None) if len(bars) == WINDOW else ([], reason or "US candle prices or volume could not be verified")
+
+
+async def collect(manifest, requested=None):
+    cutoff = datetime.fromisoformat(manifest["as_of"])
+    keys = [r["listing"] for r in manifest["stocks"] if requested is None or r["listing"] in requested]
+    candles = {key: [] for key in keys}
+    schedule = await asyncio.to_thread(session_schedule, cutoff.astimezone(NEW_YORK).date())
+    closes = dict([(day, close) for day, close in schedule if close <= cutoff][-WINDOW:])
+    sessions = list(closes)
+    reasons = {}
+    async with httpx.AsyncClient(timeout=4.5, follow_redirects=False, headers={"User-Agent":"Mozilla/5.0"}) as client:
+        if len(sessions) != WINDOW:
+            reasons = dict.fromkeys(keys, "Five completed US exchange sessions could not be confirmed")
+        else:
+            gate = asyncio.Semaphore(10)
+
+            async def read(key):
+                if not re.fullmatch(r"(?:NASDAQ|NYSE|NYSEARCA|NYSEAMERICAN):[A-Z0-9.-]{1,24}", key):
+                    return [], "Exact US venue or ticker could not be verified"
+                async with gate:
+                    rows = await history(client, key, cutoff, sessions, window_size=WINDOW, closes=closes)
+                return available_window(rows, sessions, cutoff)
+
+            tasks = {asyncio.create_task(read(key)): key for key in keys}
+            if tasks:
+                try:
+                    done, _ = await asyncio.wait(tasks, timeout=22)
+                    for job, key in tasks.items():
+                        if job in done:
+                            candles[key], reasons[key] = job.result()
+                        else:
+                            reasons[key] = "US candle source timed out"
+                finally:
+                    for job in tasks:
+                        if not job.done():
+                            job.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            missing = [key for key in keys if not candles[key]]
+            if missing:
+                for key, rows in (await alpaca_history(client, manifest["owner_id"], missing, cutoff, closes)).items():
+                    recovered, _ = available_window(rows, sessions, cutoff)
+                    if recovered:
+                        candles[key], reasons[key] = recovered, None
+    return {"us_technical_version": 1, "listings": candles, "gaps": {k: v for k, v in reasons.items() if v},
+            "notices": sorted(set(v for v in reasons.values() if v)), "sessions": [day.isoformat() for day in sessions]}
+
+
+def candle_trend(candles):
+    """Rate the net move in average true ranges on the existing -3 to +3 scale."""
+    previous = candles[0]["open"]
+    ranges = []
+    for candle in candles:
+        ranges.append(max(candle["high"] - candle["low"], abs(candle["high"] - previous), abs(candle["low"] - previous)))
+        previous = candle["close"]
+    move = previous - candles[0]["open"]
+    typical = mean(ranges)
+    trend = min(3, math.floor(abs(move) / typical + .5)) if typical else 0
+    return (-trend if move < 0 else trend), move, typical
+
+
+def output(manifest, packet, result=None, *, previous=None):
+    result = result or {"errors": [], "job_ids": [], "model_tables": [], "recovered_pairs": []}
+    models = {r["listing"]: r for r in result.get("rows", [])}
+    carried = {r["listing"]: r for r in (previous or {}).get("rows", []) if r.get("score") is not None}
+    rows, gaps = [], {}
+    for stock in manifest["stocks"]:
+        key = stock["listing"]
+        if key in carried:
+            rows.append(carried[key])
+            continue
+        model = models.get(key, {})
+        candles = packet["listings"].get(key, [])
+        if len(candles) != WINDOW:
+            reason = packet["gaps"].get(key, "Missing verified US daily candles")
+            gaps.setdefault(reason, []).append(key)
+            rows.append({**model, "listing": key, "score": None, "coverage": "Unassessed", "reason": reason,
+                         "raw_rows": model.get("raw_rows", [])})
+            continue
+        trend, move, scale = candle_trend(candles)
+        signed = model.get("signed_terms", {})
+        rule_based = signed.get("candles") is None
+        chosen = trend if rule_based else signed["candles"]
+        rows.append({**model, "listing": key, "score": favorable(chosen), "coverage": "Complete",
+                     "terms": {**model.get("terms", {}), "candles": favorable(chosen)},
+                     "signed_terms": {**signed, "candles": chosen}, "raw_rows": model.get("raw_rows", []),
+                     "reason": "Five-candle rule applied" if rule_based else "Model trend supported by five verified candles",
+                     "us_candle_evidence": {"candles": candles, "rule_based": rule_based, "move": move, "average_true_range": scale}})
+    scored = sum(r["score"] is not None for r in rows)
+    reviewed = sum(bool(r.get("raw_rows")) for r in rows)
+    return {**result, "rows": rows, "scored": scored, "us_technical_version": 1, "us_sessions": packet["sessions"],
+            "as_of": manifest["as_of"],
+            "status": "completed" if scored == len(rows) else "partial" if scored else "unassessed",
+            "technical_counts": {"expected": len(rows), "complete": scored, "provisional": 0,
+                                 "insufficient": len(rows) - scored, "commentary": reviewed, "evidence_gaps": gaps}}
+
+
+def save(attempt, manifest, packet, *, previous=None):
+    result = {**output(manifest, packet, previous=previous), "id": attempt.id, "revision_id": attempt.data["revision_id"],
+              "card": "technical", "jobs": 0, "completed": 0, "attempt_cost_inr": 0,
+              "as_of": manifest["as_of"], "research_notices": packet["notices"], "source_hashes": {}}
+    attempt.row.status = result["status"]
+    attempt.row.summary_json = {**attempt.data, "data_recovery": True, "result": result}
+    return result
+
+
+async def recover(db, original, revision, owner):
+    previous = original.result_json
+    missing = {row["listing"] for row in previous["rows"] if row.get("score") is None}
+    if not missing:
+        return previous
+    manifest, revision_id = revision.manifest, revision.id
+    original_id, workflow_id, run_id = original.id, original.row.workflow_id, original.row.run_id
+    await db.commit()
+    packet = await collect(manifest, missing)
+    fresh = output(manifest, packet, previous=previous)
+    if fresh["rows"] == previous["rows"]:
+        return previous
+    identity = f"technical/us-recovery/{original_id}/{digest(fresh['rows'])}"
+    await storage.lookup(db, owner, "indmoney_us", "revision", revision_id, lock=True)
+    found = await storage.by_key(db, "attempt", identity, workflow_id=workflow_id, revision_id=revision_id)
+    if found:
+        await db.commit()
+        return found.result_json
+    attempt = await storage.append(db, workflow_id, "attempt", identity,
+                                   {"card": "technical", "settings": {"targets": [], "assignments": [], "research": packet},
+                                    "recovered_from": original_id}, revision_id=revision_id)
+    attempt.row.run_id = run_id
+    result = save(attempt, manifest, packet, previous=previous)
+    await db.commit()
+    return result

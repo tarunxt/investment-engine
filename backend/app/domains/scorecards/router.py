@@ -19,7 +19,7 @@ from app.infrastructure.locks.redis_lock import RedisLock
 from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
-from . import board, custom, technical_queue
+from . import board, custom, technical_queue, us_technical
 from .market_policy import shared_us
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_work, threat_coverage
 from .storage import Stage
@@ -349,6 +349,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     if portfolio=="india" and card=="pairwise" and body.retry_attempt_id:
         identity=f"pairwise/resume/{body.sequence}/{body.retry_attempt_id}/{body.pair_mode}" + ("/evidence" if body.evidence_only else "")
     technical_v3 = portfolio == "india" and card == "technical"
+    technical_us = portfolio == "indmoney_us" and card == "technical"
     shared_threats = card == "threats" and (portfolio == "india" or shared_us(card))
     pair_v3 = portfolio == "india" and card == "pairwise"
     rebalance_v2 = portfolio == "india" and card == "rebalance"
@@ -444,6 +445,8 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         elif shared:
             history = history or (await shared_history(revision_id,manifest,username,seed) if seed else await shared_history(revision_id,manifest,username))
             research = history
+        elif technical_us:
+            research = await us_technical.collect(manifest)
         else:
             research = await collect_research(manifest,card,username=username)
     w=await workflow(db,owner,portfolio,body.sequence)
@@ -607,6 +610,9 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         if body.retry_attempt_id and not assignments:
             raise HTTPException(422, "No scored listings are ready for commentary. Recover missing evidence first.")
         config["technical_validated"] = await stage4_validated(db, owner, rev.manifest["as_of"])
+    if technical_us:
+        assignments = [(ready, []) for keys, _ in assignments
+                       if (ready := [key for key in keys if research["listings"].get(key)]) and not body.evidence_only]
     config["assignments"]=assignments
     if shared_threats and body.retry_attempt_id:
         retry_identity = f"threats/retry/{body.retry_attempt_id}/" + digest({"targets":research["targets"],"sources":sorted(research["sources"])})
@@ -660,6 +666,10 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
 
     if technical_v3 and not assignments:
         return await save_technical_evidence("Waiting for verified market data. No model commentary requested.")
+    if technical_us and not assignments:
+        us_technical.save(attempt, rev.manifest, research)
+        await db.commit()
+        return {"id": attempt.id, "run_id": None}
     absent = {r["listing"] for r in rev.manifest["stocks"] if r["origin"] == "contender" and r["units"] == 0}
     batch_contexts = tuple({
         "kind": SOURCE_CONTEXT_KIND,
@@ -696,6 +706,10 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     except AppException as exc:
         if technical_v3 and exc.code=="VALIDATION_ERROR" and exc.message=="A selected scorecard model is temporarily unavailable":
             return await save_technical_evidence(exc.message)
+        if technical_us and exc.code == "VALIDATION_ERROR" and exc.message == "A selected scorecard model is temporarily unavailable":
+            us_technical.save(attempt, rev.manifest, research)
+            await db.commit()
+            return {"id": attempt.id, "run_id": None}
         raise HTTPException(exc.status_code,exc.message) from exc
     finally:
         await redis.aclose()
@@ -803,9 +817,14 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
         from .rebalance_recovery import combine
         parent=await owned(db,user.id,portfolio,"attempt",a.data["settings"]["parent"])
         result=combine(parent.result_json,result,a.data["settings"]["repair_fields"])
-    scored=sum(r["score"] is not None for r in result["rows"])
     research = jobs[-1][-1] if jobs else None
-    out={**base,**result,"status":"completed" if all(r["coverage"]=="Complete" for r in result["rows"]) and not result["errors"] else "partial" if scored else "unassessed",
+    if a.data["card"] == "technical" and portfolio == "indmoney_us" and (research or {}).get("us_technical_version"):
+        result = us_technical.output(rev.manifest, research, result)
+    scored=sum(r["score"] is not None for r in result["rows"])
+    status = result.get("status") if result.get("us_technical_version") else (
+        "completed" if all(r["coverage"]=="Complete" for r in result["rows"]) and not result["errors"] else "partial" if scored else "unassessed"
+    )
+    out={**base,**result,"status":status,
                    "research_notices":(research or {}).get("notices",[]),"scored":scored,"source_hashes":{str(j.id):digest(j.response or "") for j,*_ in jobs}}
     if a.data["card"]=="rebalance" and portfolio=="india" and research and research.get("readiness_version"):
         from .rebalance_readiness import annotate
@@ -897,6 +916,9 @@ async def repair_threat_evidence(attempt_id:int, db:AsyncSession=Depends(get_asy
 @router.post("/{portfolio}/attempts/{attempt_id}/recover")
 async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     original=await owned(db,user.id,portfolio,"attempt",attempt_id,lock=True)
+    if portfolio == "indmoney_us" and original.data["card"] == "technical" and original.result_json:
+        revision = await owned(db, user.id, portfolio, "revision", original.data["revision_id"], card="technical")
+        return await us_technical.recover(db, original, revision, user.id)
     if portfolio=="india" and original.data["card"]=="rebalance" and original.result_json:
         from .rebalance_readiness import recover
         return await recover(db,original,user.id,user.username)

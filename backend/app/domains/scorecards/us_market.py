@@ -1,7 +1,6 @@
 """Point-in-time US market observations for the common equity scorecards."""
 import asyncio
 from datetime import datetime, timedelta
-from functools import lru_cache
 import json
 import re
 from urllib.parse import quote
@@ -15,6 +14,7 @@ from app.domains.dashboard.distribution_reference import us_ticker
 from app.domains.dashboard.distribution_us import sec_directory, sec_download
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from .research import NEW_YORK, bar, download
+from .us_market_sessions import session_schedule
 
 BENCHMARK = "NYSEARCA:SPY"
 AGENT = "Cred-X Market Research (https://cred-x.in)"
@@ -22,21 +22,9 @@ ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError,
 FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
 
 
-@lru_cache(maxsize=256)
-def session_schedule(day, count):
-    from exchange_calendars import get_calendar
-
-    calendar = get_calendar("XNYS")
-    dates = calendar.sessions_in_range(day - timedelta(days=count * 2 + 15), day)
-    return tuple(
-        (session.date().isoformat(), calendar.session_close(session).to_pydatetime().astimezone(NEW_YORK))
-        for session in dates
-    )
-
-
 def sessions(cutoff, count):
     local = cutoff.astimezone(NEW_YORK)
-    completed = [(day, close.isoformat()) for day, close in session_schedule(local.date(), count) if close <= local]
+    completed = [(day.isoformat(), close.isoformat()) for day, close in session_schedule(local.date(), count * 2 + 15) if close <= local]
     return dict(completed[-count:])
 
 
