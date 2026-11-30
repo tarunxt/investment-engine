@@ -12,7 +12,7 @@ from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import router, screener_library, screener_runs, us_bottom_screener, workflow_screeners
 from app.domains.scorecards.basket_screeners import row_labels
-from app.domains.scorecards.us_market_sessions import completed_sessions
+from app.domains.scorecards.us_market_sessions import completed_sessions, session_schedule
 from test_auto_rebalance_audit_durability import audit_db, anyio_backend
 
 OWNER = SimpleNamespace(id=7)
@@ -105,7 +105,7 @@ async def test_us_screen_uses_verified_venues_and_exact_completed_sessions(monke
     issuers = {"NASDAQ:REV": 1, "NYSE:TREND": 2, "NYSEAMERICAN:GAP": 3}
     monkeypatch.setattr(us_bottom_screener, "us_directory", AsyncMock(return_value=candidates))
     monkeypatch.setattr(us_bottom_screener, "sec_directory", AsyncMock(return_value=issuers))
-    fetch = AsyncMock(side_effect=lambda _, venue, ticker, sessions: {
+    fetch = AsyncMock(side_effect=lambda _, venue, ticker, sessions, **options: {
         "REV": (closes, "Yahoo", {}), "TREND": (monotone, "Nasdaq", {}),
         "GAP": ({}, None, {"Yahoo": "20/21 verified closes"}),
     }[ticker])
@@ -131,13 +131,40 @@ async def test_us_screen_uses_verified_venues_and_exact_completed_sessions(monke
 
 
 @pytest.mark.anyio
-async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(audit_db, monkeypatch):
+async def test_complete_prior_session_is_available_for_review_during_provider_outage(monkeypatch):
+    days, close = completed_sessions(STAMP, 22)
+    latest, prior = days[1:], days[:-1]
+    prior_close = dict(session_schedule(DAY))[prior[-1]]
+    prices = dict(zip(prior, [(p, p) for p in [100] * 15 + [78, 77, 76, 75, 74, 80]], strict=True))
+    directory = {"REV": [dict(symbol="REV", venue="NASDAQ", name="REV", cap=10e9, as_of=DAY.isoformat())]}
+    monkeypatch.setattr(us_bottom_screener, "us_directory", AsyncMock(return_value=directory))
+    monkeypatch.setattr(us_bottom_screener, "sec_directory", AsyncMock(return_value={"NASDAQ:REV": 1}))
+    fetch = AsyncMock(return_value=(prices, "Nasdaq", {"Nasdaq": "20/21 verified closes"}))
+    monkeypatch.setattr(us_bottom_screener, "fetch_closes", fetch)
+    result = await us_bottom_screener.scan(object(), object(), DAY, latest, close,
+                                         prior_sessions=prior, prior_close=prior_close)
+    assert result["status"] == "partial" and result["market_as_of"] == prior_close.isoformat()
+    assert result["report"]["stale"] and result["report"]["expected_session"] == DAY.isoformat()
+    assert result["report"]["rows"][0]["symbol"] == "REV"
+    assert result["report"]["rows"][0]["provider_errors"] == {"Nasdaq": "20/21 verified closes"}
+    assert fetch.await_count == 2
+
+    fetch.return_value = (dict(zip(latest, prices.values(), strict=True)), "Yahoo Finance chart", {})
+    result = await us_bottom_screener.scan(object(), object(), DAY, latest, close, previous=result,
+                                         prior_sessions=prior, prior_close=prior_close)
+    assert result["market_as_of"] == close.isoformat() and not result["report"].get("stale")
+    assert result["report"]["rows"][0]["price_source"] == "Yahoo Finance chart"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(audit_db, monkeypatch, stale):
     wake = asyncio.Event()
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=wake)))
     monkeypatch.setattr(screener_runs, "configured_for", lambda *_: pytest.fail("US job called the India provider"))
     monkeypatch.setattr(screener_runs, "execute_us", AsyncMock(return_value={
-        "status": "completed", "market_as_of": STAMP.isoformat(),
-        "report": {"universe_size": 2, "total": 2, "unknown": 0, "source": "fixture",
+        "status": "partial" if stale else "completed", "market_as_of": STAMP.isoformat(),
+        "report": {"stale": stale, "universe_size": 2, "total": 2, "unknown": 0, "source": "fixture",
                    "rows": [{"exchange": "NASDAQ", "symbol": symbol, "name": symbol,
                              "identity": {"instrument": f"NASDAQ:{symbol}", "symbol": symbol, "security_id": symbol,
                                           "listing_mic": "XNAS", "share_class": symbol}} for symbol in ("REV", "NEW")]},
@@ -151,7 +178,9 @@ async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(a
         db.add(snapshot)
         await db.commit()
         body = router.Publication(sequence=42, request_key="bottom-screen", captured_at=STAMP, snapshot_id=snapshot.id,
-                                  swing_job_ids=[], workflow_screen_batch=True)
+                                  swing_job_ids=[], workflow_screen_batch=True,
+                                  verified_listings=[router.VerifiedListing(symbol="REV", venue="NASDAQ",
+                                      security_id="REV", share_class="REV", source_url="https://www.nasdaq.com/market-activity/stocks/rev")])
         assert (await screener_library.us_library(db, OWNER))["assigned"]["og"] == ["swing"]
         selected = workflow_screeners.ScreenSelection(screen_ids=["bottom"])
         with pytest.raises(HTTPException, match="selection changed"):
@@ -181,6 +210,11 @@ async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(a
         published = await router.publish("indmoney_us", body, db, OWNER)
         assert await router.publish("indmoney_us", body, db, OWNER) == published
         manifest = published["manifest"]
+        if stale:
+            assert (await workflow_screeners.read_us_runs(42, db, OWNER))["bottom"]["count"] == 0
+            assert [(row["listing"], row["origin"]) for row in manifest["stocks"]] == [("NASDAQ:REV", "holding")]
+            assert manifest["screener_runs"][f"bottom:{job[0]}"]["stale"] is True
+            return
         fresh, held = manifest["stocks"]
         assert (held["origin"], held["units"], fresh["origin"], fresh["units"]) == ("both", 0.75, "contender", 0)
         assert held["screener_runs"] == fresh["screener_runs"] == [f"bottom:{job[0]}"]

@@ -38,8 +38,9 @@ async def outputs(db, owner, key):
     result = {}
     for record in records:
         data = json.loads(record.details)
+        report = data.get("report") or {}
         result[record.resource_type] = dict(id=record.id, status=data["status"],
-            count=data.get("report", {}).get("total"), error=screen_diagnostic(data),
+            count=0 if report.get("stale") else report.get("total"), error=screen_diagnostic(data),
             market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
             utc(record.created_at).isoformat())
     return result
