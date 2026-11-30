@@ -116,3 +116,8 @@ async def test_empty_inputs_dispatch_no_jobs_and_recovery_keeps_original_output(
         assert (await router.attempt_result("indmoney_us", initial_id, db, user))["scored"] == 0
         assert (await available(db, 7, "indmoney_us", 135))["cards"]["technical"]["output_id"] == repaired["id"]
         dispatch.assert_not_awaited()
+
+
+@pytest.fixture(autouse=True)
+def legacy_technical_path(monkeypatch):
+    monkeypatch.setenv("CREDX_US_SHARED_SCORECARDS", "")

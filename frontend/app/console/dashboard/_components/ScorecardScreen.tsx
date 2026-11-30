@@ -280,8 +280,8 @@ function Evidence({
   const { runs, standalone } =
     history.data && stage ? stageExecutions(history.data, stage) : { runs: [], standalone: [] };
   const readCoverage = useCallback(()=>api.coverage(sequence),[api,sequence,refresh]);
-  const coverage = useRead(readCoverage,card!=="rebalance" || market==="zerodha");
-  const published = card!=="rebalance" || market==="zerodha" ? coverage.data?.cards[card] : undefined;
+  const coverage = useRead(readCoverage);
+  const published = coverage.data?.cards[card];
   const run =
     published && execution===null && !published.run_id ? undefined : execution !== null
       ? runs.find((r) => r.id === execution)
@@ -392,7 +392,7 @@ function Evidence({
       {tab === "inputs" && (
         <section className={panel}>
           <h2 className="mb-4 text-lg font-semibold">Saved inputs</h2>
-          {card==="rebalance" && market==="zerodha" && revision && <div className="mb-3">
+          {card==="rebalance" && revision && <div className="mb-3">
             <button className="rounded border px-3 py-1" onClick={()=>setShowReadiness(true)}>Check source readiness before scoring</button>
             {showReadiness && <><Feedback query={readiness}/>{readiness.data && <RebalanceSourceCheck data={readiness.data}/>}</>}
           </div>}

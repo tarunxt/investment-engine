@@ -70,7 +70,7 @@ async def work_for(db, original):
                                 revision_id=original.data["revision_id"])
 
 
-async def enqueue(db, original, result, *, immediate=False):
+async def enqueue(db, original, result, *, immediate=False, portfolio="india"):
     if result.get("scoring_version")!=3 or all(r["coverage"]=="Complete" for r in result["rows"]):
         return None
     root=original.data.get("technical_root",original.id)
@@ -79,7 +79,10 @@ async def enqueue(db, original, result, *, immediate=False):
     if work:
         return work
     work=await storage.append(db,original.row.workflow_id,"technical_work",str(root),{},revision_id=original.data["revision_id"])
-    save(work,{"root":root,"latest":original.id,"pending":remaining(result,{},now(),immediate=immediate),"lease":None})
+    state = {"root":root,"latest":original.id,"pending":remaining(result,{},now(),immediate=immediate),"lease":None}
+    if portfolio != "india":
+        state["portfolio"] = portfolio
+    save(work,state)
     return work
 
 
@@ -104,7 +107,8 @@ async def process(db, job_id, owner, username, *, manual=False):
         pending={k:{**v,"attempts":0,"due":stamp.isoformat()} for k,v in pending.items()}
         state["pending"]=pending
         due=list(pending)
-    source=await storage.lookup(db,owner,"india","attempt",state["latest"])
+    portfolio = state.get("portfolio", "india")
+    source=await storage.lookup(db,owner,portfolio,"attempt",state["latest"])
     if source is None:
         raise ValueError("Technical recovery source missing")
     previous=source.result_json
@@ -119,7 +123,7 @@ async def process(db, job_id, owner, username, *, manual=False):
         # Materialise the original job even when the browser has closed. No model dispatch.
         from .router import attempt_result
         from types import SimpleNamespace
-        projected=await attempt_result("india",source.id,db,SimpleNamespace(id=owner,username=username))
+        projected=await attempt_result(portfolio,source.id,db,SimpleNamespace(id=owner,username=username))
         if projected.get("status")=="processing":
             work=await locked(db,job_id)
             state=dict(work.data)
@@ -132,7 +136,7 @@ async def process(db, job_id, owner, username, *, manual=False):
         previous=projected
     from .technical_recovery import recover
     try:
-        result=await asyncio.wait_for(recover(db,source,owner,username,only=due,commit=False),timeout=100)
+        result=await asyncio.wait_for(recover(db,source,owner,username,only=due,commit=False,**({"portfolio": portfolio} if portfolio != "india" else {})),timeout=100)
     except Exception:
         await db.rollback()
         log.exception("Evidence retrieval failed for Technical work item %s",job_id)
@@ -142,7 +146,7 @@ async def process(db, job_id, owner, username, *, manual=False):
     if (state.get("lease") or {}).get("token")!=token:
         latest=state["latest"]
         await db.rollback()
-        current_source=await storage.lookup(db,owner,"india","attempt",latest)
+        current_source=await storage.lookup(db,owner,portfolio,"attempt",latest)
         return current_source.result_json
     state.update(lease=None, latest=result["id"],pending=remaining(result,pending,now(),due))
     save(work,state)
@@ -156,7 +160,7 @@ async def run_due(sessions):
     async with sessions() as db:
         query=(select(Stage.id,Workflow.user_id,User.username).select_from(Stage)
                .join(Workflow,Workflow.id==Stage.workflow_id).join(User,User.id==Workflow.user_id)
-               .where(storage.of_kind("technical_work"),Workflow.portfolio=="india",Stage.status.in_((WAIT,WORK)),
+               .where(storage.of_kind("technical_work"),Workflow.portfolio.in_(("india", "indmoney_us")),Stage.status.in_((WAIT,WORK)),
                       Stage.summary_json["next"].as_string()<=now().isoformat())
                .order_by(Stage.summary_json["next"].as_string(),Stage.id).limit(1))
         item=(await db.execute(query)).first()

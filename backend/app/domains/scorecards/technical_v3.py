@@ -73,7 +73,7 @@ def normalise(records, sessions, actions, cutoff):
     return prices, faults
 
 
-def calculate(listing, cutoff, sessions, series, benchmark, *, tick, sources, issues, benchmark_sessions=None):
+def calculate(listing, cutoff, sessions, series, benchmark, *, tick, sources, issues, benchmark_sessions=None, benchmark_listing=BENCHMARK):
     bars, faults = series
     index, _ = benchmark
     factors = {key: {"weight": w, "value": None, "points": None, "inputs": {}, "reason": None} for key,w in WEIGHTS.items()}
@@ -170,7 +170,7 @@ def calculate(listing, cutoff, sessions, series, benchmark, *, tick, sources, is
             sensitivities[label]=display(50+sum(WEIGHTS[key]*(overrides.get(key,f["value"])-50)
                 for key,f in factors.items() if f["value"] is not None))
     missing=[f'{k}: {v["reason"]}' for k,v in factors.items() if v["reason"]]
-    return {**summary,"version":3,"listing":listing,"as_of":cutoff,"session":day,"horizon":20,"benchmark":BENCHMARK,
+    return {**summary,"version":3,"listing":listing,"as_of":cutoff,"session":day,"horizon":20,"benchmark":benchmark_listing,
             "factors":factors,"readiness":entry,"sources":sources,"flags":flags,"reason":" · ".join(dict.fromkeys(([hard] if hard else [])+issues+missing)),
             "sensitivities":sensitivities,
             "turnover":median(b[3]*b[4] for b in recent) if len(recent)==20 and all(b and b[4] is not None for b in recent) else None,

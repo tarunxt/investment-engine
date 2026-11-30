@@ -9,6 +9,8 @@ HEADER = "| " + " | ".join(COLUMNS) + " |"
 
 
 def prompt(revision, keys, research):
+    market = revision.manifest.get("market", "india")
+    benchmark = research.get("benchmark_listing", "NSE:NIFTYBEES")
     payload=[]
     for key in keys:
         r=research["technical"].get(key,{})
@@ -18,14 +20,14 @@ def prompt(revision, keys, research):
                         "sources":{label:{f:(src.get("last_bar") or {}).get(f) for f in ("as_of","url")} for label,src in r.get("sources",{}).items()},
                         "trigger_state":r.get("readiness"),"missing":r.get("reason"),"flags":r.get("flags"),
                         "evidence_ids":evidence_ids(r),"recent_candles":[[v["as_of"],v["open"],v["high"],v["low"],v["close"]] for v in candles]})
-    return (f"[INDEPENDENT_SCORECARD:india:technical:{revision.id}]\n[TECHNICAL_V3]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
+    return (f"[INDEPENDENT_SCORECARD:{market}:technical:{revision.id}]\n[TECHNICAL_V3]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
             "Assess the next 20 completed trading sessions for every listing in the frozen order. "
             "Return exactly the table below and no other text. Copy the supplied backend score, coverage and entry state. "
             "Use — for unknown. A numeric zero is valid. Cite only the supplied evidence IDs, comma-separated. "
             "Explain the largest absolute weighted move from 50, the main contrary observation or missing factor, and the confirmed or waiting trigger. "
             "Use one observed setup. The five factors are Trend 25%, Momentum 20%, Relative strength 20%, Volume 15%, Setup 20%. "
             "Trend uses the distance to SMA50 and its five-session slope scaled by the median prior true range. "
-            "Momentum uses five-session log return scaled by prior daily MAD. Relative strength uses 20-session log excess versus NSE:NIFTYBEES scaled by prior tracking MAD. "
+            f"Momentum uses five-session log return scaled by prior daily MAD. Relative strength uses 20-session log excess versus {benchmark} scaled by prior tracking MAD. "
             "Volume uses signed last-five volume capped at twice the preceding 20-session median. Setup uses two closes against the same earlier 20-session range. "
             "Score = 50 + sum(weight × (observed factor - 50)). Missing optional factors have zero signed contribution. "
             "For the incumbent comparison only, independently rate the latest five supplied candles on the legacy integer scale -3 strongly bearish through 0 mixed to +3 strongly bullish. "
@@ -125,7 +127,8 @@ def saved_rows(manifest,research,accepted,errors,job_ids):
             gaps.setdefault(f"Stock close · {session}", []).append(listing)
         missing = ledger.get("benchmark_missing_sessions")
         if missing:
-            gaps.setdefault(f"NIFTYBEES · {len(missing)} missing sessions · latest {missing[-1]}", []).append(listing)
+            benchmark = ledger.get("benchmark", "NSE:NIFTYBEES").split(":")[-1]
+            gaps.setdefault(f"{benchmark} · {len(missing)} missing sessions · latest {missing[-1]}", []).append(listing)
         if ledger.get("stock_close_missing") and ledger.get("archive_status"):
             gaps.setdefault(f"{listing.partition(':')[0]} archive · {ledger['archive_status']}", []).append(listing)
         if reason:

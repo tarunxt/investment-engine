@@ -127,7 +127,7 @@ async def available(db, owner, portfolio, sequence):
             pair_counts = {**pair_counts, "scored_stocks": (scored or 0) if postgres else sum(r.get("score") is not None for r in info[0])}
             got,total=pair_counts["judged"],pair_counts["expected"]
         v3=(card=="technical" and version==3) or bool(pair_counts)
-        rank=output_rank(v3,technical_counts if portfolio == "india" else None,got,output)
+        rank=output_rank(v3,technical_counts if portfolio == "india" or version == 3 else None,got,output)
         if card in cards and ranks[card]>=rank:
             continue
         ranks[card]=rank
@@ -144,7 +144,7 @@ async def available(db, owner, portfolio, sequence):
         from .threat_coverage import diagnostics
         source = await storage.lookup(db,owner,portfolio,"attempt",threats["output_id"])
         threats["threat_diagnostics"] = diagnostics(source.result_json["rows"])
-    if portfolio == "india":
+    if portfolio == "india" or cards.get("technical", {}).get("technical_counts"):
         newest = (await db.execute(scoped(Stage.id, Stage.run_id, data["technical_preview"], data["result"]["status"].as_string())
                   .where(storage.of_kind("attempt", rev), data["card"].as_string()=="technical")
                   .order_by(Stage.id.desc()).limit(1))).first()
@@ -162,7 +162,7 @@ async def available(db, owner, portfolio, sequence):
             from .technical_queue import summary as work_summary
             technical["technical_recovery"]=work_summary(work)
     pair=cards.get("pairwise")
-    if pair and portfolio=="india":
+    if pair and (portfolio=="india" or pair.get("pair_counts")):
         from .pair_work import progress
         workflow_id = await db.scalar(select(Stage.workflow_id).where(Stage.id==rev))
         active = await progress(db,rev,workflow_id)

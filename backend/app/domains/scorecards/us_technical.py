@@ -26,6 +26,9 @@ async def alpaca_history(client, owner, listings, cutoff, closes):
     if not alpaca_quotes.configured_for(owner):
         return {}
     verified = {r["instrument"]: r["vendor_symbol"] for r in alpaca_quotes.read_verified_listings(owner)["listings"]}
+    # SPY is the fixed market benchmark and can be fetched even if the portfolio does not hold it.
+    from .us_market import BENCHMARK
+    verified.setdefault(BENCHMARK, "SPY")
     symbols = {verified[key]: key for key in listings if key in verified}
     if not symbols:
         return {}
@@ -67,7 +70,8 @@ async def alpaca_history(client, owner, listings, cutoff, closes):
             return {}
 
     vendors = sorted(symbols)
-    results = await asyncio.gather(*(batch(vendors[i:i+40]) for i in range(0, len(vendors), 40)))
+    size = min(40, max(1, 1000 // len(closes)))
+    results = await asyncio.gather(*(batch(vendors[i:i+size]) for i in range(0, len(vendors), size)))
     return {key: bars for result in results for key, bars in result.items()}
 
 

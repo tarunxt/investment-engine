@@ -262,7 +262,13 @@ def methodology(card, portfolio="india"):
         "market":portfolio, "as_of":"{cutoff_time}", "stocks":[], "evidence":[]})
     if portfolio == "indmoney_us":
         if card == "bottom":
-            from .bottom_us import COLUMNS, METHODOLOGY
+            from .bottom_us import COLUMNS, METHODOLOGY, SHARED_METHODOLOGY
+            from .market_policy import shared_us
+            if shared_us(card):
+                from app.domains.bottom_fishing.strategy import WEIGHTS
+                return {"id": card, "name": INTRO[card][0], "summary": INTRO[card][1],
+                        "inputs": "Verified US candles, SPY and comparable SEC filings.", "prompt": SHARED_METHODOLOGY,
+                        "columns": ["Listing", "Score /100", "Coverage", "Reason", *WEIGHTS]}
             return {"id": card, "name": INTRO[card][0], "summary": US_BOTTOM_SUMMARY,
                     "inputs": "Frozen Stage 2 US listings, completed USD daily OHLCV and the matching SPY sessions.",
                     "prompt": METHODOLOGY, "columns": COLUMNS}
@@ -274,11 +280,24 @@ def methodology(card, portfolio="india"):
         }
         from .market_policy import shared_us
         rev.manifest["market"] = "us"
-        research = {"threat_version": 2, "exposure_required": True} if card == "threats" and shared_us(card) else {}
-        prompt = build_prompt(rev, card, [], [], research).rsplit("\n", 1)[0]
+        columns = HEADERS[card]
+        if card == "technical" and shared_us(card):
+            from .us_market import BENCHMARK
+            prompt = technical_prompt(rev, [], {"benchmark_listing": BENCHMARK})
+            from .technical_output import COLUMNS as TECHNICAL_COLUMNS
+            columns = TECHNICAL_COLUMNS
+        elif card == "rebalance" and shared_us(card):
+            prompt = instructions(rev.id, {"as_of": "{cutoff_time}", "listings": {}}, market="us")
+        else:
+            research = {"threat_version": 2, "exposure_required": True} if card == "threats" and shared_us(card) else {}
+            if card == "pairwise" and shared_us(card):
+                from .us_market import BENCHMARK
+                research = {"version": 2, "packets": {}, "benchmark_listing": BENCHMARK}
+            prompt = build_prompt(rev, card, [], [("A","B")] if research.get("version")==2 else [], research)
+        prompt = prompt.rsplit("\n", 1)[0]
         prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith("["))
         return {"id": card, "name": INTRO[card][0], "summary": INTRO[card][1], "inputs": inputs[card],
-                "prompt": prompt, "columns": list(HEADERS[card])}
+                "prompt": prompt, "columns": list(columns)}
     if card == "bottom":
         return {"id":card, "name":INTRO[card][0], "summary":INTRO[card][1],
                 "inputs":"Stage 2 listings, closed NSE candles, benchmark returns, issuer financials and saved Bottom Fishing weights.",
@@ -353,7 +372,9 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
     removed = set(board.get("removed", []))
     presets = {key: remaining_weights(w, removed) for key,w in PRESETS.items()} if removed else PRESETS
     packages = {key: remaining_weights(w, removed) for key,w in board.get("saved_profiles", {}).items()} if removed else board.get("saved_profiles", {})
-    return {**board, "saved_profiles": packages, "investor_presets": presets, "latest": latest,
+    from .market_policy import shared_us
+    capabilities = {"shared_cards": [card for card in INTRO if shared_us(card)]} if portfolio == "indmoney_us" else {}
+    return {**board, **capabilities, "saved_profiles": packages, "investor_presets": presets, "latest": latest,
             "catalog": [{"id": key, "name": name,
-                         "summary": US_BOTTOM_SUMMARY if portfolio == "indmoney_us" and key == "bottom" else intro}
+                         "summary": US_BOTTOM_SUMMARY if portfolio == "indmoney_us" and key == "bottom" and not shared_us(key) else intro}
                         for key, (name, intro) in INTRO.items()]}

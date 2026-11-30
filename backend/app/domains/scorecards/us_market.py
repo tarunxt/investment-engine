@@ -10,10 +10,10 @@ from lxml import etree, html
 from redis.exceptions import RedisError
 
 from app.domains.dashboard.distribution_prices import chart_timezone
-from app.domains.dashboard.distribution_reference import us_ticker
+from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, us_ticker
 from app.domains.dashboard.distribution_us import sec_directory, sec_download
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from .research import NEW_YORK, bar, download
+from .research import NEW_YORK, bar
 from .us_market_sessions import session_schedule
 
 BENCHMARK = "NYSEARCA:SPY"
@@ -60,6 +60,36 @@ def chart_records(result, listing, cutoff, schedule, url):
     return rows
 
 
+def nasdaq_records(payload, listing, cutoff, schedule, url):
+    """Use the dated, continuous suffix of published Nasdaq OHLCV."""
+    _, symbol = listing.split(":", 1)
+    if us_ticker(payload["symbol"]) != us_ticker(symbol):
+        return {}
+    records = {}
+    for item in payload["tradesTable"]["rows"]:
+        day = datetime.strptime(item["date"], "%m/%d/%Y").date()
+        key = day.isoformat()
+        if key not in schedule:
+            continue
+        if key in records:
+            return {}
+        values = [item.get(field) for field in ("open", "high", "low", "close", "volume")]
+        records[key] = bar(day, NEW_YORK, values, url, cutoff, close_at=schedule[key])
+    tail = {}
+    next_close = None
+    for day in reversed(schedule):
+        candle = records.get(day)
+        if not candle:
+            break
+        current = candle["close"]
+        # This feed has no explicit split ledger. A large discontinuity cuts the usable window.
+        if next_close is not None and abs(next_close / current - 1) >= .12:
+            break
+        tail[day] = {**candle, "listing": listing, "basis": "nasdaq-continuous"}
+        next_close = current
+    return {key: tail[key] for key in reversed(tail)}
+
+
 async def history(client, listing, cutoff, schedule):
     if not schedule:
         return {}
@@ -81,10 +111,25 @@ async def history(client, listing, cutoff, schedule):
             best = rows
         if len(best) == len(schedule):
             break
-    return best
+    if len(best) == len(schedule):
+        return best
+    venue, symbol = listing.split(":", 1)
+    security = "etf" if listing == BENCHMARK or venue == "NYSEARCA" else "stocks"
+    api = f"https://api.nasdaq.com/api/quote/{quote(symbol, safe='')}/historical"
+    try:
+        response = await client.get(api, headers=NASDAQ_HEADERS, params={
+            "assetclass": security, "fromdate": next(iter(schedule)), "todate": next(reversed(schedule)),
+            "limit": len(schedule) + 1,
+        })
+        response.raise_for_status()
+        rows = nasdaq_records(response.json()["data"], listing, cutoff, schedule, str(response.request.url))
+    except ERRORS:
+        return best
+    latest = next(reversed(schedule))
+    return max((best, rows), key=lambda series: (latest in series, len(series)))
 
 
-async def histories(listings, cutoff, count, previous=None):
+async def histories(listings, cutoff, count, previous=None, *, owner=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     prior = (previous or {}).get("listings", {})
@@ -115,7 +160,24 @@ async def histories(listings, cutoff, count, previous=None):
                     if not task.done():
                         task.cancel()
                 await asyncio.gather(*tasks.values(), return_exceptions=True)
-    return schedule, {key: task.result() if not task.cancelled() else {} for key, task in tasks.items()}
+        observed = {key: task.result() if not task.cancelled() else {} for key, task in tasks.items()}
+        pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
+        if owner is not None and pending and schedule:
+            from .us_technical import alpaca_history
+            closes = {datetime.fromisoformat(close).date(): datetime.fromisoformat(close) for close in schedule.values()}
+            # Keep each provider on its own adjustment and volume basis.
+            try:
+                fallback = await asyncio.wait_for(alpaca_history(client, owner, pending, cutoff, closes), timeout=9)
+            except (TimeoutError, *ERRORS):
+                fallback = {}
+            latest = next(reversed(schedule))
+            for key, raw in fallback.items():
+                rows = {day.isoformat(): {**item, "listing": key, "basis": "provider-split-adjusted"}
+                        for day, item in raw.items() if item}
+                earlier = observed[key]
+                if (latest in rows, len(rows)) > (latest in earlier, len(earlier)):
+                    observed[key] = rows
+    return schedule, observed
 
 
 def filing_index(payload, cik, cutoff):
@@ -173,7 +235,7 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
                     if documents:
                         for filing in index:
                             try:
-                                page = await download(client, filing["url"], 15_000_000)
+                                page = await sec_download(client, cache, filing["url"], 15_000_000, decode=False)
                                 excerpt = await asyncio.to_thread(filing_excerpt, page)
                             except ERRORS:
                                 continue

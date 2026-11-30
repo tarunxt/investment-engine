@@ -162,6 +162,9 @@ def build(stocks, history, news, long_history, reports, as_of, diagnostics=None)
 
 
 async def collect(manifest, username, cached_history=None, *, refresh=False):
+    if manifest.get("market") == "us":
+        from .rebalance_us import collect as collect_us
+        return await collect_us(manifest, cached_history)
     cutoff = datetime.fromisoformat(manifest["as_of"])
     stocks = manifest["stocks"]
     try:

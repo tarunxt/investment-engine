@@ -113,7 +113,8 @@ async def _collect_packet(db, rev, owner, username, previous, refresh):
     if previous:
         research=merge_sources(previous,research)
     identity="rebalance-preflight-v1" if not refresh else "rebalance-source/"+digest(research["packets"])
-    await storage.lookup(db,owner,"india","revision",revision_id,lock=True)
+    portfolio = "indmoney_us" if manifest.get("market") == "us" else "india"
+    await storage.lookup(db,owner,portfolio,"revision",revision_id,lock=True)
     ready=await storage.by_key(db,"packet",identity,revision_id=revision_id)
     if not ready:
         ready=await storage.append(db,workflow_id,"packet",identity,{"research":research},revision_id=revision_id)
@@ -134,20 +135,20 @@ def annotate(result,research, *, score_supported_factors=False):
     return result
 
 
-async def recover(db, original, owner, username):
+async def recover(db, original, owner, username, *, portfolio="india"):
     from .rebalance_audit import replay
     rev_id=original.data["revision_id"]
-    rev=await storage.lookup(db,owner,"india","revision",rev_id,card="rebalance")
+    rev=await storage.lookup(db,owner,portfolio,"revision",rev_id,card="rebalance")
     settings=dict(original.data["settings"])
     parent=original.result_json
     if "unassessed_trace" not in parent and original.row.run_id and not original.data.get("data_recovery"):
         from .router import observations
         from .rebalance_output import project
-        jobs = await observations(db, original, owner, "india")
+        jobs = await observations(db, original, owner, portfolio)
         historical = project(rev.manifest, jobs)["unassessed_trace"]
         parent = {**parent, "unassessed_trace":historical}
     orig_id,workflow_id=original.id,original.row.workflow_id
-    prior=await storage.lookup(db,owner,"india","packet",settings.get("packet_id")) if settings.get("packet_id") else None
+    prior=await storage.lookup(db,owner,portfolio,"packet",settings.get("packet_id")) if settings.get("packet_id") else None
     packet=await prepare(db,rev,owner,username,prior.data["research"] if prior else {},refresh=True)
     def refreshed(result):
         return annotate(dict(result), packet.data["research"],
@@ -155,7 +156,7 @@ async def recover(db, original, owner, username):
 
     if original.data.get("data_recovery") and settings.get("packet_id")==packet.id:
         return replay(refreshed(parent))
-    await storage.lookup(db,owner,"india","revision",rev_id,lock=True)
+    await storage.lookup(db,owner,portfolio,"revision",rev_id,lock=True)
     identity=f"rebalance/evidence/{orig_id}/{packet.id}"
     exists=await storage.by_key(db,"attempt",identity,revision_id=rev_id)
     if exists:

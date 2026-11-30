@@ -27,7 +27,7 @@ def single_job_card(portfolio, card):
 
 def batches(stocks, card, *, pairs=None, portfolio=None):
     keys = sorted(row["listing"] for row in stocks)
-    if portfolio == "india" and card == "rebalance":
+    if card == "rebalance" and portfolio == "india":
         # One full-universe assignment per selected model slot, including repeats.
         yield keys, []
         return
@@ -69,7 +69,7 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
                 listings[k]={**research["packets"][k],"holding":{f:stock.get(f) for f in ("origin","value","weight","average_cost")},
                     "swing":[{"job":e.get("job_id"),"model":e.get("model"),"thesis":str(e.get("original_row",{}).get("Rationale Cruxx",""))[:300]}
                              for e in manifest.get("evidence",[]) if e["listing"]==k]}
-        return instructions(revision.id, {"as_of":manifest["as_of"],"context":context,"listings":listings})
+        return instructions(revision.id, {"as_of":manifest["as_of"],"context":context,"listings":listings}, market=manifest["market"])
     if card == "technical" and research and research.get("version") == 3:
         from .technical_output import prompt
         return prompt(revision, keys, research)
@@ -107,7 +107,7 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
             "Use the assignment number n. The source arrays follow the listing IDs in pair_id, split at ~. "
             "Use exact source IDs from those listings. Cite both sides for a winner or TIE. "
             "TIE requires evidence of equivalence. Use UNKNOWN for inadequate evidence. "
-            "Return no surrounding text. Features use NIFTYBEES as the benchmark proxy.")
+            f"Return no surrounding text. Features use {research.get('benchmark_listing', 'NIFTYBEES')} as the benchmark proxy.")
         return marker+"\n[PAIR_RECORDS_V2]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"+instructions+"\n"+json.dumps({
             "as_of":manifest["as_of"],"packets":{k:research["packets"][k] for k in keys},
             "assigned_pairs":assigned}, ensure_ascii=False,separators=(",",":"))

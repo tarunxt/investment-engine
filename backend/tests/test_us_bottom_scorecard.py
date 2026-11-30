@@ -61,6 +61,7 @@ def test_us_bars_reject_wrong_venue_and_unclosed_or_invalid_ohlcv():
 
 @pytest.mark.anyio
 async def test_us_board_add_worker_output_and_final(audit_db, monkeypatch):
+    monkeypatch.setenv("CREDX_US_SHARED_SCORECARDS", "")
     user = SimpleNamespace(id=7)
     sessions, candles, benchmark = sessions_and_prices()
     result_row = bottom_us.score_listing(LISTING, sessions, candles, benchmark)

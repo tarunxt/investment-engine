@@ -68,7 +68,8 @@ async def start(db, user, revision_id, launch, background, portfolio="india"):
             settings = store.Settings.model_validate(saved).model_dump()
             settings["inputs"] = ["bottom"]
         else:
-            version, settings = 1, {}
+            from .market_policy import shared_us
+            version, settings = (2, {"shared_scorecard": True}) if shared_us("bottom") else (1, {})
         attempt = await storage.append(db, w.id, "attempt", identity,
             {"card":"bottom", "settings":settings, "configuration_version":version}, revision_id=revision_id)
     lease = None
@@ -125,11 +126,16 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
                           "state":{k:state[k] for k in ("rows","scored_at","market_as_of","score_status") if k in state}}
             else:
                 from . import bottom_us
-                rows, as_of = await bottom_us.evaluate(stocks, cutoff)
+                if settings.get("shared_scorecard"):
+                    rows, as_of = await bottom_us.evaluate_shared(stocks, cutoff, owner=owner)
+                else:
+                    rows, as_of = await bottom_us.evaluate(stocks, cutoff)
                 native = None
         counts = assessment(rows)
         status = counts["status"]
         result = {"rows":rows, "scored":counts["scored"], "assessment":counts}
+        if settings.get("shared_scorecard"):
+            result.update(bottom_version=2, shared_method_version=1, cutoff=cutoff.isoformat())
         if as_of is not None:
             result["as_of"] = as_of
         if native is not None:

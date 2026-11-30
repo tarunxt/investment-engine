@@ -12,6 +12,7 @@ def execute(provider, model, prompt, batch, save, previous=None):
     if set(listings)!=set(batch["listings"]):
         raise ValueError("Rebalance packet differs from the frozen assignment")
     revision=batch["rebalance_v2"]
+    market = "us" if prompt.startswith("[INDEPENDENT_SCORECARD:us:") else "india"
     saved=previous or {}
     rows=dict(saved.get("rows",{}))
     receipts=list(saved.get("calls",[]))
@@ -32,7 +33,7 @@ def execute(provider, model, prompt, batch, save, previous=None):
         packet={**envelope,"listings":{k:listings[k] for k in page}}
         started = monotonic()
         with provider_usage_phase("row_repair" if repair else "initial_generation"):
-            response=provider.generate(model=model,prompt=contract.instructions(revision,packet,repair))
+            response=provider.generate(model=model,prompt=contract.instructions(revision,packet,repair,**({"market": market} if market != "india" else {})))
         elapsed = round(monotonic() - started, 3)
         parsed=contract.read_records(response.content,packet["listings"])
         accepted=contract.validated(response.content,packet["listings"])
