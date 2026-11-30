@@ -206,7 +206,7 @@ test('run completeness reflects saved stages across both markets without changin
     const html = renderToStaticMarkup(React.createElement(PortfolioWorkflowHistoryCard, { group: partial, runs: [], onOpen() {} }));
     assert.match(html, /Finished with partial results/);
     assert.match(html, /Execution: completed/);
-    assert.match(html, /Partial output · cause unrecorded/);
+    assert.match(html, /LLM output is partially used/);
     assert.deepEqual(full, before);
   }
 });
