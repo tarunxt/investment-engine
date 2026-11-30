@@ -10,14 +10,19 @@ const mocks = {
   "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path)});',
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
   "@/services/api": `export class APIError extends Error {}; export const apiService={
-    get:async path=> path.endsWith("/methodology/bottom") ? {prompt:"Saved factor methodology"} :
+    get:async path=> path.includes("/indmoney_us/") ? (
+      path.endsWith("/methodology/bottom") ? {id:"bottom",name:"Bottom Fishing Scorecard",inputs:"Completed SPY sessions",summary:"US reversal setup",prompt:"Use verified US candles.",columns:["Listing","Score /100"]} :
+      path.endsWith("/attempts/71") ? {id:71,rows:[{listing:"NASDAQ:TEST",output:{Listing:"NASDAQ:TEST","Score /100":85}}]} :
+      path.endsWith("/board") ? JSON.parse(sessionStorage.usBoard) : {latest:{}}) :
+      path.endsWith("/methodology/bottom") ? {prompt:"Saved factor methodology"} :
       path.endsWith("/attempts/71") ? {id:71,rows:[],native_output:{mode:"OG Strategy",state:{rows:[{symbol:"NSE:OGTEST",score:72,reason:"OG saved row"}]}}} :
       path.includes("/screeners/inputs/") ? {version:0,groups:[]} :
       path.endsWith("/board?sequence=272") ? {latest:{}} : path.endsWith("/board") ? JSON.parse(sessionStorage.board) : {id:"technical",name:"Technical",summary:"Price evidence",inputs:"OHLCV",prompt:"Assess the price",columns:["Listing","Score /100"]},
     getProviders:async()=>[{configured:true,name:"fixture",models:["offline"]}],
-    post:async (path,change)=>{const b=JSON.parse(sessionStorage.board);b.weights=change.add?{...b.weights,[change.add]:0}:change.weights;b.version++;
+    post:async (path,change)=>{const us=path.includes("/indmoney_us/"), key=us?"usBoard":"board";
+      const b=JSON.parse(sessionStorage[key]);b.weights=change.add?{...b.weights,[change.add]:us?10:0}:change.weights;b.version++;
       if(change.add)b.enabled.push(change.add);if(change.definition)b.custom.push(change.definition);
-      sessionStorage.board=JSON.stringify(b);return path.endsWith("/refresh")?{board:b,final:{id:9,sequence:42}}:b;}
+      sessionStorage[key]=JSON.stringify(b);return path.endsWith("/refresh")?{board:b,final:change.settings_only?null:{id:9,sequence:42}}:b;}
   };`,
 };
 const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
@@ -53,18 +58,21 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
     calculation:{kind:"weighted",divisor:100,terms:[{name:"technical",score:75,weight:100}]}};
   const bottomBoard={catalog:[{id:"bottom",name:"Bottom Fishing Scorecard"}],enabled:["bottom"],weights:{bottom:5},custom:[],
     latest:{bottom:{id:71,sequence:271,status:"partial",duration_seconds:19}}};
+  const us=location.pathname.includes("/indmoney-us/");
+  sessionStorage.usBoard??=JSON.stringify({version:0,enabled:["technical"],weights:{technical:100},custom:[],
+    catalog:[...catalog,...bottomBoard.catalog]});
   function BottomTile(){
     const [sequence,setSequence]=React.useState(272);
     const [status,setStatus]=React.useState({});
     return <>
-      <CustomBoardTiles board={bottomBoard} client={apiService} status={status} sequence={sequence}
+      <CustomBoardTiles board={bottomBoard} client={apiService} status={status} sequence={sequence} market={us?"indmoney_us":"india"}
         active={sequence===272} selected={()=>true} onStockFlow={()=>document.body.dataset.flow="og"}/>
       <button onClick={()=>setStatus({bottom:"Running"})}>Start scoring</button>
       <button onClick={()=>setStatus({bottom:"completed · 8 listings scored"})}>Finish scoring</button>
       <button onClick={()=>{setStatus({});setSequence(271);}}>Open saved run</button>
     </>;
   }
-  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<BottomTile/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen}/>);
+  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<BottomTile/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen} market={us?"indmoney_us":"india"}/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -208,6 +216,20 @@ try {
   await page.mouse.click(1,1);
   assert.equal(await purchase.count(),0);
   assert.equal(await mini.count(),0);
+  const usRoot=root.replace("/zerodha/", "/indmoney-us/");
+  await page.goto(usRoot);
+  const usCard=page.locator("article").filter({has:page.getByRole("link",{name:"Bottom Fishing Scorecard"})});
+  await usCard.getByRole("button",{name:"Add Scorecard"}).click();
+  await page.getByRole("dialog",{name:"Edit weights"}).getByRole("button",{name:"Done"}).click();
+  await usCard.getByText("10% weight").waitFor();
+  await usCard.getByRole("link").click();
+  await page.getByRole("heading",{name:"Scoring rules"}).waitFor();
+  await page.getByText("Completed SPY sessions").waitFor();
+  await page.goto(usRoot + "/test-bottom");
+  await page.getByRole("button",{name:"Open saved run"}).click();
+  await page.getByRole("button",{name:"Saved output · workflow #271"}).click();
+  await page.getByRole("columnheader",{name:"Score /100"}).waitFor();
+  await page.getByRole("cell",{name:"85",exact:true}).waitFor();
   console.log("PASS Explore, methodology, create, account weights, cancellation, total validation and reload.");
 } finally {
   await browser?.close();

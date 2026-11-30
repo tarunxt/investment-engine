@@ -235,8 +235,10 @@ const callbackSource = declarations.get('runWorkflow').initializer.arguments[0].
 const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${declarations.get('RecordedWorkflowStageFailure').getText(ast)}\nexport const STAGE_ORDER = ${declarations.get('STAGE_ORDER').initializer.getText(ast)};\nexport { buildRunPayload, RecordedWorkflowStageFailure };`, { recommendationAuditEnabled: false });
 
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
-  sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false }, rebalanceStatus = "completed", screenStatus } = {}) {
+  sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false },
+  rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus } = {}) {
   const created = [];
+  const bottomStarts = [];
   const alerts = [];
   let reservations = 0;
   const completed = [];
@@ -289,11 +291,17 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     finalize:async (id,seq,outputs)=>{results.push(outputs);return {id:5,rows:[],schema:"independent-scorecards-v1"};},
   };
   const bindings = {
-    indiaBoard:null,boardIssue:"",reloadBoard:noop,
-    usBoard:{version:0,enabled:cards,custom:[],catalog:[],weights:{rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
+    indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
+    usBoard:{version:bottom ? 8 : 0,enabled:bottom ? [...cards,"bottom"] : cards,custom:[],catalog:[],
+      weights:bottom ? {rebalance:45,technical:20,threats:20,pairwise:5,bottom:10} : {rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
     usScreenLibrary:{assigned:{og:screenStatus ? ["swing","bottom"] : ["swing"]}},
     screenerApi:market=>"/screeners/"+market,
-    boardApi:()=>({read:async()=>bindings.usBoard}), additionalBoardCards:()=>[], boardWeights:board=>board.weights, workflowControlKey:()=>"fixture", localStorage:{getItem:()=>null},customSelection:[],excludedExtras:{indmoneyUs:stages.includes("swing")?[]:["merge"]},
+    boardApi:(_,broker)=>({read:async()=>bindings.usBoard,start:async(revision,card,sequence,version)=>{
+      bottomStarts.push({broker,revision,card,sequence,version});return {id:81,run_id:null};
+    }}),
+    additionalBoardCards:()=>bottom ? [{id:"bottom",name:"Bottom Fishing Scorecard"}] : [],
+    boardWeights:board=>board.weights, workflowControlKey:()=>"fixture", localStorage:{getItem:()=>null},customSelection:[],
+    excludedExtras:{indmoneyUs:[...(stages.includes("swing")?[]:["merge"]),...(skipBottom?["card/bottom"]:[])]},
     cards,isCard:key=>cards.includes(key),scorecardApi:()=>api,migratedPolicy:()=>({}),cardPolicies:{},sourceSelections:{indmoneyUs:revision},setSourceSelections:noop,isUsableStageJob,
     parseApiTimestamp: value => value ? new Date(value) : null, captureUsValuation: async () => ({schema:"us-valuation-v1"}),
     requireWorkflowOwner: () => ({ id: 7 }), actionablesActivityKey: () => "test", announceActionablesActivity: () => () => {},
@@ -343,7 +351,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,created, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests };
+  return { publications, results,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests };
 }
 
 test('invalid saved INDmoney snapshot fails sync before any paid stage is queued', async () => {
@@ -373,6 +381,17 @@ for (const screenStatus of ["completed", "failed"]) {
     assert.equal(result.results.length, 1);
   });
 }
+
+test('INDmoney launches the selected Bottom Fishing scorecard against the same Stage 2 revision', async () => {
+  const run = await executeWorkflow({bottom:true,screenStatus:"completed"});
+  assert.deepEqual(run.errors, []);
+  assert.equal(run.publications[0].workflow_screen_batch, true);
+  assert.deepEqual(run.bottomStarts, [{broker:"indmoney_us",revision:77,card:"bottom",sequence:100,version:8}]);
+  assert.equal(run.results[0].bottom, 81);
+  const unchecked = await executeWorkflow({bottom:true,skipBottom:true});
+  assert.deepEqual(unchecked.bottomStarts, []);
+  assert.equal(unchecked.results[0].bottom, undefined);
+});
 
 test('a partial Swing run publishes only eligible saved results even when a failed sibling retains diagnostic text', async () => {
   const swing = run(50, [501, 502, 504]);

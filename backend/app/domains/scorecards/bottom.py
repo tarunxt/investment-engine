@@ -1,5 +1,6 @@
 """Run the native Bottom Fishing scorecard against a strategy's frozen listing set."""
 from datetime import datetime
+import asyncio
 import os
 import logging
 from collections import Counter
@@ -50,30 +51,44 @@ def assessment(rows):
             "error": "; ".join(f"{reason} ({count} listings)" for reason, count in sorted(reasons.items()))}
 
 
-async def start(db, user, revision_id, launch, background):
+async def start(db, user, revision_id, launch, background, portfolio="india"):
     from .router import owned, workflow
-    w = await workflow(db, user.id, "india", launch.sequence)
-    revision = await owned(db, user.id, "india", "revision", revision_id, lock=True, card="bottom")
-    board = await read_board(db, user.id)
+    w = await workflow(db, user.id, portfolio, launch.sequence)
+    await owned(db, user.id, portfolio, "revision", revision_id, lock=True, card="bottom")
+    board = await read_board(db, user.id, portfolio)
     if "bottom" not in board["enabled"] or board["version"] != launch.board_version:
         raise HTTPException(409, "Bottom Fishing is unavailable on this version of your scorecard board")
-    if not configured_for(user.id, user.username):
+    if portfolio == "india" and not configured_for(user.id, user.username):
         raise HTTPException(403, "Market data for Bottom Fishing is unavailable for this account")
     identity = f"bottom/workflow-{launch.sequence}"
     attempt = await storage.by_key(db, "attempt", identity, workflow_id=w.id, revision_id=revision_id)
     if not attempt:
-        version, saved = await store.latest(db, user.id, store.CONFIG, {})
-        settings = store.Settings.model_validate(saved).model_dump()
-        settings["inputs"] = ["bottom"]
+        if portfolio == "india":
+            version, saved = await store.latest(db, user.id, store.CONFIG, {})
+            settings = store.Settings.model_validate(saved).model_dump()
+            settings["inputs"] = ["bottom"]
+        else:
+            version, settings = 1, {}
         attempt = await storage.append(db, w.id, "attempt", identity,
             {"card":"bottom", "settings":settings, "configuration_version":version}, revision_id=revision_id)
+    lease = None
     if not attempt.result_json and attempt.data.get("lease_until",0) <= time.time():
         lease = uuid4().hex
         attempt.row.summary_json = {**attempt.data, "lease":lease, "lease_until":time.time()+300}
-        background.add_task(execute, user.id, attempt.id, revision_id, lease)
-    response = {"id":attempt.id, "run_id":None}
+    attempt_id = attempt.id
     await db.commit()
-    return response
+    if lease and portfolio == "india":
+        background.add_task(execute, user.id, attempt_id, revision_id, lease)
+    elif lease:
+        from .tasks import run_us_bottom_scorecard
+        try:
+            await asyncio.to_thread(run_us_bottom_scorecard.apply_async,
+                                    (user.id, attempt_id, revision_id, lease), retry=False)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not queue US Bottom Fishing scorecard %s", attempt_id)
+            await save_result(db, user.id, portfolio, attempt_id, revision_id, lease, "failed",
+                              {"rows": [], "scored": 0, "error": "US Bottom Fishing worker queue is unavailable"})
+    return {"id":attempt_id, "run_id":None}
 
 
 async def evaluate(owner, stocks, cutoff, settings):
@@ -90,28 +105,34 @@ async def evaluate(owner, stocks, cutoff, settings):
     return state
 
 
-async def execute(owner, attempt_id, revision_id, lease):
-    import asyncio
+async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
     from app.infrastructure.database.session import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
-        attempt = await storage.lookup(db,owner,"india","attempt",attempt_id)
-        revision = await storage.lookup(db,owner,"india","revision",revision_id,card="bottom")
-        if not attempt or not revision or attempt.data.get("lease") != lease:
+        attempt = await storage.lookup(db,owner,portfolio,"attempt",attempt_id)
+        revision = await storage.lookup(db,owner,portfolio,"revision",revision_id,card="bottom")
+        if not attempt or not revision or attempt.result_json or attempt.data.get("lease") != lease:
             return
         settings = attempt.data["settings"]
         stocks = revision.manifest["stocks"]
-        cutoff = datetime.fromisoformat(revision.manifest["as_of"]).astimezone(market.INDIA)
+        cutoff = datetime.fromisoformat(revision.manifest["as_of"])
     try:
         async with asyncio.timeout(240):
-            state = await evaluate(owner, stocks, cutoff, settings)
-        rows = score_rows(stocks, state)
-        scored = sum(row["score"] is not None for row in rows)
+            if portfolio == "india":
+                state = await evaluate(owner, stocks, cutoff.astimezone(market.INDIA), settings)
+                rows, as_of = score_rows(stocks, state), state["market_as_of"]
+                native = {"mode":"OG Strategy", "settings":settings,
+                          "state":{k:state[k] for k in ("rows","scored_at","market_as_of","score_status") if k in state}}
+            else:
+                from . import bottom_us
+                rows, as_of = await bottom_us.evaluate(stocks, cutoff)
+                native = None
         counts = assessment(rows)
         status = counts["status"]
-        native = {"mode":"OG Strategy", "settings":settings,
-                  "state":{k:state[k] for k in ("rows","scored_at","market_as_of","score_status") if k in state}}
-        result = {"native_output":native, "rows":rows, "scored":scored, "as_of":state["market_as_of"]}
-        result["assessment"] = counts
+        result = {"rows":rows, "scored":counts["scored"], "assessment":counts}
+        if as_of is not None:
+            result["as_of"] = as_of
+        if native is not None:
+            result["native_output"] = native
         if counts["error"]:
             result["error"] = counts["error"]
 
@@ -120,10 +141,14 @@ async def execute(owner, attempt_id, revision_id, lease):
         status = "failed"
         result = {"rows":[], "scored":0, "error":f"Bottom Fishing market evidence could not be prepared ({type(exc).__name__})."}
     async with AsyncSessionLocal() as db:
-        attempt = await storage.lookup(db,owner,"india","attempt",attempt_id,lock=True)
-        if not attempt or attempt.data.get("lease") != lease or attempt.result_json:
-            return
-        attempt.row.status = status
-        attempt.row.summary_json = {**attempt.data, "result":{**result, "id":attempt_id, "revision_id":revision_id,
-            "card":"bottom", "jobs":0, "completed":0, "status":status}}
-        await db.commit()
+        await save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, result)
+
+
+async def save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, result):
+    attempt = await storage.lookup(db,owner,portfolio,"attempt",attempt_id,lock=True)
+    if not attempt or attempt.data.get("lease") != lease or attempt.result_json:
+        return
+    attempt.row.status = status
+    attempt.row.summary_json = {**attempt.data, "result":{**result, "id":attempt_id, "revision_id":revision_id,
+        "card":"bottom", "jobs":0, "completed":0, "status":status}}
+    await db.commit()

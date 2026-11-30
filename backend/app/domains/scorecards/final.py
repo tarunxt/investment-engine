@@ -92,9 +92,11 @@ def calculate_final(manifest, attempts, config):
                        else "Subject to broker order checks")
         if "score_details" in scored:
             sources = {s.split(":", 1)[0] for s in stock.get("screener_runs", [])}
-            reversal_entry = (manifest.get("market") != "us" and action == "Buy New"
-                              and sources == {"bottom"} and not stock.get("sources"))
-            if reversal_entry and tables.get("bottom", {}).get(key, {}).get("output", {}).get("Reason") != "Qualified":
+            is_us = manifest.get("market") == "us"
+            reversal_entry = (action == "Buy New" and sources == {"bottom"} and not stock.get("sources")
+                              and (not is_us or "bottom" in tables))
+            qualified = "Confirmed breakout" if is_us else "Qualified"
+            if reversal_entry and tables.get("bottom", {}).get(key, {}).get("output", {}).get("Reason") != qualified:
                 eligibility = "Reversal entry needs a qualified support setup and breakout"
             if not complete or eligibility == "Reversal entry needs a qualified support setup and breakout":
                 action = units = None
