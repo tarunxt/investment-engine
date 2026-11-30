@@ -139,6 +139,21 @@ def test_sec_compares_distinct_issuers_and_uses_sales_for_a_loss_maker(monkeypat
     assert "industry peers" in result["valuation_source"]
 
 
+def test_sec_reporting_currency_uses_a_dated_reference_rate():
+    from app.domains.dashboard.distribution_us import normalize_financials, reporting_currencies, usd_reference_rates
+
+    filing = dict(start="2025-01-01", end="2025-12-31", filed="2026-04-01", val=140, form="40-F")
+    payload = {"facts": {"ifrs-full": {"ProfitLoss": {"units": {"CAD": [filing], "shares": []}}}}}
+    xml = b'<Cube time="2026-11-27"><Cube currency="USD" rate="1.125"/><Cube currency="CAD" rate="1.50"/></Cube>'
+    today = date(2026, 11, 30)
+    quotes = usd_reference_rates(xml, today)
+    values = normalize_financials(payload, today, {}, reporting_currencies(payload), quotes)
+
+    assert values == {"P/E": ["2025-12-31", 105.0, "CAD", "2026-11-27"]}
+    assert usd_reference_rates(xml, today + timedelta(days=8)) == {}
+    assert usd_reference_rates(xml, today - timedelta(days=5)) == {}
+
+
 def test_india_prices_recover_a_sparse_bse_chart_through_the_same_isin(monkeypatch):
     import asyncio
     from datetime import datetime, timezone
