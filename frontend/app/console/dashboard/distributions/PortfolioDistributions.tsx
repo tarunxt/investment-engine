@@ -1,7 +1,9 @@
 "use client";
 import { useDashboardPreference } from "../preferences";
-import { useEffect, useState } from "react";
-import { portfolioStrategies, type PortfolioStrategy } from "@/lib/portfolioStrategies";
+import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import type { AllocationResult } from "./ActionAllocation";
+import { portfolioStrategies, portfolioStrategyNames, type PortfolioStrategy } from "@/lib/portfolioStrategies";
 import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
 import { AllocationChart } from "./AllocationChart";
@@ -26,6 +28,8 @@ import {
 } from "./model";
 import s from "./distribution.module.css";
 
+const ActionAllocation = dynamic(() => import("./ActionAllocation"));
+
 type Props = {
   india: boolean;
   us: boolean;
@@ -48,6 +52,10 @@ export default function PortfolioDistributions({
 }: Props) {
   const [data, setData] = useState<Partial<Record<Market, Snapshot>>>({}),
     [failed, setFailed] = useState<Market[]>([]);
+  const [allocations, setAllocations] = useState<Partial<Record<Market, AllocationResult>>>({});
+  const acceptAllocation = useCallback((result: AllocationResult) => {
+    setAllocations(old => ({...old, [result.market]: result}));
+  }, []);
   const [basis, setBasis] = useDashboardPreference<Basis>("basis", "value", [
     "value",
     "cost",
@@ -124,8 +132,10 @@ export default function PortfolioDistributions({
   const top = industries(all);
   const selected = (scope: Scope) =>
     scope === "combined" ? all : perMarket[scope].items;
-  const actionRows = (scope: Scope) => selected(scope).map(p => strategies[p.market] === "bfs" && p.holding
-    ? {...p, holding: {...p.holding, signal: p.holding.bfs_signal ?? null}} : p);
+  const actionRows = (scope: Scope) => selected(scope).map(p => p.holding
+    ? {...p, holding: {...p.holding, signal: strategies[p.market] === "bfs"
+      ? p.holding.bfs_signal ?? null : allocations[p.market]?.snapshotAt === data[p.market]?.at
+        ? allocations[p.market]?.signals[p.holding.listing] ?? null : null}} : p);
   const problem = (scope: Scope) =>
     scope === "combined" ? issues.join(" · ") : error(scope);
   const dates = (scope: Scope) =>
@@ -142,14 +152,14 @@ export default function PortfolioDistributions({
       )
       .join(" · ");
   const mobileScope = scopes.includes(mobile) ? mobile : "combined";
-  const actionIssue = (scope: Scope) =>
-    markets.some(
-      (m) =>
-        (scope === "combined" || scope === m) &&
-        (strategies[m] === "bfs" ? data[m]?.bfs_state : data[m]?.action_state) === "unavailable",
-    )
-      ? "Action history temporarily unavailable. Refresh board to retry."
-      : null;
+  const actionIssue = (scope: Scope) => markets
+    .filter(m => scope === "combined" || scope === m)
+    .map(m => {
+      if (strategies[m] === "bfs") return data[m]?.bfs_state === "unavailable" ? "Bottom Fishing Strategy basket unavailable." : null;
+      const allocation = allocations[m];
+      return allocation?.error || (allocation?.snapshotAt !== data[m]?.at || allocation?.loading
+        ? "Loading OG Strategy order-basket allocations…" : null);
+    }).filter(Boolean).join(" · ") || null;
   const common = { visible, cash, basis, style, hideCashLabel: true };
   const regionSlices: Slice[] = markets.map((m) => ({
     label: marketNames[m],
@@ -192,6 +202,9 @@ export default function PortfolioDistributions({
       .at(-1);
   return (
     <section className={s.panel} aria-label="Portfolio distributions">
+      {markets.map(m => data[m]?.at && strategies[m] === "ogs" && (
+        <ActionAllocation key={m + ":" + data[m]!.at + ":" + refresh} market={m} snapshotAt={data[m]!.at!} onChange={acceptAllocation} />
+      ))}
       <div className={s.head}>
         <div>
           <h2>Portfolio distributions</h2>
@@ -372,7 +385,7 @@ export default function PortfolioDistributions({
           )}
           {f === "action" && (
             <p className={s.legendNote}>
-              OGS uses the latest published tag for each holding. BFS uses the decision in its latest saved Final Basket.
+              OG Strategy uses the order basket’s current and target weights with the default five-day score window. Bottom Fishing Strategy uses its latest saved Final Basket decisions.
             </p>
           )}
           <div className={s.grid}>
@@ -390,7 +403,7 @@ export default function PortfolioDistributions({
                   controls={f === "action" && scope !== "combined" && portfolioStrategies[scope].length > 1 && (
                     <select className={s.control} aria-label={marketNames[scope] + " action strategy"}
                       value={strategies[scope]} onChange={e => setStrategies({...strategies, [scope]: e.target.value as PortfolioStrategy})}>
-                      {portfolioStrategies[scope].map(id => <option key={id} value={id}>{id.toUpperCase()}</option>)}
+                      {portfolioStrategies[scope].map(id => <option key={id} value={id}>{portfolioStrategyNames[id]}</option>)}
                     </select>
                   )}
                   slices={breakdown(f, f === "action" ? actionRows(scope) : selected(scope), top, cash)}

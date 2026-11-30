@@ -4,3 +4,8 @@ export const portfolioStrategies: Record<"india" | "us", PortfolioStrategy[]> = 
   india: ["ogs", "bfs"],
   us: ["ogs"],
 };
+
+export const portfolioStrategyNames: Record<PortfolioStrategy, string> = {
+  ogs: "OG Strategy",
+  bfs: "Bottom Fishing Strategy",
+};

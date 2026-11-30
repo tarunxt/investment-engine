@@ -169,6 +169,8 @@ export function displaySizingPrice(quoted: number | null | undefined, limit: num
 
 export function kiteHoldingQuantity(snapshot: { holdings: { exchange: string; tradingsymbol: string; quantity: number | null; t1_quantity: number | null }[]; holdings_count: number; captured_at: string } | null, symbol: string, exchange: string) {
   if (!snapshot || !Array.isArray(snapshot.holdings) || snapshot.holdings_count !== snapshot.holdings.length || !Number.isFinite(Date.parse(snapshot.captured_at))) return null;
+  if (typeof symbol !== "string" || typeof exchange !== "string" ||
+      snapshot.holdings.some(row => typeof row?.tradingsymbol !== "string" || typeof row.exchange !== "string")) return null;
   const matches = snapshot.holdings.filter(row => stockIdentity(row.tradingsymbol.trim(), row.exchange.trim()) === stockIdentity(symbol.trim(), exchange.trim()));
   let quantity = 0;
   for (const row of matches) {
@@ -258,6 +260,9 @@ export function indmoneyActionSizing(targetWeight: number | null, totalAssets: n
 /** A pasted holding has no venue. Attach it only to a unique explicit US listing in the basket. */
 export function indmoneyHolding(snapshot: { parse_status: string; captured_at: string; holdings_count: number; reported_holdings_count: number | null; holdings: { symbol: string; current_value: number | null; invested_value: number | null; quantity: number | null }[] } | null, symbol: string, exchange: string, universe: { symbol: string; exchange: string }[]) {
   if (!snapshot || snapshot.parse_status !== 'parsed' || !Number.isFinite(Date.parse(snapshot.captured_at)) || snapshot.holdings_count !== snapshot.holdings.length || snapshot.reported_holdings_count !== null && snapshot.reported_holdings_count !== snapshot.holdings.length) return null;
+  if (typeof symbol !== "string" || typeof exchange !== "string" ||
+      universe.some(row => typeof row?.symbol !== "string" || typeof row.exchange !== "string") ||
+      snapshot.holdings.some(row => typeof row?.symbol !== "string" || !row.symbol.trim())) return null;
   const key = symbol.trim().toUpperCase(), venue = exchange.trim().toUpperCase();
   const venues = new Set(universe.filter(row => row.symbol.trim().toUpperCase() === key).map(row => row.exchange.trim().toUpperCase()));
   if (!['NASDAQ', 'NYSE', 'NYSEARCA', 'NYSEAMERICAN'].includes(venue) || venues.size !== 1 || !venues.has(venue)) return null;

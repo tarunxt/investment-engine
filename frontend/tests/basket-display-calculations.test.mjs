@@ -1232,3 +1232,69 @@ test('Zerodha includes provisional saved listings for funding without requiring 
  assert.equal(scorecardBasket.usableIndiaBasketScore({...base,final:0}),true);
  assert.equal(scorecardBasket.usableIndiaBasketScore({...base,sizing_reason:'Reversal entry needs a qualified support setup and breakout'}),false);
 });
+
+test('dashboard action tags reuse basket rank cutoff for India and target-weight actions for US', async () => {
+  for (const market of ['india', 'us']) {
+    const h = hooks(), updates = [];
+    const india = market === 'india', count = india ? 22 : 2;
+    const rows = Array.from({length:count}, (_, i) => {
+      const symbol = india ? ['CGPOWER','ONGC'][i] ?? 'STOCK'+i : 'US'+i;
+      return {listing:(india?'NSE:':'NASDAQ:')+symbol, symbol, exchange:india?'NSE':'NASDAQ',
+        status:'Provisional', sizing_reason:'Incomplete positive-weight scores', final:45+i,
+        signed:1, action:india?'Hold':'Sell All', units:1, settled:1, value:1000};
+    });
+    const holdings = rows.map((r,i)=>({tradingsymbol:r.symbol,symbol:r.symbol,exchange:r.exchange,
+      isin:'IN'+String(i).padStart(10,'0'),quantity:1,t1_quantity:0,last_price:1000,
+      current_value:100,invested_value:80}));
+    const snapshot = {captured_at:end,holdings_count:count,holdings,available_margin:78000,
+      holdings_market_value:22000,parse_status:'parsed',reported_holdings_count:count,wallet_balance:800};
+    const final={id:7,updated_at:end,sequence:7,source_runs:{rebalance:10},rows};
+    const data = {...history([]), market, symbols:rows.map(r=>r.symbol).sort(),
+      ...(india?{basis:'workflow_final',workflow_finals:rows.map(r=>({
+        sequence:7,symbol:r.symbol,exchange:r.exchange,covered_at:end,score:r.final,
+      }))}:{}),
+    };
+    const shared=load('../components/BasketDisplayCalculations.tsx',{
+      ...h.bindings,...math,apiService:{getBasketScoreHistory:async()=>data},
+    });
+    const parameterMath=load('../lib/portfolioParameters.ts');
+    const app=load('../app/console/dashboard/distributions/ActionAllocation.tsx',{
+      ...h.bindings,...math,...parameterMath,
+      useBasketDisplayCalculations:shared.useBasketDisplayCalculations,
+      useBasketDisplayQuotes:()=>({loading:false,quotes:[],upstoxQuotes:rows.map((r,i)=>({
+        instrument:r.listing,isin:holdings[i].isin,price:1000,as_of:end,source:'Upstox quote',
+      }))}),
+      isAnalysisRunForStage:()=>true,
+      resolveUsIdentity:()=>({holdingSafe:true,listing:{security_id:'verified'},issue:null}),
+    });
+    const props={market,snapshotAt:end,onChange:r=>updates.push(r),
+      source:{final,rows:final.rows,snapshot,listings:[],runs:india?[]:[{id:10,created_at:end,status:'completed'}]}};
+    for(let i=0;i<4;i++){h.start();app.CalculatedAllocation(props);h.flush();await tick();}
+    const result=updates.at(-1);
+    assert.equal(result.loading,false);
+    if(india){
+      assert.equal(result.signals['NSE:CGPOWER'].action,'Sell All');
+      assert.equal(result.signals['NSE:ONGC'].action,'Sell All');
+      assert.equal(Object.values(result.signals).filter(r=>r?.action==='Sell All').length,2);
+      assert.equal(result.signals['NSE:STOCK21'].action,'Add more');
+    } else {
+      assert.equal(result.signals['NASDAQ:US0'].action,'Trim');
+      assert.equal(result.signals['NASDAQ:US1'].action,'Trim');
+    }
+  }
+});
+
+test('malformed legacy INDmoney holdings return unavailable without crashing the basket', () => {
+  const snapshot={parse_status:'parsed',captured_at:end,holdings_count:1,reported_holdings_count:1,
+    holdings:[{quantity:2,current_value:100,invested_value:80}]};
+  assert.equal(math.indmoneyHolding(snapshot,'ABC','NASDAQ',[{symbol:'ABC',exchange:'NASDAQ'}]),null);
+  assert.equal(math.indmoneyHolding({...snapshot,holdings:[{symbol:'ABC',quantity:2,current_value:100,invested_value:80}]},
+    'ABC','NASDAQ',[{exchange:'NASDAQ'}]),null);
+});
+
+
+test("Kite holding reader rejects a US snapshot passed through shared basket rendering", () => {
+  const snapshot = {captured_at:end,holdings_count:1,
+    holdings:[{symbol:"ABC",quantity:2,current_value:100,invested_value:80}]};
+  assert.equal(math.kiteHoldingQuantity(snapshot,"ABC","NASDAQ"),null);
+});
