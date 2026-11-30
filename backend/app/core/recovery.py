@@ -14,9 +14,12 @@ from app.shared.exceptions import AppException
 ANALYSIS_TASK = "app.domains.jobs.tasks.execute_ai_job"
 ZERODHA_SYNC_TASK = "app.domains.zerodha.tasks.sync_portfolio_snapshot_task"
 PAIRWISE_TASK = "app.domains.scorecards.pair_task.advance_pairwise"
+US_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_us_bottom_scorecard"
 PAPER_TASK = "app.domains.bottom_fishing.tasks.advance_paper"
 DISTRIBUTION_TASK = "app.domains.dashboard.tasks.collect_distribution_evidence"
-RECOVERY_TASKS = frozenset({ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, PAPER_TASK, DISTRIBUTION_TASK})
+RECOVERY_TASKS = frozenset({
+    ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK,
+})
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
 ANALYSIS_QUEUE = "credx_recovery_analysis"
@@ -206,7 +209,7 @@ def recovery_http_allowed(method, path):
         ))
     if method == "POST":
         # Recalculate a preview from the owner's saved scorecards without persisting it.
-        if re.fullmatch(r"/runs/scorecards/india/finals/[1-9][0-9]*/profile-preview", path):
+        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/finals/[1-9][0-9]*/profile-preview", path):
             return True
         if re.fullmatch(r"/runs/scorecards/india/screeners/(?:workflow/[1-9][0-9]*|bfs/custom-[a-f0-9]{32}/run)", path):
             # Queue the authenticated workflow’s assigned market-data scans alongside Swing.
@@ -215,6 +218,11 @@ def recovery_http_allowed(method, path):
             # Account-owned screener settings and public market-data analysis.
             return True
         if path in {"/runs/scorecards/india/board", "/runs/scorecards/india/board/refresh", "/runs/scorecards/india/board/profiles"} or re.fullmatch(r"/runs/scorecards/india/revisions/[1-9][0-9]*/custom/bottom/start", path):
+            return True
+        # These authenticated routes save scorecard settings and analysis results only.
+        if path in {"/runs/scorecards/indmoney_us/board", "/runs/scorecards/indmoney_us/board/refresh"} or re.fullmatch(
+            r"/runs/scorecards/indmoney_us/revisions/[1-9][0-9]*/custom/bottom/start", path
+        ):
             return True
         if path == "/runs/scorecards/india/screeners" or re.fullmatch(
             r"/runs/scorecards/india/screeners/inputs/(?:bfs/bottom|og/(?:bottom|rebalance|technical|threats|pairwise|custom-[a-f0-9]{32}))",

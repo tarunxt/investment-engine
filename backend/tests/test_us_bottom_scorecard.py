@@ -3,10 +3,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 
+from app.core.recovery import RecoveryMiddleware
+from app.domains.auth.dependencies import get_current_user
 from app.domains.scorecards import board, bottom, bottom_us, custom, router, storage, tasks
 from app.domains.scorecards.basket_preview import us_basket_preview
+from app.infrastructure.database.session import get_async_db
 from test_auto_rebalance_audit_durability import audit_db, anyio_backend
 
 LISTING = "NASDAQ:TEST"
@@ -102,3 +106,29 @@ async def test_us_board_add_worker_output_and_final(audit_db, monkeypatch):
             version=added["version"], remove="bottom", weights={}
         ), db, user)
         assert removed["weights"] == current["weights"]
+
+
+@pytest.mark.anyio
+async def test_recovery_saves_the_us_scorecard_from_the_library(audit_db, monkeypatch):
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    monkeypatch.setattr("app.domains.auth.dependencies.is_auth_disabled", lambda: False)
+    app = FastAPI()
+    app.add_middleware(RecoveryMiddleware)
+    app.include_router(router.router)
+
+    async def session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = session
+    url = "/runs/scorecards/indmoney_us/board"
+    change = {"version": 0, "add": "bottom", "weights": {}, "settings_only": True}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(url + "/refresh", json=change)).status_code == 401
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7)
+        response = await client.post(url + "/refresh", json=change)
+        assert response.status_code == 200, response.text
+        assert response.json()["final"] is None
+        assert (await client.get(url)).json()["weights"]["bottom"] == 10
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=8)
+        assert "bottom" not in (await client.get(url)).json()["enabled"]
