@@ -63,6 +63,7 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
     latest:{bottom:{id:71,sequence:271,status:"partial",duration_seconds:19}}};
   const us=location.pathname.includes("/indmoney-us/");
   sessionStorage.usBoard??=JSON.stringify({version:0,enabled:["technical"],weights:{technical:100},custom:[],
+    investor_profile:"Moderately aggressive / 3–6 months",
     investor_presets:{"Moderately aggressive / 3–6 months":{technical:100},"Lower aggressive / 3–6 months":{technical:100}},
     catalog:[...catalog,...bottomBoard.catalog]});
   function BottomTile(){
