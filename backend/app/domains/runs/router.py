@@ -313,7 +313,7 @@ def _stage_response(
             passed_llms=sum(_status_value(job.status) == "completed" for job in jobs),
             partial_llms=partial_count, failed_llms=len(failed_jobs), total_llms=len(jobs),
         )
-    if partial_count:
+    if partial_count and event_status != "cancelled":
         from app.domains.jobs.partial_output import PARTIAL_NOTICE
         summary["partial_notice"] = PARTIAL_NOTICE
         if not any(_status_value(job.status) in {"pending", "processing", "scheduled"} for job in jobs):
@@ -809,6 +809,81 @@ async def get_auto_rebalance_history_detail(
     )
 
 
+@router.post("/auto-rebalance-history/{portfolio}/{sequence}/cancel")
+async def cancel_auto_rebalance_workflow(
+    portfolio: str, sequence: int,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    if portfolio not in AUTO_REBALANCE_LABEL_PREFIXES:
+        raise HTTPException(404, detail="Auto-rebalance portfolio not found")
+    parent = select(AutoRebalanceWorkflow).where(
+        AutoRebalanceWorkflow.user_id == current_user.id,
+        AutoRebalanceWorkflow.portfolio == portfolio,
+        AutoRebalanceWorkflow.sequence == sequence,
+    ).with_for_update().options(selectinload(AutoRebalanceWorkflow.stages))
+    workflow = await db.scalar(parent)
+    if workflow is None:
+        # Older workflows have children but no parent row. Serialize creation
+        # for concurrent Kill requests, then check again under the owner lock.
+        await db.scalar(select(User.id).where(User.id == current_user.id).with_for_update())
+        workflow = await db.scalar(parent)
+        if workflow is None:
+            history = await _build_auto_rebalance_history(db, user_id=current_user.id,
+                                                         portfolio=portfolio, sequences={sequence})
+            if not history:
+                raise HTTPException(404, detail="Auto-rebalance run not found")
+            item = history[0][0]
+            if item.status not in AUTO_REBALANCE_ACTIVE_STATUSES:
+                return {"status": item.status}
+            workflow = AutoRebalanceWorkflow(user_id=current_user.id, portfolio=portfolio,
+                sequence=sequence, label=item.label, current_stage=item.current_stage or "sync",
+                stages=[], status="processing")
+            db.add(workflow)
+    if workflow.status in AUTO_REBALANCE_TERMINAL_STATUSES and workflow.status != "cancelled":
+        return {"status": workflow.status}
+
+    now = datetime.now(timezone.utc)
+    message = "Auto-rebalance flow was killed by user."
+    workflow.status = "cancelled"
+    workflow.error_message = message
+    workflow.completed_at = workflow.completed_at or now
+    for stage in workflow.stages:
+        if stage.status in AUTO_REBALANCE_ACTIVE_STATUSES:
+            stage.status = "cancelled"
+            stage.error_message = message
+            stage.completed_at = now
+
+    def active_children(model):
+        belongs = (model.auto_rebalance_portfolio == portfolio) & (model.auto_rebalance_sequence == sequence)
+        if model is Job:
+            belongs |= Job.id.in_(select(RunJob.job_id).join(Run, Run.id == RunJob.run_id).where(
+                Run.user_id == current_user.id, Run.auto_rebalance_portfolio == portfolio,
+                Run.auto_rebalance_sequence == sequence,
+            ))
+        return select(model).where(
+            model.user_id == current_user.id, belongs,
+            model.status.in_(JobStatus.active()),
+        ).order_by(model.id).with_for_update()
+
+    for run in (await db.scalars(active_children(Run))).all():
+        run.status = JobStatus.FAILED
+        run.export_status = "failed"
+        run.export_error = "Cancelled by user"
+    jobs = (await db.scalars(active_children(Job))).all()
+    revoke_ids = [job.id for job in jobs]
+    for job in jobs:
+        job.status = JobStatus.FAILED
+        job.error_message = "Cancelled by user"
+        if job.export_status not in {None, "disabled"}:
+            job.export_status = "failed"
+            job.export_error = job.error_message
+    await db.commit()
+    for job_id in revoke_ids:
+        await revoke_registered_job_task(job_id)
+    return {"status": "cancelled"}
+
+
 @router.patch(
     "/auto-rebalance-history/{portfolio}/{sequence}/stages/{stage}",
     response_model=AutoRebalanceStageResponse,
@@ -843,6 +918,8 @@ async def update_auto_rebalance_stage(
     stage_record = next((item for item in workflow.stages if item.stage == stage), None)
     existing_status = stage_record.status.lower() if stage_record else "queued"
     was_terminal = existing_status in AUTO_REBALANCE_TERMINAL_STATUSES
+    if workflow.status == "cancelled" and not was_terminal and body.status in AUTO_REBALANCE_ACTIVE_STATUSES:
+        raise HTTPException(409, detail="Auto-rebalance workflow has been cancelled")
     status = existing_status if was_terminal else body.status
     if existing_status in {"processing", "running"} and body.status == "queued":
         status = existing_status

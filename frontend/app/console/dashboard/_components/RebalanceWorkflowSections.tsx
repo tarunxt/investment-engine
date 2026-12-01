@@ -8101,6 +8101,8 @@ ${zerodhaExecutionMode === "direct_market"
     const showPauseKillControls = isSectionRunning || hasActiveStage;
     const savedActive = !isSectionRunning && latestWorkflow &&
       activeExecution(latestWorkflow.status) ? latestWorkflow : null;
+    const controlSequence = savedActive?.sequence ?? (isSectionRunning
+      ? activeAutoRebalanceMetadata[portfolio]?.auto_rebalance_sequence : null);
     const queuedStages = getQueuedStages(
       section.portfolio,
       states,
@@ -8243,8 +8245,26 @@ ${zerodhaExecutionMode === "direct_market"
                   : "flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end xl:w-auto"
               }
             >
-              {savedActive && runtimeOwner ? <SavedWorkflowControls key={savedActive.sequence} owner={runtimeOwner.id}
-                workflow={savedActive} client={apiService} refresh={loadLatestIdleStageInfo}/>
+              {controlSequence && runtimeOwner
+                ? <SavedWorkflowControls key={broker + controlSequence} owner={runtimeOwner.id}
+                    workflow={{portfolio: broker, sequence: controlSequence}} client={apiService}
+                    onPause={paused => { execution.paused = paused; setWorkflowPaused(portfolio, paused); }}
+                    onKill={() => { execution.cancelled = true; execution.paused = false; setWorkflowPaused(portfolio, false); }}
+                    onStopped={() => {
+                      if (!isCurrentWorkflowOwner(runtimeOwner)) return;
+                      if (!execution.executing) setRunningPortfolio(portfolio, false);
+                      setStates(current => {
+                        const next = { ...current[portfolio] };
+                        for (const stage of STAGE_ORDER) {
+                          if (["running", "queued"].includes(next[stage].state)) {
+                            next[stage] = { ...next[stage], state: "failed", endedAt: new Date().toISOString(),
+                              runStatus: "cancelled", error: "Auto-rebalance flow was killed by user." };
+                          }
+                        }
+                        return { ...current, [portfolio]: next };
+                      });
+                    }}
+                    refresh={loadLatestIdleStageInfo}/>
               : !showPauseKillControls && !(isUs ? usHistoryReady : indiaHistoryReady) ?
                 <button type="button" onClick={() => void loadLatestIdleStageInfo()}>{workflowHistoryError ? "Retry workflow status" : "Checking workflow status…"}</button>
               : showPauseKillControls ? (

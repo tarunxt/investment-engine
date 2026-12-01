@@ -11,10 +11,13 @@ export const activeExecution = (status: string) => activeStates.has(status.toLow
 export const workflowControlKey = (owner: number, sequence: number, portfolio: AutoRebalancePortfolioKey = "india") =>
   `credx:${portfolio === "india" ? "zerodha" : "indmoney-us"}:workflow-control:${owner}:${sequence}`;
 
-export function SavedWorkflowControls({ owner, workflow, client, refresh }: {
+export function SavedWorkflowControls({ owner, workflow, client, refresh, onKill, onPause, onStopped }: {
   owner: number;
-  workflow: AutoRebalanceHistoryItemResponse;
-  client: Pick<typeof apiService, "getAutoRebalanceHistoryDetail" | "cancelRun" | "cancelJob" | "updateAutoRebalanceStage">;
+  workflow: Pick<AutoRebalanceHistoryItemResponse, "sequence" | "portfolio">;
+  onKill?: () => void;
+  onPause?: (paused: boolean) => void;
+  onStopped?: () => void;
+  client: Pick<typeof apiService, "cancelAutoRebalanceWorkflow">;
   refresh: () => Promise<void>;
 }) {
   const key = workflowControlKey(owner, workflow.sequence, workflow.portfolio);
@@ -32,22 +35,11 @@ export function SavedWorkflowControls({ owner, workflow, client, refresh }: {
     setBusy(true);
     setError("");
     try {
-      const run = await client.getAutoRebalanceHistoryDetail(workflow.portfolio, workflow.sequence);
-      if (activeExecution(run.status)) {
-        window.localStorage.setItem(key, "kill");
-        const workers = await Promise.allSettled([
-          ...run.runs.filter(item => activeExecution(item.status)).map(item => client.cancelRun(item.id)),
-          ...run.standalone_jobs.filter(item => activeExecution(item.status)).map(item => client.cancelJob(item.id)),
-        ]);
-        const failed = workers.find(result => result.status === "rejected");
-        if (failed?.status === "rejected") throw failed.reason;
-        for (const row of run.stages.filter(item => activeExecution(item.status))) {
-          await client.updateAutoRebalanceStage(workflow.portfolio, run.sequence, row.stage, {
-            status: "cancelled", completed_at: new Date().toISOString(),
-            error_message: "Auto-rebalance flow was killed by user.",
-          });
-        }
-      }
+      onKill?.();
+      // Signal other coordinators even if a stage handoff has no visible workers.
+      try { window.localStorage.setItem(key, "kill"); } catch { /* Server cancellation remains available. */ }
+      const result = await client.cancelAutoRebalanceWorkflow(workflow.portfolio, workflow.sequence);
+      if (result.status === "cancelled") onStopped?.();
       await refresh();
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "Could not confirm cancellation.");
@@ -56,7 +48,7 @@ export function SavedWorkflowControls({ owner, workflow, client, refresh }: {
 
   return <div className="flex flex-wrap items-center gap-2">
     <Button type="button" disabled={busy} className="rounded-full bg-orange-600 text-white"
-      onClick={() => { window.localStorage.setItem(key, paused ? "resume" : "pause"); setPaused(!paused); }}>
+      onClick={() => { window.localStorage.setItem(key, paused ? "resume" : "pause"); setPaused(!paused); onPause?.(!paused); }}>
       {paused ? <Play/> : <Pause/>}{paused ? "Resume" : "Pause"}
     </Button>
     <Button type="button" disabled={busy} className="rounded-full bg-red-600 text-white" onClick={() => void kill()}>
