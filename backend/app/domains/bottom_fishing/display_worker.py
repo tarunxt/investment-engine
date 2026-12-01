@@ -166,6 +166,9 @@ async def resolve_history(cache, key, fetch, names, listed_on, day):
 
 async def fill(sessions, owner):
     from . import store
+    from .closing_edition import closed_market_stamp
+    if await closed_market_stamp() is not None:
+        return
     async with sessions() as db:
         version, _ = await store.read_settings(db, owner)
         _, names = await store.latest(db, owner, columns.PREF, columns.DEFAULT)

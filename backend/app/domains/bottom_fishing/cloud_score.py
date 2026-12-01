@@ -11,7 +11,8 @@ from .engine import paper_cycle, roll
 from .discovery import Discovery, passed, proximity, undecided
 
 
-async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, *, screen_only=False):
+async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, *,
+                        screen_only=False, cached_financials=False):
     rules = Discovery.model_validate(settings.get("discovery", {}))
     cutoff = stamp.isoformat()
     rows = {"NSE:" + row["symbol"]: row for row in report["rows"] if row["exchange"] == "NSE"}
@@ -113,7 +114,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     async def get_facts(key):
         try:
             async with gate:
-                facts[key] = await market.facts(client, cache, key)
+                options = {"cached_only": True} if cached_financials else {}
+                facts[key] = await market.facts(client, cache, key, **options)
         except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
             coverage.setdefault("fundamental_errors", {})[key] = type(exc).__name__
 

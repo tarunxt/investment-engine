@@ -6,11 +6,10 @@ import os
 import httpx
 
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from . import market, score_inputs, store
+from . import closing_edition, market, score_inputs, store
 from .actionables import summarize
 from .cloud_score import finish_screen
-from .cloud_screen import query_matches
-from .query_coverage import resumable_report
+from .cloud_screen import scan
 from .engine import paper_cycle, roll, size_entries
 from .review import ManualReviewQuoteGuard, candle_cutoff, sync_kite_portfolio
 from .worker import collect_evidence, prepared_market
@@ -49,10 +48,11 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                     async with sessions() as db:
                         _, export = await store.closing_input(db, owner, settings, stamp, calendar)
                         screen_settings = {**settings, "closing_export": export}
-                        prior = await store.screen_progress(db, owner, screen_settings, stamp)
-                    report, instruments, guard = await query_matches(client, cache, owner, screen_settings, stamp, calendar,
-                                                                     resumable_report(prior, screen_settings, stamp))
-                    screen = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, screen_only=True)
+                        closing = closing_edition.at_close(stamp, calendar)
+                        edition = await closing_edition.read(db, settings, stamp) if closing and not export else None
+                        prior = await store.screen_progress(db, owner, screen_settings, stamp) if not closing else None
+                    screen = await scan(client, cache, owner, screen_settings, stamp, calendar, previous,
+                                        screen_only=True, background_display=True, progress=prior, edition=edition)
                 else:
                     levels, benchmark, coverage = await prepared_market(client,cache,stamp,settings.get("discovery"))
                     rows = [dict(exchange="NSE",symbol=k.split(":")[-1]) for k in levels]
@@ -83,7 +83,8 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                     master = await market.technical_instruments(client)
                     instruments = {key:key[:3]+"_EQ|"+item["isin"] for key,item in master.items() if item.get("isin")}
                     scored = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar,
-                                                 deepcopy(screen["original_results"]),previous)
+                                                 deepcopy(screen["original_results"]), previous,
+                                                 **({"cached_financials": True} if closing_edition.at_close(stamp, calendar) else {}))
                 scored["scored_at"] = datetime.now(now.tzinfo).isoformat()
                 await save("score",scored)
 

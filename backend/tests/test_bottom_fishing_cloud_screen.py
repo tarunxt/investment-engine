@@ -126,8 +126,7 @@ async def test_cloud_refresh_persists_pair_once_and_manual_reuses_only_exact_res
     assert await review.review_cloud_score(*args,stamp.replace(minute=50),{}, {}) == {"fresh":True}
     assert await review.review_cloud_score(sessions, 5, version+1, settings, None, None,stamp,{}, {}) == {"fresh":True}
     assert scan.await_count == 2
-    # Once the final session candle has a saved automatic attempt, a partial
-    # result must survive restarts without unbounded overnight provider calls.
+    # The per-account cloud worker must leave the close to the shared publisher.
     class AfterClose(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -139,12 +138,13 @@ async def test_cloud_refresh_persists_pair_once_and_manual_reuses_only_exact_res
     scan.return_value = dict(market_as_of=close.isoformat(), status="partial", score_status="partial")
     await cloud_screen.refresh(sessions, 5)
     await cloud_screen.refresh(sessions, 5)
-    assert scan.await_count == 1
+    scan.assert_not_awaited()
     async with sessions() as db:
         store.append(db, 5, cloud_screen.columns.PREF, ["Sales"])
         await db.commit()
     await cloud_screen.refresh(sessions, 5)
-    assert scan.await_count == 2
+    scan.assert_not_awaited()
+    monkeypatch.setattr(cloud_screen.closing_edition, "closed_market_stamp", AsyncMock(return_value=close))
     async with sessions() as db:
         evidence = store.closing_export.Import(session=close.date(), version=version,
             query=settings["screen_query"], latest=False, total=1, csv_text="NSE Code,Name\nA,Example")
@@ -153,7 +153,7 @@ async def test_cloud_refresh_persists_pair_once_and_manual_reuses_only_exact_res
                              score_status="completed", rows=[])
     await cloud_screen.refresh(sessions, 5)
     await cloud_screen.refresh(sessions, 5)
-    assert scan.await_count == 3
+    assert scan.await_count == 1
     assert scan.await_args.args[3]["closing_export"]["companies"] == {"A":"Example"}
     async with sessions() as db:
         _, saved = await store.latest(db, 5, store.LIVE, {})
