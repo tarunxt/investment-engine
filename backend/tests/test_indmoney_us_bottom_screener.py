@@ -131,27 +131,43 @@ async def test_us_screen_uses_verified_venues_and_exact_completed_sessions(monke
 
 
 @pytest.mark.anyio
-async def test_complete_prior_session_is_available_for_review_during_provider_outage(monkeypatch):
-    days, close = completed_sessions(STAMP, 22)
-    latest, prior = days[1:], days[:-1]
-    prior_close = dict(session_schedule(DAY))[prior[-1]]
-    prices = dict(zip(prior, [(p, p) for p in [100] * 15 + [78, 77, 76, 75, 74, 80]], strict=True))
+@pytest.mark.parametrize("missing_count", [1, 2, 5])
+async def test_latest_complete_prior_session_is_available_for_review_during_outage(monkeypatch, missing_count):
+    days, close = completed_sessions(STAMP, 26)
+    latest, prior = days[-21:], days[:-1]
+    last_available = days[-1 - missing_count]
+    end = len(days) - missing_count
+    window = days[end - 21:end]
+    prices = dict(zip(window, [(p, p) for p in [100] * 13 + [95, 89, 84, 79, 76, 75, 74, 80]], strict=True))
+    prior_close = dict(session_schedule(DAY))[last_available]
     directory = {"REV": [dict(symbol="REV", venue="NASDAQ", name="REV", cap=10e9, as_of=DAY.isoformat())]}
     monkeypatch.setattr(us_bottom_screener, "us_directory", AsyncMock(return_value=directory))
     monkeypatch.setattr(us_bottom_screener, "sec_directory", AsyncMock(return_value={"NASDAQ:REV": 1}))
-    fetch = AsyncMock(return_value=(prices, "Nasdaq", {"Nasdaq": "20/21 verified closes"}))
-    monkeypatch.setattr(us_bottom_screener, "fetch_closes", fetch)
-    result = await us_bottom_screener.scan(object(), object(), DAY, latest, close,
-                                         prior_sessions=prior, prior_close=prior_close)
+
+    async def provider(_, url, *args, **kwargs):
+        if "api.nasdaq.com" not in url:
+            raise ValueError("Unavailable provider")
+        assert kwargs["params"]["fromdate"] == days[0].isoformat()
+        return json.dumps({"data": {"symbol": "REV", "tradesTable": {"rows": [
+            {"date": day.strftime("%m/%d/%Y"), "close": f"${raw:.2f}"} for day, (raw, _) in prices.items()
+        ]}}}).encode()
+
+    download = AsyncMock(side_effect=provider)
+    monkeypatch.setattr(us_bottom_screener, "download", download)
+    result = await us_bottom_screener.scan(object(), object(), DAY, latest, close, prior_sessions=prior)
     assert result["status"] == "partial" and result["market_as_of"] == prior_close.isoformat()
     assert result["report"]["stale"] and result["report"]["expected_session"] == DAY.isoformat()
+    assert last_available.isoformat() in result["error"]
     assert result["report"]["rows"][0]["symbol"] == "REV"
-    assert result["report"]["rows"][0]["provider_errors"] == {"Nasdaq": "20/21 verified closes"}
-    assert fetch.await_count == 2
+    nasdaq_error = result["report"]["rows"][0]["provider_errors"]["Nasdaq"]
+    assert nasdaq_error.startswith(f"{21 - missing_count}/21 verified closes")
+    assert days[end].isoformat() in nasdaq_error
+    assert sum("api.nasdaq.com" in call.args[1] for call in download.await_args_list) == 2
 
-    fetch.return_value = (dict(zip(latest, prices.values(), strict=True)), "Yahoo Finance chart", {})
-    result = await us_bottom_screener.scan(object(), object(), DAY, latest, close, previous=result,
-                                         prior_sessions=prior, prior_close=prior_close)
+    fresh_prices = dict(zip(latest, prices.values(), strict=True))
+    fetch = AsyncMock(return_value=(fresh_prices, "Yahoo Finance chart", {}))
+    monkeypatch.setattr(us_bottom_screener, "fetch_closes", fetch)
+    result = await us_bottom_screener.scan(object(), object(), DAY, latest, close, previous=result, prior_sessions=prior)
     assert result["market_as_of"] == close.isoformat() and not result["report"].get("stale")
     assert result["report"]["rows"][0]["price_source"] == "Yahoo Finance chart"
 
