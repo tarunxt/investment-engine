@@ -104,7 +104,7 @@ try {
  await page.getByRole('status').filter({hasText:'Congratulations'}).waitFor();
  await page.getByRole('button',{name:'Run',exact:true}).waitFor();
  assert.deepEqual(await page.evaluate(()=>window.actions),['connect','connect']);
- assert.equal(await board.locator('section').count(),4);
+ assert.equal(await board.locator(':scope > section').count(),4);
  assert.equal(await board.getByRole('button',{name:/ actions$/}).count(),8);
  assert.equal(await page.getByRole('menuitem').count(),0);
  for (const tile of await board.locator('article').all()) {
