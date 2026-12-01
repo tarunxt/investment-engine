@@ -236,7 +236,7 @@ const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${dec
 
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
   sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false },
-  rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus } = {}) {
+  rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus, waitForCard, onStage4 } = {}) {
   const created = [];
   const bottomStarts = [];
   const alerts = [];
@@ -282,13 +282,23 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     },
     queueAutoRebalanceCompletionEmail: async () => {},
   };
-  const publications=[], results=[], cards=["rebalance","technical","threats","pairwise"];
+  const publications=[], results=[], stage4Updates=[], cards=["rebalance","technical","threats","pairwise"];
   const api={
     publish:async data=>{publications.push(data);await onPublish?.(data);return {id:77};},
-    read:async id=>({id,attempts:[],finals:[],manifest:{stocks:[{}]}}),
+    read:async id=>({id,attempts:[],finals:[],manifest:{sequence:100,stocks:[{}]}}),
     start:async(id,card,body)=>{created.push({revision:id,stage:card,...body});if(failCard===card)throw Error("offline fixture failure");return {id:created.length,run_id:created.length};},
-    result:async id=>({id,status:"completed",scored:1}),savedPolicy:async()=>null,
-    finalize:async (id,seq,outputs)=>{results.push(outputs);return {id:5,rows:[],schema:"independent-scorecards-v1"};},
+    result:async id=>{
+      await waitForCard?.(created[id-1]?.stage);
+      return {id,status:"completed",scored:1,rows:[{listing:"NASDAQ:TEST",score:70,coverage:"Complete"}]};
+    },
+    savedPolicy:async()=>null,
+    finalize:async (id,seq,outputs,_policy,_includeRecoveries,pending)=>{
+      results.push(outputs);
+      const update={outputs,pending};
+      stage4Updates.push(update);
+      onStage4?.(update);
+      return {id:results.length,rows:[],schema:"independent-scorecards-v1",attempts:outputs};
+    },
   };
   const bindings = {
     indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
@@ -300,6 +310,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
       bottomStarts.push({broker,revision,card,sequence,version});return {id:81,run_id:null};
     }}),
     additionalBoardCards:()=>bottom ? [{id:"bottom",name:"Bottom Fishing Scorecard"}] : [],
+    cardLabel:(_board,card)=>card,
     boardWeights:board=>board.weights, workflowControlKey:()=>"fixture", localStorage:{getItem:()=>null},customSelection:[],
     excludedExtras:{indmoneyUs:[...(stages.includes("swing")?[]:["merge"]),...(skipBottom?["card/bottom"]:[])]},
     cards,isCard:key=>cards.includes(key),scorecardApi:()=>api,migratedPolicy:()=>({}),cardPolicies:{},sourceSelections:{indmoneyUs:revision},setSourceSelections:noop,isUsableStageJob,
@@ -351,7 +362,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests };
+  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests };
 }
 
 test('invalid saved INDmoney snapshot fails sync before any paid stage is queued', async () => {
@@ -378,7 +389,7 @@ for (const screenStatus of ["completed", "failed"]) {
     assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"]}}]);
     assert.equal(result.publications[0].workflow_screen_batch, true);
     assert.deepEqual(result.publications[0].swing_job_ids.sort(), [501, 502, 503]);
-    assert.equal(result.results.length, 1);
+    assert.equal(Object.keys(result.results.at(-1)).length, 4);
   });
 }
 
@@ -387,10 +398,10 @@ test('INDmoney launches the selected Bottom Fishing scorecard against the same S
   assert.deepEqual(run.errors, []);
   assert.equal(run.publications[0].workflow_screen_batch, true);
   assert.deepEqual(run.bottomStarts, [{broker:"indmoney_us",revision:77,card:"bottom",sequence:100,version:8}]);
-  assert.equal(run.results[0].bottom, 81);
+  assert.equal(run.results.at(-1).bottom, 81);
   const unchecked = await executeWorkflow({bottom:true,skipBottom:true});
   assert.deepEqual(unchecked.bottomStarts, []);
-  assert.equal(unchecked.results[0].bottom, undefined);
+  assert.equal(unchecked.results.at(-1).bottom, undefined);
 });
 
 test('a partial Swing run publishes only eligible saved results even when a failed sibling retains diagnostic text', async () => {
@@ -403,7 +414,7 @@ test('a partial Swing run publishes only eligible saved results even when a fail
   const r = await executeWorkflow({ swingResult: swing, selected: { rebalance: new Set(['run:50:job:502', 'run:51:job:503']) } });
   assert.deepEqual(r.errors, []);
   assert.deepEqual(r.publications[0].swing_job_ids.sort(), [501, 503]);
-  assert.equal(r.results.length, 1);
+  assert.equal(Object.keys(r.results.at(-1)).length, 4);
   assert.deepEqual(swing, before);
 });
 
@@ -432,8 +443,32 @@ test('a rejected Stage 2 publication stops all four scorecards',async()=>{
 
 test('failure of one card preserves the other three outputs for provisional calculation',async()=>{
   const r=await executeWorkflow({failCard:"threats"});
-  assert.deepEqual(Object.keys(r.results[0]).sort(),["pairwise","rebalance","technical"]);
+  assert.deepEqual(Object.keys(r.results.at(-1)).sort(),["pairwise","rebalance","technical"]);
   assert.equal(r.errors[0].stage,"threats");
+});
+
+test("Stage 4 publishes Technical while the remaining scorecards are still processing", async () => {
+  let release;
+  const otherCards = new Promise(resolve => { release = resolve; });
+  let received;
+  const firstPublication = new Promise(resolve => { received = resolve; });
+  const workflow = executeWorkflow({
+    waitForCard: card => card === "technical" ? undefined : otherCards,
+    onStage4: received,
+  });
+  const first = await Promise.race([
+    firstPublication,
+    workflow.then(() => { throw Error("Workflow ended without an intermediate publication"); }),
+  ]);
+  try {
+    assert.deepEqual(Object.keys(first.outputs), ["technical"]);
+    assert.deepEqual([...first.pending].sort(), ["pairwise", "rebalance", "threats"]);
+  } finally {
+    release();
+  }
+  const result = await workflow;
+  assert.deepEqual(Object.keys(result.results.at(-1)).sort(), ["pairwise","rebalance","technical","threats"]);
+  assert.deepEqual(result.stage4Updates.at(-1).pending, []);
 });
 
 test('manual rebalance shows actionable validation errors and blocks submit without breaking valid controls', () => {
