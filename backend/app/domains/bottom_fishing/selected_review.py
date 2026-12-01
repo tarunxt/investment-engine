@@ -10,6 +10,7 @@ from . import market, score_inputs, store
 from .actionables import summarize
 from .cloud_score import finish_screen
 from .cloud_screen import query_matches
+from .query_coverage import resumable_report
 from .engine import paper_cycle, roll, size_entries
 from .review import ManualReviewQuoteGuard, candle_cutoff, sync_kite_portfolio
 from .worker import collect_evidence, prepared_market
@@ -47,7 +48,10 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                 if settings.get("screen_query"):
                     async with sessions() as db:
                         _, export = await store.closing_input(db, owner, settings, stamp, calendar)
-                    report, instruments, guard = await query_matches(client, cache, owner, {**settings, "closing_export":export}, stamp, calendar)
+                        screen_settings = {**settings, "closing_export": export}
+                        prior = await store.screen_progress(db, owner, screen_settings, stamp)
+                    report, instruments, guard = await query_matches(client, cache, owner, screen_settings, stamp, calendar,
+                                                                     resumable_report(prior, screen_settings, stamp))
                     screen = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, screen_only=True)
                 else:
                     levels, benchmark, coverage = await prepared_market(client,cache,stamp,settings.get("discovery"))

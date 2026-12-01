@@ -2,8 +2,9 @@
 import asyncio
 import json
 import math
+import re
 from datetime import datetime
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 from lxml import html
@@ -11,6 +12,47 @@ from .score_financials import score_financials
 from . import screen_ratios
 from .column_facts import statement_columns
 from app.domains.scorecards.research import INDIA, download
+from app.domains.zerodha.upstox_quote_guard import retry_after_seconds
+
+COOLDOWN = "bottom:screener-in:cooldown:v1"
+REQUEST_SLOT = "bottom:screener-in:request-slot:v1"
+CONSOLIDATED_PATH = re.compile(r"/company/[A-Za-z0-9%&._-]+/consolidated/?")
+
+
+class IssuerRateLimited(httpx.HTTPError):
+    pass
+
+
+class IssuerRedirect(ValueError):
+    pass
+
+
+async def download_issuer(client, cache, url):
+    for hop in range(3):
+        # Use one request cadence across screeners, scorecards and display workers.
+        while True:
+            if await cache.exists(COOLDOWN):
+                raise IssuerRateLimited("Screener.in provider rate limit. Issuer requests are on cooldown.")
+            if await cache.set(REQUEST_SLOT, "1", nx=True, ex=1):
+                break
+            await asyncio.sleep(0.25)
+        try:
+            return await download(client, url, follow_redirects=False), url
+        except httpx.HTTPStatusError as exc:
+            response = exc.response
+            if response.status_code == 429:
+                seconds = retry_after_seconds(response.headers.get("Retry-After") or "300")
+                if not await cache.set(COOLDOWN, "1", nx=True, ex=seconds):
+                    await cache.expire(COOLDOWN, seconds, gt=True)
+                raise IssuerRateLimited("Screener.in provider rate limit. Issuer requests are on cooldown.") from exc
+            location = response.headers.get("Location")
+            if response.status_code not in (301, 302, 303, 307, 308) or not location:
+                raise
+            target = urlsplit(urljoin(url, location))
+            if (hop == 2 or target.scheme != "https" or target.netloc != "www.screener.in"
+                    or target.query or target.fragment or not CONSOLIDATED_PATH.fullmatch(target.path)):
+                raise IssuerRedirect("Screener.in redirected away from a consolidated company page.") from exc
+            url = target.geturl()
 
 
 def verify_issuer(root, symbol):
@@ -100,8 +142,7 @@ async def issuer(client, cache, listing):
     raw = await cache.get(key)
     if raw:
         return json.loads(raw)
-    url = issuer_url(listing)
-    page = await download(client,url)
+    page, url = await download_issuer(client, cache, issuer_url(listing))
     root = html.fromstring(page)
     verify_issuer(root,symbol)
     fields = issuer_fields(root)
@@ -138,6 +179,9 @@ async def facts(client, cache, listing):
             reason = f"Source returned HTTP {status}"
             if status not in (502, 503, 504):
                 break
+        except IssuerRateLimited as exc:
+            reason = str(exc)
+            break
         except (ValueError, KeyError, IndexError) as exc:
             reason = str(exc) or type(exc).__name__
             break

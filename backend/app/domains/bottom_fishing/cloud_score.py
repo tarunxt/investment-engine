@@ -29,12 +29,13 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
                            and instruments.get(k) == "NSE_EQ|" + v["isin"]}
     levels, benchmark, series = {}, None, {}
     coverage = {"universe": 0, "covered": 0}
+    errors = [report["error"]] if report.get("error") else []
     if rows:
         try:
             async with asyncio.timeout(65):
                 levels, benchmark, coverage = await market.daily(client, cache, stamp, list(rows.values()), discovery=rules.model_dump())
         except (httpx.HTTPError, ValueError, KeyError, TimeoutError) as exc:
-            report["error"] = f"Daily history unavailable ({type(exc).__name__})."
+            errors.append(f"Daily history unavailable ({type(exc).__name__}).")
 
     # The configurable universe filter may be optional, but an issuer mismatch never is.
     for key in list(state["setups"]):
@@ -72,7 +73,7 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         async with asyncio.timeout(25):
             await asyncio.gather(*(get_bars(k) for k in prioritized))
     except TimeoutError:
-        report["error"] = "Some discovery candles were unavailable before the deadline."
+        errors.append("Some discovery candles were unavailable before the deadline.")
 
     retry = [k for k in prioritized if k not in series and (k in levels or k in state["setups"])]
     if retry:
@@ -87,6 +88,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         row["qualified"] = passed(row, rules.minimum)
     report["minimum"] = rules.minimum
     report["discovery_undecided"] = sum(undecided(row, rules.minimum) for row in report["rows"] if row.get("identity_matches") is not False)
+    if errors:
+        report["error"] = " ".join(errors)
     screen_partial = not report["complete"] or bool(report["discovery_undecided"]) or bool(report.get("error"))
     if screen_only:
         status = "partial" if screen_partial else "completed"

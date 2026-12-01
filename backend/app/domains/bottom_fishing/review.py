@@ -86,6 +86,8 @@ async def review_cloud_score(sessions, owner, version, settings, client, cache, 
         _, review = await store.latest(db, owner, store.REVIEW, {})
         _, names = await store.latest(db, owner, columns.PREF, columns.DEFAULT)
         export_id, export = await store.closing_input(db, owner, settings, stamp, calendar)
+        screen_settings = {**settings, "column_names": names, "closing_export": export}
+        progress = await store.screen_progress(db, owner, screen_settings, stamp)
     fingerprint = (settings.get("score_inputs") or {}).get("fingerprint")
     prior = latest.get("state", {}) if latest.get("version") == version else {}
     matching = [item["state"] for item in (latest, review) if item and item.get("version") == version
@@ -100,7 +102,7 @@ async def review_cloud_score(sessions, owner, version, settings, client, cache, 
     spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
     if not prior and portfolio.get("screen_query") == spec:
         prior = portfolio
-    return await scan(client, cache, owner, {**settings, "column_names": names, "closing_export": export}, stamp, calendar, prior, background_display=True)
+    return await scan(client, cache, owner, screen_settings, stamp, calendar, prior, background_display=True, progress=progress)
 
 
 async def review_screen(client, cache, owner, settings, stamp, calendar, state, report):

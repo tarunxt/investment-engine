@@ -10,6 +10,17 @@ LABELS = {code: label for label, code in FIELDS.items()}
 LABELS["quarter"] = "Latest reported quarter"
 
 
+def resumable_report(state, settings, stamp):
+    state = state or {}
+    spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
+    report = state.get("original_results") or {}
+    if (state.get("market_as_of") == stamp.isoformat() and state.get("screen_query") == spec
+            and report.get("source") == "Cred-X cloud"
+            and (settings.get("closing_export") or not report.get("closing_export"))):
+        return report
+    return None
+
+
 def workset(stocks, master, prior):
     saved = prior.get("pending_inputs")
     pending = dict(saved or {})

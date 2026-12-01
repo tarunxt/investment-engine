@@ -14,7 +14,7 @@ from app.domains.auth.sidebar_visibility import OWNER_EMAIL
 from app.infrastructure.database.session import get_async_db
 from .actionables import saved_summary
 from .strategy import WEIGHTS
-from . import closing_export, columns
+from . import closing_export, columns, query_coverage
 from .discovery import Discovery
 from .query import FIELDS, compile_query
 
@@ -237,6 +237,28 @@ async def closing_input(db, owner, settings, stamp, calendar):
         if closing_export.same_query(export, settings):
             return key, export
     return 0, None
+
+
+async def screen_progress(db, owner, settings, stamp):
+    from app.domains.scorecards.screener_runs import FINISHED
+
+    candidates = []
+    for action in (STAGE_OUTPUT + "screen", REVIEW, LIVE):
+        _, output = await latest(db, owner, action, {})
+        candidates.append(output.get("state"))
+    workflow = await db.scalars(select(ActivityLog.details).where(
+        ActivityLog.user_id == owner, ActivityLog.action == FINISHED, ActivityLog.resource_type == "bottom",
+    ).order_by(ActivityLog.id.desc()).limit(4))
+    for raw in workflow:
+        run = json.loads(raw)
+        if progress := run.get("screen_progress"):
+            candidates.append(dict(market_as_of=run["market_as_of"], screen_query=progress["screen_query"],
+                                   original_results={**run["report"], **progress["receipt"]}))
+    matching = [(state, report) for state in candidates
+                if (report := query_coverage.resumable_report(state, settings, stamp)) is not None]
+    if matching:
+        return max(matching, key=lambda pair: (-pair[1].get("unknown", float("inf")), pair[1].get("at", "")))[0]
+    return None
 
 
 @router.post("/screen/closing-export")

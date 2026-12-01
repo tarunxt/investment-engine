@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.domains.bottom_fishing import cloud_screen, discovery, display_worker, query_evidence, store
+from app.domains.bottom_fishing import cloud_screen, discovery, display_worker, issuer, query_evidence, store
 
 
 @pytest.mark.asyncio
@@ -105,3 +105,68 @@ async def test_cold_issuer_budget_goes_to_quoted_listing_and_records_provider_er
     assert report["unknown"] == 2 and not report["complete"]
     assert "HTTP 503 (1)" in report["error"]
     assert cache.set.await_args.kwargs["ex"] == 300
+
+
+@pytest.mark.asyncio
+async def test_issuer_throttle_is_shared_and_honors_retry_after():
+    import httpx
+    from fakeredis.aioredis import FakeRedis
+
+    sent = []
+    def send(request):
+        sent.append(request.url)
+        return httpx.Response(429, headers={"Retry-After": "480"})
+
+    async with FakeRedis(decode_responses=True) as cache, httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+        for listing in ("NSE:ONE", "BSE:123456"):
+            with pytest.raises(issuer.IssuerRateLimited, match="provider rate limit"):
+                await issuer.issuer(client, cache, listing)
+        assert 470 <= await cache.ttl(issuer.COOLDOWN) <= 480
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location", ["/company/NEW/consolidated/", "/company/ONE/", "https://other.test/company/ONE/consolidated/"])
+async def test_issuer_redirects_require_same_host_and_consolidated_basis(location):
+    import httpx
+    from fakeredis.aioredis import FakeRedis
+
+    sent = []
+    def send(request):
+        sent.append(str(request.url))
+        if len(sent) == 1:
+            return httpx.Response(301, headers={"Location": location})
+        return httpx.Response(200, text="<a href='/company/ONE/'>ONE</a>")
+
+    async with FakeRedis(decode_responses=True) as cache, httpx.AsyncClient(
+            transport=httpx.MockTransport(send), follow_redirects=True) as client:
+        if location == "/company/NEW/consolidated/":
+            _, facts = await issuer.issuer(client, cache, "NSE:ONE")
+            assert facts["source"] == "https://www.screener.in" + location
+            assert len(sent) == 2
+        else:
+            with pytest.raises(issuer.IssuerRedirect, match="consolidated"):
+                await issuer.issuer(client, cache, "NSE:ONE")
+            assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_throttled_scan_keeps_known_matches_without_blasting_pending_issuers(monkeypatch):
+    stamp = datetime.now(cloud_screen.INDIA).replace(second=0, microsecond=0)
+    isins = ["INE179A01014", "INE121A01024", "INE121B01024"]
+    master = {f"NSE:{key}": dict(isin=isin, series="EQ", name=key) for key, isin in zip("ABC", isins)}
+    monkeypatch.setattr(cloud_screen, "technical_instruments", AsyncMock(return_value=master))
+    monkeypatch.setattr(cloud_screen, "quotes", AsyncMock(return_value={f"NSE_EQ|{i}": {"price": 20} for i in isins}))
+    request = AsyncMock(side_effect=issuer.IssuerRateLimited("Screener.in provider rate limit"))
+    monkeypatch.setattr(cloud_screen, "issuer", request)
+    cache = AsyncMock()
+    cache.mget.return_value = [None, None]
+    settings = store.Settings(screen_query="Current price > 10 AND Market Capitalization > 100").model_dump()
+    prior = dict(rows=[dict(exchange="NSE", symbol="A", isin=isins[0])], universe_size=3, pending_inputs={
+        key: dict(isin=master[key]["isin"], missing=["Market Capitalization"]) for key in ("NSE:B", "NSE:C")})
+    report, *_ = await cloud_screen.query_matches(None, cache, 1, settings, stamp,
+                                                   {(stamp.date() - timedelta(days=1)).isoformat(): ""}, prior)
+    assert [row["symbol"] for row in report["rows"]] == ["A"] and report["unknown"] == 2
+    assert "provider rate limit" in report["error"]
+    request.assert_awaited_once()
+    cache.set.assert_not_awaited()
