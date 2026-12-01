@@ -6,7 +6,7 @@ import os
 from urllib.parse import urlencode
 
 from app.domains.zerodha.upstox_quote_guard import QuoteGuard
-from app.domains.zerodha.upstox_quotes import configured_for
+from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
 from .research import INDIA, bar, download
 from .technical_sources import ERRORS, archive_url, extract_archive
 
@@ -56,7 +56,7 @@ async def recover_closes(client, cache, manifest, username, history, master, *, 
     await asyncio.gather(*(exchange(venue, wanted) for venue, wanted in missing.items()))
 
     instruments = {venue + "_EQ|" + isin: key for venue, wanted in missing.items() for key, isin in wanted.items()}
-    if not instruments or cache is None or not configured_for(manifest["owner_id"], username):
+    if not instruments or cache is None or not equity_analysis_configured_for(manifest["owner_id"], username):
         return
     owner = os.getenv("UPSTOX_LTP_OWNER_USER_ID") or manifest["owner_id"]
     guard = QuoteGuard(cache, owner, "rebalance-close", instruments)

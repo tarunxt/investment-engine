@@ -268,8 +268,8 @@ async def collect(manifest, card, *, username=None):
         except TimeoutError:
             notices.append("Research time limit reached")
         if manifest["market"] == "india":
-            from app.domains.zerodha.upstox_quotes import configured_for
-            if configured_for(manifest["owner_id"], username):
+            from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
+            if equity_analysis_configured_for(manifest["owner_id"], username):
                 try:
                     await asyncio.wait_for(supplement_indian_bars(client, result, cutoff, notices, manifest["owner_id"], sessions=60) if extended else supplement_indian_bars(client, result, cutoff, notices, manifest["owner_id"]), timeout=17)
                 except (TimeoutError, httpx.HTTPError, ValueError, OSError, KeyError, EOFError, RuntimeError, RedisError):

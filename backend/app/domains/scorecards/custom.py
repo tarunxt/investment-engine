@@ -19,7 +19,7 @@ from .scoring import number
 class Launch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sequence: int = Field(gt=0)
-    board_version: int = Field(gt=0)
+    board_version: int = Field(ge=0)
 
 
 def make_prompt(revision, definition, keys):

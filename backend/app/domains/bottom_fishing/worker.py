@@ -26,7 +26,7 @@ async def save(sessions, owner, version, previous, state):
     async with sessions() as db:
         await store.lock(db,owner)
         current,_ = await store.latest(db,owner,store.CYCLE,{})
-        settings,_ = await store.latest(db,owner,store.CONFIG,{})
+        settings,_ = await store.read_settings(db, owner)
         if (current,settings)!=(previous,version):
             return None
         row = store.append(db,owner,store.CYCLE,state)
@@ -273,7 +273,7 @@ async def monitor(sessions, owner):
         user = await db.get(User,owner)
         if not user or not configured_for(owner,user.username):
             return
-        version,_ = await store.latest(db,owner,store.CONFIG,{})
+        version,_ = await store.read_settings(db, owner)
         prior,state = await store.latest(db,owner,store.CYCLE,{})
     async with redis_client() as cache:
         positions = state.get("positions",{})

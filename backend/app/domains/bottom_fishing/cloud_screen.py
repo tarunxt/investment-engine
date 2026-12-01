@@ -307,15 +307,13 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
 
 
 async def refresh(sessions,owner):
-    from .store import CONFIG, latest
+    from .store import latest
     async with sessions() as db:
         username = await db.scalar(select(User.username).where(User.id==owner))
         if not configured_for(owner,username):
             return
-        version,settings = await latest(db,owner,CONFIG,{})
+        version,settings = await store.read_settings(db, owner)
         previous_id, previous = await latest(db,owner,LIVE,{})
-        if not settings.get("screen_query","").strip():
-            return
         column_version, display_names = await latest(db,owner,columns.PREF,columns.DEFAULT)
         inputs = await score_inputs.plan(db, owner, settings)
         fingerprint = inputs["fingerprint"] if inputs else ""
@@ -370,7 +368,7 @@ async def refresh(sessions,owner):
                 state.update(status="failed",error=f"Cloud refresh failed ({type(exc).__name__}).")
             async with sessions() as db:
                 await store.lock(db,owner)
-                current,_ = await latest(db,owner,CONFIG,{})
+                current,_ = await store.read_settings(db, owner)
                 current_columns, _ = await latest(db,owner,columns.PREF,columns.DEFAULT)
                 if current != version or current_columns != column_version:
                     return

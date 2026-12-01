@@ -44,6 +44,13 @@ def configured_for(user_id, username=None):
             and ((bool(owner_id) and str(user_id) == owner_id) or username_allowed))
 
 
+def equity_analysis_configured_for(user_id, username=None):
+    """Built-in equity research can use the service's shared, rate-limited market data."""
+    return configured_for(user_id, username) or bool(
+        os.getenv("UPSTOX_LTP_OWNER_USER_ID", "").strip() and os.getenv("UPSTOX_ANALYTICS_TOKEN")
+    )
+
+
 def instrument_map(rows):
     candidates = {}
     for row in rows:

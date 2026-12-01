@@ -167,7 +167,7 @@ async def resolve_history(cache, key, fetch, names, listed_on, day):
 async def fill(sessions, owner):
     from . import store
     async with sessions() as db:
-        version, _ = await store.latest(db, owner, store.CONFIG, {})
+        version, _ = await store.read_settings(db, owner)
         _, names = await store.latest(db, owner, columns.PREF, columns.DEFAULT)
         _, live = await store.latest(db, owner, store.LIVE, {})
         _, review = await store.latest(db, owner, store.REVIEW, {})

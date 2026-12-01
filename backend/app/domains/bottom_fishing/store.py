@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, func
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog, User
+from app.domains.auth.sidebar_visibility import OWNER_EMAIL
 from app.infrastructure.database.session import get_async_db
 from .actionables import saved_summary
 from .strategy import WEIGHTS
@@ -20,6 +21,8 @@ from .query import FIELDS, compile_query
 MANUAL = "bottom_fishing.manual.v1"
 REVIEW = "bottom_fishing.review.v1"
 CONFIG = "bottom_fishing.settings.v1"
+SCREEN_FIELDS = ("screen_query", "latest_results", "discovery")
+DEFAULT_SCREEN_QUERY = "Current price > 0"
 CYCLE = "bottom_fishing.paper.v1"
 LIVE = "bottom_fishing.cloud_screen.v1"
 router = APIRouter(prefix="/runs/scorecards/india/bottom-fishing", tags=["scorecards"])
@@ -78,6 +81,26 @@ async def latest(db, owner, action, default):
     return (row.id,json.loads(row.details)) if row else (0,default)
 
 
+async def read_settings(db, owner):
+    version, saved = await latest(db, owner, CONFIG, {})
+    if saved.get("screen_query", "").strip():
+        return version, Settings.model_validate(saved).model_dump()
+
+    # The owner supplies the public screener preset. Project only its screen
+    # inputs, keeping score weights, paper capital and run data account-owned.
+    preset = (await db.execute(select(ActivityLog.id, ActivityLog.details)
+        .join(User, User.id == ActivityLog.user_id)
+        .where(User.email == OWNER_EMAIL, ActivityLog.action == CONFIG)
+        .order_by(ActivityLog.id.desc()).limit(1))).first()
+    shared = Settings.model_validate(json.loads(preset.details)).model_dump() if preset else {}
+    if shared.get("screen_query", "").strip():
+        saved.update({name: shared[name] for name in SCREEN_FIELDS})
+        version = max(version, preset.id)
+    else:
+        saved.update(screen_query=DEFAULT_SCREEN_QUERY, latest_results=False)
+    return version, Settings.model_validate(saved).model_dump()
+
+
 async def lock(db, owner):
     await db.scalar(select(User.id).where(User.id==owner).with_for_update())
 
@@ -117,7 +140,7 @@ async def restore_review_details(db, owner, review):
 
 
 async def snapshot(db, owner, *, include_review=True):
-    version, settings = await latest(db,owner,CONFIG,Settings().model_dump())
+    version, settings = await read_settings(db, owner)
     _, state = await latest(db,owner,CYCLE,{})
     manual_id, manual = await latest(db,owner,MANUAL,{})
     review_id, review = await latest(db,owner,REVIEW,None) if include_review else (0,None)
@@ -156,20 +179,20 @@ async def snapshot(db, owner, *, include_review=True):
                     logging.getLogger(__name__).exception("Screen display cache unavailable")
     session = ((live or review or {}).get("state",{}).get("market_as_of") or "")[:10]
     _, imported = await latest(db,owner,columns.IMPORT+session,{}) if session else (0,{})
-    return dict(stage_outputs=stage_outputs, columns=dict(version=column_version,names=names,session=session,imported=imported), live=live, review=review, version=version, settings=Settings.model_validate(settings).model_dump(),
+    return dict(stage_outputs=stage_outputs, columns=dict(version=column_version,names=names,session=session,imported=imported), live=live, review=review, version=version, settings=settings,
                 query_fields=list(FIELDS), state=state, mode="paper", formula_version=1,
                 manual=public_request(manual_id, manual) if manual_id else None)
 
 
 @router.post("/run", status_code=202)
 async def request_run(request: Request, db=Depends(get_async_db), user=Depends(get_current_user), body: RunInputs | None = None):
-    from app.domains.zerodha.upstox_quotes import configured_for
+    from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
     selected = [stage for stage in STAGES if not body or body.stages is None or stage in body.stages]
-    if any(stage in selected for stage in ("screen","score")) and not configured_for(user.id,user.username):
+    if any(stage in selected for stage in ("screen","score")) and not equity_analysis_configured_for(user.id,user.username):
         raise HTTPException(409,"Market data is unavailable for this account.")
     await lock(db,user.id)
     request_id, manual = await latest(db,user.id,MANUAL,{})
-    version, settings = await latest(db,user.id,CONFIG,Settings().model_dump())
+    version, settings = await read_settings(db, user.id)
     active = manual.get("status") in {"queued","running"}
     if active and selected != manual.get("stages", list(STAGES)):
         raise HTTPException(409, "A review with a different tile selection is already running.")
@@ -189,7 +212,7 @@ async def request_run(request: Request, db=Depends(get_async_db), user=Depends(g
             raise HTTPException(422, "The pasted results must match the saved query, quarter option and full result count.")
     if not active:
         manual = dict(status="queued", stages=selected, last_run_at=manual.get("last_run_at", {}), requested_at=datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
-                      version=version, settings=Settings.model_validate(settings).model_dump())
+                      version=version, settings=settings)
         if capture:
             manual["original_results"] = dict(at=manual["requested_at"], source="Pasted Screener results",
                                                rows=[r.model_dump() for r in capture.rows], total=capture.total, complete=True)
@@ -223,7 +246,7 @@ async def import_closing_export(body: closing_export.Import, db=Depends(get_asyn
     except (ValueError, csv.Error) as exc:
         raise HTTPException(422, str(exc)) from exc
     await lock(db, user.id)
-    version, settings = await latest(db, user.id, CONFIG, {})
+    version, settings = await read_settings(db, user.id)
     if version != body.version or not closing_export.same_query(evidence, settings):
         raise HTTPException(409, "The source query and quarter setting must match the current saved screen.")
     _, live = await latest(db, user.id, LIVE, {})
@@ -285,7 +308,7 @@ async def change(body:Change, db=Depends(get_async_db), user=Depends(get_current
     if body.version!=current["version"]:
         raise HTTPException(409,"Settings changed. Reload before saving.")
     updated = body.model_dump(exclude={"version"})
-    for name in ("screen_query", "latest_results", "discovery"):
+    for name in SCREEN_FIELDS:
         if name not in body.model_fields_set:
             updated[name] = current["settings"][name]
     try:
