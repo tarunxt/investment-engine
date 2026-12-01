@@ -3,7 +3,7 @@ from sqlalchemy import cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 
 from app.domains.scorecards import board, investor_profiles, storage
-from app.domains.scorecards.final import score_listing
+from app.domains.scorecards.final import redistributed_card_weights, score_listing
 from app.domains.scorecards.scoring import ACTION_SCORES, R_WEIGHTS, T_WEIGHTS, favorable, number, weighted
 
 Stage = storage.Stage
@@ -58,6 +58,10 @@ def replay(rows, current, workflow, revision, pins, inputs, recorded_policy=None
         if saved and not current["factors"].get(card):
             outputs[card] = {"rows": saved}
     tables = {card: {r["listing"]: r for r in output["rows"]} for card, output in outputs.items()}
+    if (recorded_policy or {}).get("redistribute_unavailable"):
+        # Single-listing lookups project only that row; the pinned card keys
+        # represent run-wide availability independently of this listing.
+        current = {**current, "weights": redistributed_card_weights(current["weights"], outputs)}
     return [dict(listing=r["listing"], **score_listing(r["listing"], portfolio, tables, outputs, current)[0])
             for r in rows or [] if isinstance(r, dict) and isinstance(r.get("listing"), str)]
 

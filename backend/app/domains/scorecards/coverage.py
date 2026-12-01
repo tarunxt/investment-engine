@@ -86,7 +86,7 @@ async def available(db, owner, portfolio, sequence):
     if not rev:
         return {"revision_id":None,"cards":{}}
     data = Stage.summary_json
-    final = (await db.execute(scoped(Stage.id,data["result"]["attempts"]).where(storage.of_kind("final",rev))
+    final = (await db.execute(scoped(Stage.id,data["result"]["attempts"],data["result"]["pending_cards"]).where(storage.of_kind("final",rev))
                              .order_by(Stage.id.desc()).limit(1))).first()
     rows_expr = data["result"]["rows"]
     postgres = db.get_bind().dialect.name=="postgresql"
@@ -181,6 +181,8 @@ async def available(db, owner, portfolio, sequence):
     if rebalance:
         cards["rebalance"]=rebalance
     if final_summary:
+        if final and final[0] == final_summary["id"] and final[2]:
+            final_summary["pending_cards"] = final[2]
         if pair and final and final[0]==final_summary["id"] and (used:=(final[1] or {}).get("pairwise")):
             used_counts=await db.scalar(scoped(data["result"]["pair_counts"]).where(Stage.id==used,storage.of_kind("attempt",rev)))
             if used_counts:

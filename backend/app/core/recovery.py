@@ -239,6 +239,8 @@ def recovery_http_allowed(method, path):
             return True
         if re.fullmatch(r"/runs/scorecards/india/workflows/[1-9][0-9]*/prepare-swing-source", path):
             return True
+        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/workflows/[1-9][0-9]*/publish-saved-actionables", path):
+            return True
         if re.fullmatch(r"/runs/scorecards/india/attempts/[1-9][0-9]*/repair-(?:pair|threat)-evidence", path):
             return True
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/attempts/[1-9][0-9]*/recover", path):

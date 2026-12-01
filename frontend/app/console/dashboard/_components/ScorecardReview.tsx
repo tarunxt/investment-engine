@@ -24,8 +24,8 @@ const input="rounded-md border border-slate-300 bg-white p-2 text-sm";
 const factors:Record<CardKey,string[]>={rebalance:["cruxx","technical-short","technical-medium","technical-long","fundamentals-short","fundamentals-medium-long","action"],technical:["candles","premarket","setup"],threats:["Geopolitics/trade","Global financial conditions","Domestic economy","Domestic policy","Sector/technology","Company/governance","Physical/operational","Liquidity/positioning"],pairwise:["pairwise"]};
 const fmt=(n:number|null|undefined)=>n==null?"—":Number(n.toFixed(2)).toString();
 
-export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttempt,fallbackPolicy,previousFormula,onRevision,onPolicy,onClose}:{
-  portfolio:"zerodha"|"indmoneyUs";stage:CardKey|"source"|"actionables";revisionId?:number;initialAttempt?:number;fallbackPolicy:CardPolicy;previousFormula:ScoreMatrixFormulaConfig;
+export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttempt,workflowSequence,fallbackPolicy,previousFormula,onRevision,onPolicy,onClose}:{
+  portfolio:"zerodha"|"indmoneyUs";stage:CardKey|"source"|"actionables";revisionId?:number;initialAttempt?:number;workflowSequence?:number;fallbackPolicy:CardPolicy;previousFormula:ScoreMatrixFormulaConfig;
   onRevision:(id:number)=>void;onPolicy:(p:CardPolicy)=>void;onClose:()=>void;
 }) {
   const [pairMode,setPairMode]=useState<"full"|"balanced">("balanced");
@@ -39,6 +39,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const [stage,setStage]=useState(initial),[revs,setRevs]=useState<SourceRevision[]>([]),[id,setId]=useState(revisionId??0);
   const [detail,setDetail]=useState<SourceDetail|null>(null),[version,setVersion]=useState(0),[attempt,setAttempt]=useState(0);
   const [result,setResult]=useState<CardResult|null>(null),[final,setFinal]=useState<CardFinal|null>(null),[finalId,setFinalId]=useState(0);
+  const [followLatest,setFollowLatest]=useState(workflowSequence !== undefined);
   const [comparison,setComparison]=useState<Record<string,unknown>[]>([]);
   const [chosen,setChosen]=useState<Record<string,number|undefined>>({});
   const [board,setBoard]=useState<Board|null>(null);
@@ -71,14 +72,40 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     setId(prev=>prev||values[0]?.[0]?.id||0);
   })().catch(e=>active&&setError(String(e)));return()=>{active=false;};},[api,client,version,broker]);
   useEffect(()=>{if(!id)return;let active=true;setDetail(null);setPrompt("");setResult(null);
-    void api.read(id).then(d=>{if(active){setDetail(d);setChosen(Object.fromEntries([...d.attempts].reverse().map(a=>[a.card,a.id])));setAttempt(card?(d.attempts.find(a=>a.id===selectedOutput.current&&a.card===card)??d.attempts.find(a=>a.card===card))?.id??0:0);selectedOutput.current=null;setFinalId(d.finals[0]?.id??0);}}).catch(e=>active&&setError(String(e)));
+    void api.read(id).then(d=>{if(active){setDetail(d);setChosen(Object.fromEntries([...d.attempts].reverse().filter(a=>a.terminal!==false).map(a=>[a.card,a.id])));setAttempt(card?(d.attempts.find(a=>a.id===selectedOutput.current&&a.card===card)??d.attempts.find(a=>a.card===card))?.id??0:0);selectedOutput.current=null;setFinalId(d.finals[0]?.id??0);}}).catch(e=>active&&setError(String(e)));
     return()=>{active=false;};},[api,id,card,version]);
   useEffect(()=>{setComparison([]);},[id,policy,chosen]);
   useEffect(()=>{if(!id||!card)return;let active=true;void api.prompt(id,card).then(x=>active&&setPrompt(x.prompt)).catch(e=>active&&setError(String(e)));return()=>{active=false;};},[api,id,card]);
   useEffect(()=>{if(!attempt){setResult(null);return;}let active=true;let timer:ReturnType<typeof setTimeout>;
     async function poll(){try{const r=await api.result(attempt);if(!active)return;setResult(r);if(r.status==="processing")timer=setTimeout(poll,3500);}catch(e){if(active)setError(String(e));}}
     void poll();return()=>{active=false;clearTimeout(timer);};},[api,attempt]);
-  useEffect(()=>{if(!finalId){setFinal(null);return;}let active=true;void api.final(finalId).then(f=>active&&setFinal(f)).catch(e=>active&&setError(String(e)));return()=>{active=false;};},[api,finalId]);
+  useEffect(()=>{if(followLatest)return;if(!finalId){setFinal(null);return;}let active=true;void api.final(finalId).then(f=>active&&setFinal(f)).catch(e=>active&&setError(String(e)));return()=>{active=false;};},[api,finalId,followLatest]);
+  useEffect(() => {
+    if (!followLatest || stage !== "actionables" || !workflowSequence) return;
+    let active = true;
+    let loading = false;
+    async function refresh() {
+      if (loading) return;
+      loading = true;
+      try {
+        const saved = await api.latestFinal(workflowSequence);
+        if (!active || !saved || saved.sequence !== workflowSequence || (revisionId && saved.revision_id !== revisionId)) return;
+        setFinal(current => current && current.sequence === workflowSequence && current.id >= saved.id ? current : saved);
+        setFinalId(current => Math.max(current, saved.id));
+      } catch (error) {
+        if (active) setError(error instanceof Error ? error.message : "Could not refresh Stage 4");
+      } finally { loading = false; }
+    }
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 5000);
+    const published = () => void refresh();
+    window.addEventListener("final-actionables-refresh", published);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("final-actionables-refresh", published);
+    };
+  },[api,followLatest,revisionId,stage,workflowSequence]);
   useEffect(()=>{if(stage!=="source")return;let active=true;void client.getRuns({limit:100,summary:true}).then(r=>active&&setSwings(r.items.filter(run=>{const i=getAnalysisRunIdentity(run);return i.stage==="swing"&&i.market===(broker==="india"?"india":"us");}))).catch(e=>active&&setError(String(e)));return()=>{active=false;};},[stage,client,broker]);
   const [rebalanceCheck,setRebalanceCheck]=useState<{revision:number;data:Awaited<ReturnType<typeof api.rebalanceReadiness>>}|null>(null);
   async function perform(action:()=>Promise<void>){if(requestGuard.current||!isCurrentWorkflowOwner(owner))return;requestGuard.current=true;setBusy(true);setError("");try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{requestGuard.current=false;setBusy(false);}}
@@ -123,7 +150,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     setDetail(updated);setFinal(next);setFinalId(next.id);setChosen(next.attempts);setPolicy(next.policy);
     window.dispatchEvent(new CustomEvent("final-actionables-refresh"));
   }
-  const sourceChanged=(n:number)=>{setId(n);onRevision(n);};
+  const sourceChanged=(n:number)=>{setFollowLatest(false);setId(n);onRevision(n);};
   const resultRows=(result?.rows??[]).map((r):Record<string,unknown>=>{
     const raw=Array.isArray(r.raw_rows)?r.raw_rows as Record<string,unknown>[]:[];
     const [exchange,symbol]=r.listing.split(":");
@@ -202,8 +229,14 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {comparison.length>0&&<details open><summary>Formula preview · same observed inputs</summary><Grid rows={comparison}/></details>}
       <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute())}>Recalculate and save</button>
       {final && broker==="india" && <button className={button} disabled={busy || !detail} onClick={()=>void perform(refreshSavedFinal)}>Update final #{final.id} from saved recoveries · ₹0</button>}
-      <select aria-label="Final revision" className={input} value={finalId} onChange={e=>setFinalId(Number(e.target.value))}><option value={0}>Select final</option>{detail?.finals.map(f=><option value={f.id} key={f.id}>Final #{f.id}</option>)}</select>
-      {final&&<>{cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}<p>Final #{final.id} · Stage 2 #{final.revision_id} · {Object.entries(final.policy.weights).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
+      <select aria-label="Final revision" className={input} value={followLatest ? "latest" : finalId} onChange={e=>{
+        setFollowLatest(e.target.value === "latest");
+        if (e.target.value !== "latest") setFinalId(Number(e.target.value));
+      }}>{workflowSequence && <option value="latest">Follow workflow #{workflowSequence}</option>}<option value={0}>Select final</option>{detail?.finals.map(f=><option value={f.id} key={f.id}>Final #{f.id}</option>)}</select>
+      {followLatest && !final && <p role="status">Waiting for this run’s first usable scorecard.</p>}
+      {final&&<>{!followLatest && cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}
+      {!!final.pending_cards?.length && <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>}
+      <p>Final #{final.id} · Stage 2 #{final.revision_id} · {Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
       <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason}))}/>
       <div className="flex gap-2">{cards.filter(c=>final.attempts[c]).map(c=><button className={button} key={c} onClick={()=>{selectedOutput.current=final.attempts[c]!;setStage(c);}}>{titles[c]} #{final.attempts[c]}</button>)}</div></>}
     </section>}
