@@ -1,7 +1,7 @@
 import io
 import json
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -80,3 +80,28 @@ async def test_history_retries_missing_dma_without_losing_volume():
     assert display_worker.history_too_short("DMA 200", "2026-11-01", day)
     assert not display_worker.history_too_short("DMA 200", None, day)
     await cache.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cold_issuer_budget_goes_to_quoted_listing_and_records_provider_error(monkeypatch):
+    import httpx
+
+    stamp = datetime.now(cloud_screen.INDIA).replace(second=0, microsecond=0)
+    master = {
+        "NSE:A": dict(isin="INE179A01014", series="EQ", name="A"),
+        "NSE:B": dict(isin="INE121A01024", series="EQ", name="B"),
+    }
+    monkeypatch.setattr(cloud_screen, "technical_instruments", AsyncMock(return_value=master))
+    monkeypatch.setattr(cloud_screen, "quotes", AsyncMock(return_value={"NSE_EQ|INE121A01024": {"price": 100}}))
+    monkeypatch.setattr(cloud_screen.query_coverage, "BATCH_SIZE", 1)
+    response = httpx.Response(503, request=httpx.Request("GET", "https://example.org"))
+    fetch = AsyncMock(side_effect=httpx.HTTPStatusError("unavailable", request=response.request, response=response))
+    monkeypatch.setattr(cloud_screen, "issuer", fetch)
+    cache = AsyncMock()
+    cache.mget.return_value = [None, None]
+    settings = store.Settings(screen_query="Current price > 10 AND Market Capitalization > 100").model_dump()
+    report, *_ = await cloud_screen.query_matches(None, cache, 1, settings, stamp, {(stamp.date() - timedelta(days=1)).isoformat(): ""})
+    fetch.assert_awaited_once_with(None, cache, "NSE:B")
+    assert report["unknown"] == 2 and not report["complete"]
+    assert "HTTP 503 (1)" in report["error"]
+    assert cache.set.await_args.kwargs["ex"] == 300
