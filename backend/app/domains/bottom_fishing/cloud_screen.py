@@ -105,6 +105,7 @@ async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *
 
 
 async def query_matches(client, cache, owner, settings, stamp, calendar, prior=None):
+    started = datetime.now(INDIA)
     rules = Discovery.model_validate(settings.get("discovery", {}))
     root = compile_query(settings["screen_query"])
     fields = {n.id[1:] for n in ast.walk(root) if isinstance(n,ast.Name)}
@@ -160,7 +161,7 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     # The current closing edition uses fundamentals observed at evaluation time,
     # separately from its frozen price candle. Historical editions still require
     # observations recorded by their cutoff; never backdate a newly fetched page.
-    live_window = 0 <= (datetime.now(INDIA) - stamp).total_seconds() < 300
+    live_window = 0 <= (started - stamp).total_seconds() < 300
     closing_edition = at_close and datetime.now(INDIA).date() == stamp.date()
     evidence_at = datetime.now(INDIA) if closing_edition else stamp
     report["issuer_evidence_as_of"] = evidence_at.isoformat()
@@ -178,16 +179,25 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     # Cache failures briefly so one missing issuer cannot starve later listings.
     warm = [(k,key,i) for i,(k,key,raw) in enumerate(zip(stocks,facts_keys,cached))
             if facts_needed and (live_window or closing_edition) and raw is None
-            and evaluate(root, {**previous_inputs[k].get("values", {}), **prices.get(instruments[k], {})}) is not False][:query_coverage.BATCH_SIZE]
+            and evaluate(root, {**previous_inputs[k].get("values", {}), **prices.get(instruments[k], {})}) is not False]
+    def quote_missing(item):
+        key = item[0]
+        available = previous_inputs[key].get("values", {}).keys() | prices.get(instruments[key], {}).keys()
+        return not quote_fields <= available
+
+    warm = sorted(warm, key=quote_missing)[:query_coverage.BATCH_SIZE]
     gate = asyncio.Semaphore(3)
     async def warm_issuer(k,key,i):
         async with gate:
             try:
                 issuer_key = k if k.startswith("NSE:") else "BSE:"+master[k]["exchange_token"]
-                fields,_ = await issuer(client,cache,issuer_key)
-            except (httpx.HTTPError, ValueError, KeyError, IndexError):
-                fields = {}
-            observed = {k: v for k, v in fields.items() if k in LABEL_FIELDS and v is not None}
+                published,_ = await issuer(client,cache,issuer_key)
+            except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+                reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+                cached[i] = json.dumps({"_issuer_error": reason})
+                await cache.set(key, cached[i], ex=300)
+                return
+            observed = {k: v for k, v in published.items() if k in LABEL_FIELDS and v is not None}
             if observed:
                 observed["_observed_at"] = datetime.now(INDIA).isoformat()
             cached[i] = json.dumps(observed)
@@ -215,9 +225,22 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
                     pipe.exists(f"bottom:cloud:history-missing:{instruments[k]}:{last_session}")
                 flags = await pipe.execute()
             history_flags.update(zip(batch, zip(flags[::2], flags[1::2])))
+    # Spend scarce daily-history calls first where MACD can finish the query.
+    technical = {"macd", "previous_macd"}
+    prerequisites = (fields - technical) | {"price"} | ({"quarter"} if settings.get("latest_results") else set())
+    def history_priority(item):
+        key, _, raw = item
+        available = (previous_inputs[key].get("values", {}).keys() | prices.get(instruments[key], {}).keys()
+                     | as_of(raw).keys())
+        return not prerequisites <= available
+
+    entries = list(zip(stocks, facts_keys, cached))
+    if fields & technical:
+        entries.sort(key=history_priority)
+    issuer_errors = {}
     archive_requests = 0
     history_requests = 0
-    for k, cache_key, raw in zip(stocks,facts_keys,cached):
+    for k, cache_key, raw in entries:
         values = dict(previous_inputs[k].get("values", {}))
         for field, value in prices.get(instruments[k], {}).items():
             values.setdefault(field, value)
@@ -254,6 +277,9 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
         if settings.get("latest_results") and matched is not False and values.get("quarter")!=quarter:
             matched = False if values.get("quarter") else None
         if matched is None:
+            reason = json.loads(raw).get("_issuer_error") if raw else None
+            if reason:
+                issuer_errors[reason] = issuer_errors.get(reason, 0) + 1
             pending[k] = {
                 "isin": master[k]["isin"],
                 "missing": query_coverage.missing_inputs(fields, values, settings.get("latest_results")),
@@ -270,6 +296,9 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
         report["rebuilt_from_legacy_unknown"] = prior["unknown"]
     if prior and work:
         report["last_examined"] = work[-1]
+    if issuer_errors:
+        report["error"] = "Issuer lookups unavailable in this pass: " + ", ".join(
+            f"{reason} ({count})" for reason, count in sorted(issuer_errors.items()))
     query_coverage.summarize(report, pending)
     benchmark = master.get(market.BENCH)
     if benchmark:
