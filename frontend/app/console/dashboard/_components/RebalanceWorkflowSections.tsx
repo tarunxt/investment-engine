@@ -48,6 +48,7 @@ import { BasketResizeHandles } from "@/components/BasketResizeHandles";
 import { ZerodhaBasketLoading } from "@/components/ZerodhaBasketLoading";
 import { basketAffordabilityIssue, basketResponseIssue, definitiveBasketRejection } from "@/lib/basketSubmissionSafety";
 import { useBasketSubmissionSafety } from "@/hooks/useBasketSubmissionSafety";
+import { chunkKitePublisherBasket as chunkZerodhaBasketOrders, getZerodhaPublisherApiKey, postKitePublisherBasket, ZERODHA_KITE_PUBLISHER_BATCH_SIZE } from "@/lib/kitePublisherBasket";
 import { BasketDraftUnits } from "@/components/BasketDraftUnits";
 import { usEquitySession } from "@/lib/usEquitySession";
 import { BasketModalLayer } from "@/components/BasketMetricPopup";
@@ -272,7 +273,6 @@ type HistoricalLlmCostMapInr = Record<string, number>;
 
 type ZerodhaBasketOrderKind = "Market" | "Limit" | "After market";
 type ZerodhaBasketOrderPercent = number;
-const ZERODHA_KITE_PUBLISHER_BATCH_SIZE = 5;
 type ZerodhaBasketSubmission = {
   executionMode: ZerodhaExecutionMode;
   redirected: number;
@@ -886,6 +886,8 @@ function getLatestMatchingRebalanceRuns(
 type BasketScoreRevision = {
   investorProfile?: string|null;
   finalId?: number;
+  preview?: boolean;
+  sourceNotice?: string;
   weights?: Record<string,number>;
   finalRows?: Map<string, FinalRow>;
   formula: ScoreMatrixFormulaConfig | null;
@@ -944,12 +946,6 @@ const ZERODHA_ORDER_KINDS: ZerodhaBasketOrderKind[] = [
   "After market",
 ];
 
-const KITE_BASKET_URL = "https://kite.zerodha.com/connect/basket";
-function buildKiteBasketUrl(apiKey: string) {
-  const url = new URL(KITE_BASKET_URL);
-  url.searchParams.set("api_key", apiKey);
-  return url.toString();
-}
 const INDIA_MARKET_TIME_ZONE = "Asia/Kolkata";
 const INDIA_MARKET_OPEN_MINUTES = 9 * 60 + 15;
 const INDIA_MARKET_CLOSE_MINUTES = 15 * 60 + 30;
@@ -984,22 +980,6 @@ function getZerodhaBasketOrderExecution(order: ZerodhaBasketPreviewOrder, market
     orderType: executionMode === "direct_market" ? "MARKET" as const : "LIMIT" as const,
     variety,
   };
-}
-
-function getZerodhaPublisherApiKey(loginUrl: string) {
-  try {
-    return new URL(loginUrl).searchParams.get("api_key")?.trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-function chunkZerodhaBasketOrders(orders: ZerodhaBasketPreviewOrder[]) {
-  const chunks: ZerodhaBasketPreviewOrder[][] = [];
-  for (let index = 0; index < orders.length; index += ZERODHA_KITE_PUBLISHER_BATCH_SIZE) {
-    chunks.push(orders.slice(index, index + ZERODHA_KITE_PUBLISHER_BATCH_SIZE));
-  }
-  return chunks;
 }
 
 function buildZerodhaKiteBasketPayload(orders: ZerodhaBasketPreviewOrder[], marketOpen: boolean) {
@@ -1059,27 +1039,7 @@ async function prepareZerodhaBasketOrdersForKite(orders: ZerodhaBasketPreviewOrd
 }
 
 function postZerodhaKiteBasket(apiKey: string, orders: ZerodhaBasketPreviewOrder[], marketOpen: boolean, targetName: string) {
-  const form = document.createElement("form");
-  form.method = "post";
-  form.action = buildKiteBasketUrl(apiKey);
-  form.target = targetName;
-  form.style.display = "none";
-
-  const apiKeyInput = document.createElement("input");
-  apiKeyInput.type = "hidden";
-  apiKeyInput.name = "api_key";
-  apiKeyInput.value = apiKey;
-  form.appendChild(apiKeyInput);
-
-  const dataInput = document.createElement("input");
-  dataInput.type = "hidden";
-  dataInput.name = "data";
-  dataInput.value = JSON.stringify(buildZerodhaKiteBasketPayload(orders, marketOpen));
-  form.appendChild(dataInput);
-
-  document.body.appendChild(form);
-  form.submit();
-  form.remove();
+  postKitePublisherBasket(apiKey, buildZerodhaKiteBasketPayload(orders, marketOpen), targetName);
 }
 
 function buildZerodhaKiteClipboardText(orders: ZerodhaBasketPreviewOrder[], marketOpen: boolean) {
@@ -2855,6 +2815,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const scoreRow = scoreListing ? scoreRevision?.finalRows?.get(scoreListing) : undefined;
   const [marketNoticeOpen, setMarketNoticeOpen] = useState(false);
   const [usOrderReview, setUsOrderReview] = useState(false);
+  const [usCopyStatus, setUsCopyStatus] = useState<string | null>(null);
   const usBasket = tradingViewMarket === "us";
   const [selectedMatrixDetail, setSelectedMatrixDetail] = useState<ScoreMatrixDetail | null>(null);
   const [basketInfoOpen, setBasketInfoOpen] = useState(false);
@@ -2954,7 +2915,7 @@ function ScopedZerodhaBasketPreviewDialog({
       upstoxAsOf:upstox?.asOf, upstoxSource:upstox?.source};
   });
   const displayCalculations = useBasketDisplayCalculations(open, tradingViewMarket, [...calculationStocks, ...finalOnlyStocks], portfolioAssets.totalAssets, detailsData.portfolioSnapshot?.captured_at ?? null, basketBrokerLabel, { portfolioValue: portfolioAssets.portfolioValue, availableMargin: portfolioAssets.availableMargin }, tradingViewMarket === "india" ? "issuer-v2" : "listing-final", scoreRevision?.finalId,
-    scoreRevision?.finalRows, usBasket && scoreRevision?.sequence
+    scoreRevision?.finalRows, scoreRevision?.sequence && (usBasket || scoreRevision.preview)
       ? {sequence: scoreRevision.sequence, at: scoreRevision.capturedAt, policyKey: JSON.stringify(scoreRevision.weights)}
       : undefined);
   const legacyDisplayOnlyRows = allocationUniverse.filter(row => {
@@ -3156,7 +3117,11 @@ function ScopedZerodhaBasketPreviewDialog({
   const renderPlaceOrderButton = (className?: string) => (
     <Button
       type="button"
-      onClick={() => usBasket ? setUsOrderReview(true) : onPlaceOrder(selectableRows)}
+      onClick={() => {
+        if (!usBasket) return onPlaceOrder(selectableRows);
+        setUsCopyStatus(null);
+        setUsOrderReview(true);
+      }}
       aria-describedby={orderBlockers.length ? orderBlockersId : undefined}
       disabled={orderBlockers.length > 0}
       className={cn(
@@ -3248,9 +3213,12 @@ function ScopedZerodhaBasketPreviewDialog({
           )) : orders.length || allocationUniverse.length || reviewRows.length || !error || usBasket ? (
             <>
               <div className="sticky left-5">
+                {scoreRevision?.sourceNotice && (
+                  <p className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{scoreRevision.sourceNotice}</p>
+                )}
                 {error ? (
                   <div className={cn("mb-5 rounded-2xl border p-4 text-sm",
-                    usBasket && (/^Preview from saved|^Viewing the last|waiting for eligible/.test(error))
+                    usBasket && (/^Viewing the last|waiting for eligible/.test(error))
                       ? "border-amber-200 bg-amber-50 text-amber-900"
                       : "border-red-200 bg-red-50 text-red-700")}>
                     {error}
@@ -3570,7 +3538,19 @@ function ScopedZerodhaBasketPreviewDialog({
       </div>
     </div>
     {usOrderReview && <BasketModalLayer title="Review Final Order" eyebrow="IndMoney US" onClose={() => setUsOrderReview(false)}
-      footer={<button type="button" className="rounded border px-4 py-2" onClick={() => setUsOrderReview(false)}>Back to basket</button>}>
+      footer={<>
+        <button type="button" className="rounded border px-4 py-2" onClick={() => setUsOrderReview(false)}>Back to basket</button>
+        <button type="button" className="rounded border px-4 py-2" disabled={orderBlockers.length > 0} onClick={async () => {
+          const lines = selectedOrders.map(order => [stockIdentity(order.symbol, order.exchange), order.side, order.units, order.amount?.toFixed(2), order.orderKind].join("\t"));
+          try {
+            await navigator.clipboard.writeText(["Stock\tSide\tUnits\tEstimated USD\tOrder Type", ...lines].join("\n"));
+            setUsCopyStatus("Selected orders copied.");
+          } catch {
+            setUsCopyStatus("Could not copy orders. Use the order details shown above.");
+          }
+        }}>Copy selected orders</button>
+        <a className="rounded bg-blue-600 px-4 py-2 font-semibold text-white" href="https://www.indmoney.com/" target="_blank" rel="noopener noreferrer">Open INDmoney</a>
+      </>}>
       <p className="mb-3">Verify these USD estimates against the prices and quantities shown in IndMoney before entering the orders.</p>
       <SortableDataTable className="w-full border-collapse text-left text-sm">
         <thead><tr>{["Stock", "Side", "Units", "Estimated Amount (USD)", "Order Type"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
@@ -3579,6 +3559,7 @@ function ScopedZerodhaBasketPreviewDialog({
           <td>{formatBasketQuantity(order.units)}</td><td>{formatBasketCurrency(order.amount, "USD")}</td><td>{order.orderKind}</td>
         </tr>)}</tbody>
       </SortableDataTable>
+      {usCopyStatus && <p role="status" className="mt-3 text-sm">{usCopyStatus}</p>}
     </BasketModalLayer>}
     {scoreRow && <WeightDialog key={scoreRow.listing+":"+Boolean(weightBoard)} row={scoreRow} weights={scoreRevision?.weights} board={weightBoard} onCancel={()=>setScoreListing(null)}
       onSave={weightBoard && refreshWeights && scoreRevision?.finalId ? async (weights,version)=>{
@@ -5162,13 +5143,14 @@ export function RebalanceWorkflowSections({
       if(independent){
         const verified=bindIndependentBasket(actionRows,independent,formula);
         actionRows=verified.rows;
-        setScoreRevision(verified.revision);
-        if (preview) {
-          const sources = Object.entries(preview.source_sequences ?? {}).map(([card, sequence]) =>
-            `${indiaBoard ? cardLabel(indiaBoard, card) : card} #${sequence}`).join(", ");
-          setVerificationIssue(`Preview from saved scorecards (${sources}). Kite orders require a published Final Actionables result for these inputs.`);
-        } else if (stockFlowResult.value.warning) {
-          setVerificationIssue(stockFlowResult.value.warning);
+        const sources = Object.entries(preview?.source_sequences ?? {}).map(([card, sequence]) =>
+          `${indiaBoard ? cardLabel(indiaBoard, card) : card} #${sequence}`).join(", ");
+        setScoreRevision({
+          ...verified.revision,
+          sourceNotice: preview ? `Basket from saved scorecards${sources ? ` (${sources})` : ""}. Final Actionables publication is pending.` : undefined,
+        });
+        if (stockFlowResult.value.warning || !portfolioSnapshot) {
+          setVerificationIssue(stockFlowResult.value.warning ?? "A saved Kite portfolio snapshot is required.");
         } else {
           setVerifiedBasketFormula(canonicalBasketInputs(formula));
         }
@@ -5281,14 +5263,17 @@ export function RebalanceWorkflowSections({
         return {...stock, usIdentity: identity, identityIssue: stock.identityIssue ?? identity.issue};
       });
       const bound = bindIndependentBasket(buildDashboardActionRows(all, "us", technical, formula), final, formula);
-      setUsRevision(bound.revision);
+      setUsRevision({
+        ...bound.revision,
+        sourceNotice: final.id == null
+          ? `Basket from saved scorecards for workflow #${final.sequence} · Stage 2 revision #${final.revision_id}. Final Actionables publication is pending.`
+          : undefined,
+      });
       setUsScanAt(final.updated_at ?? null);
       setIndmoneyBasketHistoryRuns(runs);
       setIndmoneyAllocationUniverse(bound.rows);
       setIndmoneyBasketDetailsData({ portfolioSnapshot: snapshot, eventsAnalysis: events?.analysis ?? null, threatsAnalysis: threats?.analysis ?? null, error: null });
-      if (final.id == null) {
-        setIndmoneyBasketError(`Preview from saved scorecards for workflow #${final.sequence} · Stage 2 revision #${final.revision_id}. Final Actionables is pending.`);
-      } else if (previous) {
+      if (snapshot && previous) {
         setIndmoneyBasketError(`Viewing the last published IndMoney basket · workflow #${final.sequence}.`);
       }
     } catch (error) {

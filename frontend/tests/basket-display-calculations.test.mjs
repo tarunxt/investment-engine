@@ -241,17 +241,47 @@ test('US basket displays the current score in the mean and reserves unscored hol
   assert.match(html,/\$400\.00 in holdings carried/);
 });
 
-test('Zerodha preparation clears prior display scope on reopen or failure and ignores stale completions',async()=>{
+test('an unpublished India scorecard basket can size a new listing without a historical final', async () => {
+  const h = hooks();
+  const stock = {symbol:"HAL",exchange:"NSE",isin:"INE123A01012",holdingQuantity:0,currentValue:0,
+    ltp:100,upstoxLtp:100,upstoxSource:"Upstox last trade",upstoxAsOf:end};
+  const row = {final:65,status:"Provisional",sizing_reason:"Incomplete positive-weight scores"};
+  const finalRows = new Map([["NSE:HAL",row]]);
+  let request;
+  const {useBasketDisplayCalculations} = load('../components/BasketDisplayCalculations.tsx', {
+    ...h.bindings, ...math, apiService:{getBasketScoreHistory:async value => {
+      request = value;
+      return {...history([]),basis:"workflow_final",workflow_finals:[]};
+    }},
+  });
+  const render = () => {
+    h.start();
+    return useBasketDisplayCalculations(true,"india",[stock],100_000,end,"Zerodha",
+      {portfolioValue:0,availableMargin:100_000},"issuer-v2",undefined,finalRows,{sequence:280,at:end});
+  };
+  render();
+  h.flush();
+  await tick();
+  const metrics = render().metrics(stock);
+  assert.equal(request.as_of,end);
+  assert.equal(metrics.mean.score,65);
+  assert.equal(metrics.mean.rows[0].currentBasket,true);
+  assert.equal(metrics.comparison.action,"Buy New");
+  assert.ok(metrics.actionSizing.stocks > 0);
+});
+
+test('Zerodha saved scorecard previews can clear verification and retain their provenance',async()=>{
  for(const [broker,cap,market]of[['zerodha','Zerodha','india']]){
   const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');
   const begin=source.indexOf(`  const open${cap}BasketPreview =`),endIndex=source.indexOf('\n  }, [',begin),body=source.slice(begin,endIndex);
   let final = null;
   const requestedRuns = [], requestedCards = [];
+  let latestSnapshot = {captured_at:end,holdings:[]};
   const state={},pending=[],generation={current:0},bindings={...scorecardBasket,canonicalBasketInputs:JSON.stringify,verifyBasketRevision:async()=>{throw new Error("Unexpected saved revision");},useCallback:fn=>fn,[`${broker}Preparation`]:generation,scoreMatrixFormulaConfig:{},indiaBoard:null,zerodhaBasketBuyThreshold:2.5,indmoneyBasketBuyThreshold:2.5,
    fetchRebalanceStockFlowSource:()=>new Promise((resolve,reject)=>pending.push({resolve,reject})),scorecardApi:()=>({
      latestFinal:async()=>final,latestBasket:async cards=>{requestedCards.push(cards);return final;}
    }),apiService:{
-    zerodhaPortfolioOverview:async()=>({latest:{captured_at:end,holdings:[]}}),
+    zerodhaPortfolioOverview:async()=>({latest:latestSnapshot}),
     getRun:async id=>{
       requestedRuns.push(id);
       if (id === 99) throw new Error('Source run unavailable');
@@ -304,9 +334,14 @@ test('Zerodha preparation clears prior display scope on reopen or failure and ig
     assert.deepEqual(requestedCards,[['bottom']]);
     assert.deepEqual(requestedRuns,[51,99]);
     assert.equal(state.setScoreRevision.finalRows.get(savedRow.listing),savedRow);
-    assert.equal(state.setVerifiedBasketFormula,null);
+    assert.equal(state.setVerifiedBasketFormula,'{}');
+    assert.equal(state.setVerificationIssue,null);
     assert.deepEqual(state.setZerodhaBasketOrders,[]);
-    assert.match(state.setVerificationIssue,/bottom #43/);
+    assert.match(state.setScoreRevision.sourceNotice,/bottom #43/);
+    latestSnapshot = null;
+    await prepare({selectedCards:['bottom']});
+    assert.equal(state.setVerifiedBasketFormula,null);
+    assert.match(state.setVerificationIssue,/saved Kite portfolio snapshot/);
     final = null;
     await prepare({selectedCards:['bottom']});
     assert.match(state.setZerodhaBasketError,/No usable saved output/);

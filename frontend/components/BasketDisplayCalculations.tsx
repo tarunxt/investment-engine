@@ -160,15 +160,14 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   };
   const symbols = [...new Set(stocks.flatMap(s => [s.symbol,researchListing(s).symbol]))].sort().join(",");
   const currentSignature = JSON.stringify(stocks.map(stock => [stock.symbol, stock.exchange, stock.score, stock.action, stock.scoreSources, stock.verifiedUsIdentity]));
-  // The US basket previews a saved score scan. Opening it later must reproduce
-  // the same rolling window, including its eligible rebalance and technical inputs.
   const latestSourceTime = market === "us" && !useFinals ? stocks.reduce((latest, stock) =>
     (stock.scoreSources ?? []).reduce((time, source) => {
       const timestamp = Date.parse(source.createdAt);
       return source.market === market && (source.completed || source.status === "partial") && Number.isFinite(timestamp)
         ? Math.max(time, timestamp) : time;
     }, latest), 0) : 0;
-  const scanAsOf = historyAt ?? (usFinals ? preview?.at ?? undefined : (latestSourceTime ? new Date(latestSourceTime).toISOString() : undefined));
+  // Anchor the rolling window to the saved scorecard inputs when previewing a basket.
+  const scanAsOf = historyAt ?? preview?.at ?? (latestSourceTime ? new Date(latestSourceTime).toISOString() : undefined);
   const asOfTime = scanAsOf ? Date.parse(scanAsOf) : undefined;
   const signature = `${market}:${policy}:${finalId ?? ""}:${scanAsOf ?? ""}:${preview?.sequence ?? ""}:${preview?.policyKey ?? ""}:${symbols}:${parameters.days}:${retry}:${snapshot ?? "missing"}:${currentSignature}`;
   // A scope may return to the same signature after close/empty preparation.
@@ -190,7 +189,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const finalMeans = useMemo(() => new Map(useFinals && data ? stocks.map(stock => {
     const key = stockIdentity(stock.symbol, stock.exchange);
     const { symbol, exchange } = researchListing(stock);
-    const current = usFinals && preview?.at ? finalRows?.get(key) : undefined;
+    const current = preview?.at ? finalRows?.get(key) : undefined;
     return [key, workflowFinalMean(data, symbol, exchange, current && preview?.at ? {
       symbol, exchange, sequence: preview.sequence, covered_at: preview.at, score: current.final,
       calculation: current.score_details ? {
@@ -200,21 +199,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         })),
       } : undefined,
     } : undefined)] as const;
-  }) : []), [stocks, data, useFinals, finalRows, usFinals, preview]);
+  }) : []), [stocks, data, useFinals, finalRows, preview]);
   const means = useFinals ? finalMeans : runMeans;
   const listingEligible = (stock: Stock) => market === "india" || !stock.identityIssue && ['NASDAQ', 'NYSE', 'NYSEARCA', 'NYSEAMERICAN'].includes(stock.exchange.toUpperCase()) && new Set(stocks.filter(row => row.symbol.toUpperCase() === stock.symbol.toUpperCase()).map(row => row.exchange.toUpperCase())).size === 1;
-  // History remains immutable. Only the allocation preview substitutes this workflow's observation.
-  function allocationMean(key:string) {
-    const history=finalMeans.get(key);
-    if (!preview || !useFinals) return means.get(key)?.score ?? null;
-    if (!history || !data || data.truncated || !preview.at) return null;
-    const time=Date.parse(preview.at);
-    if (!(time>Date.parse(data.window_start) && time<=Date.parse(data.as_of))) return history.score;
-    const scores=history.rows.filter(row=>row.sequence!==preview.sequence).map(row=>row.score);
-    const current=finalRows?.get(key)?.final;
-    if(current!=null)scores.push(current);
-    return scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:null;
-  }
   const coreEligible = (key:string) => {
     const row=finalRows?.get(key);
     return !row || usableIndiaBasketScore(row);
@@ -225,7 +212,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   });
   const indiaInputs = policy === "issuer-v2" ? JSON.stringify(stocks.map(stock => {
     const key = stockIdentity(stock.symbol, stock.exchange);
-    return {key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null, score: coreEligible(key) ? allocationMean(key) : null};
+    return {key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null, score: listingEligible(stock) && coreEligible(key) ? means.get(key)?.score ?? null : null};
   })) : null;
   const margin = assetInputs?.availableMargin ?? null;
   const india = useMemo(() => indiaInputs === null ? null :
