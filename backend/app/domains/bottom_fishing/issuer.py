@@ -164,10 +164,12 @@ async def issuer(client, cache, listing):
     return result
 
 
-async def facts(client, cache, listing):
+async def facts(client, cache, listing, *, cached_only=False):
     saved = await cache.get("bottom:verified-financials:v2:"+listing)
     if saved:
         return json.loads(saved)
+    if cached_only:
+        return dict(source=issuer_url(listing), error="No cached issuer financials for the closing edition.")
     for attempt in range(2):
         try:
             _, score_facts = await issuer(client, cache, listing)

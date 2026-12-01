@@ -11,7 +11,7 @@ from sqlalchemy import JSON, cast, or_, select, type_coerce
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog, User
-from app.domains.bottom_fishing import market, store
+from app.domains.bottom_fishing import closing_edition, market, store
 from app.domains.bottom_fishing.cloud_screen import query_matches
 from app.domains.bottom_fishing.review import candle_cutoff
 from app.domains.bottom_fishing.worker import INDIA
@@ -213,9 +213,11 @@ async def execute_india(sessions, owner, data):
                 _, export = await store.closing_input(db, owner, settings, stamp, calendar)
                 _, cloud = await store.latest(db, owner, store.LIVE, {})
                 settings["closing_export"] = export
-                prior = await store.screen_progress(db, owner, settings, stamp)
+                closing = closing_edition.at_close(stamp, calendar)
+                edition = await closing_edition.read(db, settings, stamp) if closing and not export else None
+                prior = await store.screen_progress(db, owner, settings, stamp) if not closing else None
             state = await scan(client, cache, owner, settings, stamp, calendar, previous=cloud.get("state"),
-                               background_display=True, screen_only=True, progress=prior)
+                               background_display=True, screen_only=True, progress=prior, edition=edition)
             report = state["original_results"]
             status = state["screen_status"]
             progress["screen_progress"] = dict(screen_query=state["screen_query"], receipt={

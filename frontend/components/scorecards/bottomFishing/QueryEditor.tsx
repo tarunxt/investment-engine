@@ -53,7 +53,7 @@ export function QueryEditor({data,save,run,readOnly=false,active=false}:Props) {
       onChange={event=>{setLatest(event.target.checked);setMessage("");}}/>Only companies with {previousQuarter(readOnly?data.state.market_as_of??data.state.at:undefined)} results</label>
     <div className="space-y-1 text-sm text-slate-700">
       <h3 className="font-semibold text-slate-950">Where the query runs</h3>
-      <p>Saving a query updates the cloud screen. Cred-X evaluates NSE and BSE company equities, preferring NSE for dual listings, every five minutes during the session even when your browser is closed. Manual reviews remain available in History. Cred-X marks the five discovery filters for each company and evaluates eligible new and carried setups for scoring. Nifty Indices supplies membership, NSE supplies daily prices, volume and corporate actions, and Upstox supplies the completed five-minute candle.</p>
+      <p>Cred-X evaluates NSE and BSE company equities during the session, preferring NSE for dual listings. After the session, it reuses the closing results for each query saved by the close. The closing scan starts 15 minutes after the scheduled NSE close. Manual reviews remain available in History.</p>
       <p>Screener.in consolidated company pages supply the financial inputs and the 52-week High price and Low price used in your query. The built-in support filters above use the configured lookback range. Only confirmed query matches progress.</p>
     </div>
     {!readOnly && <><details className="text-sm text-slate-600"><summary className="cursor-pointer text-indigo-700">Supported ratios and query syntax</summary>

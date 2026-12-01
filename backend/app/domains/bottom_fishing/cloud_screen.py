@@ -6,6 +6,7 @@ import logging
 import math
 import os
 from datetime import datetime, timedelta
+from copy import deepcopy
 from uuid import uuid4
 
 import httpx
@@ -17,7 +18,7 @@ from app.domains.zerodha.upstox_quotes import build_quote_request, configured_fo
 from . import market, store, score_inputs, columns, display_worker
 from .discovery import Discovery, INDEX_SIZES
 from .cloud_score import finish_screen
-from . import closing_export, closing_scores, query_coverage
+from . import closing_edition, closing_export, query_coverage
 from .issuer import issuer, IssuerRateLimited, IssuerRedirect
 from .query import compile_query, evaluate
 from .query_evidence import closing_quote, exchange_close, daily_closes, macd
@@ -83,11 +84,31 @@ async def quotes(client, guard, keys, stamp):
     return result
 
 
-async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *, background_display=False, screen_only=False, progress=None):
+async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *, background_display=False,
+               screen_only=False, progress=None, edition=None):
+    closing = closing_edition.at_close(stamp, calendar)
+    if closing and not settings.get("closing_export"):
+        shared = closing_edition.state_for(settings, stamp, edition)
+        if screen_only:
+            return shared
+        master = await technical_instruments(client)
+        instruments = {key: key[:3] + "_EQ|" + row["isin"] for key, row in master.items() if row.get("isin")}
+        guard = QuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-cloud", [])
+        scored = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar,
+                                     deepcopy(shared["original_results"]), previous or {}, cached_financials=True)
+        scored.update(original_results=shared["original_results"], screen_status=shared["screen_status"])
+        if shared["screen_status"] == "partial":
+            scored["status"] = "partial"
+        return scored
     async with asyncio.timeout(235):
         receipt = query_coverage.resumable_report(progress or previous, settings, stamp)
         report, instruments, guard = await query_matches(client, cache, owner, settings, stamp, calendar, receipt)
-    state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous or {}, **({"screen_only": True} if screen_only else {}))
+    options = {"screen_only": True} if screen_only else {}
+    if closing:
+        options["cached_financials"] = True
+    state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous or {}, **options)
+    if closing:
+        return state
     if not background_display:
         try:
             await columns.enrich(client, cache, guard, instruments, settings, stamp, calendar, report)
@@ -329,31 +350,18 @@ async def refresh(sessions,owner):
         lease = f"bottom:cloud:lock:{owner}"
         token = uuid4().hex
         saved = previous.get("state", {})
-        final_candle = calendar.get(stamp.date().isoformat()) == stamp.isoformat() and now >= stamp
+        final_candle = closing_edition.at_close(stamp, calendar)
         async with sessions() as db:
             export_id, export = await store.closing_input(db, owner, settings, stamp, calendar)
         if export_id:
             slot += f":export:{export_id}"
-        recovery_round = 0
+        if final_candle and not export:
+            return
         if (previous.get("closing_export_id", 0) == export_id and previous.get("version") == version and previous.get("column_version") == column_version
                 and previous.get("input_fingerprint", "") == fingerprint
                 and saved.get("market_as_of") == stamp.isoformat()):
             if final_candle and previous.get("final_candle_attempt"):
-                # Retry a transient discovery failure on an imported close. Preserve
-                # the final-candle score recovery once the screen has settled.
-                recovery_round = previous.get("closing_screen_retries", 0) + 1
-                receipt = saved.get("original_results") or {}
-                # Cover at least one full pass over the saved close. Keep the
-                # existing three discovery retries for an imported closing file.
-                # Missing issuer pages and provider backoffs can take more than
-                # one pass. Keep bounded five-minute batches until this day ends.
-                retries = 3 if export else 288
-                pending_close = bool(export or receipt.get("pending_inputs"))
-                if (not pending_close or now.date() != stamp.date()
-                        or saved.get("screen_status") == "completed" or recovery_round > retries):
-                    if now.date() == stamp.date():
-                        await closing_scores.recover(sessions, owner, previous_id, previous, cache)
-                    return
+                return
             if saved.get("score_status") and saved.get("status") == "completed":
                 return
         if await cache.exists(slot) or not await cache.set(lease,token,nx=True,ex=390):
@@ -370,9 +378,6 @@ async def refresh(sessions,owner):
                                    background_display=True, progress=progress)
             except Exception as exc:
                 log.exception("Cloud BFS scan failed")
-                if recovery_round and saved.get("original_results"):
-                    await cache.set(slot, "1", ex=300)
-                    return
                 state.update(status="failed",error=f"Cloud refresh failed ({type(exc).__name__}).")
             async with sessions() as db:
                 await store.lock(db,owner)
@@ -388,7 +393,7 @@ async def refresh(sessions,owner):
                 if latest_id != previous_id or current_export_id != export_id:
                     return
                 output = dict(mode="Cloud screen",version=version,input_fingerprint=fingerprint,settings=settings,state=state,
-                              column_version=column_version, closing_export_id=export_id, closing_screen_retries=recovery_round,
+                              column_version=column_version, closing_export_id=export_id,
                               final_candle_attempt=final_candle,
                               finished_at=datetime.now(INDIA).isoformat())
                 store.append(db,owner,LIVE,output)
@@ -399,7 +404,7 @@ async def refresh(sessions,owner):
 
 
 async def serve(sessions):
-    await asyncio.gather(scan_loop(sessions), display_worker.serve(sessions))
+    await asyncio.gather(scan_loop(sessions), display_worker.serve(sessions), closing_edition.serve(sessions))
 
 
 async def scan_loop(sessions):

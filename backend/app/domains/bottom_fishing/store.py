@@ -75,23 +75,27 @@ class Change(Settings):
     version: int = Field(ge=0)
 
 
-async def latest(db, owner, action, default):
-    row = (await db.execute(select(ActivityLog.id,ActivityLog.details).where(
-        ActivityLog.user_id==owner, ActivityLog.action==action).order_by(ActivityLog.id.desc()).limit(1))).first()
+async def latest(db, owner, action, default, *, before=None):
+    query = select(ActivityLog.id, ActivityLog.details).where(ActivityLog.user_id == owner, ActivityLog.action == action)
+    if before is not None:
+        query = query.where(ActivityLog.created_at <= before)
+    row = (await db.execute(query.order_by(ActivityLog.id.desc()).limit(1))).first()
     return (row.id,json.loads(row.details)) if row else (0,default)
 
 
-async def read_settings(db, owner):
-    version, saved = await latest(db, owner, CONFIG, {})
+async def read_settings(db, owner, *, before=None):
+    version, saved = await latest(db, owner, CONFIG, {}, before=before)
     if saved.get("screen_query", "").strip():
         return version, Settings.model_validate(saved).model_dump()
 
     # The owner supplies the public screener preset. Project only its screen
     # inputs, keeping score weights, paper capital and run data account-owned.
-    preset = (await db.execute(select(ActivityLog.id, ActivityLog.details)
+    query = (select(ActivityLog.id, ActivityLog.details)
         .join(User, User.id == ActivityLog.user_id)
-        .where(User.email == OWNER_EMAIL, ActivityLog.action == CONFIG)
-        .order_by(ActivityLog.id.desc()).limit(1))).first()
+        .where(User.email == OWNER_EMAIL, ActivityLog.action == CONFIG))
+    if before is not None:
+        query = query.where(ActivityLog.created_at <= before)
+    preset = (await db.execute(query.order_by(ActivityLog.id.desc()).limit(1))).first()
     shared = Settings.model_validate(json.loads(preset.details)).model_dump() if preset else {}
     if shared.get("screen_query", "").strip():
         saved.update({name: shared[name] for name in SCREEN_FIELDS})
@@ -160,6 +164,9 @@ async def snapshot(db, owner, *, include_review=True):
         from redis.exceptions import RedisError
         from app.domains.zerodha.upstox_quote_guard import redis_client
         from .display_worker import overlay
+        from .closing_edition import dashboard_edition
+        if shared := await dashboard_edition(db, owner, version, settings):
+            stage_outputs["screen"] = shared
         for output in (live, review, *stage_outputs.values()):
             state_out = (output or {}).get("state", {})
             report = state_out.get("original_results")
@@ -171,13 +178,14 @@ async def snapshot(db, owner, *, include_review=True):
                     report["pending_sample"] = {k: v["missing"] for k, v in list(pending.items())[:12]}
             if report and stamp and output.get("version") == version and report.get("source") == "Cred-X cloud":
                 report["column_names"] = names
-                try:
-                    async with redis_client() as cache:
-                        await overlay(cache, report, stamp)
-                except (RedisError, OSError):
-                    import logging
-                    logging.getLogger(__name__).exception("Screen display cache unavailable")
-    session = ((live or review or {}).get("state",{}).get("market_as_of") or "")[:10]
+                if not report.get("closing_edition"):
+                    try:
+                        async with redis_client() as cache:
+                            await overlay(cache, report, stamp)
+                    except (RedisError, OSError):
+                        import logging
+                        logging.getLogger(__name__).exception("Screen display cache unavailable")
+    session = ((stage_outputs.get("screen") or live or review or {}).get("state",{}).get("market_as_of") or "")[:10]
     _, imported = await latest(db,owner,columns.IMPORT+session,{}) if session else (0,{})
     return dict(stage_outputs=stage_outputs, columns=dict(version=column_version,names=names,session=session,imported=imported), live=live, review=review, version=version, settings=settings,
                 query_fields=list(FIELDS), state=state, mode="paper", formula_version=1,
@@ -274,7 +282,10 @@ async def import_closing_export(body: closing_export.Import, db=Depends(get_asyn
     _, live = await latest(db, user.id, LIVE, {})
     cutoff = (live.get("state") or {}).get("market_as_of", "")
     if not live.get("final_candle_attempt") or cutoff[:10] != evidence["session"]:
-        raise HTTPException(409, "Choose the trading date of the latest completed closing screen.")
+        from .closing_edition import closed_market_stamp
+        close = await closed_market_stamp()
+        if close is None or close.date().isoformat() != evidence["session"]:
+            raise HTTPException(409, "Choose the trading date of the latest completed closing screen.")
     action = closing_export.ledger_key(evidence["session"])
     previous_id, previous = await latest(db, user.id, action, {})
     if evidence == previous:

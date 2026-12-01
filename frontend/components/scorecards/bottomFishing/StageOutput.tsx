@@ -77,6 +77,8 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
   if (stage==="screen" && (query || state.original_results)) {
     const report = state.original_results;
     const cloud = output.mode==="Cloud screen" || report?.source==="Cred-X cloud";
+    const heading = report?.closing_edition ? "Closing query matches" :
+      cloud ? (liveScreen ? "Live query matches" : "Saved query matches") : "Original Screener query matches";
     const filters = filterKeys;
     const minimum=report?.minimum??output.settings?.discovery?.minimum??5;
     const label=thresholdName(minimum);
@@ -86,7 +88,7 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
     const qualified=(row:NonNullable<typeof report>["rows"][number])=>filters.filter(k=>row[k]===true).length>=minimum;
     const mark = (value?:boolean) => value == null ? "Unavailable" : value ? "✓ Pass" : "✕ Fail";
     return <>
-      <h3 className="font-semibold">{cloud ? (liveScreen ? "Live query matches" : "Saved query matches") : "Original Screener query matches"}</h3>
+      <h3 className="font-semibold">{heading}</h3>
       {query && <details><summary>Query used in this run</summary><pre className="whitespace-pre-wrap">{query}</pre></details>}
       {state.error && <p role="alert">{state.error}</p>}
       {report ? <>
