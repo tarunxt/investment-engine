@@ -7,9 +7,10 @@ import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { WeightDialog, type WeightReceipt } from "@/components/scorecards/WeightDialog";
 import type {PackageEdit} from "@/lib/scorecardBoard";
 import { InvestorProfile } from "@/components/scorecards/InvestorProfile";
+import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, routeIndiaFinal, usableIndiaBasketScore } from "@/lib/scorecardBasket";
-import { additionalBoardCards, boardApi, boardChanged, boardWeights, cardLabel, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
+import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights, cardLabel, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
 import { CustomBoardTiles } from "@/components/scorecards/CustomBoardTiles";
 import { cards, isCard, migratedPolicy, scorecardApi, type FinalRow, type CardFinal, type CardKey, type CardPolicy, type CardResult, type FinalCounts } from "@/lib/independentScorecards";
@@ -3097,7 +3098,7 @@ function ScopedZerodhaBasketPreviewDialog({
 
   const orderBlockers = [
     ...(isZerodhaPreview && weightBoard?.version && !weightBoard.enabled.length ? ["Add a scorecard to this strategy before placing an order."] : []),
-    ...(profilePending ? ["Finish updating the investor profile before placing an order."] : []),
+    ...(profilePending ? ["Finish updating Strategy Risk & Horizon before placing an order."] : []),
     ...(!selectedCount ? ["Select at least one stock."] : []),
     ...(placing ? ["Order submission is in progress."] : []),
     ...(ltpRefreshing ? ["Quote refresh is in progress."] : []),
@@ -5967,9 +5968,13 @@ ${zerodhaExecutionMode === "direct_market"
     };
     const timeoutId = window.setTimeout(refreshSavedEvidence, 0);
     window.addEventListener("focus", refreshSavedEvidence);
+    window.addEventListener(boardEvent("india"), refreshSavedEvidence);
+    window.addEventListener(boardEvent("indmoney_us"), refreshSavedEvidence);
     return () => {
       window.clearTimeout(timeoutId);
       window.removeEventListener("focus", refreshSavedEvidence);
+      window.removeEventListener(boardEvent("india"), refreshSavedEvidence);
+      window.removeEventListener(boardEvent("indmoney_us"), refreshSavedEvidence);
     };
   }, [loadLatestIdleStageInfo]);
 
@@ -8192,19 +8197,9 @@ ${zerodhaExecutionMode === "direct_market"
     const recoveryKey = `${broker}:${displayedWorkflowSequence}`;
     const runningTiles = workflowWork.filter(({status}) => status === "running" || status === "processing").map(({name}) => name);
     const queuedTiles = workflowWork.filter(({status}) => status !== "running" && status !== "processing").map(({name}) => name);
-    const technicalRecovery = states.zerodha.technical.published?.technical_recovery;
     const usRecovery = isUs ? states.indmoneyUs.technical.published?.technical_recovery : undefined;
     const usPairs = isUs ? states.indmoneyUs.pairwise.published?.recovery : undefined;
-    const backgroundWork = !isUs ? [
-      ...(technicalRecoveryActive && states.zerodha.technical.workflowSequence === displayedWorkflowSequence ? [
-        technicalRecovery?.state === "recovering" ? "Technical Scan checking evidence" :
-          `Technical Scan evidence retry ${formatCompactStageTime(technicalRecovery?.next_retry)} IST`,
-      ] : []),
-      ...(pairRecoveryActive && pairRecovery && states.zerodha.pairwise.workflowSequence === displayedWorkflowSequence ? [
-        pairRecovery.phase === "judging" ? "Pairwise judging pairs" : pairRecovery.status === "processing" ? "Pairwise checking evidence" :
-          `Pairwise next check ${formatCompactStageTime(new Date(pairRecovery.next_at * 1000).toISOString())} IST`,
-      ] : []),
-    ] : [
+    const backgroundWork = [
       ...(usRecovery?.next_retry ? [`Technical Scan evidence retry ${formatCompactStageTime(usRecovery.next_retry)} IST`] : []),
       ...(usPairs?.next_at ? [`Pairwise next check ${formatCompactStageTime(new Date(usPairs.next_at * 1000).toISOString())} IST`] : []),
     ];
@@ -8248,8 +8243,8 @@ ${zerodhaExecutionMode === "direct_market"
         key={section.portfolio}
         className={stageLedger ? "min-w-0 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4" : "rounded-[28px] border border-slate-200 bg-white p-6 shadow-md shadow-slate-200/70"}
       >
-        <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-          <div className="min-w-0">
+        <div className="flex flex-col gap-4 md:flex-row md:flex-wrap md:items-start md:justify-between">
+          <div className="min-w-0 md:flex-[1_1_12rem]">
             <div className="flex items-center gap-2">
               <h2 className="text-xl font-medium text-slate-950">
                 {section.title}
@@ -8267,7 +8262,7 @@ ${zerodhaExecutionMode === "direct_market"
               Last/Current run{displayedWorkflowSequence !== null ? ` #${displayedWorkflowSequence}` : ""}:{" "}
               {formatCompactStageTime(lastRunByPortfolio[section.portfolio])}
             </p>
-            {(showPauseKillControls || savedActive || backgroundWork.length > 0 || isUs) &&
+            {(showPauseKillControls || savedActive || isUs) &&
               <div role="status" aria-label="Workflow activity" className="mt-2 space-y-1 text-sm text-slate-700">
                 {runningTiles.length > 0 && <p><strong>Running</strong> · {runningTiles.join(", ")}</p>}
                 {queuedTiles.length > 0 && <p><strong>Queued</strong> · {queuedTiles.join(", ")}</p>}
@@ -8317,12 +8312,13 @@ ${zerodhaExecutionMode === "direct_market"
             {stageLedger && !surface ? <WorkflowRunBoundary historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} /> : null}
 
           </div>
-          <div aria-label={stageLedger ? "Run controls" : undefined} className="flex w-full min-w-0 flex-col items-start gap-3 xl:w-auto xl:max-w-full xl:items-end">
+          {stageLedger && <StrategyRiskHorizon market={broker} strategy="OG Strategy" board={board} />}
+          <div aria-label={stageLedger ? "Run controls" : undefined} className="flex w-full min-w-0 flex-col items-start gap-3 md:w-auto md:max-w-full md:items-end">
             <div
               className={
                 showPauseKillControls
-                  ? "grid w-full min-w-0 grid-cols-2 gap-2 xl:w-60"
-                  : "flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end xl:w-auto"
+                  ? "grid w-full min-w-0 grid-cols-2 gap-2 md:w-60"
+                  : "flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end md:w-auto"
               }
             >
               {controlSequence && runtimeOwner

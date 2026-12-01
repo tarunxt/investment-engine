@@ -11,6 +11,7 @@ import { nativeScreeners, screenerHref, screenerApi, type WorkflowScreens, type 
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
+import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
 
 type LaneProps = {
   strategy: Strategy;
@@ -85,6 +86,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
         {output && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output.market_as_of} runAt={output.last_run_at} count={output.count}/></dl>}
         {output?.error && extraStatus?.[id] && <p role="alert" className="text-xs">{output.error}</p>}
         {detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
+        {id === "bottom" && <div className="mt-2"><StrategyRiskHorizon market="indmoney_us" strategy="Bottom Fishing" compact /></div>}
       </article>;
     }
     return <article key={id} className={`mt-2 block rounded-lg p-3 hover:border-indigo-300 ${border} ${tone}`}>

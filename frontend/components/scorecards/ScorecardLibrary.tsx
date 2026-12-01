@@ -110,7 +110,7 @@ function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market
         {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
       </section></>}
     {pending && !manual && board && <CredxPopup wide title="Edit weights" eyebrow={us ? "IndMoney US / Scorecards" : "OG Strategy / Scorecards"}
-      onClose={()=>setPending(false)} footerNote="Investor profile is shared with the order basket."
+      onClose={()=>setPending(false)} footerNote="Strategy Risk & Horizon settings are shared with the order basket."
       footer={<button type="button" disabled={profileBusy} onClick={()=>setPending(false)}>Done</button>}>
       <InvestorProfile board={board} finalId={0} saved={board.investor_profile} onPending={setProfileBusy}
         onApply={async(weights,version,profile,edit)=>{

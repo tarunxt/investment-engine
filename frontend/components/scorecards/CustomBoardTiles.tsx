@@ -10,6 +10,7 @@ import { StageOutput } from "./bottomFishing/StageOutput";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
 
 import { OgBottomScorecardHeader } from "./OgBottomScorecardHeader";
+import { StrategyRiskHorizon } from "./StrategyRiskHorizon";
 
 export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,onStockFlow,sequence,active,selected,market="india",children}:{
   board:Board|null;issue:string;reload:()=>void;client:typeof apiService;status:Record<string,string>;
@@ -57,6 +58,7 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
     const tile = <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
       {indiaBottom ? <OgBottomScorecardHeader client={client} last={last ?? latest} status={icon} onStockFlow={onStockFlow}/> :
         <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>}
+      {d.id === "bottom" && market === "indmoney_us" && <StrategyRiskHorizon market={market} strategy="Bottom Fishing" compact />}
       {d.id === "bottom" ? info.state !== "queued" && (last || info.error && info.state === "failed") && <dl className="mt-2 text-xs">{[
         ["Last Scan", last?.started_at ? new Date(last.started_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hour12:false}) + " IST" : "—"],
         ["LLMs Used", last ? "0" : "—"],

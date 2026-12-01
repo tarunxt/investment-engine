@@ -22,6 +22,7 @@ const mocks = {
     post:async (path,change)=>{const us=path.includes("/indmoney_us/"), key=us?"usBoard":"board";
       const b=JSON.parse(sessionStorage[key]);b.weights=change.add?{...b.weights,[change.add]:us?10:0}:change.weights;b.version++;
       if(change.add)b.enabled.push(change.add);if(change.definition)b.custom.push(change.definition);
+      if(change.investor_profile)b.investor_profile=change.investor_profile;
       sessionStorage[key]=JSON.stringify(b);return path.endsWith("/refresh")?{board:b,final:change.settings_only?null:{id:9,sequence:42}}:b;}
   };`,
 };
@@ -62,6 +63,7 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
     latest:{bottom:{id:71,sequence:271,status:"partial",duration_seconds:19}}};
   const us=location.pathname.includes("/indmoney-us/");
   sessionStorage.usBoard??=JSON.stringify({version:0,enabled:["technical"],weights:{technical:100},custom:[],
+    investor_presets:{"Moderately aggressive / 3–6 months":{technical:100},"Lower aggressive / 3–6 months":{technical:100}},
     catalog:[...catalog,...bottomBoard.catalog]});
   function BottomTile(){
     const [sequence,setSequence]=React.useState(272);
@@ -157,7 +159,7 @@ try {
   const add=page.locator("article").filter({has:page.getByRole("link",{name:"Threats",exact:true})}).getByRole("button",{name:"Add Scorecard"});
   await add.click();
   const addedDialog=page.getByRole("dialog",{name:"Edit weights"});
-  await addedDialog.getByRole("region",{name:"Investor profile",exact:true}).waitFor();
+  await addedDialog.getByRole("region",{name:"Strategy Risk & Horizon",exact:true}).waitFor();
   await addedDialog.getByText("Threats",{exact:true}).waitFor();
   await addedDialog.getByRole("button",{name:"Done"}).click();
   await page.reload();
@@ -250,6 +252,16 @@ try {
   await page.getByText("Completed SPY sessions").waitFor();
   await page.goto(usRoot + "/test-bottom");
   await assertScorecardGroups();
+  const profileButton=page.getByRole("region",{name:"Rule Based Scorecards"}).getByRole("button",{name:"Strategy Risk & Horizon",exact:true});
+  await profileButton.click();
+  const profile=page.getByRole("dialog",{name:"Strategy Risk & Horizon",exact:true});
+  const lower=profile.getByRole("button",{name:"Lower aggressive",exact:true});
+  await lower.click();
+  await profile.getByRole("button",{name:"Lower aggressive",pressed:true}).waitFor();
+  await profile.getByRole("button",{name:"Done"}).click();
+  await profileButton.click();
+  await profile.getByRole("button",{name:"Lower aggressive",pressed:true}).waitFor();
+  await profile.getByRole("button",{name:"Done"}).click();
   await page.getByRole("button",{name:"Open saved run"}).click();
   await page.getByRole("button",{name:"Saved output · workflow #271"}).click();
   await page.getByRole("columnheader",{name:"Score /100"}).waitFor();

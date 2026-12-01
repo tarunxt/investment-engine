@@ -59,7 +59,7 @@ const mocks = {
     const inputState=()=>({version:selected===undefined?0:1,groups:[{id:"bottom",name:"Bottom Fishing Screen",runs:[{id:45,at:cutoff,status:"completed",count:1}],pinned_older:[],latest:[45],selected:selected??[45],automatic:selected===undefined}]});
     export const apiService={
       zerodhaStatus:async()=>({connected:true}),zerodhaLoginUrl:async()=>({configured:true,login_url:"https://kite.zerodha.com/connect/login?api_key=offline-fixture"}),
-      get:async path=>path.endsWith("/screeners")?{assigned:{og:["swing"],bfs:["bottom"]},screeners:[]}:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
+      get:async path=>path.endsWith("/board")?{version:1,enabled:["bottom"],weights:{bottom:100},custom:[],catalog:[],investor_presets:{"Moderately aggressive / 3–6 months":{bottom:100}}}:path.endsWith("/screeners")?{assigned:{og:["swing"],bfs:["bottom"]},screeners:[]}:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
       post:async (path,v)=>{if(path.endsWith("/screen/closing-export")){window.closingExport=v;return {total:v.total};}if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;window.runStages=v.stages;data.manual={id:46,status:"queued"};return data.manual;}
         data.settings=v;data.version++;return {...data};}
     };`,
@@ -71,7 +71,7 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
  import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
  setWorkflowOwner(7);
  createRoot(document.getElementById("root")).render(location.pathname.includes("bottom-fishing")?<StagePage stage={location.pathname.split("/").at(-1)} view={new URLSearchParams(location.search).get("view")} record={Number(new URLSearchParams(location.search).get("record"))}/>:<BottomFishingBoard/>);
-  `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,write:false,plugins:[{
+  `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
     b.onLoad({filter:/.*/,namespace:"fixture"},args=>({contents:mocks[args.path],loader:"tsx",resolveDir:frontend}));
@@ -137,6 +137,13 @@ try {
   console.log("PASS actionable status, zero-entry close, upstream warning and missing sizing evidence");
   await page.goto(root);
   await page.getByRole("heading",{name:"Bottom fishing",exact:true}).waitFor();
+  const strategy = page.getByRole("region",{name:"Bottom fishing strategy"});
+  await strategy.getByText(/Last\/Current run #42: 27 Nov 07:00/).waitFor();
+  await strategy.getByRole("button",{name:"Strategy Risk & Horizon",exact:true}).click();
+  const profile = page.getByRole("dialog",{name:"Strategy Risk & Horizon",exact:true});
+  await profile.getByRole("group",{name:"Risk appetite"}).waitFor();
+  await profile.getByText(/Bottom Fishing uses its own factor weights/).waitFor();
+  await profile.getByRole("button",{name:"Done"}).click();
   assert.equal(await page.locator("article").count(),4);
   for (const [title,expected] of Object.entries({
     "Sync Kite portfolio":"15:30:00","Bottom Fishing Screen":"06:40:21",

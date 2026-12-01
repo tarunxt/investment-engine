@@ -21,6 +21,8 @@ import {useBottomFishing} from "./bottomFishing/useBottomFishing";
 import {Inputs} from "./bottomFishing/Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./bottomFishing/StageOutput";
 import {Basket} from "./bottomFishing/Basket";
+import {StrategyRiskHorizon} from "./StrategyRiskHorizon";
+import {formatCompactStageTime} from "@/lib/datetime";
 
 type Section = "Live results"|"Inputs"|"Weights"|"Saved output"|"Stock Flow";
 type Selection = {stage:Stage;section:Section};
@@ -80,6 +82,8 @@ function Board({owner}:{owner:WorkflowOwner}){
   const manual=data?.manual;
   const output=data?latestOutput(data):{mode:"Manual review",state:{}};
   const state=output.state;
+  const lastRunId=manual?.id ?? output.request_id;
+  const lastRunAt=manual?.started_at ?? manual?.finished_at ?? (manual ? undefined : output.finished_at);
   const [expanded,setExpanded]=useState<Partial<Record<Stage,boolean>>>({});
   const [selection,setSelection]=useState<Selection|null>(null);
   const [basket,setBasket]=useState(false);
@@ -96,14 +100,20 @@ function Board({owner}:{owner:WorkflowOwner}){
   const currentStage=manual?.stage?stages.indexOf(manual.stage):-1;
   const sectionRoute=selection?route+"/"+selection.stage+(viewNames[selection.section]?"?view="+viewNames[selection.section]:""):"";
   return <TileRunSelection.Provider value={{checked,disabled:busy,toggle:id=>setExcluded(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}}><section aria-label="Bottom fishing strategy" className="mt-6 min-w-0 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="text-xl font-medium text-slate-950">Bottom fishing</h2>
+    <div className="flex flex-col gap-4 md:flex-row md:flex-wrap md:items-start md:justify-between">
+      <div className="min-w-0 md:flex-[1_1_12rem]">
+        <h2 className="text-xl font-medium text-slate-950">Bottom fishing</h2>
+        <p className="mt-2 text-base leading-6 text-slate-500">
+          Last/Current run{lastRunId ? ` #${lastRunId}` : ""}: {formatCompactStageTime(lastRunAt)}
+        </p>
+        {manual&&<p role="status" className="mt-2 text-sm">{manual.status==="queued"?"Queued for immediate analysis using the latest completed NSE candle.":manual.status==="running"?"Running · "+(manual.stage?titles[manual.stage]:"Market data"):"Latest manual run · "+manual.status}{active&&data?.review?" · Showing the previous saved output.":""}</p>}
+      </div>
+      <StrategyRiskHorizon market="india" strategy="Bottom Fishing" />
       <Button type="button" aria-label="Run Bottom fishing" disabled={!data||!library||busy||(!native.length&&!extras.length)} onClick={()=>void runSelected()}
         className="h-11 justify-center gap-3 rounded-full bg-slate-950 px-7 text-xs font-extrabold uppercase tracking-[0.18em] text-white shadow-lg shadow-slate-950/15 hover:bg-slate-900 disabled:opacity-50">
         <Play className="size-4"/>{starting||sending?"Submitting…":active?(manual?.status==="running"?"Running":"Queued"):"Run"}
       </Button>
     </div>
-    {manual&&<p role="status" className="mt-2 text-sm">{manual.status==="queued"?"Queued for immediate analysis using the latest completed NSE candle.":manual.status==="running"?"Running · "+(manual.stage?titles[manual.stage]:"Market data"):"Latest manual run · "+manual.status}{active&&data?.review?" · Showing the previous saved output.":""}</p>}
     {(startError||libraryError||model.error||manual?.error||(!active&&state.error))&&<p role="alert" className="text-sm text-red-700">{startError||libraryError||model.error||manual?.error||state.error}</p>}
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{stages.map((stage,i)=>{
       const liveStatus=stage==="screen" ? screen?.state.screen_status ?? screen?.state.status : score?.state.score_status;
