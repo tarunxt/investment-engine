@@ -135,6 +135,84 @@ async def test_partial_final_reports_only_positive_weight_numeric_contributors(a
                                            "threats":{"output_id":attempts["threats"],"listings":1}}
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(("portfolio", "exchange"), [("india", "NSE"), ("indmoney_us", "NASDAQ")])
+async def test_progressive_final_expands_only_when_this_run_outputs_are_ready(audit_db, portfolio, exchange):
+    from sqlalchemy import select
+    from app.domains.scorecards.coverage import available
+
+    owner = SimpleNamespace(id=7)
+    listing = f"{exchange}:A"
+    manifest = {"sequence": 42, "market": "india" if portfolio == "india" else "us",
+                "snapshot_id": 12, "snapshot_at": "2026-01-01T00:00:00Z",
+                "stocks": [{"listing": listing, "settled": 0, "units": 0}]}
+    async with audit_db.sessions() as db:
+        parent = await db.scalar(select(storage.Workflow).where(storage.Workflow.id == 7001))
+        parent.portfolio = portfolio
+        rev = await storage.append(db, parent.id, "revision", "progressive", {"digest": "progressive", "manifest": manifest})
+
+        async def save(card, score, status):
+            attempt = await storage.append(db, parent.id, "attempt", card, {
+                "card": card, "result": {"rows": [{"listing": listing, "score": score, "coverage": "Complete"}]},
+            }, revision_id=rev.id)
+            attempt.row.status = status
+            return attempt.id
+
+        technical = await save("technical", 80, "completed")
+        threats = await save("threats", 0, "processing")
+        request = router.Finalize(sequence=42, weights={"rebalance": 25, "technical": 50, "threats": 25, "pairwise": 0},
+                                  attempts={"technical": technical}, pending_cards=["threats"], redistribute_unavailable=True)
+        first = await router.finalize(portfolio, rev.id, request, db, owner)
+        assert first["rows"][0]["final"] == 80
+        assert first["available_weights"]["technical"] == 100
+        assert first["pending_cards"] == ["threats"]
+        assert (await available(db, owner.id, portfolio, 42))["final_summary"]["pending_cards"] == ["threats"]
+        assert (await router.finalize(portfolio, rev.id, request, db, owner))["id"] == first["id"]
+        next_request = request.model_copy(update={"attempts": {"technical": technical, "threats": threats}, "pending_cards": []})
+        with pytest.raises(HTTPException, match="must be terminal"):
+            await router.finalize(portfolio, rev.id, next_request, db, owner)
+        threat_row = await db.get(storage.Stage, threats)
+        threat_row.status = "completed"
+        second = await router.finalize(portfolio, rev.id, next_request, db, owner)
+        assert second["rows"][0]["final"] == pytest.approx(53.336)
+        assert second["available_weights"]["threats"] == 33.33
+        assert second["pending_cards"] == []
+        assert second["id"] != first["id"]
+
+
+@pytest.mark.anyio
+async def test_publish_saved_actionables_closes_only_a_settled_run(audit_db, monkeypatch):
+    from app.domains.runs import router as history_router
+
+    owner = SimpleNamespace(id=7)
+    states = [SimpleNamespace(stage=stage, status="completed") for stage in ("sync", "swing", *board.CARDS)]
+    monkeypatch.setattr(history_router, "_build_auto_rebalance_history",
+                        AsyncMock(return_value=[(SimpleNamespace(stages=states), [], [])]))
+    async with audit_db.sessions() as db:
+        parent = await db.get(storage.Workflow, 7001)
+        parent.status = "processing"
+        stock = {"listing": "NSE:A", "settled": 0, "units": 0}
+        source = await storage.append(db, parent.id, "revision", "recovery-source", {
+            "digest": "recovery-source", "manifest": {"stocks": [stock]},
+        })
+        attempt = await storage.append(db, parent.id, "attempt", "technical", {
+            "card": "technical", "result": {"rows": [{"listing": "NSE:A", "score": 80, "coverage": "Complete"}]},
+        }, revision_id=source.id)
+        attempt.row.status = "completed"
+        await db.flush()
+        states[0].status = "processing"
+        with pytest.raises(HTTPException, match="still awaiting"):
+            await router.publish_saved_actionables("india", 42, db, owner)
+        states[0].status = "completed"
+        result = await router.publish_saved_actionables("india", 42, db, owner)
+        assert result["rows"][0]["final"] is not None
+        assert parent.current_stage == "actionables"
+        assert parent.status in {"completed", "partial"}
+        assert parent.completed_at is not None
+        with pytest.raises(HTTPException, match="no longer awaiting"):
+            await router.publish_saved_actionables("india", 42, db, owner)
+
+
 def test_pair_citations_are_scoped_to_the_assigned_side():
     import json
     from app.domains.scorecards.pair_records import records

@@ -152,6 +152,7 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
     "SelectedIndmoneyBasketIds","IndmoneyBasketDetailsData","IndmoneyBasketOpen","IndmoneyBasketLoading","IndmoneyBasketError"];
   const prepare = callback("openIndmoneyBasketPreview", {
     useCallback: fn=>fn, indmoneyPreparation:{current:0}, activeUsBasketSequence:{current:0}, scoreMatrixFormulaConfig:{},
+    usBoard:null,
     scorecardApi:()=>({usBasket:seq=>new Promise(resolve=>pending.set(seq,resolve))}),
     fetchRebalanceStockFlowSource:async()=>({portfolioSnapshot:{id:99},verifiedUsListings:[]}),
     apiService:{

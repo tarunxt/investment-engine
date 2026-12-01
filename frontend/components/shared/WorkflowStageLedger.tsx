@@ -187,6 +187,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
             <article className={`rounded-lg p-3 ${stageTileBorder(item.info, "border border-slate-200")} ${getStageLedgerTone(item.info)}`}>
               {tileHeader(key, title, actions, item.info, stageDestination(item))}
               <div id={`${detailId}-${key}`}>
+                {item.stage === "actionables" && item.info.partialNotice && <p className="mt-2 text-xs">{item.info.partialNotice}</p>}
                 {!upcoming && <>{label && <p className="text-xs">{label}</p>}
                   <dl className="mt-2 text-xs">{visibleRows.map(row => <div key={row.label} className="flex justify-between gap-2">
                     <dt>{row.label}</dt><dd>{["LLMs Used", "Model batches"].includes(row.label) && market ? <button type="button"
@@ -210,7 +211,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
                 {!compact && item.info.portfolioThreat && <p className="mt-2 text-sm">Portfolio Threat · {item.info.portfolioThreat}</p>}
               </div>
             </article>
-            {item.onPlaceOrderClick && <WorkflowBasketButton ready={basketReady && !active} onClick={item.onPlaceOrderClick}>
+            {item.onPlaceOrderClick && <WorkflowBasketButton ready={basketReady} onClick={item.onPlaceOrderClick}>
               {item.placeOrderLabel ?? "Place Order"}
             </WorkflowBasketButton>}
             {item.stage === "swing" && market && <ScreenerLane strategy="og" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}

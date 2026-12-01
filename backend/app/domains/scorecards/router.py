@@ -27,7 +27,8 @@ from .prompts import build_prompt, batches, CARDS, single_job_card
 from .scoring import project
 from .technical_output import evidence_ids as technical_evidence_ids
 from app.domains.recommendation_audit.schemas import Formula
-from .final import DEFAULT_WEIGHTS, calculate_final, compare_formula, policy
+from .final import DEFAULT_WEIGHTS, available_card_weights, calculate_final, compare_formula, policy
+from .investor_profiles import VERSION
 from .universe import digest, publish_manifest
 from .research import collect as collect_research
 
@@ -90,6 +91,8 @@ class Finalize(Request):
     investor_profile: str | None = None
     formula_version: Literal["coverage-adjusted-v1"] | None = None
     include_recoveries: bool = False
+    redistribute_unavailable: bool = False
+    pending_cards: list[board.CardId] = Field(default_factory=list, max_length=64)
     sequence: int = Field(gt=0)
     attempts: dict[board.CardId,int]
     weights: dict[board.CardId,float]
@@ -163,7 +166,7 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
             raise HTTPException(409, "A newer final is available. Reopen the current basket before refreshing.")
         previous = latest.result_json
         weights = {**dict.fromkeys(CARDS, 0), **updated["weights"]}
-        request = Finalize(sequence=w.sequence, attempts=previous["attempts"],
+        request = Finalize(sequence=w.sequence, attempts=previous["attempts"], pending_cards=previous.get("pending_cards", []),
                            **{**previous["policy"], "weights": weights, "investor_profile": updated.get("investor_profile")})
         final = await build_final(portfolio, previous["revision_id"], request, db, user, board_version=updated["version"])
         # Verify the same publication read by the basket's allocation history.
@@ -1044,9 +1047,85 @@ async def finalize(portfolio:Portfolio,revision_id:int,body:Finalize,db:AsyncSes
     return out
 
 
+@router.post("/{portfolio}/workflows/{sequence}/publish-saved-actionables")
+async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
+                                    db: AsyncSession = Depends(get_async_db),
+                                    user: User = Depends(get_current_user)):
+    from app.domains.runs.router import _build_auto_rebalance_history
+
+    parent = await workflow(db, user.id, portfolio, sequence)
+    if parent.status not in {"queued", "pending", "running", "processing"}:
+        raise HTTPException(409, "This workflow is no longer awaiting Stage 4")
+    history = (await _build_auto_rebalance_history(db, user_id=user.id, portfolio=portfolio, sequences={sequence}))[0][0]
+    stages = {row.stage: row for row in history.stages}
+    active = {"queued", "pending", "scheduled", "running", "processing"}
+    actionables = stages.get("actionables")
+    if actionables and actionables.status not in active:
+        raise HTTPException(409, "Stage 4 already has a terminal receipt")
+    if any(stage not in stages or stages[stage].status in active for stage in ("sync", "swing", *CARDS)):
+        raise HTTPException(409, "Upstream stages are still awaiting completion")
+    stage = storage.Stage
+    data = stage.summary_json
+    own_source = await db.scalar(select(stage.id).where(
+        stage.workflow_id == parent.id, storage.of_kind("revision")
+    ).order_by(stage.id.desc()).limit(1))
+    used_source = await db.scalar(select(data["revision_id"].as_integer()).where(
+        stage.workflow_id == parent.id, storage.of_kind("attempt"),
+    ).order_by(stage.id.desc()).limit(1))
+    source_id = max(own_source or 0, used_source or 0)
+    if not source_id:
+        raise HTTPException(409, "This run has no saved Stage 2 revision")
+    source = await owned(db, user.id, portfolio, "revision", source_id)
+    settings = await board.read_board(db, user.id, portfolio)
+    rows = await db.scalars(select(stage).where(
+        stage.workflow_id == parent.id, storage.of_kind("attempt", source.id),
+        data["card"].as_string().in_(settings["enabled"]),
+    ).order_by(stage.id.desc()))
+    outputs = {}
+    for row in rows:
+        card = row.summary_json["card"]
+        if card in outputs:
+            continue
+        if row.status in active and not row.summary_json.get("settings", {}).get("parent"):
+            raise HTTPException(409, "A scorecard is still processing")
+        if row.status in {"completed", "partial", "unassessed"} and row.summary_json.get("result"):
+            outputs[card] = storage.Document(row)
+    previous = await storage.latest_final(db, user.id, portfolio, sequence)
+    prior = previous.result_json["policy"] if previous else await saved_policy(portfolio, db, user) or {}
+    request = Finalize(sequence=sequence, attempts={card: output.id for card, output in outputs.items()},
+                       weights={**dict.fromkeys(CARDS, 0), **settings["weights"]},
+                       factors=prior.get("factors", {}), actions=prior.get("actions"), investor_profile=settings.get("investor_profile"),
+                       formula_version=VERSION if portfolio == "indmoney_us" else None,
+                       redistribute_unavailable=True)
+    result = await build_final(portfolio, source.id, request, db, user)
+    if not any(row["final"] is not None for row in result["rows"]):
+        raise HTTPException(422, "The saved scorecards have no usable listing scores")
+    receipt = await db.scalar(select(stage).where(stage.workflow_id == parent.id, stage.stage == "actionables"))
+    if receipt is None:
+        receipt = stage(workflow_id=parent.id, stage="actionables")
+        db.add(receipt)
+    now = datetime.now(timezone.utc)
+    partial = any(row["status"] != "Complete" for row in result["rows"])
+    receipt.status = "partial" if partial else "completed"
+    receipt.started_at = receipt.started_at or now
+    receipt.completed_at = now
+    receipt.summary_json = {
+        "run_status": "partial" if partial else "saved calculation",
+        "frozen_final": {"schema": result["schema"], "final_id": result["id"], "workflow_sequence": sequence},
+    }
+    parent.status = "partial" if partial or any(row.status in {"partial", "failed"} for row in stages.values()) else "completed"
+    parent.current_stage, parent.completed_at, parent.error_message = "actionables", now, None
+    await db.commit()
+    return result
+
+
 async def build_final(portfolio, revision_id, body, db, user, *, board_version=None):
     w=await workflow(db,user.id,portfolio,body.sequence)
     rev=await owned(db,user.id,portfolio,"revision",revision_id)
+    if body.pending_cards and not body.redistribute_unavailable:
+        raise HTTPException(422, "Pending scorecards require progressive calculation")
+    if body.redistribute_unavailable and w.status == "cancelled":
+        raise HTTPException(409, "This workflow was cancelled")
     try:
         extra = set(body.weights) - set(CARDS)
         if extra:
@@ -1066,24 +1145,35 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         cfg.update(formula_version=VERSION, investor_profile=body.investor_profile)
+    if body.redistribute_unavailable:
+        if set(body.pending_cards).intersection(body.attempts):
+            raise HTTPException(409, "Saved and pending scorecards must be disjoint")
+        cfg["redistribute_unavailable"] = True
     selected={}
     for card,i in body.attempts.items():
         a=await owned(db,user.id,portfolio,"attempt",i)
-        if a.data["card"]!=card or a.data["revision_id"]!=rev.id or not a.result_json:
+        if a.data["card"]!=card or a.data["revision_id"]!=rev.id or not a.result_json or (
+                body.redistribute_unavailable and (a.row.workflow_id != w.id or a.row.status not in {"completed", "partial", "unassessed"})):
             raise HTTPException(409,"All selected scorecard outputs must be terminal and use this Stage 2 revision")
         selected[card]=a
     if body.include_recoveries:
         from .final_recovery import recovered_outputs
         selected=await recovered_outputs(db,w.id,rev.id,selected)
+    if cfg.get("redistribute_unavailable"):
+        available = available_card_weights(cfg, {card: doc.result_json for card, doc in selected.items()})
+        selected = {card: doc for card, doc in selected.items() if available.get(card, 0) > 0}
     attempts={card:doc.id for card,doc in selected.items()}
     outputs={card:doc.result_json for card,doc in selected.items()}
     run_ids={card:doc.row.run_id for card,doc in selected.items()}
     if not outputs:
         raise HTTPException(422,"Select at least one saved output")
+    pending = sorted(set(body.pending_cards))
     rows=calculate_final(rev.manifest,outputs,cfg)
     if body.compare_with is not None:
         return {"comparison":compare_formula(rows,outputs,body.compare_with)}
     key=digest([rev.digest,attempts,cfg])
+    if pending:
+        key = digest([key, pending])
     if board_version is not None:
         key = digest([key, "board", board_version])
     item=await storage.by_key(db,"final",key,workflow_id=w.id,revision_id=rev.id)
@@ -1095,6 +1185,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         result={"schema":"independent-scorecards-v1","portfolio":portfolio,"sequence":w.sequence,"revision_id":rev.id,
                 "manifest_hash":rev.digest,"attempts":attempts,"source_runs":run_ids,"policy":cfg,
                 "rows":rows}
+        if cfg.get("redistribute_unavailable"):
+            result.update(pending_cards=pending, available_weights=available_card_weights(cfg, outputs))
         item=await storage.append(db,w.id,"final",key,{"digest":key,"result":result},revision_id=rev.id)
     return await final_response(db, item, user.id, portfolio)
 

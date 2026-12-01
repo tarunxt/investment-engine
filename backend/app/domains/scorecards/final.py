@@ -66,7 +66,28 @@ def score_listing(key, market, tables, attempts, config):
             "available_weight": available, **profile_details}, complete
 
 
+def available_card_weights(config, attempts):
+    """Reassign configured weights to the saved outputs that contain evidence."""
+    weights = config["weights"]
+    available = {
+        card for card, weight in weights.items() if weight > 0 and any(
+            row.get("score") is not None or (card == "bottom" and row.get("setup_state") == "no_setup")
+            for row in attempts.get(card, {}).get("rows", ())
+        )
+    }
+    return redistributed_card_weights(weights, available)
+
+
+def redistributed_card_weights(weights, available):
+    adjusted = profiles.remaining_weights(weights, {
+        card for card, weight in weights.items() if not weight or card not in available
+    })
+    return {**dict.fromkeys(weights, 0), **adjusted}
+
+
 def calculate_final(manifest, attempts, config):
+    if config.get("redistribute_unavailable"):
+        config = {**config, "weights": available_card_weights(config, attempts)}
     tables={card:{r["listing"]:r for r in output["rows"]} for card,output in attempts.items()}
     rows=[]
     for stock in manifest["stocks"]:

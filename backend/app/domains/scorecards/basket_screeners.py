@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.domains.jobs.models import Job
 from app.domains.runs.models import AutoRebalanceWorkflowStage as Stage, RunJob
 from .screener_library import read_library
-from .storage import of_kind
+from .storage import Workflow, of_kind
 
 
 def row_labels(row, jobs_run, names):
@@ -28,8 +28,9 @@ async def final_response(db, item, owner, portfolio):
     fields = [manifest["swing_job_ids"], manifest["screener_runs"], Stage.created_at]
     if portfolio == "indmoney_us":
         fields.extend([manifest["snapshot_id"].as_integer(), manifest["snapshot_at"].as_string()])
-    revision = (await db.execute(select(*fields)
-        .where(Stage.id == result["revision_id"], Stage.workflow_id == item.row.workflow_id, of_kind("revision")))).first()
+    revision = (await db.execute(select(*fields).select_from(Stage).join(Workflow)
+        .where(Stage.id == result["revision_id"], Workflow.user_id == owner,
+               Workflow.portfolio == portfolio, of_kind("revision")))).first()
     if revision is None:
         return result
     jobs, refs, captured_at = revision[:3]

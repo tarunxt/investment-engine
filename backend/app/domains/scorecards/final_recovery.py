@@ -66,5 +66,6 @@ async def refresh_pair_final(db, user, attempt, revision, *, portfolio="india"):
     if best.id != attempt.id or best.result_json["pair_counts"]["judged"] <= (pinned.result_json.get("pair_counts") or {}).get("judged", 0):
         return
     request = Finalize(sequence=workflow.sequence, attempts={**result["attempts"], "pairwise":best.id},
+                       pending_cards=result.get("pending_cards", []),
                        **result["policy"])
     await finalize(portfolio, revision.id, request, db, user)
