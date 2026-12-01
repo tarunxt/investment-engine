@@ -6,6 +6,7 @@ import { Maximize2, Minimize2 } from "lucide-react";
 import type { RankedListing } from "@/lib/workflowScorecardRanking";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
 import { WorkflowBasketButton } from "./WorkflowBasketButton";
+import { WorkflowTileGroup } from "./WorkflowTileGroup";
 import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction } from "./WorkflowTileMenu";
 import { StageErrorDetails } from "./StageErrorDetails";
 import { StageStatusIcon, stageTileBorder, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
@@ -82,14 +83,14 @@ export function WorkflowStageLedgerViews({ market, view, onChange, portfolioOnly
 const control = "inline-flex min-h-9 items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2";
 
 /** Presentation adapter: the workflow continues to own every value and callback. */
-export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, customTiles }: {
+export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, renderScorecards }: {
   workflowSequence?: number | null;
   children: ReactElement<Stage>[];
   enabled: boolean;
   basketReady?: boolean;
   board?: boolean;
   scorecardBoard?: Board | null;
-  customTiles?: ReactNode;
+  renderScorecards?: (tiles: ReactNode) => ReactNode;
   active?: boolean;
   view?: WorkflowLedgerView;
   market?: "zerodha" | "indmoneyUs";
@@ -151,6 +152,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   };
   if (board && view === "ledger") {
     const rebalance = stages.find(item => item.stage === "rebalance")?.info;
+    const swing = stages.find(item => item.stage === "swing");
     const lanes = [
       { title: "Sync portfolio", keys: ["sync"] },
       { title: "Screeners", keys: ["swing"] },
@@ -158,9 +160,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
       { title: "Final Actionables", keys: ["actionables"] },
     ];
     return <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Rebalance workflow">
-      {lanes.map((lane, index) => <section key={lane.title} className="flex min-w-0 flex-col items-stretch rounded-xl border border-slate-200 bg-white p-3">
-        <h3 className="mb-3 font-semibold">{index + 1} · {lane.title === "Scorecards" && market ? <Link className="text-indigo-800 underline-offset-4 hover:underline" href={scorecardHref(market)}>Scorecards</Link> : lane.title}</h3>
-        {lane.keys.map(key => {
+      {lanes.map((lane, index) => {
+        const tiles = lane.keys.map(key => {
           if (isCard(key) && (market === "zerodha" ? scorecardBoard !== undefined && !scorecardBoard?.enabled.includes(key)
             : scorecardBoard && !scorecardBoard.enabled.includes(key))) return null;
           const item = stages.find(stage => stage.stage === key);
@@ -214,26 +215,29 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
             {item.onPlaceOrderClick && <WorkflowBasketButton ready={basketReady} onClick={item.onPlaceOrderClick}>
               {item.placeOrderLabel ?? "Place Order"}
             </WorkflowBasketButton>}
-            {item.stage === "swing" && market && <ScreenerLane strategy="og" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}
-              active={active || item.info.state === "running"}
-              waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
-                ? item.info.state === "queued" ? "queued" : "idle" : undefined}/>}
-            {item.stage === "swing" && <div className="mt-4 rounded-lg border-t-2 border-indigo-300 bg-indigo-50 p-3 text-sm">
-              <p className="mb-1 text-xs font-semibold text-indigo-700">Stage 2 output</p>
-              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], item.info.sourceRevision != null ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
-              <div id={`${detailId}-merge`}>
-                <p>{mergeSummary(item.info, true, Boolean(expandedTiles.merge))}</p>
-                {expandedTiles.merge && <p className="text-xs">Swing listings · {item.info.recommendedStocks ?? "Not available"}</p>}
-              </div>
-            </div>}
-
           </div>;
-        })}
-        {lane.title === "Scorecards" && market && <>
-          {customTiles}
-          <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>
-        </>}
-      </section>)}
+        });
+        return <section key={lane.title} className="flex min-w-0 flex-col items-stretch rounded-xl border border-slate-200 bg-white p-3">
+          <h3 className="mb-3 font-semibold">{index + 1} · {lane.title === "Scorecards" && market ? <Link className="text-indigo-800 underline-offset-4 hover:underline" href={scorecardHref(market)}>Scorecards</Link> : lane.title}</h3>
+          {lane.title === "Screeners" && market ? <WorkflowTileGroup title="AI based Screeners">{tiles}</WorkflowTileGroup>
+            : lane.title === "Scorecards" && renderScorecards ? renderScorecards(tiles) : tiles}
+          {lane.title === "Screeners" && swing && <>
+            {market && <ScreenerLane strategy="og" groupLabel="Rule based Screeners" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}
+              active={active || swing.info.state === "running"}
+              waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
+                ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
+            <div className="mt-4 rounded-lg border-t-2 border-indigo-300 bg-indigo-50 p-3 text-sm">
+              <p className="mb-1 text-xs font-semibold text-indigo-700">Stage 2 output</p>
+              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], swing.info.sourceRevision != null ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
+              <div id={`${detailId}-merge`}>
+                <p>{mergeSummary(swing.info, true, Boolean(expandedTiles.merge))}</p>
+                {expandedTiles.merge && <p className="text-xs">Swing listings · {swing.info.recommendedStocks ?? "Not available"}</p>}
+              </div>
+            </div>
+          </>}
+          {lane.title === "Scorecards" && market && <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>}
+        </section>;
+      })}
       <StageDurationBreakdownDialog open={Boolean(durationStage)} stageLabel={durationStage ? STAGE_METADATA[durationStage.stage].idle : ""} info={durationStage?.info ?? { state: "idle" }} now={durationStage?.now ?? 0} onClose={() => setDurationStage(null)} />
     </div>;
   }

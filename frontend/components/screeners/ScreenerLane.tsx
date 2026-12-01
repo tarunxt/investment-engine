@@ -10,6 +10,7 @@ import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } 
 import { nativeScreeners, screenerHref, screenerApi, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { useScreenerLibrary } from "./useScreenerLibrary";
+import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 
 type LaneProps = {
   strategy: Strategy;
@@ -101,16 +102,17 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
   });
 }
 
-export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india" }: LaneProps & {market?: "india" | "us"}) {
+export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india", groupLabel }: LaneProps & {market?: "india" | "us"; groupLabel?: string}) {
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
   const anchor = useRef<HTMLDivElement>(null);
   const id = (market === "us" ? "us" : strategy) + "-screeners";
   useEffect(() => {
     if (window.location.hash === "#" + id) anchor.current?.closest("section")?.scrollIntoView({block:"center"});
   }, [id]);
+  const tiles = owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState} market={market}/>;
   return <>
-    {owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState} market={market}/>}
-    <div ref={anchor} id={id} className="mt-auto scroll-mt-20 pt-3">
+    {groupLabel ? <WorkflowTileGroup title={groupLabel}>{tiles}</WorkflowTileGroup> : tiles}
+    <div ref={anchor} id={id} className={groupLabel ? "scroll-mt-20" : "mt-auto scroll-mt-20 pt-3"}>
       <Link href={screenerHref(strategy,"",market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
     </div>
   </>;

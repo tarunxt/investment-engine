@@ -8451,12 +8451,12 @@ ${zerodhaExecutionMode === "direct_market"
         )}
 
         <TileRunSelection.Provider value={{checked,toggle,disabled:isBusy}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
-          customTiles={<CustomBoardTiles board={board} market={isUs ? "indmoney_us" : "india"}
+          renderScorecards={tiles => <CustomBoardTiles board={board} market={isUs ? "indmoney_us" : "india"}
             issue={isUs ? usBoardIssue : boardIssue} reload={isUs ? reloadUsBoard : reloadBoard}
             client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary}
             sequence={displayedWorkflowSequence} active={showPauseKillControls || Boolean(savedActive)}
             selected={id => isSectionRunning && customStatus ? Object.hasOwn(customStatus.cards, id) : checked("card/" + id)}
-            status={customStatus?.sequence === displayedWorkflowSequence ? customStatus?.cards ?? {} : {}}/>} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
+            status={customStatus?.sequence === displayedWorkflowSequence ? customStatus?.cards ?? {} : {}}>{tiles}</CustomBoardTiles>} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>
           {STAGE_ORDER.map((stage) => (
             <WorkflowStageTile
               key={stage}

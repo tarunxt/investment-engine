@@ -31,6 +31,8 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   import {WeightDialog} from "@/components/scorecards/WeightDialog";
   import {SavedBasketScore} from "@/components/scorecards/SavedBasketScore";
   import {CustomBoardTiles} from "@/components/scorecards/CustomBoardTiles";
+  import {WorkflowStageLedger} from "@/components/shared/WorkflowStageLedger";
+  import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
   import {apiService} from "@/services/api";
   import {ScorecardLibrary} from "@/components/scorecards/ScorecardLibrary";
   import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
@@ -64,9 +66,16 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   function BottomTile(){
     const [sequence,setSequence]=React.useState(272);
     const [status,setStatus]=React.useState({});
+    const board={...bottomBoard,enabled:[...catalog.map(card=>card.id),"bottom","research"],
+      custom:[{id:"research",name:"Custom research",summary:"Model-based research"}]};
     return <>
-      <CustomBoardTiles board={bottomBoard} client={apiService} status={status} sequence={sequence} market={us?"indmoney_us":"india"}
-        active={sequence===272} selected={()=>true} onStockFlow={()=>document.body.dataset.flow="og"}/>
+      <WorkflowStageLedger board enabled market={us?"indmoneyUs":"zerodha"} scorecardBoard={board} historyHref="/" onStockFlowClick={()=>{}}
+        renderScorecards={tiles=><CustomBoardTiles board={board} client={apiService} status={status} sequence={sequence}
+          market={us?"indmoney_us":"india"} active={sequence===272} selected={()=>true} onStockFlow={()=>document.body.dataset.flow="og"}>
+          {tiles}
+        </CustomBoardTiles>}>
+        {catalog.map(({id})=><WorkflowStageTile key={id} stage={id} info={{state:"idle"}} now={0}/>)}
+      </WorkflowStageLedger>
       <button onClick={()=>setStatus({bottom:"Running"})}>Start scoring</button>
       <button onClick={()=>setStatus({bottom:"completed · 8 listings scored"})}>Finish scoring</button>
       <button onClick={()=>{setStatus({});setSequence(271);}}>Open saved run</button>
@@ -89,7 +98,21 @@ try {
   const page=await browser.newPage();
   page.on("pageerror",error=>console.error(error.message));
   const root="http://127.0.0.1:"+server.address().port+"/console/zerodha/scorecards/library";
+  const assertScorecardGroups = async () => {
+    const scorecards=page.getByRole("heading",{name:"3 · Scorecards"});
+    await scorecards.waitFor();
+    const lane=scorecards.locator("..");
+    assert.deepEqual(await lane.locator(":scope > section > h4").allTextContents(),["AI based Scorecards","Rule Based Scorecards"]);
+    const ai=lane.getByRole("region",{name:"AI based Scorecards"});
+    const rules=lane.getByRole("region",{name:"Rule Based Scorecards"});
+    for (const name of ["Rebalance","Technical Scan","Threats","Pairwise","Custom research"]) {
+      await ai.getByRole("button",{name:name+" actions",exact:true}).waitFor();
+    }
+    assert.equal(await rules.getByRole("article").count(),1);
+    await rules.getByRole("link",{name:"Bottom Fishing Scorecard"}).waitFor();
+  };
   await page.goto(root + "/test-bottom");
+  await assertScorecardGroups();
   const scorePath = "/console/zerodha/bottom-fishing/score";
   const title = page.getByRole("link", {name:/Bottom Fishing Scorecard/});
   await title.waitFor();
@@ -226,6 +249,7 @@ try {
   await page.getByRole("heading",{name:"Scoring rules"}).waitFor();
   await page.getByText("Completed SPY sessions").waitFor();
   await page.goto(usRoot + "/test-bottom");
+  await assertScorecardGroups();
   await page.getByRole("button",{name:"Open saved run"}).click();
   await page.getByRole("button",{name:"Saved output · workflow #271"}).click();
   await page.getByRole("columnheader",{name:"Score /100"}).waitFor();
