@@ -74,7 +74,8 @@ try {
   const horizon = dialog.getByLabel('Swing horizon');
   const save = dialog.getByRole('button',{name:'Save settings'});
   await edit.click();
-  assert.deepEqual(await Promise.all([count.inputValue(),amount.inputValue(),horizon.inputValue()]),['5','50,000','1–3 months']);
+  assert.deepEqual(await Promise.all([count.inputValue(),amount.inputValue(),horizon.inputValue()]),['20','50,000','1–3 months']);
+  assert.match(await dialog.locator('pre').innerText(),/Choose exactly 20 stocks\./);
   await count.fill('1.5');
   assert.equal(await save.isDisabled(),true);
   await count.fill('8');
@@ -104,6 +105,7 @@ try {
   const editUs = page.getByRole('button',{name:'Edit INDmoney US Swing Scan'});
   await editUs.click();
   assert.deepEqual(await Promise.all([count.inputValue(),amount.inputValue(),horizon.inputValue()]),['20','5,00,000','1–3 months']);
+  assert.match(await dialog.locator('pre').innerText(),/Choose exactly 20 stocks\./);
   assert.match(await dialog.locator('pre').innerText(),/USD 5,000 \(the estimated equivalent of INR 5,00,000\)/);
   await count.fill('12');
   await amount.fill('₹250000');

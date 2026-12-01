@@ -11,9 +11,11 @@ export type SwingScanSettings = {
   horizon: string;
 };
 
+const DEFAULT_SWING_STOCK_COUNT = '20';
+
 const DEFAULT_SWING_SCAN_SETTINGS: Record<SwingTradeMarket, SwingScanSettings> = {
-  india: { stockCount: '5', investmentAmount: DEFAULT_INVESTMENT_AMOUNT.india, horizon: '1–3 months' },
-  us: { stockCount: '20', investmentAmount: '5,00,000', horizon: '1–3 months' },
+  india: { stockCount: DEFAULT_SWING_STOCK_COUNT, investmentAmount: DEFAULT_INVESTMENT_AMOUNT.india, horizon: '1–3 months' },
+  us: { stockCount: DEFAULT_SWING_STOCK_COUNT, investmentAmount: '5,00,000', horizon: '1–3 months' },
 };
 
 export type SwingScanFxQuote = { rate: number; label: string };
@@ -132,8 +134,9 @@ export function buildSwingTradePrompt(
   const currencyCode = CURRENCY_CODE[market];
   const marketLabel = market === 'india' ? 'India' : 'US';
 
-  const count = selection?.stockCount ?? DEFAULT_SWING_SCAN_SETTINGS.india.stockCount;
-  const horizon = selection?.horizon ?? DEFAULT_SWING_SCAN_SETTINGS.india.horizon;
+  const defaults = DEFAULT_SWING_SCAN_SETTINGS[market];
+  const count = selection?.stockCount ?? defaults.stockCount;
+  const horizon = selection?.horizon ?? defaults.horizon;
   // The worker accepts this stable alias and maps it back to the export column.
   const shortTermColumn = selection ? 'Rationale Technical Short Term' : 'Rationale Technical Setup Short Term 1–3 Months';
 
