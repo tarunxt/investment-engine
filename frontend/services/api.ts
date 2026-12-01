@@ -1164,6 +1164,10 @@ class apiServiceClass implements IApiService {
     );
   }
 
+  cancelAutoRebalanceWorkflow(portfolio: AutoRebalancePortfolioKey, sequence: number) {
+    return this.post<{status: string}>(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/cancel", {});
+  }
+
   updateAutoRebalanceStage(
     portfolio: AutoRebalancePortfolioKey,
     sequence: number,

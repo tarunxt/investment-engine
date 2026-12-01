@@ -178,6 +178,7 @@ export interface IApiService {
         portfolio: AutoRebalancePortfolioKey,
         sequence: number,
     ): Promise<AutoRebalanceHistoryDetailResponse>;
+    cancelAutoRebalanceWorkflow(portfolio: AutoRebalancePortfolioKey, sequence: number): Promise<{status: string}>;
     updateAutoRebalanceStage(
         portfolio: AutoRebalancePortfolioKey,
         sequence: number,

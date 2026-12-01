@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.domains.jobs.resource_policy import validate_prompt, validate_targets
 from app.domains.jobs.resource_validation import validate_model_identifiers
 
+from app.domains.runs.run_identity import guard_workflow_dispatch
 from app.core.recovery import recovery_mode, require_equity_analysis
 
 import logging
@@ -152,6 +153,7 @@ class CreateRunUseCase:
                         raise ConflictException(
                             f"Run #{active_run.id} is already in progress. Confirm to run multiple jobs."
                         )
+                await guard_workflow_dispatch(self._session, cmd.user_id, cmd.auto_rebalance_portfolio, cmd.auto_rebalance_sequence)
                 run = Run(
                     user_id=cmd.user_id,
                     prompt=cmd.prompt,

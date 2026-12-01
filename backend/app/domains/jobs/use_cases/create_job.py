@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.domains.runs.run_identity import guard_workflow_dispatch
 from app.core.recovery import require_equity_analysis
 
 from dataclasses import dataclass
@@ -73,6 +74,7 @@ class CreateJobUseCase:
         is_future = scheduled_at is not None and scheduled_at > now
         initial_status = JobStatus.SCHEDULED if is_future else JobStatus.PENDING
         try:
+            await guard_workflow_dispatch(self._session, cmd.user_id, cmd.auto_rebalance_portfolio, cmd.auto_rebalance_sequence)
             job = Job(
                 prompt=cmd.prompt, provider=cmd.provider, model=cmd.model,
                 user_id=cmd.user_id, status=initial_status,

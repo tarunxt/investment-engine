@@ -937,3 +937,48 @@ async def test_live_cost_adds_finished_attempts_only_to_unpriced_jobs(audit_db):
     async with audit_db.sessions() as db:
         live = await routes.get_run(run_id, db, OWNER)
         assert live.observed_cost_usd == pytest.approx(0.07)
+
+
+@pytest.mark.anyio
+async def test_kill_between_stages_is_durable_and_owner_scoped(audit_db):
+    from app.domains.runs.run_identity import guard_workflow_dispatch
+    from app.shared.exceptions import ConflictException
+
+    await write(audit_db, "sync", "completed")
+    async with audit_db.sessions() as db:
+        with pytest.raises(HTTPException) as denied:
+            await routes.cancel_auto_rebalance_workflow("india", 42, db, SimpleNamespace(id=8))
+        assert denied.value.status_code == 404
+        for _ in range(2):
+            assert await routes.cancel_auto_rebalance_workflow("india", 42, db, OWNER) == {"status": "cancelled"}
+        with pytest.raises(ConflictException):
+            await guard_workflow_dispatch(db, OWNER.id, "india", 42)
+        await guard_workflow_dispatch(db, OWNER.id, "indmoney_us", 42)
+    with pytest.raises(HTTPException) as delayed:
+        await write(audit_db, "swing", "processing")
+    assert delayed.value.status_code == 409
+    async with audit_db.sessions() as db:
+        assert (await db.scalar(select(AutoRebalanceWorkflowStage))).status == "completed"
+
+
+@pytest.mark.anyio
+async def test_kill_cancels_only_active_workers_in_sequence(audit_db, monkeypatch):
+    from unittest.mock import AsyncMock
+    revoke = AsyncMock()
+    monkeypatch.setattr(routes, "revoke_registered_job_task", revoke)
+    async with audit_db.sessions() as db:
+        run = Run(id=9001, user_id=7, prompt="scan", prompt_preview="scan", status=JobStatus.PROCESSING,
+                  auto_rebalance_portfolio="india", auto_rebalance_sequence=42)
+        def job(job_id, sequence, status):
+            return Job(id=job_id, user_id=7, prompt="scan", provider="test", model="test", status=status,
+                       auto_rebalance_portfolio="india", auto_rebalance_sequence=sequence)
+        linked = job(8100, None, JobStatus.PROCESSING)
+        pending = job(8101, 42, JobStatus.PENDING)
+        finished = job(8102, 42, JobStatus.PARTIAL)
+        other = job(8103, 43, JobStatus.PENDING)
+        db.add_all([run, RunJob(run=run, job=linked), pending, finished, other])
+        await db.commit()
+        await routes.cancel_auto_rebalance_workflow("india", 42, db, OWNER)
+        assert run.status == linked.status == pending.status == JobStatus.FAILED
+        assert finished.status == JobStatus.PARTIAL and other.status == JobStatus.PENDING
+        assert [call.args[0] for call in revoke.await_args_list] == [8100, 8101]

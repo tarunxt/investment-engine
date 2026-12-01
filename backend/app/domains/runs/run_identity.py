@@ -69,3 +69,20 @@ def analysis_run_identity(run: Any) -> AnalysisRunIdentity:
         market=explicit_market or marker_market or _opening_market(opening),
         stage=label_stage or prompt_stage or legacy_stage,
     )
+
+
+async def guard_workflow_dispatch(db, user_id, portfolio, sequence):
+    """Serialize child creation with cancellation until the child is committed."""
+    if portfolio is None or sequence is None:
+        return
+    from sqlalchemy import select
+    from app.domains.runs.models import AutoRebalanceWorkflow
+    from app.shared.exceptions import ConflictException
+
+    status = await db.scalar(select(AutoRebalanceWorkflow.status).where(
+        AutoRebalanceWorkflow.user_id == user_id,
+        AutoRebalanceWorkflow.portfolio == portfolio,
+        AutoRebalanceWorkflow.sequence == sequence,
+    ).with_for_update())
+    if status == "cancelled":
+        raise ConflictException("Auto-rebalance workflow has been cancelled")
