@@ -131,9 +131,13 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     publish: async body=>{publications.push(body);return {id:17};},
     read: async id=>({id,attempts:[],finals:[],manifest:{stocks:[{listing:"NSE:TEST"}]}}),
     start: async (revision,card,body)=>{modelCalls.push({revision,card,...body});return {id:modelCalls.length,run_id:modelCalls.length};},
-    result: async id=>({id,status:"completed",scored:1}),
+    result: async id=>({id,status:"completed",scored:1,rows:[{listing:"NSE:TEST",score:50}]}),
     savedPolicy: async ()=>null,
-    finalize: async (id,sequence,attempts,policy)=>{finals.push({id,sequence,attempts,policy});return {id:70,schema:"independent-scorecards-v1",rows:[{status:"Complete",action:"Hold",suggested_units:0}]};},
+    finalize: async (id, sequence, attempts, policy, _recoveries, pending) => {
+      finals.push({id, sequence, attempts, policy, pending});
+      return {id:pending?.length ? 69 : 70, schema:"independent-scorecards-v1", attempts,
+        rows:[{final:50, status:"Complete", action:"Hold", suggested_units:0}]};
+    },
   };
   const bindings = {
     pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", scoreSupportedFactors: false,
@@ -144,7 +148,7 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     boardApi:(_,market)=>({read:async()=>market==="indmoney_us"?bindings.usBoard:indiaBoard,start:async(revision,card,sequence)=>scorecards.start(revision,card,{sequence})}),
     additionalBoardCards:boardExports.additionalBoardCards,
     boardWeights:b=>({rebalance:0,technical:0,threats:0,pairwise:0,...b.weights}),
-    cards, isCard:key=>cards.includes(key), sourceSelections:{zerodha:17,indmoneyUs:17},setSourceSelections:()=>{},cardPolicies:{},scorecardApi:()=>scorecards,migratedPolicy:()=>({}), isUsableStageJob:()=>true,
+    cards, isCard:key=>cards.includes(key), sourceSelections:{zerodha:17,indmoneyUs:17},setSourceSelections:()=>{},cardPolicies:{},scorecardApi:()=>scorecards,migratedPolicy:()=>({weights:{rebalance:45,technical:45,threats:5,pairwise:5}}), isUsableStageJob:()=>true,
     claimIndiaCoordinator: async () => () => {}, claimIndmoneyCoordinator: async () => () => {}, saveIndiaCheckpoint: () => {}, clearIndiaCheckpoint: () => {},
     workflowControlKey: (_owner,_sequence,market) => market, localStorage: {getItem: (market) => executions[market==="india"?"zerodha":"indmoneyUs"].paused ? "pause" : null},
     runtimeOwner: { id: 7 }, isCurrentWorkflowOwner: () => true, requireWorkflowOwner: owner => owner,
@@ -545,8 +549,8 @@ test("Zerodha pauses at a completed Swing boundary and resumes the same workflow
   h.execution.paused = false;
   resume.resolve();
   await workflow;
-  assert.equal(h.finals.length, 1);
-  assert.equal(h.finals[0].sequence, 42);
+  assert.ok(h.finals.length > 0);
+  assert.ok(h.finals.every(final => final.sequence === 42));
 });
 
 test("IndMoney pauses after sync and resumes the same workflow before launching a model", async () => {
@@ -692,7 +696,7 @@ test("a final audit references the exact server calculation and sequence",async(
   await h.runWorkflow("zerodha");
   assert.deepEqual(h.durable.get("india:42:actionables").summary.frozen_final,
     {schema:"independent-scorecards-v1",workflow_sequence:42,final_id:70});
-  assert.deepEqual(h.finals[0].attempts,{rebalance:2,technical:3});
+  assert.deepEqual(h.finals.at(-1).attempts,{rebalance:2,technical:3});
 });
 
 test('actual selective workflow clears cached evidence before each reservation acknowledgement', async () => {
@@ -740,8 +744,8 @@ test("an installed custom scorecard and only enabled built-ins reach the final",
   const h = harness({boardOverride,selection:["swing","rebalance","technical","actionables"]});
   await h.runWorkflow("zerodha");
   assert.deepEqual(h.modelCalls.filter(c=>c.card).map(c=>c.card).sort(), [id,"technical"].sort());
-  assert.deepEqual(Object.keys(h.finals[0].attempts).sort(),[id,"technical"].sort());
-  assert.equal(h.finals[0].policy.weights[id],40);
+  assert.deepEqual(Object.keys(h.finals.at(-1).attempts).sort(),[id,"technical"].sort());
+  assert.equal(h.finals.at(-1).policy.weights[id],40);
 });
 
 test("OG dispatches assigned screens while Swing is pending and merges after both finish", async () => {
