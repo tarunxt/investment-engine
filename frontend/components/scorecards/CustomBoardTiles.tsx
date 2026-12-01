@@ -1,7 +1,8 @@
 "use client";
 import { StageStatusIcon, getStageLedgerTone, stageTileBorder, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
-import { useEffect, useState } from "react";
+import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
+import { useEffect, useState, type ReactNode } from "react";
 import { additionalBoardCards, boardApi, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
 import type { apiService } from "@/services/api";
@@ -10,8 +11,9 @@ import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
 
 import { OgBottomScorecardHeader } from "./OgBottomScorecardHeader";
 
-export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,onStockFlow,sequence,active,selected,market="india"}:{
+export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,onStockFlow,sequence,active,selected,market="india",children}:{
   board:Board|null;issue:string;reload:()=>void;client:typeof apiService;status:Record<string,string>;
+  children?: ReactNode;
   market?: BoardMarket;
   sequence?: number | null;
   active: boolean;
@@ -38,10 +40,7 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
     const timer = active ? window.setInterval(read, 8000) : undefined;
     return () => { current = false; window.clearInterval(timer); };
   }, [sequence, active, client, board, market]);
-  if (issue) return <p role="alert" className="mb-3 text-sm">Couldn’t load your board. <button className="underline" onClick={reload}>Retry</button></p>;
-  if (!board) return <p role="status" className="mb-3 text-sm">Loading scorecards…</p>;
-  if (!board.enabled.length) return <p className="mb-3 text-sm text-slate-600">Add your first scorecard to Stage 3.</p>;
-  return <>{additionalBoardCards(board).map(d=>{
+  const tiles = board && !issue ? additionalBoardCards(board).map(d=>{
     const latest = board.latest?.[d.id];
     const scoped = saved?.sequence === sequence ? saved?.latest?.[d.id] : undefined;
     const last = latest && latest.sequence === sequence && (!scoped || latest.id > scoped.id) ? latest : scoped;
@@ -55,7 +54,7 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
       : recorded === "queued" || recorded === "pending" ? "queued" : recorded === "completed" || recorded === "partial" ? "completed"
       : value ? "failed" : "idle", runStatus:recorded, error:recorded === "queued" ? undefined : last?.error ?? value};
     const icon = <StageStatusIcon info={info} card={d.id} final={info.state === "completed" ? finalSummary : undefined}/>;
-    return <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
+    const tile = <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
       {indiaBottom ? <OgBottomScorecardHeader client={client} last={last ?? latest} status={icon} onStockFlow={onStockFlow}/> :
         <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>}
       {d.id === "bottom" ? info.state !== "queued" && (last || info.error && info.state === "failed") && <dl className="mt-2 text-xs">{[
@@ -77,5 +76,19 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
         ? <Grid rows={result.rows.map(r=>Object.keys(r.output??{}).length?r.output as Record<string,unknown>:{"Listing":r.listing,"Score /100":r.score,"Coverage":r.coverage})}/>
         : <p>{result.error ?? "No listings in this run."}</p>)}
     </article>;
-  })}{error&&<p role="alert">{error}</p>}</>;
+    return { id: d.id, tile };
+  }) : [];
+  return <>
+    <WorkflowTileGroup title="AI based Scorecards">
+      {children}
+      {tiles.filter(({id}) => id !== "bottom").map(({tile}) => tile)}
+    </WorkflowTileGroup>
+    <WorkflowTileGroup title="Rule Based Scorecards">
+      {tiles.find(({id}) => id === "bottom")?.tile}
+    </WorkflowTileGroup>
+    {issue ? <p role="alert" className="mb-3 text-sm">Couldn’t load your board. <button className="underline" onClick={reload}>Retry</button></p>
+      : !board ? <p role="status" className="mb-3 text-sm">Loading scorecards…</p>
+      : !board.enabled.length ? <p className="mb-3 text-sm text-slate-600">Add your first scorecard to Stage 3.</p> : null}
+    {error && <p role="alert">{error}</p>}
+  </>;
 }

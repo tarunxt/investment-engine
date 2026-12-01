@@ -47,11 +47,11 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {WorkflowStageLedger} from "@/components/shared/WorkflowStageLedger";
  import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
  import {useState} from "react";
- function RunBoard() {
-   const [sync,setSync]=useState(true);
-   const state=sync?"queued":"running";
-   return <><button onClick={()=>{window.screenStatus="running";setSync(false)}}>Complete sync</button>
-    <WorkflowStageLedger workflowSequence={42} market="zerodha" active board enabled historyHref="/" onStockFlowClick={()=>{}}>
+ function RunBoard({us=false}) {
+   const [sync,setSync]=useState(!us);
+   const state=us?"completed":sync?"queued":"running";
+   return <>{!us && <button onClick={()=>{window.screenStatus="running";setSync(false)}}>Complete sync</button>}
+    <WorkflowStageLedger workflowSequence={42} market={us?"indmoneyUs":"zerodha"} active={!us} board enabled historyHref="/" onStockFlowClick={()=>{}}>
       {["sync","swing"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={0} info={{state:stage==="sync"?(sync?"running":"completed"):state}}/>)}
     </WorkflowStageLedger></>;
  }
@@ -65,7 +65,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  if(market==="us")window.screenStatus="completed";
  createRoot(document.querySelector("main")).render(location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
-   : market==="us"? <ScreenerLane strategy="og" market="us" sequence={42}/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
+   : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
  `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,write:false,plugins:[{
   name:"mock-api",setup(b) {
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/}, args=>({path:args.path,namespace:"fixture"}));
@@ -106,10 +106,16 @@ try {
   const origin=new URL(page.url()).origin;
   await page.evaluate(()=>{const board=JSON.parse(sessionStorage.indiaboard);board.assigned.og.push("bottom");sessionStorage.indiaboard=JSON.stringify(board);});
   await page.goto(origin+"/og-run");
-  const lane=page.getByRole("heading",{name:"2 · Screeners"}).locator("..");
-  const swingTile=lane.locator("article").filter({hasText:"Swing Scan"});
-  const bottom=lane.getByRole("article").filter({hasText:"Bottom Fishing Screen"});
-  const custom=lane.getByRole("article").filter({hasText:"Liquid stocks"});
+  const screeners=page.getByRole("heading",{name:"2 · Screeners"});
+  await screeners.waitFor();
+  const lane=screeners.locator("..");
+  assert.deepEqual(await lane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
+  const swingTile=lane.getByRole("region",{name:"AI based Screeners"}).getByRole("article").filter({hasText:"Swing Scan"});
+  const rules=lane.getByRole("region",{name:"Rule based Screeners"});
+  const bottom=rules.getByRole("article").filter({hasText:"Bottom Fishing Screen"});
+  const custom=rules.getByRole("article").filter({hasText:"Liquid stocks"});
+  assert.equal(await rules.getByRole("button",{name:"Merge contenders actions"}).count(),0);
+  await lane.getByRole("button",{name:"Merge contenders actions"}).waitFor();
   for (const tile of [swingTile,bottom,custom]) {
     await tile.getByRole("img",{name:"queued"}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-sky-50/);
@@ -157,8 +163,13 @@ try {
   await page.getByRole("cell",{name:"NASDAQ:USONE"}).waitFor();
   assert.equal(await page.getByRole("cell",{name:"18.10%"}).count(),1);
   await page.getByRole("link",{name:"Back to IndMoney US · Stage 2"}).click();
-  await page.getByText("completed · 4 matches").waitFor();
-  await page.getByRole("link",{name:"Bottom Fishing Screener"}).click();
+  await screeners.waitFor();
+  const usLane=screeners.locator("..");
+  assert.deepEqual(await usLane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
+  await usLane.getByRole("region",{name:"AI based Screeners"}).getByRole("button",{name:"Swing Scan actions"}).waitFor();
+  const usRules=usLane.getByRole("region",{name:"Rule based Screeners"});
+  await usRules.getByText("completed · 4 matches").waitFor();
+  await usRules.getByRole("link",{name:"Bottom Fishing Screener"}).click();
   assert.match(page.url(),/bottom\?sequence=42$/);
   await page.getByRole("cell",{name:"US Company"}).waitFor();
   assert.equal(await page.getByRole("button",{name:"Run screener"}).count(),0);
