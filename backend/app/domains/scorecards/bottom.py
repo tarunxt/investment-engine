@@ -14,7 +14,7 @@ from app.domains.bottom_fishing import market, store
 from app.domains.bottom_fishing.cloud_score import finish_screen
 from app.domains.bottom_fishing.review import ManualReviewQuoteGuard, candle_cutoff
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from app.domains.zerodha.upstox_quotes import configured_for, technical_instruments
+from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for, technical_instruments
 from . import storage
 from .board import read_board
 
@@ -54,18 +54,19 @@ def assessment(rows):
 async def start(db, user, revision_id, launch, background, portfolio="india"):
     from .router import owned, workflow
     w = await workflow(db, user.id, portfolio, launch.sequence)
+    if w.status == "cancelled":
+        raise HTTPException(409, "This workflow was cancelled")
     await owned(db, user.id, portfolio, "revision", revision_id, lock=True, card="bottom")
     board = await read_board(db, user.id, portfolio)
     if "bottom" not in board["enabled"] or board["version"] != launch.board_version:
         raise HTTPException(409, "Bottom Fishing is unavailable on this version of your scorecard board")
-    if portfolio == "india" and not configured_for(user.id, user.username):
+    if portfolio == "india" and not equity_analysis_configured_for(user.id, user.username):
         raise HTTPException(403, "Market data for Bottom Fishing is unavailable for this account")
     identity = f"bottom/workflow-{launch.sequence}"
     attempt = await storage.by_key(db, "attempt", identity, workflow_id=w.id, revision_id=revision_id)
     if not attempt:
         if portfolio == "india":
-            version, saved = await store.latest(db, user.id, store.CONFIG, {})
-            settings = store.Settings.model_validate(saved).model_dump()
+            version, settings = await store.read_settings(db, user.id)
             settings["inputs"] = ["bottom"]
         else:
             from .market_policy import shared_us
@@ -111,7 +112,7 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
     async with AsyncSessionLocal() as db:
         attempt = await storage.lookup(db,owner,portfolio,"attempt",attempt_id)
         revision = await storage.lookup(db,owner,portfolio,"revision",revision_id,card="bottom")
-        if (not attempt or not revision or attempt.result_json or attempt.data.get("lease") != lease
+        if (not attempt or not revision or attempt.row.status == "cancelled" or attempt.result_json or attempt.data.get("lease") != lease
                 or attempt.data.get("card") != "bottom" or attempt.data.get("revision_id") != revision_id):
             return
         settings = attempt.data["settings"]
@@ -153,7 +154,7 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
 
 async def save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, result):
     attempt = await storage.lookup(db,owner,portfolio,"attempt",attempt_id,lock=True)
-    if not attempt or attempt.data.get("lease") != lease or attempt.result_json:
+    if not attempt or attempt.row.status == "cancelled" or attempt.data.get("lease") != lease or attempt.result_json:
         return
     attempt.row.status = status
     attempt.row.summary_json = {**attempt.data, "result":{**result, "id":attempt_id, "revision_id":revision_id,

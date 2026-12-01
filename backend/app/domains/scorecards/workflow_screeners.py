@@ -11,6 +11,7 @@ from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
 from app.domains.runs.models import AutoRebalanceWorkflow
+from app.domains.runs.run_identity import guard_workflow_dispatch
 from app.infrastructure.database.session import get_async_db
 from .screener_library import ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import FINISHED, PENDING, RUNNING, screen_diagnostic
@@ -75,6 +76,7 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         ActivityLog.resource_id == key, ActivityLog.action == BATCH))
     selected = set(body.screen_ids) if body and body.screen_ids is not None else None
     if not marker:
+        await guard_workflow_dispatch(db, user.id, portfolio, sequence)
         _, library = await (read_us_library if portfolio == "indmoney_us" else read_library)(db, user.id)
         custom = {s["id"]: s for s in library.get("custom", [])}
         assigned = set(library["assigned"]["og"]) - {"swing"}
@@ -84,9 +86,9 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             if portfolio == "indmoney_us":
                 data = dict(market="us")
             elif screen == "bottom":
-                _, settings = await store.latest(db, user.id, store.CONFIG, {})
-                data = dict(bottom_settings=settings, query=settings.get("screen_query", ""),
-                            latest_results=settings.get("latest_results", False))
+                _, settings = await store.read_settings(db, user.id)
+                data = dict(bottom_settings=settings, query=settings["screen_query"],
+                            latest_results=settings["latest_results"])
             else:
                 item = custom[screen]
                 data = dict(query=item["query"], latest_results=item["latest_results"])

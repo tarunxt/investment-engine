@@ -878,6 +878,9 @@ async def cancel_auto_rebalance_workflow(
         if job.export_status not in {None, "disabled"}:
             job.export_status = "failed"
             job.export_error = job.error_message
+    if workflow.id is not None:
+        from app.domains.scorecards.screener_runs import cancel_workflow_runs
+        await cancel_workflow_runs(db, current_user.id, workflow.id, message, now)
     await db.commit()
     for job_id in revoke_ids:
         await revoke_registered_job_task(job_id)

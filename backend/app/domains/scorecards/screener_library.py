@@ -59,7 +59,7 @@ class AddUsScreener(BaseModel):
 
 
 async def read_us_library(db, owner):
-    return await store.latest(db, owner, US_ACTION, {"assigned": {"og": ["swing"], "bfs": []}})
+    return await store.latest(db, owner, US_ACTION, {"assigned": {"og": ["swing", "bottom"], "bfs": []}})
 
 
 def present_us(version, data):
@@ -95,7 +95,7 @@ async def add_us(body: AddUsScreener, db=Depends(get_async_db), user=Depends(get
 
 async def read_library(db, owner):
     version, data = await store.latest(db, owner, ACTION, {
-        "assigned": {"og": ["swing"], "bfs": ["bottom"]}, "custom": [],
+        "assigned": {"og": ["swing", "bottom"], "bfs": ["bottom"]}, "custom": [],
     })
     return version, data
 

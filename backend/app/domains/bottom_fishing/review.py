@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.domains.auth.models import ActivityLog, User
 from app.domains.scorecards.technical_sources import session_calendar
 from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
-from app.domains.zerodha.upstox_quotes import configured_for
+from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
 from . import columns, market, store, score_inputs
 
 from .actionables import summarize
@@ -235,7 +235,7 @@ async def execute_review(sessions, owner, request_id):
         state["kite_sync"] = kite
         await checkpoint("screen", run_times={"sync": kite.get("captured_at")})
         phase = "market analysis"
-        if not configured_for(owner,username):
+        if not equity_analysis_configured_for(owner,username):
             raise ValueError("Market data unavailable for this account")
         async with asyncio.timeout(525), redis_client() as cache, httpx.AsyncClient(
                 timeout=12, follow_redirects=False,

@@ -20,15 +20,15 @@ DEFINITION = dict(name="Value candidates", summary="Test positive prices.", quer
 async def test_two_boards_share_definitions_but_keep_assignments_and_owners_separate(audit_db):
     async with audit_db.sessions() as db:
         initial = await library.library(db, OWNER)
-        assert initial["assigned"] == {"og": ["swing"], "bfs": ["bottom"]}
+        assert initial["assigned"] == {"og": ["swing", "bottom"], "bfs": ["bottom"]}
         created = await library.add(library.AddScreener(strategy="bfs", version=0, definition=DEFINITION), db, OWNER)
         key = created["assigned"]["bfs"][-1]
-        assert created["assigned"]["og"] == ["swing"]
+        assert created["assigned"]["og"] == initial["assigned"]["og"]
         assert created["screeners"][-1]["query"] == DEFINITION["query"]
         with pytest.raises(HTTPException, match="changed"):
             await library.add(library.AddScreener(strategy="og", version=0, existing=key), db, OWNER)
         assigned = await library.add(library.AddScreener(strategy="og", version=created["version"], existing=key), db, OWNER)
-        assert assigned["assigned"]["og"] == ["swing", key]
+        assert assigned["assigned"]["og"] == [*initial["assigned"]["og"], key]
         assert (await library.library(db, OWNER)) == assigned
         assert (await library.library(db, OTHER)) == initial
         with pytest.raises(HTTPException, match="unavailable"):
@@ -37,6 +37,44 @@ async def test_two_boards_share_definitions_but_keep_assignments_and_owners_sepa
             await library.add(library.AddScreener(strategy="og", version=assigned["version"], definition=DEFINITION), db, OWNER)
     with pytest.raises(ValidationError, match="Unsupported"):
         library.Definition(**{**DEFINITION, "query": "unknown > 0"})
+
+
+@pytest.mark.anyio
+async def test_bottom_defaults_reach_inputs_manual_and_workflow_without_copying_account_settings(audit_db, monkeypatch):
+    from app.domains.auth.models import User
+    from app.domains.bottom_fishing import store
+    from app.domains.scorecards import workflow_screeners
+    from app.domains.zerodha.upstox_quotes import configured_for
+
+    monkeypatch.setenv("UPSTOX_LTP_OWNER_USER_ID", "8")
+    monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "fixture")
+    monkeypatch.delenv("UPSTOX_LTP_ALLOWED_USERNAMES", raising=False)
+    assert not configured_for(OWNER.id, OWNER.username)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        screener_wake=asyncio.Event(), bottom_review_wake=asyncio.Event())))
+    async with audit_db.sessions() as db:
+        assert (await store.read_settings(db, OWNER.id))[1]["screen_query"] == store.DEFAULT_SCREEN_QUERY
+        (await db.get(User, OTHER.id)).email = store.OWNER_EMAIL
+        legacy = store.append(db, OWNER.id, store.CONFIG, store.Settings(capital=35000).model_dump())
+        preset = store.append(db, OTHER.id, store.CONFIG, store.Settings(
+            screen_query="Current price > 55", latest_results=True, discovery={"lookback": 30},
+            capital=200000, inputs=[]).model_dump())
+        await db.commit()
+        page = await store.read(db, OWNER)
+        settings = page["settings"]
+        assert page["version"] == preset.id
+        assert settings["screen_query"] == "Current price > 55" and settings["latest_results"]
+        assert settings["discovery"]["lookback"] == 30
+        assert settings["capital"] == 35000 and settings["inputs"] == ["bottom"]
+        assert (await store.latest(db, OWNER.id, store.CONFIG, {}))[0] == legacy.id
+        await store.request_run(request, db, OWNER, store.RunInputs(stages=["screen"], version=page["version"]))
+        assert (await store.latest(db, OWNER.id, store.MANUAL, {}))[1]["settings"] == settings
+        await workflow_screeners.start_runs(42, request, db, OWNER)
+        await store.change(store.Change(version=page["version"], screen_query="Current price > 90"), db, OWNER)
+        assert (await store.read_settings(db, OWNER.id))[1]["screen_query"] == "Current price > 90"
+        assert (await store.read_settings(db, OTHER.id))[1]["screen_query"] == "Current price > 55"
+    job = await runs.claim(audit_db.sessions)
+    assert job[2]["bottom_settings"] == settings
 
 
 @pytest.mark.anyio

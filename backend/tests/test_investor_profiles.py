@@ -76,7 +76,7 @@ async def test_named_package_is_account_owned_and_survives_applying_other_profil
         package = board.ProfilePackage(version=0, name="My swing", weights=weights)
         saved = await board.save_package(db, 7, package)
         name = "Custom / My swing"
-        assert saved["saved_profiles"][name] == weights and not saved.get("investor_profile")
+        assert saved["saved_profiles"][name] == weights and saved["investor_profile"] == board.DEFAULT_PROFILE
         with pytest.raises(HTTPException) as duplicate:
             await board.save_package(db, 7, package.model_copy(update={"version": saved["version"]}))
         assert duplicate.value.status_code == 409

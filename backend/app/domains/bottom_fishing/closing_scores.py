@@ -78,7 +78,7 @@ async def recover(sessions, owner, previous_id, output, cache):
     async with sessions() as db:
         await store.lock(db, owner)
         live_id, _ = await store.latest(db,owner,store.LIVE,{})
-        version, _ = await store.latest(db,owner,store.CONFIG,{})
+        version, _ = await store.read_settings(db, owner)
         if live_id == previous_id and version == output["version"]:
             store.append(db, owner, store.LIVE, output)
             await db.commit()

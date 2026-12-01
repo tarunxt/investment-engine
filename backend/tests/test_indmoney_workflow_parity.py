@@ -43,7 +43,7 @@ async def test_us_preview_and_weight_refresh_share_only_eligible_saved_us_eviden
         account_board = await board.read_board(db, owner.id, "indmoney_us")
         assert account_board["investor_profile"] == board.DEFAULT_PROFILE
         assert sum(account_board["weights"].values()) == 100
-        assert "bottom" not in account_board["weights"]
+        assert account_board["weights"]["bottom"] == 10
         preview = await router.us_basket(42, db, owner)
         assert preview["preview"] and preview["id"] is None
         assert preview["snapshot_id"] == 12 and preview["attempts"] == attempts
@@ -61,7 +61,7 @@ async def test_us_preview_and_weight_refresh_share_only_eligible_saved_us_eviden
         assert (await router.us_basket(42, db, owner))["id"] == original["id"]
 
         next_profile = "Very aggressive / <1 week"
-        next_weights = board.remaining_weights(board.PRESETS[next_profile], {"bottom"})
+        next_weights = board.PRESETS[next_profile]
         receipt = await router.refresh_weights(
             router.RefreshWeights(version=0, investor_profile=next_profile,
                                   weights=next_weights, expected_final_id=original["id"]),
@@ -70,7 +70,7 @@ async def test_us_preview_and_weight_refresh_share_only_eligible_saved_us_eviden
         updated = receipt["final"]
         assert updated["id"] != original["id"] and updated["attempts"] == attempts
         assert updated["rows"][0]["final"] != original["rows"][0]["final"]
-        assert (await board.read_board(db, owner.id)).get("investor_profile") is None
+        assert (await board.read_board(db, owner.id))["investor_profile"] == board.DEFAULT_PROFILE
         end = datetime.now(timezone.utc)
         scores, truncated = await db.run_sync(lambda session: workflow_final_history(
             session, owner.id, {"ABC"}, end - timedelta(days=5), end, portfolio="indmoney_us",

@@ -493,10 +493,10 @@ async def collect(manifest, username, wanted=None, *, previous=None, venue_histo
                 if keys:
                     tasks.extend(day(venue, date, close, keys) for date,close in list(session_calendar(cutoff,venue,[]).items())[-5:])
             await asyncio.gather(*tasks)
-            from app.domains.zerodha.upstox_quotes import configured_for
+            from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
             needed = {k:list(session_calendar(cutoff,k.split(":")[0],[]))[-5:] for k in targets if "C8" in targets[k]}
             missing = {k:[] for k,days in needed.items() if set(days)-found[k].keys()}
-            if missing and configured_for(manifest["owner_id"],username):
+            if missing and equity_analysis_configured_for(manifest["owner_id"], username):
                 messages=[]
                 try:
                     await supplement_indian_bars(client,missing,cutoff,messages,manifest["owner_id"],diagnostics=gaps, calendars={v:session_calendar(cutoff,v,[],5) for v in ("NSE","BSE")})

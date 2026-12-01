@@ -103,7 +103,7 @@ async def test_saved_output_and_consumed_output_have_separate_identities(audit_d
 
 
 
-def test_single_job_assignments_cover_full_universe_and_only_unresolved_pairs():
+def test_single_job_assignments_cover_full_universe_and_only_unresolved_pairs(monkeypatch):
     from itertools import combinations
     from app.domains.scorecards.prompts import batches
 
@@ -119,6 +119,8 @@ def test_single_job_assignments_cover_full_universe_and_only_unresolved_pairs():
     unresolved = expected[12:42]
     assert list(batches(stocks, "pairwise", pairs=unresolved, portfolio="india")) == [
         (sorted({key for pair in unresolved for key in pair}), unresolved)]
+    assert list(batches(stocks, "pairwise", portfolio="indmoney_us")) == [(keys, expected)]
+    monkeypatch.setenv("CREDX_US_SHARED_SCORECARDS", "")
     assert len(list(batches(stocks, "threats", portfolio="indmoney_us"))) == 4
     assert len(list(batches(stocks, "pairwise", portfolio="indmoney_us"))) == 5
 

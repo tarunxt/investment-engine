@@ -78,14 +78,14 @@ async def test_us_board_add_worker_output_and_final(audit_db, monkeypatch):
         rev = await storage.append(db, 7002, "revision", "source", {"manifest": manifest, "digest": "hash"})
         await db.commit()
         current = await router.scorecard_board("indmoney_us", db, user)
-        assert "bottom" not in current["enabled"] and "bottom" not in current["weights"]
+        assert "bottom" in current["enabled"] and current["weights"]["bottom"] == 10
         assert any(card["id"] == "bottom" and "SPY" in card["summary"] for card in current["catalog"])
         assert "SPY" in (await router.card_methodology("indmoney_us", "bottom", user))["prompt"]
         with pytest.raises(HTTPException, match="unavailable"):
             await bottom.start(db, user, rev.id, custom.Launch(sequence=42, board_version=1), BackgroundTasks(), "indmoney_us")
-        added = await router.update_board("indmoney_us", board.BoardChange(version=0, add="bottom", weights={}), db, user)
+        added = current
         assert added["weights"] == {"rebalance": 45, "technical": 20, "threats": 20, "pairwise": 5, "bottom": 10}
-        assert "bottom" not in (await board.read_board(db, user.id, "india"))["enabled"]
+        assert "bottom" in (await board.read_board(db, user.id, "india"))["enabled"]
         launch = custom.Launch(sequence=42, board_version=added["version"])
         started = await router.start_custom(BackgroundTasks(), rev.id, "bottom", launch, db, user, "indmoney_us")
         assert (await router.start_custom(BackgroundTasks(), rev.id, "bottom", launch, db, user, "indmoney_us")) == started
@@ -106,7 +106,7 @@ async def test_us_board_add_worker_output_and_final(audit_db, monkeypatch):
         removed = await router.update_board("indmoney_us", board.BoardChange(
             version=added["version"], remove="bottom", weights={}
         ), db, user)
-        assert removed["weights"] == current["weights"]
+        assert removed["weights"] == board.remaining_weights(current["weights"], {"bottom"})
 
 
 @pytest.mark.anyio
@@ -123,13 +123,17 @@ async def test_recovery_saves_the_us_scorecard_from_the_library(audit_db, monkey
 
     app.dependency_overrides[get_async_db] = session
     url = "/runs/scorecards/indmoney_us/board"
-    change = {"version": 0, "add": "bottom", "weights": {}, "settings_only": True}
+    change = {"version": 0, "remove": "bottom", "weights": {}, "settings_only": True}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.post(url + "/refresh", json=change)).status_code == 401
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7)
         response = await client.post(url + "/refresh", json=change)
         assert response.status_code == 200, response.text
         assert response.json()["final"] is None
+        assert "bottom" not in (await client.get(url)).json()["enabled"]
+        change.update(version=response.json()["board"]["version"], add="bottom")
+        del change["remove"]
+        assert (await client.post(url + "/refresh", json=change)).status_code == 200
         assert (await client.get(url)).json()["weights"]["bottom"] == 10
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=8)
-        assert "bottom" not in (await client.get(url)).json()["enabled"]
+        assert (await client.get(url)).json()["version"] == 0

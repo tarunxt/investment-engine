@@ -13,7 +13,6 @@ from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.schemas import RunModelTarget
 from . import storage
 from .investor_profiles import CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile, remaining_weights
-from .final import DEFAULT_WEIGHTS
 from .prompts import CARDS
 
 ACTION = "scorecards.board_saved"
@@ -94,24 +93,21 @@ async def read_board(db, owner, portfolio="india"):
         if portfolio == "indmoney_us" and "bottom" not in saved["enabled"]:
             saved["removed"] = sorted(set(saved.get("removed", ())) | {"bottom"})
         return saved
+    defaults = {
+        "version": 0, "enabled": [*CARDS, "bottom"], "custom": [],
+        "investor_profile": DEFAULT_PROFILE, "weights": dict(PRESETS[DEFAULT_PROFILE]),
+    }
     if portfolio == "indmoney_us":
-        return {
-            "version": 0, "enabled": list(CARDS), "custom": [], "removed": ["bottom"],
-            "investor_profile": DEFAULT_PROFILE,
-            "weights": remaining_weights(PRESETS[DEFAULT_PROFILE], {"bottom"}),
-        }
-    # Legacy Stage 3 always displayed all four cards. A previous final or Stage 3 execution
-    # identifies a legacy board, including a board whose first run was only partial.
+        return defaults
+    # Retain weights from older completed boards without a separate settings row.
+    # A first-run scorecard attempt must leave its initial board settings intact.
     stage = storage.Stage
     last = (await db.execute(select(stage.summary_json["result"]["policy"]["weights"]).join(Workflow).where(
         Workflow.user_id == owner, Workflow.portfolio == portfolio, storage.of_kind("final")
     ).order_by(stage.id.desc()).limit(1))).first()
-    seen = last or await db.scalar(select(stage.id).join(Workflow).where(
-        Workflow.user_id == owner, Workflow.portfolio == portfolio,
-        storage.of_kind("attempt") | (stage.stage.in_(CARDS) & stage.status.in_(("completed","processing","partial","failed")))
-    ).limit(1))
-    weights = (last[0] if last and last[0] else DEFAULT_WEIGHTS) if seen else {}
-    return {"version": 0, "enabled": list(CARDS) if seen else [], "weights": weights, "custom": []}
+    if last and last[0] and "bottom" not in last[0]:
+        return {"version": 0, "enabled": list(CARDS), "weights": last[0], "custom": []}
+    return defaults
 
 
 class ProfilePackage(BaseModel):

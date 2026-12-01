@@ -47,9 +47,15 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
             yield db
     app.dependency_overrides[get_async_db] = session
     monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+    from app.domains.bottom_fishing import store
+    from app.domains.scorecards.screener_library import ACTION
+    async with audit_db.sessions() as db:
+        previous = store.append(db, 7, ACTION, {"assigned": {"og": ["swing"], "bfs": ["bottom"]}, "custom": []})
+        await db.commit()
+        revision = previous.id
     root = "/runs/scorecards/india/screeners"
     selection = root + "/inputs/og/rebalance"
-    change = {"strategy": "og", "version": 0, "existing": "bottom"}
+    change = {"strategy": "og", "version": revision, "existing": "bottom"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         workflow_url = root + "/workflow/42"
         assert (await client.post(workflow_url)).status_code == 401
@@ -78,7 +84,52 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
             assert (await client.post(path)).json()["code"] == "RECOVERY_CONTAINMENT"
         app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
         assert (await client.post(workflow_url)).status_code == 404
-        assert (await client.get(root)).json()["assigned"]["og"] == ["swing"]
+        assert (await client.get(root)).json()["assigned"]["og"] == ["swing", "bottom"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_recovery_kill_stops_only_the_owners_workflow_and_screeners(recovery, audit_db, monkeypatch, portfolio):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.domains.auth import dependencies as auth
+    from app.domains.runs import router as runs
+    from app.domains.runs.models import AutoRebalanceWorkflow
+    from app.domains.scorecards import workflow_screeners
+    from app.domains.scorecards.screener_runs import claim
+    from app.infrastructure.database.session import get_async_db
+
+    app = FastAPI()
+    app.include_router(runs.router)
+    app.add_middleware(RecoveryMiddleware)
+
+    async def session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = session
+    monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    owner = SimpleNamespace(id=7)
+    async with audit_db.sessions() as db:
+        if portfolio == "indmoney_us":
+            db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=42, label="US Run #42"))
+            await db.commit()
+        assert (await workflow_screeners.start_workflow_runs(42, request, db, owner, None, portfolio))["bottom"]["status"] == "queued"
+    assert await claim(audit_db.sessions) is not None
+    path = f"/runs/auto-rebalance-history/{portfolio}/42/cancel"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(path)).status_code == 401
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
+        assert (await client.post(path)).status_code == 404
+        app.dependency_overrides[auth.get_current_user] = lambda: owner
+        for _ in range(2):
+            assert (await client.post(path)).json() == {"status": "cancelled"}
+    async with audit_db.sessions() as db:
+        key = await workflow_screeners.workflow_id(db, owner.id, 42, portfolio)
+        assert (await workflow_screeners.outputs(db, owner.id, key))["bottom"]["status"] == "cancelled"
+        assert (await db.get(AutoRebalanceWorkflow, key)).status == "cancelled"
+    assert await claim(audit_db.sessions) is None
 
 
 @pytest.mark.anyio

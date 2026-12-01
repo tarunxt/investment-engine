@@ -208,6 +208,9 @@ def recovery_http_allowed(method, path):
             "/jobs", "/prompts", "/providers", "/api-usage",
         ))
     if method == "POST":
+        if re.fullmatch(r"/runs/auto-rebalance-history/(?:india|indmoney_us)/[1-9][0-9]*/cancel", path):
+            # Stop the authenticated owner's analysis workflow and its jobs.
+            return True
         # Recalculate a preview from the owner's saved scorecards without persisting it.
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/finals/[1-9][0-9]*/profile-preview", path):
             return True

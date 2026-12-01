@@ -17,7 +17,7 @@ from app.domains.bottom_fishing.review import candle_cutoff
 from app.domains.bottom_fishing.worker import INDIA
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from app.domains.zerodha.upstox_quotes import configured_for
+from app.domains.zerodha.upstox_quotes import configured_for, equity_analysis_configured_for
 from app.infrastructure.database.session import get_async_db
 from .universe import utc
 from .screener_library import CustomId, read_library, read_us_library, router, us_router
@@ -30,6 +30,16 @@ async def latest_run(db, owner, key):
     return await db.scalar(select(ActivityLog).where(
         ActivityLog.user_id == owner, ActivityLog.resource_type == key, ActivityLog.resource_id.is_(None),
         ActivityLog.action.in_((PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id.desc()).limit(1))
+
+
+async def cancel_workflow_runs(db, owner, workflow_id, reason, now):
+    rows = await db.scalars(select(ActivityLog).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_id == workflow_id,
+        ActivityLog.action.in_((PENDING, RUNNING)),
+    ).order_by(ActivityLog.id).with_for_update())
+    for row in rows:
+        row.action = FINISHED
+        row.details = json.dumps(dict(status="cancelled", error=reason, finished_at=now.isoformat()))
 
 
 def screen_diagnostic(data):
@@ -182,19 +192,22 @@ async def claim(sessions):
 
 
 async def execute_india(sessions, owner, data):
+    bottom_settings = data.get("bottom_settings")
     async with sessions() as db:
         username = await db.scalar(select(User.username).where(User.id == owner))
-    if not configured_for(owner, username):
+        if bottom_settings is not None and not str(bottom_settings.get("screen_query", "")).strip():
+            # Queued workflows from before defaults were initialized can still run.
+            _, bottom_settings = await store.read_settings(db, owner)
+    ready = equity_analysis_configured_for if bottom_settings is not None else configured_for
+    if not ready(owner, username):
         raise ValueError("Market data is unavailable for this account.")
     async with redis_client() as cache, httpx.AsyncClient(timeout=8) as client:
         now = datetime.now(INDIA)
         stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
         settings = dict(screen_query=data["query"], latest_results=data["latest_results"])
-        if "bottom_settings" in data:
+        if bottom_settings is not None:
             from app.domains.bottom_fishing.cloud_screen import scan
-            if not data["query"].strip():
-                raise ValueError("Save a Bottom Fishing screen query before running OGS.")
-            settings = store.Settings.model_validate(data["bottom_settings"]).model_dump()
+            settings = store.Settings.model_validate(bottom_settings).model_dump()
             async with sessions() as db:
                 _, export = await store.closing_input(db, owner, settings, stamp, calendar)
                 _, cloud = await store.latest(db, owner, store.LIVE, {})

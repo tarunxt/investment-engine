@@ -37,13 +37,13 @@ async def test_migrate_install_save_and_isolate(audit_db):
         await storage.append(db, 7001, "final", "old", {"result":{"policy":{"weights":old}}})
         await db.commit()
         assert (await board.read_board(db,7))["weights"] == old
-        assert (await board.read_board(db,8))["enabled"] == []
-        added = await board.save_board(db,8,board.BoardChange(version=0,add="technical",weights={"technical":100}))
-        assert added["enabled"] == ["technical"]
-        request = board.BoardChange(version=added["version"],add=KEY,definition=DEFINITION,
-                                   weights={"technical":65.25,KEY:34.75})
+        initial = await board.read_board(db, 8)
+        assert set(initial["enabled"]) == {*board.CARDS, "bottom"}
+        assert initial["investor_profile"] == board.DEFAULT_PROFILE
+        request = board.BoardChange(version=0, add=KEY, definition=DEFINITION,
+                                   weights={**dict.fromkeys(initial["enabled"], 0), "technical":65.25, KEY:34.75})
         saved = await board.save_board(db,8,request)
-        assert saved["enabled"] == ["technical", KEY]
+        assert saved["enabled"] == [*initial["enabled"], KEY]
         assert saved["custom"] == [DEFINITION]
         with pytest.raises(HTTPException,match="board changed"):
             await board.save_board(db,8,request)
@@ -52,7 +52,7 @@ async def test_migrate_install_save_and_isolate(audit_db):
         assert (await board.read_board(db,8,"indmoney_us"))["custom"] == []
         assert (await board.present(db,8,saved))["latest"] == {}
         with pytest.raises(HTTPException,match="every enabled"):
-            await board.save_board(db,8,board.BoardChange(version=saved["version"],add="threats",weights={"threats":100}))
+            await board.save_board(db,8,board.BoardChange(version=saved["version"],weights={"threats":100}))
     with pytest.raises(ValidationError):
         board.BoardChange(version=0,add="pairwise",weights={"pairwise":99.99})
 
@@ -63,7 +63,9 @@ async def test_custom_workflow_dispatch_pin_result_and_allocate(audit_db,monkeyp
     stock={"listing":"NSE:A","units":1,"settled":1,"price":60}
     manifest={"market":"india","as_of":"2026-01-02T10:00:00Z","stocks":[stock],"evidence":[]}
     async with audit_db.sessions() as db:
-        current=await board.save_board(db,7,board.BoardChange(version=0,add=KEY,definition=DEFINITION,weights={KEY:100}))
+        initial = await board.read_board(db, 7)
+        current=await board.save_board(db,7,board.BoardChange(version=0,add=KEY,definition=DEFINITION,
+            weights={**dict.fromkeys(initial["enabled"], 0), KEY:100}))
         rev=await storage.append(db,7001,"revision","source",{"manifest":manifest,"digest":"hash"})
         mock=AsyncMock(return_value=SimpleNamespace(id=54))
         monkeypatch.setattr(custom.CreateRunUseCase,"execute",mock)
@@ -82,9 +84,9 @@ async def test_custom_workflow_dispatch_pin_result_and_allocate(audit_db,monkeyp
         monkeypatch.setattr(router,"observations",AsyncMock(return_value=[(job,0,["NSE:A"],[],None)]))
         output=await router.attempt_result("india",doc.id,db,owner)
         assert output["rows"][0]["score"]==70 and output["rows"][0]["output"]["Rationale"]=="Supported"
-        weights={**dict.fromkeys(board.CARDS,0),KEY:100}
+        weights={**dict.fromkeys(current["enabled"],0),KEY:100}
         final=await router.finalize("india",rev.id,router.Finalize(sequence=42,weights=weights,attempts={KEY:doc.id}),db,owner)
-        assert final["rows"][0]["final"]==70 and final["rows"][0]["contributions"][KEY]==70
+        assert final["rows"][0]["final"]==70 and final["rows"][0]["contributions"][KEY]==20
         assert final["attempts"]=={KEY:doc.id}
         shown=await board.present(db,7,current)
         assert shown["latest"][KEY]["id"]==doc.id
@@ -233,7 +235,7 @@ async def test_bottom_fishing_install_runs_native_score_once_and_can_feed_final(
     from app.domains.scorecards import bottom
     from app.infrastructure.database import session
     owner = SimpleNamespace(id=7,username="fixture")
-    monkeypatch.setattr(bottom,"configured_for",lambda *_:True)
+    monkeypatch.setattr(bottom,"equity_analysis_configured_for",lambda *_:True)
     monkeypatch.setattr(session,"AsyncSessionLocal",audit_db.sessions)
     cutoff="2026-11-27T10:00:00+00:00"
     saved={"market_as_of":cutoff,"scored_at":cutoff,"score_status":"completed",
@@ -241,7 +243,7 @@ async def test_bottom_fishing_install_runs_native_score_once_and_can_feed_final(
     evaluate=AsyncMock(return_value=saved)
     monkeypatch.setattr(bottom,"evaluate",evaluate)
     async with audit_db.sessions() as db:
-        installed=await board.save_board(db,7,board.BoardChange(version=0,add="bottom",weights={"bottom":100}))
+        installed=await board.read_board(db, 7)
         stocks=[{"listing":"NSE:A","settled":0,"units":0},{"listing":"BSE:B","settled":0,"units":0}]
         rev=await storage.append(db,7001,"revision","bottom",{"digest":"bottom","manifest":{"as_of":cutoff,"stocks":stocks}})
         bg=BackgroundTasks()
@@ -314,7 +316,7 @@ async def test_og_basket_uses_latest_selected_outputs_before_actionables(audit_d
 
         tech = await add(7001, "technical", a, 80)
         current = await board.save_board(db, 7, board.BoardChange(
-            version=0, add="bottom", weights={"bottom": 50, "technical": 30, "rebalance": 20, "pairwise": 0, "threats": 0}
+            version=0, weights={"bottom": 50, "technical": 30, "rebalance": 20, "pairwise": 0, "threats": 0}
         ))
         previous = await add(7001, "bottom", a, 65)
         bottom = await add(7002, "bottom", b, 72, status="partial")
@@ -342,10 +344,12 @@ async def test_og_basket_uses_latest_selected_outputs_before_actionables(audit_d
 
 @pytest.mark.anyio
 async def test_og_basket_reopens_matching_published_final(audit_db):
+    from app.domains.scorecards.investor_profiles import VERSION
     owner = SimpleNamespace(id=7)
     stock = {"listing": "NSE:A", "symbol": "A", "exchange": "NSE", "settled": 0, "units": 0}
     async with audit_db.sessions() as db:
-        await board.save_board(db, 7, board.BoardChange(version=0, add="technical", weights={"technical": 100}))
+        enabled = (await board.read_board(db, 7))["enabled"]
+        await board.save_board(db, 7, board.BoardChange(version=0, weights={**dict.fromkeys(enabled, 0), "technical": 100}))
         rev = await storage.append(db, 7001, "revision", "current", {
             "manifest": {"market": "india", "stocks": [stock]}, "digest": "fixture",
         })
@@ -354,5 +358,5 @@ async def test_og_basket_reopens_matching_published_final(audit_db):
         }, revision_id=rev.id)
         attempt.row.status = "completed"
         saved = await router.finalize("india", rev.id, router.Finalize(sequence=42, attempts={"technical": attempt.id},
-            weights={**dict.fromkeys(board.CARDS, 0), "technical": 100}), db, owner)
+            weights={**dict.fromkeys(board.CARDS, 0), "technical": 100}, formula_version=VERSION), db, owner)
         assert await router.latest_basket(["technical"], db, owner) == saved

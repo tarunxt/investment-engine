@@ -20,7 +20,7 @@ from .research import INDIA, bar, download, supplement_indian_bars
 from .technical_v3 import BENCHMARK, calculate, normalise
 from .universe import digest
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from app.domains.zerodha.upstox_quotes import configured_for, technical_instruments
+from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for, technical_instruments
 
 log = logging.getLogger(__name__)
 HOLIDAYS = "https://api.upstox.com/v2/market/holidays"
@@ -246,7 +246,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
     calendars=dict(previous.get("calendars",{})) if pair_repair else {}
     master={}
     sources={}
-    eligible_token=configured_for(manifest["owner_id"],username)
+    eligible_token=equity_analysis_configured_for(manifest["owner_id"], username)
     auth={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]} if eligible_token else {}
     redis=None
     try:

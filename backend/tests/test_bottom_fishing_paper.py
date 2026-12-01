@@ -156,7 +156,7 @@ async def test_legacy_queue_runs_all_four_stages_once_and_freezes_review(monkeyp
         return wrapped
     monkeypatch.setattr(review.httpx,"AsyncClient",lambda **kwargs: cache())
     monkeypatch.setattr(review,"datetime",Clock)
-    monkeypatch.setattr(review,"configured_for",lambda *args:True)
+    monkeypatch.setattr(review,"equity_analysis_configured_for",lambda *args:True)
     monkeypatch.setattr("app.domains.zerodha.upstox_quotes.configured_for",lambda *args:True)
     monkeypatch.setattr(review,"redis_client",cache)
     monkeypatch.setattr(review.market,"calendar",calendar)
@@ -213,10 +213,17 @@ async def test_legacy_queue_runs_all_four_stages_once_and_freezes_review(monkeyp
         with pytest.raises(HTTPException) as active_conflict:
             await store.request_run(http_request,db,owner,store.RunInputs(version=edited["version"]))
         assert active_conflict.value.status_code == 409
+    async def cloud(*args):
+        default = store.DEFAULT_SCREEN_QUERY
+        assert args[3]["screen_query"] == default
+        return {**data["review"]["state"], "scored_at": finished, "original_results": {"at": finished},
+                "screen_query": {"text": default, "latest_results": False},
+                "screen_status": "completed", "score_status": "completed"}
+    monkeypatch.setattr(review, "review_cloud_score", cloud)
     await review.drain_reviews(sessions)
     async with sessions() as db:
         view = await store.snapshot(db,owner.id)
-        assert view["review"]["settings"]["screen_query"] == ""
+        assert view["review"]["settings"]["screen_query"] == store.DEFAULT_SCREEN_QUERY
         assert view["settings"]["screen_query"] == "Current price > 10000"
     await engine.dispose()
 
