@@ -66,7 +66,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  createRoot(document.querySelector("main")).render(location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
- `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,write:false,plugins:[{
+ `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"mock-api",setup(b) {
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/}, args=>({path:args.path,namespace:"fixture"}));
     b.onLoad({filter:/.*/,namespace:"fixture"}, args=>({contents:mocks[args.path],loader:"tsx",resolveDir:frontend}));
@@ -169,6 +169,7 @@ try {
   await usLane.getByRole("region",{name:"AI based Screeners"}).getByRole("button",{name:"Swing Scan actions"}).waitFor();
   const usRules=usLane.getByRole("region",{name:"Rule based Screeners"});
   await usRules.getByText("completed · 4 matches").waitFor();
+  await usRules.getByRole("button",{name:"Strategy Risk & Horizon",exact:true}).waitFor();
   await usRules.getByRole("link",{name:"Bottom Fishing Screener"}).click();
   assert.match(page.url(),/bottom\?sequence=42$/);
   await page.getByRole("cell",{name:"US Company"}).waitFor();

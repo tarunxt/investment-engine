@@ -159,7 +159,7 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   table.sort((a,b)=>Number(Boolean(b.score))-Number(Boolean(a.score)));
   return <section aria-label="Workflow mean calculation">
     <h3>Scores in the {history.days}-day window</h3>
-    <p>Historical scores use the current investor profile and each workflow’s saved evidence. {rows.some(row => row.currentBasket) && "This basket contributes its displayed score once."}</p>
+    <p>Historical scores use the current Strategy Risk &amp; Horizon settings and each workflow’s saved evidence. {rows.some(row => row.currentBasket) && "This basket contributes its displayed score once."}</p>
     <ScoreTable rows={table} onSelect={onSelect}/>
     {mean.score != null && <p><strong>Mean</strong> = ({mean.rows.map(r=>num(r.score)).join(" + ")}) ÷ {rows.length} = {num(mean.sum)} ÷ {rows.length} = <strong>{num(mean.score)}</strong> / 100.</p>}
     <ChartRange asOf={history.as_of} symbol={symbol} exchange={exchange} peers={peers}/>
