@@ -17,6 +17,33 @@ DEFINITION = dict(name="Value candidates", summary="Test positive prices.", quer
 
 
 @pytest.mark.anyio
+async def test_bottom_resumes_verified_same_account_query_across_manual_and_ogs(audit_db):
+    import json
+    from app.domains.auth.models import ActivityLog
+    from app.domains.bottom_fishing import store
+
+    stamp = datetime.fromisoformat("2026-11-26T15:30:00+05:30")
+    settings = store.Settings(screen_query="Current price > 55").model_dump()
+    spec = dict(text=settings["screen_query"], latest_results=False)
+    manual = dict(market_as_of=stamp.isoformat(), screen_query=spec,
+                  original_results=dict(source="Cred-X cloud", rows=[], unknown=3))
+    async with audit_db.sessions() as db:
+        store.append(db, OWNER.id, store.STAGE_OUTPUT + "screen", {"state": manual})
+        await db.commit()
+        assert await store.screen_progress(db, OWNER.id, settings, stamp) == manual
+        assert await store.screen_progress(db, OTHER.id, settings, stamp) is None
+        assert await store.screen_progress(db, OWNER.id, {**settings, "latest_results": True}, stamp) is None
+        report = dict(rows=[{"symbol": "A"}], unknown=1)
+        receipt = dict(source="Cred-X cloud", pending_inputs={"NSE:B": {"missing": ["Current price"]}})
+        db.add(ActivityLog(user_id=OWNER.id, resource_id=7001, resource_type="bottom", action=runs.FINISHED,
+                           details=json.dumps(dict(market_as_of=stamp.isoformat(), report=report, status="partial",
+                                                   screen_progress=dict(screen_query=spec, receipt=receipt)))))
+        await db.commit()
+        result = await store.screen_progress(db, OWNER.id, settings, stamp)
+        assert result["original_results"] == {**report, **receipt}
+
+
+@pytest.mark.anyio
 async def test_two_boards_share_definitions_but_keep_assignments_and_owners_separate(audit_db):
     async with audit_db.sessions() as db:
         initial = await library.library(db, OWNER)

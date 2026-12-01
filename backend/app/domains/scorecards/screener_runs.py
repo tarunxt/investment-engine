@@ -193,6 +193,7 @@ async def claim(sessions):
 
 async def execute_india(sessions, owner, data):
     bottom_settings = data.get("bottom_settings")
+    progress = {}
     async with sessions() as db:
         username = await db.scalar(select(User.username).where(User.id == owner))
         if bottom_settings is not None and not str(bottom_settings.get("screen_query", "")).strip():
@@ -211,15 +212,21 @@ async def execute_india(sessions, owner, data):
             async with sessions() as db:
                 _, export = await store.closing_input(db, owner, settings, stamp, calendar)
                 _, cloud = await store.latest(db, owner, store.LIVE, {})
-            state = await scan(client, cache, owner, {**settings, "closing_export": export},
-                               stamp, calendar, previous=cloud.get("state"), background_display=True, screen_only=True)
+                settings["closing_export"] = export
+                prior = await store.screen_progress(db, owner, settings, stamp)
+            state = await scan(client, cache, owner, settings, stamp, calendar, previous=cloud.get("state"),
+                               background_display=True, screen_only=True, progress=prior)
             report = state["original_results"]
             status = state["screen_status"]
+            progress["screen_progress"] = dict(screen_query=state["screen_query"], receipt={
+                k: report[k] for k in ("source", "at", "pending_inputs", "last_examined", "complete", "closing_export") if k in report
+            })
         else:
             report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
             status = "completed" if report["complete"] else "partial"
     return dict(status=status, market_as_of=stamp.isoformat(),
-                report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error") if k in report})
+                report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error") if k in report},
+                **progress)
 
 
 async def execute_us():

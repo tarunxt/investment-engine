@@ -18,7 +18,7 @@ from . import market, store, score_inputs, columns, display_worker
 from .discovery import Discovery, INDEX_SIZES
 from .cloud_score import finish_screen
 from . import closing_export, closing_scores, query_coverage
-from .issuer import issuer
+from .issuer import issuer, IssuerRateLimited, IssuerRedirect
 from .query import compile_query, evaluate
 from .query_evidence import closing_quote, exchange_close, daily_closes, macd
 from .review import candle_cutoff
@@ -83,12 +83,9 @@ async def quotes(client, guard, keys, stamp):
     return result
 
 
-async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *, background_display=False, screen_only=False):
+async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *, background_display=False, screen_only=False, progress=None):
     async with asyncio.timeout(235):
-        prior = previous or {}
-        spec = dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False))
-        receipt = prior.get("original_results") if (prior.get("market_as_of") == stamp.isoformat()
-                  and prior.get("screen_query") == spec and (prior.get("original_results") or {}).get("source") == "Cred-X cloud") else None
+        receipt = query_coverage.resumable_report(progress or previous, settings, stamp)
         report, instruments, guard = await query_matches(client, cache, owner, settings, stamp, calendar, receipt)
     state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous or {}, **({"screen_only": True} if screen_only else {}))
     if not background_display:
@@ -175,6 +172,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
         return obs if live_window and not recorded else {}
 
     cached = await cache.mget(facts_keys) if facts_needed and stocks else [None]*len(stocks)
+    # Old versions attached a provider-wide throttle to every individual listing.
+    cached = [None if raw and json.loads(raw).get("_issuer_error") == "HTTP 429" else raw for raw in cached]
     # Cold data is filled in bounded batches; unresolved companies are counted.
     # Cache failures briefly so one missing issuer cannot starve later listings.
     warm = [(k,key,i) for i,(k,key,raw) in enumerate(zip(stocks,facts_keys,cached))
@@ -186,25 +185,29 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
         return not quote_fields <= available
 
     warm = sorted(warm, key=quote_missing)[:query_coverage.BATCH_SIZE]
-    gate = asyncio.Semaphore(3)
-    async def warm_issuer(k,key,i):
-        async with gate:
-            try:
-                issuer_key = k if k.startswith("NSE:") else "BSE:"+master[k]["exchange_token"]
-                published,_ = await issuer(client,cache,issuer_key)
-            except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
-                reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
-                cached[i] = json.dumps({"_issuer_error": reason})
-                await cache.set(key, cached[i], ex=300)
-                return
-            observed = {k: v for k, v in published.items() if k in LABEL_FIELDS and v is not None}
-            if observed:
-                observed["_observed_at"] = datetime.now(INDIA).isoformat()
-            cached[i] = json.dumps(observed)
-            await cache.set(key,cached[i],ex=86400 if observed else 1800)
+    rate_limit = None
     try:
-        async with asyncio.timeout(80):
-            await asyncio.gather(*(warm_issuer(*item) for item in warm))
+        async with asyncio.timeout(45):
+            for listing, key, index in warm:
+                try:
+                    issuer_key = listing if listing.startswith("NSE:") else "BSE:" + master[listing]["exchange_token"]
+                    published, _ = await issuer(client, cache, issuer_key)
+                except IssuerRateLimited as exc:
+                    rate_limit = str(exc)
+                    break
+                except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        reason = f"HTTP {exc.response.status_code}"
+                    else:
+                        reason = str(exc) if isinstance(exc, IssuerRedirect) else type(exc).__name__
+                    cached[index] = json.dumps({"_issuer_error": reason})
+                    await cache.set(key, cached[index], ex=300)
+                    continue
+                observed = {field: value for field, value in published.items() if field in LABEL_FIELDS and value is not None}
+                if observed:
+                    observed["_observed_at"] = datetime.now(INDIA).isoformat()
+                cached[index] = json.dumps(observed)
+                await cache.set(key, cached[index], ex=86400 if observed else 1800)
     except TimeoutError:
         pass
     if closing_edition:
@@ -299,6 +302,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     if issuer_errors:
         report["error"] = "Issuer lookups unavailable in this pass: " + ", ".join(
             f"{reason} ({count})" for reason, count in sorted(issuer_errors.items()))
+    if rate_limit:
+        report["error"] = " ".join(filter(None, (rate_limit, report.get("error"))))
     query_coverage.summarize(report, pending)
     benchmark = master.get(market.BENCH)
     if benchmark:
@@ -357,9 +362,12 @@ async def refresh(sessions,owner):
                      market_as_of=stamp.isoformat())
         try:
             try:
-                state = await scan(client, cache, owner, {**store.Settings.model_validate(settings).model_dump(), "score_inputs": inputs, "column_names":display_names, "closing_export": export},
+                screen_settings = {**settings, "score_inputs": inputs, "column_names": display_names, "closing_export": export}
+                async with sessions() as db:
+                    progress = await store.screen_progress(db, owner, screen_settings, stamp)
+                state = await scan(client, cache, owner, screen_settings,
                                    stamp, calendar, previous.get("state") if previous.get("version") == version else None,
-                                   background_display=True)
+                                   background_display=True, progress=progress)
             except Exception as exc:
                 log.exception("Cloud BFS scan failed")
                 if recovery_round and saved.get("original_results"):
