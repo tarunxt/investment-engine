@@ -150,7 +150,7 @@ function Board({owner}:{owner:WorkflowOwner}){
         {stage==="actionables" && <WorkflowBasketButton ready={!!state.at&&!active&&state.status!=="failed"} onClick={()=>setBasket(true)}>View Final Basket</WorkflowBasketButton>}
       </section>;
     })}</div>
-    {basket&&<Basket key={output.request_id ?? output.state.at ?? "pending"} owner={owner.id} output={output} onClose={()=>setBasket(false)}/>}
+    {basket&&<Basket key={output.request_id ?? output.state.at ?? "pending"} owner={owner} output={output} onClose={()=>setBasket(false)}/>}
     {selection&&<SavedOutputDialog title={titles[selection.stage]+" · "+selection.section} sectionLabel={selection.section}
       savedAt={selection.section==="Live results"||selection.section==="Inputs"||selection.section==="Weights"?undefined:selected.finished_at??selected.state.at} provenance={selection.section==="Live results"?selected.mode:selection.section==="Inputs"||selection.section==="Weights"?"Current strategy settings":selected.mode}
       routeUrl={sectionRoute} onClose={()=>setSelection(null)} onRetry={()=>void model.refresh()} loading={!data}>

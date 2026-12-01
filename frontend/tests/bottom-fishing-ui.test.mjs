@@ -9,8 +9,8 @@ const mocks = {
   "next/link": 'import React from "react"; export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path),push:path=>location.assign(path)});',
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
-  "@/services/api": `const row={symbol:"NSE:TEST",score:82,price:100,qty:2,stop:96,target:111,rr:2.2,reason:"Proposed buy",sources:["bottom"]};
-    const state={kite_sync:{captured_at:"2026-11-25T15:30:00+05:30",holdings_count:1,holdings:[{exchange:"NSE",tradingsymbol:"TEST",quantity:11,average_price:20,last_price:22,invested_value:220,market_value:242,pnl:22}]},at:"2026-11-25T15:30:00+05:30",rows:[row,{...row,symbol:"NSE:WATCH",qty:undefined,score:67.57,price:222,target:235.3,reason:"Score below 70"},{...row,symbol:"NSE:MISSING",qty:undefined,score:undefined,price:undefined,target:undefined,reason:"Missing current closed candle"}],positions:{},setups:{"NSE:TEST":{discovered:"2026-11-25T15:30:00+05:30",discovery:99}}};
+  "@/services/api": `const row={symbol:"NSE:TEST",score:82,price:100,qty:2,max_buy:100.05,stop:96,target:111,rr:2.2,reason:"Proposed buy",sources:["bottom"]};
+    const state={kite_sync:{captured_at:"2026-11-25T15:30:00+05:30",holdings_count:1,available_margin:10000,holdings_market_value:242,holdings:[{exchange:"NSE",tradingsymbol:"TEST",quantity:11,average_price:20,last_price:22,invested_value:220,market_value:242,pnl:22}]},at:"2026-11-25T15:30:00+05:30",rows:[row,{...row,symbol:"NSE:WATCH",qty:undefined,score:67.57,price:222,target:235.3,reason:"Score below 70"},{...row,symbol:"NSE:MISSING",qty:undefined,score:undefined,price:undefined,target:undefined,reason:"Missing current closed candle"}],positions:{},setups:{"NSE:TEST":{discovered:"2026-11-25T15:30:00+05:30",discovery:99}}};
     const data={live:{mode:"Cloud screen",state:{status:"completed",original_results:{rows:[{symbol:"TEST",name:"Test",exchange:"NSE"}],universe_size:1,unknown:0}}},version:0,settings:{screen_query:"Current price > 10",latest_results:false,inputs:["bottom"],capital:100000,weights:{bounce:20,proximity:15,strength:15,recovery:10,roce:12,sales:10,profit:10,leverage:8}},state:{},review:{request_id:42,mode:"Manual review",state}};
     state.rows.push({symbol:"NSE:TENNIND",sources:["bottom"],score:70.72,price:449.75,breakout:459,max_buy:434.1,stop:411.91,target:483.81,rr:.8137,reason:"Closing score only"});
     state.setups["NSE:TENNIND"]={low:419.10,high:491,tick:.05,breakout_highs:[455,458.95,457]};
@@ -58,6 +58,7 @@ const mocks = {
     let selected;
     const inputState=()=>({version:selected===undefined?0:1,groups:[{id:"bottom",name:"Bottom Fishing Screen",runs:[{id:45,at:cutoff,status:"completed",count:1}],pinned_older:[],latest:[45],selected:selected??[45],automatic:selected===undefined}]});
     export const apiService={
+      zerodhaStatus:async()=>({connected:true}),zerodhaLoginUrl:async()=>({configured:true,login_url:"https://kite.zerodha.com/connect/login?api_key=offline-fixture"}),
       get:async path=>path.endsWith("/screeners")?{assigned:{og:["swing"],bfs:["bottom"]},screeners:[]}:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
       post:async (path,v)=>{if(path.endsWith("/screen/closing-export")){window.closingExport=v;return {total:v.total};}if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;window.runStages=v.stages;data.manual={id:46,status:"queued"};return data.manual;}
         data.settings=v;data.version++;return {...data};}
@@ -183,7 +184,15 @@ try {
   await verifyChart(basket);
   assert.equal(await basket.getByRole("columnheader",{name:"Stop ₹"}).count(),1);
   assert.equal(await basket.getByRole("columnheader",{name:"Amount ₹"}).count(),1);
-  assert.equal(await basket.getByRole("button",{name:/place order/i}).count(),0);
+  const place = basket.getByRole("button",{name:"Place Order in Kite"});
+  const selected = basket.getByRole("checkbox",{name:"Select NSE:TEST"});
+  assert.equal(await selected.isChecked(),true);
+  assert.equal(await basket.getByRole("checkbox",{name:"Select NSE:WATCH"}).isDisabled(),true);
+  await selected.uncheck();
+  assert.equal(await place.isDisabled(),true);
+  await selected.check();
+  await place.waitFor();
+  assert.equal(await place.isEnabled(),true);
   async function checkCalculation(scope, field, symbol, expected) {
     const name = field+" calculation for "+symbol;
     const opener = scope.getByRole("button",{name,exact:true});
@@ -229,11 +238,32 @@ try {
   await priced.getByText("Score below 70").waitFor();
   const missing=decisionTable.getByRole("row").filter({hasText:"NSE:MISSING"});
   await missing.getByRole("textbox").fill("1");
-  assert.equal(await missing.getByRole("cell").nth(10).innerText(),"—");
+  assert.equal(await missing.getByRole("cell").nth(11).innerText(),"—");
   assert.equal(await basket.getByLabel("Preview basket amount").innerText(),"—");
   await basket.getByRole("button",{name:"Reset quantities"}).click();
   assert.equal(await qty.inputValue(),"0");
   assert.equal(await basket.getByLabel("Preview basket amount").innerText(),"₹200.00");
+  const tradeQty = basket.getByRole("textbox",{name:"NSE:TEST preview Qty"});
+  await tradeQty.fill("3");
+  assert.equal(await place.isDisabled(),true);
+  await tradeQty.fill("1");
+  await page.evaluate(() => {
+    window.open = () => ({close() {}});
+    HTMLFormElement.prototype.submit = function () {
+      window.kiteBaskets = [...(window.kiteBaskets ?? []), {
+        url: this.action, orders: JSON.parse(new FormData(this).get("data")),
+      }];
+    };
+  });
+  page.once("dialog", dialog => dialog.accept());
+  await place.click();
+  await basket.getByText("Kite baskets opened.",{exact:false}).waitFor();
+  assert.equal(await place.isDisabled(),true);
+  assert.deepEqual(await page.evaluate(() => window.kiteBaskets), [{
+    url:"https://kite.zerodha.com/connect/basket?api_key=offline-fixture",
+    orders:[{variety:"regular",tradingsymbol:"TEST",exchange:"NSE",transaction_type:"BUY",order_type:"LIMIT",
+      quantity:1,price:100,product:"CNC",validity:"DAY",readonly:true,tag:"credxbfs"}],
+  }]);
   assert.equal(await page.evaluate(()=>window.submits),1);
 
   await page.keyboard.press("Escape");
