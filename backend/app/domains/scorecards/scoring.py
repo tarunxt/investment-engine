@@ -291,6 +291,7 @@ def project(card, manifest, jobs):
     model_tables = []
     recovered = []
     order_checks = []
+    pair_diagnostics = []
     market_packet = {}
     for job, slot, assigned, pairs, *packet in jobs:
         rows, error = {}, str(getattr(job, "error_message", None) or job.status)
@@ -303,10 +304,23 @@ def project(card, manifest, jobs):
         if research and research.get("version")==2:
             market_packet = research
         pair_records = {}
-        structured = card=="pairwise" and pairs and research and research.get("version")==2 and "[PAIR_RECORDS_V2]" in (getattr(job,"prompt",None) or "")[:150]
+        job_prompt = (getattr(job, "prompt", None) or "")[:180]
+        compact = "[PAIR_RECORDS_V3]" in job_prompt
+        structured = card=="pairwise" and pairs and research and research.get("version")==2 and (compact or "[PAIR_RECORDS_V2]" in job_prompt)
         old_count_rejection = card=="pairwise" and job.status=="failed" and re.search(r"returned insufficient recommendations \(expected \d+, got 0\)$", error)
         citation_rejection = structured and job.status == "failed" and error.endswith("Pairwise output contained no valid assigned pair records")
-        if structured and (job.status in ("partial","completed") or citation_rejection):
+        if structured and compact and (job.status in ("partial", "completed", "failed") and getattr(job, "response", None)):
+            from .pair_records import REVERSE_MARKER, compact_records, validation_packets
+
+            cutoff = manifest["as_of"]
+            source_packets = validation_packets(research["packets"], assigned, cutoff)
+            pair_records, diagnostics = compact_records(job.response, pairs, source_packets, cutoff,
+                                                        reverse=REVERSE_MARKER in job_prompt)
+            if any(diagnostics.values()):
+                pair_diagnostics.append({"job_id": job.id, **diagnostics})
+            if job.status != "failed":
+                error = None if pair_records else "No valid assigned pair records"
+        elif structured and not compact and (job.status in ("partial","completed") or citation_rejection):
             from .pair_records import records
             pair_records = records(job.response,pairs,research["packets"],manifest["as_of"])
             error = None if pair_records else "No valid assigned pair records"
@@ -380,6 +394,6 @@ def project(card, manifest, jobs):
             comparisons.append({"pair":pair,"original":original,"reversed":reversed_result,
                                 "agreed":original==reversed_result if original not in (None,"UNKNOWN") and reversed_result not in (None,"UNKNOWN") else None})
         from .evaluation import sparse_agreement
-        extra = {"balanced_schedule":sparse_agreement(result),"order_checks":comparisons,"cost_per_judgment_usd":cost/judged if judged and known_costs else None}
+        extra = {"balanced_schedule":sparse_agreement(result),"order_checks":comparisons,"cost_per_judgment_usd":cost/judged if judged and known_costs else None, "pair_diagnostics":pair_diagnostics}
     return {**extra,"rows":result,"errors":errors,"model_tables":model_tables,"recovered_pairs":recovered,"job_ids":[j.id for j,*_ in jobs]}
 

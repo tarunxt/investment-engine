@@ -1300,6 +1300,23 @@ test('Pairwise saved output keeps assignment identities, evidence order, unknown
   assert.equal(parsePairwiseOutput('| Pair | Winner | Reason |', prompt),null);
 });
 
+test('Pairwise compact records preserve displayed side order and decode reason codes', () => {
+  const {parsePairwiseOutput} = load('../components/shared/StandardLlmOutputRenderer.tsx');
+  const prompt = '[PAIR_RECORDS_V3]\n'+JSON.stringify({
+    listings:[['NASDAQ:A',[],[]], ['NYSE:B',[],[]]], pairs:[[2,1],[1,2]],
+  });
+  const parsed = parsePairwiseOutput([
+    JSON.stringify([1,'B','R',1,2]),
+    JSON.stringify([2,'U','X',null,null]),
+    'truncated response',
+  ].join('\n'), prompt);
+  assert.deepEqual(parsed.rows, [
+    ['1','NYSE:B','NASDAQ:A','NASDAQ:A','Relative strength','1','2'],
+    ['2','NASDAQ:A','NYSE:B','UNKNOWN','Insufficient evidence','',''],
+  ]);
+  assert.equal(parsed.outro,'truncated response');
+});
+
 test('whole-share funding uses the reserve and costs across the 20-stock Zerodha example', () => {
   const data = [
     ['BSE:HAL',4.84,5,5074], ['BSE:ICICIBANK',4.44,34,1595], ['NSE:BEL',4.94,36,411.45],

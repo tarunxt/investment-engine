@@ -1565,8 +1565,13 @@ def execute_ai_job(self, job_id: int) -> None:
             if issue or len(accepted) != len(batch["listings"]):
                 partial_price_notice = issue or f"Technical commentary covered {len(accepted)}/{len(batch['listings'])} listings"
         elif batch and batch.get("pairs_v2"):
-            from app.domains.scorecards.pair_records import records
-            accepted = records(content,batch["pairs_v2"],batch["packet_sources"],batch["as_of"])
+            from app.domains.scorecards.pair_records import REVERSE_MARKER, compact_records, compact_version, records
+            if compact_version(job.prompt):
+                accepted, diagnostics = compact_records(content, batch["pairs_v2"], batch["packet_sources"],
+                                                        batch["as_of"], reverse=REVERSE_MARKER in job.prompt[:180])
+                runtime_metadata_json = {**(runtime_metadata_json or {}), "pairwise_validation": diagnostics}
+            else:
+                accepted = records(content,batch["pairs_v2"],batch["packet_sources"],batch["as_of"])
             if not accepted:
                 raise RuntimeError("Pairwise output contained no valid assigned pair records")
             if len(accepted) < len(batch["pairs_v2"]):

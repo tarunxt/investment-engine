@@ -21,6 +21,8 @@ import { useRebalanceCostQuote } from "@/hooks/useRebalanceCostQuote";
 import { formatApiTimestamp, formatCompactStageTime } from "@/lib/datetime";
 import { cards, scorecardApi, type CardKey, type CardResult } from "@/lib/independentScorecards";
 import { isScorecardRunning } from "@/lib/rebalancePresentation";
+import { activePairRecovery, pairwiseIsActive } from "@/lib/pairwisePresentation";
+import { activeExecution } from "@/components/scorecards/SavedWorkflowControls";
 import {
   cardNames,
   inputRevision,
@@ -70,7 +72,7 @@ const elapsed = (start?: string | null, end?: string | null) =>
   start && end ? (formatDuration(start, end) ?? "—") : "—";
 
 // Each result belongs to its exact request, including during rapid navigation and retries.
-function useRead<T>(read: () => Promise<T>, enabled = true, pollWhile?: (value:T)=>boolean) {
+function useRead<T>(read: () => Promise<T>, enabled = true, pollWhile?: (value:T)=>boolean, keepPrevious = false) {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState<{ read: typeof read; version: number; value?: T; error?: string }>();
   useEffect(() => {
@@ -86,22 +88,26 @@ function useRead<T>(read: () => Promise<T>, enabled = true, pollWhile?: (value:T
         setResult({ read, version, value });
       } catch (error) {
         if (!active) return;
-        setResult({ read, version, value: lastValue, error: error instanceof Error ? error.message : String(error) });
+        setResult(previous => ({
+          read, version, error: error instanceof Error ? error.message : String(error),
+          value: lastValue ?? (keepPrevious && previous?.read === read ? previous.value : undefined),
+        }));
       }
-      if (lastValue !== undefined && pollWhile?.(lastValue)) timer = setTimeout(poll, 5000);
+      if (active && lastValue !== undefined && pollWhile?.(lastValue)) timer = setTimeout(poll, 5000);
     }
     void poll();
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [read, enabled, version, pollWhile]);
-  const current = enabled && result?.read === read && result.version === version ? result : undefined;
+  }, [read, enabled, version, pollWhile, keepPrevious]);
+  const retry = useCallback(() => setVersion((n) => n + 1), []);
+  const current = enabled && result?.read === read && (keepPrevious || result.version === version) ? result : undefined;
   return {
     data: current?.value,
     error: current?.error,
     loading: enabled && !current,
-    retry: () => setVersion((n) => n + 1),
+    retry,
   };
 }
 const pollScorecardResult = (result: CardResult) => isScorecardRunning(result.status);
@@ -288,7 +294,7 @@ function Evidence({
   const { runs, standalone } =
     history.data && stage ? stageExecutions(history.data, stage) : { runs: [], standalone: [] };
   const readCoverage = useCallback(()=>api.coverage(sequence),[api,sequence,refresh]);
-  const coverage = useRead(readCoverage);
+  const coverage = useRead(readCoverage, true, undefined, card === "pairwise");
   const published = coverage.data?.cards[card];
   const run =
     published && execution===null && !published.run_id ? undefined : execution !== null
@@ -303,18 +309,30 @@ function Evidence({
   const readTemplate = useCallback(() => api.prompt(revision!, card), [api, revision, card]);
   const template = useRead(readTemplate, !!revision && tab === "prompts" && templateOpen);
   const readSource = useCallback(() => api.read(revision!,market==="zerodha"?card:undefined), [api, revision, refresh, market, card]);
-  const source = useRead(readSource, !!revision);
+  const source = useRead(readSource, !!revision, undefined, card === "pairwise");
   const attempts=source.data?.attempts.filter(a=>a.card===card)??[];
   const matching=attempts.filter(a=>runId?a.run_id===runId:a.id===published?.output_id);
   const attempt=matching.find(a=>a.id===published?.output_id)??matching[0];
   const activeThreatRetry = card === "threats" && threatRetry && attempt?.id === threatRetry.sourceAttempt ? threatRetry : null;
-  const attemptId = activeThreatRetry?.id ?? attempt?.id ?? ((card === "technical" || card === "threats") && execution === null ? published?.output_id : undefined);
+  const attemptId = activeThreatRetry?.id ?? attempt?.id ?? ((card === "technical" || card === "threats" || card === "pairwise") && execution === null ? published?.output_id : undefined);
   const readResult = useCallback(() => api.result(attemptId!), [api, attemptId, refresh]);
-  const scores = useRead(readResult, !!attemptId && (tab === "flow" || tab === "output"), card === "rebalance" || card === "threats" ? pollScorecardResult : undefined);
+  const scores = useRead(readResult, !!attemptId && (tab === "flow" || tab === "output"), card === "rebalance" || card === "threats" ? pollScorecardResult : undefined, card === "pairwise");
   const outputRunId = activeThreatRetry ? scores.data?.run_id ?? activeThreatRetry.runId : runId;
   const readOutput = useCallback(() => client.getRun(outputRunId!), [client, outputRunId, refresh]);
   const output = useRead(readOutput, !!outputRunId && tab === "output" && (!activeThreatRetry || !!scores.data && !pollScorecardResult(scores.data)));
   const watchingRecovery=card==="technical" && ["scheduled","recovering"].includes(published?.technical_recovery?.state??(scores.data?.recovery && "state" in scores.data.recovery ? scores.data.recovery.state : ""));
+  const watchingPairwise = card === "pairwise" && (published?.preview || activePairRecovery(published?.recovery) ||
+    pairwiseIsActive(scores.data) || Boolean(stage && activeExecution(stage.status) && !attemptId));
+  useEffect(()=>{
+    if (!watchingPairwise) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      coverage.retry();
+      source.retry();
+      scores.retry();
+    }, 25000);
+    return () => window.clearInterval(timer);
+  },[watchingPairwise,coverage.retry,source.retry,scores.retry]);
   useEffect(()=>{
     if(!watchingRecovery)return;
     const timer=window.setInterval(()=>{coverage.retry();source.retry();scores.retry();},20000);
@@ -503,7 +521,10 @@ function Evidence({
       )}
       {tab === "output" && (
         <section className="min-w-0 space-y-3">
-          {card==="pairwise" && <><Feedback query={scores}/>{scores.data && <PairwiseStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks}/>}</>}
+          {card==="pairwise" && <><Feedback query={scores}/>{(scores.data || manifest) &&
+            <PairwiseStockScores key={attemptId ?? revision} result={scores.data} stocks={manifest?.stocks}
+              unresolved={manifest?.unresolved} loading={scores.loading || watchingPairwise} />}
+            {scores.data && <PairwiseCoverage result={scores.data} market={market}/>}</>}
           <Feedback query={output} />
           {output.data && !sharedThreats && !savedRebalance && card!=="technical" && renderOutput(output.data, card)}
           {!run && (
@@ -523,7 +544,6 @@ function Evidence({
               ))}
             </>
           )}
-          {card==="pairwise" && scores.data && <PairwiseCoverage result={scores.data}/>}
           {attemptId && card!=="pairwise" && (
             <details className={panel} open={savedRebalance||card==="technical"||market==="zerodha"||sharedThreats?true:undefined}>
               <summary className="cursor-pointer font-semibold">
