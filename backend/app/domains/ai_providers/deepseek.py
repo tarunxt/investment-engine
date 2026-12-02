@@ -13,6 +13,7 @@ from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
 from app.domains.api_usage.recorder import record_provider_usage_call
 from app.domains.ai_providers.deepseek_billing import reported_cost_usd, tariff_rates
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
@@ -297,14 +298,17 @@ class DeepSeekProvider(BaseAIProvider):
             ).strip() or tool_trace
         return recovered, token_usage, search_queries, search_sources, cost
 
-    def _generate_rebalance_records(self, *, prompt: str, model: str) -> AIProviderResponse:
+    def _generate_scorecard_records(self, *, prompt: str, model: str, technical_limit: int | None) -> AIProviderResponse:
         # The scorecard worker validates individual NDJSON records, preserves
         # complete prefixes after truncation, and owns its bounded row repair.
         # Provider-side rewriting or automatic transport retries would spend
         # outside that retry budget and can overwrite valid lines.
         client = self.client.with_options(max_retries=0)
-        non_thinking = settings.rebalance_deepseek_non_thinking and model == "deepseek-v4-flash"
+        non_thinking = technical_limit is not None or (
+            settings.rebalance_deepseek_non_thinking and model == "deepseek-v4-flash"
+        )
         options = {"extra_body": {"thinking": {"type": "disabled"}}} if non_thinking else {}
+        limit = technical_limit or (_REBALANCE_MAX_COMPLETION_TOKENS if non_thinking else _REBALANCE_MAX_THINKING_TOKENS)
         response = metered_call(
             client.chat.completions.create,
             provider=self.provider_name,
@@ -317,7 +321,7 @@ class DeepSeekProvider(BaseAIProvider):
                 {"role": "user", "content": prompt},
             ],
             tool_choice="none",
-            max_tokens=_REBALANCE_MAX_COMPLETION_TOKENS if non_thinking else _REBALANCE_MAX_THINKING_TOKENS,
+            max_tokens=limit,
             **options,
         )
         token_usage = self._token_usage_from_response_usage(getattr(response, "usage", None))
@@ -346,8 +350,9 @@ class DeepSeekProvider(BaseAIProvider):
                 retryable=False,
             )
 
-        if is_rebalance_records_prompt(prompt):
-            return self._generate_rebalance_records(prompt=prompt, model=model)
+        technical_limit = technical_record_output_limit(prompt)
+        if technical_limit or is_rebalance_records_prompt(prompt):
+            return self._generate_scorecard_records(prompt=prompt, model=model, technical_limit=technical_limit)
 
         SYSTEM_MESSAGE = _SYSTEM_MESSAGE.copy()
         if _DISABLE_TOOL_MARKER in (prompt or ""):

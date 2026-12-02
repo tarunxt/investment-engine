@@ -1533,6 +1533,11 @@ def execute_ai_job(self, job_id: int) -> None:
             missing=rebalance_records["missing"]
             if missing:
                 partial_price_notice=f"{len(missing)}/{len(batch['listings'])} listings have unavailable research or trade fields"
+        elif batch and batch.get("technical_records"):
+            from app.domains.scorecards.technical_records import response_records
+            accepted = response_records(content, batch["technical_records"])
+            if len(accepted) != len(batch["listings"]):
+                partial_price_notice = f"Technical model returned {len(accepted)}/{len(batch['listings'])} valid records"
         elif batch and batch.get("technical_v3"):
             from app.domains.scorecards.technical_output import annotations
             accepted, issue = annotations(content, batch["technical_v3"])

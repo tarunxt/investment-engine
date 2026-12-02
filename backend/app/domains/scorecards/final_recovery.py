@@ -10,7 +10,7 @@ def preserves_scores(previous, candidate):
         return False
     before = {row["listing"]: row for row in previous["rows"]}
     after = {row["listing"]: row for row in candidate["rows"]}
-    if before.keys() != after.keys() or len(after) != len(candidate["rows"]):
+    if before.keys() != after.keys() or len(before) != len(previous["rows"]) or len(after) != len(candidate["rows"]):
         return False
     for key, old in before.items():
         new = after[key]
@@ -32,14 +32,14 @@ async def recovered_outputs(db, workflow_id, revision, selected):
     stage = storage.Stage
     data = stage.summary_json
     links = (await db.execute(select(stage.id, data["card"].as_string(), data["recovered_from"].as_integer(),
-                                    data["settings"]["parent"].as_integer()).where(
+                                    data["settings"]["parent"].as_integer(), data["technical_evidence_id"].as_integer()).where(
         stage.workflow_id == workflow_id, storage.of_kind("attempt", revision),
         stage.id > min(doc.id for doc in selected.values()),
         stage.status.in_(("completed", "partial", "unassessed"))).order_by(stage.id))).all()
     roots = {doc.id: card for card, doc in selected.items()}
     best = dict(selected)
-    for output_id, card, recovered, parent in links:
-        if roots.get(recovered or parent) != card or card not in best:
+    for output_id, card, recovered, parent, evidence in links:
+        if card not in best or not any(roots.get(source) == card for source in (recovered, parent, evidence)):
             continue
         roots[output_id] = card
         doc = storage.Document(await db.get(stage, output_id))

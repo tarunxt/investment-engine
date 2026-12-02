@@ -56,7 +56,7 @@ def batches(stocks, card, *, pairs=None, portfolio=None):
             yield keys[start:start + size], []
 
 
-def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=False):
+def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=False, technical_mode=None):
     manifest = revision.manifest
     if card == "rebalance" and research and research.get("version") == 4:
         from .rebalance_output import instructions
@@ -71,6 +71,9 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
                              for e in manifest.get("evidence",[]) if e["listing"]==k]}
         return instructions(revision.id, {"as_of":manifest["as_of"],"context":context,"listings":listings}, market=manifest["market"])
     if card == "technical" and research and research.get("version") == 3:
+        if technical_mode:
+            from .technical_records import prompt
+            return prompt(revision, keys, research, technical_mode)
         from .technical_output import prompt
         return prompt(revision, keys, research)
     context = {k: v for k, v in manifest.items() if k not in ("stocks", "evidence", "unresolved")}

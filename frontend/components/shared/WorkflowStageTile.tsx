@@ -470,12 +470,13 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
     ...(tech ? [
       {label:"Score Quality",value:`${tech.complete} complete · ${tech.provisional} provisional · ${tech.insufficient} pending`},
       {label:"Commentary",value:info.published?.preview?"In progress":evidenceOnly?"No jobs dispatched":`${tech.current_commentary??tech.commentary} saved rows`},
+      ...(tech.stage4_scored!=null?[{label:"Stage 4 score coverage",value:`${tech.stage4_scored}/${tech.source_rows ?? tech.expected}${tech.stage4_method==="legacy" ? " · five-candle score" : tech.stage4_method==="v3" ? " · 20-session score" : ""}`}]:[]),
       ...Object.entries(tech.evidence_gaps??{}).map(([reason,listings])=>({label:reason,value:listings.length+" listings",detail:listings.join(", ")})),
       ...(tech.timing?.evidence_seconds!=null?[{label:"Evidence preparation",value:tech.timing.evidence_seconds+" s"}]:[]),
       ...(tech.timing?.score_seconds!=null?[{label:"Score calculation",value:tech.timing.score_seconds+" s"}]:[]),
       ...([["Retrieval started",tech.timing?.retrieval_started],["First numeric score",tech.timing?.first_score],["Last numeric score",tech.timing?.last_score],["Commentary completion observed",tech.timing?.commentary_observed_complete]] as const)
         .flatMap(([label,stamp])=>stamp?[{label,value:formatCompactStageTime(stamp)}]:[]),
-      {label:"Model rows",value:tech.commentary+"/"+(tech.source_rows??tech.expected)},
+      {label:"Model rows",value:(tech.current_commentary??tech.commentary)+"/"+(tech.commentary_eligible??tech.source_rows??tech.expected)},
       {label:"Complete scores",value:tech.complete+"/"+tech.expected+" unique listings"},
       {label:"Missing evidence",value:String(tech.expected-tech.complete)+" listings"},
       ...(tech.source_rows && tech.source_rows!==tech.expected?[{label:"Source references",value:String(tech.source_rows)}]:[]),

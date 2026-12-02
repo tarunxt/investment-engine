@@ -19,11 +19,12 @@ from app.domains.zerodha.upstox_quote_guard import redis_client
 from .research import NEW_YORK, bar
 from .us_market_sessions import session_schedule
 
+log = logging.getLogger(__name__)
 BENCHMARK = "NYSEARCA:SPY"
 AGENT = "Cred-X Market Research (https://cred-x.in)"
 ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, etree.LxmlError, RedisError)
 FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
-logger = logging.getLogger(__name__)
+OHLCV = ("open", "high", "low", "close", "volume")
 BOTTOM_PRICE_CACHE_TTL = 7 * 24 * 60 * 60
 
 
@@ -42,7 +43,7 @@ async def source_results(tasks, timeout):
         if isinstance(result, asyncio.CancelledError):
             continue
         if isinstance(result, Exception):
-            logger.warning("US market evidence unavailable for %s", key, exc_info=result)
+            log.warning("US market evidence unavailable for %s", key, exc_info=result)
         else:
             observations[key] = result
     return observations
@@ -60,6 +61,9 @@ def chart_records(result, listing, cutoff, schedule, url):
     venue, symbol = listing.split(":", 1)
     ticker = us_ticker(symbol)
     if chart_timezone(result, ticker, venue) != NEW_YORK:
+        return {}
+    first_trade = result["meta"].get("firstTradeDate")
+    if first_trade is not None and datetime.fromtimestamp(first_trade, NEW_YORK) > cutoff:
         return {}
     timestamps = result["timestamp"]
     values = result["indicators"]["quote"][0]
@@ -79,7 +83,8 @@ def chart_records(result, listing, cutoff, schedule, url):
         if observation:
             # Historical chart OHLC are presented on the provider's split-adjusted basis.
             # Never apply the same split events a second time.
-            rows[day_key] = {**observation, "listing": listing, "basis": "provider-split-adjusted", "feed": "yahoo"}
+            rows[day_key] = {**observation, "listing": listing, "basis": "provider-split-adjusted",
+                             "feed": "yahoo-venue-chart"}
     # A vendor can later restate history for a split after the frozen decision.
     # Leave that vintage unassessed unless an archived pre-split series exists.
     for event in result.get("events", {}).get("splits", {}).values():
@@ -113,7 +118,7 @@ def nasdaq_records(payload, listing, cutoff, schedule, url):
         # This feed has no explicit split ledger. A large discontinuity cuts the usable window.
         if next_close is not None and abs(next_close / current - 1) >= .12:
             break
-        tail[day] = {**candle, "listing": listing, "basis": "nasdaq-continuous", "feed": "nasdaq"}
+        tail[day] = {**candle, "listing": listing, "basis": "nasdaq-continuous", "feed": "nasdaq-history"}
         next_close = current
     return {key: tail[key] for key in reversed(tail)}
 
@@ -187,7 +192,8 @@ def complete_public_window(listing, schedule, rows, cutoff):
         return False
     for day, item in rows.items():
         if (not isinstance(item, dict) or item.get("listing") != listing or item.get("as_of") != schedule[day]
-                or item.get("feed") != "yahoo" or item.get("basis") != "provider-split-adjusted"):
+                or item.get("feed") not in {"yahoo", "yahoo-venue-chart"}
+                or item.get("basis") != "provider-split-adjusted"):
             return False
         url = item.get("url")
         try:
@@ -198,7 +204,7 @@ def complete_public_window(listing, schedule, rows, cutoff):
                 or source.netloc not in ("query1.finance.yahoo.com", "query2.finance.yahoo.com")
                 or source.path != f"/v8/finance/chart/{quote(us_ticker(listing.split(':', 1)[1]), safe='')}"):
             return False
-        fields = [item.get(field) for field in ("open", "high", "low", "close", "volume")]
+        fields = [item.get(field) for field in OHLCV]
         if (any(type(value) not in (int, float) for value in fields[:4])
                 or type(fields[4]) is not int or fields[4] > 2**63 - 1
                 or not bar(datetime.fromisoformat(schedule[day]).date(), NEW_YORK, fields, url, cutoff, close_at=schedule[day])):
@@ -254,12 +260,49 @@ async def save_bottom_prices(cache_keys, schedule, fetched, cutoff):
             return
 
 
-async def histories(listings, cutoff, count, previous=None, *, owner=None, bottom_identities=None):
+def archived_history(rows, key, schedule, identity):
+    """Retain individually verified saved observations and drop conflicting sessions."""
+    if not isinstance(rows, (list, tuple)):
+        return {}
+    found, conflicts = {}, set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("listing") != key or (
+            identity is not None and row.get("security_identity") != identity
+        ):
+            continue
+        try:
+            stamp = datetime.fromisoformat(row["as_of"])
+            day = stamp.astimezone(NEW_YORK).date().isoformat() if stamp.tzinfo is not None else None
+            if day not in schedule or stamp != datetime.fromisoformat(schedule[day]):
+                continue
+            if not row.get("url") or not bar(stamp.date(), NEW_YORK, [row[name] for name in OHLCV],
+                                             row["url"], stamp, close_at=row["as_of"]):
+                continue
+        except (KeyError, ValueError, TypeError, OverflowError, OSError):
+            continue
+        if day in found and any(found[day].get(name) != row.get(name) for name in (*OHLCV, "basis", "feed")):
+            conflicts.add(day)
+            continue
+        found.setdefault(day, row)
+    return {day: row for day, row in found.items() if day not in conflicts}
+
+
+def captured_history(rows, identity):
+    received_at = datetime.now(timezone.utc).isoformat()
+    return {day: {**row, "received_at": received_at,
+                  **({"security_identity": identity} if identity else {})}
+            for day, row in rows.items()}
+
+
+async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     prior = (previous or {}).get("listings", {})
-    cache_keys = bottom_price_cache_keys({key: identity for key, identity in (bottom_identities or {}).items()
-                                        if key in keys}, schedule)
+    identities = {**(bottom_identities or {}), **(identities or {})}
+    cache_keys = bottom_price_cache_keys({
+        key: identity for key, identity in (bottom_identities or {}).items()
+        if key in keys and identities.get(key) == identity
+    }, schedule)
     cached = await read_bottom_prices(cache_keys, schedule, cutoff)
     fetched = {}
     async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
@@ -268,33 +311,31 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, botto
         async def load(key):
             if key in cached:
                 return cached[key]
-            archived = {row["as_of"][:10]: row for row in prior.get(key, [])
-                        if row.get("listing") == key and row.get("basis")
-                        and schedule.get(row["as_of"][:10]) == row["as_of"]}
-            if len({(row["basis"], row.get("feed")) for row in archived.values()}) > 1:
+            identity = identities.get(key)
+            archived = archived_history(prior.get(key, []), key, schedule, identity)
+            if len({(row.get("basis"), row.get("feed")) for row in archived.values()}) > 1:
                 archived = {}
             if len(archived) == len(schedule):
                 return archived
             async with gate:
-                fresh = await history(client, key, cutoff, schedule)
+                fresh = captured_history(await history(client, key, cutoff, schedule), identity)
             if key in cache_keys and len(fresh) == len(schedule):
                 fetched[key] = fresh
             # Fill gaps only if the provider and archived prices agree on their overlapping basis.
             overlap = archived.keys() & fresh.keys()
-            fields = ("open", "high", "low", "close", "volume")
-            if overlap and all(
-                archived[day]["basis"] == fresh[day].get("basis")
-                and archived[day].get("feed") == fresh[day].get("feed")
-                and all(archived[day][f] == fresh[day][f] for f in fields)
-                for day in overlap
-            ):
+            if overlap and all(all(archived[day].get(f) == fresh[day].get(f) for f in (*OHLCV, "basis", "feed"))
+                               for day in overlap):
                 return {**fresh, **archived}
             last = next(reversed(schedule), None)
             return max((archived, fresh), key=lambda rows: (last in rows, len(rows)))
 
         tasks = {key: asyncio.create_task(load(key)) for key in keys}
         available = await source_results(tasks, timeout=38)
-        observed = {key: available.get(key, {}) for key in keys}
+        observed = {
+            key: available[key] if key in available else archived_history(
+                prior.get(key, []), key, schedule, identities.get(key))
+            for key in keys
+        }
         pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
         if owner is not None and pending and schedule:
             from .us_technical import alpaca_history
@@ -305,12 +346,15 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, botto
             except (TimeoutError, *ERRORS):
                 fallback = {}
             except Exception:
-                logger.exception("US fallback price feed unavailable")
+                log.exception("US fallback price feed unavailable")
                 fallback = {}
             latest = next(reversed(schedule))
             for key, raw in fallback.items():
-                rows = {day.isoformat(): {**item, "listing": key, "basis": "provider-split-adjusted", "feed": "iex"}
-                        for day, item in raw.items() if item}
+                if key not in pending:
+                    continue
+                rows = captured_history({day.isoformat(): {**item, "listing": key,
+                                         "basis": "provider-split-adjusted", "feed": "alpaca-iex"}
+                                         for day, item in raw.items() if item}, identities.get(key))
                 earlier = observed[key]
                 if (latest in rows, len(rows)) > (latest in earlier, len(earlier)):
                     observed[key] = rows

@@ -20,6 +20,27 @@ from app.domains.ai_providers.deepseek import (
 
 class DeepSeekProviderTests(unittest.TestCase):
     @patch("app.domains.ai_providers.deepseek.OpenAI")
+    def test_typed_technical_commentary_never_recalls_the_provider_for_empty_output(self, openai_cls_mock):
+        client = openai_cls_mock.return_value
+        client.with_options.return_value = client
+        client.chat.completions.create.return_value = SimpleNamespace(usage=None, choices=[])
+        prompt = (
+            "[INDEPENDENT_SCORECARD:us:technical:12]\n[TECHNICAL_V3]\n"
+            "[TECHNICAL_RECORDS_V1:commentary]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
+            "Return JSON lines."
+        )
+        result = DeepSeekProvider().generate(prompt=prompt, model="deepseek-v4-flash")
+
+        self.assertEqual(result.content, "")
+        client.with_options.assert_called_once_with(max_retries=0)
+        client.chat.completions.create.assert_called_once()
+        options = client.chat.completions.create.call_args.kwargs
+        self.assertEqual(options["max_tokens"], 1024)
+        self.assertEqual(options["extra_body"], {"thinking": {"type": "disabled"}})
+        self.assertEqual(options["tool_choice"], "none")
+        self.assertNotIn("tools", options)
+
+    @patch("app.domains.ai_providers.deepseek.OpenAI")
     def test_generate_recovers_when_first_final_responses_are_empty(
         self, openai_cls_mock
     ):

@@ -17,6 +17,7 @@ from app.domains.ai_providers.base import (
 )
 from app.domains.ai_providers.tools import web_search as web_search_tool
 from app.domains.ai_providers.tools.public_queries import admitted_query
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 from app.domains.ai_providers.web_metadata import (
     extract_web_search_sources,
     merge_web_metadata,
@@ -83,10 +84,11 @@ class OpenAIProvider(BaseAIProvider):
         model: str,
     ) -> AIProviderResponse:
 
-        scorecard_records = is_rebalance_records_prompt(prompt)
+        record_limit = technical_record_output_limit(prompt)
+        scorecard_records = bool(record_limit) or is_rebalance_records_prompt(prompt)
         client = self.client.with_options(max_retries=0) if scorecard_records else self.client
         scorecard_options = {
-            "max_output_tokens": 16384,
+            "max_output_tokens": record_limit or 16384,
             "instrumentation_scope": "sdk_call_retries_disabled",
         } if scorecard_records else {}
         response = metered_call(

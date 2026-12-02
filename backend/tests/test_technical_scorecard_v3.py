@@ -85,7 +85,9 @@ def test_runtime_projection_full_manifest_without_llm_and_pairwise_compatibility
     j=SimpleNamespace(id=7,response=None,status="failed")
     res=project("technical",manifest,[(j,0,keys,[],packet)])
     assert [r["listing"] for r in res["rows"]]==keys
-    assert res["technical_counts"]=={"complete":5,"provisional":0,"insufficient":29,"expected":34,"commentary":0,"jobs_dispatched":1,"evidence_gaps":{},"timing":{}}
+    assert res["technical_counts"]=={"complete":5,"provisional":0,"insufficient":29,"expected":34,"commentary":0,
+                                     "commentary_eligible":5,"commentary_missing":5,"legacy_scored":0,
+                                     "jobs_dispatched":1,"evidence_gaps":{},"timing":{}}
     key=keys[0]
     def text(k,ids):
         return "| "+" | ".join([k,"100","Complete","Range","Held","Trend","Volume","105",""+ids,"+1"])+" |"

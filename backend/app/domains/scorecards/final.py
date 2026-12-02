@@ -20,6 +20,34 @@ def policy(weights, factors, actions=None, *, custom_cards=()):
     return {"weights":weights,"factors":factors,"actions":actions}
 
 
+def technical_uses_legacy(row, output):
+    return (output.get("scoring_version") == 3 or bool(row.get("technical_v3"))) and output.get("stage4_method") != "v3"
+
+
+def technical_stage4_score(row, output):
+    """Read the Technical score selected by this output's frozen Stage 4 method."""
+    return row.get("legacy_score" if technical_uses_legacy(row, output) else "score")
+
+
+def usable_card_row(card, row, output, factors=None):
+    if card == "technical":
+        return technical_stage4_score(row, output) is not None and (
+            not factors or not technical_uses_legacy(row, output) or factors.get("candles", 0) > 0
+        )
+    return row.get("score") is not None or (card == "bottom" and row.get("setup_state") == "no_setup")
+
+
+def annotate_technical_result(output):
+    counts = output.get("technical_counts")
+    if counts is not None:
+        output["technical_counts"] = {
+            **counts,
+            "stage4_method": output.get("stage4_method", "legacy"),
+            "stage4_scored": sum(technical_stage4_score(row, output) is not None for row in output["rows"]),
+        }
+    return output
+
+
 def score_listing(key, market, tables, attempts, config):
     shared_us_output = market == "us" and any(a.get("shared_method_version") == 1 for a in attempts.values())
     scores,contributions,coverage={}, {}, {}
@@ -32,14 +60,14 @@ def score_listing(key, market, tables, attempts, config):
         if card=="rebalance" and data.get("action"):
             terms["action"]=favorable(config["actions"][data["action"]])
             factors=factors or R_WEIGHTS
-        if card=="technical" and data.get("technical_v3"):
-            # The frozen promotion decision belongs to this output, including on replays.
-            if attempts[card].get("stage4_method")=="v3":
-                factors=None
-            else:
-                score=data.get("legacy_score")
-                status="Complete" if score is not None else "Unassessed"
-                terms={"candles":score}
+        if card == "technical" and data:
+            output = attempts[card]
+            if technical_uses_legacy(data, output):
+                score = technical_stage4_score(data, output)
+                status = "Complete" if score is not None else "Unassessed"
+                terms = {"candles": score}
+            elif output.get("scoring_version") == 3 or data.get("technical_v3"):
+                factors = None
         if factors and (card != "threats" or (market != "india" and attempts.get(card, {}).get("assessment_version") != 3) or score is not None):
             score,divisor=weighted(terms,factors)
             if divisor < sum(factors.values()):
@@ -70,9 +98,9 @@ def available_card_weights(config, attempts):
     """Reassign configured weights to the saved outputs that contain evidence."""
     weights = config["weights"]
     available = {
-        card for card, weight in weights.items() if weight > 0 and any(
-            row.get("score") is not None or (card == "bottom" and row.get("setup_state") == "no_setup")
-            for row in attempts.get(card, {}).get("rows", ())
+        card for card, weight in weights.items() if weight > 0 and card in attempts and any(
+            usable_card_row(card, row, attempts[card], config.get("factors", {}).get(card))
+            for row in attempts[card].get("rows", ())
         )
     }
     return redistributed_card_weights(weights, available)
@@ -129,7 +157,7 @@ def calculate_final(manifest, attempts, config):
             if not complete and eligibility == "Incomplete positive-weight scores":
                 eligibility = "Incomplete core scorecard evidence"
         rows.append({**stock, **scored,"trade_eligible":eligibility=="Subject to broker order checks",
-                     **({"technical_method":attempts["technical"].get("stage4_method","legacy"),"technical_range":tech["technical_v3"]["range"]} if tech.get("technical_v3") else {}),
+                     **({"technical_method":attempts["technical"].get("stage4_method","legacy"),"technical_range":tech["technical_v3"].get("range")} if tech.get("technical_v3") else {}),
                      "signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})
     rows.sort(key=lambda r:(r["status"]!="Complete", r["final"] is None, -(r["final"] or 0), r["listing"]))
     ranks={}
