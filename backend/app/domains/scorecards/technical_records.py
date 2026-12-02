@@ -11,6 +11,12 @@ FACTOR_IDS = dict(zip(WEIGHTS, ("T", "M", "R", "V", "S")))
 FACTOR_NAMES = {code: factor for factor, code in FACTOR_IDS.items()}
 MODE_MARKERS = {mode: f"[TECHNICAL_RECORDS_V1:{mode}]" for mode in ("commentary", "legacy")}
 MAX_RECORD_LENGTH = 180
+LEGACY_INSTRUCTION = (
+    "Rate the latest five supplied daily candles on the legacy integer scale "
+    "-3 strongly bearish through 0 mixed to +3 strongly bullish. "
+    "Candle values are [open,high,low,close] oldest first. Return JSON rows "
+    "one per line as [id,grade]. Do not guess missing grades. No other text."
+)
 
 
 def _number(value):
@@ -59,7 +65,7 @@ def default_reason(ledger):
     return " · ".join(describe(ledger, code) for code in (driver, counter) if code)
 
 
-def legacy_candles(research, key):
+def legacy_observations(research, key):
     """Require exactly one valid raw observation for each frozen decision session."""
     row = research.get("technical", {}).get(key) or {}
     cutoff = row.get("as_of")
@@ -95,8 +101,13 @@ def legacy_candles(research, key):
                 return ()
         except (KeyError, ValueError):
             return ()
-        candles[stamp[:10]] = values
+        candles[stamp[:10]] = bar
     return tuple(candles[day] for day in sessions) if expected == candles.keys() else ()
+
+
+def legacy_candles(research, key):
+    return tuple([bar[name] for name in ("open", "high", "low", "close")]
+                 for bar in legacy_observations(research, key))
 
 
 def legacy_eligible(research, key):
@@ -123,12 +134,7 @@ def prompt(revision, keys, research, mode):
     index = assignment_contract(keys, research, mode)
     rows = []
     if mode == "legacy":
-        instruction = (
-            "Rate the latest five supplied daily candles on the legacy integer scale "
-            "-3 strongly bearish through 0 mixed to +3 strongly bullish. "
-            "Candle values are [open,high,low,close] oldest first. Return JSON rows "
-            "one per line as [id,grade]. Do not guess missing grades. No other text."
-        )
+        instruction = LEGACY_INSTRUCTION
         for key, assignment in index.items():
             if assignment["legacy"]:
                 rows.append([assignment["id"], legacy_candles(research, key)])

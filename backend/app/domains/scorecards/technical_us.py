@@ -58,7 +58,7 @@ def ledger(key, cutoff, days, prices, benchmark, *, identity=None, stock_data=No
     return row
 
 
-async def collect(manifest, previous=None, requested=None, *, count=60):
+async def collect(manifest, previous=None, requested=None, *, count=60, durable=False):
     started = datetime.now(timezone.utc)
     stamp = manifest["as_of"]
     cutoff = datetime.fromisoformat(stamp)
@@ -67,8 +67,10 @@ async def collect(manifest, previous=None, requested=None, *, count=60):
     identities = {stock["listing"]: stock["identity"] for stock in manifest["stocks"]
                   if isinstance(stock.get("identity"), str) and stock["identity"].startswith("us:")}
     previous = previous or {}
+    archive_stats = {}
     schedule, histories = await us_market.histories(keys | {us_market.BENCHMARK}, cutoff, count, previous,
-                                                   owner=manifest.get("owner_id"), identities=identities)
+                                                   owner=manifest.get("owner_id"), identities=identities,
+                                                   **({"archive_stats": archive_stats} if durable else {}))
     observed_at = datetime.now(timezone.utc)
     days = list(schedule)
     benchmark = histories.get(us_market.BENCHMARK, {})
@@ -94,4 +96,5 @@ async def collect(manifest, previous=None, requested=None, *, count=60):
             "calendars": {key.split(":")[0]: schedule for key in all_keys | {us_market.BENCHMARK}},
             "provider_status": statuses, "notices": [f"Verified US decision-session data missing for {len(statuses)} listings"] if statuses else [],
             "timing": {"retrieval_started": started.isoformat(),
-                       "evidence_seconds": round((datetime.now(timezone.utc)-started).total_seconds(), 2)}}
+                       "evidence_seconds": round((datetime.now(timezone.utc)-started).total_seconds(), 2)},
+            **({"market_archive": archive_stats} if durable else {})}

@@ -1,6 +1,6 @@
 """Read only saved outputs from one workflow and Stage 2 revision."""
 from collections import Counter
-from sqlalchemy import Integer, case, cast, func, select, true
+from sqlalchemy import Integer, case, cast, func, literal, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from . import storage
@@ -29,6 +29,11 @@ def stage4_value(result, stock):
     ), else_=stock["score"].as_string())
 
 
+def jsonb_array(value):
+    document = cast(value, JSONB)
+    return case((func.jsonb_typeof(document) == "array", document), else_=cast(literal("[]"), JSONB))
+
+
 async def technical_catalogue(db, owner, portfolio, sequences):
     """Read only compact saved projections for this owner's visible history page."""
     if not sequences:
@@ -37,9 +42,9 @@ async def technical_catalogue(db, owner, portfolio, sequences):
     result = data["result"]
     rows = result["rows"]
     postgres = db.get_bind().dialect.name == "postgresql"
-    length = func.jsonb_array_length(cast(rows, JSONB)) if postgres else func.json_array_length(rows)
+    length = func.jsonb_array_length(jsonb_array(rows)) if postgres else func.json_array_length(rows)
     if postgres:
-        stocks = func.jsonb_array_elements(cast(rows, JSONB)).table_valued("value").alias("stock")
+        stocks = func.jsonb_array_elements(jsonb_array(rows)).table_valued("value").alias("stock")
         stock = cast(stocks.c.value, JSONB)
         numeric_score = stock["score"].as_string()
         effective_score = stage4_value(result, stock)
@@ -95,7 +100,7 @@ async def technical_catalogue(db, owner, portfolio, sequences):
     return summaries
 
 
-async def available(db, owner, portfolio, sequence):
+async def available(db, owner, portfolio, sequence, *, technical_only=False):
     def scoped(*cols):
         return select(*cols).select_from(Stage).join(Workflow).where(
             Workflow.user_id==owner, Workflow.portfolio==portfolio, Workflow.sequence==sequence)
@@ -108,42 +113,57 @@ async def available(db, owner, portfolio, sequence):
     data = Stage.summary_json
     final = (await db.execute(scoped(Stage.id,data["result"]["attempts"],data["result"]["pending_cards"],data["result"]["threats"]).where(storage.of_kind("final",rev))
                              .order_by(Stage.id.desc()).limit(1))).first()
-    rows_expr = data["result"]["rows"]
+    result = data["result"]
+    rows_expr = result["rows"]
+    card_expr = data["card"].as_string()
     postgres = db.get_bind().dialect.name=="postgresql"
     stocks = data["manifest"]["stocks"]
-    count = func.jsonb_array_length(cast(stocks, JSONB)) if postgres else func.json_array_length(stocks)
+    count = func.jsonb_array_length(jsonb_array(stocks)) if postgres else func.json_array_length(stocks)
     listing_count = await db.scalar(select(count).select_from(Stage).join(Workflow).where(
         Stage.id == rev, storage.of_kind("revision"), Workflow.user_id == owner, Workflow.portfolio == portfolio))
     if postgres:
         # Aggregate historical JSON on the server. The dashboard never needs raw responses.
-        arr=func.jsonb_array_elements(cast(rows_expr,JSONB)).table_valued("value").alias("stock")
-        valid=select(func.sum(cast(cast(arr.c.value,JSONB)["valid"].as_string(),Integer))).select_from(arr).correlate(Stage).scalar_subquery()
+        rows_array = jsonb_array(rows_expr)
+        arr=func.jsonb_array_elements(rows_array).table_valued("value").alias("stock")
         stock=cast(arr.c.value,JSONB)
         def count_rows(condition):
             return select(func.count()).select_from(arr).where(condition).correlate(Stage).scalar_subquery()
-        returned=count_rows(func.jsonb_array_length(stock["raw_rows"])>0)
-        complete=count_rows(stock["coverage"].as_string()=="Complete")
-        effective = count_rows(stage4_value(data["result"], stock).is_not(None))
-        projections=[func.jsonb_array_length(cast(rows_expr,JSONB)),count_rows(stock["score"].as_string().is_not(None)),valid,returned,complete,effective]
+        scored = count_rows(stock["score"].as_string().is_not(None))
+        technical_scored = func.coalesce(result["scored"].as_integer(), scored)
+        effective = func.coalesce(result["technical_counts"]["stage4_scored"].as_integer(),
+                                  count_rows(stage4_value(result, stock).is_not(None)))
+        if technical_only:
+            projections = [func.jsonb_array_length(rows_array), technical_scored, literal(0), literal(0), literal(0), effective]
+        else:
+            answer = stock["valid"].as_string()
+            valid = select(func.sum(case((answer.op("~")(r"^[0-9]{1,9}$"), cast(answer, Integer)), else_=0))
+                           ).select_from(arr).correlate(Stage).scalar_subquery()
+            returned = count_rows(func.jsonb_array_length(jsonb_array(stock["raw_rows"])) > 0)
+            complete = count_rows(stock["coverage"].as_string() == "Complete")
+            projections = [
+                func.jsonb_array_length(rows_array), case((card_expr == "technical", technical_scored), else_=scored),
+                case((card_expr == "pairwise", valid)), case((card_expr == "threats", returned)),
+                case((card_expr == "threats", complete)), case((card_expr == "technical", effective)),
+            ]
     else:
         projections=[rows_expr]
-    result = data["result"]
     items = (await db.execute(scoped(
-        Stage.id, Stage.run_id, data["card"].as_string(), result["scoring_version"].as_integer(),
+        Stage.id, Stage.run_id, card_expr, result["scoring_version"].as_integer(),
         result["pair_counts"], result["technical_counts"], result["technical_bullish"].as_integer(),
         func.coalesce(result["status"].as_string(), Stage.status), result["threat_diagnostics"],
         result["threat_counts"], result["jobs"].as_integer(), result["stage4_method"].as_string(), *projections,
-    ).where(storage.of_kind("attempt",rev),data["card"].as_string().in_(["technical","pairwise","threats"]))
+    ).where(storage.of_kind("attempt",rev), card_expr.in_(["technical"] if technical_only else ["technical","pairwise","threats"]))
         .order_by(Stage.id.desc()))).all()
     cards = {}
     ranks={}
     for output,run,card,version,pair_counts,technical_counts,bullish,status,threat_diagnostics,threat_counts,jobs,stage4_method,*info in items:
-        if not info[0]:
+        if not info[0] or (not postgres and not isinstance(info[0], list)):
             continue
         if postgres:
             n,scored,judgments,returned,complete,stage4_scored=info
             got,total=(scored or 0,n) if card in ("technical","threats") else ((judgments or 0)//2,n*(n-1)//2)
         else:
+            info[0] = [row for row in info[0] if isinstance(row, dict)]
             got,total=summary(card,info[0])
             returned=sum(bool(r.get("raw_rows")) for r in info[0])
             complete=sum(r.get("coverage")=="Complete" for r in info[0])
@@ -151,6 +171,9 @@ async def available(db, owner, portfolio, sequence):
             stage4_scored = sum(technical_stage4_score(row, method) is not None for row in info[0]) if card == "technical" else 0
         if technical_counts and card == "technical":
             technical_counts = {**technical_counts, "stage4_scored": stage4_scored or 0, "stage4_method": stage4_method or "legacy"}
+            if version == 3:
+                got = technical_counts["complete"] + technical_counts["provisional"]
+                total = technical_counts["expected"]
         if card=="threats" and card in cards:
             continue
         if pair_counts:
@@ -196,6 +219,9 @@ async def available(db, owner, portfolio, sequence):
         if work:
             from .technical_queue import summary as work_summary
             technical["technical_recovery"]=work_summary(work)
+    out={"revision_id":rev,"listing_count":listing_count,"cards":cards}
+    if technical_only:
+        return out
     pair = cards.get("pairwise")
     workflow_id = await db.scalar(select(Workflow.id).where(
         Workflow.user_id == owner, Workflow.portfolio == portfolio, Workflow.sequence == sequence,
@@ -222,7 +248,6 @@ async def available(db, owner, portfolio, sequence):
         result=source.result_json
         if packet.get("packets"):
             pair["pair_counts"]=summarize(result["rows"],packet["packets"],"full",calls=result["jobs"],errors=len(result.get("errors",[])))
-    out={"revision_id":rev,"listing_count":listing_count,"cards":cards}
     rebalance, final_summary = await rebalance_summary(db,scoped,rev,postgres,owner,portfolio)
     if rebalance:
         cards["rebalance"]=rebalance
@@ -264,7 +289,7 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
         if not postgres:
             return (await db.scalar(query)) or []
         # Transfer only small scalar columns from the selected snapshot.
-        arr=func.jsonb_array_elements(cast(result["rows"],JSONB)).table_valued("value").lateral()
+        arr=func.jsonb_array_elements(jsonb_array(result["rows"])).table_valued("value").lateral()
         obj=cast(arr.c.value,JSONB)
         q=specific(*((obj[name] if name in ("scores","contributions") else obj[name].as_string()).label(name) for name in fields)).join(arr, true())
         return (await db.execute(q)).mappings().all()

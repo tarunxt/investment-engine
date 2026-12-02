@@ -1,14 +1,15 @@
-"""Deliver due persisted Pairwise work to the equity worker, including after restarts."""
+"""Deliver due scorecard work to the equity worker, including after restarts."""
 import logging
 import time
 from threading import Event, Thread
 
 from celery import bootsteps
 from sqlalchemy import or_, select
-from app.core.recovery import PAIRWISE_TASK, THREATS_TASK
+from app.core.recovery import PAIRWISE_TASK, TECHNICAL_OUTCOMES_TASK, THREATS_TASK
 from app.domains.scorecards import pair_work, storage
 
 log = logging.getLogger(__name__)
+OUTCOME_SCAN_INTERVAL_SECONDS = 300
 
 
 class PairwiseDelivery(bootsteps.StartStopStep):
@@ -38,6 +39,7 @@ class PairwiseDelivery(bootsteps.StartStopStep):
                 consumer.app.send_task(task, args=[work_id], expires=retry_seconds, retry=False)
 
         def relay():
+            next_outcome_scan = time.monotonic()
             while not self.stopped.wait(30):
                 for delivery in (
                     (PAIRWISE_TASK, pair_work.due, "published_at", 120),
@@ -47,6 +49,13 @@ class PairwiseDelivery(bootsteps.StartStopStep):
                         publish(*delivery)
                     except Exception:
                         log.exception("Scorecard delivery deferred for %s; persisted work retained", delivery[0])
+                now = time.monotonic()
+                if not self.stopped.is_set() and now >= next_outcome_scan:
+                    next_outcome_scan = now + OUTCOME_SCAN_INTERVAL_SECONDS
+                    try:
+                        consumer.app.send_task(TECHNICAL_OUTCOMES_TASK, expires=90, retry=False)
+                    except Exception:
+                        log.exception("Technical outcome scan deferred; the next scan can resume saved work")
         self.thread = Thread(target=relay,name="pairwise-delivery",daemon=True)
         self.thread.start()
 

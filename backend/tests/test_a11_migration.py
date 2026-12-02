@@ -10,6 +10,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 BACKEND = Path(__file__).parents[1]
+A11_REVISION = 'jobs_admission_dispatch_001'
+ARCHIVE_REVISION = 'market_evidence_archive_001'
+OUTCOME_REVISION = 'technical_outcome_labels_001'
 
 def config():
     value = Config(str(BACKEND / 'alembic.ini'))
@@ -18,16 +21,42 @@ def config():
 
 def test_a11_migration_adds_one_revision_to_main_head():
     graph = ScriptDirectory.from_config(config())
-    assert graph.get_heads() == ['jobs_admission_dispatch_001']
-    assert graph.get_revision('jobs_admission_dispatch_001').down_revision == 'a12_cost_session_merge_001'
-    delta = list(graph.iterate_revisions('jobs_admission_dispatch_001', 'a12_cost_session_merge_001'))
-    assert [revision.revision for revision in delta] == ['jobs_admission_dispatch_001']
+    assert len(graph.get_heads()) == 1
+    assert graph.get_revision(A11_REVISION).down_revision == 'a12_cost_session_merge_001'
+    delta = list(graph.iterate_revisions(A11_REVISION, 'a12_cost_session_merge_001'))
+    assert [revision.revision for revision in delta] == [A11_REVISION]
+    roadmap = graph.iterate_revisions(OUTCOME_REVISION, A11_REVISION)
+    assert [revision.revision for revision in roadmap] == [OUTCOME_REVISION, ARCHIVE_REVISION]
+    forward = graph.iterate_revisions(graph.get_current_head(), A11_REVISION)
+    assert OUTCOME_REVISION in {revision.revision for revision in forward}
+
+
+def assert_roadmap_schema(db, baseline_tables):
+    from app.models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity, TechnicalOutcomeBatch
+
+    inspector = inspect(db)
+    tables = [model.__table__ for model in (MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity, TechnicalOutcomeBatch)]
+    assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables}
+    for table in tables:
+        assert [(col['name'], col['nullable']) for col in inspector.get_columns(table.name)] == [
+            (col.name, col.nullable) for col in table.columns
+        ]
+        assert inspector.get_pk_constraint(table.name)['constrained_columns'] == list(table.primary_key.columns.keys())
+        assert {(index['name'], tuple(index['column_names'])) for index in inspector.get_indexes(table.name)} == {
+            (index.name, tuple(index.columns.keys())) for index in table.indexes
+        }
+    foreign_key, = inspector.get_foreign_keys(TechnicalOutcomeBatch.__tablename__)
+    assert foreign_key['constrained_columns'] == ['attempt_id']
+    assert foreign_key['referred_table'] == 'auto_rebalance_workflow_stages'
+    assert foreign_key['referred_columns'] == ['id']
+    assert foreign_key['options'].get('ondelete') == 'CASCADE'
 
 @pytest.mark.skipif(not os.getenv('CREDX_AUDIT_TEST_POSTGRES_URL')
                    or os.getenv('CREDX_AUDIT_DISPOSABLE_DB') != '1'
                    or not Path('/.dockerenv').exists(), reason='Explicit disposable Docker PostgreSQL not configured')
 def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
     from alembic import command
+    from app.domains.scorecards.recovery_schema import apply as apply_technical_schema
     url = make_url(os.environ['CREDX_AUDIT_TEST_POSTGRES_URL'])
     if url.get_backend_name() != 'postgresql' or not (url.database or '').startswith('credx_audit_test'):
         pytest.fail('Refusing non-disposable PostgreSQL migration target')
@@ -42,22 +71,50 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         # Real existing parent branch and exact A11 revision, not metadata reconstruction.
         # Never upgrade unrelated heads, including excluded Bullpen data repairs.
         command.upgrade(config(), 'a12_cost_session_merge_001')
+        with isolated.begin() as db:
+            from alembic.util import CommandError
+            with pytest.raises(CommandError):
+                apply_technical_schema(db, config())
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == 'a12_cost_session_merge_001'
         historical_id = uuid4()
         with isolated.begin() as db:
             db.execute(text('INSERT INTO outbox (id,topic,payload,created_at,attempts) VALUES (:id,:topic,CAST(:payload AS jsonb),CURRENT_TIMESTAMP,0)'),
                        {'id': historical_id, 'topic': 'historical.synthetic', 'payload': '{"fixture":true}'})
-        command.upgrade(config(), 'jobs_admission_dispatch_001')
+        command.upgrade(config(), A11_REVISION)
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == 'jobs_admission_dispatch_001'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == A11_REVISION
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
             assert db.execute(text('SELECT state,job_id,claim_token FROM outbox WHERE id=:id'), {'id': historical_id}).one() == (None,None,None)
             inspector = inspect(db)
-            assert 'job_admissions' in inspector.get_table_names()
+            baseline_tables = set(inspector.get_table_names())
+            assert 'job_admissions' in baseline_tables
             uniques = inspector.get_unique_constraints('job_admissions')
             assert any(set(item['column_names']) == {'user_id','operation','request_key_hash'} for item in uniques)
             assert any(set(item['column_names']) == {'job_id'} for item in inspector.get_unique_constraints('outbox'))
         # Idempotent targeted upgrade must preserve the ledger.
-        command.upgrade(config(), 'jobs_admission_dispatch_001')
+        command.upgrade(config(), A11_REVISION)
+
+        # Test only the two additive scorecard revisions in the downgrade path.
+        with isolated.begin() as db:
+            apply_technical_schema(db, config())
+        with isolated.connect() as db:
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == OUTCOME_REVISION
+            assert_roadmap_schema(db, baseline_tables)
+        command.downgrade(config(), A11_REVISION)
+        with isolated.connect() as db:
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == A11_REVISION
+            assert set(inspect(db).get_table_names()) == baseline_tables
+            assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
+        # The recovery release also resumes after an archive-only install.
+        command.upgrade(config(), ARCHIVE_REVISION)
+        with isolated.begin() as db:
+            apply_technical_schema(db, config())
+        with isolated.begin() as db:
+            apply_technical_schema(db, config())
+        with isolated.connect() as db:
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == OUTCOME_REVISION
+            assert_roadmap_schema(db, baseline_tables)
+            assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:
         isolated.dispose()
         with admin.begin() as db:

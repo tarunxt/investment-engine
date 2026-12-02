@@ -15,6 +15,7 @@ import httpx
 logger = logging.getLogger(__name__)
 _master = ({}, 0.0)
 _technical_instruments = {}
+_master_observed_at = None
 MASTER_TTL = 6 * 60 * 60
 RECENT_TRADE_AGE = 120
 
@@ -68,7 +69,7 @@ def instrument_map(rows):
 
 
 async def load_instruments(client):
-    global _master, _technical_instruments
+    global _master, _technical_instruments, _master_observed_at
     if time.monotonic() - _master[1] < MASTER_TTL and _master[0]:
         return _master[0]
     compressed = bytearray()
@@ -102,12 +103,17 @@ async def load_instruments(client):
         return mapping, details
     mapping, _technical_instruments = await asyncio.to_thread(decode)
     _master = (mapping, time.monotonic())
+    _master_observed_at = datetime.now(timezone.utc)
     return mapping
 
 
 async def technical_instruments(client):
     await load_instruments(client)
     return _technical_instruments
+
+
+def technical_instruments_observed_at():
+    return _master_observed_at
 
 
 def normalize_quotes(data, requested, now):

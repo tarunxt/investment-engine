@@ -1,0 +1,242 @@
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.domains.scorecards import market_archive, technical_sources, us_market
+from app.domains.scorecards.market_archive_models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity
+from app.domains.scorecards.technical_v3 import BENCHMARK
+
+INDIA = "NSE:ENRIN"
+ISIN = "INE1NPP01017"
+US = "NASDAQ:GOOD"
+US_IDENTITY = 'us:["SEC:10:GOOD","XNAS","Common"]'
+STAMP = datetime.fromisoformat
+
+
+@pytest_asyncio.fixture
+async def db_factory(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite://")
+    async with engine.begin() as connection:
+        await connection.run_sync(MarketDailyBar.__table__.create)
+        await connection.run_sync(MarketActionWindow.__table__.create)
+        await connection.run_sync(MarketInstrumentIdentity.__table__.create)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(market_archive, "AsyncSessionLocal", factory)
+    yield factory
+    await engine.dispose()
+
+
+def candle(close, observed, price=101):
+    return {"kind": "daily_bar", "as_of": close, "received_at": observed,
+            "open": float(price), "high": float(price + 2), "low": float(price - 1), "close": float(price + 1), "volume": 30}
+
+
+def india_candle(listing, isin, day, close, observed, **extras):
+    return {**candle(close, observed), "basis": "venue-raw", "isin": isin,
+            "url": market_archive.india_bar_url(listing.partition(":")[0], day), **extras}
+
+
+def us_candle(listing, close, observed, **extras):
+    ticker = listing.partition(":")[2]
+    return {**candle(close, observed), "listing": listing, "basis": "provider-split-adjusted",
+            "feed": "yahoo-venue-chart", "url": f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}",
+            "security_identity": US_IDENTITY, **extras}
+
+
+@pytest.mark.asyncio
+async def test_bar_versions_move_forward_only_with_exact_identity_and_known_vintage(db_factory):
+    day, close = "2026-11-25", "2026-11-25T15:30:00+05:30"
+    first = india_candle(INDIA, ISIN, day, close, "2026-11-25T12:01:00+00:00",
+                         published_at="2026-11-25T12:00:00+00:00")
+    revision = {**first, "close": 103, "received_at": "2026-11-27T05:00:00+00:00",
+                "published_at": "2026-11-25T11:59:00+00:00"}
+    private = {**first, "url": "https://api.upstox.com/v2/history", "close": 100}
+    async with db_factory.begin() as db:
+        assert await market_archive.store_bars(db, "india", {INDIA: ISIN}, {INDIA: {day: first}}) == 1
+        assert await market_archive.store_bars(db, "india", {INDIA: ISIN}, {INDIA: {day: first}}) == 0
+        assert await market_archive.store_bars(db, "india", {INDIA: ISIN}, {INDIA: {day: revision}}) == 1
+        assert await market_archive.store_bars(db, "india", {INDIA: ISIN}, {INDIA: {day: private}}) == 0
+        read = market_archive.read_bars
+        assert await read(db, "india", {INDIA: ISIN}, {day: close}, STAMP("2026-11-25T12:00:00+00:00")) == {}
+        early = await read(db, "india", {INDIA: ISIN}, {day: close}, STAMP("2026-11-25T12:01:00+00:00"))
+        assert early[INDIA][day] == first
+        late = await read(db, "india", {INDIA: ISIN}, {day: close}, STAMP("2026-11-27T10:00:00+00:00"))
+        assert late[INDIA][day] == revision
+        assert await read(db, "india", {INDIA: "INE1NPP01019"}, {day: close}, STAMP("2026-11-27T10:00:00+00:00")) == {}
+        assert await read(db, "india", {INDIA: ISIN}, {day: close.replace("15:30", "15:35")},
+                          STAMP("2026-11-27T10:00:00+00:00")) == {}
+
+
+@pytest.mark.asyncio
+async def test_action_windows_require_real_observation_containment_and_same_isin(db_factory):
+    bse = "BSE:1234"
+    source = "https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date=05-11-2026&to_date=30-11-2026"
+    start, end = "2026-11-05", "2026-11-30"
+    observed = STAMP("2026-11-30T16:00:00+05:30")
+    split = {"date": "2026-11-20", "kind": "split", "multiplier": 2}
+    rights = {"date": "2026-11-06", "kind": "rights", "multiplier": None}
+    async with db_factory.begin() as db:
+        save = market_archive.store_action_windows
+        assert await save(db, {INDIA: ISIN}, start, end, {ISIN: [split, rights]}, source, observed) == 1
+        assert await save(db, {INDIA: ISIN}, start, end, {ISIN: [split]}, source, observed.replace(tzinfo=None)) == 0
+        read = market_archive.read_action_windows
+        subset = {bse: ("2026-11-10", end)}
+        assert await read(db, {bse: ISIN}, subset, observed - timedelta(seconds=1)) == {}
+        assert await read(db, {bse: ISIN}, {bse: ("2026-11-04", end)}, observed) == {}
+        result = await read(db, {bse: ISIN}, subset, observed)
+        assert result[bse]["actions"] == [split]
+        assert STAMP(result[bse]["observed_at"]) == observed
+
+
+@pytest.mark.asyncio
+async def test_us_warm_history_replays_and_only_refreshes_gaps_with_split_safe_overlap(db_factory, monkeypatch):
+    schedule = {day: f"{day}T16:00:00-05:00" for day in ("2026-11-25", "2026-11-27", "2026-11-30", "2026-12-01")}
+    cutoff = STAMP("2026-12-01T21:30:00-05:00")
+    first_three = dict(list(schedule.items())[:-1])
+    received_at = "2026-12-01T12:00:00-05:00"
+    prior = {day: us_candle(US, close, received_at) for day, close in first_three.items()}
+    auth_url = "https://query2.finance.yahoo.com/v8/finance/chart/GOOD?token=private"
+    async with db_factory.begin() as db:
+        assert await market_archive.store_bars(db, "us", {US: US_IDENTITY}, {US: prior}) == 3
+        day, close = next(iter(schedule.items()))
+        assert await market_archive.store_bars(db, "us", {US: US_IDENTITY},
+                                               {US: {day: us_candle(US, close, received_at, url=auth_url)}}) == 0
+
+    monkeypatch.setattr(us_market, "sessions", lambda *args: schedule)
+    monkeypatch.setattr(us_market, "read_bottom_prices", AsyncMock(return_value={}))
+    monkeypatch.setattr(us_market, "save_bottom_prices", AsyncMock())
+    loads = []
+
+    async def history(client, key, as_of, requested, *, telemetry):
+        loads.append(list(requested))
+        telemetry["public_archive_http_requests"] += 1
+        return {day: us_candle(key, close, received_at, open=51, high=52, low=50)
+                | {"close": 51} for day, close in requested.items()}
+
+    monkeypatch.setattr(us_market, "history", history)
+    # Give the simulated capture an exact, knowable same-day receipt for warm replays.
+    monkeypatch.setattr(us_market, "captured_history",
+                        lambda rows, identity: {day: {**row, "received_at": as_observed}
+                                                for day, row in rows.items()})
+    as_observed = cutoff.isoformat()
+    stats = {}
+    _, changed = await us_market.histories({US}, cutoff, 4, identities={US: US_IDENTITY}, archive_stats=stats)
+    assert loads == [["2026-11-30", "2026-12-01"], list(schedule)]
+    assert {row["close"] for row in changed[US].values()} == {51}
+    assert (stats["bar_hits"], stats["bar_misses"], stats["public_archive_http_requests"], stats["bars_written"]) == (3, 1, 2, 4)
+
+    loads.clear()
+    stats = {}
+    _, replay = await us_market.histories({US}, cutoff, 4, identities={US: US_IDENTITY}, archive_stats=stats)
+    assert loads == []
+    assert {row["close"] for row in replay[US].values()} == {51}
+    assert (stats["bar_hits"], stats["bar_misses"], stats["public_archive_http_requests"]) == (4, 0, 0)
+
+    # A frozen historical decision must restore the pre-revision observations.
+    async with db_factory() as db:
+        older = await market_archive.read_bars(db, "us", {US: US_IDENTITY}, schedule, cutoff - timedelta(seconds=1))
+    assert {row["close"] for row in older[US].values()} == {102}
+
+    # A new trading day can change the split basis before its daily bar exists.
+    during_next_session = STAMP("2026-12-02T10:00:00-05:00")
+    as_observed = during_next_session.isoformat()
+    stats = {}
+    _, market_open = await us_market.histories({US}, during_next_session, 4, identities={US: US_IDENTITY},
+                                               archive_stats=stats)
+    assert loads == [["2026-12-01"]]
+    assert stats["basis_refreshes"] == 1
+    assert {row["close"] for row in market_open[US].values()} == {51}
+
+    loads.clear()
+    stats = {}
+    await us_market.histories({US}, during_next_session, 4, identities={US: US_IDENTITY}, archive_stats=stats)
+    assert loads == []
+    assert stats["basis_refreshes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_india_technical_warm_replay_needs_no_exchange_file_or_actions_download(db_factory, monkeypatch):
+    bse = "BSE:1451"
+    benchmark_isin = "INF204KB14I2"
+    metadata = {INDIA: {"isin": ISIN, "tick": .05}, bse: {"isin": ISIN, "tick": .05},
+                BENCHMARK: {"isin": benchmark_isin, "tick": .01}}
+    monkeypatch.setattr(technical_sources, "technical_instruments", AsyncMock(return_value=metadata))
+    monkeypatch.setattr(technical_sources, "technical_instruments_observed_at",
+                        lambda: STAMP("2026-11-23T18:30:00+05:30"))
+    monkeypatch.setattr(technical_sources, "equity_analysis_configured_for", lambda *args: False)
+    monkeypatch.setattr(technical_sources, "redis_client", lambda: None)
+    recovered_at = STAMP("2026-11-23T20:31:00+05:30")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return recovered_at.astimezone(tz)
+
+    monkeypatch.setattr(technical_sources, "datetime", Clock)
+    files = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, *args, **kwargs):
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": []})
+
+        @asynccontextmanager
+        async def stream(self, method, url):
+            files.append(url)
+            day = datetime.strptime(url.split("_")[-3], "%Y%m%d").date()
+            published = datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
+
+            async def chunks():
+                yield b"test"
+
+            yield SimpleNamespace(raise_for_status=lambda: None, aiter_bytes=chunks,
+                                  headers={"last-modified": format_datetime(published)})
+
+    def extract(data, venue, day, close, wanted, url):
+        return {key: [india_candle(key, identity, day, close, close)] for key, identity in wanted.items()}
+
+    monkeypatch.setattr(technical_sources.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(technical_sources, "extract_archive", extract)
+    actions = AsyncMock(return_value=b'[{"exDate":"18-Nov-2026","subject":"Dividend","isin":"INE1NPP01017"}]')
+    monkeypatch.setattr(technical_sources, "download", actions)
+    manifest = {"as_of": "2026-11-23T20:30:00+05:30", "owner_id": 900, "market": "india",
+                "stocks": [{"listing": INDIA, "isin": ISIN}, {"listing": bse, "isin": ISIN}]}
+
+    cold = await technical_sources.collect(manifest, "test", sessions=2, durable=True)
+    assert len(files) == 4
+    assert actions.await_count == 1
+    assert cold["market_archive"]["bars_written"] == 6
+    assert cold["market_archive"]["action_windows_written"] == 2
+    assert cold["market_archive"]["identities_written"] == 3
+    assert set(cold["technical"]) == {INDIA, bse}
+
+    warm = await technical_sources.collect(manifest, "test", sessions=2, durable=True, recovery_as_of=recovered_at)
+    assert len(files) == 4
+    assert actions.await_count == 1
+    assert warm["market_archive"]["bar_hits"] == 6
+    assert warm["market_archive"]["bar_misses"] == 0
+    assert warm["market_archive"]["action_window_hits"] == 3
+    assert {key: row["input_hash"] for key, row in cold["technical"].items()} == {
+        key: row["input_hash"] for key, row in warm["technical"].items()
+    }
+
+    monkeypatch.setattr(technical_sources, "technical_instruments", AsyncMock(side_effect=OSError("Provider timeout")))
+    fallback = await technical_sources.collect(manifest, "test", sessions=2, durable=True, recovery_as_of=recovered_at)
+    assert fallback["market_archive"]["identity_hits"] == 3
+    assert fallback["market_archive"]["public_archive_http_requests"] == 0
+    assert fallback["market_archive"]["public_action_http_requests"] == 0
+    assert set(fallback["technical"]) == {INDIA, bse}

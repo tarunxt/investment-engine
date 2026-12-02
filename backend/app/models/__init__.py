@@ -78,6 +78,8 @@ from app.domains.runs.models import (
     Run,
     RunJob,
 )
+from app.domains.scorecards.market_archive_models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity
+from app.domains.scorecards.technical_outcome_models import TechnicalOutcomeBatch
 from app.domains.zerodha.audit import ZerodhaAuditLog
 from app.domains.zerodha.models import ZerodhaCredential, ZerodhaPortfolioSnapshot
 from app.domains.trading_bots.models import UniversalScanSettingsRecord, UniversalScanStateRecord
@@ -137,6 +139,10 @@ __all__ = [
     "ApiUsageAttemptEvent",
     "LlmProviderUsageCallRecord",
     "LlmProviderUsageDailySnapshot",
+    "MarketActionWindow",
+    "MarketDailyBar",
+    "MarketInstrumentIdentity",
+    "TechnicalOutcomeBatch",
     "OutboxMessage",
     "PolymarketAutoLiveDecisionRecord",
     "PolymarketAutoLiveOrderAttemptRecord",

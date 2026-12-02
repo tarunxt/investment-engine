@@ -25,6 +25,8 @@ from app.domains.ai_providers.web_metadata import (
     merge_web_metadata,
 )
 
+PINNED_GPT_5_4_MINI = "gpt-5.4-mini-2026-03-17"
+
 MODEL_PRICING_PER_1M_TOKENS = {
     "gpt-4o-mini": {
         "input": 0.15,
@@ -34,6 +36,7 @@ MODEL_PRICING_PER_1M_TOKENS = {
         "input": 2.50,
         "output": 10.00,
     },
+    PINNED_GPT_5_4_MINI: {"input": 0.75, "cache_miss_input": 0.75, "cache_hit_input": 0.075, "output": 4.50},
 }
 
 SUPPORTED_MODELS = [
@@ -46,6 +49,7 @@ SUPPORTED_MODELS = [
     "o4-mini",
     "o3",
     "o3-mini",
+    PINNED_GPT_5_4_MINI,
 ]
 
 
@@ -114,12 +118,16 @@ class OpenAIProvider(BaseAIProvider):
     ) -> AIProviderResponse:
 
         record_limit = technical_record_output_limit(prompt)
-        scorecard_records = bool(record_limit) or is_rebalance_records_prompt(prompt)
+        pinned_technical = (model == PINNED_GPT_5_4_MINI and "[TECHNICAL_V3]" in prompt
+                            and "[STAGE2_SHARED_EVIDENCE_ONLY]" in prompt)
+        scorecard_records = bool(record_limit) or is_rebalance_records_prompt(prompt) or pinned_technical
         client = self.client.with_options(max_retries=0) if scorecard_records else self.client
         scorecard_options = {
             "max_output_tokens": record_limit or 16384,
             "instrumentation_scope": "sdk_call_retries_disabled",
         } if scorecard_records else {}
+        if pinned_technical:
+            scorecard_options["reasoning"] = {"effort": "none"}
         response = metered_call(
             client.responses.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),

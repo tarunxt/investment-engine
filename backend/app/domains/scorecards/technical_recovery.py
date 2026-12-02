@@ -86,7 +86,8 @@ async def recover(db, original, owner, username, only=None, commit=True, portfol
             return [{**bar,"basis":"venue-raw" if "nseindia.com/" in bar.get("url","") or "bseindia.com/" in bar.get("url","") else "unverified-provider"}
                     for bar in rows if bar.get("kind")=="daily_bar"]
         previous={"listings":{key:frozen_bars(rows) for key,rows in previous.get("listings",{}).items()}}
-    updated=await collect(manifest,username,{**previous,"prior_bars":prior},requested, recovery_as_of=datetime.now(timezone.utc))
+    updated=await collect(manifest,username,{**previous,"prior_bars":prior},requested,
+                          recovery_as_of=datetime.now(timezone.utc), durable=True)
     updated = merge_evidence(old, previous, updated, requested)
     refs = updated["carried_comments"]
     annotations = updated["original_annotations"]
