@@ -79,3 +79,38 @@ async def test_preview_uses_exact_saved_rows_with_scoped_read_only_case(monkeypa
     with pytest.raises(HTTPException) as rejected:
         await pair_rollout.saved_candidate("db", 7, "indmoney_us", 12, "deterministic")
     assert rejected.value.status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_qualification_reads_reports_concurrently_in_separate_scoped_sessions(monkeypatch, portfolio):
+    from asyncio import Event, wait_for
+    from contextlib import asynccontextmanager
+
+    from app.domains.scorecards import pair_metrics
+
+    ranking_db, metrics_db = object(), object()
+    ranking_started, metrics_started = Event(), Event()
+
+    @asynccontextmanager
+    async def session():
+        yield metrics_db
+
+    async def read_ranking(db, owner, market):
+        assert (db, owner, market) == (ranking_db, 7, portfolio)
+        ranking_started.set()
+        await metrics_started.wait()
+        return ranking(portfolio)
+
+    async def read_metrics(db, owner, market):
+        assert (db, owner, market) == (metrics_db, 7, portfolio)
+        metrics_started.set()
+        await ranking_started.wait()
+        return {"portfolio": portfolio, "matched": [paired(day) for day in range(1, 6)]}
+
+    monkeypatch.setattr(pair_rollout, "AsyncSessionLocal", session)
+    monkeypatch.setattr(pair_trial, "ranking_validation", read_ranking)
+    monkeypatch.setattr(pair_metrics, "saved_metrics", read_metrics)
+    output = await wait_for(pair_rollout.saved_rollout(ranking_db, 7, portfolio), timeout=1)
+    assert output["status"] == "qualification_passed"
+    assert output["active_method"] == "incumbent"
