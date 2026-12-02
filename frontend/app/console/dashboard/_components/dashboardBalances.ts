@@ -171,8 +171,10 @@ export function bullpenBalance(snapshot: BullpenPositionsResponse): Balance {
 }
 
 function cacheKey(userId: number, source: Source) {
-  const version = source === "zerodha" ? 5 : 4;
-  return `investment-engine:dashboard-overview-cache:v${version}:user:${userId}:${source}`;
+  const prefix = source === "zerodha"
+    ? "investment-engine:dashboard-overview-cache:v5:user:"
+    : "investment-engine:dashboard-overview-cache:v4:user:";
+  return `${prefix}${userId}:${source}`;
 }
 
 export function readBalance(userId: number, source: Source): Balance {
