@@ -106,7 +106,9 @@ async def read_settings(db, owner, *, before=None):
 
 
 async def lock(db, owner):
-    await db.scalar(select(User.id).where(User.id==owner).with_for_update())
+    # PostgreSQL FOR NO KEY UPDATE still serializes screener writes while
+    # allowing foreign-key checks on the owner from concurrent Swing runs.
+    await db.scalar(select(User.id).where(User.id == owner).with_for_update(key_share=True))
 
 
 def append(db, owner, action, data):
