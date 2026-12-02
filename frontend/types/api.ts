@@ -1102,7 +1102,14 @@ export interface ZerodhaStatusResponse {
   last_portfolio_snapshot_date?: string | null;
 }
 
+export interface KiteHoldingsTotals {
+  market_value: number | null;
+  invested_value: number | null;
+  day_change_value: number | null;
+}
+
 export interface ZerodhaPortfolioHolding {
+  kite?: (KiteHoldingsTotals & { quantity: number | null }) | null;
   numeric_input_status?: Record<string, string>;
   tradingsymbol: string;
   exchange: string;
@@ -1175,6 +1182,7 @@ export interface ZerodhaPortfolioSnapshotSummary {
   holdings_invested_value?: number | null;
   holdings_pnl: number;
   holdings_day_change_value: number;
+  kite_holdings?: KiteHoldingsTotals | null;
   available_margin: number | null;
   positions_pnl: number;
   positions_m2m: number;

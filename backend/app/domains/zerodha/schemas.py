@@ -4,6 +4,8 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.domains.zerodha.portfolio import KiteHoldingValues, KiteHoldingsTotals
+
 
 class ZerodhaLoginUrlResponse(BaseModel):
     login_url: str
@@ -271,6 +273,7 @@ class ZerodhaSequencedProtectedMarketResponse(BaseModel):
 
 
 class ZerodhaPortfolioHolding(BaseModel):
+    kite: KiteHoldingValues | None = None
     numeric_input_status: dict[str, str] = Field(default_factory=dict)
     tradingsymbol: str
     exchange: str
@@ -348,6 +351,7 @@ class ZerodhaPortfolioSnapshotSummaryResponse(BaseModel):
     holdings_invested_value: float | None = None
     holdings_pnl: float
     holdings_day_change_value: float
+    kite_holdings: KiteHoldingsTotals | None = None
     available_margin: float | None = None
     positions_pnl: float
     positions_m2m: float
