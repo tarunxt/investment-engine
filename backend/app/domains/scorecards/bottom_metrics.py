@@ -129,6 +129,10 @@ def sample(record, scope):
     inputs = number(record["input_count"])
     if inputs is None:
         inputs = number(assessment.get("candidate_count")) if scope == "paper" else number(assessment.get("expected"))
+    assessed = number(assessment.get("assessed", assessment.get("evaluated_count")))
+    missing = number(assessment.get("missing"))
+    if scope == "paper" and inputs is not None and assessed is not None and assessed <= inputs:
+        missing = inputs - assessed
     model_requests = number(record["jobs"])
     if model_requests is None and scope == "paper":
         model_requests = 0
@@ -142,7 +146,7 @@ def sample(record, scope):
             "rate_limited": counters(data.get("rate_limited")) if measured else None, "cache_hits": hits, "cache_misses": misses,
             "status": record["status"], "inputs": inputs,
             "returned": number(record["returned"]) if scope == "og" else number(assessment.get("returned", assessment.get("candidate_count"))),
-            "assessed": number(assessment.get("assessed")), "missing": number(assessment.get("missing")),
+            "assessed": assessed, "missing": missing,
             "model_requests": model_requests, "recovery": record["recovered_from"] is not None}
 
 

@@ -94,7 +94,8 @@ async def test_paper_report_only_reads_its_market_receipt(audit_db, market):
     async with audit_db.sessions() as db:
         db.add_all([ActivityLog(user_id=7, resource_type="india", action=store.STAGE_OUTPUT + "score",
                     details=json.dumps({**fields, "state": {"status": "completed", "telemetry": telemetry,
-                        "scorecard_inputs": {**assessment, "candidate_count": 1}}})),
+                        "scorecard_inputs": {"evaluated_count": 1, "missing": 0, "unsupported": 1,
+                                             "candidate_count": 2}}})),
                     ActivityLog(user_id=7, resource_type=us_bfs.KIND, action=us_bfs.FINISHED,
                     details=json.dumps({**fields, "status": "completed", "telemetry": telemetry,
                         "assessment": assessment, "input_count": 1}))])
@@ -102,7 +103,11 @@ async def test_paper_report_only_reads_its_market_receipt(audit_db, market):
         scope = await bottom_metrics.report(db, 7, market, scope="paper")
     cohort = scope["cohorts"]["current"]
     assert cohort["attempts"] == 1 and cohort["lifecycle_ms"]["p50"] == 2000
-    assert cohort["provider_requests"]["total"] == 0 and cohort["coverage"]["inputs"] == 1
+    assert cohort["provider_requests"]["total"] == 0
+    expected = 2 if market == "india" else 1
+    assert cohort["coverage"]["inputs"] == cohort["coverage"]["returned"] == expected
+    assert cohort["coverage"]["assessed"] == 1
+    assert cohort["coverage"]["missing"] == expected - 1
 
 
 def test_us_shadow_paper_uses_same_risk_limits_and_counts_unpaired_separately():
