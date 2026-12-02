@@ -17,12 +17,18 @@ Object.assign(sharedColumnBindings, cashMath);
 const math=load('../lib/basketDisplayCalculations.ts');
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
+const { usCompanyNameForDisplay } = load('../lib/usSecurityIdentity.ts');
 const scorecardBasket = load('../lib/scorecardBasket.ts', load('../lib/actionColorScheme.ts'));
 Object.assign(sharedColumnBindings,scorecardBasket);
 Object.assign(math,load('../lib/basketActionSizing.ts',math));
 const end='2026-10-28T12:00:00Z', start='2026-10-23T12:00:00Z';
 const observation=(run,score,overrides={})=>({id:run,run_id:run,symbol:'HAL',exchange:'NSE',covered_at:end,score,completed:true,coverage_status:'suggested',...overrides});
 const history=(rows)=>({market:'india',symbols:['HAL'],as_of:end,window_start:start,timezone:'Asia/Kolkata',days:5,truncated:false,observations:rows,notes:[]});
+test('saved US names keep the source review flag for imported navigation labels',()=>{
+ assert.equal(usCompanyNameForDisplay(' Reports '),'Display name needs review');
+ assert.equal(usCompanyNameForDisplay(undefined),'Display name needs review');
+ assert.equal(usCompanyNameForDisplay(' Micron Technology '),'Micron Technology');
+});
 test('history mean uses all valid completed-run observations, exact venue and half-open rolling window',()=>{
  const rows=[observation(1,3),observation(2,1),observation(3,-1,{covered_at:'2026-10-27T12:00:00Z'}),observation(4,99,{completed:false}),observation(5,null),observation(6,9,{exchange:'BSE'}),observation(7,5,{covered_at:start}),observation(8,5,{covered_at:'2026-10-28T12:00:01Z'}),observation(1,3)];
  const mean=math.historicalMean(history(rows),'HAL','NSE');assert.equal(mean.rows.length,3);assert.equal(mean.sum,3);assert.equal(mean.score,1);assert.equal(math.historicalMean(history(rows),'OTHER','NSE').score,null);assert.equal(math.historicalMean({...history(rows),truncated:true},'HAL','NSE').score,null);
@@ -394,6 +400,9 @@ test('actual broker preview renders US copy and labels without India routing con
  const {renderToStaticMarkup}=require('react-dom/server');const html=renderToStaticMarkup(us);
  assert.doesNotMatch(html,/Zerodha|NSE\/BSE|AMO|Kite|Protected LIMIT|Execution Mode|Refresh LTP/);
  assert.match(html,/IndMoney US basket review/);assert.match(html,/Select or deselect Unavailable IndMoney basket orders/);assert.match(html,/USD/);assert.equal(executions,0);
+ assert.match(html,/draft quantities and amounts are allocation estimates/);
+ const columnLabels = find(us, n => n.props?.names?.["Action"] === "Saved workflow action");
+ assert.equal(columnLabels.props.names["Action New"], "Allocation estimate");
  const button=find(us,n=>n.type===Button);assert.ok(button);assert.equal(typeof button.props.onClick,'function');
  const india=result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
  for (const market of ['india','us']) {

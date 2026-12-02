@@ -11,6 +11,7 @@ import {
   type Balance,
 } from "../../dashboard/_components/dashboardBalances";
 import type { Market } from "../../dashboard/distributions/model";
+import { usCompanyNameForDisplay } from "@/lib/usSecurityIdentity";
 
 export type Row = {
   symbol: string;
@@ -147,13 +148,7 @@ export function usPortfolio(
     })),
     rows: s.holdings.map((h) => ({
       symbol: h.symbol,
-      name:
-        !h.company_name?.trim() ||
-        /^(reports?|dashboard|portfolio|holdings|home|watchlist)$/i.test(
-          h.company_name.trim(),
-        )
-          ? "Display name needs review"
-          : h.company_name,
+      name: usCompanyNameForDisplay(h.company_name),
       quantity: h.quantity,
       average: h.average_price,
       price: h.market_price,
