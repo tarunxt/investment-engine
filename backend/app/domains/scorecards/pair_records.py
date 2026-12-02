@@ -61,6 +61,8 @@ def records(text, pairs, packets, cutoff):
 
 COMPACT_MARKER = "[PAIR_RECORDS_V3]"
 REVERSE_MARKER = "[PAIR_REVERSE]"
+COMPACT_PROTOCOL = "records-v3"
+LEGACY_PROTOCOL = "records-v2"
 FEATURES = (
     ("M", "return_5_pct"),
     ("R", "relative_20_pct"),
@@ -82,7 +84,10 @@ MAX_CATALYSTS = 2
 MAX_CATALYST_CHARS = 240
 
 
-def compact_enabled():
+def compact_enabled(research=None):
+    protocol = ((research or {}).get("pair_policy") or {}).get("protocol")
+    if protocol in (COMPACT_PROTOCOL, LEGACY_PROTOCOL):
+        return protocol == COMPACT_PROTOCOL
     return os.getenv("CREDX_PAIRWISE_COMPACT_RECORDS", "true").strip().lower() in {"1", "true"}
 
 

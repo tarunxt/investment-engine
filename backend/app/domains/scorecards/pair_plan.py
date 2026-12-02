@@ -2,6 +2,7 @@
 from hashlib import sha256
 from itertools import combinations
 import json
+from math import isfinite
 
 from .scoring import pair_results
 from .universe import digest
@@ -21,8 +22,9 @@ def pair_schedule(keys, mode="full"):
 
 def ready(packet):
     metrics = packet.get("features", {})
+    momentum = metrics.get("return_5_pct")
     return bool(packet.get("sources") and not metrics.get("issue")
-                and metrics.get("return_5_pct") is not None)
+                and type(momentum) in (int, float) and isfinite(momentum))
 
 
 def assigned_batches(pairs, *, keys=(), mode="full", packets=None, cutoff=None, max_pairs=BATCH_SIZE):

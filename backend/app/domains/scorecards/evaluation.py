@@ -1,7 +1,7 @@
 """Out-of-sample comparisons of saved outputs. No provider calls or order execution."""
 from bisect import bisect_right
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from math import isfinite
 from statistics import mean
 
@@ -144,7 +144,7 @@ def saved_decision(stamp, sequence, technical, pairwise, weights, zone):
             "weights": [weights.get("technical", 0), weights.get("pairwise", 0)]}
 
 
-async def evaluate(db, owner, portfolio, top, cost_bps):
+async def archived_market_data(db, owner, portfolio):
     is_us = portfolio == "indmoney_us"
     benchmark_listing, zone = (US_BENCHMARK, NEW_YORK) if is_us else (INDIA_BENCHMARK, INDIA)
     def scope(*cols):
@@ -156,17 +156,30 @@ async def evaluate(db, owner, portfolio, top, cost_bps):
     prices = defaultdict(dict)
     recorded_sessions = set()
     for packet in packets:
-        if packet.get("benchmark_listing", INDIA_BENCHMARK) != benchmark_listing:
+        if not isinstance(packet, dict) or packet.get("benchmark_listing", INDIA_BENCHMARK) != benchmark_listing:
             continue
-        calendar = packet.get("calendars", {}).get(benchmark_listing.split(":")[0], {})
-        recorded_sessions.update(calendar)
+        calendars = packet.get("calendars") or {}
+        if isinstance(calendars, dict):
+            calendar = calendars.get(benchmark_listing.split(":")[0]) or {}
+            if isinstance(calendar, dict):
+                for day in calendar:
+                    try:
+                        if date.fromisoformat(day).isoformat() == day:
+                            recorded_sessions.add(day)
+                    except (TypeError, ValueError):
+                        continue
         if packet.get("version") != 2:
             # Version-3 evidence may contain raw instrument bars, before the
             # corporate-action normalization applied to saved Pairwise packets.
             continue
-        for key, observations in {**packet.get("listings", {}), benchmark_listing: packet.get("benchmark", [])}.items():
+        listings = packet.get("listings") or {}
+        if not isinstance(listings, dict):
+            continue
+        for key, observations in {**listings, benchmark_listing: packet.get("benchmark")}.items():
+            if not isinstance(observations, list):
+                continue
             for bar in observations:
-                if bar.get("kind") != "daily_bar":
+                if not isinstance(bar, dict) or bar.get("kind") != "daily_bar":
                     continue
                 try:
                     stamp = datetime.fromisoformat(bar["as_of"])
@@ -174,6 +187,15 @@ async def evaluate(db, owner, portfolio, top, cost_bps):
                     continue
                 if stamp.tzinfo:
                     prices[key].setdefault(stamp.astimezone(zone).date().isoformat(), bar)
+    return benchmark_listing, zone, prices, recorded_sessions
+
+
+async def evaluate(db, owner, portfolio, top, cost_bps):
+    is_us = portfolio == "indmoney_us"
+    benchmark_listing, zone, prices, recorded_sessions = await archived_market_data(db, owner, portfolio)
+    def scope(*cols):
+        return select(*cols).select_from(Stage).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio)
+    data = Stage.summary_json
     finals = (await db.execute(scope(Workflow.sequence, Stage.created_at, data["result"]["attempts"],
                 data["result"]["policy"]["weights"])
             .where(storage.of_kind("final")).order_by(Stage.id.desc()).limit(150))).all()
@@ -202,3 +224,81 @@ async def evaluate(db, owner, portfolio, top, cost_bps):
             "currency": "USD" if is_us else "INR", "session_timezone": zone.key,
             "rows": compare_dates(decisions, prices, top, cost_bps, **options),
             "coverage_aware_rows": compare_dates(coverage_decisions, prices, top, cost_bps, **options, require_pairwise=False)}
+
+
+def _basket_outcome(prices, keys, window, cost_bps):
+    fee = cost_bps / 10_000
+    opens = {key: prices[key][window[0]]["open"] for key in keys}
+    curve = [mean(prices[key][day]["close"] / opens[key] for key in keys) / (1 + fee) for day in window]
+    curve[-1] *= 1 - fee
+    peak, drawdown = 1.0, 0.0
+    for value in curve:
+        peak = max(peak, value)
+        drawdown = min(drawdown, value / peak - 1)
+    return (curve[-1] - 1) * 100, drawdown * 100
+
+
+def _session_mean_interval(values):
+    """Resample adjacent session blocks to preserve some return-window dependence."""
+    if len(values) < 2:
+        return None
+    from random import Random
+
+    generator = Random(0)
+    block = min(5, len(values) - 1)
+    blocks = [values[index:index + block] for index in range(len(values) - block + 1)]
+    count = (len(values) + block - 1) // block
+    samples = sorted(mean([value for segment in generator.choices(blocks, k=count)
+                           for value in segment][:len(values)]) for _ in range(400))
+    return [round(samples[9], 6), round(samples[389], 6)]
+
+
+def pairwise_forward_evidence(trials, prices, benchmark, sessions, *, cost_bps, methods=None, top=5):
+    """Compare candidates and saved Stage 4 on matched, mature venue sessions."""
+    days = sorted(set(sessions) | prices.get(benchmark, {}).keys())
+    observed = defaultdict(lambda: defaultdict(list))
+    for trial in trials:
+        cohort = trial.get("decision_session")
+        before = trial["baseline_top_listings"]
+        if not cohort or len(before) != top:
+            continue
+        start = bisect_right(days, cohort)
+        if start == len(days) or (datetime.fromisoformat(days[start]) - datetime.fromisoformat(cohort)).days > 5:
+            continue
+        for weeks in (2, 4, 8, 12):
+            window = days[start:start + weeks * 5]
+            if len(window) != weeks * 5 or (datetime.fromisoformat(window[-1]) -
+                                           datetime.fromisoformat(window[0])).days > weeks * 7 + 7:
+                continue
+            if not all(valid_window(prices.get(key, {}), window) for key in {*before, benchmark}):
+                continue
+            reference_return, reference_drawdown = _basket_outcome(prices, before, window, cost_bps)
+            for variant in trial["variants"]:
+                after = variant["top_listings"]
+                if len(before) != len(after) or not all(valid_window(prices.get(key, {}), window) for key in after):
+                    continue
+                if variant["method"] != "without_pairwise" and not variant["pairwise_scored"]:
+                    continue
+                change, drawdown = _basket_outcome(prices, after, window, cost_bps)
+                overlap = len(set(before) & set(after)) / len(before)
+                observed[variant["method"], weeks][window[0]].append(
+                    (change - reference_return, drawdown - reference_drawdown, 100 * (1 - overlap))
+                )
+
+    def summarize(method, weeks):
+        rows = observed.get((method, weeks), {})
+        sessions = [tuple(map(mean, zip(*group))) for _, group in sorted(rows.items())]
+        returns = [row[0] for row in sessions]
+        return {
+            "weeks": weeks,
+            "matured_sessions": len(sessions),
+            "paired_workflows": sum(map(len, rows.values())),
+            "mean_net_difference_pct": round(mean(returns), 6) if returns else None,
+            "net_difference_ci95_pct": _session_mean_interval(returns),
+            "worst_drawdown_difference_pct": round(min(item[1] for group in rows.values() for item in group), 6) if rows else None,
+            "mean_changed_names_pct": round(mean(row[2] for row in sessions), 6) if sessions else None,
+        }
+
+    if methods is None:
+        methods = sorted({row["method"] for trial in trials for row in trial["variants"]})
+    return {method: [summarize(method, weeks) for weeks in (2, 4, 8, 12)] for method in methods}

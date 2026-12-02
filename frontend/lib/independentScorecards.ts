@@ -2,6 +2,7 @@ import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import type { AutoRebalancePortfolioKey, ProviderModelTarget } from "@/types/api";
 import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
+import type { PairwiseCandidatePreview, PairwiseDesign, PairwiseMethod, PairwiseMetrics, PairwiseRankingValidation, PairwiseRollout } from "@/lib/pairwiseValidation";
 
 export const cards = ["rebalance", "technical", "threats", "pairwise"] as const;
 export type CardKey = typeof cards[number];
@@ -68,6 +69,11 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     publishSavedActionables:(sequence:number)=>client.post<CardFinal>(base+"/workflows/"+sequence+"/publish-saved-actionables",{},{timeoutMs:65_000}),
     technicalExecutions:(rows:Record<string,unknown>[])=>client.post<Record<string,unknown>>(base+"/technical-execution-review",rows),
     pairTrials:()=>client.get<Record<string,unknown>[]>(base+"/pairwise-trials"),
+    pairwiseRollout:()=>client.get<PairwiseRollout>(base+"/pairwise-rollout",SCORECARD_READ_OPTIONS),
+    pairwiseMetrics:()=>client.get<PairwiseMetrics>(base+"/pairwise-metrics?limit=60",SCORECARD_READ_OPTIONS),
+    pairwiseRankingValidation:()=>client.get<PairwiseRankingValidation>(base+"/pairwise-ranking-validation",SCORECARD_READ_OPTIONS),
+    pairwiseDesign:()=>client.get<PairwiseDesign>(base+"/pairwise-design",SCORECARD_READ_OPTIONS),
+    pairwiseCandidatePreview:(final:number,method:PairwiseMethod)=>client.get<PairwiseCandidatePreview>(base+"/finals/"+final+"/pairwise-preview?method="+method,SCORECARD_READ_OPTIONS),
     technicalValidation:()=>client.get<{status:string;holdout_start:string|null;holdout_end_exclusive:string|null;monitoring:{dates:number;qualifying_dates:number;expected:number;scored:number;unknown_outcomes:number};vintage_coverage?:Record<"prospective"|"later reconstruction"|"unknown",number>;holdout_open:boolean;holdout:Record<string,unknown>;development_sensitivities:Record<string,{paired_dates:number;mean_change:number}>;calibration:{status:string;training_rows:number;test_rows:number;brier?:number;baseline_brier?:number;bins:{decile:number;n:number;predicted:number;observed:number;wilson_95:number[]}[]}}>(base+"/technical-validation"),
     performance:()=>client.get<{eligible_workflows:number;rows:Record<string,unknown>[];coverage_aware_rows?:Record<string,unknown>[];currency?:string;top_n:number;one_way_cost_bps:number;benchmark:string}>(base+"/research-performance"),
     savedPolicy:()=>client.get<CardPolicy|null>(base+"/saved-policy"),
