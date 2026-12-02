@@ -107,6 +107,52 @@ async def postgres_db(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_screener_start_can_overlap_swing_insert(postgres_db, monkeypatch, portfolio):
+    from app.domains.runs.run_identity import guard_workflow_dispatch
+    from app.domains.scorecards import workflow_screeners
+
+    async with postgres_db.sessions() as db:
+        workflow = await db.get(AutoRebalanceWorkflow, 7001)
+        workflow.portfolio = portfolio
+        await db.commit()
+
+    swing_locked_workflow = asyncio.Event()
+    screener_locked_owner = asyncio.Event()
+    wake = asyncio.Event()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=wake)))
+
+    async def screener_guard(*args):
+        screener_locked_owner.set()
+        await guard_workflow_dispatch(*args)
+
+    monkeypatch.setattr(workflow_screeners, "guard_workflow_dispatch", screener_guard)
+
+    async def start_screener():
+        await swing_locked_workflow.wait()
+        async with postgres_db.sessions() as db:
+            return await workflow_screeners.start_workflow_runs(
+                42, request, db, OWNER, workflow_screeners.ScreenSelection(screen_ids=["bottom"]), portfolio,
+            )
+
+    async def create_swing():
+        async with postgres_db.sessions() as db:
+            await guard_workflow_dispatch(db, OWNER.id, portfolio, 42)
+            swing_locked_workflow.set()
+            await screener_locked_owner.wait()
+            run = Run(user_id=OWNER.id, prompt="Swing Scan", prompt_preview="Swing Scan",
+                      auto_rebalance_portfolio=portfolio, auto_rebalance_sequence=42)
+            db.add(run)
+            await db.commit()
+            return run.id
+
+    run_id, screens = await asyncio.wait_for(asyncio.gather(create_swing(), start_screener()), timeout=5)
+    assert run_id is not None
+    assert screens["bottom"]["status"] == "queued"
+    assert wake.is_set()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("case", ["simultaneous_first_writes", "delayed_retry_after_completion"])
 async def test_parent_lock_serializes_real_sessions_and_refreshes_stale_identity_map(postgres_db, case):
     first_locked = asyncio.Event()
