@@ -122,24 +122,29 @@ async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *
     return state
 
 
-async def query_matches(client, cache, owner, settings, stamp, calendar, prior=None):
-    started = datetime.now(INDIA)
-    rules = Discovery.model_validate(settings.get("discovery", {}))
-    root = compile_query(settings["screen_query"])
-    fields = {n.id[1:] for n in ast.walk(root) if isinstance(n,ast.Name)}
+async def query_context(client, cache, owner):
     master = await technical_instruments(client)
     stocks = listings(master)
     if not stocks:
         raise ValueError("No verified equity listings available")
     instruments = {k:k[:3]+"_EQ|"+master[k]["isin"] for k in stocks}
+    if benchmark := master.get(market.BENCH):
+        instruments[market.BENCH] = "NSE_EQ|" + benchmark["isin"]
     guard = QuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-cloud", [])
+    return master, stocks, instruments, guard
+
+
+async def query_matches(client, cache, owner, settings, stamp, calendar, prior=None, *, closing_publication=False):
+    started = datetime.now(INDIA)
+    rules = Discovery.model_validate(settings.get("discovery", {}))
+    root = compile_query(settings["screen_query"])
+    fields = {n.id[1:] for n in ast.walk(root) if isinstance(n,ast.Name)}
+    master, stocks, instruments, guard = await query_context(client, cache, owner)
     export = settings.get("closing_export")
     if (export and export["session"] == stamp.date().isoformat()
             and calendar.get(export["session"]) == stamp.isoformat() and closing_export.same_query(export, settings)):
         report = closing_export.reconcile(export, master, stocks, prior, rules)
         report.update(source="Cred-X cloud", at=datetime.now(INDIA).isoformat())
-        if market.BENCH in master:
-            instruments[market.BENCH] = "NSE_EQ|" + master[market.BENCH]["isin"]
         return report, instruments, guard
     matches, pending, work, size = query_coverage.workset(set(stocks), master, prior or {})
     # Rotate the initial market-wide pass as the five-minute cutoff moves.
@@ -180,8 +185,8 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     # separately from its frozen price candle. Historical editions still require
     # observations recorded by their cutoff; never backdate a newly fetched page.
     live_window = 0 <= (started - stamp).total_seconds() < 300
-    closing_edition = at_close and datetime.now(INDIA).date() == stamp.date()
-    evidence_at = datetime.now(INDIA) if closing_edition else stamp
+    closing_evidence = at_close and (closing_publication or started.date() == stamp.date())
+    evidence_at = datetime.now(INDIA) if closing_evidence else stamp
     report["issuer_evidence_as_of"] = evidence_at.isoformat()
     def as_of(raw):
         if not raw:
@@ -198,7 +203,7 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     # Cold data is filled in bounded batches; unresolved companies are counted.
     # Cache failures briefly so one missing issuer cannot starve later listings.
     warm = [(k,key,i) for i,(k,key,raw) in enumerate(zip(stocks,facts_keys,cached))
-            if facts_needed and (live_window or closing_edition) and raw is None
+            if facts_needed and (live_window or closing_evidence) and raw is None
             and evaluate(root, {**previous_inputs[k].get("values", {}), **prices.get(instruments[k], {})}) is not False]
     def quote_missing(item):
         key = item[0]
@@ -231,7 +236,7 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
                 await cache.set(key, cached[index], ex=86400 if observed else 1800)
     except TimeoutError:
         pass
-    if closing_edition:
+    if closing_evidence:
         evidence_at = datetime.now(INDIA)
         report["issuer_evidence_as_of"] = evidence_at.isoformat()
     # Keep time for classifying and saving the remaining listings if a provider stalls.
@@ -323,12 +328,9 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     if issuer_errors:
         report["error"] = "Issuer lookups unavailable in this pass: " + ", ".join(
             f"{reason} ({count})" for reason, count in sorted(issuer_errors.items()))
-    if rate_limit:
-        report["error"] = " ".join(filter(None, (rate_limit, report.get("error"))))
     query_coverage.summarize(report, pending)
-    benchmark = master.get(market.BENCH)
-    if benchmark:
-        instruments[market.BENCH] = "NSE_EQ|" + benchmark["isin"]
+    if rate_limit and not report["complete"]:
+        report["error"] = " ".join(filter(None, (rate_limit, report.get("error"))))
     return report, instruments, guard
 
 
