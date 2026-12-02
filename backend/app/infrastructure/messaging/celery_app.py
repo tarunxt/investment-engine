@@ -104,11 +104,6 @@ celery.conf.update(
     enable_utc=True
 )
 celery.conf.beat_schedule = {
-    "relay-equity-threats-work": {
-        "task": "app.domains.scorecards.tasks.relay_threat_work",
-        "schedule": schedule(run_every=20),
-        "options": {"queue": "beat", "expires": 18},
-    },
     "india-rebalance-issuer-statements": {
         "task":"app.domains.scorecards.tasks.refresh_rebalance_filing_archive",
         "schedule":crontab(minute=28,hour="*/4"),

@@ -5,7 +5,7 @@ from threading import Event, Thread
 
 from celery import bootsteps
 from sqlalchemy import or_, select
-from app.core.recovery import PAIRWISE_TASK
+from app.core.recovery import PAIRWISE_TASK, THREATS_TASK
 from app.domains.scorecards import pair_work, storage
 
 log = logging.getLogger(__name__)
@@ -17,27 +17,36 @@ class PairwiseDelivery(bootsteps.StartStopStep):
     def start(self, consumer):
         from app.core.config import settings
         from app.domains.recommendation_audit.outbox import relay_database
+        from .threat_workflow import due as threats_due
         self.engine, factory = relay_database(settings.database_url)
         self.stopped = Event()
+
+        def publish(task, due, publication, retry_seconds):
+            with factory() as db:
+                now = int(time.time())
+                published = storage.Stage.summary_json[publication].as_integer()
+                rows = list(db.scalars(select(storage.Stage).where(
+                    *due(now), or_(published.is_(None), published <= now - retry_seconds)
+                ).order_by(storage.Stage.id).limit(12).with_for_update(skip_locked=True)))
+                ids = [row.id for row in rows]
+                for row in rows:
+                    row.summary_json = {**row.summary_json, publication: now}
+                db.commit()
+            for work_id in ids:
+                if self.stopped.is_set():
+                    return
+                consumer.app.send_task(task, args=[work_id], expires=retry_seconds, retry=False)
+
         def relay():
             while not self.stopped.wait(30):
-                try:
-                    with factory() as db:
-                        now = int(time.time())
-                        published = storage.Stage.summary_json["published_at"].as_integer()
-                        rows = list(db.scalars(select(storage.Stage).where(*pair_work.due(now),
-                            or_(published.is_(None),published<=now-120)).order_by(storage.Stage.id)
-                            .limit(12).with_for_update(skip_locked=True)))
-                        ids = [r.id for r in rows]
-                        for row in rows:
-                            row.summary_json = {**row.summary_json,"published_at":now}
-                        db.commit()
-                    for work_id in ids:
-                        if self.stopped.is_set():
-                            return
-                        consumer.app.send_task(PAIRWISE_TASK,args=[work_id],expires=120,retry=False)
-                except Exception:
-                    log.exception("Pairwise delivery deferred; persisted schedule retained")
+                for delivery in (
+                    (PAIRWISE_TASK, pair_work.due, "published_at", 120),
+                    (THREATS_TASK, threats_due, "threat_published_at", 45),
+                ):
+                    try:
+                        publish(*delivery)
+                    except Exception:
+                        log.exception("Scorecard delivery deferred for %s; persisted work retained", delivery[0])
         self.thread = Thread(target=relay,name="pairwise-delivery",daemon=True)
         self.thread.start()
 
