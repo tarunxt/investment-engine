@@ -93,7 +93,7 @@ def index_returns(prices, days):
 
 async def chart(client, host, index, **params):
     url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(index.symbol, safe='')}"
-    response = await client.get(url, params=params, timeout=4)
+    response = await client.get(url, params=params, timeout=7)
     response.raise_for_status()
     return observations(response.json()["chart"]["result"][0], index)
 
@@ -102,7 +102,7 @@ async def daily_prices(client, index, closes):
     best = {}
     for host in ("query1", "query2"):
         try:
-            daily = await chart(client, host, index, range="3mo", interval="1d")
+            daily = await chart(client, host, index, interval="1d", range="3mo")
             points = {stamp.date(): value for stamp, value in daily if stamp.date() in closes}
             if points and max(points) == max(closes):
                 return points
@@ -127,7 +127,7 @@ def intraday_returns(bars, closes, prices, now):
 
 
 async def intraday_prices(client, index):
-    for host in ("query1", "query2"):
+    for host in ("query2", "query1"):
         try:
             bars = await chart(client, host, index, range="1mo", interval="15m", includePrePost="false")
             if bars:
