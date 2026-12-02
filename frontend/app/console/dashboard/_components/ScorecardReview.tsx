@@ -17,6 +17,7 @@ import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
 import type { ProviderModelTarget, RunListItem } from "@/types/api";
 import { captureWorkflowOwner, isCurrentWorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
+import { usCompanyNameForDisplay } from "@/lib/usSecurityIdentity";
 
 const titles = {rebalance:"Rebalance", technical:"Technical", threats:"Threats", pairwise:"Pairwise",source:"Merge contenders",actionables:"Final Actionables"};
 const button="rounded-md border border-indigo-300 bg-white px-3 py-2 text-sm font-medium text-indigo-800 disabled:opacity-50";
@@ -237,7 +238,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {final&&<>{!followLatest && cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}
       {!!final.pending_cards?.length && <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>}
       <p>Final #{final.id} · Stage 2 #{final.revision_id} · {Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
-      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason}))}/>
+      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason}))}/>
       <div className="flex gap-2">{cards.filter(c=>final.attempts[c]).map(c=><button className={button} key={c} onClick={()=>{selectedOutput.current=final.attempts[c]!;setStage(c);}}>{titles[c]} #{final.attempts[c]}</button>)}</div></>}
     </section>}
   </dialog>;

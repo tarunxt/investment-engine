@@ -11,6 +11,12 @@ export type UsIdentity = {
 const mic: Record<string,string> = {NASDAQ:'XNAS',NYSE:'XNYS',NYSEARCA:'ARCX',NYSEAMERICAN:'XASE'};
 const venue = (value: string) => ({AMEX:'NYSEAMERICAN',ARCA:'NYSEARCA'}[value.trim().toUpperCase()] ?? value.trim().toUpperCase());
 const symbolOf = (value: string) => value.trim().toUpperCase().replace(/^(?:US|NASDAQ|NYSE|NYSEARCA|NYSEAMERICAN|AMEX|ARCA):/, '');
+export function usCompanyNameForDisplay(name: string | null | undefined): string {
+  const trimmed = name?.trim();
+  return !trimmed || /^(reports?|dashboard|portfolio|holdings|home|watchlist)$/i.test(trimmed)
+    ? "Display name needs review"
+    : trimmed;
+}
 export function validatedUsListings(input: readonly VerifiedUsListing[]): VerifiedUsListing[] {
   if (!Array.isArray(input) || input.length > 1000) return [];
   const rows = input.filter(row => row && row.verified === true && row.currency === 'USD'

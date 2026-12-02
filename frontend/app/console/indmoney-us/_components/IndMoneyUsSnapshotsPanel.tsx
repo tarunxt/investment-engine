@@ -17,6 +17,7 @@ import { SortableTableHeader } from '@/components/shared/SortableTableHeader';
 import { TradingViewSymbolLink } from '@/components/shared/TradingViewSymbolLink';
 import { sortItems, type SortState, toggleSortState } from '@/lib/tableSorting';
 import { cn } from '@/lib/utils';
+import { usCompanyNameForDisplay } from '@/lib/usSecurityIdentity';
 import type {
   IndMoneyUsHolding,
   IndMoneyUsMarketIndex,
@@ -28,10 +29,8 @@ import type {
 
 // Presentation only: retained source fields are never rewritten.
 function holdingDisplayName(holding: IndMoneyUsHolding) {
-  const name = holding.company_name?.trim();
-  return !name || /^(reports?|dashboard|portfolio|holdings|home|watchlist)$/i.test(name)
-    ? `${holding.symbol} · Display name needs review`
-    : holding.company_name;
+  const name = usCompanyNameForDisplay(holding.company_name);
+  return name === "Display name needs review" ? `${holding.symbol} · ${name}` : name;
 }
 
 function formatCurrency(value: number | null | undefined) {
