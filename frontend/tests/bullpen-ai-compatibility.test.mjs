@@ -326,6 +326,9 @@ test("Bullpen x AI auto-run card exposes the dynamic trade amount formula", () =
   );
   assert.match(autoRunCardSource, /last_console_trade_amount_usd/);
   assert.match(autoRunCardSource, /Show trade amount formula/);
+  assert.match(autoRunCardSource, /aria-label="Show trade amount formula"\s+aria-haspopup="dialog"/);
+  assert.match(autoRunCardSource, /useReviewDialog<HTMLDivElement>\(\s*isTradeAmountInfoDialogOpen,\s*\(\) => setIsTradeAmountInfoDialogOpen\(false\)/);
+  assert.match(autoRunCardSource, /\{\.\.\.tradeAmountDialog\} role="dialog" aria-modal="true" aria-label="Trade amount formula"/);
   assert.doesNotMatch(
     autoRunCardSource,
     /Future Bullpen x AI trades and automations will use/,

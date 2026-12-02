@@ -50,6 +50,7 @@ export default function ActionAllocation(props: Props) {
           scorecardApi(apiService, "india").latestFinal(), apiService.zerodhaPortfolioOverview(),
         ]);
         if (!final || !overview.latest) throw new Error("Saved order basket unavailable.");
+        if (!Array.isArray(final.rows)) throw new Error("Saved order basket data is incomplete.");
         if (parseApiTimestamp(overview.latest.captured_at)?.getTime() !== parseApiTimestamp(snapshotAt)?.getTime()) throw new Error("Broker snapshot changed. Refresh Board to reload.");
         return {final: routeIndiaFinal(final, overview.latest.holdings)!, snapshot: overview.latest, listings: []};
       }
@@ -61,6 +62,7 @@ export default function ActionAllocation(props: Props) {
       const sequence = history.items[0]?.sequence;
       const final = (sequence ? await read.usBasket(sequence) : null) ?? await read.latestFinal();
       if (!final?.snapshot_id) throw new Error("No US order basket with a saved broker snapshot is available.");
+      if (!Array.isArray(final.rows)) throw new Error("Saved order basket data is incomplete.");
       const snapshot = await apiService.indmoneyUsPortfolioSnapshot(final.snapshot_id);
       if (!snapshot || (final.snapshot_at && parseApiTimestamp(snapshot.captured_at)?.getTime() !== parseApiTimestamp(final.snapshot_at)?.getTime())) {
         throw new Error("The saved US order basket snapshot is unavailable.");

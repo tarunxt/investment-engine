@@ -1465,7 +1465,7 @@ test('US dashboard follows the newest workflow preview and refreshes even with t
   const app = load('../app/console/dashboard/distributions/ActionAllocation.tsx',{
     ...h.bindings, ...dateMath,
     scorecardApi:()=>({
-      usBasket:async seq=>{reads.push(['basket',seq]);return {id:null,sequence:seq,snapshot_id:16,snapshot_at:pinned.captured_at};},
+      usBasket:async seq=>{reads.push(['basket',seq]);return {id:null,sequence:seq,snapshot_id:16,snapshot_at:pinned.captured_at,rows:[]};},
       latestFinal:()=>{throw Error('Published fallback should be skipped when a preview is available.');},
     }),
     apiService:{

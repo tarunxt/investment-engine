@@ -7,8 +7,8 @@ const scenario = new URLSearchParams(location.search).get("state");
 const now = Date.now();
 const stamp = new Date(now - 7200000).toISOString();
 const older = new Date(now - 3 * 86400000).toISOString();
-const india = { captured_at: stamp, holdings_market_value: 120000, available_margin: 8000 };
-const us = { captured_at: stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50 };
+const india = { captured_at: stamp, holdings_market_value: 120000, available_margin: 8000, holdings: [] };
+const us = { captured_at: stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50, holdings: [] };
 const fx = { value: 84, source: "Test", as_of: new Date(now).toISOString(), stale_after_seconds: 3600, status: "valid" };
 const ids = ["india-portfolio", "us-portfolio"];
 if (scenario === "enabled") ids.push("bullpen-ai-review");
@@ -34,8 +34,11 @@ window.fetch = async input => {
 window.savedPrefs={};
 window.readDashboard=async url=>{
   if(url.endsWith("/preferences"))return window.savedPrefs;
+  if(url.endsWith("/scorecards/india/latest-final") || url.endsWith("/scorecards/indmoney_us/latest-final")){
+    const final = {id: 1, revision_id: 1, snapshot_id: 1, snapshot_at: stamp};
+    return scenario === "malformed-basket" && url.includes("/scorecards/india/") ? final : {...final, rows: []};
+  }
   if(url.includes("market-reviews"))return [];
-  if(url.endsWith("/scorecards/india/latest-final") || url.endsWith("/scorecards/indmoney_us/latest-final"))return null;
   if(url.includes("/distributions/")){
     const market=url.split("/").pop();
     return {market,snapshot:1,complete:true,at:stamp,cash_at:stamp,cash:0,evidence_state:"ready",rows:[{listing:"TEST:X",symbol:"X",cost:10,value:20,facts:{industry:"Banks"}}]};
