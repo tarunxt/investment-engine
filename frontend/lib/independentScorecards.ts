@@ -85,8 +85,8 @@ export type CardRef = {terminal?:boolean;id:number;card:string;run_id:number|nul
 export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];screener_inputs?:Record<string,Record<string,number[]>>;sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
 export type CardRow = RebalanceRuleProjection & {listing:string;score:number|null;coverage:string;terms?:Record<string,number|null>;
   rubric_shadow?:RebalanceShadowRow; [field:string]:unknown};
-export type TechnicalLegacyShadow = {status:string;version:string;limit:number;compared_baskets:number;baskets:Array<{
-  final_id:number;sequence:number;decision_at?:string;status:string;expected?:number;incumbent_scored?:number;shadow_scored?:number;
+export type TechnicalLegacyShadow = {status:string;version:string;limit:number;compared_baskets:number;grade_comparisons?:number;coverage_only_comparisons?:number;baskets:Array<{
+  final_id:number;sequence:number;decision_at?:string;status:string;comparison_kind?:string;baseline_difference?:Record<string,unknown>;expected?:number;incumbent_scored?:number;shadow_scored?:number;
   prospective_scored?:number;paired?:number;exact_grade?:number;mean_absolute_change?:number|null;spearman?:number|null;
   top_listings_compared?:number;top_listings_in_common?:number;action_changed?:number;became_eligible?:number;lost_eligibility?:number;
   quantity_changed?:number;basket_rank_changed?:number;unavailable?:Record<string,number>;
@@ -139,6 +139,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     pairwiseDesign:()=>client.get<PairwiseDesign>(base+"/pairwise-design",SCORECARD_READ_OPTIONS),
     pairwiseCandidatePreview:(final:number,method:PairwiseMethod)=>client.get<PairwiseCandidatePreview>(base+"/finals/"+final+"/pairwise-preview?method="+method,SCORECARD_READ_OPTIONS),
     technicalValidation:()=>client.get<{status:string;holdout_start:string|null;holdout_end_exclusive:string|null;monitoring:{dates:number;qualifying_dates:number;expected:number;scored:number;unknown_outcomes:number};independent_outcomes?:TechnicalIndependentOutcomes;vintage_coverage?:Record<"prospective"|"later reconstruction"|"unknown",number>;holdout_open:boolean;holdout:Record<string,unknown>;development_sensitivities:Record<string,{paired_dates:number;mean_change:number}>;calibration:{status:string;training_rows:number;test_rows:number;brier?:number;baseline_brier?:number;bins:{decile:number;n:number;predicted:number;observed:number;wilson_95:number[]}[]}}>(base+"/technical-validation",SCORECARD_READ_OPTIONS),
+    technicalMetrics:()=>client.get<{portfolio:string;samples:number;sample_limit:number;summary:Record<string,unknown>[];rows:Record<string,unknown>[]}>(base+"/technical-metrics",SCORECARD_READ_OPTIONS),
     technicalLegacyShadow:()=>client.get<TechnicalLegacyShadow>(base+"/technical-legacy-shadow",SCORECARD_READ_OPTIONS),
     performance:()=>client.get<{eligible_workflows:number;rows:Record<string,unknown>[];coverage_aware_rows?:Record<string,unknown>[];currency?:string;top_n:number;one_way_cost_bps:number;benchmark:string}>(base+"/research-performance"),
     savedPolicy:()=>client.get<CardPolicy|null>(base+"/saved-policy"),

@@ -55,6 +55,7 @@ jobs:
           backend/tests/test_market_archive.py
           backend/tests/test_technical_incumbent_cache.py
           backend/tests/test_technical_legacy_shadow.py
+          backend/tests/test_technical_metrics.py
           backend/tests/test_technical_outcome_backfill.py
           backend/tests/test_upstox_request_contract.py
           backend/tests/test_auth_signing_config.py
