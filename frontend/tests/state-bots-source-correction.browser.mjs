@@ -114,6 +114,18 @@ try {
       await page.keyboard.press('Escape');
       await page.getByRole('dialog').waitFor({state: 'hidden'});
       assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label') || ''), /Open LLM completion diagnostics/);
+      const formulaOpener = page.getByRole('button', {name:'Show trade amount formula',exact:true});
+      await formulaOpener.press('Enter');
+      const formula = page.getByRole('dialog', {name:'Trade amount formula',exact:true});
+      await formula.waitFor();
+      assert.equal(await formula.evaluate(el => el.contains(document.activeElement)), true);
+      for (const key of ['Shift+Tab', 'Tab']) {
+        await page.keyboard.press(key);
+        assert.equal(await formula.evaluate(el => el.contains(document.activeElement)), true);
+      }
+      await page.keyboard.press('Escape');
+      await formula.waitFor({state:'hidden'});
+      assert.equal(await formulaOpener.evaluate(el => el === document.activeElement), true);
     } else {
       assert.match(text, fixture === 'zero' ? /Total Events Scanned: 0/ : /Total Events Scanned: 12/);
       assert.match(text, /Events that passed Filters: 0/);
@@ -205,11 +217,39 @@ try {
   await page.getByRole('dialog', {name:'All scanned events',exact:true}).waitFor({state:'hidden'});
   assert.equal(await page.getByRole('button', {name:'Open Stage 1 fixture',exact:true}).evaluate(el => el === document.activeElement), true);
   }
+  await page.goto(`http://127.0.0.1:${server.address().port}/?${workspaceQuery}#filter-settings`);
+  const settingsOpener = page.getByRole('button', {name:'Open scan filters',exact:true});
+  await settingsOpener.press('Enter');
+  const settingsDialog = page.getByRole('dialog', {name:'Scan Filters',exact:true});
+  await settingsDialog.waitFor();
+  assert.equal(await settingsDialog.evaluate(el => el.contains(document.activeElement)), true);
+  for (const key of ['Shift+Tab', 'Tab']) {
+    await page.keyboard.press(key);
+    assert.equal(await settingsDialog.evaluate(el => el.contains(document.activeElement)), true);
+  }
+  const weatherOpener = settingsDialog.getByRole('button', {name:'View Exclude weather filter details',exact:true});
+  await weatherOpener.press('Enter');
+  const weatherDialog = page.getByRole('dialog', {name:'How the weather filter excludes markets',exact:true});
+  await weatherDialog.waitFor();
+  assert.equal(await weatherDialog.evaluate(el => el.contains(document.activeElement)), true);
+  assert.equal(await settingsDialog.getAttribute('aria-modal'), 'false');
+  for (const key of ['Shift+Tab', 'Tab']) {
+    await page.keyboard.press(key);
+    assert.equal(await weatherDialog.evaluate(el => el.contains(document.activeElement)), true);
+  }
+  await page.keyboard.press('Escape');
+  await weatherDialog.waitFor({state:'hidden'});
+  assert.equal(await settingsDialog.getAttribute('aria-modal'), 'true');
+  assert.equal(await weatherOpener.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  await settingsDialog.waitFor({state:'hidden'});
+  assert.equal(await settingsOpener.evaluate(el => el === document.activeElement), true);
+  evidence.push({fixture:'scan-filters-keyboard', calls:await page.evaluate(() => window.__fixtureApiCalls ?? [])});
   const calls = evidence.flatMap(item => item.calls ?? []);
   assert.ok(calls.length > 3, 'full fixtures must exercise the synthetic passive read failures');
   assert.ok(calls.every(name => name.startsWith('get') || name === 'polymarketState'), JSON.stringify(calls));
   assert.deepEqual(errors, []);
   assert.deepEqual(blocked, []);
   writeFileSync(`${out}/result.json`, JSON.stringify({timestamp: new Date().toISOString(), workspaceProfile, viewport:'1180x757 at 100%', narrow:'390x844', calls, errors, blocked, evidence}, null, 2));
-  console.log(`PASS: ${workspaceProfile}; actual overview failed-after-loading; full workspace failed, verified zero, cached; unknown control names; 21 Stage 1 state/mode fixtures; nested filter topmost keyboard at 1180/390px; diagnostics Tab/Shift+Tab/Escape, narrow; no operational calls`);
+  console.log(`PASS: ${workspaceProfile}; actual overview failed-after-loading; full workspace failed, verified zero, cached; unknown control names; 21 Stage 1 state/mode fixtures; nested filter topmost keyboard at 1180/390px; diagnostics, trade amount and scan filters keyboard; no operational calls`);
 } finally { await browser.close(); server.close(); }

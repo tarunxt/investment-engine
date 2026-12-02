@@ -1,9 +1,10 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useMemo, useState } from "react";
 import { Plus, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useReviewDialog } from "@/hooks/useReviewDialog";
 import {
   BULLPEN_SCAN_FILTER_DETAILS,
   type BullpenScanFilterDetailId,
@@ -63,15 +64,7 @@ export function BullpenScanFilterDetailsDialog({
   const [draftKeywords, setDraftKeywords] = useState<string[]>(customKeywords);
   const [newKeyword, setNewKeyword] = useState("");
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  const detailDialog = useReviewDialog<HTMLDivElement>(true, onClose);
 
   const hasUnsavedChanges = useMemo(
     () => draftKeywords.join(",") !== customKeywords.join(","),
@@ -107,6 +100,7 @@ export function BullpenScanFilterDetailsDialog({
       }}
     >
       <div
+        {...detailDialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby={`bullpen-scan-filter-${detailId}-title`}

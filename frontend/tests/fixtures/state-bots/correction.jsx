@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TradingBotsOverviewPage } from '../../../app/console/trading-bots/_components/TradingBotsOverviewPage';
 import { StageOneOutputDialog } from '../../../app/console/bullpen-ai/_components/BullpenScheduleDetails';
+import { BullpenScanFiltersPopupBridge } from '../../../app/console/bullpen-ai/_components/BullpenScanFiltersPopupBridge';
 import { buildRunDetailScanCandidateDialogState } from '../../../app/console/bullpen-ai/_components/bullpenScheduleShared';
 import { StageTwoLlmRunDetailsDialog } from '../../../app/console/bullpen-ai/_components/BullpenAutoRunScheduleCard';
 import { buildBullpenAutoRunWorkflowView } from '../../../app/console/bullpen-ai/_components/bullpenAutoRunProgress';
@@ -39,4 +40,11 @@ function StageOneFixture() {
   const state = buildRunDetailScanCandidateDialogState({run:null,decisions:[],stage,mode});
   return <main className="p-4"><p role="status">Synthetic {workspaceProfile} {name} parent source</p><button onClick={() => setOpen(true)}>Open Stage 1 fixture</button>{open ? <StageOneOutputDialog state={state} onClose={() => setOpen(false)} workspaceProfile={workspaceProfile} /> : null}</main>;
 }
-createRoot(document.getElementById('root')).render(window.__fixtureName.startsWith('stage1-') ? <StageOneFixture /> : window.__fixtureName === 'saved-diagnostics' ? <StageTwoLlmRunDetailsDialog state={{run, stage: savedStage, decisions: []}} onClose={() => {window.__closed = true;}} /> : window.__fixtureName === 'overview' ? <TradingBotsOverviewPage /> : <BullpenAiPage workspaceProfile={workspaceProfile} />);
+const fixture = window.__fixtureName;
+createRoot(document.getElementById('root')).render(fixture === 'filter-settings' ? (
+  <main>
+    <button aria-label="Open scan filters">Open filters</button>
+    <button>Background control</button>
+    <BullpenScanFiltersPopupBridge workspaceProfile={workspaceProfile} />
+  </main>
+) : fixture.startsWith('stage1-') ? <StageOneFixture /> : fixture === 'saved-diagnostics' ? <StageTwoLlmRunDetailsDialog state={{run, stage: savedStage, decisions: []}} onClose={() => {window.__closed = true;}} /> : fixture === 'overview' ? <TradingBotsOverviewPage /> : <BullpenAiPage workspaceProfile={workspaceProfile} />);
