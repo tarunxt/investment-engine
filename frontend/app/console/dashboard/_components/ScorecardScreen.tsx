@@ -289,7 +289,10 @@ function Evidence({
   const { rate } = useRebalanceCostQuote();
   const [durationOpen, setDurationOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
-  const [threatRetry, setThreatRetry] = useState<{ sourceAttempt: number; id: number; runId: number | null }>();
+  const [threatRetry, setThreatRetry] = useState<{
+    sourceAttempt: number; id: number; runId: number | null; market: ScorecardMarket;
+    sequence: number; execution: number | null; result?: CardResult;
+  }>();
   const retryKeys = useRef(new Map<number,string>());
   const api = useMemo(() => scorecardApi(client, brokerKey(market)), [client, market]);
   const readHistory = useCallback(
@@ -323,10 +326,16 @@ function Evidence({
   const attempts=source.data?.attempts.filter(a=>a.card===card)??[];
   const matching=attempts.filter(a=>runId?a.run_id===runId:a.id===published?.output_id);
   const attempt=matching.find(a=>a.id===published?.output_id)??matching[0];
-  const activeThreatRetry = card === "threats" && threatRetry && attempt?.id === threatRetry.sourceAttempt ? threatRetry : null;
-  const attemptId = activeThreatRetry?.id ?? attempt?.id ?? ((card === "technical" || card === "threats" || card === "pairwise") && execution === null ? published?.output_id : undefined);
+  const sourceAttemptId = attempt?.id ?? ((card === "technical" || card === "threats" || card === "pairwise") && execution === null ? published?.output_id : undefined);
+  const activeThreatRetry = card === "threats" && threatRetry?.sourceAttempt === sourceAttemptId &&
+    threatRetry?.market === market && threatRetry.sequence === sequence && threatRetry.execution === execution ? threatRetry : null;
+  const attemptId = activeThreatRetry?.id ?? sourceAttemptId;
+  const showScores = tab === "flow" || tab === "output";
+  // Saved recovery POSTs return the full committed result. Polling is only needed for queued work.
+  const recoveredResult = showScores ? activeThreatRetry?.result : undefined;
   const readResult = useCallback(() => api.result(attemptId!), [api, attemptId, refresh]);
-  const scores = useRead(readResult, !!attemptId && (tab === "flow" || tab === "output"), card === "rebalance" || card === "threats" ? pollScorecardResult : undefined, card === "pairwise");
+  const scoreRead = useRead(readResult, !!attemptId && showScores && !recoveredResult, card === "rebalance" || card === "threats" ? pollScorecardResult : undefined, card === "pairwise");
+  const scores = recoveredResult ? {data:recoveredResult,loading:false,retry:scoreRead.retry} : scoreRead;
   const outputRunId = activeThreatRetry ? scores.data?.run_id ?? activeThreatRetry.runId : runId;
   const readOutput = useCallback(() => client.getRun(outputRunId!), [client, outputRunId, refresh]);
   const output = useRead(readOutput, !!outputRunId && tab === "output" && (!activeThreatRetry || !!scores.data && !pollScorecardResult(scores.data)));
@@ -351,8 +360,11 @@ function Evidence({
   const threatTarget=scores.data?.threat_target ?? jobs[0];
   const savedRebalance = card === "rebalance" && Boolean(scores.data?.rebalance_audit || scores.data?.rebalance_version === 2);
   const sharedThreats = card==="threats" && (market==="zerodha" || scores.data?.threat_version===2);
+  const selectThreatOutput = (id:number, runId:number|null, result?:CardResult) => {
+    if (sourceAttemptId) setThreatRetry({sourceAttempt:sourceAttemptId,id,runId,market,sequence,execution,result});
+  };
   const showThreatRecovery = (next: CardResult) => {
-    if (attempt && next.id !== attemptId) setThreatRetry({sourceAttempt:attempt.id,id:next.id,runId:next.run_id ?? null});
+    selectThreatOutput(next.id,next.run_id ?? null,pollScorecardResult(next) ? undefined : next);
     return next;
   };
   if (!history.data) return <Feedback query={history} />;
@@ -567,13 +579,13 @@ function Evidence({
               ) : scores.data && sharedThreats ? (
                 <ThreatStockScores onRefresh={async id=>showThreatRecovery(await api.repairThreats(id))} key={scores.data.id} result={scores.data}
                   stage4={published && {outputId:published.used_output_id,finalId:published.final_id}}
-                  onRecover={async id=>showThreatRecovery(await api.recover(id))} onRetry={revision && threatTarget && attempt ? async id=>{
+                  onRecover={async id=>showThreatRecovery(await api.recover(id))} onRetry={revision && threatTarget && sourceAttemptId ? async id=>{
                   const key=retryKeys.current.get(id)??crypto.randomUUID();
                   retryKeys.current.set(id,key);
                   const next = await api.start(revision,"threats",{sequence,request_key:key,retry_attempt_id:id,
                     targets:[{provider:threatTarget.provider,model:threatTarget.model}]});
                   retryKeys.current.delete(id);
-                  setThreatRetry({sourceAttempt:attempt.id,id:next.id,runId:next.run_id});
+                  selectThreatOutput(next.id,next.run_id);
                 }:undefined} />
               ) : scores.data && (
                 <Table
