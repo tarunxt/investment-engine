@@ -26,9 +26,9 @@ def verified(row):
 
 
 def available_categories(packet, key):
-    issuer = packet.get("issuer_sources", {}).get(key, [])
+    from .threat_protocol import issuer_anchors
     return {cat for cat, ids in packet.get("matrix", {}).get(key, {}).items()
-            if any(sid in packet["sources"] and (not packet.get("exposure_required") or issuer
+            if any(sid in packet["sources"] and (not packet.get("exposure_required") or issuer_anchors(packet, key, cat)
                    or packet["sources"][sid].get("kind") != "official_release") for sid in ids)}
 
 

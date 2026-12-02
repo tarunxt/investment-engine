@@ -53,7 +53,24 @@ export type PairRecovery = {root:number;output:number;status?:string;phase:strin
 export type FinalCounts = {contributors?:Record<string,{output_id:number;listings:number}>;pending_cards?:string[];scored?:number;pairwise?:{used:number;judged:number;expected:number;completed_output?:number};threats?:FinalThreats;id:number;rebalance_output:number|null;rebalance_inputs:number|null;assessed:number;complete:number;holds:number;eligible:number;blocked:number};
 export type PairCounts = {scored_stocks?:number;mode:"full"|"balanced";listings:number;ready:number;expected:number;eligible:number;judged:number;returned:number;one_missing:number;both_missing:number;complete_stocks:number;jobs:number;errors:number;benchmark_ready:number;carried?:number};
 export type ThreatDiagnostics = {usable?:number; assessed?:number; scoreable:number; without_sources:number; confidence_rejected:number; confidence_recovered:number};
-export type ThreatCounts = {expected:number; rendered?:number; assigned?:number; returned:number; assigned_cells?:number; returned_cells?:number; scored:number; complete:number; verified_cells:number; jobs_passed:number};
+export type ThreatCounts = {expected:number; rendered?:number; assigned?:number; returned:number; assigned_cells?:number; returned_cells?:number; scored:number; complete:number; verified_cells:number; measured_fact_cells?:number; jobs_passed:number};
+export type ThreatMeasuredFact = {
+  code:string; label:string; value:number|string|boolean; unit:string; method:"filed_fact"|"venue_window"|"reported_event";
+  source_id:string; source_url:string; source_as_of:string; period_start?:string; period_end?:string; quote?:string;
+};
+export type ThreatCatalyst = { event_date:string; trigger:string; category:string; source_id:string; days_until:number };
+export type ThreatCategoryAssessment = { status:string; reason?:string };
+export type ThreatUnresolvedInput = {exchange?:string;symbol?:string;origin?:string;reason?:string};
+export type ThreatReplay = {
+  version:number; source_attempt_id:number; archived_jobs:number; provider_calls:0; model_cost_usd:0; reprojected:boolean;
+};
+export type ThreatMetrics = {
+  jobs_planned:number; jobs_terminal:number; input_tokens:number; output_tokens:number; estimated_usd:number|null;
+  cost_receipts:number; collection_started_at?:number|null; dispatch_prepared_at?:number|null;
+  requests_reserved?:number; requests_observed?:number; requests_finished?:number; requests_reused?:number;
+  reserved_paise?:number|null; budget_paise?:number|null; request_limit?:number;
+  cache_hit_input_tokens?:number; cache_miss_input_tokens?:number; reasoning_tokens?:number; provider_latency_ms?:number; unknown_cost_requests?:number;
+};
 type TechnicalMarketArchive = {bars_requested:number;bar_hits:number;bars_available:number;bars_written?:number;public_archive_http_requests:number;public_action_http_requests?:number;supplemental_history_requests?:number};
 export type TechnicalCounts = {jobs_dispatched?:number;evidence_gaps?:Record<string,string[]>;timing?:{retrieval_started?:string;first_score?:string|null;last_score?:string|null;commentary_observed_complete?:string;evidence_seconds?:number;score_seconds?:number};expected:number;source_rows?:number;complete:number;provisional:number;insufficient:number;commentary:number;current_commentary?:number;commentary_eligible?:number;commentary_missing?:number;stage4_scored?:number;stage4_method?:string;legacy_scored?:number;legacy_reused?:number;bullish?:number|null;market_archive?:TechnicalMarketArchive};
 export type TechnicalRecovery = {state:string;next_retry?:string|null;pending?:Record<string,{attempts:number;reason:string;due:string}>;output_id?:number};
@@ -74,17 +91,25 @@ export type TechnicalLegacyShadow = {status:string;version:string;limit:number;c
   top_listings_compared?:number;top_listings_in_common?:number;action_changed?:number;became_eligible?:number;lost_eligibility?:number;
   quantity_changed?:number;basket_rank_changed?:number;unavailable?:Record<string,number>;
 }>};
-export type CardResult = {rebalance_policy?:RebalancePolicy; repaired_from?:number; rubric_shadow_version?:string; model_routing?:RebalanceModelRouting; model_routing_runs?:(RebalanceModelRouting & {job_id:number})[]; batch_diagnostics?:Record<string,unknown>[];pair_diagnostics?:Record<string,unknown>[];intake?:{
+export type CardResult = {rebalance_policy?:RebalancePolicy; repaired_from?:number; rubric_shadow_version?:string; model_routing?:RebalanceModelRouting; model_routing_runs?:(RebalanceModelRouting & {job_id:number})[]; threat_metrics?:ThreatMetrics;threat_replay?:ThreatReplay;fact_method_version?:number;unresolved_inputs?:ThreatUnresolvedInput[];batch_diagnostics?:Record<string,unknown>[];pair_diagnostics?:Record<string,unknown>[];intake?:{
   canonical_listings:number;unresolved_count:number;unresolved:Record<string,unknown>[];listing_aliases:Record<string,unknown>;
 };scoring_version?:number;error?:string;native_output?:import("@/components/scorecards/bottomFishing/model").Output;unassessed_trace?:Record<string,string[]>;threat_target?:ProviderModelTarget|null;threat_diagnostics?:ThreatDiagnostics;rebalance_readiness?:RebalanceReadiness;evidence_only?:boolean;recovered_from?:number;rebalance_audit?:RebalanceAudit;rebalance_version?:number;threat_version?:number;threat_counts?:ThreatCounts;id:number;run_id?:number|null;attempt_cost_inr?:number|null;attempt_elapsed_seconds?:number;pair_counts?:PairCounts;evidence_readiness?:Record<string,unknown>[];observed_at?:string;as_of?:string;revision_id?:number;stage4_method?:string;technical_counts?:TechnicalCounts;technical_bullish?:number;us_technical_version?:number;recovery?:TechnicalRecovery|PairRecovery;status:string;research_notices?:string[];rows:CardRow[];jobs:number;completed:number;balanced_schedule?:Record<string,unknown>|null;cost_per_judgment_usd?:number|null;order_checks?:Record<string,unknown>[];recovered_pairs?:Record<string,unknown>[];model_tables?:{job_id:number;slot:number;model:string;rows:Record<string,unknown>[]}[];scored?:number;errors?:{job_id:number;reason:string}[];input_count?:number;assessment?:{expected?:number;returned?:number;scored:number;no_setup:number;assessed:number;missing:number;pending?:number;unresolved?:number;unsupported?:number;failed?:number;cancelled?:number}};
 export type ProfileFactor = {raw:number|null; used:number|null; assigned:number; effective:number; evidence:number; points:number; reason:string};
 export type ThreatFreshness = "current" | "carried" | "unavailable" | "unverified";
+export type ThreatCarryStatus = "eligible" | "expired" | "method_mismatch" | "unverified";
 export type FinalThreats = {
   assessment_output_id:number|null; assessment_run_id:number|null; assessment_revision_id:number|null; assessment_as_of:string|null;
   assessment_status:string|null; assessment_freshness?:ThreatFreshness; scoring_output_id:number|null; scoring_run_id?:number|null; scoring_revision_id:number|null; scoring_as_of:string|null;
   scoring_status?:string|null; scoring_freshness:ThreatFreshness; assigned_weight:number; available_weight:number;
+  consumption_enabled?:boolean; shadow_review?:boolean; strict_carry?:boolean; carry_hours?:number;
+  scoring_carry_status?:ThreatCarryStatus; scoring_excluded_reason?:string;
+  assessment_method_version?:[number|null,number|null]|null; scoring_method_version?:[number|null,number|null]|null;
 };
-export type FinalRowThreats = {assessment_status:string;verified_categories:number|null;severe:boolean;effective_weight:number;scoring_freshness:ThreatFreshness;assessment_freshness:ThreatFreshness};
+export type FinalRowThreats = {
+  assessment_status:string; verified_categories:number|null; severe:boolean; effective_weight:number;
+  scoring_freshness:ThreatFreshness; assessment_freshness:ThreatFreshness; scoring_carry_status?:ThreatCarryStatus;
+  shadow_review?:{reason:"severe_verified_event"|"risk_evidence_incomplete"|null;known_risk_floor:number|null;known_risk_ceiling:number|null};
+};
 export type FinalRow = StockInput & {research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; score_details?:Record<string,ProfileFactor>;screeners?:string[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<CardKey,number|null>;contributions:Record<CardKey,number|null>;status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
 type RebalanceSizingShadow = {review_only:true;version:1;rows:Pick<FinalRow,"listing"|"final"|"status"|"action"|"suggested_units"|"sizing_reason"|"sizing_plan">[]};
 export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number;snapshot_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};

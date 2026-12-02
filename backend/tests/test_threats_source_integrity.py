@@ -69,6 +69,7 @@ async def test_us_partial_source_failure_retains_prices_and_ignores_stale_c8(mon
     }}
     monkeypatch.setattr(us_market, "issuer_packets", AsyncMock(side_effect=RuntimeError("SEC unavailable")))
     monkeypatch.setattr(threat_us, "fed_releases", AsyncMock(return_value=[]))
+    monkeypatch.setattr(threat_us, "independent_releases", AsyncMock(return_value=[]))
     prices = AsyncMock(return_value=(schedule, {key: completed_bars(key, schedule), stale: {}}))
     monkeypatch.setattr(us_market, "histories", prices)
     result = await threat_us.collect({"as_of": cutoff.isoformat(), "stocks": [{"listing": key}, {"listing": stale}]},
@@ -86,6 +87,7 @@ async def test_us_reuses_verified_technical_and_exact_accession_financial_facts(
     schedule = us_market.sessions(cutoff, 5)
     records = [(row, {"instrument": key}, key) for row in completed_bars(key, schedule).values()]
     monkeypatch.setattr(threat_us, "fed_releases", AsyncMock(return_value=[]))
+    monkeypatch.setattr(threat_us, "independent_releases", AsyncMock(return_value=[]))
     history = AsyncMock(return_value=(schedule, {}))
     monkeypatch.setattr(us_market, "histories", history)
     valid, future = "confirmed", "future"
@@ -104,4 +106,6 @@ async def test_us_reuses_verified_technical_and_exact_accession_financial_facts(
     assert result["matrix"][key]["C8"]
     source = result["sources"][result["matrix"][key]["C6"][0]]
     assert "Assets as of 2026-09-30: 1100 USD" in source["excerpt"] and "9000" not in source["excerpt"]
+    assert source["financial_facts"] == [{"concept":"assets", "value":1100, "unit":"USD", "period_end":"2026-09-30"}]
     assert company.await_args.kwargs["facts"]
+    assert company.await_args.kwargs["ranked_passages"]

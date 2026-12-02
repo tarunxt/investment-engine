@@ -1,7 +1,8 @@
 """Reuse contemporaneous, same-revision evidence in the Indian Threats scan."""
 import hashlib
 import math
-from datetime import datetime, timedelta
+import re
+from datetime import date, datetime, timedelta
 from sqlalchemy import select
 
 from . import storage
@@ -150,16 +151,28 @@ def filing_facts(doc, cutoff):
             return None
     except (KeyError, TypeError, ValueError):
         return None
-    lines = []
+    lines, typed = [], []
+    rupee_scales = {"INR": 1, "INR lakh": 100_000, "INR crore": 10_000_000, "INR million": 1_000_000}
     for fact in doc.get("facts", []):
-        start, end = fact["period"]
-        if end > published.date().isoformat():
+        try:
+            start, end = fact["period"]
+            if not date.fromisoformat(start) <= date.fromisoformat(end) <= published.date():
+                continue
+        except (KeyError, TypeError, ValueError):
             continue
-        for label, (value, unit) in fact["values"].items():
-            if type(value) in (int, float) and math.isfinite(value) and unit:
-                lines.append(f"{start} to {end}: {label} = {value} {unit}")
+        for label, fields in fact.get("values", {}).items():
+            if not isinstance(fields, (tuple, list)) or len(fields) != 2:
+                continue
+            value, unit = fields
+            if type(value) not in (int, float) or not math.isfinite(value) or not isinstance(unit, str) or not unit:
+                continue
+            lines.append(f"{start} to {end}: {label} = {value} {unit}")
+            if unit in rupee_scales and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,95}", label):
+                typed.append({"concept":label,"value":value * rupee_scales[unit],"unit":"INR",
+                              "period_start":start,"period_end":end,"reported_value":value,"reported_unit":unit})
     if not lines:
         return None
     body = "\n".join(lines)[:1800]
     return {"kind":"exchange_notice", "title":"Filed financial results", "as_of":doc["as_of"],
-            "url":doc["url"], "excerpt":body, "document_hash":hashlib.sha256(body.encode()).hexdigest()}
+            "url":doc["url"], "excerpt":body, "financial_facts":typed[:24],
+            "document_hash":hashlib.sha256(body.encode()).hexdigest()}

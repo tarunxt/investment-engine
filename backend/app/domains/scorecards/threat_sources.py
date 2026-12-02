@@ -15,13 +15,14 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 from xml.etree import ElementTree
 
 import httpx
-from lxml import html
+from lxml import etree, html
 
 from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for, technical_instruments
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from . import threat_archive
 from .threat_recovery import filing_facts, session_document, technical_sessions, verified_session
 from .threat_issuer import indexed_filings, primary_filing
+from .threat_passages import categories as passage_categories, document_hash, exposure_anchors, passages, release_categories, select_sources
 from .research import INDIA, BSE_NEWS, NSE_NEWS, download, indian_news, supplement_indian_bars
 from redis.exceptions import RedisError
 from .technical_sources import HOLIDAYS, archive_url, extract_archive, session_calendar
@@ -37,21 +38,10 @@ FEEDS = {
     "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=1": (),
 }
 CATEGORIES = tuple(f"C{i}" for i in range(1, 9))
-KEYWORDS = {
-    "C1": r"tariff|trade (agreement|dispute|restriction)|export (restriction|control)|import duty|sanction",
-    "C2": r"exchange rate|currency fluctuation|foreign exchange|crude oil|global interest rate",
-    "C3": r"inflation|monetary|repo rate|industrial production|gross domestic product",
-    "C4": r"regulat|notification|amendment|guideline|licen[cs]",
-    "C5": r"sector|technology|industry|production.linked|manufactur|semiconductor|renewable energy|pharmaceutical",
-    "C7": r"disruption|cyclone|flood|shutdown|fire|outage|strike",
-}
-MATERIAL = re.compile(r"going concern|covenant|credit rating|material weakness|regulatory order|"
-                      r"restatement|shutdown|material impact|trade restriction|results of operations|"
-                      r"segment revenue|market exposure|doubtful|consolidated financial", re.I)
 HOSTS = {"rbi.org.in", "www.rbi.org.in", "pib.gov.in", "www.pib.gov.in",
          "www.federalreserve.gov", "www.nseindia.com", "nsearchives.nseindia.com",
          "archives.nseindia.com", "www.bseindia.com", "www.sebi.gov.in", "www.wto.org","www.ecb.europa.eu",
-         "mausam.imd.gov.in", "cap-sources.s3.amazonaws.com"}
+         "mausam.imd.gov.in", "cap-sources.s3.amazonaws.com", "www.bls.gov", "www.sec.gov"}
 ERRORS = (httpx.HTTPError, ValueError, OSError, ElementTree.ParseError)
 log = logging.getLogger(__name__)
 PRICE_BASES = {"venue-raw", "verified-provider"}
@@ -112,7 +102,7 @@ def feed_items(data, cutoff, default):
             title = field("title")
             if not date.tzinfo or not cutoff-timedelta(days=90) <= date <= cutoff or not public_document(url):
                 continue
-            cats = default or tuple(k for k, pat in KEYWORDS.items() if re.search(pat, title, re.I))
+            cats = default or tuple(passage_categories(title))
             if cats and title:
                 results.append(dict(url=url, title=title, as_of=date.isoformat(), categories=cats))
         except (TypeError, ValueError):
@@ -130,50 +120,36 @@ def source_id(record):
     return "S" + digest[:20]
 
 
-def published_at(document, cutoff):
+def published_at(document, cutoff, *, days=90):
     try:
         stamp = datetime.fromisoformat(document["as_of"])
-        return stamp.tzinfo is not None and cutoff - timedelta(days=90) <= stamp <= cutoff
+        return stamp.tzinfo is not None and cutoff - timedelta(days=days) <= stamp <= cutoff
     except (KeyError, TypeError, ValueError):
         return False
 
 
-def excerpt(data, title):
-    def relevant(words):
-        if len(words) < 100:
-            return None
-        title_at = words.casefold().find(title.casefold()[:55])
-        anchors = [max(0, title_at)] + [max(0, match.start() - 170) for match in MATERIAL.finditer(words)]
-        def rank(start):
-            return len({match[0].casefold() for match in MATERIAL.finditer(words[start:start+1550])})
-        start = max(dict.fromkeys(anchors[:65]), key=rank)
-        if title_at < 0 and not rank(start):
-            return None
-        return words[start:start+1550]
-
+def document_passages(data, title):
     if data.startswith(b"%PDF-"):
         try:
-            result = subprocess.run(["pdftotext","-f","1","-l","12","-","-"],input=data,
+            result = subprocess.run(["pdftotext","-f","1","-l","30","-","-"],input=data,
                                     capture_output=True,timeout=3,check=True)
         except (OSError, subprocess.SubprocessError):
-            return None
-        words = " ".join(result.stdout.decode("utf-8",errors="replace").split())[:65_000]
-        return relevant(words) or (words[:1300] if len(words)>=100 else None)
+            return {}
+        return passages(result.stdout.decode("utf-8",errors="replace"), title)
     if b"urn:oasis:names:tc:emergency:cap:" in data[:2000]:
         root = ElementTree.fromstring(data)
         words = " ".join(n.text or "" for n in root.iter() if n.tag.split("}")[-1] in
                          {"headline", "description", "areaDesc", "effective", "expires"})
-        return words[:1800] if len(words) >= 100 else None
+        return passages(words, title)
     if not data or not data.lstrip().startswith(b"<"):
-        return None
+        return {}
     try:
         tree = html.fromstring(data)
-    except (ValueError, TypeError):
-        return None
+    except (ValueError, TypeError, etree.LxmlError):
+        return {}
     for node in tree.xpath("//script|//style|//nav|//header|//footer"):
         node.drop_tree()
-    words = " ".join(" ".join(tree.itertext()).split())[:65_000]
-    return relevant(words)
+    return passages(" ".join(tree.itertext()), title, require_anchor=True)
 
 
 def filings(data, stock, cutoff):
@@ -303,6 +279,9 @@ async def collect(manifest, username, wanted=None, *, previous=None, venue_histo
             for record in filings_by_url.values():
                 doc = filing_facts(record, cutoff)
                 if doc:
+                    identity = trace[key]["identity"]
+                    if re.fullmatch(r"IN[A-Z0-9]{10}", identity):
+                        doc["issuer_isin"] = identity
                     add(doc, [key], ["C6"])
                     trace[key]["lookup"] = "Saved exchange filing"
     scopes.extend("isin:"+isin for isin in frozen_issuers)
@@ -395,13 +374,20 @@ async def collect(manifest, username, wanted=None, *, previous=None, venue_histo
         async def official():
             async def open_item(item):
                 data = await fetch(item["url"], 1_500_000)
-                body = await asyncio.to_thread(excerpt,data,item["title"])
-                if body:
+                try:
+                    indexed = await asyncio.to_thread(document_passages, data, item["title"])
+                except ERRORS:
+                    indexed = {}
+                if indexed:
+                    codes = release_categories(indexed, item["categories"],
+                                               foreign_monetary=urlsplit(item["url"]).hostname == "www.federalreserve.gov")
+                    if not codes:
+                        return
                     doc = {k:item[k] for k in ("url","title","as_of")}
-                    doc.update(kind="official_release", excerpt=body, document_hash=hashlib.sha256(body.encode()).hexdigest())
-                    for category in item["categories"]:
+                    doc.update(indexed, kind="official_release", document_hash=document_hash(data))
+                    for category in codes:
                         archived["official:"+category].append({"doc":doc,"categories":[category]})
-                    add(doc, targets, item["categories"])
+                    add(doc, targets, codes)
                 else:
                     notices.add("Underlying release unavailable: " + item["url"])
             async def process_feed(url, cats):
@@ -441,29 +427,29 @@ async def collect(manifest, username, wanted=None, *, previous=None, venue_histo
                     await filing(rec,{key})
             async def read_attachment(record):
                 data = await fetch(record["url"],2_500_000)
-                body = await asyncio.to_thread(excerpt, data, record["title"])
-                fingerprint = hashlib.sha256(data).hexdigest()
-                if body:
+                indexed = await asyncio.to_thread(document_passages, data, record["title"])
+                fingerprint = document_hash(data)
+                if indexed:
                     await asyncio.to_thread(threat_archive.store_attachment, data, fingerprint)
-                return body, fingerprint, bool(data)
+                return indexed, fingerprint, bool(data)
             async def filing(record,keys):
                 key = (record["url"], record["title"])
                 if key not in attachments:
                     attachments[key] = asyncio.create_task(read_attachment(record))
                 for listing in keys:
                     trace[listing]["lookup"] = "Dated filing located"
-                body, fingerprint, downloaded = await attachments[key]
+                indexed, fingerprint, downloaded = await attachments[key]
                 for listing in keys:
                     trace[listing]["attachment"] = "Downloaded" if downloaded else "Download failed · "+failures.get(record["url"],"empty response")
-                    trace[listing]["excerpt"] = "Extracted" if body else "Unreadable" if downloaded else "Pending"
-                if not body:
+                    trace[listing]["excerpt"] = "Extracted" if indexed else "Unreadable" if downloaded else "Pending"
+                if not indexed:
                     notices.add("Underlying issuer document unavailable: "+record["url"])
                     return
                 recipients = set(keys)
                 for listing in keys:
                     recipients.update(peers[listing])
-                cats = ["C6"] + [c for c,p in KEYWORDS.items() if re.search(p,record["title"]+" "+body,re.I)]
-                doc = {**record,"excerpt":body,"document_hash":fingerprint}
+                cats = ["C6", *sorted({category for span in indexed["passage_spans"] for category in span["categories"] if category != "C6"})]
+                doc = {**record, **indexed, "document_hash":fingerprint}
                 add(doc,recipients,cats)
             async def recent():
                 await asyncio.gather(announcements("NSE",NSE_NEWS),announcements("BSE",BSE_NEWS))
@@ -688,15 +674,9 @@ async def collect(manifest, username, wanted=None, *, previous=None, venue_histo
             gap = gaps.setdefault(key, {"reason": "Collection deadline" if "Price history recovery deadline" in notices else reason})
             gap["missing_sessions"] = missing
     # Keep the model request bounded even when the rolling archive is full.
-    def recent(ids, limit):
-        def priority(sid):
-            doc = docs[sid]
-            material = bool(MATERIAL.search(doc["title"] + " " + doc.get("excerpt", "")))
-            return material, datetime.fromisoformat(doc["as_of"]), sid
-        return sorted(set(ids), key=priority, reverse=True)[:limit]
     retained = set()
     for key,categories in matrix.items():
-        issuer_ids[key] = recent(issuer_ids[key],3)
+        issuer_ids[key] = select_sources(docs, issuer_ids[key], 3)
         retained.update(issuer_ids[key])
         if issuer_ids[key]:
             isin = trace[key]["identity"]
@@ -711,10 +691,10 @@ async def collect(manifest, username, wanted=None, *, previous=None, venue_histo
             trace[key]["lookup"] = "Issuer collection deadline" if "Issuer filing recovery deadline" in notices else "No dated issuer filing"
 
         for cat, ids in categories.items():
-            issuer = [sid for sid in ids if docs[sid]["kind"]=="exchange_notice"]
-            categories[cat] = list(dict.fromkeys(recent(issuer,1)+recent(ids,3)))[:3]
+            categories[cat] = select_sources(docs, ids, 3, category=cat, prefer_exchange=True)
             retained.update(categories[cat])
     await threat_archive.save(archived)
     docs = {sid:docs[sid] for sid in sorted(retained)}
     return {"threat_version":2,"exposure_required":True,"issuer_sources":dict(issuer_ids),
+            "issuer_sources_by_category":exposure_anchors(docs, issuer_ids),
             "issuer_trace":trace,"history_gaps":gaps,"sources":docs,"matrix":matrix,"targets":targets,"notices":sorted(notices)}

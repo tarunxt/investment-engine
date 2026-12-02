@@ -3,6 +3,10 @@
 from math import isfinite
 
 
+def top_three(scores):
+    return sum(weight * value for weight, value in zip((0.7, 0.2, 0.1), sorted(scores, reverse=True)))
+
+
 def event_score(likelihood, impact):
     """None denotes insufficient evidence. Zero impact denotes verified absence."""
     if type(likelihood) is not int or likelihood not in range(1, 6):
@@ -36,11 +40,8 @@ def summarize_categories(events, verified_clear=()):
             "leading_events": known[:2],
             "complete": category in clear or bool(entries) and len(known) == len(entries),
         }
-    ranked = sorted((row["score"] for row in rows.values() if row["score"] is not None),
-                    reverse=True)
-    score = None
-    if len(ranked) >= 3:
-        score = sum(weight * value for weight, value in zip((0.7, 0.2, 0.1), ranked))
+    known = [row["score"] for row in rows.values() if row["score"] is not None]
+    score = top_three(known) if len(known) >= 3 else None
     return {"score": score, "provisional": any(not row["complete"] for row in rows.values()),
             "categories": rows}
 

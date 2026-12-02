@@ -73,6 +73,10 @@ class Settings(BaseSettings):
 
     # Verified all-inclusive contractual INR bounds for capped dispatches.
     zerodha_run_charge_ceilings: dict[str, dict] = Field(default_factory=dict)
+    threats_workflow_request_limit: int = Field(default=32, ge=1, le=128)
+    threats_account_daily_request_limit: int = Field(default=96, ge=1, le=512)
+    threats_account_concurrent_request_limit: int = Field(default=16, ge=1, le=64)
+    threats_account_daily_paise: int | None = Field(default=None, ge=0, le=10_000_000)
 
     # Zerodha Kite Connect
     zerodha_api_key: Optional[str] = None
