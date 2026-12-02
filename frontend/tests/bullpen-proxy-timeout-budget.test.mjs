@@ -150,3 +150,37 @@ test("clustering progress uses a bounded dedicated circuit across scan IDs", () 
   assert.equal(classify("GET", "polymarket/auto-live/state"), false);
   assert.match(source, /isClusteringProgressRead\(request.method, path\)\s*\? "polymarket\/auto-live\/clustering\/progress"/);
 });
+
+test("only saved Pairwise validation reads get the longer proxy budget", () => {
+  const source = read("../app/backend-api/[...path]/route.ts");
+  const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
+  const names = ["isPairwiseValidationRead", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
+  const functions = names.map(name => {
+    const declaration = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    assert.ok(declaration);
+    return declaration.getText(parsed);
+  }).join("\n");
+  const proxyBudget = Number(source.match(/PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
+  const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const budgets = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
+    const PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ${proxyBudget};
+    ${js}; return [getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs];`)();
+
+  for (const budget of budgets) {
+    for (const market of ["india", "indmoney_us"]) {
+      for (const route of ["pairwise-rollout", "pairwise-ranking-validation"]) {
+        const path = `runs/scorecards/${market}/${route}`;
+        assert.equal(budget("GET", path), 45_000);
+        assert.equal(budget("HEAD", path), 45_000);
+        assert.equal(budget("POST", path), 60_000);
+      }
+      assert.equal(budget("GET", `runs/scorecards/${market}/pairwise-metrics`), 20_000);
+      assert.equal(budget("GET", `runs/scorecards/${market}/pairwise-rollout/other`), 20_000);
+    }
+  }
+  const api = read("../lib/independentScorecards.ts");
+  const clientBudget = Number(api.match(/PAIRWISE_VALIDATION_READ_OPTIONS = \{ timeoutMs: ([0-9_]+)/)?.[1].replaceAll("_", ""));
+  assert.ok(clientBudget > proxyBudget);
+  assert.match(api, /pairwise-rollout",PAIRWISE_VALIDATION_READ_OPTIONS/);
+  assert.match(api, /pairwise-ranking-validation",PAIRWISE_VALIDATION_READ_OPTIONS/);
+});

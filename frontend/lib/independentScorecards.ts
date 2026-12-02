@@ -122,6 +122,7 @@ export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
 });
 // Leave time for the BFF's bounded 20-second scorecard read.
 export const SCORECARD_READ_OPTIONS = { timeoutMs: 22_000 };
+const PAIRWISE_VALIDATION_READ_OPTIONS = { timeoutMs: 50_000 };
 export const isCard = (value:string):value is CardKey => (cards as readonly string[]).includes(value);
 export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, market: AutoRebalancePortfolioKey) {
   const base=URLs.runs.list()+"/scorecards/"+market;
@@ -133,9 +134,9 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     publishSavedActionables:(sequence:number)=>client.post<CardFinal>(base+"/workflows/"+sequence+"/publish-saved-actionables",{},{timeoutMs:65_000}),
     technicalExecutions:(rows:Record<string,unknown>[])=>client.post<Record<string,unknown>>(base+"/technical-execution-review",rows),
     pairTrials:()=>client.get<Record<string,unknown>[]>(base+"/pairwise-trials"),
-    pairwiseRollout:()=>client.get<PairwiseRollout>(base+"/pairwise-rollout",SCORECARD_READ_OPTIONS),
+    pairwiseRollout:()=>client.get<PairwiseRollout>(base+"/pairwise-rollout",PAIRWISE_VALIDATION_READ_OPTIONS),
     pairwiseMetrics:()=>client.get<PairwiseMetrics>(base+"/pairwise-metrics?limit=60",SCORECARD_READ_OPTIONS),
-    pairwiseRankingValidation:()=>client.get<PairwiseRankingValidation>(base+"/pairwise-ranking-validation",SCORECARD_READ_OPTIONS),
+    pairwiseRankingValidation:()=>client.get<PairwiseRankingValidation>(base+"/pairwise-ranking-validation",PAIRWISE_VALIDATION_READ_OPTIONS),
     pairwiseDesign:()=>client.get<PairwiseDesign>(base+"/pairwise-design",SCORECARD_READ_OPTIONS),
     pairwiseCandidatePreview:(final:number,method:PairwiseMethod)=>client.get<PairwiseCandidatePreview>(base+"/finals/"+final+"/pairwise-preview?method="+method,SCORECARD_READ_OPTIONS),
     technicalValidation:()=>client.get<{status:string;holdout_start:string|null;holdout_end_exclusive:string|null;monitoring:{dates:number;qualifying_dates:number;expected:number;scored:number;unknown_outcomes:number};independent_outcomes?:TechnicalIndependentOutcomes;vintage_coverage?:Record<"prospective"|"later reconstruction"|"unknown",number>;holdout_open:boolean;holdout:Record<string,unknown>;development_sensitivities:Record<string,{paired_dates:number;mean_change:number}>;calibration:{status:string;training_rows:number;test_rows:number;brier?:number;baseline_brier?:number;bins:{decile:number;n:number;predicted:number;observed:number;wilson_95:number[]}[]}}>(base+"/technical-validation",SCORECARD_READ_OPTIONS),
