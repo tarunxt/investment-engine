@@ -32,7 +32,15 @@ function loadApiService() {
   });
   return loadModule("../services/api.ts", {
     "@/lib/urls": {
-      URLs: { zerodha: providerUrls("zerodha"), indmoneyUs: providerUrls("indmoney-us"), runs: { get: (id) => `/backend-api/runs/${id}` }, providers: { list: () => "/backend-api/providers" } },
+      URLs: {
+        zerodha: providerUrls("zerodha"),
+        indmoneyUs: { ...providerUrls("indmoney-us"), portfolioSnapshot: (id) => `/backend-api/indmoney-us/portfolio/${id}` },
+        runs: {
+          get: (id) => `/backend-api/runs/${id}`,
+          autoRebalanceHistoryDetail: (market, sequence) => `/backend-api/runs/auto-rebalance-history/${market}/${sequence}`,
+        },
+        providers: { list: () => "/backend-api/providers" },
+      },
     },
     "@/lib/apiReadCircuitBreaker": loadModule("../lib/apiReadCircuitBreaker.ts"),
     "@/lib/privateRequestDeduplicator": loadModule("../lib/privateRequestDeduplicator.ts"),
@@ -61,6 +69,24 @@ test("captured event and threat reads use coherent browser and proxy budgets", a
     assert.equal(total, 18_000, `${path} proxy total deadline`);
     assert.ok(attempt < total && total < options.timeoutMs);
     assert.equal(getProxyTotalTimeoutMs("HEAD", path), total);
+  }
+});
+
+test("current workflow detail, score verification and pinned US snapshots share coherent read budgets", async () => {
+  const api = loadApiService();
+  const proxy = loadProxyBudgets();
+  const calls = [];
+  api.get = async (url, options) => { calls.push({ url, options }); return { holdings: [] }; };
+  await api.getAutoRebalanceHistoryDetail("india", 7);
+  await api.getScoreVerification("indmoney_us", 8);
+  await api.indmoneyUsPortfolioSnapshot(21);
+  assert.equal(calls.length, 3);
+  for (const { url, options } of calls) {
+    const path = url.replace("/backend-api/", "");
+    assert.equal(options.timeoutMs, 20_000);
+    assert.equal(proxy.getProxyAttemptTimeoutMs("GET", path), 16_000);
+    assert.equal(proxy.getProxyTotalTimeoutMs("GET", path), 18_000);
+    assert.equal(proxy.getResearchHistoryReadScope("POST", path), undefined);
   }
 });
 

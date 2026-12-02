@@ -44,27 +44,30 @@ export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
   preview: true;
   source_sequences?: Record<string, number>;
 });
+// Leave time for the BFF's bounded 20-second scorecard read.
+export const SCORECARD_READ_OPTIONS = { timeoutMs: 22_000 };
 export const isCard = (value:string):value is CardKey => (cards as readonly string[]).includes(value);
 export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, market: AutoRebalancePortfolioKey) {
   const base=URLs.runs.list()+"/scorecards/"+market;
   return {
     rebalanceReadiness:(revision:number)=>client.post<RebalanceReadiness>(base+"/revisions/"+revision+"/rebalance/readiness",{},{timeoutMs:190_000}),
     prepareSwingSource:(sequence:number)=>client.post<{id:number;sequence:number;listings:number;snapshot_id:number;swing_job_ids:number[]}>(base+"/workflows/"+sequence+"/prepare-swing-source",{}),
-    coverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/coverage"),
-    publishSavedActionables:(sequence:number)=>client.post<CardFinal>(base+"/workflows/"+sequence+"/publish-saved-actionables",{}),
+    coverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/coverage",SCORECARD_READ_OPTIONS),
+    publishSavedActionables:(sequence:number)=>client.post<CardFinal>(base+"/workflows/"+sequence+"/publish-saved-actionables",{},{timeoutMs:65_000}),
     technicalExecutions:(rows:Record<string,unknown>[])=>client.post<Record<string,unknown>>(base+"/technical-execution-review",rows),
     pairTrials:()=>client.get<Record<string,unknown>[]>(base+"/pairwise-trials"),
     technicalValidation:()=>client.get<{status:string;holdout_start:string;holdout_end_exclusive:string;monitoring:{dates:number;qualifying_dates:number;expected:number;scored:number;unknown_outcomes:number};holdout_open:boolean;holdout:Record<string,unknown>;development_sensitivities:Record<string,{paired_dates:number;mean_change:number}>;calibration:{status:string;training_rows:number;test_rows:number;brier?:number;baseline_brier?:number;bins:{decile:number;n:number;predicted:number;observed:number;wilson_95:number[]}[]}}>(base+"/technical-validation"),
     performance:()=>client.get<{eligible_workflows:number;rows:Record<string,unknown>[];top_n:number;one_way_cost_bps:number;benchmark:string}>(base+"/research-performance"),
     savedPolicy:()=>client.get<CardPolicy|null>(base+"/saved-policy"),
-    latestFinal:(seq?:number)=>client.get<CardFinal|null>(base+"/latest-final"+(seq?"?sequence="+seq:"")),
-    usBasket:(sequence:number)=>client.get<BasketFinal|null>(base+"/latest-basket?sequence="+sequence),
+    latestFinal:(seq?:number)=>client.get<CardFinal|null>(base+"/latest-final"+(seq?"?sequence="+seq:""),SCORECARD_READ_OPTIONS),
+    usBasket:(sequence:number)=>client.get<BasketFinal|null>(base+"/latest-basket?sequence="+sequence,SCORECARD_READ_OPTIONS),
     latestBasket:(selected: string[]) => client.get<BasketFinal | null>(
       base + "/latest-basket?" + new URLSearchParams(selected.map(card => ["cards", card])),
+      SCORECARD_READ_OPTIONS,
     ),
     prompt:(revision:number,card:CardKey)=>client.get<{prompt:string}>(base+"/revisions/"+revision+"/"+card+"/prompt"),
-    list:()=>client.get<SourceRevision[]>(base+"/revisions"),
-    read:(id:number,card?:string)=>client.get<SourceDetail>(base+"/revisions/"+id+(card?"?card="+encodeURIComponent(card):"")),
+    list:()=>client.get<SourceRevision[]>(base+"/revisions",SCORECARD_READ_OPTIONS),
+    read:(id:number,card?:string)=>client.get<SourceDetail>(base+"/revisions/"+id+(card?"?card="+encodeURIComponent(card):""),SCORECARD_READ_OPTIONS),
     refreshScreeners:(id:number)=>client.post<{id:number}>(base+"/revisions/"+id+"/refresh-screeners",{}),
     publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;verified_listings?:VerifiedListing[]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:market==="india"},{timeoutMs:65_000}),
     start:(revision:number,card:CardKey,data:{sequence:number;request_key:string;targets:ProviderModelTarget[];retry_attempt_id?:number;check_pair_order?:boolean;pair_mode?:"full"|"balanced";estimated_budget_inr?:number;evidence_only?:boolean;score_supported_factors?:boolean})=>client.post<{id:number;run_id:number|null;scoring_version?:number}>(base+"/revisions/"+revision+"/"+card+"/start",data,{timeoutMs:card==="rebalance"?190_000:65_000}),
@@ -72,7 +75,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     repairPairs:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-pair-evidence",{},{timeoutMs:110_000}),
     recover:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/recover",{},{timeoutMs:190_000}),
     result:(id:number)=>client.get<CardResult>(base+"/attempts/"+id,{timeoutMs:22_000}),
-    final:(id:number)=>client.get<CardFinal>(base+"/finals/"+id),
+    final:(id:number)=>client.get<CardFinal>(base+"/finals/"+id,SCORECARD_READ_OPTIONS),
     compare:(revision:number,sequence:number,attempts:Partial<Record<CardKey,number>>,config:CardPolicy,previous:ScoreMatrixFormulaConfig)=>client.post<{comparison:Record<string,unknown>[]}>(base+"/revisions/"+revision+"/final",{sequence,attempts,...config,compare_with:previous}),
     finalize:(revision:number,sequence:number,attempts:Partial<Record<CardKey,number>>,config:CardPolicy,includeRecoveries=false,pendingCards?:string[])=>client.post<CardFinal>(base+"/revisions/"+revision+"/final",{sequence,attempts,...config,include_recoveries:includeRecoveries,...(pendingCards ? {redistribute_unavailable:true,pending_cards:pendingCards} : {})}),
   };

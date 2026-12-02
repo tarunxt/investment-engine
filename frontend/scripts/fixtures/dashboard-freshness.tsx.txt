@@ -34,7 +34,7 @@ window.fetch = async input => {
 window.savedPrefs={};
 window.readDashboard=async url=>{
   if(url.endsWith("/preferences"))return window.savedPrefs;
-  if(url.endsWith("/latest-final")){
+  if(url.endsWith("/scorecards/india/latest-final") || url.endsWith("/scorecards/indmoney_us/latest-final")){
     const final = {id: 1, revision_id: 1, snapshot_id: 1, snapshot_at: stamp};
     return scenario === "malformed-basket" && url.includes("/scorecards/india/") ? final : {...final, rows: []};
   }

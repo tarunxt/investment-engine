@@ -25,14 +25,17 @@ const fixture = await readFile(
 const mocks = {
   "@/hooks/useAuth": 'export const useAuth = () => ({user:{id:9001, role:"admin"}})',
   "@/hooks/useRebalanceCostQuote": 'export const fetchReferenceQuote = async () => ({rate:82,date:"2026-01-01",source:"Test reference"})',
-  "@/services/api": `export class APIError extends Error{};
+  "@/services/api": `export class APIError extends Error {}
     export const apiService = {
-      get: u => window.readDashboard(u),
-      put: async (u, p) => { window.savedPrefs[p.field] = p.value; return {saved:true}; },
+      get: url => window.readDashboard(url),
+      put: async (url, preference) => {
+        window.savedPrefs[preference.field] = preference.value;
+        return {saved:true};
+      },
       zerodhaPortfolioOverview: () => window.readSource("zerodha"),
       indmoneyUsPortfolioOverview: () => window.readSource("indmoney"),
-      getAutoRebalanceHistory: async () => ({items: []}),
-      indmoneyVerifiedListings: async () => ({listings: []}),
+      getAutoRebalanceHistory: async () => ({items:[]}),
+      indmoneyVerifiedListings: async () => ({listings:[],reason:null}),
       indmoneyUsPortfolioSnapshot: async () => (await window.readSource("indmoney")).latest,
     };`,
   "next/dynamic":

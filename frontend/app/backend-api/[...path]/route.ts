@@ -263,6 +263,8 @@ function getResearchHistoryReadScope(method: string, path: string) {
   // Full stored run details and model cost estimates read historical model
   // output. Keep their deadline and circuit separate from wallet/broker reads.
   if (path === "runs" || path === "runs/auto-rebalance-history") return "runs/history";
+  if (/^runs\/auto-rebalance-history\/(india|indmoney_us)\/[0-9]+(?:\/score-verification)?$/.test(path)) return "runs/workflow-detail";
+  if (/^indmoney-us\/portfolio\/[0-9]+$/.test(path)) return "indmoney-us/portfolio-snapshot";
   if (/^runs\/[0-9]+$/.test(path)) return "runs/detail";
   if (path === "providers") return "providers";
   return undefined;

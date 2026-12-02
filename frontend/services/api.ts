@@ -1152,7 +1152,9 @@ class apiServiceClass implements IApiService {
     return this.get<
       | { verified: true; record: Record<string, unknown>; replayed: boolean; evidence: Record<string, { job_id: number; threat_reason?: string | null; comparisons: number | null; pairwise: number | null; stock_threat: number | null }> }
       | { verified: false; reason: string }
-    >(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/score-verification");
+    >(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/score-verification", {
+      timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
+    });
   }
 
   getAutoRebalanceHistoryDetail(
@@ -1161,6 +1163,7 @@ class apiServiceClass implements IApiService {
   ): Promise<AutoRebalanceHistoryDetailResponse> {
     return this.get<AutoRebalanceHistoryDetailResponse>(
       URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence),
+      { timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS },
     );
   }
 
@@ -1545,7 +1548,9 @@ class apiServiceClass implements IApiService {
   }
 
   indmoneyUsPortfolioSnapshot(snapshotId: number): Promise<IndMoneyUsPortfolioSnapshotDetail> {
-    return this.get<IndMoneyUsPortfolioSnapshotDetail>(URLs.indmoneyUs.portfolioSnapshot(snapshotId)).then(recoverIndmoneyWallet);
+    return this.get<IndMoneyUsPortfolioSnapshotDetail>(URLs.indmoneyUs.portfolioSnapshot(snapshotId), {
+      timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
+    }).then(recoverIndmoneyWallet);
   }
 
   indmoneyUsCreatePortfolioSnapshot(

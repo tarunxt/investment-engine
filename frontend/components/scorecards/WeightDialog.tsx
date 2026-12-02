@@ -73,7 +73,7 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
       {complete && <p role="status" className={styles.notice}><CheckCircle2 className="mr-2 inline text-emerald-700" size={18}/>{receipt?.message}</p>}
     </>}>
     {row?.score_details && <section aria-label="Evidence-adjusted score" className="overflow-x-auto">
-      <p className={styles.label}>{row.status} · {format(row.available_weight)}% evidence coverage</p>
+      <p className={styles.label}>{row.status} · {format(row.available_weight)}% effective score weight</p>
       <p className={styles.value}>{format(row.final)} <small>/ 100</small></p><p>{row.investor_profile ?? "Custom weights"} · {row.formula_version}</p>
       <table className="my-3 w-full text-left text-sm"><thead><tr>{["Scorecard","Raw","Used","Assigned %","Evidence %","Effective %","Points"].map(h=><th key={h} className="pr-2">{h}</th>)}</tr></thead>
         <tbody>{Object.entries(row.score_details).map(([id,d])=><tr key={id}><th className="py-2 pr-2">{board ? cardLabel(board,id) : id}<small className="block font-normal">{d.reason}</small></th>
