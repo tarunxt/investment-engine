@@ -47,14 +47,17 @@ def merge_sources(previous, current):
         if key not in current["packets"]:
             continue
         packet=current["packets"][key]
-        if old.get("verified_listing", key) != packet.get("verified_listing", key) or old.get("market") != packet.get("market"):
+        if (packet.get("identity_conflict") or old.get("verified_listing", key) != packet.get("verified_listing", key)
+                or old.get("market") != packet.get("market")):
             continue
         old_instrument, instrument = old.get("instrument_id"), packet.get("instrument_id")
         if old_instrument and instrument and old_instrument != instrument:
             continue
+        old_price = (old.get("price_evidence") or {}).get("price", old.get("price"))
+        current_price = (packet.get("price_evidence") or {}).get("price", packet.get("price"))
         same_close = (bool(instrument) and old_instrument == instrument and bool(packet.get("last_session"))
                       and old.get("last_session") == packet["last_session"]
-                      and (packet.get("price") is None or old.get("price") == packet["price"]))
+                      and (current_price is None or old_price == current_price))
         blocked_history = set(packet.get("blocked_history_factors", ()))
         for factor, ids in old["allowed"].items():
             if not ids or packet["allowed"].get(factor):
@@ -86,6 +89,13 @@ def merge_sources(previous, current):
                 if factor.startswith("technical-") and "history_sessions" in packet:
                     packet["history_sessions"][factor]=packet["refs"][saved[0]].get("sessions",0)
                 packet.setdefault("carried_sources", {})[factor] = saved
+        if same_close and not packet.get("blocked_close") and not packet.get("price_evidence"):
+            receipt = old.get("price_evidence")
+            if (old_cutoff == cutoff and receipt and receipt.get("listing") == key
+                    and receipt.get("session") == packet["last_session"]
+                    and receipt.get("instrument_id") == instrument
+                    and (stamp := aware_timestamp(receipt.get("as_of"))) is not None and stamp <= cutoff):
+                packet["price_evidence"] = receipt
         if same_close and packet.get("price") is None:
             packet["price"] = next((doc["close"] for doc in packet["refs"].values()
                                     if doc.get("kind") == "history" and doc.get("close") is not None), None)
@@ -137,6 +147,18 @@ async def _collect_packet(db, rev, owner, username, previous, refresh):
         if ready:
             return ready
     history=await latest_history(db,revision_id)
+    if manifest.get("market") == "us":
+        if previous and previous.get("as_of") == manifest["as_of"] and previous.get("listings"):
+            saved = previous["listings"]
+            current = (history or {}).get("listings", {})
+            # The US collector verifies frozen security identity, session, and basis for each saved row.
+            history = {**(history or {}), "listings": {key: [*saved.get(key, []), *current.get(key, [])]
+                       for key in saved.keys() | current.keys()}}
+    elif manifest.get("owner_id") == owner:
+        from .technical_history import prior_bars
+        earlier = await prior_bars(db, manifest, [stock["listing"] for stock in manifest["stocks"]])
+        if earlier:
+            history = {**(history or {}), "prior_bars": earlier}
     await db.commit()
     started = monotonic()
     research=await collect(manifest,username,history,refresh=refresh)

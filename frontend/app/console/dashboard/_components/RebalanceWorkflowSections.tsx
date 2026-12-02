@@ -7725,7 +7725,7 @@ ${zerodhaExecutionMode === "direct_market"
               checkpoint.snapshot = {captured_at:snapshot.captured_at, holdings_count:snapshot.holdings_count};
               saveIndiaCheckpoint(checkpoint);
             }
-            revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at,
+            revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at, strategy:"og",
               ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}),
               ...(broker === "india" || assignedScreens.length ? {workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id} : {}), swing_job_ids:selectedIds})).id;
             if (checkpoint) { checkpoint.publishedRevision = revision; saveIndiaCheckpoint(checkpoint); }
@@ -7844,6 +7844,7 @@ ${zerodhaExecutionMode === "direct_market"
                 return saved;
               };
               let queued=await retryWorkflowRead(() => api.start(source.id,card,{sequence, request_key:"workflow-"+sequence,targets:targets[card] ?? [],
+                ...(card === "rebalance" && (!source.manifest.strategy || source.manifest.strategy === "og") ? {strategy:"og" as const} : {}),
                 ...(card === "technical" ? {technical_mode:"auto" as const} : {}),
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
                 ...(pairwise ? { pair_mode: "balanced", ...(pairBudget !== undefined ? { estimated_budget_inr: pairBudget } : {}) } : {})}),

@@ -50,3 +50,15 @@ def compact_model_packet(envelope, repair=None):
             row["repair_context"] = packet["repair_context"]
         listings[key] = row
     return {"as_of": envelope["as_of"], "context": context, "listings": listings}
+
+
+def lean_evidence_packet(packet):
+    """The reusable thesis sees public cited evidence and no position data."""
+    sources = packet.get("refs", {})
+    refs = [key for key in (packet.get("allowed", {}).get("cruxx") or ())
+            if key in sources and sources[key].get("kind") in ("results", "exchange_notice")]
+    return {
+        "last_session": packet.get("last_session"),
+        "allowed": {"cruxx": refs},
+        "refs": {key: _fact(sources[key]) for key in refs},
+    }

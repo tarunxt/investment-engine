@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 import httpx
 from redis.exceptions import RedisError
 
+from app.domains.zerodha.upstox_quote_guard import retry_after_seconds
 from .research import INDIA, download
 
 
@@ -26,8 +27,16 @@ def published(value):
 
 
 def recent(rows, cutoff):
-    return [r for r in rows if cutoff-timedelta(days=185) <= datetime.fromisoformat(r["as_of"]) <= cutoff
-            and datetime.fromisoformat((r.get("comparison_source") or r)["as_of"]) <= cutoff]
+    valid = []
+    for row in rows:
+        try:
+            stamp = datetime.fromisoformat(row["as_of"])
+            comparison = datetime.fromisoformat((row.get("comparison_source") or row)["as_of"])
+            if cutoff - timedelta(days=185) <= stamp <= cutoff and comparison <= cutoff:
+                valid.append(row)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return valid
 
 
 def comparable(facts):
@@ -103,14 +112,13 @@ async def bse_filings(client, code, isin, cutoff):
     return docs
 
 
-async def issuer_results(client, cache, isin, nse, bse, cutoff):
+async def archived_results(cache, isin, nse, cutoff):
     from .filing_archive import lookup
-    from .rebalance_evidence import filings
     key = f"rebalance:filings:v2:{isin or nse}:{cutoff.date()}"
-    docs, reasons = [], []
+    docs = []
     archive = "rebalance:filing-history:"+str(isin or nse)
     saved=None
-    if cache:
+    if cache is not None and (isin or nse):
         try:
             saved=await cache.get(key)
             if not saved:
@@ -119,21 +127,59 @@ async def issuer_results(client, cache, isin, nse, bse, cutoff):
                     docs=recent(json.loads(prior),cutoff)
             if saved:
                 docs=recent(json.loads(saved),cutoff)
-        except (RedisError,ValueError):
+        except (RedisError, ValueError, TypeError, OSError):
             pass
-    archived = await lookup(cache, isin, cutoff)
+    archived = recent(await lookup(cache, isin, cutoff), cutoff)
     docs.extend(archived)
     # A fresh authoritative archive record can serve the initial scorer directly.
     # Older archived filings remain available while live discovery looks for updates.
     fresh_archive = any(cutoff - timedelta(hours=6) <= datetime.fromisoformat(doc["as_of"])
                         for doc in archived)
-    for source, identifier, fetch in (("NSE",nse,lambda:filings(client,nse,cutoff)),
+    return rank_results(docs, cutoff), bool(saved or fresh_archive), key, archive
+
+
+def rank_results(docs, cutoff):
+    distinct = {}
+    for doc in recent(docs, cutoff):
+        try:
+            if isinstance(doc.get("url"), str) and isinstance(doc.get("facts"), list):
+                distinct[doc["url"]] = (comparable(doc["facts"]), doc["as_of"], doc)
+        except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+            continue
+    ranked = sorted(distinct.values(), key=lambda entry: entry[:2], reverse=True)[:3]
+    return period_documents([doc for _, _, doc in ranked])
+
+
+async def cooldown(cache, key, ttl=None):
+    if cache is None or key is None:
+        return False
+    try:
+        if ttl is not None:
+            await cache.set(key, "1", ex=ttl, nx=True)
+            return False
+        return bool(await cache.get(key))
+    except (RedisError, OSError):
+        return False
+
+
+async def issuer_results(client, cache, isin, nse, bse, cutoff, *, archive_state=None):
+    from .rebalance_evidence import filings
+    docs, archive_fresh, key, archive = (archive_state if archive_state is not None else
+                                        await archived_results(cache, isin, nse, cutoff))
+    docs, reasons = list(docs), []
+    for source, identifier, fetch in (("NSE",nse,lambda:filings(client,nse,cutoff,isin=isin)),
                                        ("BSE",bse,lambda:bse_filings(client,bse,isin,cutoff))):
         docs=period_documents(docs)
-        if (source=="BSE" or saved or fresh_archive) and any(comparable(d["facts"]) for d in docs):
+        if (source=="BSE" or archive_fresh) and any(comparable(d["facts"]) for d in docs):
             break
         if not identifier:
             reasons.append(source+" issuer identifier unavailable")
+            continue
+        provider_pause = f"rebalance:filing-pause:v1:{source}:429"
+        issuer_pause = (f"rebalance:filing-pause:v1:{source}:{isin}:{cutoff.astimezone(INDIA).date()}"
+                        if isin and re.fullmatch(r"IN[A-Z0-9]{10}", isin) else None)
+        if await cooldown(cache, provider_pause) or await cooldown(cache, issuer_pause):
+            reasons.append(source + " filing source is cooling down after a transient failure")
             continue
         try:
             records=await asyncio.wait_for(fetch(),timeout=10)
@@ -141,13 +187,18 @@ async def issuer_results(client, cache, isin, nse, bse, cutoff):
             if not records:
                 reasons.append(source+" returned no dated readable financial results")
         except httpx.HTTPStatusError as exc:
-            reasons.append(f"{source} HTTP {exc.response.status_code}")
+            status = exc.response.status_code
+            reasons.append(f"{source} HTTP {status}")
+            if status == 429:
+                await cooldown(cache, provider_pause, min(180, retry_after_seconds(exc.response.headers.get("Retry-After"))))
+            elif status >= 500:
+                await cooldown(cache, issuer_pause, 90)
         except (httpx.TimeoutException, TimeoutError):
             reasons.append(source+" filing request timed out")
+            await cooldown(cache, issuer_pause, 90)
         except (ValueError,TypeError,KeyError,ElementTree.ParseError,httpx.HTTPError,OSError) as exc:
             reasons.append(f"{source} filing unavailable ({type(exc).__name__})")
-    docs=sorted({d["url"]:d for d in recent(docs,cutoff)}.values(),key=lambda d:(comparable(d["facts"]),d["as_of"]),reverse=True)[:3]
-    docs=period_documents(docs)
+    docs=rank_results(docs, cutoff)
     if docs and cache:
         try:
             await cache.set(key,json.dumps(docs),ex=21600)

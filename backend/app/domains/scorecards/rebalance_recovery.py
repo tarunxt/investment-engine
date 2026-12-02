@@ -4,6 +4,9 @@ from .rebalance_output import BUY, FACTORS, PLAN_FIELDS, R_WEIGHTS, favorable, q
 
 
 def gaps(result):
+    if result.get("rubric_version"):
+        return {row["listing"]: ["cruxx"] for row in result["rows"]
+                if row.get("signed_terms", {}).get("cruxx") is None}
     missing={}
     for row in result["rows"]:
         terms=row.get("signed_terms",{})
@@ -83,9 +86,30 @@ def _valid_sizing_row(view, action, market):
     return action == "Hold" and change == 0
 
 
+def _candidate_thesis_repair(original, repair, requested):
+    if not original or not repair or "cruxx" not in requested:
+        return original
+    if original.get("rubric_version") != repair.get("rubric_version"):
+        return original
+    original_factors = original.get("factor_sources", {})
+    repaired_factors = repair.get("factor_sources", {})
+    if "cruxx" in original_factors or "cruxx" not in repaired_factors:
+        return original
+    # A model repair may fill only the thesis. Preserve measured facts that
+    # already explain a persisted score and route source changes separately.
+    compatible = all(repaired_factors.get(factor) == component for factor, component in original_factors.items())
+    return repair if compatible else original
+
+
 def combine(parent, child, requested, *, market="india"):
-    rows=[]
     repairs={r["listing"]:r for r in child["rows"]}
+    if parent.get("rubric_version"):
+        rows = [_candidate_thesis_repair(original, repairs.get(original["listing"]), requested.get(original["listing"], ()))
+                for original in parent["rows"]]
+        return {**child, "rows": rows, "rubric_version": parent["rubric_version"],
+                "repaired_from": parent["id"], "requested_fields": requested,
+                "model_tables": [*parent.get("model_tables", []), *child.get("model_tables", [])]}
+    rows=[]
     for original in parent["rows"]:
         key=original["listing"]
         fields=requested.get(key,[])
@@ -117,6 +141,8 @@ def combine(parent, child, requested, *, market="india"):
                 row["trade_gaps"]=repair.get("trade_gaps") or {"repair":["Action plan unavailable"]}
         if not row.get("sizing_rows") and any(row.get("trade_gaps",{}).values()) and row["coverage"]=="Complete":
             row["coverage"]="Partial"
+        if "rubric_shadow" in original:
+            row["rubric_shadow"] = _candidate_thesis_repair(original["rubric_shadow"], repair.get("rubric_shadow"), fields)
         rows.append(row)
     return {**child,"rows":rows,"repaired_from":parent["id"],"requested_fields":requested,
             "model_tables":[*parent.get("model_tables",[]),*({**t,"requested_fields":requested} for t in child["model_tables"])]}

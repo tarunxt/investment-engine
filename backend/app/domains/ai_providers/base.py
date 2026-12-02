@@ -36,6 +36,10 @@ class AIProviderResponse:
     finish_reason: str | None = None
     provider_model: str | None = None
     request_id: str | None = None
+    cache_hit_tokens: int | None = None
+    cache_miss_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    billing_source: str | None = None
 
 
 def is_rebalance_records_prompt(prompt: str) -> bool:

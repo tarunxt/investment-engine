@@ -5,6 +5,7 @@ from dataclasses import replace
 from app.domains.api_usage.recorder import provider_usage_phase
 from . import rebalance_output as contract
 from .rebalance_prompt_input import compact_model_packet
+from . import rebalance_lean
 
 
 def execute(provider, model, prompt, batch, save, previous=None):
@@ -17,6 +18,9 @@ def execute(provider, model, prompt, batch, save, previous=None):
     if market == "us":
         listings = {key: {**packet, "market": "us"} for key, packet in listings.items()}
     saved=previous or {}
+    if batch.get("rebalance_route") == rebalance_lean.LEAN_ROUTE:
+        return rebalance_lean.execute(provider, model, {**envelope, "listings": listings}, batch,
+                                      save, saved, market=market)
     rows=dict(saved.get("rows",{}))
     receipts=list(saved.get("calls",[]))
     first_rows=dict(saved.get("first_rows",{}))

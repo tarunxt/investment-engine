@@ -13,7 +13,12 @@ from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
 from app.domains.api_usage.recorder import record_provider_usage_call
 from app.domains.ai_providers.deepseek_billing import reported_cost_usd, tariff_rates
-from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
+from app.domains.ai_providers.scorecard_output_limits import (
+    REBALANCE_LEAN_OUTPUT_TOKENS,
+    REBALANCE_LEAN_TIMEOUT_SECONDS,
+    lean_rebalance_prompt,
+    technical_record_output_limit,
+)
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
@@ -309,12 +314,17 @@ class DeepSeekProvider(BaseAIProvider):
         # complete prefixes after truncation, and owns its bounded row repair.
         # Provider-side rewriting or automatic transport retries would spend
         # outside that retry budget and can overwrite valid lines.
-        client = self.client.with_options(max_retries=0)
-        non_thinking = technical_limit is not None or (
+        lean = lean_rebalance_prompt(prompt) and model in {"deepseek-v4-flash", "deepseek-v4-pro"}
+        client_options = {"max_retries": 0}
+        if lean:
+            client_options["timeout"] = REBALANCE_LEAN_TIMEOUT_SECONDS
+        client = self.client.with_options(**client_options)
+        non_thinking = lean or technical_limit is not None or (
             settings.rebalance_deepseek_non_thinking and model == "deepseek-v4-flash"
         )
         options = {"extra_body": {"thinking": {"type": "disabled"}}} if non_thinking else {}
-        limit = technical_limit or (_REBALANCE_MAX_COMPLETION_TOKENS if non_thinking else _REBALANCE_MAX_THINKING_TOKENS)
+        rebalance_limit = _REBALANCE_MAX_COMPLETION_TOKENS if non_thinking else _REBALANCE_MAX_THINKING_TOKENS
+        limit = technical_limit or (REBALANCE_LEAN_OUTPUT_TOKENS if lean else rebalance_limit)
         response = metered_call(
             client.chat.completions.create,
             provider=self.provider_name,
@@ -330,7 +340,8 @@ class DeepSeekProvider(BaseAIProvider):
             max_tokens=limit,
             **options,
         )
-        token_usage = self._token_usage_from_response_usage(getattr(response, "usage", None))
+        usage = getattr(response, "usage", None)
+        token_usage = self._token_usage_from_response_usage(usage)
         cost = self._record_response_usage(response, model, token_usage)
         choice = response.choices[0] if response.choices else None
         return AIProviderResponse(
@@ -342,7 +353,11 @@ class DeepSeekProvider(BaseAIProvider):
             model=model,
             finish_reason=getattr(choice, "finish_reason", None),
             provider_model=getattr(response, "model", None),
-            request_id=getattr(response, "_request_id", None),
+            request_id=getattr(response, "_request_id", None) or getattr(response, "id", None),
+            cache_hit_tokens=token_usage["cache_hit_tokens"],
+            cache_miss_tokens=token_usage["cache_miss_tokens"],
+            reasoning_tokens=self._usage_int(getattr(usage, "completion_tokens_details", None), "reasoning_tokens"),
+            billing_source="provider_reported" if reported_cost_usd(usage) is not None else "catalog_estimate",
         )
 
     def generate(self, *, prompt: str, model: str,

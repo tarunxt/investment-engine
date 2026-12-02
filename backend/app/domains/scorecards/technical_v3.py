@@ -7,6 +7,8 @@ from statistics import mean, median
 
 WEIGHTS = {"Trend": .25, "Momentum": .20, "Relative strength": .20, "Volume": .15, "Setup": .20}
 BENCHMARK = "NSE:NIFTYBEES"
+VERIFIED_CLOSE_BASES = {"india": frozenset({"venue-raw"}),
+                        "us": frozenset({"nasdaq-continuous", "provider-split-adjusted"})}
 
 
 def display(value):

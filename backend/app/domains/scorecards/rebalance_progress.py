@@ -8,6 +8,14 @@ from .universe import digest
 TERMINAL_JOBS = {"partial", "completed", "failed", "cancelled"}
 
 
+def project_records(manifest, jobs, research, roadmap):
+    if not roadmap:
+        return rebalance_output.project(manifest, jobs)
+    rubric_input = {**manifest, "research_horizon_weeks": roadmap["horizon_weeks"]} if "horizon_weeks" in roadmap else manifest
+    result = rebalance_output.project(rubric_input, jobs, rubric_mode=roadmap["mode"], research=research)
+    return {**result, "rebalance_policy": roadmap}
+
+
 async def project(db, attempt, revision, jobs, base, *, owner, portfolio):
     settings = attempt.data["settings"]
     research = jobs[-1][-1] if jobs else None
@@ -15,8 +23,13 @@ async def project(db, attempt, revision, jobs, base, *, owner, portfolio):
         packet = await storage.lookup(db, owner, portfolio, "packet", settings["packet_id"])
         if packet and packet.data["revision_id"] == revision.id:
             research = packet.data.get("research")
-    result = rebalance_output.project(revision.manifest, jobs)
+    roadmap = settings.get("rebalance_policy")
     processing = base["completed"] < base["jobs"] or not jobs
+    # The incumbent doesn't need to recompute its shadow on every polling tick.
+    result = project_records(revision.manifest, jobs, research,
+                             None if processing and roadmap and roadmap["mode"] == "shadow" else roadmap)
+    if roadmap:
+        result["rebalance_policy"] = roadmap
     if processing:
         terminal_ids = {job.id for job, *_ in jobs if job.status in TERMINAL_JOBS}
         result["errors"] = [error for error in result["errors"] if error.get("job_id") in terminal_ids]
@@ -27,6 +40,8 @@ async def project(db, attempt, revision, jobs, base, *, owner, portfolio):
         if parent and parent.data["revision_id"] == revision.id and parent.data.get("card") == "rebalance" and parent.result_json:
             result = combine(parent.result_json, result, settings["repair_fields"],
                              market=revision.manifest.get("market", "india"))
+            if roadmap:
+                result["rebalance_policy"] = roadmap
     scored = sum(row["score"] is not None for row in result["rows"])
     if processing:
         status = "processing"

@@ -54,7 +54,9 @@ def replay(result):
     if result.get("card")!="rebalance" or not isinstance(result.get("rows"),list):
         return result
     jobs=[audit_job(t) for t in result.get("model_tables",[]) if isinstance(t.get("rows"),list)]
-    return {**result,"rebalance_audit":{"weights":R_WEIGHTS,"coverage":coverage_counts(result["rows"]),
+    policy = result.get("rebalance_policy") or {}
+    weights = (result.get("rubric_weights") or R_WEIGHTS) if policy.get("mode") == "candidate" else R_WEIGHTS
+    return {**result,"rebalance_audit":{"weights":weights,"coverage":coverage_counts(result["rows"]),
             "jobs":jobs,"actions":dict(Counter(r.get("action") or "Unavailable" for r in result["rows"]))}}
 
 
