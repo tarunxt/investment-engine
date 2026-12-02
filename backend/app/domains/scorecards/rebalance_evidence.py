@@ -6,7 +6,7 @@ import math
 import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -16,7 +16,7 @@ from .pair_evidence import news as collect_news
 from .research import download
 from .technical_sources import collect as collect_history
 from .technical_v3 import normalise
-from .rebalance_filings import comparable, issuer_results, published, statement
+from .rebalance_filings import archived_results, comparable, issuer_results, published, statement
 from .rebalance_identity import aliases
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import technical_instruments
@@ -28,6 +28,8 @@ FACT_TAGS = {"RevenueFromOperations", "ProfitLossForPeriod", "ProfitLossFromCont
              "BasicEarningsLossPerShareFromContinuingOperations", "TotalIncome", "IncomeFromOperations"}
 logger = logging.getLogger(__name__)
 SOURCE_ERRORS = (OSError, httpx.HTTPError, RedisError, RuntimeError, ValueError, TypeError, KeyError, ElementTree.ParseError)
+PRICE_BASES = {"india": {"venue-raw"}, "us": {"nasdaq-continuous", "provider-split-adjusted"}}
+FILING_DEADLINE_SECONDS = 45
 
 
 def result_facts(xml):
@@ -53,7 +55,7 @@ def result_facts(xml):
     return [{"period": p, "values": facts[p]} for p in sorted(facts, key=lambda p:(p[1],p[0]), reverse=True)[:6]]
 
 
-async def filings(client, symbol, cutoff):
+async def filings(client, symbol, cutoff, *, isin=None):
     url = RESULTS+"?"+urlencode({"index":"equities","symbol":symbol,"type":"Integrated Filing- Financials",
                                "period_ended":"all","page":1,"size":20,
                                "from_date":(cutoff-timedelta(days=185)).strftime("%d-%m-%Y"),"to_date":cutoff.strftime("%d-%m-%Y")})
@@ -61,6 +63,8 @@ async def filings(client, symbol, cutoff):
     candidates = []
     for row in data.get("data",[]) if isinstance(data,dict) else []:
         if not isinstance(row, dict) or str(row.get("symbol", "")).upper() != symbol:
+            continue
+        if isin and (row.get("isin") or isin) != isin:
             continue
         link = str(row.get("xbrl") or "")
         if not re.fullmatch(r"https://(?:nsearchives|archives)\.nseindia\.com/[A-Za-z0-9_./%+()-]+\.xml", link, re.I):
@@ -91,7 +95,8 @@ def daily_bars_before(records, cutoff, calendar, recovery_as_of=None):
     late_close = False
     last_session = max(calendar, default=None)
     for item in records:
-        if not isinstance(item, dict) or item.get("kind") != "daily_bar" or not item.get("url"):
+        if (not isinstance(item, dict) or item.get("kind") != "daily_bar"
+                or not isinstance(item.get("url"), str) or not item["url"]):
             continue
         stamp = aware_timestamp(item.get("as_of"))
         if stamp is None or stamp > cutoff:
@@ -103,7 +108,7 @@ def daily_bars_before(records, cutoff, calendar, recovery_as_of=None):
             availability = item.get("published_at") or item.get("received_at")
             if availability is not None:
                 observed = aware_timestamp(availability)
-                if observed is None or observed > (recovery_as_of or cutoff):
+                if observed is None or observed < stamp or observed > (recovery_as_of or cutoff):
                     late_close = True
                     continue
                 if observed > cutoff:
@@ -112,14 +117,40 @@ def daily_bars_before(records, cutoff, calendar, recovery_as_of=None):
     return rows, late_close
 
 
+def close_receipt(key, market, instrument, day, candidates, as_of):
+    if not instrument or not day:
+        return None, False
+    rows = [row for by_day, _ in candidates for row in by_day.get(day, [])]
+    values, faults = normalise(rows, [day], [], as_of)
+    if day in faults or len({str(row.get("basis")) for row in rows}) > 1:
+        return None, True
+    for row in sorted(rows, key=lambda item: (bool(item.get("recovered_close")), item["url"])):
+        url = row["url"]
+        try:
+            source = urlsplit(url)
+            trusted_url = source.scheme == "https" and source.hostname and not source.username and not source.password
+        except (TypeError, ValueError):
+            continue
+        basis = row.get("basis")
+        availability = row.get("published_at") or row.get("received_at")
+        if trusted_url and isinstance(basis, str) and basis in PRICE_BASES[market] and day in values and availability:
+            return {"kind": "verified-close", "listing": key, "instrument_id": instrument, "market": market,
+                    "currency": "USD" if market == "us" else "INR", "as_of": row["as_of"], "session": day,
+                    "source_url": url, "adjustment_basis": basis, "price": values[day][3],
+                    "observed_at": availability,
+                    "vintage": "later_recovery" if row.get("recovered_close") else "point_in_time"}, False
+    return None, False
+
+
 def build(stocks, history, news, long_history, reports, as_of, diagnostics=None, *, recovery_as_of=None):
     packets = {}
     cutoff = datetime.fromisoformat(as_of)
     issuer_reports = defaultdict(list)
     for stock in stocks:
         key = stock["listing"]
-        isin = history.get("technical",{}).get(key,{}).get("sources",{}).get("stock",{}).get("instrument")
-        if isin and re.fullmatch(r"IN[A-Z0-9]{10}",isin):
+        isin = ((diagnostics or {}).get(key, {}).get("instrument_id") or
+                history.get("technical",{}).get(key,{}).get("sources",{}).get("stock",{}).get("instrument"))
+        if isin and stock.get("isin") in (None, "", isin) and re.fullmatch(r"IN[A-Z0-9]{10}",isin):
             issuer_reports[isin].extend(reports.get(key,[]))
     for stock in stocks:
         key = stock["listing"]
@@ -131,12 +162,26 @@ def build(stocks, history, news, long_history, reports, as_of, diagnostics=None,
         diag = (diagnostics or {}).get(key,{})
         calendar = history.get("calendars",{}).get(stock["exchange"],{})
         last_session = max(calendar, default=None)
+        market = "india" if stock["exchange"] in ("NSE", "BSE") else "us"
+        instrument = src.get("instrument") or diag.get("instrument_id")
+        identity_conflict = bool(instrument and stock.get("isin") and stock["isin"] != instrument)
+        if identity_conflict:
+            instrument = None
         base = history.get("listings",{}).get(key,[]) or news.get("listings",{}).get(key,[])
-        candidates = [daily_bars_before(rows, cutoff, calendar, recovery_as_of)
+        def matches(row):
+            return (isinstance(row, dict) and row.get("listing", key) == key
+                    and (market != "india" or row.get("isin", instrument) == instrument)
+                    and (market != "us" or row.get("security_identity", instrument) == instrument))
+        candidates = [daily_bars_before(filter(matches, rows), cutoff, calendar, recovery_as_of)
                       for rows in (base, long_history.get(key, []))]
+        receipt, close_blocked = close_receipt(key, market, instrument, last_session, candidates, as_of)
         for factor, count in HORIZONS.items():
             day_counts[factor] = 0
             reasons[factor] = "No verified venue calendar" if not calendar else f"Fewer than {count} sessions"
+            if close_blocked:
+                reasons[factor] = "Conflicting daily observations"
+                blocked_history.add(factor)
+                continue
             for by_day, late_close in candidates:
                 days = sorted(by_day)[-count:]
                 day_counts[factor]=max(day_counts[factor],len(days))
@@ -146,7 +191,7 @@ def build(stocks, history, news, long_history, reports, as_of, diagnostics=None,
                     reasons[factor] = "Latest completed venue session evidence was unavailable at the decision cutoff"
                 if len(days)<count or days[-1]!=last_session:
                     continue
-                if diagnostics is not None and (not src.get("instrument") or not src.get("action_url")):
+                if diagnostics is not None and (not instrument or not src.get("action_url")):
                     reasons[factor] = "Instrument identity or corporate-action ledger unavailable"
                     continue
                 checked = [{**item, "basis": item.get("basis", "unverified-provider")}
@@ -172,7 +217,7 @@ def build(stocks, history, news, long_history, reports, as_of, diagnostics=None,
                 if last.get("recovered_close") and last.get("received_at"):
                     refs[factor]["close_recovered_at"] = last["received_at"]
                 break
-        docs = reports.get(key,[]) or issuer_reports.get(src.get("instrument"),[])
+        docs = (reports.get(key,[]) or issuer_reports.get(instrument,[])) if market == "us" or instrument else []
         for i,item in enumerate(docs[:2]):
             refs[f"filing{i+1}"] = item
         news_items = [item for item in news.get("listings",{}).get(key,[])
@@ -207,7 +252,8 @@ def build(stocks, history, news, long_history, reports, as_of, diagnostics=None,
         packets[key] = {"units":stock["units"],"settled":stock.get("settled"),"price":price,"last_session":last_session,
                         "refs":refs,"allowed":allowed,"history_sessions":day_counts,
                         "source_gaps":{k:v for k,v in reasons.items() if not allowed.get(k)},
-                        "verified_listing":diag.get("verified_listing",key),"instrument_id":src.get("instrument"),
+                        "verified_listing":diag.get("verified_listing",key),"instrument_id":instrument,
+                        "price_evidence":receipt,"blocked_close":close_blocked,"identity_conflict":identity_conflict,
                         "blocked_history_factors":sorted(blocked_history - refs.keys())}
     return packets
 
@@ -247,38 +293,67 @@ async def collect(manifest, username, cached_history=None, *, refresh=False):
                     by_isin[meta["isin"]][k[:3]].add(k)
             async def get_reports():
                 sem=asyncio.Semaphore(6)
-                issuers={}
+                archive_sem = asyncio.Semaphore(16)
+                issuers, saved = {}, {}
                 for k in listing_stocks:
                     isin=master.get(k,{}).get("isin")
+                    if not isin or listing_stocks[k].get("isin") not in (None, "", isin):
+                        continue
                     group=by_isin.get(isin,{})
                     nse=sorted(group.get("NSE",[]))
                     bse=sorted({master[b].get("exchange_token") for b in group.get("BSE",[]) if master[b].get("exchange_token")})
-                    issuers[isin or k]=(isin,k.split(":",1)[1] if k.startswith("NSE:") else nse[0][4:] if len(nse)==1 else None,
-                                       bse[0] if len(bse)==1 else None)
+                    issuers[isin]=(isin,k.split(":",1)[1] if k.startswith("NSE:") else nse[0][4:] if len(nse)==1 else None,
+                                   bse[0] if len(bse)==1 else None)
                 async def fetch(key,info):
+                    async with archive_sem:
+                        archive = await archived_results(cache, info[0], info[1], cutoff)
+                    saved[key] = archive[0]
+                    if archive[1] and any(comparable(doc["facts"]) for doc in archive[0]):
+                        return archive[0], []
                     async with sem:
-                        result = await collect_source(issuer_results(client, cache, *info, cutoff),
-                                                      ([], ["Issuer filings unavailable"]), "issuer filings")
-                        return key, result
-                return dict(await asyncio.gather(*(fetch(k,v) for k,v in issuers.items())))
+                        return await collect_source(issuer_results(client, cache, *info, cutoff, archive_state=archive),
+                                                    (archive[0], ["Issuer filings unavailable"]), "issuer filings")
+                tasks = {k: asyncio.create_task(fetch(k,v)) for k,v in issuers.items()}
+                if not tasks:
+                    return {}
+                try:
+                    await asyncio.wait(tasks.values(), timeout=FILING_DEADLINE_SECONDS)
+                finally:
+                    for task in tasks.values():
+                        if not task.done():
+                            task.cancel()
+                    completed = await asyncio.gather(*tasks.values(), return_exceptions=True)
+                return {key: result if isinstance(result, tuple) else
+                        (saved.get(key, []), ["Issuer filing source exceeded the collection deadline"
+                                             if isinstance(result, asyncio.CancelledError) else "Issuer filings unavailable"])
+                        for key, result in zip(tasks, completed)}
             history, news, reports = await asyncio.gather(
-                collect_source(collect_history(history_manifest, username, previous=cached_history, sessions=210),
+                collect_source(collect_history(history_manifest, username, previous=cached_history, sessions=210,
+                                               recovery_as_of=datetime.now(timezone.utc) if refresh else None),
                                {"listings": {}, "calendars": {}, "notices": ["Historical prices unavailable"]}, "India history"),
                 collect_source(collect_news(history_manifest), {"notices": ["Exchange notices unavailable"]}, "exchange notices"),
                 get_reports(),
             )
             from .rebalance_close import recover_closes
-            await collect_source(recover_closes(client, cache, history_manifest, username, history, master, refresh=refresh),
-                                 None, "exchange close recovery")
+            await collect_source(asyncio.wait_for(
+                recover_closes(client, cache, history_manifest, username, history, master, refresh=refresh), timeout=18),
+                None, "exchange close recovery")
             diagnostics,filings_by_key={},{}
             for k in listing_stocks:
-                data,reasons=reports.get(master.get(k,{}).get("isin") or k,([],[]))
+                data,reasons=reports.get(master.get(k,{}).get("isin") or k,([], ["Verified issuer identity unavailable"]))
                 filings_by_key[k]=data
-                diagnostics[k]={"history":history.get("provider_status",{}).get(k,{}).get("reason"),"filings":reasons,"listed_on":master.get(k,{}).get("listed_on")}
+                diagnostics[k]={"history":history.get("provider_status",{}).get(k,{}).get("reason"),"filings":reasons,
+                                "listed_on":master.get(k,{}).get("listed_on"),"instrument_id":master.get(k,{}).get("isin")}
             packets=build(listing_stocks.values(),history,news,{},filings_by_key,manifest["as_of"],diagnostics,
                           recovery_as_of=datetime.now(timezone.utc) if refresh else None)
-            original={s["listing"]:{**packets[canonical[s["listing"]]],"units":s["units"],"settled":s.get("settled"),
-                                    "verified_listing":canonical[s["listing"]]} for s in stocks}
+            original = {}
+            for stock in stocks:
+                key = stock["listing"]
+                verified = canonical[key]
+                packet = packets[verified]
+                # An alias may support research, but its receipt remains specific to the actual venue listing.
+                original[key] = {**packet, "units": stock["units"], "settled": stock.get("settled"),
+                                 "verified_listing": verified, "price_evidence": packet["price_evidence"] if key == verified else None}
             return {"version":4,"readiness_version":1,"as_of":manifest["as_of"],"packets":original,
                     "notices":sorted(set(history["notices"]+news.get("notices",[])))}
     finally:

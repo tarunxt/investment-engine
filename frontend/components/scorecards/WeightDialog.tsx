@@ -5,6 +5,8 @@ import { CredxPopup } from "@/components/BasketMetricPopup";
 import styles from "@/components/BasketMetricPopup.module.css";
 import { cardLabel, initialPercentages, type Board, type Intro } from "@/lib/scorecardBoard";
 import type { FinalRow } from "@/lib/independentScorecards";
+import { formatApiTimestamp } from "@/lib/datetime";
+import { formatRebalanceMoney } from "@/lib/rebalancePresentation";
 
 const format = (value: number | null | undefined) => value == null ? "Unavailable" : value.toLocaleString("en-IN",{maximumFractionDigits:5});
 export type WeightReceipt = {message:string; finalId?:number;version?:number};
@@ -42,6 +44,7 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
   const waitingForBasket = !!receipt && !complete && !basketState?.error;
   const refreshing = busy || waitingForBasket;
   const issue = error || (receipt && !complete ? basketState?.error : "");
+  const plan = row?.sizing_plan;
   function edit(id:string,value:string) {
     setValues(current=>({...current,[id]:value}));setReceipt(null);setError("");
   }
@@ -82,6 +85,23 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
       </section>}
     {row && !row.score_details && <div className={styles.hero}><p className={styles.label}>{row.status} score</p><p className={styles.value}>{format(row.final)} <small>/ 100</small></p>
       <p className={styles.subtitle}>{valid ? "Assessed scorecards carry "+format(assessedWeight)+"% of the assigned weight." : "Enter valid weights to preview effective weights."}</p></div>}
+    {plan && <details className="my-3 rounded border border-slate-200 p-2 text-sm">
+      <summary className="cursor-pointer font-semibold">Saved sizing plan v{plan.version}</summary>
+      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1">
+        <dt>Suggested units</dt><dd>{format(row?.suggested_units)}</dd>
+        {([
+          ["Verified price", plan.price], ["Planned amount", plan.gross_amount], ["Spendable cash", plan.available_cash],
+          ["Cash reserve", plan.reserve], ["Remaining budget", plan.budget_remaining], ["Issuer limit", plan.issuer_cap], ["Fee allowance", plan.fee_buffer],
+        ] as const).map(([label, value])=><div className="contents" key={label}>
+          <dt>{label}</dt><dd>{formatRebalanceMoney(value, plan.currency) ?? "Unavailable"}</dd>
+        </div>)}
+        {plan.price_listing && <><dt>Priced listing</dt><dd>{plan.price_listing}</dd></>}
+        {plan.price_as_of && <><dt>Price as of</dt><dd>{formatApiTimestamp(plan.price_as_of)}</dd></>}
+        {plan.cash_as_of && <><dt>Cash as of</dt><dd>{formatApiTimestamp(plan.cash_as_of)}</dd></>}
+      </dl>
+      {plan.price_source && /^https:\/\//i.test(plan.price_source) && <a href={plan.price_source} target="_blank" rel="noreferrer" className="underline">Price source</a>}
+      {(row?.sizing_reason ?? plan.reason) && <p className={styles.subtitle}>{row?.sizing_reason ?? plan.reason}</p>}
+    </details>}
     {(!row?.score_details || onSave) && <div className="my-4 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
       <th scope="col">Scorecard</th>{row && <th scope="col">Score /100</th>}<th scope="col">Assigned weight</th>{row && !row.score_details && <th scope="col">Effective weight</th>}
     </tr></thead><tbody>{shown.map(id=>{

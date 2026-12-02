@@ -9,7 +9,7 @@ const bundle = await build({
   format: "esm",
   absWorkingDir: new URL("..", import.meta.url).pathname,
 });
-const { rebalancePresentation } = await import(
+const { rebalancePresentation, rebalanceShadowComparison } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64")
 );
 const action = "Action (Buy/Add/Sell All/Trim/Hold/Buy New)";
@@ -68,4 +68,39 @@ test("waiting and outage rows preserve unknown holdings without fabricating scor
   } }), manifest);
   assert.deepEqual(finished.map(row=>row.status), ["Unassessed","Unassessed"]);
   assert.match(finished[0].reason, /No unique readable response row/);
+});
+
+test("candidate display uses the rule plan without filling gaps from model rows in either market", () => {
+  for (const [market, exchange, units] of [["india", "NSE", 2], ["us", "NASDAQ", 0.375]]) {
+    const listing = exchange + ":ABC";
+    const missing = exchange + ":DEF";
+    const common = { score:52, coverage:"Partial", action:"Add", raw_rows:[record("Add",5)] };
+    const rows = rebalancePresentation(input([
+      {...common, listing, rule_display:{[action]:"Add", "Entry Range":"48 – 51", "Stop Loss":46}},
+      {...common, listing:missing, rubric_gaps:{"technical-short":"Price evidence is stale"}},
+    ], {rebalance_policy:{mode:"candidate", market}}), [stock(listing,units),stock(missing,units)]);
+    assert.equal(rows[0].display["Entry Range"], "48 – 51");
+    assert.equal(rows[0].display["Stop Loss"], 46);
+    assert.equal(rows[0].display["Units Change"], undefined);
+    assert.equal(rows[0].display["Current Units"], units);
+    assert.equal(rows[1].display["Entry Range"], undefined);
+    assert.match(rows[1].reason, /Price evidence is stale/);
+  }
+});
+
+test("saved shadow details preserve the active score, action and trade plan and distinguish zero from missing", () => {
+  const row = {listing:"NASDAQ:ABC", score:0, coverage:"Complete", action:"Hold", raw_rows:[record("Hold",0)],
+    rubric_shadow:{score:50, action:"Trim", coverage:"Partial", rule_display:record("Trim",-1.25),
+      rubric_gaps:{first:"Missing chart",second:"Missing chart"}}};
+  const result = input([row, {listing:"NSE:ABC", score:null, coverage:"Unassessed",
+    rubric_shadow:{score:0, action:null, coverage:"Partial"}}], {rebalance_policy:{mode:"shadow"}});
+  const [active] = rebalancePresentation(result);
+  assert.equal(active.status, "Complete");
+  assert.equal(active.display[action], "Hold");
+  assert.equal(active.display["Units Change"], 0);
+  const [scored, unscored] = rebalanceShadowComparison(result);
+  assert.deepEqual([scored.savedScore, scored.ruleScore, scored.difference, scored.savedAction, scored.ruleAction], [0,50,50,"Hold","Trim"]);
+  assert.deepEqual(scored.reasons, ["Missing chart"]);
+  assert.equal(unscored.ruleScore, 0);
+  assert.equal(unscored.difference, null);
 });

@@ -4,12 +4,10 @@ import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { useRef, useState } from "react";
 import { CanonicalRecommendationTable, REBALANCE_HEADER_ORDER } from "@/components/InvestmentRecommendationTable";
-import type { CardResult, CardRow, RebalanceReadiness, StockInput } from "@/lib/independentScorecards";
+import type { CardResult, RebalanceReadiness, StockInput } from "@/lib/independentScorecards";
 import { isScorecardRunning, rebalancePresentation } from "@/lib/rebalancePresentation";
-
-const labels:Record<string,string> = {cruxx:"Core thesis","technical-short":"Short-term technicals",
-  "technical-medium":"Medium-term technicals","technical-long":"Long-term technicals",
-  "fundamentals-short":"Short-term fundamentals","fundamentals-medium-long":"Medium/long-term fundamentals",action:"Consensus action"};
+import { RebalanceFactorAudit, rebalanceFactorLabels as labels } from "./RebalanceFactorAudit";
+import { RebalanceShadowPreview } from "./RebalanceShadowPreview";
 
 export function RebalanceSourceCheck({data}:{data:RebalanceReadiness}) {
   const blockers = new Map<string, {listing:string; reason:string}[]>();
@@ -34,23 +32,38 @@ export function RebalanceSourceCheck({data}:{data:RebalanceReadiness}) {
     </details></section>;
 }
 
-export function RebalanceStockScores({result:original,stocks,onRecover}:{
-  result:CardResult;stocks?:StockInput[];onRecover?:(id:number)=>Promise<CardResult>;
+export function RebalanceStockScores({result:original,stocks,onRecover,onShadowRead}:{
+  result:CardResult;stocks?:StockInput[];onRecover?:(id:number)=>Promise<CardResult>;onShadowRead?:(id:number)=>Promise<CardResult>;
 }) {
   const [updated,setUpdated]=useState<CardResult|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const result=updated??original;
-  const [current,setCurrent]=useState<CardRow|null>(null);
+  const [listing,setListing]=useState<string|null>(null);
   const dialog=useRef<HTMLDialogElement>(null);
   const audit=result.rebalance_audit;
-  if (!audit) return <RebalanceOutputTables result={result} stocks={stocks}/>;
-  const terms=(current?.signed_terms ?? {}) as Record<string,number|null>;
-  const totalWeight=Object.values(audit.weights).reduce((a,b)=>a+b,0);
-  const available=Number(current?.available_weight ?? 0);
-  const weighted=Object.entries(audit.weights).reduce((s,[k,w])=>s+(terms[k]??0)*w,0);
+  const current=result.rows.find(row=>row.listing===listing);
+  const policy=result.rebalance_policy;
+  const preview = result.rebalance_version === 2 && policy?.mode !== "candidate" &&
+    !result.recovered_from && !result.repaired_from && !isScorecardRunning(result.status)
+    ? <RebalanceShadowPreview key={result.id} result={result} read={onShadowRead}/>
+    : null;
+  if (!audit) return <>{preview}<RebalanceOutputTables result={result} stocks={stocks}/></>;
+  const savedTotalWeight=Object.values(audit.weights).reduce((a,b)=>a+b,0);
   const counts=audit.coverage;
+  const routing=result.model_routing_runs ?? (result.model_routing ? [{...result.model_routing, job_id:null}] : []);
   return <section className="space-y-3">
+    {policy && <p className="text-sm text-slate-600">
+      {policy.mode === "candidate" ? "Rule-based scoring" : "Saved scoring with rules preview"}
+      {" · "}{policy.market === "india" ? "India" : "US"}{policy.strategy && (policy.strategy === "bfs" ? " · BFS" : " · OG Strategy")}
+      {" · "}{policy.version}{policy.profile && " · "+policy.profile}
+    </p>}
+    {!!routing.length && <details><summary className="cursor-pointer font-semibold">Model request usage</summary>
+      {routing.map(run=><p key={run.job_id ?? "latest"}>
+        {run.job_id && `Job #${run.job_id} · `}{run.paid_requests}/{run.request_limit} model requests · {run.cache_hits} cached listings · {run.repair_rows} listings retried · {run.unattempted} listings without a request
+        {run.stopped_reason && ` · ${run.stopped_reason}`}
+      </p>)}
+    </details>}
     {result.rebalance_readiness && <RebalanceSourceCheck data={result.rebalance_readiness}/>}
     {result.evidence_only && <p>Evidence-only output #{result.id} · Scores retained from #{result.recovered_from} · 0 model calls</p>}
     {onRecover && !isScorecardRunning(result.status) && counts.complete<result.rows.length && <button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={async()=>{
@@ -64,14 +77,15 @@ export function RebalanceStockScores({result:original,stocks,onRecover}:{
         {result.rebalance_readiness?.rows.find(item=>item.listing===row.listing)?.state==="awaiting" && " · Awaiting eligible source evidence"}
       </li>)}</ul></details>}
     <RebalanceOutputTables result={result} stocks={stocks}/>
+    {preview}
     <details><summary className="cursor-pointer font-semibold">Score calculations by listing</summary>
     <SortableDataTable className="w-full text-left text-sm">
       <thead><tr>{["Listing","Score /100","Supported weight","Coverage","Action"].map(h=><th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
       <tbody>{result.rows.map(row=><tr key={row.listing} className="border-t">
         <td className="p-2"><TradingViewSymbolLink symbol={row.listing} /></td><td><button type="button" className="text-blue-700 underline"
-          aria-label={`Score calculation for ${row.listing}`} onClick={()=>{setCurrent(row);dialog.current?.showModal();}}>
+          aria-label={`Score calculation for ${row.listing}`} onClick={()=>{setListing(row.listing);dialog.current?.showModal();}}>
           {row.score?.toFixed(1)??"Unavailable"}</button></td>
-        <td>{String(row.available_weight??0)}/{totalWeight}</td><td>{row.coverage==="Partial"?"Provisional":row.coverage}</td>
+        <td>{String(row.available_weight??0)}/{row.expected_weight ?? savedTotalWeight}</td><td>{row.coverage==="Partial"?"Provisional":row.coverage}</td>
         <td>{String(row.action??"—")}</td></tr>)}</tbody>
     </SortableDataTable>
     </details>
@@ -83,11 +97,7 @@ export function RebalanceStockScores({result:original,stocks,onRecover}:{
     <dialog ref={dialog} className="fixed inset-0 m-auto max-h-[85vh] w-[min(40rem,94vw)] overflow-auto rounded-xl bg-white p-5 shadow-xl backdrop:bg-black/40" aria-labelledby="rebalance-calc-title">
       <div className="flex justify-between gap-4"><h3 id="rebalance-calc-title" className="font-semibold">{current && <TradingViewSymbolLink symbol={current.listing} />} · Rebalance calculation</h3>
         <button type="button" onClick={()=>dialog.current?.close()}>Close</button></div>
-      <SortableDataTable className="my-3 w-full text-left text-sm"><thead><tr><th>Factor</th><th>Signed score</th><th>Weight</th><th>Contribution</th></tr></thead>
-        <tbody>{Object.entries(audit.weights).map(([k,w])=><tr key={k}><td>{labels[k]??k}</td><td>{terms[k]??"Unavailable"}</td><td>{w}</td><td>{terms[k]==null?"Excluded":Number((terms[k]!*w).toFixed(3))}</td></tr>)}</tbody>
-      </SortableDataTable>
-      <p>Supported weight {available}/{totalWeight} ({(100*available/totalWeight).toFixed(1)}%)</p>
-      <p>{available ? `Score = ((${Number(weighted.toFixed(3))} ÷ ${available}) + 3) × 100 ÷ 6 = ${current?.score?.toFixed(2)}` : "No supported factor weight."}</p>
+      {current && <RebalanceFactorAudit row={current} savedWeights={audit.weights}/>}
     </dialog>
   </section>;
 }
@@ -107,7 +117,9 @@ export function RebalanceOutputTables({result,stocks}: {result: CardResult;stock
     }}/>
     {!!tables.length && <details onToggle={event=>setShowModels(event.currentTarget.open)}>
       <summary className="cursor-pointer font-medium">Saved model outputs ({tables.length})</summary>
-      {showModels && <p className="my-2 text-sm text-slate-600">The listing table shows one saved analysis per stock. Model outputs preserve each slot’s original analysis.</p>}
+      {showModels && <p className="my-2 text-sm text-slate-600">
+        {result.rebalance_policy?.mode === "candidate" ? "The listing table shows the rule-based result and any model thesis used." : "The listing table shows one saved analysis per stock."} Model outputs preserve each slot’s original analysis.
+      </p>}
       {showModels && tables.map(table => <details key={table.job_id} className="my-2">
         <summary className="cursor-pointer">Slot {table.slot} · {table.model} · Job #{table.job_id} · {table.rows.length} rows</summary>
         <CanonicalRecommendationTable canonicalTable={{headers:REBALANCE_HEADER_ORDER,rows:canonicalRows(table.rows)}}/>

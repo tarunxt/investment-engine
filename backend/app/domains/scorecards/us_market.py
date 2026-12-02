@@ -27,6 +27,7 @@ ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError,
 FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
 OHLCV = ("open", "high", "low", "close", "volume")
 BOTTOM_PRICE_CACHE_TTL = 7 * 24 * 60 * 60
+SHARED_SHORT_PRICE_SESSIONS = 21  # Bottom Fishing's 20 sessions and its reference close.
 
 
 async def source_results(tasks, timeout):
@@ -332,13 +333,17 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
     shared = {}
     persisted = {}
     basis_check_at = in_progress_open(cutoff, schedule) if durable else None
+    last = next(reversed(schedule), None)
+
+    def quality(rows):
+        return last in rows, len(rows)
+
     if durable:
         if BENCHMARK in keys:
             identities.setdefault(BENCHMARK, BENCHMARK)
-        exact = {k: identities[k] for k in keys if k in identities
-                 and market_archive.identity_matches("us", k, identities[k])}
-        # A later capture may have restated prices around a split. Only restore
-        # shared observations known at this decision, even during evidence repair.
+        exact = {key: identities[key] for key in keys if key in identities
+                 and market_archive.identity_matches("us", key, identities[key])}
+        # A later capture may have restated prices around a split.
         shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, cutoff)
         shared = {key: rows for key, rows in shared.items() if coherent(rows)}
         archive_stats.update(market="us", sessions=len(schedule), exact_listings=len(exact),
@@ -346,81 +351,85 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                              supplemental_history_requests=0, basis_refreshes=0)
         archive_stats["bar_hits"] = sum(len(rows) for rows in shared.values())
         archive_stats["bar_misses"] = archive_stats["bars_requested"] - archive_stats["bar_hits"]
-    cache_keys = bottom_price_cache_keys({
+    shared_identities = {
         key: identity for key, identity in (bottom_identities or {}).items()
         if key in keys and identities.get(key) == identity
-    }, schedule)
-    cached = await read_bottom_prices(cache_keys, schedule, cutoff)
+    }
+    cache_keys = bottom_price_cache_keys(shared_identities, schedule)
+    short_schedule = (dict(list(schedule.items())[-SHARED_SHORT_PRICE_SESSIONS:])
+                      if len(schedule) > SHARED_SHORT_PRICE_SESSIONS else {})
+    short_keys = bottom_price_cache_keys(shared_identities, short_schedule)
+    cached, cached_short = await asyncio.gather(read_bottom_prices(cache_keys, schedule, cutoff),
+                                               read_bottom_prices(short_keys, short_schedule, cutoff))
     for key in cache_keys:
         bottom_metrics.cache_event("us_bottom_daily", key in cached)
+    archived = {}
+    for key in keys:
+        prior_rows = prior.get(key, [])
+        rows = list(cached_short.get(key, {}).values())
+        if isinstance(prior_rows, (list, tuple)):
+            rows.extend(prior_rows)
+        validated = archived_history(rows, key, schedule, None if key == BENCHMARK else identities.get(key))
+        if coherent(validated):
+            archived[key] = validated
     fetched = {}
     async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False,
                                  event_hooks=bottom_metrics.http_hooks()) as client:
         gate = asyncio.Semaphore(8)
 
         async def load(key):
-            if key in cached:
+            if key in cached and not basis_check_at:
                 return cached[key]
             identity = identities.get(key)
-            archived = archived_history(prior.get(key, []), key, schedule, None if key == BENCHMARK else identity)
-            if not coherent(archived):
-                archived = {}
-            public = shared.get(key, {})
-            last = next(reversed(schedule), None)
-            quality = lambda rows: (last in rows, len(rows))
-            if public and archived and reconciled(archived, public):
-                archived = {**public, **archived}
-            elif public and quality(public) > quality(archived):
-                archived = public
-            complete = len(archived) == len(schedule)
-            last_receipt = market_archive.timestamp(archived.get(last, {}).get("received_at"))
+            saved = archived.get(key, {})
+            public = shared.get(key) or cached.get(key, {})
+            if public and saved and reconciled(saved, public):
+                saved = {**public, **saved}
+            elif public and quality(public) > quality(saved):
+                saved = public
+            complete = len(saved) == len(schedule)
+            last_receipt = market_archive.timestamp(saved.get(last, {}).get("received_at")) if basis_check_at else None
             recheck_basis = bool(
                 basis_check_at and complete and public and (not last_receipt or last_receipt < basis_check_at)
             )
             if complete and not recheck_basis:
-                return archived
+                return saved
             query = schedule
-            incremental = (durable and public and archived and
-                           all((row.get("basis"), row.get("feed")) in market_archive.US_FEEDS for row in archived.values()))
+            incremental = (durable and public and saved and
+                           all((row.get("basis"), row.get("feed")) in market_archive.US_FEEDS for row in saved.values()))
             if recheck_basis:
-                # A split may take effect at today's open before a new daily
-                # candle exists. Confirm the old window's basis once per open.
+                # A split can take effect during the current session before a daily candle is available.
                 archive_stats["basis_refreshes"] += 1
                 query = {last: schedule[last]}
             elif incremental:
                 days = list(schedule)
-                missing = [index for index, day in enumerate(days) if day not in archived]
+                missing = [index for index, day in enumerate(days) if day not in saved]
                 query = {day: schedule[day] for day in days[max(0, missing[0] - 1):missing[-1] + 2]}
             options = {"telemetry": archive_stats} if durable else {}
             async with gate:
                 fresh = captured_history(await history(client, key, cutoff, query, **options), identity)
-                if query != schedule and (not reconciled(archived, fresh)
-                                          or (not recheck_basis and not (fresh.keys() - archived.keys()))):
-                    # A source change or split can restate the whole window.
+                if query != schedule and (not reconciled(saved, fresh)
+                                          or (not recheck_basis and not (fresh.keys() - saved.keys()))):
+                    # A source change or split can restate the entire window.
                     fresh = captured_history(await history(client, key, cutoff, schedule, **options), identity)
-            if key in cache_keys and len(fresh) == len(schedule):
+            if key in cache_keys and fresh:
                 fetched[key] = fresh
-            # Fill gaps only if the provider and archived prices agree on their overlapping basis.
-            same = reconciled(archived, fresh)
-            # An incompatible partial response would leave competing adjusted
-            # vintages in the same window. Persist it only when it can replace all
-            # shared observations or is compatible with the retained series.
+            same = reconciled(saved, fresh)
             if durable and key in exact and fresh and (not public or public.keys() <= fresh.keys() or reconciled(public, fresh)):
                 persisted[key] = fresh
             if recheck_basis and not (same or len(fresh) == len(schedule)):
                 return fresh
             if same:
-                return {**fresh, **archived}
-            return max((archived, fresh), key=quality)
+                return {**fresh, **saved}
+            return max((saved, fresh), key=quality)
 
         tasks = {key: asyncio.create_task(load(key)) for key in keys}
         available = await source_results(tasks, timeout=38)
 
         def timed_out(key):
-            bars = shared.get(key) or archived_history(
-                prior.get(key, []), key, schedule, None if key == BENCHMARK else identities.get(key))
+            bars = shared.get(key) or archived.get(key, {})
             if basis_check_at:
-                last_receipt = market_archive.timestamp(bars.get(next(reversed(schedule)), {}).get("received_at"))
+                last_receipt = market_archive.timestamp(bars.get(last, {}).get("received_at"))
                 if not last_receipt or last_receipt < basis_check_at:
                     return {}
             return bars
@@ -453,7 +462,10 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                 earlier = observed[key]
                 if (latest in rows, len(rows)) > (latest in earlier, len(earlier)):
                     observed[key] = rows
-    await save_bottom_prices(cache_keys, schedule, fetched, cutoff)
+    short = {key: {day: rows[day] for day in short_schedule if day in rows}
+             for key, rows in fetched.items() if key in short_keys}
+    await asyncio.gather(save_bottom_prices(cache_keys, schedule, fetched, cutoff),
+                         save_bottom_prices(short_keys, short_schedule, short, cutoff))
     if durable:
         archive_stats["bars_available"] = sum(len(observed[key]) for key in exact)
         archive_stats["bars_written"] = await market_archive.write_cached(

@@ -1401,6 +1401,32 @@ test('HAL and ICICIBANK use one NSE score and preserve BSE holding routes',()=>{
   }
 });
 
+test('candidate sizing is blocked when dual-listing broker routing differs from the saved quote',()=>{
+  const listing = 'NSE:HAL', alternate = 'BSE:HAL', isin = 'INE066F01020';
+  const final = { rows:[{listing,symbol:'HAL',exchange:'NSE',final:76,trade_eligible:true,suggested_units:2,
+    sizing_plan:{version:1,currency:'INR',price_listing:listing,gross_amount:8000}}],
+    dual_venues:{[listing]:{isin,listings:[listing,alternate]}} };
+  const nse = scorecardBasket.routeIndiaFinal(final,[]).rows[0];
+  assert.deepEqual([nse.listing,nse.trade_eligible,nse.suggested_units],[listing,true,2]);
+  const bse = scorecardBasket.routeIndiaFinal(final,[{exchange:'BSE',tradingsymbol:'HAL',isin,quantity:5,t1_quantity:0}]).rows[0];
+  assert.deepEqual([bse.listing,bse.final,bse.trade_eligible,bse.suggested_units],[alternate,76,false,null]);
+  assert.match(bse.sizing_reason,/another broker venue/);
+});
+
+test('candidate baskets use the saved native gross amount and leave a missing amount unknown',()=>{
+  for (const [exchange, currency, units] of [['NSE','INR',2],['NASDAQ','USD',0.375]]) {
+    const row = { stock:{exchange,symbol:'ABC',representative:{'Price Per Unit':999}}, detail:{} };
+    const final = { source_runs:{}, rows:[{listing:exchange+':ABC',status:'Complete',signed:2,settled:10,price:777,
+      trade_eligible:true,action:'Trim',suggested_units:units,sizing_plan:{version:1,currency,price:100,gross_amount:units*100}}] };
+    const [priced] = scorecardBasket.bindIndependentBasket([row], final, {}).rows;
+    assert.equal(priced.formulaEstimate.amount, units*100);
+    assert.equal(priced.detail.calculatedUnitsChange, -units);
+    final.rows[0].sizing_plan.gross_amount = null;
+    const [missing] = scorecardBasket.bindIndependentBasket([row], final, {}).rows;
+    assert.equal(missing.formulaEstimate.amount, null);
+  }
+});
+
 test('Zerodha includes provisional saved listings for funding without requiring a model-based order',()=>{
  const base={listing:'NSE:OIL',symbol:'OIL',exchange:'NSE',name:'Oil',status:'Provisional',final:30.71,units:19,value:8235.55,
    scores:{},trade_eligible:false,sizing_reason:'Incomplete positive-weight scores'};
