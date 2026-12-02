@@ -24,6 +24,9 @@ from .screener_library import CustomId, read_library, read_us_library, router, u
 
 log = logging.getLogger(__name__)
 PENDING, RUNNING, FINISHED = ("screeners.run." + name for name in ("pending", "running", "finished"))
+PUBLIC_QUERY_FIELDS = ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error",
+                       "closing_edition", "external_matches_only", "edition", "last_verified", "query_coverage",
+                       "discovery_coverage", "reason_counts", "deferred")
 
 
 async def latest_run(db, owner, key):
@@ -202,6 +205,14 @@ async def execute_india(sessions, owner, data):
     ready = equity_analysis_configured_for if bottom_settings is not None else configured_for
     if not ready(owner, username):
         raise ValueError("Market data is unavailable for this account.")
+    if bottom_settings is not None:
+        settings = store.Settings.model_validate(bottom_settings).model_dump()
+        async with sessions() as db:
+            state, _ = await closing_edition.shared_state(db, owner, settings)
+        if state is not None:
+            report = state["original_results"]
+            return dict(status=state["screen_status"], market_as_of=state["market_as_of"],
+                        report={k: report[k] for k in PUBLIC_QUERY_FIELDS if k in report})
     async with redis_client() as cache, httpx.AsyncClient(timeout=8) as client:
         now = datetime.now(INDIA)
         stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
@@ -214,7 +225,7 @@ async def execute_india(sessions, owner, data):
                 _, cloud = await store.latest(db, owner, store.LIVE, {})
                 settings["closing_export"] = export
                 closing = closing_edition.at_close(stamp, calendar)
-                edition = await closing_edition.read(db, settings, stamp) if closing and not export else None
+                edition = await closing_edition.read_with_review(db, settings, stamp) if closing and not export else None
                 prior = await store.screen_progress(db, owner, settings, stamp) if not closing else None
             state = await scan(client, cache, owner, settings, stamp, calendar, previous=cloud.get("state"),
                                background_display=True, screen_only=True, progress=prior, edition=edition)
@@ -227,7 +238,7 @@ async def execute_india(sessions, owner, data):
             report, _, _ = await query_matches(client, cache, owner, settings, stamp, calendar)
             status = "completed" if report["complete"] else "partial"
     return dict(status=status, market_as_of=stamp.isoformat(),
-                report={k: report[k] for k in ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error") if k in report},
+                report={k: report[k] for k in PUBLIC_QUERY_FIELDS if k in report},
                 **progress)
 
 
@@ -242,17 +253,22 @@ async def execute_us():
 
 
 async def execute(sessions, record_id, owner, data):
+    optional_bottom = bool(data.get("defer_bottom") and data.get("bottom_settings") and data.get("market") != "us")
     try:
         if data["attempts"] > 2:
             raise ValueError("The scan was interrupted twice. Run it again.")
-        async with asyncio.timeout(240):
+        async with asyncio.timeout(60 if optional_bottom else 240):
             output = await (execute_us() if data.get("market") == "us" else execute_india(sessions, owner, data))
         if output["status"] == "partial":
             output["error"] = screen_diagnostic(output)
     except Exception as exc:
         log.exception("Library screener run %s failed", record_id)
-        output = dict(status="failed", error=str(exc) if isinstance(exc, ValueError) else
-                      f"Market-data scan failed ({type(exc).__name__}). Run it again.")
+        error = str(exc) if isinstance(exc, ValueError) else f"Market-data scan failed ({type(exc).__name__})."
+        if optional_bottom:
+            output = dict(status="partial", report=dict(rows=[], deferred=True, complete=False), error=(
+                "Bottom Fishing deferred. The workflow can continue with its other inputs. " + error))
+        else:
+            output = dict(status="failed", error=error + ("" if isinstance(exc, ValueError) else " Run it again."))
     async with sessions() as db:
         output["finished_at"] = datetime.now(timezone.utc).isoformat()
         row = await db.get(ActivityLog, record_id, with_for_update=True)

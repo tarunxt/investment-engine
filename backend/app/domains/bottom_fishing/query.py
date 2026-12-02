@@ -90,3 +90,13 @@ def evaluate(node, values):
         return result if math.isfinite(result) else None
     except (ZeroDivisionError, OverflowError):
         return None
+
+
+def unresolved_fields(node, values):
+    """Return the absent fields in branches that can still change a decision."""
+    if evaluate(node, values) is not None:
+        return set()
+    if isinstance(node, ast.BoolOp):
+        return set().union(*(unresolved_fields(child, values) for child in node.values))
+    return {child.id[1:] for child in ast.walk(node)
+            if isinstance(child, ast.Name) and evaluate(child, values) is None}

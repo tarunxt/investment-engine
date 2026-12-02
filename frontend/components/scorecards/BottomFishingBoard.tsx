@@ -3,6 +3,7 @@ import {ActionablesResult} from "./bottomFishing/ActionablesResult";
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
 import {ScreenMetrics} from "@/components/screeners/ScreenMetrics";
+import {ClosingProgress} from "./bottomFishing/ClosingProgress";
 import {runBfsScreener} from "@/components/screeners/runBfsScreeners";
 import {TileRunSelection} from "@/components/shared/TileRunSelection";
 import {useRef,useState,useSyncExternalStore} from "react";
@@ -156,6 +157,7 @@ function Board({owner}:{owner:WorkflowOwner}){
                 info={{...tileInfo,lastRunId:failedJob?.id ?? source.request_id}} row={errorRow}/></dd>
             </div>}
           </dl>
+          {stage==="screen" && screen?.state.original_results && <ClosingProgress report={screen.state.original_results} compact/>}
           {stage==="actionables" && !active && manual?.status!=="failed" && <ActionablesResult state={state}/>}
           {expanded[stage]&&<p className="mt-2 text-xs">{details[i]}</p>}
         </article>

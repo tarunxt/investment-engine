@@ -82,12 +82,13 @@ async def test_cloud_refresh_persists_pair_once_and_manual_reuses_only_exact_res
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     from app.domains.auth.models import User, ActivityLog
     from app.domains.bottom_fishing import review
+    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
     import app.models
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
-        for table in (User.__table__, ActivityLog.__table__):
+        for table in (User.__table__, ActivityLog.__table__, BottomFishingSessionInput.__table__):
             await conn.run_sync(table.create)
     owner = SimpleNamespace(id=5, username="owner")
     settings = store.Settings(screen_query="Current price > 100").model_dump()

@@ -10,6 +10,7 @@ from sqlalchemy import or_, select
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
+from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_contracts.normalize import normalize_output
 from app.domains.runs.models import Run, RunJob
@@ -95,6 +96,8 @@ async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False)
         for record in page:
             data = json.loads(record.details)
             state = data.get("state", data)
+            report = state.get("original_results") or data.get("report") or {}
+            review_only = source == "bottom" and screen_review_only(report)
             if source == "bottom" and record.action != FINISHED:
                 report = state.get("original_results")
                 if record.action == store.CYCLE and not any(s.get("at") == state.get("at") for s in state.get("scans", [])):
@@ -107,11 +110,17 @@ async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False)
             else:
                 rows = data.get("report", {}).get("rows", [])
                 status = data["status"]
-            if usable and status not in USABLE:
+            if usable and (status not in USABLE or review_only):
                 continue
             item = dict(id=record.id, at=state.get("market_as_of") or state.get("at") or utc(record.created_at).isoformat(),
                         status=status, count=len(rows))
+            if review_only:
+                item["review_only"] = True
             if contents:
+                if review_only:
+                    rows = []
+                elif source == "bottom" and report.get("edition", {}).get("ready"):
+                    rows = [row for row in rows if row.get("qualified") is True]
                 item["rows"] = [stock for row in rows if (stock := listing(row))]
             result.append(item)
             if ids is None and len(result) == 5:
@@ -135,7 +144,7 @@ async def groups(db, owner, strategy, card):
     for key in lib["assigned"][strategy]:
         recent = await history(db, owner, key)
         pinned = saved.get(key)
-        automatic = [r["id"] for r in recent if r["status"] in USABLE][:1]
+        automatic = [r["id"] for r in recent if r["status"] in USABLE and not r.get("review_only")][:1]
         if recent and not automatic:
             automatic = [r["id"] for r in (await history(db, owner, key, usable=True))[:1]]
         selected = automatic if pinned is None else pinned
@@ -157,7 +166,7 @@ async def save_inputs(strategy: Strategy, card: Card, body: Selection, db=Depend
     current = await inputs(strategy, card, db, user)
     if current["version"] != body.version:
         raise HTTPException(409, "These inputs changed. Reload before saving.")
-    available = {g["id"]: {r["id"] for r in g["runs"] + g["pinned_older"] if r["status"] in USABLE}
+    available = {g["id"]: {r["id"] for r in g["runs"] + g["pinned_older"] if r["status"] in USABLE and not r.get("review_only")}
                  for g in current["groups"]}
     for source, ids in body.selected.items():
         if source not in available or not set(ids) <= available[source] or len(ids) != len(set(ids)):

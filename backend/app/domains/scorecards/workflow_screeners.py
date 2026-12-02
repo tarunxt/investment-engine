@@ -44,6 +44,13 @@ async def outputs(db, owner, key):
             count=0 if report.get("stale") else report.get("total"), error=screen_diagnostic(data),
             market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
             utc(record.created_at).isoformat())
+        if record.resource_type == "bottom" and not report.get("stale"):
+            result[record.resource_type].update({
+                field: report[field] for field in ("edition", "last_verified", "query_coverage", "discovery_coverage")
+                if field in report
+            })
+            if fallback := result[record.resource_type].get("last_verified"):
+                result[record.resource_type]["last_verified"] = {k: v for k, v in fallback.items() if k != "rows"}
     return result
 
 
@@ -87,7 +94,7 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 data = dict(market="us")
             elif screen == "bottom":
                 _, settings = await store.read_settings(db, user.id)
-                data = dict(bottom_settings=settings, query=settings["screen_query"],
+                data = dict(bottom_settings=settings, query=settings["screen_query"], defer_bottom=True,
                             latest_results=settings["latest_results"])
             else:
                 item = custom[screen]

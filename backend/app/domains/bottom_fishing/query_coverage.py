@@ -21,7 +21,7 @@ def resumable_report(state, settings, stamp):
     return None
 
 
-def workset(stocks, master, prior):
+def workset(stocks, master, prior, *, retry_all=False):
     saved = prior.get("pending_inputs")
     pending = dict(saved or {})
     matches = []
@@ -43,7 +43,9 @@ def workset(stocks, master, prior):
         # JSON object order is not a durable queue (PostgreSQL JSONB may reorder it).
         ordered = sorted(pending)
         cursor = bisect_right(ordered, prior.get("last_examined", ""))
-        work = (ordered[cursor:] + ordered[:cursor])[:BATCH_SIZE]
+        work = ordered[cursor:] + ordered[:cursor]
+        if not retry_all:
+            work = work[:BATCH_SIZE]
         size = prior["universe_size"]
     return matches, pending, work, size
 
@@ -61,3 +63,17 @@ def summarize(report, pending):
     report["complete"] = not pending
     report["total"] = len(report["rows"])
     report["missing_counts"] = dict(Counter(field for row in pending.values() for field in row["missing"]))
+
+
+def audit(report, rejected):
+    matched = report["total"]
+    unresolved = report["unknown"]
+    expected = report["universe_size"]
+    accounted = matched + len(rejected) + unresolved
+    report["query_coverage"] = dict(universe=expected, matched=matched, rejected=len(rejected),
+                                    unresolved=unresolved, accounted=accounted)
+    report["complete"] = expected > 0 and expected == accounted and unresolved == 0
+    report["query_rejected"] = sorted(rejected)
+    report["reason_counts"] = dict(Counter(
+        row.get("reason", "required_evidence_missing") for row in report["pending_inputs"].values()
+    ))

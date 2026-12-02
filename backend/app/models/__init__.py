@@ -46,6 +46,7 @@ from app.domains.bullpen_trade_analysis.models import (
     BullpenTradeAnalysisSnapshotRecord,
 )
 from app.domains.dashboard.models import DashboardPortfolioDailySnapshot
+from app.domains.bottom_fishing.evidence_models import BottomFishingIssuerInput, BottomFishingSessionInput
 from app.domains.cost_drivers.models import (
     CostCollectionIntent,
     CostRecommendation,
@@ -86,6 +87,8 @@ from app.domains.trading_bots.models import UniversalScanSettingsRecord, Univers
 from app.infrastructure.database.outbox.models import OutboxMessage
 
 __all__ = [
+    "BottomFishingIssuerInput",
+    "BottomFishingSessionInput",
     "SportsRankingSnapshot",
     "UniversalScanSettingsRecord",
     "UniversalScanStateRecord",

@@ -18,9 +18,10 @@ from app.domains.zerodha.upstox_quotes import build_quote_request, configured_fo
 from . import market, store, score_inputs, columns, display_worker
 from .discovery import Discovery, INDEX_SIZES
 from .cloud_score import finish_screen
-from . import closing_edition, closing_export, query_coverage
+from . import closing_edition, closing_export, issuer_bulk, query_coverage
+from .closing_inputs import ISSUER_FIELDS, SESSION_FIELDS, observation
 from .issuer import issuer, IssuerRateLimited, IssuerRedirect
-from .query import compile_query, evaluate
+from .query import compile_query, evaluate, unresolved_fields
 from .query_evidence import closing_quote, exchange_close, daily_closes, macd
 from .review import candle_cutoff
 from .worker import INDIA, owners
@@ -122,8 +123,11 @@ async def scan(client, cache, owner, settings, stamp, calendar, previous=None, *
     return state
 
 
-async def query_context(client, cache, owner):
-    master = await technical_instruments(client)
+async def query_context(client, cache, owner, *, closing_inputs=None):
+    if closing_inputs:
+        master = await closing_inputs.universe(lambda: technical_instruments(client))
+    else:
+        master = await technical_instruments(client)
     stocks = listings(master)
     if not stocks:
         raise ValueError("No verified equity listings available")
@@ -134,19 +138,32 @@ async def query_context(client, cache, owner):
     return master, stocks, instruments, guard
 
 
-async def query_matches(client, cache, owner, settings, stamp, calendar, prior=None, *, closing_publication=False):
+async def query_matches(client, cache, owner, settings, stamp, calendar, prior=None, *,
+                        closing_publication=False, closing_inputs=None):
     started = datetime.now(INDIA)
     rules = Discovery.model_validate(settings.get("discovery", {}))
     root = compile_query(settings["screen_query"])
     fields = {n.id[1:] for n in ast.walk(root) if isinstance(n,ast.Name)}
-    master, stocks, instruments, guard = await query_context(client, cache, owner)
+    context = {"closing_inputs": closing_inputs} if closing_inputs else {}
+    master, stocks, instruments, guard = await query_context(client, cache, owner, **context)
     export = settings.get("closing_export")
     if (export and export["session"] == stamp.date().isoformat()
             and calendar.get(export["session"]) == stamp.isoformat() and closing_export.same_query(export, settings)):
         report = closing_export.reconcile(export, master, stocks, prior, rules)
         report.update(source="Cred-X cloud", at=datetime.now(INDIA).isoformat())
         return report, instruments, guard
-    matches, pending, work, size = query_coverage.workset(set(stocks), master, prior or {})
+    if closing_inputs and (prior or {}).get("manifest_revision") != closing_inputs.manifest_revision:
+        prior = None
+    bulk_revision, bulk = await issuer_bulk.read(closing_inputs.sessions, stamp.date()) if closing_inputs else (None, {})
+    shadow = (prior or {}).get("bulk_issuer_shadow", {})
+    if bulk_revision and bulk_revision != shadow.get("source_revision"):
+        prior = None
+    bulk_active = bool(bulk_revision) and await issuer_bulk.ready(
+        closing_inputs.sessions, stamp.date(), closing_edition.query_key(settings), bulk["source"],
+    )
+    bulk_decisions = dict((prior or {}).get("bulk_issuer_decisions", {})) if bulk_revision else {}
+    matches, pending, work, size = query_coverage.workset(set(stocks), master, prior or {}, retry_all=bool(closing_inputs))
+    rejected = set((prior or {}).get("query_rejected", ()))
     # Rotate the initial market-wide pass as the five-minute cutoff moves.
     # Provider limits for quotes, issuer pages and daily history share this order.
     if work and not prior:
@@ -166,11 +183,17 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     at_close = calendar.get(stamp.date().isoformat()) == stamp.isoformat()
     prices = {}
     if at_close and needs_quotes:
-        for archived in await asyncio.gather(*(exchange_close(client, cache, venue, stamp.date().isoformat())
-                                               for venue in sorted({k[:3] for k in needs_quotes}))):
+        venues = sorted({k[:3] for k in needs_quotes})
+        if closing_inputs:
+            sources = [closing_inputs.venue(client, venue, {k: row["isin"] for k, row in master.items()
+                                                            if k.startswith(venue + ":")})
+                       for venue in venues]
+        else:
+            sources = [exchange_close(client, cache, venue, stamp.date().isoformat()) for venue in venues]
+        for archived in await asyncio.gather(*sources):
             prices.update(archived)
     missing_quotes = [key for key in needs_quotes if key not in prices]
-    if missing_quotes:
+    if missing_quotes and not closing_inputs:
         try:
             prices.update(await quotes(client, guard, missing_quotes, stamp))
         except (httpx.HTTPError, TimeoutError):
@@ -187,23 +210,47 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     live_window = 0 <= (started - stamp).total_seconds() < 300
     closing_evidence = at_close and (closing_publication or started.date() == stamp.date())
     evidence_at = datetime.now(INDIA) if closing_evidence else stamp
+    session_end = stamp.replace(hour=23, minute=59, second=59)
+    if closing_inputs:
+        evidence_at = min(evidence_at, session_end)
     report["issuer_evidence_as_of"] = evidence_at.isoformat()
     def as_of(raw):
         if not raw:
             return {}
-        obs = json.loads(raw)
-        recorded = obs.get("_observed_at")
-        if recorded and (datetime.fromisoformat(recorded) <= evidence_at or live_window):
-            return obs
-        return obs if live_window and not recorded else {}
+        try:
+            obs = json.loads(raw)
+            recorded = obs.get("_observed_at")
+            if recorded and (datetime.fromisoformat(recorded) <= evidence_at or live_window):
+                if closing_inputs and not stamp <= datetime.fromisoformat(recorded) <= evidence_at:
+                    return {field: value for field, value in obs.items() if field not in SESSION_FIELDS}
+                return obs
+            return obs if live_window and not recorded else {}
+        except (TypeError, ValueError, AttributeError):
+            return {}
 
     cached = await cache.mget(facts_keys) if facts_needed and stocks else [None]*len(stocks)
     # Old versions attached a provider-wide throttle to every individual listing.
     cached = [None if raw and json.loads(raw).get("_issuer_error") == "HTTP 429" else raw for raw in cached]
+    durable = (await closing_inputs.issuers((master[k]["isin"] for k in stocks), evidence_at)
+               if closing_inputs and facts_needed else {})
+
+    def available_facts(k, raw):
+        saved = durable.get(master[k]["isin"], {})
+        current = as_of(raw)
+        if saved and (not current or not current.get("_observed_at")
+                      or saved["observed_at"] >= datetime.fromisoformat(current["_observed_at"])):
+            return saved["values"]
+        return current
+
+    required_facts = (fields & (ISSUER_FIELDS | SESSION_FIELDS)) | ({"quarter"} if settings.get("latest_results") else set())
+    may_fetch_issuers = live_window or closing_evidence
+    if closing_inputs:
+        may_fetch_issuers = started.date() == stamp.date()
     # Cold data is filled in bounded batches; unresolved companies are counted.
     # Cache failures briefly so one missing issuer cannot starve later listings.
     warm = [(k,key,i) for i,(k,key,raw) in enumerate(zip(stocks,facts_keys,cached))
-            if facts_needed and (live_window or closing_evidence) and raw is None
+             if facts_needed and may_fetch_issuers
+             and (not required_facts <= available_facts(k, raw).keys() if closing_inputs else raw is None)
             and evaluate(root, {**previous_inputs[k].get("values", {}), **prices.get(instruments[k], {})}) is not False]
     def quote_missing(item):
         key = item[0]
@@ -212,12 +259,17 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
 
     warm = sorted(warm, key=quote_missing)[:query_coverage.BATCH_SIZE]
     rate_limit = None
+    issued = []
+    retry_keys = [f"bottom:closing-issuer-attempt:v1:{key}:{stamp.date()}" for _, key, _ in warm]
+    recent_attempts = await cache.mget(retry_keys) if closing_inputs and warm else [None] * len(warm)
     try:
         async with asyncio.timeout(45):
-            for listing, key, index in warm:
+            for (listing, key, index), retry_key, recent in zip(warm, retry_keys, recent_attempts, strict=True):
+                if recent:
+                    continue
                 try:
                     issuer_key = listing if listing.startswith("NSE:") else "BSE:" + master[listing]["exchange_token"]
-                    published, _ = await issuer(client, cache, issuer_key, isin=master[listing]["isin"])
+                    published, score_facts = await issuer(client, cache, issuer_key, isin=master[listing]["isin"])
                 except IssuerRateLimited as exc:
                     rate_limit = str(exc)
                     break
@@ -228,16 +280,29 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
                         reason = str(exc) if isinstance(exc, IssuerRedirect) else type(exc).__name__
                     cached[index] = json.dumps({"_issuer_error": reason})
                     await cache.set(key, cached[index], ex=300)
+                    if closing_inputs:
+                        await cache.set(retry_key, "1", ex=900)
                     continue
                 observed = {field: value for field, value in published.items() if field in LABEL_FIELDS and value is not None}
                 if observed:
-                    observed["_observed_at"] = datetime.now(INDIA).isoformat()
+                    observed["_observed_at"] = (score_facts or {}).get("observed") or datetime.now(INDIA).isoformat()
                 cached[index] = json.dumps(observed)
                 await cache.set(key, cached[index], ex=86400 if observed else 1800)
+                if closing_inputs:
+                    await cache.set(retry_key, "1", ex=3600)
+                    when = datetime.fromisoformat(observed["_observed_at"]) if observed else None
+                    if when and (item := observation(
+                        master[listing]["isin"], observed, when, stamp.date() if stamp <= when <= session_end else None,
+                        (score_facts or {}).get("source") or "screener.in",
+                    )):
+                        issued.append(item)
     except TimeoutError:
         pass
+    if issued:
+        await closing_inputs.save_issuers(issued)
     if closing_evidence:
-        evidence_at = datetime.now(INDIA)
+        latest_observation = datetime.now(INDIA)
+        evidence_at = min(latest_observation, session_end) if closing_inputs else latest_observation
         report["issuer_evidence_as_of"] = evidence_at.isoformat()
     # Keep time for classifying and saving the remaining listings if a provider stalls.
     evidence_deadline = asyncio.get_running_loop().time() + 55
@@ -245,7 +310,10 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     # sequential Redis calls used to consume the evidence deadline before the
     # later listings could use their already-cached daily closes.
     history_flags = {}
+    durable_history = {}
     if fields & {"macd", "previous_macd"}:
+        if closing_inputs and stocks:
+            durable_history = await closing_inputs.history((instruments[k] for k in stocks), last_session)
         for start in range(0, len(stocks), 250):
             batch = stocks[start:start + 250]
             async with cache.pipeline(transaction=False) as pipe:
@@ -260,7 +328,7 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     def history_priority(item):
         key, _, raw = item
         available = (previous_inputs[key].get("values", {}).keys() | prices.get(instruments[key], {}).keys()
-                     | as_of(raw).keys())
+                     | available_facts(key, raw).keys())
         return not prerequisites <= available
 
     entries = list(zip(stocks, facts_keys, cached))
@@ -269,13 +337,14 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
     issuer_errors = {}
     archive_requests = 0
     history_requests = 0
+    recovered_history = {}
     for k, cache_key, raw in entries:
         values = dict(previous_inputs[k].get("values", {}))
         for field, value in prices.get(instruments[k], {}).items():
             values.setdefault(field, value)
         matched = evaluate(root, values)
         if matched is not False and facts_needed:
-            published = as_of(raw)
+            published = available_facts(k, raw)
             for field, value in published.items():
                 values.setdefault(field, value)
             matched = evaluate(root,values)
@@ -293,11 +362,15 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
                 not (fields & {"macd", "previous_macd"}) <= values.keys()):
             unavailable_key = f"bottom:cloud:history-missing:{instruments[k]}:{last_session}"
             cached_history, recently_missing = history_flags[k]
-            if not recently_missing and (cached_history or history_requests < 30):
+            if history := durable_history.get(instruments[k]):
+                values.update(macd(history, values["price"]))
+            elif not recently_missing and (cached_history or history_requests < 30):
                 history_requests += int(not cached_history)
                 try:
                     history = await daily_closes(client,cache,guard,instruments[k],stamp,last_session,calendar)
                     values.update(macd(history, values["price"]))
+                    if history and closing_inputs:
+                        recovered_history[instruments[k]] = history
                     if not history:
                         await cache.set(unavailable_key,"1",ex=900)
                 except (httpx.HTTPError, KeyError, ValueError):
@@ -305,13 +378,27 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             matched = evaluate(root,values)
         if settings.get("latest_results") and matched is not False and values.get("quarter")!=quarter:
             matched = False if values.get("quarter") else None
+        if bulk_revision and required_facts:
+            candidate_facts = bulk["rows"].get(master[k]["isin"], {})
+            candidate_values = {field: value for field, value in values.items() if field not in required_facts}
+            candidate_values.update(candidate_facts)
+            candidate = evaluate(root, candidate_values)
+            if settings.get("latest_results") and candidate is not False and candidate_values.get("quarter") != quarter:
+                candidate = False if candidate_values.get("quarter") else None
+            bulk_decisions[k] = issuer_bulk.comparable(matched, candidate, required_facts, values, candidate_facts)
+            if bulk_active and matched is None and candidate is not None and required_facts <= candidate_facts.keys():
+                values, matched = candidate_values, candidate
         if matched is None:
             reason = json.loads(raw).get("_issuer_error") if raw else None
             if reason:
                 issuer_errors[reason] = issuer_errors.get(reason, 0) + 1
+            missing_fields = unresolved_fields(root, values) if closing_inputs else fields
+            cause = reason or ("issuer_rate_limit" if rate_limit and missing_fields & required_facts
+                               else "required_evidence_missing")
             pending[k] = {
                 "isin": master[k]["isin"],
-                "missing": query_coverage.missing_inputs(fields, values, settings.get("latest_results")),
+                "missing": query_coverage.missing_inputs(missing_fields, values, settings.get("latest_results")),
+                **({"reason": cause} if closing_inputs else {}),
                 "values": {field: values[field] for field in (fields | {"quarter", "price", "quote_volume", "quote_observed_at"})
                            if values.get(field) is not None},
             }
@@ -321,14 +408,28 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
                                        session_volume=values.get("quote_volume"),
                                        columns={label:values[field] for field,label in (("price","Current price"),("day_return","Return over 1day"),("cap","Market Capitalization"),("roce","Return on capital employed"),("macd","MACD"),("previous_macd","MACD Previous Day")) if values.get(field) is not None},
                                        **({"universe":rules.check("universe",**{f"nifty_{n}_member":0 for n in INDEX_SIZES},nse_equity=0,isin_match=1)} if k.startswith("BSE:") else {})))
+        if closing_inputs and matched is False:
+            rejected.add(k)
     if prior and "pending_inputs" not in prior and prior.get("unknown"):
         report["rebuilt_from_legacy_unknown"] = prior["unknown"]
-    if prior and work:
-        report["last_examined"] = work[-1]
+    if work and (prior or closing_inputs):
+        report["last_examined"] = work[min(query_coverage.BATCH_SIZE, len(work)) - 1] if closing_inputs else work[-1]
     if issuer_errors:
         report["error"] = "Issuer lookups unavailable in this pass: " + ", ".join(
             f"{reason} ({count})" for reason, count in sorted(issuer_errors.items()))
+    if recovered_history:
+        await closing_inputs.save_histories(recovered_history, last_session)
     query_coverage.summarize(report, pending)
+    if closing_inputs:
+        report["manifest_revision"] = closing_inputs.manifest_revision
+        report["market_revisions"] = {**(prior or {}).get("market_revisions", {}), **closing_inputs.market_revisions}
+        query_coverage.audit(report, rejected)
+    if bulk_revision and required_facts:
+        report["bulk_issuer_decisions"] = bulk_decisions
+        report["bulk_issuer_shadow"] = {
+            **issuer_bulk.shadow_summary(bulk_decisions, size, bulk_revision),
+            "source": bulk["source"], "active": bulk_active,
+        }
     if rate_limit and not report["complete"]:
         report["error"] = " ".join(filter(None, (rate_limit, report.get("error"))))
     return report, instruments, guard
@@ -410,7 +511,10 @@ async def refresh(sessions,owner):
 
 
 async def serve(sessions):
-    await asyncio.gather(scan_loop(sessions), display_worker.serve(sessions), closing_edition.serve(sessions))
+    from . import preparation
+
+    await asyncio.gather(scan_loop(sessions), display_worker.serve(sessions), closing_edition.serve(sessions),
+                         preparation.serve(sessions))
 
 
 async def scan_loop(sessions):

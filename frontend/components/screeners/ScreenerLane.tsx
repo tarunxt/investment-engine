@@ -4,6 +4,7 @@ import {TileRunCheckbox,TileRunSelection} from "@/components/shared/TileRunSelec
 import {ScreenMetrics} from "./ScreenMetrics";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
 import { route as bottomFishingRoute } from "@/components/scorecards/bottomFishing/model";
+import {ClosingProgress} from "@/components/scorecards/bottomFishing/ClosingProgress";
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
@@ -98,6 +99,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
           {label:"History",href:bottomFishingRoute+"/screen/?view=history"},
         ]}/> : <><TileRunCheckbox id={"screen/"+id} title={card.name}/><Link href={screenerHref(strategy,id)} className="text-sm font-semibold hover:underline">{card.name}{info && <StageStatusIcon info={info} />}</Link></>}
       {id==="bottom" && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output?.market_as_of} runAt={output?.last_run_at} count={output?.count}/></dl>}
+      {id==="bottom" && output && <ClosingProgress report={output} compact/>}
       {id==="bottom" && (readFailed || output?.error) && <p role="alert" className="text-xs">{readFailed?"Couldn’t refresh screener status.":output?.error}</p>}
       {id!=="bottom" && detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
     </article>;

@@ -82,6 +82,7 @@ def reconcile(export, master, stocks, prior, rules):
                                           nse_equity=0, isin_match=1)
         rows.append(row)
     return dict(rows=rows, total=len(rows), unknown=len(unresolved), complete=not unresolved,
+                external_matches_only=True,
                 universe_size=len(stocks), closing_export=dict(session=export["session"], total=export["total"],
                 excluded=excluded, unresolved=unresolved), missing_counts={"Listing identity": len(unresolved)} if unresolved else {},
                 pending_sample={code: ["Listing identity"] for code in unresolved[:12]})
