@@ -323,7 +323,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     ...inputs, ...rebalance, ...snapshotSource, ...swing, ...helpers, ...modules['@/lib/rebalanceRunIdentity'],
     ...modules['@/lib/autoRebalanceAudit'], ...modules['@/lib/outputSourceJobs'], buildOutputSourceJobs: sourceHasher, apiService,
     swingPrompts: { indmoneyUs: "INDmoney Swing fixture" },
-    runSpendLimit: "", analysisOnlyRuns: { indmoneyUs: false }, setAnalysisOnlyRuns: noop,
+    runSpendLimit: {}, pairPlanningBudget: {}, analysisOnlyRuns: { indmoneyUs: false }, setAnalysisOnlyRuns: noop,
     specificMode: { indmoneyUs: true }, selectedStages: { indmoneyUs: new Set(stages) }, selectedInputs,
     latestIndiaWorkflow:null,latestUsWorkflow:null,runningPortfolios:{},
     claimIndmoneyCoordinator:async()=>()=>{},
@@ -335,7 +335,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     // Persistence behavior is exercised by auto-rebalance-audit-persistence;
     // this harness isolates the existing source-selection/model-call contract.
     getAuditSession: () => ({ key: 'indmoney_us:100', verifyCompletion: async () => true, drain: async () => {} }),
-    ...load(read('../lib/rebalancePreflight.ts')),
+    ...load(read('../lib/rebalancePreflight.ts')), ...load(read('../lib/pairwisePresentation.ts')),
     setPreflightPortfolio: noop,
     setPreflightErrors: update => { preflightErrors = update({}).indmoneyUs ?? []; },
     getCompatibleTargets: () => targets, targetKey: target => `${target.provider}::${target.model}`,
@@ -379,6 +379,9 @@ test('one Stage 2 publication feeds four independent jobs with the selected Swin
   assert.deepEqual(r.publications[0].swing_job_ids.sort(),[501,502,503]);
   assert.deepEqual(r.created.map(c=>c.stage),["swing","rebalance","technical","threats","pairwise"]);
   assert.ok(r.created.slice(1).every(c=>c.revision===77 && c.targets.length===2));
+  const pairwise = r.created.find(c => c.stage === "pairwise");
+  assert.equal(pairwise.pair_mode, "balanced");
+  assert.equal(pairwise.estimated_budget_inr, undefined);
   assert.deepEqual(r.runReads,[]);
 });
 
