@@ -19,6 +19,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.api_usage.models import ApiUsageAttemptEvent
 from app.domains.jobs.models import Job
 from app.domains.prompts.models import Prompt
+from app.domains.scorecards.technical_outcome_models import TechnicalOutcomeBatch
 from app.domains.runs import router as routes
 from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage, Run, RunJob
 from app.domains.runs.schemas import AutoRebalanceCompletionEmailRequest, AutoRebalanceStageUpdateRequest
@@ -27,7 +28,7 @@ from app.shared.types import JobStatus
 
 TABLES = [model.__table__ for model in (
     User, Prompt, Job, Run, RunJob, AutoRebalanceWorkflow,
-    AutoRebalanceWorkflowStage, ActivityLog, ApiUsageAttemptEvent,
+    AutoRebalanceWorkflowStage, ActivityLog, ApiUsageAttemptEvent, TechnicalOutcomeBatch,
 )]
 OWNER = SimpleNamespace(id=7)
 START = datetime(2026, 1, 2, 8, 0, tzinfo=timezone.utc)

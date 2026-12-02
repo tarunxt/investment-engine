@@ -1,11 +1,56 @@
 "use client";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import {useState} from "react";
-import type {scorecardApi} from "@/lib/independentScorecards";
+import type {scorecardApi, TechnicalIndependentOutcomes, TechnicalLegacyShadow} from "@/lib/independentScorecards";
 import {Grid as ValidationTable} from "./ScorecardResultGrid";
 type Read = ReturnType<typeof scorecardApi>["technicalValidation"];
+type ReadShadow = ReturnType<typeof scorecardApi>["technicalLegacyShadow"];
 
-export function TechnicalValidation({read,executions}:{read:Read;executions?:ReturnType<typeof scorecardApi>["technicalExecutions"]}) {
+function IndependentOutcomes({data}:{data:TechnicalIndependentOutcomes}) {
+  const {after_cost:returns}=data;
+  const methods = [
+    ["Technical v3", returns.candidate],
+    ["Legacy Technical", returns.legacy],
+    ["Five-session momentum", returns.momentum],
+  ] as const;
+  return <details className="my-2">
+    <summary className="cursor-pointer font-semibold">Independent outcome coverage</summary>
+    <p>{data.verified}/{data.expected} verified · {data.not_mature} awaiting twentieth session · {data.pending} queued or eligible for collection · {data.unverified} missing verified evidence · {data.rejected} rejected.</p>
+    <p>Top {returns.k} development-cohort selections with {returns.cost_bps_per_side} basis points of estimated cost per side. Mean return uses dates with verified outcomes for every selection.</p>
+    <ValidationTable rows={methods.map(([method,result])=>({
+      "Method":method,"Decision dates":result.cohorts,"Selected listings":result.selected,
+      "Verified outcomes":result.observed,"Mean net return (%)":result.mean_net_return == null ? null : 100*result.mean_net_return,
+    }))}/>
+  </details>;
+}
+
+function LegacyShadow({read}:{read:ReadShadow}) {
+  const [result,setResult]=useState<TechnicalLegacyShadow|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  return <details className="my-2">
+    <summary className="cursor-pointer font-semibold">India five-candle comparison</summary>
+    <p>Research only. The replay uses the saved basket policy and includes verified evidence reconstructed after the decision. Decision-time coverage is shown separately.</p>
+    <button className="my-2 rounded border px-3 py-2" disabled={busy} onClick={async () => {
+      setBusy(true);
+      setError("");
+      try {setResult(await read());} catch (err) {setError(String(err));} finally {setBusy(false);}
+    }}>{busy?"Comparing…":"Compare frozen baskets"}</button>
+    {error&&<p role="alert">{error}</p>}
+    {result&&<><p role="status">{result.baskets.length ? `${result.compared_baskets}/${result.baskets.length} published baskets replayed` : "No published baskets with a saved Technical output"}.</p>
+      {result.baskets.length>0&&<ValidationTable rows={result.baskets.map(row=>({
+        "Run":row.sequence,"Final output":row.final_id,"Decision":row.decision_at?.slice(0,10),"Replay":row.status,
+        "Expected":row.expected,"Incumbent grades":row.incumbent_scored,"Rule-based grades":row.shadow_scored,"Decision-time rule grades":row.prospective_scored,
+        "Paired grades":row.paired,"Exact matches":row.exact_grade,"Mean score change (absolute)":row.mean_absolute_change,
+        "Rank correlation":row.spearman,"Top listings in common":row.top_listings_compared ? `${row.top_listings_in_common}/${row.top_listings_compared}` : null,
+        "Actions changed":row.action_changed,"Became eligible":row.became_eligible,"Lost eligibility":row.lost_eligibility,
+        "Quantities changed":row.quantity_changed,"Basket ranks changed":row.basket_rank_changed,"Unavailable evidence":row.unavailable,
+      }))}/>}
+    </>}
+  </details>;
+}
+
+export function TechnicalValidation({read,executions,shadow}:{read:Read;executions?:ReturnType<typeof scorecardApi>["technicalExecutions"];shadow?:ReadShadow}) {
   const [validation,setValidation]=useState<Awaited<ReturnType<Read>>|null>(null);
   const [busy,setBusy]=useState(false);
   const [review,setReview]=useState<Record<string,unknown>|null>(null);
@@ -14,10 +59,11 @@ export function TechnicalValidation({read,executions}:{read:Read;executions?:Ret
     setBusy(true);setError("");
     try {setValidation(await read());} catch(e) {setError(String(e));} finally {setBusy(false);}
   }
-  return <details><summary className="cursor-pointer font-semibold">20-session accuracy test</summary><button className="my-2 rounded border px-3 py-2" disabled={busy} onClick={()=>void evaluate()}>{busy?"Evaluating…":"Evaluate frozen Technical scores"}</button>
+  return <details><summary className="cursor-pointer font-semibold">20-session accuracy test</summary>{shadow&&<LegacyShadow read={shadow}/>}<button className="my-2 rounded border px-3 py-2" disabled={busy} onClick={()=>void evaluate()}>{busy?"Evaluating…":"Evaluate frozen Technical scores"}</button>
     {error&&<p role="alert">{error}</p>}
         {validation&&<><p>{validation.status} · {validation.monitoring.dates} decision dates · {validation.monitoring.qualifying_dates} qualified for rank comparison · {validation.monitoring.unknown_outcomes} missing outcomes.</p>{validation.holdout_start&&validation.holdout_end_exclusive&&<p>Reserved test window {validation.holdout_start} to {validation.holdout_end_exclusive} (exclusive).</p>}<ValidationTable rows={[validation.monitoring]}/>{validation.holdout_open&&<ValidationTable rows={[validation.holdout]}/>}
         {validation.vintage_coverage&&<p>Saved evidence · {validation.vintage_coverage.prospective ?? 0} captured at decision time · {validation.vintage_coverage["later reconstruction"] ?? 0} reconstructed later · {validation.vintage_coverage.unknown ?? 0} without a verified timestamp.</p>}
+        {validation.independent_outcomes&&<IndependentOutcomes data={validation.independent_outcomes}/>}
         <details><summary>Factor and parameter sensitivity</summary><ValidationTable rows={Object.entries(validation.development_sensitivities).map(([variant,stats])=>({variant,...stats}))}/></details>
         <details><summary>Probability calibration</summary><p>{validation.calibration.status} · {validation.calibration.training_rows} training observations · {validation.calibration.test_rows} test observations.</p>
         {validation.calibration.brier!=null&&<p>Brier score {validation.calibration.brier.toFixed(4)} · prior up-rate benchmark {validation.calibration.baseline_brier?.toFixed(4)}. Lower values indicate smaller probability errors.</p>}

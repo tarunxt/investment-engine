@@ -300,7 +300,10 @@ function Evidence({
   const stage = history.data?.stages.find((s) => s.stage === card);
   const { runs, standalone } =
     history.data && stage ? stageExecutions(history.data, stage) : { runs: [], standalone: [] };
-  const readCoverage = useCallback(()=>api.coverage(sequence),[api,sequence,refresh]);
+  const readCoverage = useCallback(
+    () => card === "technical" ? api.technicalCoverage(sequence) : api.coverage(sequence),
+    [api, card, sequence, refresh],
+  );
   const coverage = useRead(readCoverage, true, undefined, card === "pairwise");
   const published = coverage.data?.cards[card];
   const run =
@@ -593,7 +596,7 @@ function Evidence({
               </article>
             ))}
           </details>}
-          {card==="technical"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={market==="zerodha"?api.technicalExecutions:undefined}/>}
+          {card==="technical"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={market==="zerodha"?api.technicalExecutions:undefined} shadow={market==="zerodha"?api.technicalLegacyShadow:undefined}/>}
           {card==="technical"&&output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
         </section>
       )}

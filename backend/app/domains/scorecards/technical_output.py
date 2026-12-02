@@ -6,6 +6,7 @@ from app.domains.jobs.output_contracts.document import parse_markdown
 
 from . import technical_records
 from .technical_records import assignment_contract, legacy_eligible
+from .technical_shadow import candidate
 from .technical_v3 import WEIGHTS
 
 COLUMNS = ("Listing","Score /100","Coverage","Primary setup","Entry state","Strongest driver",
@@ -13,22 +14,21 @@ COLUMNS = ("Listing","Score /100","Coverage","Primary setup","Entry state","Stro
 HEADER = "| " + " | ".join(COLUMNS) + " |"
 
 
-def prompt(revision, keys, research):
-    market = revision.manifest.get("market", "india")
+def incumbent_prompt_row(key, research):
+    r=research["technical"].get(key,{})
+    candles=sorted((bar for bar in research.get("listings",{}).get(key,[]) if isinstance(bar,dict)
+                    and isinstance(bar.get("as_of"),str) and {"open","high","low","close"} <= bar.keys()),
+                   key=lambda bar:bar["as_of"])[-5:]
+    return {"listing":key,"score":r.get("score"),"coverage":r.get("coverage","Insufficient data"),
+            "factors":{k:{field:v.get(field) for field in ("value","points","inputs","reason")} for k,v in r.get("factors",{}).items()},
+            "sources":{label:{f:(src.get("last_bar") or {}).get(f) for f in ("as_of","url")} for label,src in r.get("sources",{}).items()},
+            "trigger_state":r.get("readiness"),"missing":r.get("reason"),"flags":r.get("flags"),
+            "evidence_ids":evidence_ids(r),"recent_candles":[[v["as_of"],v["open"],v["high"],v["low"],v["close"]] for v in candles]}
+
+
+def incumbent_instructions(research):
     benchmark = research.get("benchmark_listing", "NSE:NIFTYBEES")
-    payload=[]
-    for key in keys:
-        r=research["technical"].get(key,{})
-        candles=sorted((bar for bar in research.get("listings",{}).get(key,[]) if isinstance(bar,dict)
-                        and isinstance(bar.get("as_of"),str) and {"open","high","low","close"} <= bar.keys()),
-                       key=lambda bar:bar["as_of"])[-5:]
-        payload.append({"listing":key,"score":r.get("score"),"coverage":r.get("coverage","Insufficient data"),
-                        "factors":{k:{field:v.get(field) for field in ("value","points","inputs","reason")} for k,v in r.get("factors",{}).items()},
-                        "sources":{label:{f:(src.get("last_bar") or {}).get(f) for f in ("as_of","url")} for label,src in r.get("sources",{}).items()},
-                        "trigger_state":r.get("readiness"),"missing":r.get("reason"),"flags":r.get("flags"),
-                        "evidence_ids":evidence_ids(r),"recent_candles":[[v["as_of"],v["open"],v["high"],v["low"],v["close"]] for v in candles]})
-    return (f"[INDEPENDENT_SCORECARD:{market}:technical:{revision.id}]\n[TECHNICAL_V3]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
-            "Assess the next 20 completed trading sessions for every listing in the frozen order. "
+    return ("Assess the next 20 completed trading sessions for every listing in the frozen order. "
             "Return exactly the table below and no other text. Copy the supplied backend score, coverage and entry state. "
             "Use — for unknown. A numeric zero is valid. Cite only the supplied evidence IDs, comma-separated. "
             "Explain the largest absolute weighted move from 50, the main contrary observation or missing factor, and the confirmed or waiting trigger. "
@@ -39,7 +39,15 @@ def prompt(revision, keys, research):
             "Score = 50 + sum(weight × (observed factor - 50)). Missing optional factors have zero signed contribution. "
             "For the incumbent comparison only, independently rate the latest five supplied candles on the legacy integer scale -3 strongly bearish through 0 mixed to +3 strongly bullish. "
             "Leave this comparison blank unless five dated candles are supplied. It never contributes to the v3 score.\n"
-            +HEADER+"\n"+json.dumps({"cutoff":revision.manifest["as_of"],"revision":revision.id,"assignments":payload},ensure_ascii=False,separators=(",",":")))
+            +HEADER)
+
+
+def prompt(revision, keys, research):
+    market = revision.manifest.get("market", "india")
+    payload = [incumbent_prompt_row(key, research) for key in keys]
+    return (f"[INDEPENDENT_SCORECARD:{market}:technical:{revision.id}]\n[TECHNICAL_V3]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
+            + incumbent_instructions(research) + "\n"
+            + json.dumps({"cutoff":revision.manifest["as_of"],"revision":revision.id,"assignments":payload},ensure_ascii=False,separators=(",",":")))
 
 
 def evidence_ids(r):
@@ -189,6 +197,7 @@ def saved_rows(manifest,research,accepted,errors,job_ids,*,compact_grades=None):
                         "terms":{k:v["value"] for k,v in r["factors"].items()},"readiness":r["readiness"],
                         "legacy_score":baseline,"signed_terms":{"candles":legacy},
                         "raw_rows":[a] if a else [],"commentary_job":job,"model_disagreement":mismatch,
+                        **({"legacy_shadow":candidate(research,key,r)} if manifest.get("market","india")=="india" else {}),
                         **({"legacy_grade_job":legacy_job} if legacy_job is not None else {})})
     groups={}
     for row in results:
@@ -205,6 +214,8 @@ def saved_rows(manifest,research,accepted,errors,job_ids,*,compact_grades=None):
             "legacy_scored":sum(row["legacy_score"] is not None for row in results)}
     counts["jobs_dispatched"] = len(set(job_ids))
     counts["timing"] = research.get("timing", {})
+    if "market_archive" in research:
+        counts["market_archive"] = research["market_archive"]
     gaps = {}
     for row in results:
         listing, ledger = row["listing"], row["technical_v3"]

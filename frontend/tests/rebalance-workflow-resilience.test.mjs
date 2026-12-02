@@ -100,7 +100,7 @@ test("auto-rebalance idle tiles include active run progress", () => {
   assert.match(source, /activeLlms > 0/);
 });
 
-test("last completed auto-rebalance audit repopulates every idle stage tile", () => {
+test("the latest auto-rebalance audit repopulates every idle stage tile", () => {
   assert.match(source, /function summarizeAutoRebalanceHistoryStage/);
   assert.match(source, /apiService\.getAutoRebalanceHistory\("india", \{ limit: 1 \}\)/);
   assert.match(
