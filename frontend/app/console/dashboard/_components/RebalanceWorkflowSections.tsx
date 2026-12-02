@@ -5667,8 +5667,9 @@ ${zerodhaExecutionMode === "direct_market"
       apiService.zerodhaThreatsLatest(),
       apiService.indmoneyUsThreatsLatest(),
       fetchDashboardRecentFullRuns(),
-      apiService.getAutoRebalanceHistory("india", { limit: 25 }),
-      apiService.getAutoRebalanceHistory("indmoney_us", { limit: 25 }),
+      // The overview projects one current workflow and then reads its exact coverage.
+      apiService.getAutoRebalanceHistory("india", { limit: 1 }),
+      apiService.getAutoRebalanceHistory("indmoney_us", { limit: 1 }),
     ]);
 
     if (!isCurrentWorkflowOwner(runtimeOwner) || generation !== savedStageReadGeneration.current) return;
