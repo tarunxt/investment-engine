@@ -115,12 +115,13 @@ async def test_legacy_queue_runs_all_four_stages_once_and_freezes_review(monkeyp
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     from app.domains.auth.models import User, ActivityLog
     from app.domains.bottom_fishing import review, store
+    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
     import app.models  # register relationships
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
-        for table in [User.__table__, ActivityLog.__table__]:
+        for table in [User.__table__, ActivityLog.__table__, BottomFishingSessionInput.__table__]:
             await conn.run_sync(table.create)
     owner = SimpleNamespace(id=5,username="owner")
     wake = asyncio.Event()

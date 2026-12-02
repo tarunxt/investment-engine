@@ -55,7 +55,7 @@ async def test_publication_fetches_once_and_projects_discovery_without_sharing_a
 
 
 @pytest.mark.anyio
-async def test_partial_close_resumes_after_cooldown_and_completed_edition_is_reused(audit_db, monkeypatch):
+async def test_partial_close_repairs_prices_during_issuer_cooldown_and_reuses_completed_edition(audit_db, monkeypatch):
     settings = store.Settings(screen_query="Current price > 10").model_dump()
     groups = {edition.discovery_key(settings): settings}
     known = dict(exchange="NSE", symbol="FIRST", isin="INE179A01014")
@@ -88,10 +88,6 @@ async def test_partial_close_resumes_after_cooldown_and_completed_edition_is_reu
         assert first["report"]["pending_inputs"] == unresolved
         assert not await publish(ready - timedelta(seconds=1))
         await cache.set(issuer.COOLDOWN, "1", ex=3600)
-        assert not await publish(ready)
-        fetch.assert_awaited_once()
-        await cache.delete(issuer.COOLDOWN)
-
         assert await publish(ready)
         assert fetch.await_count == 2
         assert fetch.await_args.kwargs["prior"]["pending_inputs"] == unresolved

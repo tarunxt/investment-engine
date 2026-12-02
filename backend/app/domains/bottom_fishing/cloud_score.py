@@ -82,7 +82,10 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     if rows:
         try:
             async with asyncio.timeout(65):
-                levels, benchmark, coverage = await market.daily(client, cache, stamp, list(rows.values()), discovery=rules.model_dump())
+                options = {"durable": True} if report.get("manifest_revision") else {}
+                levels, benchmark, coverage = await market.daily(
+                    client, cache, stamp, list(rows.values()), discovery=rules.model_dump(), **options,
+                )
         except (httpx.HTTPError, ValueError, KeyError, TimeoutError) as exc:
             errors.append(f"Daily history unavailable ({type(exc).__name__}).")
 
@@ -139,6 +142,14 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         row["qualified"] = row.get("identity_matches") is not False and passed(row, rules.minimum)
     report["minimum"] = rules.minimum
     report["discovery_undecided"] = sum(undecided(row, rules.minimum) for row in report["rows"] if row.get("identity_matches") is not False)
+    if report.get("query_coverage"):
+        gaps = {row["symbol"] for row in report["rows"]
+                if undecided(row, rules.minimum) or row.get("identity_matches") is False}
+        eligible_count = sum(row.get("qualified") is True and row["symbol"] not in gaps for row in report["rows"])
+        report["discovery_undecided"] = len(gaps)
+        report["discovery_coverage"] = dict(
+            qualified=eligible_count, rejected=len(report["rows"]) - eligible_count - len(gaps), unresolved=len(gaps),
+        )
     if errors:
         report["error"] = " ".join(errors)
     screen_partial = not report["complete"] or bool(report["discovery_undecided"]) or bool(report.get("error"))

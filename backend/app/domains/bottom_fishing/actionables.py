@@ -1,6 +1,24 @@
 """Completion of the manual sizing pass, independent of discovery coverage."""
 
 
+def screen_review_only(report):
+    return bool(report.get("deferred") or report.get("external_matches_only")
+                or (report.get("closing_edition") and (
+                    not report.get("complete") or report.get("discovery_undecided")
+                    or report.get("edition", {}).get("ready") is False or report.get("error")
+                )))
+
+
+def review_only_summary(rows):
+    for row in rows:
+        row.pop("qty", None)
+        row.pop("sizing", None)
+        if row.get("reason") in ("Proposed buy", "Qualified"):
+            row["reason"] = "Awaiting a verified closing screen"
+    result = summarize(rows)
+    return {**result, "status": "partial", "review_only": True}
+
+
 def summarize(rows):
     blocked = []
     sized = 0

@@ -15,7 +15,7 @@ from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
 from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
 from . import columns, market, store, score_inputs
 
-from .actionables import summarize
+from .actionables import review_only_summary, screen_review_only, summarize
 from .discovery import Discovery, proximity
 from .engine import paper_cycle, roll, size_entries
 from .worker import INDIA, collect_evidence, prepared_market
@@ -89,7 +89,7 @@ async def review_cloud_score(sessions, owner, version, settings, client, cache, 
         export_id, export = await store.closing_input(db, owner, settings, stamp, calendar)
         screen_settings = {**settings, "column_names": names, "closing_export": export}
         closing = closing_edition.at_close(stamp, calendar)
-        edition = await closing_edition.read(db, settings, stamp) if closing and not export else None
+        edition = await closing_edition.read_with_review(db, settings, stamp) if closing and not export else None
         progress = await store.screen_progress(db, owner, screen_settings, stamp) if not closing else None
     fingerprint = (settings.get("score_inputs") or {}).get("fingerprint")
     prior = latest.get("state", {}) if latest.get("version") == version else {}
@@ -309,8 +309,11 @@ async def review_claimed(sessions, owner, username, request_id, job, portfolio, 
             phase = "final actionables"
             from .cloud_score import record_shadow_paper_preview
             record_shadow_paper_preview(state, settings, stamp)
-            size_entries(state,settings,stamp,preview=True)
-            state["actionables"] = summarize(state["rows"])
+            if screen_review_only(state.get("original_results", {})):
+                state["actionables"] = review_only_summary(state["rows"])
+            else:
+                size_entries(state,settings,stamp,preview=True)
+                state["actionables"] = summarize(state["rows"])
             if state["actionables"]["status"] == "partial":
                 state["status"] = "partial"
     except Exception as exc:

@@ -1,4 +1,5 @@
 import { URLs } from "./urls";
+import type {ClosingStatus} from "@/components/scorecards/bottomFishing/model";
 
 export const screenerPath = "/console/zerodha/screener-library";
 export const usScreenerPath = "/console/indmoney-us/screener-library";
@@ -30,4 +31,4 @@ export function nativeScreen(id: string, market: "india" | "us" = "india") {
   return null;
 }
 
-export type WorkflowScreens = Record<string, {id: number; status: string; market_as_of?:string; last_run_at?:string; count: number | null; error: string | null}>;
+export type WorkflowScreens = Record<string, ClosingStatus&{id: number; status: string; market_as_of?:string; last_run_at?:string; count: number | null; error: string | null}>;

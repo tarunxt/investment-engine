@@ -1,4 +1,5 @@
 import {ClosingExport} from "./ClosingExport";
+import {ClosingProgress} from "./ClosingProgress";
 import {ActionablesResult} from "./ActionablesResult";
 import {useValueCalculation} from "./ValueCalculation";
 import {decisionFields} from "./valueCalculations";
@@ -103,6 +104,7 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
       {query && <details><summary>Query used in this run</summary><pre className="whitespace-pre-wrap">{query}</pre></details>}
       {state.error && <p role="alert">{state.error}</p>}
       {report ? <>
+        <ClosingProgress report={report}/>
         {report.closing_export ? <p>{report.closing_export.total} Screener results for {report.closing_export.session} · {report.rows.length} matched to the BFS universe · {report.closing_export.excluded.length} outside the universe · {report.closing_export.unresolved.length} unresolved listing identities</p>
           : cloud ? <p>{report.rows.length} confirmed query matches across {num(report.universe_size)} listings · {num(report.unknown)} awaiting evidence · Cloud scan {date(report.at)} IST</p>
           : <p>{report.rows.length} of {num(report.total)} original matches captured · {report.source ?? "Screener.in"} · {date(report.at)} IST</p>}
@@ -130,7 +132,7 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
                   ? [source,row.issuer_quarter,date(row.issuer_observed_at)+" IST"].filter(Boolean).join(" · ") : source;
                 return <span key={name} title={v==null?missing:detail}>{v==null?missing:num(v)}</span>;})]};
           })}
-          empty={cloud ? (report.unknown ? "No confirmed matches yet. Coverage is partial." : "No stocks matched this query.") : report.complete?"Screener returned zero matches for this query.":"Original query results unavailable."}/>
+          empty={cloud ? (report.complete && report.edition?.ready !== false ? "No stocks matched this query." : "No confirmed matches yet. Coverage is partial.") : report.complete?"Screener returned zero matches for this query.":"Original query results unavailable."}/>
       </> : cloud ? <p>Current query results unavailable.</p> : <p>This run did not capture the original Screener result list. Run the query again to populate the comparison.</p>}
     </>;
   }

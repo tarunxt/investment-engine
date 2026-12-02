@@ -13,6 +13,7 @@ from urllib.parse import quote
 from redis.exceptions import LockNotOwnedError, RedisError
 
 from app.domains.scorecards.research import INDIA, download
+from app.domains.scorecards import market_archive
 from app.domains.scorecards.bottom_metrics import cache_event
 from app.domains.scorecards.technical_sources import archive_url, extract_archive, session_calendar, nse_actions, action_ledger, HOLIDAYS
 from app.domains.zerodha.upstox_history import BASE as UPSTOX_HISTORY_URL, daily_history
@@ -99,7 +100,7 @@ async def calendar(client, cache, stamp):
     return events
 
 
-async def daily(client, cache, stamp, comparison=None, discovery=None):
+async def daily(client, cache, stamp, comparison=None, discovery=None, *, durable=False):
     """Cache each session archive across users, only read ordinary NSE shares with matching ISIN."""
     rules = Discovery.model_validate(discovery or {})
     master = await technical_instruments(client)
@@ -153,7 +154,16 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
     if len(sessions) != rules.lookback:
         raise ValueError("Incomplete exchange calendar")
     gate = asyncio.Semaphore(4)
+    durable_days = {}
+    if durable:
+        archived = await market_archive.read_cached(market_archive.read_bars, "india", keys, sessions, datetime.now(INDIA))
+        for name, history in archived.items():
+            for day, item in history.items():
+                durable_days.setdefault(day, {})[name] = item
     async def session(day, close):
+        available = durable_days.get(day, {})
+        if available and keys.keys() <= available.keys():
+            return available
         key = "bottom:archive:v1:" + day
         payload = await cache.get(key)
         cache_event("exchange_archive", bool(payload))

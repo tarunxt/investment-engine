@@ -5,7 +5,7 @@ import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } 
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { screenerApi, type Strategy } from "@/lib/screenerLibrary";
 
-type Run = {id:number; at:string; status:string; count?:number};
+type Run = {id:number; at:string; status:string; count?:number; review_only?:boolean};
 type Group = {id:string; name:string; automatic:boolean; latest:number[]; selected:number[]; runs:Run[]; pinned_older:Run[]};
 type Inputs = {version:number; groups:Group[]};
 
@@ -49,9 +49,9 @@ function Editor({strategy,card,owner}:{strategy:Strategy;card:string;owner:Workf
           onChange={e=>change(g.id,e.target.checked?undefined:selected)}/>Use latest usable run automatically</label>
         {!runs.length && <p className="text-sm text-slate-600">No runs available.</p>}
         {runs.map(r=><label key={r.id} className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={selected.includes(r.id)} disabled={!["completed","partial"].includes(r.status)||(!selected.includes(r.id)&&selected.length>=5)}
+          <input type="checkbox" checked={selected.includes(r.id)} disabled={(r.review_only && !selected.includes(r.id))||!["completed","partial"].includes(r.status)||(!selected.includes(r.id)&&selected.length>=5)}
             onChange={e=>change(g.id,e.target.checked?[...selected,r.id]:selected.filter(id=>id!==r.id))}/>
-          Run #{r.id} · {new Date(r.at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})} IST · {r.status}{r.count!=null?" · "+r.count+" matches":""}{g.pinned_older.includes(r)?" · earlier pinned run":""}
+          Run #{r.id} · {new Date(r.at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})} IST · {r.status}{r.count!=null?" · "+r.count+" matches":""}{g.pinned_older.includes(r)?" · earlier pinned run":""}{r.review_only?" · review only":""}
         </label>)}
       </fieldset>;
     })}

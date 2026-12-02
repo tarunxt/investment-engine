@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import app.models  # noqa: F401 - register mapped relationship targets
 from app.domains.auth.models import ActivityLog, User
 from app.domains.api_usage.models import ApiUsageAttemptEvent
+from app.domains.bottom_fishing.evidence_models import BottomFishingIssuerInput, BottomFishingSessionInput
 from app.domains.jobs.models import Job
 from app.domains.prompts.models import Prompt
 from app.domains.scorecards.technical_outcome_models import TechnicalOutcomeBatch
@@ -29,6 +30,7 @@ from app.shared.types import JobStatus
 TABLES = [model.__table__ for model in (
     User, Prompt, Job, Run, RunJob, AutoRebalanceWorkflow,
     AutoRebalanceWorkflowStage, ActivityLog, ApiUsageAttemptEvent, TechnicalOutcomeBatch,
+    BottomFishingIssuerInput, BottomFishingSessionInput,
 )]
 OWNER = SimpleNamespace(id=7)
 START = datetime(2026, 1, 2, 8, 0, tzinfo=timezone.utc)

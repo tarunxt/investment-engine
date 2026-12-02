@@ -17,10 +17,10 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.auth.sidebar_visibility import OWNER_EMAIL
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
-from . import market, store
+from . import issuer_bulk, market, store
 from .cloud_score import finish_screen
+from .closing_inputs import ClosingInputs, recent_calendar, save_session
 from .discovery import Discovery, INDEX_SIZES
-from .issuer import COOLDOWN
 from .query import compile_query
 
 DELAY = timedelta(minutes=15)
@@ -28,6 +28,10 @@ RETRY_DELAY = timedelta(minutes=5)
 SCAN_LEASE = timedelta(minutes=15)
 PREFIX = "bottom.close.v1:"
 log = logging.getLogger(__name__)
+
+
+def durable_enabled():
+    return os.getenv("BOTTOM_FISHING_DURABLE_CLOSE", "1") == "1"
 
 
 def fingerprint(value):
@@ -59,7 +63,13 @@ def state_for(settings, stamp, edition=None):
     spec = dict(text=settings["screen_query"], latest_results=bool(settings.get("latest_results")))
     if edition.get("status") == "published":
         if variant := edition["variants"].get(discovery_key(settings)):
-            return {**deepcopy(variant), "screen_query": spec}
+            state = {**deepcopy(variant), "screen_query": spec}
+            report = state.get("original_results") or {}
+            if edition.get("edition_id"):
+                report["edition"] = describe(edition, state.get("screen_status") == "completed")
+            if edition.get("last_verified") and state.get("screen_status") != "completed":
+                report["last_verified"] = edition["last_verified"]
+            return state
         report = deepcopy(edition["report"])
         report.pop("pending_inputs", None)
         report["error"] = "The closing query matches are available. These discovery filters will be evaluated at the next close."
@@ -67,6 +77,10 @@ def state_for(settings, stamp, edition=None):
         report = dict(at=edition.get("finished_at") or stamp.isoformat(), rows=[], total=0, complete=False,
                       source="Cred-X cloud", closing_edition=True, error=edition.get("error") or
                       "The shared closing screen for this query is not available yet.")
+    if edition.get("edition_id"):
+        report["edition"] = describe(edition, False)
+    if edition.get("last_verified"):
+        report["last_verified"] = edition["last_verified"]
     return dict(original_results=report, market_as_of=stamp.isoformat(), screen_query=spec,
                 screen_status="partial", status="partial")
 
@@ -81,33 +95,93 @@ async def read(db, settings, stamp):
     return edition or None
 
 
-async def closed_market_stamp():
+def describe(edition, ready):
+    return dict(id=edition["edition_id"], revision=edition.get("revision", 1), ready=ready,
+                published_at=edition.get("finished_at"), next_retry_at=edition.get("next_retry_at") if not ready else None)
+
+
+def verification_key(settings, signature):
+    return "bottom.verified.v1:" + fingerprint([query_key(settings), signature])
+
+
+def previous_view(saved, signature, session):
+    view = saved["variants"][signature]
+    rows = view.get("original_results", {}).get("rows", [])
+    return dict(market_as_of=view.get("market_as_of") or session,
+                edition_id=saved.get("edition_id"), total=len(rows),
+                qualified=sum(row.get("qualified") is True for row in rows),
+                rows=[{k: row[k] for k in ("symbol", "exchange", "name", "qualified") if k in row} for row in rows])
+
+
+async def read_with_review(db, settings, stamp):
+    edition = await read(db, settings, stamp)
+    signature = discovery_key(settings)
+    if complete(edition or {}, [signature]):
+        return edition
+    owner = await publisher(db)
+    if owner is None:
+        return edition
+    day = stamp.date().isoformat()
+    _, verified = await store.latest(db, owner, verification_key(settings, signature), {})
+    if verified and verified["market_as_of"][:10] < day:
+        return {**(edition or {}), "last_verified": verified}
+    start = ledger_key(stamp - timedelta(days=31), settings)
+    end = ledger_key(stamp, settings)
+    history = await db.execute(select(ActivityLog.action, ActivityLog.details).where(
+        ActivityLog.user_id == owner, ActivityLog.action >= start, ActivityLog.action < end,
+        ActivityLog.action.like(f"{PREFIX}%:{query_key(settings)}"),
+    ).order_by(ActivityLog.action.desc()).limit(32))
+    for action, raw in history:
+        previous_session = action.removeprefix(PREFIX).split(":", 1)[0]
+        if previous_session >= day:
+            continue
+        saved = json.loads(raw)
+        if not complete(saved, [signature]):
+            continue
+        return {**(edition or {}), "last_verified": previous_view(saved, signature, previous_session)}
+    return edition
+
+
+async def closed_market_stamp(db=None):
     from .review import candle_cutoff
 
     now = datetime.now(market.INDIA)
     try:
-        async with redis_client() as cache:
+        async with asyncio.timeout(0.8), redis_client() as cache:
             raw = await cache.get(f"bottom:calendar:{now.year}")
-        if isinstance(raw, (str, bytes)):
-            stamp, calendar = candle_cutoff(now, json.loads(raw))
+    except (RedisError, OSError, RuntimeError, ValueError, TimeoutError):
+        raw = None
+    try:
+        events = json.loads(raw) if isinstance(raw, (str, bytes)) else None
+        if events is None and db is not None and durable_enabled():
+            events = await recent_calendar(db, now.date())
+        if events is not None:
+            stamp, calendar = candle_cutoff(now, events)
             if at_close(stamp, calendar):
                 return stamp
-    except (RedisError, OSError, RuntimeError, ValueError):
-        return None
+    except (TypeError, ValueError, KeyError):
+        log.warning("Stored Bottom Fishing session calendar could not be read", exc_info=True)
     return None
 
 
 async def dashboard_edition(db, owner, version, settings):
-    stamp = await closed_market_stamp()
-    if stamp is None:
+    state, edition = await shared_state(db, owner, settings)
+    if state is None:
         return None
+    return dict(mode="Shared closing screen", version=version, finished_at=(edition or {}).get("finished_at"),
+                settings=settings, state=state)
+
+
+async def shared_state(db, owner, settings):
+    stamp = await closed_market_stamp(db)
+    if stamp is None or not settings.get("screen_query"):
+        return None, None
     key = store.closing_export.ledger_key(stamp.date().isoformat())
     _, private = await store.latest(db, owner, key, {})
     if store.closing_export.same_query(private, settings):
-        return None
-    edition = await read(db, settings, stamp)
-    return dict(mode="Shared closing screen", version=version, finished_at=(edition or {}).get("finished_at"),
-                settings=settings, state=state_for(settings, stamp, edition))
+        return None, None
+    edition = await read_with_review(db, settings, stamp)
+    return state_for(settings, stamp, edition), edition
 
 
 def complete(edition, signatures):
@@ -117,7 +191,7 @@ def complete(edition, signatures):
     )
 
 
-async def claim(db, owner, key, now, signatures, cooldown):
+async def claim(db, owner, key, now, signatures):
     await store.lock(db, owner)
     row_id, prior = await store.latest(db, owner, key, {})
     if complete(prior, signatures):
@@ -126,8 +200,7 @@ async def claim(db, owner, key, now, signatures, cooldown):
     if started and now < datetime.fromisoformat(started) + SCAN_LEASE:
         return None, False
     finished = prior.get("finished_at")
-    if ((finished and now < datetime.fromisoformat(finished) + RETRY_DELAY)
-            or (prior and cooldown and not prior.get("report", {}).get("complete"))):
+    if finished and now < datetime.fromisoformat(finished) + RETRY_DELAY:
         return None, False
 
     token = uuid4().hex
@@ -149,14 +222,15 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
 
     settings = next(iter(settings_by_discovery.values()))
     key = ledger_key(stamp, settings)
-    cooldown = await cache.exists(COOLDOWN)
     async with sessions() as db:
-        claimed, settled = await claim(db, owner, key, now, settings_by_discovery, cooldown)
+        claimed, settled = await claim(db, owner, key, now, settings_by_discovery)
         if not claimed:
             return settled
     row_id, token, prior = claimed
     saved = prior.get("report", {})
     variants = {}
+    inputs = ClosingInputs(sessions, stamp, calendar) if durable_enabled() else None
+    context = {"closing_inputs": inputs} if inputs else {}
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SCAN_LEASE.total_seconds() - 20
     try:
@@ -164,13 +238,13 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
             if saved.get("complete"):
                 # Recovery of discovery evidence does not rerun a complete query.
                 report = deepcopy(saved)
-                _, _, instruments, guard = await query_context(client, cache, owner)
+                _, _, instruments, guard = await query_context(client, cache, owner, **context)
                 variants = {signature: view for signature, view in prior["variants"].items()
                             if view["screen_status"] == "completed"}
             else:
                 query_settings = {name: settings[name] for name in ("screen_query", "latest_results")}
                 report, instruments, guard = await query_matches(client, cache, owner, query_settings, stamp, calendar,
-                                                                 prior=saved or None, closing_publication=True)
+                                                                 prior=saved or None, closing_publication=True, **context)
         report["closing_edition"] = True
         report["history_day"] = stamp.date().isoformat()
         try:
@@ -184,7 +258,8 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
         pending = report.get("pending_inputs", {})
         if pending:
             report["pending_sample"] = {listing: row["missing"] for listing, row in list(pending.items())[:12]}
-        public_report = {field: value for field, value in report.items() if field != "pending_inputs"}
+        public_report = {field: value for field, value in report.items()
+                         if field not in ("pending_inputs", "query_rejected", "bulk_issuer_decisions")}
         for signature, filters in settings_by_discovery.items():
             if signature in variants:
                 continue
@@ -212,13 +287,38 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
         output = {field: value for field, value in prior.items() if field not in ("started_at", "token")}
         if prior.get("status") != "published":
             output.update(status="failed", error=f"The shared closing screen could not be built ({type(exc).__name__}).")
-    output["finished_at"] = datetime.now(market.INDIA).isoformat()
+    finished = datetime.now(market.INDIA)
+    output["finished_at"] = finished.isoformat()
+    if inputs:
+        output["edition_id"] = f"{stamp.date()}-{query_key(settings)[:12]}"
+        output["revision"] = int(prior.get("revision", 0)) + 1
+        if not complete(output, settings_by_discovery):
+            output["next_retry_at"] = (finished + RETRY_DELAY).isoformat()
+            if finished >= stamp + timedelta(minutes=45) and (not prior.get("delay_alerted")
+                    or output.get("report", {}).get("unknown") != prior.get("report", {}).get("unknown")):
+                counts = output.get("report", {}).get("query_coverage", {})
+                log.warning("Bottom Fishing close delayed edition=%s revision=%d coverage=%s",
+                            output["edition_id"], output["revision"], counts)
+                output["delay_alerted"] = True
+            elif prior.get("delay_alerted"):
+                output["delay_alerted"] = True
     async with sessions() as db:
         await store.lock(db, owner)
         row = await db.get(ActivityLog, row_id)
         if json.loads(row.details).get("token") != token:
             return False
         row.details = json.dumps(output, allow_nan=False)
+        if inputs:
+            if parity := output.get("report", {}).get("bulk_issuer_shadow"):
+                query = query_key(settings)
+                await save_session(db, stamp.date(), issuer_bulk.parity_key(query), {**parity, "query": query}, finished)
+            for signature in settings_by_discovery:
+                if complete(output, [signature]) and not complete(prior, [signature]):
+                    verified = previous_view(output, signature, stamp.date().isoformat())
+                    verification = verification_key(settings, signature)
+                    _, preceding = await store.latest(db, owner, verification, {})
+                    if preceding.get("market_as_of", "") <= verified["market_as_of"]:
+                        store.append(db, owner, verification, verified)
         await db.commit()
     return complete(output, settings_by_discovery)
 
@@ -228,7 +328,13 @@ async def tick(sessions, now):
     from .worker import owners
 
     async with redis_client() as cache, httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
-        stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
+        holidays = await market.calendar(client, cache, now)
+        stamp, calendar = candle_cutoff(now, holidays)
+        calendar_key = f"bottom:calendar:durable:{now.date()}"
+        if durable_enabled() and not await cache.exists(calendar_key):
+            async with sessions.begin() as db:
+                await save_session(db, now.date(), "calendar", {"events": holidays}, now)
+            await cache.set(calendar_key, "1", ex=3600)
         closing = at_close(stamp, calendar)
         if not closing or now < stamp + DELAY:
             return

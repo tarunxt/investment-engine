@@ -8,7 +8,7 @@ import httpx
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.scorecards import bottom_metrics
 from . import closing_edition, market, score_inputs, store
-from .actionables import summarize
+from .actionables import review_only_summary, screen_review_only, summarize
 from .cloud_score import finish_screen, record_shadow_paper_preview, score_setup_shadow
 from .cloud_screen import scan
 from .engine import paper_cycle, roll, size_entries
@@ -37,6 +37,14 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
         kite = job.get("kite_sync") or await (sync() if sync else sync_kite_portfolio(owner))
         await save("sync", {"kite_sync":kite, "status":"completed"})
 
+    if "screen" in stages and "score" not in stages and settings.get("screen_query"):
+        async with sessions() as db:
+            closed, _ = await closing_edition.shared_state(db, owner, settings)
+        if closed is not None:
+            await begin("screen")
+            await save("screen", closed)
+            stages = [stage for stage in stages if stage != "screen"]
+
     scored = None
     if "screen" in stages or "score" in stages:
         await begin("screen" if "screen" in stages else "score")
@@ -51,7 +59,7 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                         _, export = await store.closing_input(db, owner, settings, stamp, calendar)
                         screen_settings = {**settings, "closing_export": export}
                         closing = closing_edition.at_close(stamp, calendar)
-                        edition = await closing_edition.read(db, settings, stamp) if closing and not export else None
+                        edition = await closing_edition.read_with_review(db, settings, stamp) if closing and not export else None
                         prior = await store.screen_progress(db, owner, screen_settings, stamp) if not closing else None
                     screen = await scan(client, cache, owner, screen_settings, stamp, calendar, previous,
                                         screen_only=True, background_display=True, progress=prior, edition=edition)
@@ -108,7 +116,7 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
         source = scored if scored is not None else await saved_input(sessions,owner,job["version"],"score")
         stamp = datetime.fromisoformat(source["market_as_of"])
         state = {**roll(deepcopy(portfolio),stamp), **{k:deepcopy(source[k]) for k in
-                 ("rows","setups","scans","at","market_as_of","scored_at","scorecard_inputs","setup_shadow") if k in source}}
+                 ("rows","setups","scans","at","market_as_of","scored_at","scorecard_inputs","setup_shadow","original_results") if k in source}}
         # Legacy reviews store rows after sizing. Re-evaluate eligible entries against the current reservations.
         for row in state["rows"]:
             if row["reason"] in ("Proposed buy","Already held or attempted today","Cash or planned-risk limit"):
@@ -116,7 +124,10 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                 row.pop("qty",None)
                 row.pop("sizing",None)
         record_shadow_paper_preview(state, settings, stamp)
-        size_entries(state,settings,stamp,preview=True)
-        state["actionables"] = summarize(state["rows"])
+        if screen_review_only(source.get("original_results", {})):
+            state["actionables"] = review_only_summary(state["rows"])
+        else:
+            size_entries(state,settings,stamp,preview=True)
+            state["actionables"] = summarize(state["rows"])
         state["status"] = state["actionables"]["status"]
         await save("actionables",state)
