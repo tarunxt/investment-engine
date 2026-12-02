@@ -7,16 +7,17 @@ const scenario = new URLSearchParams(location.search).get("state");
 const now = Date.now();
 const stamp = new Date(now - 7200000).toISOString();
 const older = new Date(now - 3 * 86400000).toISOString();
-const india = { captured_at: stamp, holdings_market_value: 120000, available_margin: 8000, holdings: [] };
+const india = { captured_at: stamp, holdings_market_value: 60000, kite_holdings: { market_value: 120000 }, available_margin: 8000, holdings: [] };
 const us = { captured_at: stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50, holdings: [] };
 const fx = { value: 84, source: "Test", as_of: new Date(now).toISOString(), stale_after_seconds: 3600, status: "valid" };
 const ids = ["india-portfolio", "us-portfolio"];
 if (scenario === "enabled") ids.push("bullpen-ai-review");
 window.reads = [];
 window.fail = scenario === "cached";
-if (window.fail) localStorage.setItem("investment-engine:dashboard-overview-cache:v3:user:9001", JSON.stringify({version:2,entries:{
-  zerodhaOverview:{value:{latest:{...india,captured_at:older},history:[]}},
-}}));
+if (window.fail) localStorage.setItem("investment-engine:dashboard-overview-cache:v5:user:9001:zerodha", JSON.stringify({
+  portfolio: {value:india.kite_holdings.market_value,at:older},
+  cash: {value:india.available_margin,at:older},
+}));
 window.readSource = async source => {
   window.reads.push(source);
   if (scenario === "loading") return new Promise(() => {});

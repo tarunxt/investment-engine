@@ -9,6 +9,7 @@ import { PairwiseStockScores } from "./PairwiseStockScores";
 import { PairwiseCoverage } from "./PairwiseCoverage";
 import { ThreatStockScores } from "./ThreatStockScores";
 import { TechnicalStockScores } from "./TechnicalStockScores";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -42,6 +43,11 @@ import type {
   AutoRebalanceJobDetailResponse,
   RunResponse,
 } from "@/types/api";
+
+const PairwiseReleaseEvidence = dynamic(
+  () => import("./PairwiseReleaseEvidence").then(module => module.PairwiseReleaseEvidence),
+  { loading: () => <div id="pairwise-validation" role="status" className={panel + " scroll-mt-24"}>Loading Pairwise validation…</div> },
+);
 
 type Client = typeof apiService;
 type Base = { market: ScorecardMarket; client: Client; renderOutput: (run: RunResponse, card: CardKey) => ReactNode };
@@ -188,6 +194,7 @@ function Catalogue({ market, card, client }: Pick<Base, "market" | "client"> & {
           })}
         </div>
       )}
+      {card === "pairwise" && <PairwiseReleaseEvidence market={market} portfolio={brokerKey(market)} client={client} />}
       <section className={panel}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{card ? "Run history" : "Scorecard runs"}</h2>
@@ -521,7 +528,7 @@ function Evidence({
       )}
       {tab === "output" && (
         <section className="min-w-0 space-y-3">
-          {card==="pairwise" && <><Feedback query={scores}/>{(scores.data || manifest) &&
+          {card==="pairwise" && <><Link className={button} href={scorecardHref(market, "pairwise") + "#pairwise-validation"}>Review Pairwise validation</Link><Feedback query={scores}/>{(scores.data || manifest) &&
             <PairwiseStockScores key={attemptId ?? revision} result={scores.data} stocks={manifest?.stocks}
               unresolved={manifest?.unresolved} loading={scores.loading || watchingPairwise} />}
             {scores.data && <PairwiseCoverage result={scores.data} market={market}/>}</>}

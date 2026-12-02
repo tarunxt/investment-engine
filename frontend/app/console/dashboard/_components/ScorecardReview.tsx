@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { tradingViewText } from "@/components/shared/TradingViewSymbolLink";
 import { PairwiseStockScores } from "./PairwiseStockScores";
 import { PairwiseCoverage } from "./PairwiseCoverage";
@@ -21,6 +22,7 @@ import { usCompanyNameForDisplay } from "@/lib/usSecurityIdentity";
 import { formatApiTimestamp } from "@/lib/datetime";
 import { formatRebalanceMoney, isScorecardRunning } from "@/lib/rebalancePresentation";
 import { pairwiseIsActive, parsePairwiseBudget } from "@/lib/pairwisePresentation";
+import { scorecardHref } from "@/lib/scorecardNavigation";
 
 const titles = {rebalance:"Rebalance", technical:"Technical", threats:"Threats", pairwise:"Pairwise",source:"Merge contenders",actionables:"Final Actionables"};
 const button="rounded-md border border-indigo-300 bg-white px-3 py-2 text-sm font-medium text-indigo-800 disabled:opacity-50";
@@ -245,6 +247,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       </>}
       {card==="pairwise"&&broker!=="india"&&result&&!result.pair_counts&&result.rows.some(r=>Number(r.valid)<Number(r.expected))&&<button className={button} disabled={busy} onClick={()=>void perform(async()=>{const replay=await api.recover(attempt);if(replay.rows.some(r=>Number(r.valid)<Number(r.expected)))await launch(card,replay.id);setVersion(n=>n+1);})}>Retry unresolved pairs</button>}
       <select aria-label="Scorecard output revision" className={input} value={attempt} onChange={e=>{setResult(null);setAttempt(Number(e.target.value));}}><option value={0}>Select output</option>{detail?.attempts.filter(a=>a.card===card).map(a=><option key={a.id} value={a.id}>Output #{a.id} · {a.run_id ? "Run "+a.run_id : "Evidence only"}</option>)}</select></div>
+      {card === "pairwise" && <Link className={button} href={scorecardHref(portfolio, "pairwise") + "#pairwise-validation"} onClick={onClose}>Review Pairwise validation</Link>}
       {card==="pairwise"&&result?.pair_counts&&<>
         <PairwiseCoverage result={result} market={portfolio}/>
         <details><summary>Compare Balanced with Full on saved finals</summary><button className={button} disabled={busy} onClick={()=>void perform(async()=>setPairTrials(await api.pairTrials()))}>Compare top five and basket actions</button>

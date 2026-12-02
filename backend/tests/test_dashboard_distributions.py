@@ -5,7 +5,7 @@ from app.domains.dashboard.distribution_sources import setup
 from app.domains.dashboard.distributions import holdings
 
 
-def test_uses_all_settled_rows_and_preserves_unknown_cost():
+def test_india_distributions_include_t1_and_preserve_unknown_cost():
     rows = [
         {
             "tradingsymbol": f"S{i}",
@@ -14,6 +14,7 @@ def test_uses_all_settled_rows_and_preserves_unknown_cost():
             "t1_quantity": 3,
             "average_price": 10,
             "market_value": 25,
+            "last_price": 12.5,
         }
         for i in range(8)
     ]
@@ -21,7 +22,8 @@ def test_uses_all_settled_rows_and_preserves_unknown_cost():
     rows[1]["invested_value"] = 0
     result = holdings(SimpleNamespace(holdings=rows), "india", 1)
     assert len(result) == 8
-    assert [r["cost"] for r in result][:3] == [None, 0, 20]
+    assert [r["cost"] for r in result][:3] == [None, 50, 50]
+    assert all(r["value"] == 62.5 for r in result)
 
 
 def test_peer_bands_are_inclusive_and_require_five_positive_peers():

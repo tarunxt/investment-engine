@@ -5,6 +5,8 @@ from typing import Any
 import math
 from zoneinfo import ZoneInfo
 
+from typing_extensions import TypedDict
+
 IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -45,6 +47,73 @@ def _as_int(value: Any) -> int | None:
 
 def _product(left: float | None, right: float | None) -> float | None:
     return _as_float(round(left * right, 2)) if left is not None and right is not None else None
+
+
+class KiteHoldingValues(TypedDict):
+    quantity: int | None
+    market_value: float | None
+    invested_value: float | None
+    day_change_value: float | None
+
+
+class KiteHoldingsTotals(TypedDict):
+    market_value: float | None
+    invested_value: float | None
+    day_change_value: float | None
+
+
+def kite_holding_values(row: dict[str, Any]) -> KiteHoldingValues:
+    """Value a saved holdings row on the same quantity basis as Kite Equity."""
+    settled = _as_int(row.get("quantity"))
+    t1 = _as_int(row.get("t1_quantity"))
+    if settled is None or settled < 0 or t1 is None or t1 < 0:
+        return KiteHoldingValues(quantity=None, market_value=None, invested_value=None, day_change_value=None)
+    quantity = settled + t1
+    if quantity == 0:
+        return KiteHoldingValues(quantity=0, market_value=0, invested_value=0, day_change_value=0)
+
+    last_price = _as_float(row.get("last_price"))
+    average_price = _as_float(row.get("average_price"))
+    pnl = _as_float(row.get("pnl"))
+    day_change = _as_float(row.get("day_change"))
+    if day_change is None:
+        close_price = _as_float(row.get("close_price"))
+        if last_price is not None and close_price is not None and close_price > 0:
+            day_change = last_price - close_price
+
+    value = _product(quantity, last_price) if last_price is not None and last_price > 0 else None
+    cost = None
+    if average_price is not None and average_price >= 0 and not row.get("discrepancy"):
+        # Broker P&L retains the precision lost when displaying the unit cost.
+        if average_price > 0 and value is not None and pnl is not None and value >= pnl:
+            cost = round(value - pnl, 2)
+        else:
+            cost = _product(quantity, average_price)
+    return KiteHoldingValues(
+        quantity=quantity,
+        market_value=value,
+        invested_value=cost,
+        day_change_value=_product(quantity, day_change),
+    )
+
+
+def _sum_complete(values: list[float | None]) -> float | None:
+    if any(value is None for value in values):
+        return None
+    return round(sum(value for value in values if value is not None), 2)
+
+
+def kite_holdings_totals(
+    rows: list[dict[str, Any]] | None, count: int,
+) -> KiteHoldingsTotals:
+    if rows is None or len(rows) != count or any(not isinstance(row, dict) for row in rows):
+        return KiteHoldingsTotals(market_value=None, invested_value=None, day_change_value=None)
+    holdings = [kite_holding_values(row) for row in rows]
+    return KiteHoldingsTotals(
+        market_value=_sum_complete([row["market_value"] for row in holdings]),
+        invested_value=_sum_complete([row["invested_value"] for row in holdings]),
+        day_change_value=_sum_complete([row["day_change_value"] for row in holdings]),
+    )
 
 
 def _require_numbers(record: dict[str, Any], fields: tuple[str, ...], path: str) -> None:

@@ -18,6 +18,7 @@ export type Row = {
   exchange?: string;
   name: string;
   quantity: number | null;
+  pendingQuantity?: number | null;
   average: number | null;
   price: number | null;
   cost: number | null;
@@ -67,8 +68,9 @@ export function indiaPortfolio(
 ): Portfolio {
   const balance = indiaBalance({
     latest: s,
-    history: before(history, s.captured_at),
+    history: [],
   });
+  const currentValue = s.kite_holdings?.market_value ?? null;
   return {
     market: "india",
     key: s.snapshot_date,
@@ -80,35 +82,36 @@ export function indiaPortfolio(
     history: history.map((h) => ({
       key: h.snapshot_date,
       at: h.captured_at,
-      value: h.holdings_market_value,
+      value: h.kite_holdings?.market_value ?? null,
     })),
     rows: s.holdings.map((h) => ({
       symbol: h.tradingsymbol,
       exchange: h.exchange,
       name: h.exchange,
-      quantity: h.quantity,
+      quantity: h.kite?.quantity ?? null,
+      pendingQuantity: h.t1_quantity,
       average: h.average_price,
       price: h.last_price,
-      cost: h.invested_value,
-      value: h.market_value,
+      cost: h.kite?.invested_value ?? null,
+      value: h.kite?.market_value ?? null,
       pnl: h.pnl,
-      day: h.day_change_value,
+      day: h.kite?.day_change_value ?? null,
       pct: null,
       weight:
-        h.market_value != null && s.holdings_market_value > 0
-          ? (100 * h.market_value) / s.holdings_market_value
+        h.kite?.market_value != null && currentValue != null && currentValue > 0
+          ? (100 * h.kite.market_value) / currentValue
           : null,
       dayPct: h.day_change_percentage,
     })),
     metrics: [
+      { label: "Invested value", value: s.kite_holdings?.invested_value ?? null },
       { label: "Holdings P&L", value: s.holdings_pnl },
-      { label: "Day change", value: s.holdings_day_change_value },
-      { label: "Net position M2M", value: s.positions_m2m },
+      { label: "Day change", value: s.kite_holdings?.day_change_value ?? null },
       {
-        label: "Settled holdings",
+        label: "Holdings",
         value: String(s.holdings_count),
-        hint: "Excludes T1 quantity",
       },
+      { label: "Net position M2M", value: s.positions_m2m },
     ],
     warnings: [],
   };

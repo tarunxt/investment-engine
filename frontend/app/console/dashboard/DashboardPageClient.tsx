@@ -69,7 +69,7 @@ const historyLinks = {
 
 const explanations = {
   zerodha:
-    "Portfolio is the saved Kite holdings market value. Cash is the available margin.",
+    "Portfolio is the saved Kite equity holdings value, including T1 shares. Cash is the available margin.",
   indmoney:
     "Portfolio is the saved holdings value. Cash is the wallet balance from the latest import that reports it.",
   bullpen:

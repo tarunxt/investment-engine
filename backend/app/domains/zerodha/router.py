@@ -23,7 +23,7 @@ from app.domains.zerodha.order_validation import (
     ZerodhaPriceGuardInput,
     guard_zerodha_limit_price,
 )
-from app.domains.zerodha.portfolio import current_snapshot_date
+from app.domains.zerodha.portfolio import current_snapshot_date, kite_holding_values, kite_holdings_totals
 from app.domains.zerodha.repository import (
     ZerodhaCredentialRepository,
     ZerodhaPortfolioSnapshotRepository,
@@ -248,6 +248,7 @@ def _snapshot_summary(
         holdings_invested_value=snapshot.holdings_invested_value,
         holdings_pnl=snapshot.holdings_pnl,
         holdings_day_change_value=snapshot.holdings_day_change_value,
+        kite_holdings=kite_holdings_totals(snapshot.holdings, snapshot.holdings_count),
         available_margin=snapshot.available_margin,
         positions_pnl=snapshot.positions_pnl,
         positions_m2m=snapshot.positions_m2m,
@@ -259,7 +260,7 @@ def _snapshot_detail(
 ) -> ZerodhaPortfolioSnapshotDetailResponse:
     return ZerodhaPortfolioSnapshotDetailResponse(
         **_snapshot_summary(snapshot).model_dump(),
-        holdings=snapshot.holdings or [],
+        holdings=[{**row, "kite": kite_holding_values(row)} for row in snapshot.holdings or []],
         positions=ZerodhaPortfolioPositions(
             net=snapshot.net_positions or [],
             day=snapshot.day_positions or [],

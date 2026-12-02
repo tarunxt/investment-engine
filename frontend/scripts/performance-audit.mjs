@@ -324,6 +324,7 @@ function legacyDashboardFixture(pathname) {
         holdings_market_value: 200_000,
         holdings_pnl: 25_000,
         holdings_day_change_value: 1_200,
+        kite_holdings: { market_value: 200_000, invested_value: 175_000, day_change_value: 1_200 },
         available_margin: 50_000,
         positions_pnl: 0,
         positions_m2m: 0,

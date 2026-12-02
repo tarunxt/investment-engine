@@ -22,6 +22,7 @@ from app.domains.runs.models import FinalActionableHistory, Run
 from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.scorecards import storage
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_totals
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from .distribution_cache import remembered
 
@@ -49,10 +50,15 @@ def holdings(snapshot, market, owner):
             venue = venue if sep else "US"
             (venue, _), _, _ = resolve_listing((venue, symbol), registry)
         listing = f"{venue or market.upper()}:{symbol}"
-        quantity, avg = finite(raw.get("quantity")), finite(raw.get("average_price"))
-        cost = finite(raw.get("invested_value"))
-        if cost is None and quantity is not None and avg is not None:
-            cost = round(quantity * avg, 2)
+        if india:
+            kite = kite_holding_values(raw)
+            cost, value = kite["invested_value"], kite["market_value"]
+        else:
+            quantity, avg = finite(raw.get("quantity")), finite(raw.get("average_price"))
+            cost = finite(raw.get("invested_value"))
+            if cost is None and quantity is not None and avg is not None:
+                cost = round(quantity * avg, 2)
+            value = finite(raw.get("current_value"))
         result.append(
             dict(
                 listing=listing,
@@ -60,7 +66,7 @@ def holdings(snapshot, market, owner):
                 isin=raw.get("isin"),
                 name=raw.get("company_name") or symbol,
                 cost=cost,
-                value=finite(raw.get("market_value" if india else "current_value")),
+                value=value,
             )
         )
     return result
@@ -192,23 +198,25 @@ async def bottom_fishing_actions(db, owner):
 
 
 async def market_history(db, model, owner, india):
-    cost = model.holdings_invested_value if india else model.invested_value
-    value = model.holdings_market_value if india else model.current_value
+    columns = (model.holdings, model.holdings_count) if india else (model.invested_value, model.current_value)
     cash = model.available_margin if india else model.wallet_balance
     day = model.snapshot_date
     query = (
-        select(day, model.captured_at, cost, value, cash)
+        select(day, model.captured_at, *columns, cash)
         .where(model.user_id == owner)
         .distinct(day)
         .order_by(day.desc(), model.captured_at.desc(), model.id.desc())
         .limit(90)
     )
-    return [
-        dict(
-            day=r[0].isoformat(), at=r[1].isoformat(), cost=r[2], value=r[3], cash=r[4]
-        )
-        for r in (await db.execute(query)).all()
-    ]
+    history = []
+    for day, at, first, second, cash in (await db.execute(query)).all():
+        if india:
+            kite = kite_holdings_totals(first, second)
+            cost, value = kite["invested_value"], kite["market_value"]
+        else:
+            cost, value = first, second
+        history.append(dict(day=day.isoformat(), at=at.isoformat(), cost=cost, value=value, cash=cash))
+    return history
 
 
 def cache_key(owner, market, snapshot_id, captured_at):
@@ -319,6 +327,7 @@ async def load_distribution(db, owner, market):
             row["bfs_signal"] = bfs.get(row["listing"])
         row["facts"] = facts.get(row["listing"], {})
         row["signal"] = actions.get(action_key(row))
+    kite = kite_holdings_totals(snap.holdings, snap.holdings_count) if india else None
     return dict(
         market=market,
         snapshot=snap.id,
@@ -333,6 +342,6 @@ async def load_distribution(db, owner, market):
         enriched_at=updated_at,
         history=history,
         fx_history=fx_history,
-        reported_cost=snap.holdings_invested_value if india else snap.invested_value,
-        reported_value=snap.holdings_market_value if india else snap.current_value,
+        reported_cost=kite["invested_value"] if kite is not None else snap.invested_value,
+        reported_value=kite["market_value"] if kite is not None else snap.current_value,
     )
