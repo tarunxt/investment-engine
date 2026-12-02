@@ -3,7 +3,7 @@ from sqlalchemy import or_, select
 
 from . import board, storage
 from .basket_screeners import final_response, row_labels
-from .final import calculate_final, policy
+from .final import available_card_weights, calculate_final, policy, technical_stage4_score, usable_card_row
 from .investor_profiles import VERSION, remaining_weights
 from .screener_library import read_library
 from .universe import utc
@@ -15,6 +15,11 @@ async def latest_output(db, owner, card):
     scored = result["scored"].as_integer()
     statuses = ["completed", "partial"]
     evidence = [scored > 0, scored.is_(None)]
+    if card == "technical":
+        statuses.append("unassessed")
+        evidence.append(result["technical_counts"]["stage4_scored"].as_integer() > 0)
+        # Older saved shadow outputs have no method-ready aggregate.
+        evidence.append(result["stage4_method"].as_string() == "legacy")
     if card == "bottom":
         statuses.append("unassessed")  # Historical verified setup rejections were stored this way.
         rejected = result["assessment"]["no_setup"].as_integer()
@@ -28,8 +33,8 @@ async def latest_output(db, owner, card):
     try:
         async for row, sequence in stream:
             item = storage.Document(row)
-            rows = (item.result_json or {}).get("rows", [])
-            if any(r.get("score") is not None or (card == "bottom" and r.get("setup_state") == "no_setup") for r in rows):
+            result = item.result_json or {}
+            if any(usable_card_row(card, row, result) for row in result.get("rows", ())):
                 return item, sequence
     finally:
         await stream.close()
@@ -112,18 +117,18 @@ async def us_basket_preview(db, owner, sequence):
     revision = storage.Document(latest)
     current = await board.read_board(db, owner, "indmoney_us")
     saved_weights = {card: weight for card, weight in current["weights"].items() if weight > 0}
+    card_name = stage.summary_json["card"].as_string()
     documents = await db.scalars(select(stage).join(workflow).where(
-        *scope, storage.of_kind("attempt", revision.id), stage.status.in_(("completed", "partial")),
-        stage.summary_json["card"].as_string().in_(saved_weights),
+        *scope, storage.of_kind("attempt", revision.id),
+        or_(stage.status.in_(("completed", "partial")), (stage.status == "unassessed") & (card_name == "technical")),
+        card_name.in_(saved_weights),
     ).order_by(stage.id.desc()))
     sources = {}
     for row in documents:
         item = storage.Document(row)
         card = item.data["card"]
-        if card not in sources and any(
-            r.get("score") is not None or (card == "bottom" and r.get("setup_state") == "no_setup")
-            for r in (item.result_json or {}).get("rows", [])
-        ):
+        result = item.result_json or {}
+        if card not in sources and any(usable_card_row(card, row, result) for row in result.get("rows", ())):
             sources[card] = item
     if not sources:
         return None
@@ -146,3 +151,62 @@ async def us_basket_preview(db, owner, sequence):
         "source_runs": {card: item.row.run_id for card, item in sources.items()}, "policy": config,
         "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, {})} for row in rows],
     }
+
+
+async def recovered_basket_preview(db, pinned, owner, portfolio):
+    """Preview compatible Technical recovery against a final's frozen inputs and policy."""
+    from .final_recovery import recovered_outputs
+
+    result = pinned.result_json or {}
+    attempt_ids = result.get("attempts") or {}
+    revision_id = pinned.data.get("revision_id")
+    technical_id = attempt_ids.get("technical")
+    config = result.get("policy")
+    if not (technical_id and revision_id and config):
+        return None
+    technical = await storage.lookup(db, owner, portfolio, "attempt", technical_id)
+    if not technical or not technical.result_json:
+        return None
+    recovered = (await recovered_outputs(db, pinned.row.workflow_id, revision_id, {"technical": technical}))["technical"]
+    if recovered.id == technical.id:
+        return None
+
+    def method_values(output):
+        values = {}
+        for row in output["rows"]:
+            score = technical_stage4_score(row, output)
+            if output.get("stage4_method") == "v3" and score is not None:
+                evidence = row.get("technical_v3") or {}
+                values[row["listing"]] = (score, row.get("coverage"), evidence.get("range"), evidence.get("flags"))
+            else:
+                values[row["listing"]] = (score,)
+        return values
+
+    if method_values(technical.result_json) == method_values(recovered.result_json):
+        return None
+    revision = await storage.lookup(db, owner, portfolio, "revision", revision_id)
+    if not revision:
+        return None
+    outputs = {"technical": recovered.result_json}
+    for card, attempt_id in attempt_ids.items():
+        if card == "technical":
+            continue
+        item = await storage.lookup(db, owner, portfolio, "attempt", attempt_id)
+        if not item or not item.result_json:
+            return None
+        outputs[card] = item.result_json
+    rows = calculate_final(revision.manifest, outputs, config)
+    if rows == result.get("rows"):
+        return None
+    original = await final_response(db, pinned, owner, portfolio)
+    screeners = {row["listing"]: row.get("screeners", []) for row in original["rows"]}
+    preview = {
+        **original, "id": None, "preview": True, "preview_from_final_id": pinned.id,
+        "recovered_technical_output_id": recovered.id, "updated_at": utc(recovered.row.updated_at),
+        "attempts": {**attempt_ids, "technical": recovered.id},
+        "source_runs": {**(result.get("source_runs") or {}), "technical": recovered.row.run_id},
+        "rows": [{**row, "trade_eligible": False, "screeners": screeners.get(row["listing"], [])} for row in rows],
+    }
+    if config.get("redistribute_unavailable"):
+        preview["available_weights"] = available_card_weights(config, outputs)
+    return preview

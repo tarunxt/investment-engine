@@ -15,12 +15,14 @@ def issuer_name(name):
 # NSE listing circular for Siemens Energy India Ltd. The Swing feed sometimes
 # reports the issuer under a descriptive ticker. Verify the active instrument too.
 SIEMENS_ALIAS = "NSE:SIEMENSENRGY"
+SIEMENS_SHORT_ALIAS = "NSE:SIEMENSENR"
 SIEMENS_IDENTITY = ("NSE:ENRIN", "INE1NPP01017", "https://nsearchives.nseindia.com/web/pressrelease/2025-06/PR_List_17062025_20250617191748.pdf")
 
 
 # Reported Swing symbols are hints. The frozen issuer and a current NSE EQ
 # instrument must corroborate the exchange's published canonical identity.
 SWING_IDENTITIES = {
+    SIEMENS_SHORT_ALIAS: SIEMENS_IDENTITY,
     "NSE:MDL": ("NSE:MAZDOCK", "INE249Z01020", "https://nsearchives.nseindia.com/corporate/ixbrl/INTEGRATED_FILING_INDAS_180838_30072026190928_iXBRL_WEB.html"),
     "NSE:ICICIBC": ("NSE:ICICIBANK", "INE090A01021", "https://nsearchives.nseindia.com/content/circulars/CML74453.pdf"),
     "NSE:PBFINTECH": ("NSE:POLICYBZR", "INE417T01026", "https://nsearchives.nseindia.com/content/circulars/CML77493.pdf"),
@@ -37,6 +39,8 @@ def documented_alias(stock, master):
                 or instrument.get("series") != "EQ" or stock.get("isin") not in (None, "", isin)):
             return None
         reported = issuer_name(stock.get("name"))
+        if key == SIEMENS_SHORT_ALIAS:
+            return target if stock.get("isin") == isin or reported == "siemensenergyindia" else None
         if stock.get("isin") == isin or (reported and reported == issuer_name(instrument.get("name"))):
             return target
         return None
@@ -95,6 +99,8 @@ async def publication_aliases(listings, evidence):
         for observation in evidence:
             if observation["listing"] == old:
                 observation.update(listing=new, reported_listing=old)
+                if old in SWING_IDENTITIES:
+                    observation["identity_source"] = SWING_IDENTITIES[old][2]
     return found
 
 

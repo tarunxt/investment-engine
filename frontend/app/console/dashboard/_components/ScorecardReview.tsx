@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
 import { apiService } from "@/services/api";
 import { boardApi, boardEvent, cardLabel, type Board } from "@/lib/scorecardBoard";
-import { scorecardApi, cards, isCard, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
+import { scorecardApi, cards, isCard, type BasketFinal, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
 import { getCompatibleTargets, usesSingleScorecardJob, resolveStageModelKeys, type StageModelPreferences } from "@/lib/workflowStageModels";
 import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
 import type { ProviderModelTarget, RunListItem } from "@/types/api";
@@ -41,6 +41,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const [stage,setStage]=useState(initial),[revs,setRevs]=useState<SourceRevision[]>([]),[id,setId]=useState(revisionId??0);
   const [detail,setDetail]=useState<SourceDetail|null>(null),[version,setVersion]=useState(0),[attempt,setAttempt]=useState(0);
   const [result,setResult]=useState<CardResult|null>(null),[final,setFinal]=useState<CardFinal|null>(null),[finalId,setFinalId]=useState(0);
+  const [recoveredPreview,setRecoveredPreview]=useState<{from:number;basket:Extract<BasketFinal,{preview:true}>|null}|null>(null);
   const [followLatest,setFollowLatest]=useState(workflowSequence !== undefined);
   const [comparison,setComparison]=useState<Record<string,unknown>[]>([]);
   const [chosen,setChosen]=useState<Record<string,number|undefined>>({});
@@ -69,8 +70,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   },[broker,owner]);
   useEffect(()=>{const el=dialog.current;el?.showModal();return()=>el?.close();},[]);
   useEffect(()=>{let active=true; void (async()=>{
-    const values=await Promise.all([api.list(),client.getWorkflowModels(),client.getProviders({}),api.savedPolicy(),boardApi(client,broker).read()]);
-    if(!active)return;setBoard(values[4]);setRevs(values[0]);setModels(values[1]);setProviders(getCompatibleTargets(values[2]));if(values[3])setPolicy(values[3]);
+    const values=await Promise.all([api.list(),client.getWorkflowModels().catch(()=>null),client.getProviders({}).catch(()=>null),api.savedPolicy(),boardApi(client,broker).read()]);
+    if(!active)return;setBoard(values[4]);setRevs(values[0]);if(values[1])setModels(values[1]);if(values[2])setProviders(getCompatibleTargets(values[2]));if(values[3])setPolicy(values[3]);
     setId(prev=>prev||values[0]?.[0]?.id||0);
   })().catch(e=>active&&setError(String(e)));return()=>{active=false;};},[api,client,version,broker]);
   useEffect(()=>{if(!id)return;let active=true;setDetail(null);setPrompt("");setResult(null);
@@ -119,20 +120,28 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     setId(p.id);onRevision(p.id);setVersion(n=>n+1);
   }
   function keys(c:CardKey){return resolveStageModelKeys(c,models,portfolio);}
-  async function launch(c:CardKey, retry?:number){
+  function configuredTargets(c:CardKey) {
+    return keys(c).flatMap(key => providers.find(target => target.provider+"::"+target.model===key) ?? []);
+  }
+  async function launch(c:CardKey, retry?:number, evidenceOnly=false){
     if(!detail)throw Error("Select a Stage 2 revision first.");
-    const targets=keys(c).map(key=>{const target=providers.find(t=>t.provider+"::"+t.model===key);if(!target)throw Error("Choose available models for "+titles[c]);return target;});
-    if (!targets.length) throw Error("Choose a model for "+titles[c]);
-    await client.saveWorkflowModels(c,keys(c));
+    const targets=evidenceOnly || (c==="technical" && broker==="indmoney_us" && !retry) ? [] : configuredTargets(c);
+    if (c!=="technical" && keys(c).length!==targets.length) throw Error("Choose available models for "+titles[c]);
+    if (!targets.length && (c!=="technical" || retry)) throw Error("Choose a model for "+titles[c]);
+    if (targets.length) await client.saveWorkflowModels(c,keys(c));
     const pairOptions=c==="pairwise" && shared(c) ? {pair_mode:retry ? result?.pair_counts?.mode ?? "full" : pairMode,
       ...(pairBudget ? {estimated_budget_inr:Number(pairBudget)} : {evidence_only:true})} : {};
     const scoringOptions = c==="rebalance" && shared(c) && scoreSupportedFactors ? {score_supported_factors:true} : {};
-    const identity=JSON.stringify([detail.id,c,targets,retry,pairOptions,scoringOptions]);
+    const technicalOptions = c==="technical" ? {
+      technical_mode: retry ? "commentary" as const : "auto" as const,
+      ...(evidenceOnly ? {evidence_only:true} : {}),
+    } : {};
+    const identity=JSON.stringify([detail.id,c,targets,retry,pairOptions,scoringOptions,technicalOptions]);
     const token=pendingStarts.current.get(identity)??crypto.randomUUID();
     pendingStarts.current.set(identity,token);
     const sourceId = broker === "india" && !retry ? (await api.refreshScreeners(detail.id)).id : detail.id;
     if (sourceId !== detail.id) { setId(sourceId); onRevision(sourceId); }
-    const queued=await api.start(sourceId,c,{sequence:detail.manifest.sequence,request_key:token,targets,retry_attempt_id:retry,...pairOptions,...scoringOptions});
+    const queued=await api.start(sourceId,c,{sequence:detail.manifest.sequence,request_key:token,targets,retry_attempt_id:retry,...pairOptions,...scoringOptions,...technicalOptions});
     selectedOutput.current=queued.id;
     pendingStarts.current.delete(identity);
     return queued.id;
@@ -151,6 +160,11 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     const updated=await api.read(detail.id);
     setDetail(updated);setFinal(next);setFinalId(next.id);setChosen(next.attempts);setPolicy(next.policy);
     window.dispatchEvent(new CustomEvent("final-actionables-refresh"));
+  }
+  async function previewRecoveredScores() {
+    if (!final) return;
+    const basket = await api.recoveredBasket(final.sequence,Object.keys(final.attempts));
+    setRecoveredPreview({from:final.id,basket:basket && "preview" in basket && basket.preview_from_final_id === final.id ? basket : null});
   }
   const sourceChanged=(n:number)=>{setFollowLatest(false);setId(n);onRevision(n);};
   const resultRows=(result?.rows??[]).map((r):Record<string,unknown>=>{
@@ -192,6 +206,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {card==="rebalance"&&shared(card)&&<label className="block"><input type="checkbox" checked={scoreSupportedFactors} onChange={e=>setScoreSupportedFactors(e.target.checked)}/> Score independently supported factors when evidence is incomplete</label>}
       {card==="pairwise"&&shared(card)&&<div className="flex flex-wrap items-center gap-3"><label>Schedule <select className={input} value={pairMode} onChange={e=>setPairMode(e.target.value as "full"|"balanced")}><option value="full">Full round robin</option><option value="balanced">Balanced trial · up to 8 opponents per listing</option></select></label><label>Judgment planning budget (₹) <input className={input+" w-24"} type="number" min="0.01" step="0.01" value={pairBudget} onChange={e=>setPairBudget(e.target.value)} placeholder="₹0"/></label><span>{pairBudget ? "Ready pairs run automatically within the estimated budget." : "Evidence only · no model charges"}</span></div>}
       <div className="flex flex-wrap gap-2"><button disabled={busy||!detail} className={button} onClick={()=>void perform(async()=>{await launch(card);setVersion(n=>n+1);})}>Run {titles[card]}</button>
+      {card==="technical"&&broker==="india"&&<button className={button} disabled={busy||!detail} onClick={()=>void perform(async()=>{await launch(card,undefined,true);setVersion(n=>n+1);})}>Run evidence only · ₹0</button>}
       {card==="rebalance" && shared(card) && id>0 && <>
         <button type="button" className={button} disabled={busy} onClick={()=>void perform(async()=>setRebalanceCheck({revision:id,data:await api.rebalanceReadiness(id)}))}>Check source readiness before scoring</button>
         {rebalanceCheck?.revision===id && <RebalanceSourceCheck data={rebalanceCheck.data}/>}
@@ -210,10 +225,10 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {prompt&&<details><summary>LLM prompt · first batch</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{tradingViewText(prompt)}</pre></details>}
       {(card==="technical"||card==="pairwise")&&broker==="india"&&<details><summary>Historical performance</summary><button className={button} disabled={busy} onClick={()=>void perform(async()=>setPerformance(await api.performance()))}>Evaluate saved decisions</button>
       {performance&&<><p>Top {performance.top_n} · {performance.benchmark} · {performance.one_way_cost_bps} basis points per side · {performance.eligible_workflows} saved workflows with both outputs. Returns require complete forward prices.</p><Grid rows={performance.rows}/></>}</details>}
-      {card==="technical"&&broker==="india"&&<TechnicalValidation key={id} read={api.technicalValidation} executions={api.technicalExecutions}/>}
-      {result&&<><p>{result.status} · {result.completed}/{result.jobs} model jobs · {result.scored??0} stocks scored</p>{card==="technical"&&(broker==="india"||result.scoring_version===3)?<TechnicalStockScores key={result.id} revision={id} result={result}
+      {card==="technical"&&<TechnicalValidation key={id} read={api.technicalValidation} executions={broker==="india"?api.technicalExecutions:undefined}/>}
+      {result&&<><p>{result.status} · {result.completed}/{result.jobs} model jobs · {result.scored??0} stocks scored</p>{card==="technical"?<TechnicalStockScores key={result.id} revision={id} result={result} market={broker==="india"?"india":"us"}
           onRecover={async outputId=>{const updated=await api.recover(outputId);selectedOutput.current=updated.id;setVersion(n=>n+1);return updated;}}
-          onRetryCommentary={async()=>{await launch("technical",result.id);setVersion(n=>n+1);}}/>:card==="threats"&&(broker==="india"||result.threat_version===2)?<ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={result.id} result={result} onRecover={async id=>{const next=await api.recover(id);selectedOutput.current=next.id;setResult(next);return next;}} onRetry={async id=>{selectedOutput.current=await launch("threats",id);setVersion(n=>n+1);}}/>:card==="pairwise"?<PairwiseStockScores key={result.id} result={result} stocks={detail?.manifest.stocks}/>:card!=="rebalance"&&<Grid rows={resultRows}/>}
+          onRetryCommentary={configuredTargets("technical").length ? async outputId=>{await launch("technical",outputId);setVersion(n=>n+1);} : undefined}/>:card==="threats"&&(broker==="india"||result.threat_version===2)?<ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={result.id} result={result} onRecover={async id=>{const next=await api.recover(id);selectedOutput.current=next.id;setResult(next);return next;}} onRetry={async id=>{selectedOutput.current=await launch("threats",id);setVersion(n=>n+1);}}/>:card==="pairwise"?<PairwiseStockScores key={result.id} result={result} stocks={detail?.manifest.stocks}/>:card!=="rebalance"&&<Grid rows={resultRows}/>}
         {card==="rebalance" && <>
           {result.rebalance_audit || result.rebalance_version===2 ? <RebalanceStockScores key={result.id} result={result}
             stocks={detail?.manifest.stocks} onRecover={async id=>{
@@ -247,7 +262,13 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute(true))}>Compare formulas on selected outputs</button>
       {comparison.length>0&&<details open><summary>Formula preview · same observed inputs</summary><Grid rows={comparison}/></details>}
       <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute())}>Recalculate and save</button>
-      {final && broker==="india" && <button className={button} disabled={busy || !detail} onClick={()=>void perform(refreshSavedFinal)}>Update final #{final.id} from saved recoveries · ₹0</button>}
+      {final?.attempts.technical && <button className={button} disabled={busy} onClick={()=>void perform(previewRecoveredScores)}>Preview recovered Technical scores</button>}
+      {final && <button className={button} disabled={busy || !detail} onClick={()=>void perform(refreshSavedFinal)}>Update final #{final.id} from saved recoveries · ₹0</button>}
+      {final && recoveredPreview?.from===final.id && (recoveredPreview.basket ? <details open>
+        <summary>Recovered Technical preview · Output #{recoveredPreview.basket.recovered_technical_output_id}</summary>
+        <Grid rows={recoveredPreview.basket.rows.map(row=>({Listing:row.listing,"Technical /100":row.scores.technical,"Final /100":row.final,
+          Coverage:row.status,Action:row.action,"Suggested units":row.suggested_units}))}/>
+      </details> : <p role="status">No eligible Technical recovery for Final #{final.id}.</p>)}
       <select aria-label="Final revision" className={input} value={followLatest ? "latest" : finalId} onChange={e=>{
         setFollowLatest(e.target.value === "latest");
         if (e.target.value !== "latest") setFinalId(Number(e.target.value));

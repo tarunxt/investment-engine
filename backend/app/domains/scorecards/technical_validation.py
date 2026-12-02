@@ -2,10 +2,10 @@
 import asyncio
 import calendar
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from bisect import bisect_left
 from datetime import date, timedelta
-from math import sqrt
+from math import isclose, isfinite, sqrt
 from statistics import mean, median
 from sqlalchemy import select
 
@@ -237,79 +237,135 @@ def execution_review(cohorts, observations):
             "mean_slippage_fraction_of_entry":mean(slips) if slips else None}
 
 
-async def evaluate(db, owner, as_of, executions=None):
+def us_assessment(cohorts, vintage_coverage):
+    """Report observed US quality independently of the India promotion protocol."""
+    monitoring = report(cohorts, sensitivities=True)
+    return {
+        "version": 3, "portfolio": "indmoney_us", "status": "Monitoring", "promoted": False,
+        "monitoring": monitoring, "vintage_coverage": dict(vintage_coverage),
+        "validation_start": None, "holdout_start": None, "holdout_end_exclusive": None,
+        "holdout_open": False, "holdout": report({}), "validation": report({}),
+        "development_sensitivities": monitoring["sensitivity_rank_ic_change"],
+        "calibration": calibration({}, {}),
+    }
+
+
+def observed_close(ledger, day, *, us):
+    source = (ledger.get("sources") or {}).get("stock") or {}
+    bar = source.get("last_bar") or {}
+    close = bar.get("close")
+    timestamp = bar.get("as_of")
+    instrument = source.get("instrument")
+    if (
+        not isinstance(timestamp, str) or timestamp[:10] != day
+        or not isinstance(close, (float, int)) or not isfinite(close) or close <= 0
+        or not bar.get("volume") or not instrument
+        or any(issue in (ledger.get("reason") or "").lower() for issue in ("identity changed", "price basis unresolved"))
+    ):
+        return None
+    if us:
+        if not (
+            isinstance(instrument, str) and instrument.startswith("us:")
+            and bar.get("basis") in {"provider-split-adjusted", "nasdaq-continuous"}
+        ):
+            return None
+    elif not source.get("action_url"):
+        return None
+    return close, source
+
+
+def forward_outcome(day, ahead, cutoff, prices, *, us):
+    if len(ahead) < 20 or ahead[19] > cutoff or day not in prices or ahead[19] not in prices:
+        return None, None
+    entry, meta, _ = prices[day]
+    close, endmeta, exit_schedule = prices[ahead[19]]
+    if day not in exit_schedule or meta["instrument"] != endmeta["instrument"]:
+        return None, None
+    start_index = exit_schedule.index(day)
+    if exit_schedule[start_index + 1:start_index + 21] != ahead[:20]:
+        return None, None
+    if us:
+        # The exit snapshot must corroborate the original decision close on its own basis.
+        # A split, ticker reuse, stale snapshot or adjusted-history restatement cannot signal a loss.
+        anchor = (endmeta.get("validation_closes") or {}).get(day)
+        if not isinstance(anchor, (int, float)) or not isclose(anchor, entry, rel_tol=1e-8, abs_tol=1e-6):
+            return None, None
+        return close / entry - 1, None
+    multiplier = fill_multiplier = 1.
+    for action in endmeta.get("actions") or ():
+        if day < action["date"] <= ahead[19]:
+            multiplier *= action["multiplier"] or 0
+            if action["date"] > ahead[0]:
+                fill_multiplier *= action["multiplier"] or 0
+    return (close * multiplier / entry - 1 if multiplier else None), fill_multiplier
+
+
+async def evaluate(db, owner, as_of, executions=None, *, portfolio="india"):
     def scoped(*cols):
-        return select(*cols).select_from(Stage).join(Workflow).where(Workflow.user_id==owner,Workflow.portfolio=="india")
-    data=Stage.summary_json
+        return select(*cols).select_from(Stage).join(Workflow).where(
+            Workflow.user_id == owner, Workflow.portfolio == portfolio
+        )
+
+    us = portfolio == "indmoney_us"
+    cutoff = as_of.isoformat()
+    data = Stage.summary_json
     # Recoveries are new vintages and must never replace the original decision in a backtest.
-    candidates=(await db.execute(scoped(data["result"]["rows"],data["settings"]["packet_id"].as_integer(),Stage.created_at)
-                .where(storage.of_kind("attempt"),data["result"]["scoring_version"].as_integer()==3,
-                       data["recovered_from"].as_integer().is_(None))
-                .order_by(Stage.id))).all()
-    packet_ids={p for _,p,_ in candidates if p}
-    packets={}
-    if packet_ids:
-        packets=dict((await db.execute(scoped(Stage.id,data["research"]["calendars"]).where(Stage.id.in_(packet_ids)))).all())
-    dates_by_venue=defaultdict(set)
-    prices=defaultdict(dict)
+    candidates = (await db.execute(scoped(data["result"]["rows"], data["settings"]["packet_id"].as_integer())
+                  .where(storage.of_kind("attempt"), data["card"].as_string() == "technical",
+                         data["result"]["scoring_version"].as_integer() == 3,
+                         data["recovered_from"].as_integer().is_(None))
+                  .order_by(Stage.id))).all()
+    packet_ids = {packet for _, packet in candidates if packet}
+    packets = dict((await db.execute(scoped(Stage.id, data["research"]["calendars"])
+                   .where(Stage.id.in_(packet_ids)))).all()) if packet_ids else {}
+
+    dates_by_venue = defaultdict(set)
     for schedule in packets.values():
-        for venue,sessions in (schedule or {}).items():
+        for venue, sessions in (schedule or {}).items():
             dates_by_venue[venue].update(sessions)
-    for rows,packet_id,_ in candidates:
-        schedule=packets.get(packet_id) or {}
+    prices = defaultdict(dict)
+    prospective = {}
+    vintage_coverage = Counter({"prospective": 0, "later reconstruction": 0, "unknown": 0})
+    for rows, packet_id in candidates:
+        schedule = packets.get(packet_id) or {}
         for row in rows or []:
-            ledger=row["technical_v3"]
-            day=ledger.get("session")
-            k=row["listing"]
-            if ledger["vintage"]!="prospective" or not day or day>as_of.isoformat():
+            ledger = row.get("technical_v3") or {}
+            day, listing = ledger.get("session"), row.get("listing")
+            if day and day > cutoff:
                 continue
-            src=ledger["sources"]["stock"]
-            bar=src.get("last_bar")
-            if (bar and bar["as_of"][:10]==day and bar.get("volume") and src.get("instrument")
-                and src.get("action_url") and not any(k in ledger["reason"] for k in ("identity changed","price basis unresolved"))):
-                prices[k].setdefault(day,(bar["close"],src,sorted(schedule.get(k.partition(":")[0],{}))))
-    cohorts=defaultdict(list)
-    seen=set()
-    for rows,packet_id,created in candidates:
-        for row in rows or []:
-            ledger=row["technical_v3"]
-            day=ledger.get("session")
-            if ledger["vintage"]!="prospective" or not day or day>as_of.isoformat() or (day,row["listing"]) in seen:
+            vintage = ledger.get("vintage") or "unknown"
+            vintage_coverage[vintage if vintage in vintage_coverage else "unknown"] += 1
+            if vintage != "prospective" or not day or not listing:
                 continue
-            seen.add((day,row["listing"]))
-            k=row["listing"]
-            venue=k.partition(":")[0]
-            ahead=sorted(d for d in dates_by_venue[venue] if d>day)
-            gain=None
-            fill_multiplier=None
-            # No forward-fill. The evaluation packet at exit must know every intervening session.
-            if len(ahead)>=20 and ahead[19]<=as_of.isoformat() and day in prices[k] and ahead[19] in prices[k]:
-                entry,meta,_=prices[k][day]
-                close,endmeta,exit_schedule=prices[k][ahead[19]]
-                matched=day in exit_schedule and exit_schedule[exit_schedule.index(day)+1:exit_schedule.index(day)+21]==ahead[:20]
-                if matched and meta["instrument"]==endmeta["instrument"]:
-                    multiplier=1.
-                    fill_multiplier=1.
-                    for action in endmeta["actions"]:
-                        if day<action["date"]<=ahead[19]:
-                            multiplier*=action["multiplier"] or 0
-                            if action["date"]>ahead[0]:
-                                fill_multiplier*=action["multiplier"] or 0
-                    if multiplier:
-                        gain=close*multiplier/entry-1
-            market=ledger.get("sources",{}).get("benchmark",{})
-            scale=ledger["factors"]["Momentum"]["inputs"].get("raw_scale")
-            volatility="Unknown" if scale is None else "Below 1%" if scale<.01 else "1–2%" if scale<=.02 else "Above 2%"
-            cohorts[day].append({"listing":k,"issuer":ledger["sources"]["stock"].get("instrument"),"turnover":ledger["turnover"],
-                "volatility":volatility,"sensitivities":ledger.get("sensitivities",{}),
-                "candidate":row["score"],"legacy":row.get("legacy_score"),"momentum":ledger["momentum_baseline"],"outcome":gain,
-                "entry_session":ahead[0] if ahead else None,"share_multiplier":fill_multiplier,
-                "label_end":ahead[19] if len(ahead)>=20 else None,"coverage":row["coverage"],"direction":ledger["direction"],"venue":venue,"regime":market.get("regime","Unknown"),
-                "liquidity":"Review" if ledger["flags"] else "Standard","corporate_actions":bool(ledger["sources"]["stock"].get("actions")),
-                "provider":(ledger["sources"]["stock"].get("last_bar") or {}).get("basis","Unknown")})
+            prospective.setdefault((day, listing), (row, ledger))
+            if captured := observed_close(ledger, day, us=us):
+                venue_sessions = sorted(schedule.get(listing.partition(":")[0], {}))
+                prices[listing].setdefault(day, (*captured, venue_sessions))
+
+    cohorts = defaultdict(list)
+    for (day, listing), (row, ledger) in prospective.items():
+        venue = listing.partition(":")[0]
+        ahead = sorted(d for d in dates_by_venue[venue] if d > day)
+        gain, fill_multiplier = forward_outcome(day, ahead, cutoff, prices[listing], us=us)
+        sources = ledger.get("sources") or {}
+        stock = sources.get("stock") or {}
+        benchmark = sources.get("benchmark") or {}
+        scale = ((ledger.get("factors") or {}).get("Momentum") or {}).get("inputs", {}).get("raw_scale")
+        volatility = "Unknown" if scale is None else "Below 1%" if scale < .01 else "1–2%" if scale <= .02 else "Above 2%"
+        cohorts[day].append({"listing": listing, "issuer": stock.get("instrument"), "turnover": ledger.get("turnover"),
+            "volatility": volatility, "sensitivities": ledger.get("sensitivities", {}),
+            "candidate": row.get("score"), "legacy": row.get("legacy_score"), "momentum": ledger.get("momentum_baseline"),
+            "outcome": gain, "entry_session": ahead[0] if ahead else None, "share_multiplier": fill_multiplier,
+            "label_end": ahead[19] if len(ahead) >= 20 else None,
+            "coverage": row.get("coverage", "Unknown"), "direction": ledger.get("direction", "Unknown"),
+            "venue": venue, "regime": benchmark.get("regime", "Unknown"),
+            "liquidity": "Review" if ledger.get("flags") else "Standard", "corporate_actions": bool(stock.get("actions")),
+            "provider": stock.get("feed") or (stock.get("last_bar") or {}).get("basis", "Unknown")})
     if executions is not None:
-        return execution_review(cohorts,executions)
-    return await asyncio.to_thread(assessment,cohorts,as_of)
+        return execution_review(cohorts, executions)
+    if us:
+        return await asyncio.to_thread(us_assessment, cohorts, vintage_coverage)
+    return await asyncio.to_thread(assessment, cohorts, as_of)
 
 
 async def stage4_validated(db, owner, cutoff):
