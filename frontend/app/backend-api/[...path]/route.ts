@@ -33,6 +33,8 @@ const ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS = 16_000;
 const ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS = 18_000;
 const DEFAULT_BACKEND_PROXY_ATTEMPT_TIMEOUT_MS = 1_200;
 const DEFAULT_BACKEND_PROXY_TOTAL_TIMEOUT_MS = 4_000;
+// These reports replay saved comparisons and forward outcomes across a bounded history.
+const PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = 45_000;
 // Captured portfolio reports can wait for a DB connection and parse stored
 // model output. Keep these read-only routes inside the browser's 20s budget.
 const CAPTURED_ANALYSIS_PROXY_ATTEMPT_TIMEOUT_MS = 16_000;
@@ -342,7 +344,13 @@ function isZerodhaSyncRequest(method: string, path: string) {
   );
 }
 
+function isPairwiseValidationRead(method: string, path: string) {
+  return SAFE_FALLBACK_METHODS.has(method) &&
+    /^runs\/scorecards\/(india|indmoney_us)\/pairwise-(rollout|ranking-validation)$/.test(path);
+}
+
 function getProxyAttemptTimeoutMs(method: string, path: string) {
+  if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
   if (isZerodhaSyncRequest(method, path)) return ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS;
@@ -398,6 +406,7 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
 }
 
 function getProxyTotalTimeoutMs(method: string, path: string) {
+  if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
   if (isZerodhaSyncRequest(method, path)) return ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS;
