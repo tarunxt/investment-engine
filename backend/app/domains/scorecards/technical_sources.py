@@ -66,9 +66,9 @@ def verified_calendar_events(events):
 def session_calendar(cutoff, venue, holidays, sessions=60):
     local=cutoff.astimezone(INDIA)
     by_date = verified_calendar_events(holidays)
-    years = {day[:4] for day, entry in by_date.items()
-             if venue in entry.get("closed_exchanges", []) or
-             any(session.get("exchange") == venue for session in entry.get("open_exchanges", []))}
+    # A verified Indian exchange calendar establishes the year for both venues.
+    # Closures and special opening hours still apply only to their named venue.
+    years = {day[:4] for day in by_date}
     schedule={}
     for offset in range(max(105, sessions * 2),-1,-1):
         day=local.date()-timedelta(days=offset)

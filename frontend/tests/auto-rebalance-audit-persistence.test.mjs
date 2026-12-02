@@ -722,7 +722,8 @@ test("a terminal US Technical recovery still polls for the newly saved evidence"
   let loaded=0;
   let cleanup;
   const bindings={
-    states:{zerodha:{technical:{},pairwise:{}},indmoneyUs:{technical:{published:{technical_recovery:{state:"scheduled"}}}}},
+    states:{zerodha:{technical:{},pairwise:{}},indmoneyUs:{technical:{published:{technical_recovery:{state:"scheduled"}}},pairwise:{}}},
+    activePairRecovery:pairwiseExports.activePairRecovery,
     latestIndiaWorkflow:{status:"completed"},latestUsWorkflow:{status:"completed"},surface:{market:"indmoneyUs"},
     activeExecution:status=>status==="running",
     useEffect:fn=>{cleanup=fn();},

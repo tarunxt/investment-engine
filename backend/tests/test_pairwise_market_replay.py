@@ -167,7 +167,7 @@ async def test_sec_diagnostics_distinguish_empty_and_unavailable_sources(monkeyp
     assert all(value["catalyst_status"] == "issuer_directory_unavailable" for value in packets.values())
 
 
-def test_archived_indian_calendar_is_venue_scoped_and_does_not_guess_new_year():
+def test_archived_indian_calendar_shares_year_coverage_with_venue_specific_closures():
     from app.domains.scorecards.technical_sources import session_calendar, verified_calendar_events
 
     cutoff = datetime(2027, 1, 27, 16, tzinfo=INDIA)
@@ -181,7 +181,8 @@ def test_archived_indian_calendar_is_venue_scoped_and_does_not_guess_new_year():
     assert session_calendar(cutoff, "NSE", []) == {}
     assert "2027-01-26" not in session_calendar(cutoff, "NSE", verified)
     assert "2027-01-27" in session_calendar(cutoff, "NSE", verified)
-    assert session_calendar(cutoff, "BSE", verified) == {}
+    assert session_calendar(cutoff, "BSE", []) == {}
+    assert "2027-01-26" in session_calendar(cutoff, "BSE", verified)
 
 
 def test_us_exchange_cutoff_respects_early_closes_and_dst():
