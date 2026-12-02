@@ -739,6 +739,42 @@ test("a terminal US Technical recovery still polls for the newly saved evidence"
   assert.equal(tick,undefined);
 });
 
+test("the dashboard reads only each market's latest workflow before loading its exact recovered coverage", async () => {
+  const callbacks=extract("  const savedStageReadGeneration =", "  useEffect(() => {\n    const refreshSavedEvidence");
+  const historyReads=[], coverageReads=[];
+  const latest={india:{sequence:287,stages:[{stage:"technical",status:"partial"}]},
+    indmoney_us:{sequence:139,stages:[{stage:"technical",status:"completed"}]}};
+  const states=Object.fromEntries(["zerodha","indmoneyUs"].map(portfolio=>[portfolio,
+    Object.fromEntries(stages.map(stage=>[stage,{state:"idle"}]))]));
+  const empty=async()=>null;
+  let saved=states;
+  const bindings={
+    useCallback:fn=>fn,useRef:current=>({current}),runtimeOwner:{id:7},isCurrentWorkflowOwner:owner=>owner.id===7,
+    apiService:{zerodhaPortfolioOverview:empty,indmoneyUsPortfolioOverview:empty,zerodhaThreatsLatest:empty,indmoneyUsThreatsLatest:empty,
+      getAutoRebalanceHistory:async (market,options)=>{historyReads.push([market,options.limit]);return {items:[latest[market]],total:200};}},
+    fetchDashboardRecentFullRuns:async()=>[],
+    setWorkflowHistoryError:()=>{},setLatestIndiaWorkflow:()=>{},setIndiaHistoryReady:()=>{},setLatestUsWorkflow:()=>{},setUsHistoryReady:()=>{},
+    setSavedRunCosts:()=>{},STAGE_ORDER:stages,
+    summarizeAutoRebalanceHistoryStage:(item,stage)=>({workflowSequence:item.sequence,runStatus:item.stages.find(row=>row.stage===stage)?.status}),
+    usdInrRate:1,workflowExecution:{current:{zerodha:{executing:false},indmoneyUs:{executing:false}}},runningPortfolios:{},
+    scorecardApi:(_client,market)=>({coverage:async sequence=>{
+      coverageReads.push([market,sequence]);
+      const listings=market==="india"?74:18;
+      return {revision_id:market==="india"?1342:1375,listing_count:listings,cards:{technical:{
+        output_id:market==="india"?1389:1386,run_id:null,covered:listings,expected:listings,
+      }}};
+    }}),
+    setStates:update=>{saved=update(saved);},
+  };
+  const load=new Function(...Object.keys(bindings),compile(callbacks+"\nreturn loadLatestIdleStageInfo;"))(...Object.values(bindings));
+  await load();
+  assert.deepEqual(historyReads,[["india",1],["indmoney_us",1]]);
+  assert.deepEqual(coverageReads,[["india",287],["indmoney_us",139]]);
+  assert.equal(saved.zerodha.technical.published.output_id,1389);
+  assert.equal(saved.zerodha.technical.evidenceCoverage,"74/74 stocks scored");
+  assert.equal(saved.indmoneyUs.technical.evidenceCoverage,"18/18 stocks scored");
+});
+
 test("subsequent runs publish the exact retained holdings snapshot",async()=>{
   const h=harness({snapshot:holdingsSnapshot});
   await h.runWorkflow("indmoneyUs");
