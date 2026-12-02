@@ -39,6 +39,9 @@ const MarketReview = dynamic(() => import("./market-review/MarketReview"));
 const PortfolioDistributions = dynamic(
   () => import("./distributions/PortfolioDistributions"),
 );
+const PortfolioMarketPerformance = dynamic(
+  () => import("./performance/PortfolioMarketPerformance"),
+);
 
 async function fetchBullpenPositions(
   forceFresh = false,
@@ -145,9 +148,10 @@ function Board({
     window.history.replaceState(window.history.state, "", url);
   };
   const [balanceDetail, setBalanceDetail] = useState<{source: Source; trigger: HTMLElement} | null>(null);
+  const hasEquities = sources.includes("zerodha") || sources.includes("indmoney");
   const hasDistributions =
     process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS !== "false" &&
-    (sources.includes("zerodha") || sources.includes("indmoney"));
+    hasEquities;
   const [showNumbers, setShowNumbers] = useDashboardPreference<boolean>(
     "numbers",
     true,
@@ -409,6 +413,14 @@ function Board({
           </TabsContent>
         )}
         <TabsContent value="overview" className="space-y-3">
+          {tab === "overview" && hasEquities && (
+            <PortfolioMarketPerformance
+              india={sources.includes("zerodha")}
+              us={sources.includes("indmoney")}
+              visible={showNumbers}
+              refresh={distributionRefresh}
+            />
+          )}
           {hasDistributions && (
             <>
               <PortfolioDistributions

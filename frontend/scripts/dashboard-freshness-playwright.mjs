@@ -131,7 +131,34 @@ try {
       }
       if (state === "reference") await board.getByText("Estimated INR", {exact:true}).waitFor();
       if (state === "success") {
+        const performance = board.getByRole("region", { name: "Portfolio market performance" });
+        for (const title of ["India top gainers", "India top losers", "US top gainers", "US top losers"]) {
+          const table = performance.getByRole("table", { name: title, exact: true });
+          await table.getByRole("row").nth(5).waitFor();
+          assert.equal(await table.getByRole("row").count(), 6);
+        }
+        const indiaChart = performance.getByRole("group", { name: "India daily percentage change chart" });
+        const usChart = performance.getByRole("group", { name: "US daily percentage change chart" });
+        await indiaChart.getByText("+1.36%", { exact: true }).waitFor();
+        await indiaChart.getByText("Nifty 50", { exact: true }).waitFor();
+        await indiaChart.getByText("Sensex", { exact: true }).waitFor();
+        await usChart.getByText("Nasdaq Composite", { exact: true }).waitFor();
+        await usChart.getByText("-0.97%", { exact: true }).waitFor();
+        const session = performance.getByLabel("India trading session");
+        await session.selectOption("2026-11-30");
+        await indiaChart.getByText("+1.72%", { exact: true }).waitFor();
+        await session.selectOption("");
+        const usSession = performance.getByLabel("US trading session");
+        await usSession.selectOption("2026-11-30");
+        await usChart.getByText("+0.68%", { exact: true }).waitFor();
+        await usSession.selectOption("");
+        await page.setViewportSize({ width: 375, height: 812 });
+        assert.ok(await performance.evaluate(region => region.scrollWidth <= region.clientWidth));
+        await page.setViewportSize({ width: 1280, height: 800 });
         await page.getByRole("button",{name:"Hide investment numbers"}).click();
+        await indiaChart.getByText("Hidden", { exact: true }).waitFor();
+        assert.equal(await performance.getByText("+7.35%", { exact: true }).count(), 0);
+        assert.equal(await indiaChart.getByText("+0.71%", { exact: true }).count(), 1);
         assert.ok(!(await overview.innerText()).includes("1,28,000"));
         await page.getByRole("button",{name:"Show investment numbers"}).click();
         await page.evaluate(() => { window.fail = true; });
