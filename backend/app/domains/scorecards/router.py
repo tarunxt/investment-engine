@@ -313,6 +313,13 @@ async def pairwise_metrics(portfolio: Portfolio, limit: int = Query(60, ge=1, le
     return await saved_metrics(db, user.id, portfolio, limit=limit)
 
 
+@router.get("/{portfolio}/technical-metrics")
+async def technical_metrics(portfolio:Portfolio, limit:int=Query(60,ge=1,le=120),
+                            db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    from .technical_metrics import report
+    return await report(db, user.id, portfolio, limit)
+
+
 @router.get("/india/technical-validation")
 async def technical_validation(db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     from .research import INDIA
