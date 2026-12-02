@@ -1,15 +1,16 @@
 """Project archived Threats jobs into auditable listing/category assessments."""
 import json
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from app.domains.runs.threat_evidence import stock_scorecards
 
 from .threat_coverage import annotate
 from .prompts import CATEGORIES
 from .scoring import json_items, parse_rows, threats, threats_by_slot
-from . import threat_protocol
+from . import threat_facts, threat_protocol
 
 
 TERMINAL = {"completed", "partial", "failed", "cancelled"}
@@ -105,6 +106,8 @@ def _records(parsed, packet, job, modern, structured, accepted_categories, defin
             trace, reason = {}, None
             if modern:
                 item, trace, reason = _frozen_reference(item, key, category, scenario, packet)
+                if structured and "claim_provenance" in item:
+                    trace["claim_provenance"] = item["claim_provenance"]
             elif packet and item.get("source_url") not in allowed:
                 reason = "URL was absent from the archived source set"
             else:
@@ -150,7 +153,48 @@ def _retain_event(active, event, scenario, category, structured):
     active[identity] = event
 
 
-def project(manifest, jobs):
+def apply_measured_facts(result, manifest, *packets):
+    """Annotate frozen results without altering model-derived coverage or scores."""
+    result["unresolved_inputs"] = [
+        {field:row[field] for field in ("exchange", "symbol", "origin", "reason") if isinstance(row.get(field), str)}
+        for row in manifest.get("unresolved", ()) if isinstance(row, dict)
+    ]
+    packets = [packet for packet in packets if isinstance(packet, dict) and packet.get("matrix")]
+    if not packets:
+        return result
+    stocks = {stock["listing"]:stock for stock in manifest["stocks"]}
+    measured_cells = 0
+    for row in result["rows"]:
+        stock = stocks.get(row["listing"])
+        if stock is None:
+            continue
+        facts = threat_facts.measured(stock, packets, manifest.get("as_of"))
+        if facts:
+            row["measured_facts"] = facts
+            measured_cells += len(facts)
+        else:
+            row.pop("measured_facts", None)
+    result["fact_method_version"] = threat_facts.VERSION
+    result.setdefault("threat_counts", {})["measured_fact_cells"] = measured_cells
+    return result
+
+
+def _catalysts(events, listing, as_of):
+    indian = listing.split(":", 1)[0] in {"NSE", "BSE"}
+    zone = ZoneInfo("Asia/Kolkata" if indian else "America/New_York")
+    cutoff = datetime.fromisoformat(as_of).astimezone(zone).date()
+    upcoming = []
+    for event in events:
+        if not (event.get("event_date") and event.get("claim_provenance")):
+            continue
+        days = (date.fromisoformat(event["event_date"]) - cutoff).days
+        if 0 <= days <= 90:
+            upcoming.append({"event_date":event["event_date"],"days_until":days,"trigger":event["Trigger"],
+                             "category":"C"+event["Category ID"],"source_id":event["source_id"]})
+    return sorted(upcoming, key=lambda event:(event["event_date"],event["category"],event["source_id"]))
+
+
+def project(manifest, jobs, *, fact_packet=None):
     keys = [s["listing"] for s in manifest["stocks"]]
     rows_seen, audits = defaultdict(list), defaultdict(list)
     seen_sources = defaultdict(lambda:defaultdict(set))
@@ -244,6 +288,8 @@ def project(manifest, jobs):
                 row["leading_threat"] = {"scenario":leading["Scenario"],"category":"C"+leading["Category ID"],
                                          "trigger":leading["Trigger"],"event_date":leading.get("event_date"),
                                          "source_id":leading.get("source_id")}
+            if upcoming := _catalysts(active_evidence[key], key, manifest["as_of"]):
+                row["catalysts"] = upcoming
         result.append(row)
     counts = {"expected":len(keys),"returned":len(returned),"scored":sum(r["score"] is not None for r in result),
               "complete":sum(r["coverage"]=="Complete" for r in result),
@@ -254,7 +300,11 @@ def project(manifest, jobs):
               "threat_counts":counts,"errors":list(failed_assignments.values()),"job_ids":[j.id for j,*_ in jobs]}
     if used_protocol:
         result["threat_protocol"] = threat_protocol.VERSION
+    measured_packets = []
     for job in jobs:
         if len(job) > 4 and isinstance(job[4], dict):
             annotate(result, job[4])
+            if job[4].get("threat_protocol") == threat_protocol.VERSION:
+                measured_packets.append(job[4])
+    apply_measured_facts(result, manifest, *measured_packets, fact_packet)
     return annotate(result, {})

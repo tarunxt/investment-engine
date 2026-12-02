@@ -18,6 +18,7 @@ from app.domains.indmoney_us.alpaca_quotes import MIC
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from . import bottom_metrics, market_archive
 from .research import NEW_YORK, bar
+from .threat_passages import document_hash, passages
 from .us_market_sessions import session_schedule
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,8 @@ BENCHMARK = "NYSEARCA:SPY"
 AGENT = "Cred-X Market Research (https://cred-x.in)"
 ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, etree.LxmlError, RedisError)
 FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
+ANNUAL_FILINGS = {"10-K", "20-F", "40-F"}
+THREAT_EXPOSURE_DAYS = 400
 OHLCV = ("open", "high", "low", "close", "volume")
 BOTTOM_PRICE_CACHE_TTL = 7 * 24 * 60 * 60
 
@@ -462,7 +465,7 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
     return schedule, observed
 
 
-def filing_index(payload, cik, cutoff):
+def filing_index(payload, cik, cutoff, *, include_exposure=False):
     if int(payload.get("cik") or 0) != cik:
         return []
     rows = payload["filings"]["recent"]
@@ -473,15 +476,22 @@ def filing_index(payload, cik, cutoff):
             at = datetime.fromisoformat(stamp)
         except (ValueError, TypeError):
             continue
-        if (form not in FILINGS or not at.tzinfo or not cutoff - timedelta(days=120) <= at <= cutoff
+        days = THREAT_EXPOSURE_DAYS if include_exposure and form in ANNUAL_FILINGS else 120
+        if (form not in FILINGS or not at.tzinfo or not cutoff - timedelta(days=days) <= at <= cutoff
                 or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession)
                 or not re.fullmatch(r"[\w.-]+\.html?", document)):
             continue
         url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{document}"
         filings.append({"form": form, "url": url, "as_of": at.isoformat(), "accession": accession})
     filings.sort(key=lambda item: datetime.fromisoformat(item["as_of"]), reverse=True)
-    periodic = next((item for item in filings if item["form"] in ("10-K", "10-Q", "20-F", "40-F")), None)
-    return [*filings[:3]] if periodic in filings[:3] or periodic is None else [*filings[:2], periodic]
+    recent = [item for item in filings if datetime.fromisoformat(item["as_of"]) >= cutoff - timedelta(days=120)]
+    periodic = next((item for item in recent if item["form"] in ANNUAL_FILINGS | {"10-Q"}), None)
+    selected = recent[:3] if periodic in recent[:3] or periodic is None else [*recent[:2], periodic]
+    if include_exposure:
+        annual = next((item for item in filings if item["form"] in ANNUAL_FILINGS), None)
+        if annual and annual not in selected:
+            selected.append(annual)
+    return selected
 
 
 def fact_acceptances(payload):
@@ -501,18 +511,27 @@ def fact_acceptances(payload):
     return acceptances
 
 
-def filing_excerpt(data):
+def filing_text(data):
     document = html.fromstring(data)
     for node in document.xpath("//*[local-name()='ix:header' or local-name()='ix:hidden']|//script|//style"):
         node.drop_tree()
-    content = " ".join(" ".join(document.itertext()).split())
+    return " ".join(document.itertext())
+
+
+def filing_excerpt(data):
+    content = " ".join(filing_text(data).split())
     match = re.search(r"\b(?:Item\s+(?:1A|1\.01|2\.02|7\.01|8\.01)|Risk Factors|Results of Operations)\b", content, re.I)
     start = max(0, match.start() - 300) if match else 0
     excerpt = content[start:start + 2200]
     return excerpt if len(excerpt) >= 100 else None
 
 
-async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expected_ciks=None):
+def indexed_filing(data, title):
+    indexed = passages(filing_text(data), title)
+    return {**indexed, "document_hash":document_hash(data)} if indexed else {}
+
+
+async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expected_ciks=None, ranked_passages=False):
     listings = tuple(listings)
 
     def status(value):
@@ -538,20 +557,25 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expe
                         submission = await sec_download(client, cache, url, 5_000_000)
                         if int(submission.get("cik") or 0) != cik:
                             raise ValueError("SEC filing index issuer does not match the listing")
-                        index = filing_index(submission, cik, cutoff)
+                        index = filing_index(submission, cik, cutoff, include_exposure=ranked_passages)
                     except ERRORS:
                         return {"cik": cik, "documents": [], "issue": "SEC issuer filing index unavailable",
                                 **status("issuer_index_unavailable")}
                     result = {"cik": cik, "documents": [], "index": index}
                     if documents:
                         for filing in index:
+                            title = f"SEC Form {filing['form']}"
                             try:
                                 page = await sec_download(client, cache, filing["url"], 15_000_000, decode=False)
-                                excerpt = await asyncio.to_thread(filing_excerpt, page)
+                                if ranked_passages:
+                                    indexed = await asyncio.to_thread(indexed_filing, page, title)
+                                else:
+                                    excerpt = await asyncio.to_thread(filing_excerpt, page)
+                                    indexed = {"excerpt": excerpt} if excerpt else {}
                             except ERRORS:
                                 continue
-                            if excerpt:
-                                result["documents"].append({**filing, "title": f"SEC Form {filing['form']}", "excerpt": excerpt})
+                            if indexed:
+                                result["documents"].append({**filing, "title": title, **indexed})
                         returned = len(result["documents"])
                         result["catalyst_status"] = (
                             "no_recent_filings" if not index else

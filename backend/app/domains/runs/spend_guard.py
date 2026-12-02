@@ -8,12 +8,16 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage, Run, RunJob
 from app.infrastructure.database.sync_session import SyncSessionLocal
+
+if TYPE_CHECKING:
+    from app.domains.scorecards.threat_spend import Scope
 
 BUDGET_STAGE = "sc1.budget.v1"
 MAX_PAISE = 10_000_000
@@ -26,10 +30,11 @@ class SpendLimitError(RuntimeError):
 
 @dataclass(frozen=True)
 class RunBudget:
-    root_id: int
+    root_id: int | None
     user_id: int
     job_id: int
     portfolio: str
+    threats: "Scope | None" = None
 
 
 _active: ContextVar[RunBudget | None] = ContextVar("equity_run_budget", default=None)
@@ -143,12 +148,15 @@ def bind_job_budget(db, job):
         if portfolio not in EQUITY_PORTFOLIOS or sequence is None:
             return _active.set(None)
     row = db.scalar(_lookup(job.user_id, portfolio, sequence))
+    from app.domains.scorecards.threat_spend import bind as bind_threats
+
+    threats = bind_threats(db, job)
     if row is None:
-        return _active.set(None)
+        return _active.set(RunBudget(None, job.user_id, job.id, portfolio, threats) if threats else None)
     data = row.summary_json
     if not isinstance(data, dict) or data.get("version") != 1:
         raise SpendLimitError("Invalid workflow spending authorization.")
-    return _active.set(RunBudget(data.get("root_id", row.id), job.user_id, job.id, portfolio))
+    return _active.set(RunBudget(data.get("root_id", row.id), job.user_id, job.id, portfolio, threats))
 
 def reset_job_budget(token):
     if token is not None:
@@ -174,9 +182,12 @@ def _quote(ceilings, provider, model, phase):
 
 
 def request_ceiling_paise(provider, model):
+    return request_quote(provider, model)[0]
+
+
+def request_quote(provider, model):
     from app.core.config import settings
-    amount, _ = _quote(settings.zerodha_run_charge_ceilings, provider, model, "request")
-    return amount
+    return _quote(settings.zerodha_run_charge_ceilings, provider, model, "request")
 
 
 async def check_run_requests(db, command, targets):
@@ -225,11 +236,18 @@ def reserve_transport(provider, model, phase, attempt_id, *, session_factory=Non
     if context is None:
         return
     from app.core.config import settings
-    amount, reference = _quote(settings.zerodha_run_charge_ceilings, provider, model, phase)
+    quote = _quote(settings.zerodha_run_charge_ceilings, provider, model, phase) if context.root_id is not None else None
     # The root row serializes workers from every stage and recovery. The
     # compare-and-swap also protects dialects which ignore SELECT FOR UPDATE.
     try:
         with (session_factory or SyncSessionLocal)() as db, db.begin():
+            if context.threats is not None:
+                from app.domains.scorecards.threat_spend import reserve
+
+                reserve(db, context.threats, provider, model, phase, attempt_id)
+            if quote is None:
+                return
+            amount, reference = quote
             root = db.scalar(_root_query(context.root_id, context.user_id, context.portfolio).with_for_update(of=Stage))
             if root is None:
                 raise SpendLimitError("Run spending authorization disappeared; dispatch declined.")

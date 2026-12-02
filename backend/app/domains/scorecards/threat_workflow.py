@@ -8,18 +8,19 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.core.config import settings as app_settings
 from app.core.recovery import require_equity_analysis
 from app.domains.auth.models import User
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_sources import SOURCE_CONTEXT_KIND
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, RunJob
-from app.domains.runs.spend_guard import SpendLimitError, request_capacity, request_ceiling_paise
+from app.domains.runs.spend_guard import SpendLimitError, request_capacity
 from app.domains.runs.use_cases.create_run import CreateRunCommand, CreateRunUseCase, RunModelTarget
 from app.infrastructure.locks.redis_lock import RedisLock
 from app.shared.exceptions import AppException
 from app.shared.types import UserId
 
-from . import pair_evidence, storage, threat_coverage, threat_recovery
+from . import pair_evidence, storage, threat_coverage, threat_job_cache, threat_protocol, threat_recovery, threat_spend
 from .prompts import build_prompt
 from .threat_output import project
 from .universe import digest
@@ -46,18 +47,29 @@ def _empty_packet(manifest, message):
             "matrix": {}, "issuer_sources": {}, "history_gaps": {}, "notices": [message]}
 
 
-def _base(attempt, manifest, projection, status, *, jobs=(), planned=0):
+def _base(attempt, manifest, projection, status, *, jobs=(), planned=0, usage=None):
     rows = projection["rows"]
     work = attempt.data["threat_work"]
     done = [job for job in jobs if job.status in TERMINAL]
     measured_cost = [job.estimated_cost for job in done if job.estimated_cost is not None]
+    prior_metrics = (attempt.result_json or {}).get("threat_metrics", {})
+    counts = projection["threat_counts"]
+    now = int(time.time())
     metrics = {"jobs_planned": planned, "jobs_terminal": len(done),
                "input_tokens": sum(job.tokens_in or 0 for job in done),
                "output_tokens": sum(job.tokens_out or 0 for job in done),
                "estimated_usd": round(sum(measured_cost), 6) if measured_cost or not planned else None,
                "cost_receipts": len(measured_cost),
+               "started_at": work["started"], "deadline_at": work["deadline"],
                "collection_started_at": work.get("collection_started_at"),
-               "dispatch_prepared_at": work.get("dispatch_prepared_at")}
+               "dispatch_prepared_at": work.get("dispatch_prepared_at"),
+               "first_verified_at": prior_metrics.get("first_verified_at") or (now if counts["verified_cells"] else None),
+               "first_score_at": prior_metrics.get("first_score_at") or (now if counts["scored"] else None),
+               "terminal_at": now if status != "processing" else None,
+               "budget_paise": attempt.data["settings"].get("budget_paise"),
+               "request_limit": app_settings.threats_workflow_request_limit,
+               "requests_reused": len(attempt.data["settings"].get("threat_reused_batches", ())),
+               **(usage or {})}
     return {**projection, "id": attempt.id, "revision_id": attempt.data["revision_id"],
             "card": "threats", "run_id": attempt.row.run_id, "status": status,
             "shared_method_version": 1, "assessment_version": 3, "threat_protocol": 1,
@@ -109,6 +121,12 @@ async def admit(db, user, portfolio, revision, body):
         if body.estimated_budget_inr not in (None, original_budget):
             raise HTTPException(422, "Keep the original Threats budget when retrying its remaining assignments.")
         settings["estimated_budget_inr"] = original_budget
+    try:
+        budget_paise = await threat_spend.authorize(db, wf, settings["estimated_budget_inr"], evidence_only=body.evidence_only)
+    except SpendLimitError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    settings["budget_paise"] = budget_paise
+    settings["estimated_budget_inr"] = budget_paise / 100 if budget_paise is not None else None
     identity = "threats/" + body.request_key
     existing = await storage.by_key(db, "attempt", identity, workflow_id=wf.id, revision_id=revision.id)
     if existing:
@@ -116,18 +134,21 @@ async def admit(db, user, portfolio, revision, body):
                for key in ("targets", "parent", "evidence_only", "estimated_budget_inr")):
             raise HTTPException(409, "Attempt key already names different inputs.")
         return {"id": existing.id, "run_id": existing.row.run_id}
-    if not parent and not body.evidence_only:
+    execution_key = digest([settings["targets"], settings["estimated_budget_inr"]])
+    if parent:
+        execution_key = digest([execution_key, parent.id])
+    if not body.evidence_only:
         data = storage.Stage.summary_json
         matching = await db.scalar(select(storage.Stage).where(
             storage.of_kind("attempt", revision.id), storage.Stage.workflow_id == wf.id,
             data["settings"]["threat_protocol"].as_integer() == 1,
-            data["settings"]["parent"].as_integer().is_(None),
             data["settings"]["evidence_only"].as_boolean().is_(False),
-            data["settings"]["execution_key"].as_string() == digest([settings["targets"], settings["estimated_budget_inr"]]),
+            data["settings"]["execution_key"].as_string() == execution_key,
         ).order_by(storage.Stage.id.desc()).limit(1))
-        if matching and (matching.status == "processing" or matching.run_id is not None):
+        if matching and (matching.status == "processing" or matching.run_id is not None
+                         or matching.summary_json["settings"].get("threat_reused_batches")):
             return {"id": matching.id, "run_id": matching.run_id}
-    settings["execution_key"] = digest([settings["targets"], settings["estimated_budget_inr"]])
+    settings["execution_key"] = execution_key
     now = int(time.time())
     attempt = await storage.append(db, wf.id, "attempt", identity, {"card": "threats", "settings": settings,
                                    "threat_work": {"owner": user.id, "portfolio": portfolio, "sequence": body.sequence,
@@ -165,8 +186,9 @@ async def _parents(db, attempt, owner, portfolio):
 
 
 def _fingerprint(packet, key, code):
-    return digest([sorted(packet["matrix"].get(key, {}).get(code, ())),
-                   sorted(packet.get("issuer_sources", {}).get(key, ()))])
+    ids = sorted(sid for sid in packet["matrix"].get(key, {}).get(code, ()) if sid in packet["sources"])
+    anchors = sorted(threat_protocol.issuer_anchors(packet, key, code))
+    return digest([ids, anchors, {sid: packet["sources"][sid] for sid in set(ids) | set(anchors)}])
 
 
 def _targets(packet, parents, prior):
@@ -241,25 +263,15 @@ async def _collect(db, revision, portfolio, username, previous):
         return previous or _empty_packet(manifest, "Source collection timed out or was unavailable.")
 
 
-async def _admit_batches(db, workflow, settings, batches, parents):
+async def _admit_batches(db, workflow, settings, batches):
     if not batches:
         return [], None
     model = settings["targets"][0]
-    budget = settings["estimated_budget_inr"]
     capacity, reason = await request_capacity(db, workflow, model["provider"], model["model"])
-    if budget is not None:
-        try:
-            ceiling = request_ceiling_paise(model["provider"], model["model"])
-        except SpendLimitError as exc:
-            return [], str(exc)
-        if ceiling:
-            prior = sum(len(p.data["settings"].get("threat_batches", ())) for p in parents
-                        if p.row.run_id and not p.data.get("data_recovery"))
-            explicit = max(0, int(budget * 100) // ceiling - prior)
-            capacity = explicit if capacity is None else min(capacity, explicit)
-        if capacity == 0:
-            reason = "Threats model budget cannot cover one request."
-    limit = min(MAX_BATCHES, capacity) if capacity is not None else MAX_BATCHES
+    card_capacity, card_reason = await threat_spend.preview(db, workflow, settings)
+    if capacity is None or card_capacity < capacity:
+        capacity, reason = card_capacity, card_reason
+    limit = min(MAX_BATCHES, capacity)
     limited = batches[:limit]
     return limited, (reason or "Some ready assignments reached the Threats request limit.") if len(limited) < len(batches) else None
 
@@ -267,10 +279,13 @@ async def _admit_batches(db, workflow, settings, batches, parents):
 async def _observations(db, attempt, owner, portfolio):
     output, current_jobs = [], []
     for current in [*await _parents(db, attempt, owner, portfolio), attempt]:
-        if not current.row.run_id or current.data.get("data_recovery"):
+        if current.data.get("data_recovery"):
             continue
         settings = current.data["settings"]
         packet = await pair_evidence.attempt_packet(db, current)
+        output.extend(await threat_job_cache.observations(db, settings.get("threat_reused_batches", ()), packet, owner, portfolio))
+        if not current.row.run_id:
+            continue
         jobs = (await db.scalars(select(Job).join(RunJob, RunJob.job_id == Job.id).where(
             RunJob.run_id == current.row.run_id, RunJob.stage == 1
         ).order_by(Job.id).execution_options(populate_existing=True))).all()
@@ -305,7 +320,7 @@ async def reconcile(db, attempt, revision, *, force=False, notice=None):
     packet = await pair_evidence.attempt_packet(db, attempt) if settings.get("packet_id") else {}
     expected = len(settings.get("threat_batches", ()))
     pending = not force and time.time() < work["deadline"] and (len(jobs) < expected or any(j.status not in TERMINAL for j in jobs))
-    result = threat_coverage.annotate(project(revision.manifest, obs), packet)
+    result = threat_coverage.annotate(project(revision.manifest, obs, fact_packet=packet), packet)
     counts = result["threat_counts"]
     offered = settings.get("threat_targets", {})
     for row in result["rows"]:
@@ -326,7 +341,8 @@ async def reconcile(db, attempt, revision, *, force=False, notice=None):
     counts["assigned_cells"] = max(counts.get("assigned_cells", 0), sum(map(len, offered.values())))
     status = ("processing" if pending else "completed" if counts["expected"] and counts["complete"] == counts["expected"]
               and not result["errors"] else "partial" if counts["scored"] else "unassessed")
-    result = _base(attempt, revision.manifest, result, status, jobs=jobs, planned=expected)
+    result = _base(attempt, revision.manifest, result, status, jobs=jobs, planned=expected,
+                   usage=await threat_spend.usage(db, jobs))
     notes = {*attempt.result_json.get("research_notices", ()), *packet.get("notices", ())}
     if notice:
         notes.add(notice)
@@ -390,16 +406,28 @@ async def advance(db, attempt_id):
             packet = await storage.append(db, wf.id, "packet", identity, {"research": research}, revision_id=revision.id)
     research = {**packet.data["research"], "threat_protocol": 1}
     ready, fingerprints = _targets(research, parents, prior)
+    reused, cache_scope, hashes = {}, None, {}
     if settings["evidence_only"] or time.time() >= work["deadline"]:
         admitted, note = [], ("Evidence only. No model calls." if settings["evidence_only"] else "Collection reached the Threats deadline.")
     else:
-        admitted, note = await _admit_batches(db, wf, settings, _batches(revision, research, ready), parents)
+        batches = _batches(revision, research, ready)
+        cache_scope = threat_job_cache.scope(revision, wf, settings["targets"][0])
+        hashes = dict(zip((prompt for _, prompt in batches), threat_job_cache.fingerprints(revision, research, batches)))
+        reused = await threat_job_cache.find(db, wf, revision, research, cache_scope,
+                                             {hashes[prompt]: targets for targets, prompt in batches})
+        fresh = [(targets, prompt) for targets, prompt in batches if hashes[prompt] not in reused]
+        admitted, note = await _admit_batches(db, wf, settings, fresh)
+        if reused:
+            note = " ".join(filter(None, (f"Reused {len(reused)} validated model responses at no new model cost.", note)))
     offered = {}
-    for batch, _ in admitted:
+    assigned_batches = [targets for targets, _ in admitted] + [record["targets"] for record in reused.values()]
+    for batch in assigned_batches:
         for key, codes in batch.items():
             offered.setdefault(key, []).extend(codes)
     settings.update(packet_id=packet.id, threat_targets=offered, threat_batches=[targets for targets, _ in admitted],
                     threat_fingerprints={key: {c: fingerprints[key][c] for c in codes} for key, codes in offered.items()},
+                    threat_reuse_scope=cache_scope, threat_batch_fingerprints=[hashes[prompt] for _, prompt in admitted],
+                    threat_reused_batches=list(reused.values()),
                     assignments=[(sorted(targets), []) for targets, _ in admitted])
     attempt.row.summary_json = {**attempt.data, "settings": settings,
                                 "threat_work": {**attempt.data["threat_work"], "dispatch_prepared_at": int(time.time())}}

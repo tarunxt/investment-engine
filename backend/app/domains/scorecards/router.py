@@ -1337,33 +1337,8 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
         from .rebalance_readiness import recover
         return await recover(db,original,user.id,user.username,**({"portfolio": portfolio} if portfolio != "india" else {}))
     if original.data["card"]=="threats" and original.result_json and (portfolio=="india" or original.result_json.get("assessment_version")==3):
-        if original.data.get("threat_work") and original.row.status == "processing":
-            raise HTTPException(409, "Wait for the Threats attempt to finish before replaying.")
-        key = f"threats/replay-v4/{attempt_id}"
-        rev_id = original.data["revision_id"]
-        existing = await storage.by_key(db,"attempt",key,workflow_id=original.row.workflow_id,revision_id=rev_id)
-        if existing:
-            return existing.result_json
-        from .threat_output import project as project_threats
-        revision = await owned(db,user.id,portfolio,"revision",rev_id,card="threats")
-        if original.data.get("threat_work"):
-            from .threat_workflow import _observations
-            notes, _ = await _observations(db, original, user.id, portfolio)
-        else:
-            notes = await observations(db, original, user.id, portfolio)
-        projected = project_threats(revision.manifest,notes) if notes else original.result_json
-        threat_coverage.annotate(projected, await pair_evidence.attempt_packet(db, original))
-        counts = projected["threat_counts"]
-        status = "completed" if counts["complete"]==counts["expected"] and not projected["errors"] else "partial" if counts["scored"] else "unassessed"
-        settings = {**original.data["settings"], "parent": attempt_id, "assignments": []}
-        record = await storage.append(db,original.row.workflow_id,"attempt",key,
-            {"card":"threats","settings":settings,"recovered_from":attempt_id,"data_recovery":True},revision_id=rev_id)
-        record.row.run_id = original.row.run_id
-        out = {**original.result_json,**projected,"id":record.id,"recovered_from":attempt_id,"scored":counts["scored"],"status":status}
-        record.row.status = status
-        record.row.summary_json = {**record.data,"result":out}
-        await db.commit()
-        return out
+        from .threat_replay import replay
+        return await replay(db, original, user.id, portfolio)
     if original.data["card"]=="technical" and original.result_json and (portfolio=="india" or original.result_json.get("scoring_version")==3):
         from .technical_recovery import recover
         from .technical_history import closing_display
@@ -1524,6 +1499,9 @@ async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
 
 
 async def build_final(portfolio, revision_id, body, db, user, *, board_version=None):
+    from .market_policy import threat_stage4
+    from .threat_lineage import final_source, final_threats
+
     w=await workflow(db,user.id,portfolio,body.sequence)
     rev=await owned(db,user.id,portfolio,"revision",revision_id)
     if body.pending_cards and not body.redistribute_unavailable:
@@ -1563,6 +1541,14 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     if body.include_recoveries:
         from .final_recovery import recovered_outputs
         selected=await recovered_outputs(db,w.id,rev.id,selected)
+    rollout = threat_stage4(portfolio, user.id)
+    threat_exclusion = None
+    if threat := selected.get("threats"):
+        if not final_source(threat, rev, w.id):
+            raise HTTPException(409, "Threats score requires a terminal result with this workflow's frozen cutoff")
+        if not rollout.consume:
+            selected.pop("threats")
+            threat_exclusion = "stage4_consumption_disabled"
     pending = set(body.pending_cards)
     waiting_pairwise = None
     if cfg.get("redistribute_unavailable"):
@@ -1587,11 +1573,11 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     rows=calculate_final(rev.manifest,outputs,cfg)
     if body.compare_with is not None:
         return {"comparison":compare_formula(rows,outputs,body.compare_with)}
-    from .threat_lineage import final_threats
     threats = await final_threats(
         db, w.id, rev, rows, cfg, selected.get("threats"),
         available_weight=(available_card_weights(cfg, outputs) if cfg.get("redistribute_unavailable")
                           else cfg["weights"]).get("threats", 0),
+        rollout=rollout, exclusion_reason=threat_exclusion,
     )
     key=digest([rev.digest,attempts,cfg])
     if threats:

@@ -1,5 +1,6 @@
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -20,7 +21,7 @@ def test_us_session_cutoff_uses_early_close():
 async def test_us_threats_use_frozen_shared_contract(monkeypatch):
     stamp = "2026-11-25T15:00:00-05:00"
     filing = {"url": "https://www.sec.gov/Archives/issuer.htm", "as_of": stamp,
-              "title": "10-Q", "excerpt": "The company's semiconductor business is subject to new export restrictions."}
+              "title": "10-Q", "excerpt": "The company's semiconductor business is subject to new export restrictions. Its funding costs may rise."}
     fed = {"kind": "official_release", "url": "https://www.federalreserve.gov/release.htm",
            "as_of": stamp, "title": "Release", "excerpt": "The committee set a new target range.", "categories": ["C2"]}
 
@@ -36,6 +37,7 @@ async def test_us_threats_use_frozen_shared_contract(monkeypatch):
     monkeypatch.setattr(us_market, "issuer_packets", issuers)
     monkeypatch.setattr(us_market, "histories", histories)
     monkeypatch.setattr(threat_us, "fed_releases", releases)
+    monkeypatch.setattr(threat_us, "independent_releases", AsyncMock(return_value=[]))
     manifest = {"market": "us", "as_of": "2026-11-27T18:00:00+00:00",
                 "stocks": [{"listing": "NASDAQ:ONE"}, {"listing": "NYSE:TWO"}]}
     result = await threat_us.collect(manifest)

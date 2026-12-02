@@ -3,6 +3,7 @@
 import json
 import re
 from datetime import date, datetime, timedelta
+from hashlib import sha256
 
 
 VERSION = 1
@@ -64,6 +65,13 @@ def assignment_id(listing, category):
     return f"{listing}/{category}"
 
 
+def issuer_anchors(packet, listing, category):
+    if "issuer_sources_by_category" in packet:
+        scopes = packet["issuer_sources_by_category"] or {}
+        return scopes.get(listing, {}).get(category, ())
+    return packet.get("issuer_sources", {}).get(listing, ())
+
+
 def prompt(revision, keys, packet):
     from .prompts import CATEGORIES
 
@@ -71,11 +79,13 @@ def prompt(revision, keys, packet):
     assignments, source_ids = {}, set()
     for key in keys:
         for category in packet["targets"].get(key, ()):
-            ids = [sid for sid in packet["matrix"].get(key, {}).get(category, ()) if sid in packet["sources"]]
+            anchors = [sid for sid in issuer_anchors(packet, key, category) if sid in packet["sources"]]
+            ids = [sid for sid in packet["matrix"].get(key, {}).get(category, ()) if sid in packet["sources"]
+                   and (anchors or packet["sources"][sid].get("kind") != "official_release")]
             if not ids:
                 continue
-            anchors = ([sid for sid in packet.get("issuer_sources", {}).get(key, ()) if sid in packet["sources"]]
-                       if any(packet["sources"][sid].get("kind") == "official_release" for sid in ids) else ())
+            if not any(packet["sources"][sid].get("kind") == "official_release" for sid in ids):
+                anchors = []
             assignments[assignment_id(key, category)] = {"sources": ids, **({"issuer_sources": anchors} if anchors else {})}
             source_ids.update(ids)
             source_ids.update(anchors)
@@ -87,6 +97,12 @@ def prompt(revision, keys, packet):
         if not doc.get("observations"):
             fields += ("sessions",)
         sources[sid] = {k:doc[k] for k in fields if doc.get(k)}
+        spans = doc.get("passage_spans")
+        if isinstance(spans, list) and spans:
+            sources[sid]["passage_spans"] = [
+                {key:span[key] for key in ("start","end","categories","exposure_categories") if key in span}
+                for span in spans if isinstance(span, dict)
+            ]
     bundle = {"market":manifest["market"], "cutoff":manifest["as_of"], "assignments":assignments, "sources":sources}
     categories = "; ".join(f"C{i} {label}" for i, label in enumerate(CATEGORIES, 1))
     instructions = (
@@ -99,9 +115,12 @@ def prompt(revision, keys, packet):
         "band (under_2, 2_to_5, 5_to_10, 10_to_20, 20_or_more, all in percent) and confidence (low, medium, high). "
         "Use inconclusive if the observed facts do not support a downside band. "
         "Use one primary category for each causal event. For adverse prose cite evidence_quote verbatim. "
+        "If passage_spans are provided, keep the quote within one span tagged for that category. "
         "Structured price observations need no quote. A false comparable_price_basis or null metric cannot support "
         "cross-session price trends. For an official release also cite exposure_source_id from "
-        "the issuer_sources and quote the specific causal exposure as exposure_quote. Use event_date YYYY-MM-DD only when supported. "
+        "the issuer_sources and quote the specific causal exposure as exposure_quote, using a matching exposure_categories span "
+        "when available. Include an event_date YYYY-MM-DD only "
+        "if that calendar date is present in the evidence_quote. "
         "Use evidenced_clear only with high confidence and source_id and a verbatim clear_quote explicitly "
         "establishing category-wide zero exposure. Use reviewed_no_material_event and source_id after checking a "
         "relevant source that supports the review but reports no material signal. Use inconclusive for insufficient "
@@ -281,6 +300,61 @@ def quoted_excerpt(doc, quote):
     return len(normal) >= 12 and normal in " ".join(doc["excerpt"].split())
 
 
+def passage_reference(document, quote, category=None, *, exposure=False):
+    excerpt = document.get("excerpt")
+    if not isinstance(quote, str) or not isinstance(excerpt, str):
+        return None
+    pieces = quote.split()
+    if len(" ".join(pieces)) < 12:
+        return None
+    spans = document.get("passage_spans")
+    if spans is not None and not isinstance(spans, list):
+        return None
+    scope = "exposure_categories" if exposure else "categories"
+    pattern = re.compile(r"\s+".join(re.escape(part) for part in pieces))
+    for match in pattern.finditer(excerpt):
+        start, end = match.span()
+        containing = None
+        if spans is not None:
+            for span in spans:
+                if (isinstance(span, dict) and type(span.get("start")) is int and type(span.get("end")) is int
+                        and 0 <= span["start"] <= start <= end <= span["end"] <= len(excerpt)
+                        and (not category or isinstance(span.get(scope), list) and category in span[scope])):
+                    containing = span
+                    break
+            if containing is None:
+                continue
+        exact = match[0]
+        reference = {"quote":exact,"excerpt_start":start,"excerpt_end":end,
+                     "sha256":sha256(exact.encode()).hexdigest()}
+        if containing and type(containing.get("source_start")) is int and containing["source_start"] >= 0:
+            reference["source_start"] = containing["source_start"] + start - containing["start"]
+        return reference
+    return None
+
+
+def _claim_source(document, sid, stamp, passage=None):
+    provenance = {"source_id":sid,"source_url":document.get("url"),"source_kind":document.get("kind"),
+                  "source_as_of":stamp.isoformat()}
+    if document_hash := document.get("document_hash"):
+        provenance["document_hash"] = document_hash
+    if document.get("received_at"):
+        provenance["observed_at"] = document["received_at"]
+    if passage:
+        provenance["passage"] = passage
+    return provenance
+
+
+def _date_in_quote(event_date, quote):
+    if not event_date or not quote:
+        return False
+    day = date.fromisoformat(event_date)
+    month = r"(?:"+day.strftime("%b")+r"\.?|"+day.strftime("%B")+r")"
+    day_number = r"0?"+str(day.day) if day.day < 10 else str(day.day)
+    return bool(re.search(rf"(?<!\w)(?:{event_date}|{day_number}\s+{month}\s+{day.year}|"
+                          rf"{month}\s+{day_number},?\s+{day.year})(?!\w)", quote, re.I))
+
+
 def candidate(record, listing, category, packet, cutoff):
     """Build the score evidence from frozen metadata, or explain why it cannot be used."""
     status = record["status"]
@@ -292,7 +366,8 @@ def candidate(record, listing, category, packet, cutoff):
         return None, "Source is outside the assigned listing/category evidence"
     if source.get("kind") == "venue_sessions" and (category != "C8" or source.get("listing") != listing):
         return None, "Venue source does not match the assigned instrument and category"
-    if not dated_source(source, cutoff):
+    stamp = dated_source(source, cutoff)
+    if not stamp:
         return None, "Source publication or observation is outside the decision cutoff"
     if status in ("inconclusive", "reviewed_no_material_event"):
         return None, None
@@ -300,25 +375,39 @@ def candidate(record, listing, category, packet, cutoff):
     category_match = {"category":category,"source_id":source_id,"confidence":record["confidence"],"rationale":record["reason"]}
     if status == "evidenced_clear":
         quote = record["clear_quote"]
+        span = passage_reference(source, quote, category)
         if (source.get("kind") != "exchange_notice" or record["confidence"] != "high"
-                or not quoted_excerpt(source, quote) or not re.search(_ABSENCE, quote, re.I)
+                or not span or not re.search(_ABSENCE, quote, re.I)
                 or not re.search(_CLEAR_SCOPE[category], quote, re.I)):
             return None, "CLEAR requires a high-confidence source quote explicitly documenting absence"
-        return {**category_match,"scenario_id":"clear","impact":0,"clear_quote":quote}, None
+        return {**category_match,"scenario_id":"clear","impact":0,"clear_quote":quote,
+                "claim_provenance":_claim_source(source, source_id, stamp, span)}, None
 
-    if source.get("kind") == "venue_sessions" and source.get("observations", {}).get("comparable_price_basis") is False:
+    observations = source.get("observations")
+    if source.get("kind") == "venue_sessions" and isinstance(observations, dict) and observations.get("comparable_price_basis") is False:
         return None, "Venue observations have an unverified cross-session price basis"
-    if source.get("kind") != "venue_sessions" and not quoted_excerpt(source, record.get("evidence_quote")):
+    span = passage_reference(source, record.get("evidence_quote"), category)
+    if source.get("kind") != "venue_sessions" and not span:
         return None, "Adverse claim lacks a quote from the assigned source"
+    claim = _claim_source(source, source_id, stamp, span)
+    if source.get("kind") == "venue_sessions" and isinstance(observations, dict):
+        claim["price_basis"] = observations.get("price_basis")
     if source.get("kind") == "official_release":
         anchor_id = record.get("exposure_source_id")
         anchor = packet["sources"].get(anchor_id, {})
-        if (anchor_id not in packet.get("issuer_sources", {}).get(listing, ()) or not dated_source(anchor, cutoff)
-                or not quoted_excerpt(anchor, record.get("exposure_quote"))):
+        anchor_stamp = dated_source(anchor, cutoff)
+        exposure_scope = category if "issuer_sources_by_category" in packet else None
+        exposure = passage_reference(anchor, record.get("exposure_quote"), exposure_scope, exposure=True)
+        if anchor_id not in issuer_anchors(packet, listing, category) or not anchor_stamp or not exposure:
             return None, "Issuer exposure lacks a quoted, assigned source"
+        claim["issuer_exposure"] = _claim_source(anchor, anchor_id, anchor_stamp, exposure)
     impact, downside = BANDS[record["band"]]
-    if record.get("event_date") and date.fromisoformat(record["event_date"]) > datetime.fromisoformat(cutoff).date() + timedelta(days=90):
+    event_date = record.get("event_date")
+    has_event_date = _date_in_quote(event_date, span["quote"] if span else None)
+    if has_event_date and date.fromisoformat(event_date) > datetime.fromisoformat(cutoff).date() + timedelta(days=90):
         return None, "Event date is outside the 90-day assessment horizon"
-    extra = {key:record[key] for key in ("evidence_quote","exposure_source_id","exposure_quote","event_date") if key in record}
+    extra = {key:record[key] for key in ("evidence_quote","exposure_source_id","exposure_quote") if key in record}
+    if has_event_date:
+        extra["event_date"] = event_date
     return {**category_match,**extra,"scenario_id":record["scenario_id"],"trigger":record["trigger"],
-            "likelihood":record["likelihood"],"impact":impact,"downside":downside}, None
+            "likelihood":record["likelihood"],"impact":impact,"downside":downside,"claim_provenance":claim}, None

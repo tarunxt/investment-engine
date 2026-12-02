@@ -2705,7 +2705,15 @@ function ZerodhaBasketPreviewDialog(props: Parameters<typeof ScopedZerodhaBasket
   />;
 }
 function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]>; rows?: Map<string, FinalRow>}) {
-  const severe = [...(rows?.values() ?? [])].filter(row => row.threats?.severe);
+  const listings = [...(rows?.values() ?? [])];
+  const severe = listings.filter(row => row.threats?.severe);
+  const review = listings.filter(row => row.threats?.shadow_review?.reason);
+  const carry = {
+    eligible: "Within carry requirements",
+    expired: "Past the carry limit",
+    method_mismatch: "Scoring method differs",
+    unverified: "Carry provenance unavailable",
+  };
   const scoring = source.scoring_output_id;
   const assessment = source.assessment_output_id;
   return <details className="mb-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800">
@@ -2715,10 +2723,26 @@ function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]
     </summary>
     <p className="mt-2">{assessment ? `Assessment output #${assessment} · Stage 2 #${source.assessment_revision_id} · ${source.assessment_status} · ${formatTimestamp(source.assessment_as_of)}` : "No saved assessment"}</p>
     {scoring && <p>Scoring evidence · Stage 2 #{source.scoring_revision_id} · {formatTimestamp(source.scoring_as_of)}</p>}
+    {source.scoring_carry_status && <p>{carry[source.scoring_carry_status]} · {source.carry_hours}h carry horizon
+      {!source.strict_carry && " · Review only"}</p>}
+    {source.scoring_excluded_reason && <p>{source.scoring_excluded_reason === "stage4_consumption_disabled"
+      ? "Stage 4 Threats scoring disabled for this market or account"
+      : "Saved Threats rows were ineligible for this calculation"}</p>}
     <p>Assigned weight {source.assigned_weight}% · Available weight {source.available_weight}%</p>
     {severe.length > 0 && <ul className="mt-2 list-inside list-disc">
       {severe.map(row => <li key={row.listing}>{row.listing} · {row.threats?.assessment_freshness} evidence · {row.threats?.verified_categories ?? "—"}/8 categories</li>)}
     </ul>}
+    {source.shadow_review && <details className="mt-3">
+      <summary className="cursor-pointer">Shadow review · {review.length} listings flagged</summary>
+      <ul className="mt-2 list-inside list-disc">
+        {review.map(row => {
+          const check = row.threats?.shadow_review;
+          return <li key={row.listing}>{row.listing} · {check?.reason === "severe_verified_event" ? "Severe event" : "Incomplete evidence"}
+            {check?.known_risk_floor != null && ` · Risk bounds ${check.known_risk_floor}–${check.known_risk_ceiling}/100`}
+          </li>;
+        })}
+      </ul>
+    </details>}
   </details>;
 }
 
