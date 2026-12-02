@@ -23,6 +23,28 @@ database connection. The same command accepts `--portfolio indmoney_us` for
 the US market. Run it in the authorized operations environment. Pair exports
 include the frozen portfolio context and must be kept in restricted storage.
 
+To collect a candidate before promotion, an authorized owner can start
+**Live research observation** from an original Rebalance output. The original
+and candidate share the revision and research packet. The candidate is a
+standalone analysis job and cannot become a primary Rebalance result or supply
+a Stage 4 input. Select each case against a predeclared plan and capture
+browser timing during the observation.
+
+The launch form requires an explicit INR cap for the case and a current
+verified DeepSeek Flash request ceiling from the existing spend guard. The
+deployment operator authorizes accounts with
+`CREDX_REBALANCE_OBSERVATION_OWNERS` (comma-separated account IDs) and sets
+`CREDX_REBALANCE_OBSERVATION_TOTAL_MAX_PAISE` (total case allocations per
+authorized account across both markets). The case cap is limited to ₹1,000.
+Allocated caps stay recorded for failed, cancelled and ambiguous delivery.
+The same frozen revision cannot buy a second observation. Set
+`CREDX_REBALANCE_OBSERVATION_ENABLED=0` to halt new launches and prevent
+further provider requests on existing jobs. Existing receipts remain readable.
+
+The observation ID shown in the result can be used as `CANDIDATE_ID` below.
+The form displays the deterministic preview when admitted, and the stored
+candidate once the model job finishes. The release approval rules remain separate.
+
 ```sh
 cd backend
 python scripts/collect_rebalance_observation.py --owner OWNER_ID --portfolio india \
@@ -38,6 +60,28 @@ unreconciled tool charges or duplicate deliveries. If that ledger is
 incomplete, reconcile all attempts against authorized provider usage
 and attach the verified amount and receipt separately. The exported telemetry
 leaves estimated spend available for diagnosis.
+
+## Broker cash receipts for sizing
+
+India uses the dated equity funds receipt from the exact authenticated Kite
+portfolio sync. The delivery cash estimate is capped by reported cash, opening
+cash less debits and payouts, the live cash balance, and trading net. The
+receipt is withheld for missing fields, same-day sales, collateral, deposits,
+or other identified credits. It is a conservative spendable estimate, distinct
+from certified withdrawable or settled cash. Sync again when the snapshot is
+more than 15 minutes old.
+
+US sizing needs an authorized live partner read token for the actual Alpaca
+GIFT City or DriveWealth account. The deployment operator binds
+`CREDX_INDMONEY_US_CASH_OWNER_ID` and `CREDX_INDMONEY_US_CASH_ACCOUNT_ID` to the
+same INDmoney account. Set `CREDX_INDMONEY_US_CASH_BROKER` to `alpaca_gift` or
+`drivewealth` and supply the provider-issued `CREDX_INDMONEY_US_CASH_READ_TOKEN`
+through secure deployment configuration. Keep the token current under the
+provider's expiry rules. The adapter requires all verified broker equity
+positions to match the freshly captured holdings. It caps spendable USD at
+both settled withdrawable cash and broker buying capacity. The existing Alpaca
+quote key and pasted wallet balance cannot provide this receipt. Both brokers'
+funds receipts remain local to sizing and go through the existing order checks.
 
 ## Comparison inputs
 

@@ -403,12 +403,12 @@ def _rule_display(listing, stock, assessment, horizon):
     return {key: "-" if value is None else value for key, value in row.items()}
 
 
-def _rule_projection(manifest, observations, packet_by_listing):
+def rule_projection(manifest, packet_by_listing, theses_by_listing):
     currency = manifest.get("currency") or {"india": "INR", "us": "USD"}.get(manifest.get("market"))
     for stock in manifest["stocks"]:
         key = stock["listing"]
         packet = {**packet_by_listing.get(key, {}), "units": stock.get("units"), "settled": stock.get("settled")}
-        theses = [row.get("cruxx") for _, (row, _, _) in sorted(observations[key].items())]
+        theses = theses_by_listing.get(key, ())
         assessment = rebalance_rules.assess(packet, manifest.get("as_of"), theses, listing=key, currency=currency)
         factors = assessment["factor_sources"]
         signed = {factor: factors.get(factor, {}).get("score") for factor in rebalance_rules.FACTOR_WEIGHTS}
@@ -502,7 +502,9 @@ def project(manifest, jobs, *, rubric_mode="off", research=None):
     additional = {}
     if rubric_mode in {"shadow", "candidate"}:
         frozen = research if research is not None else jobs[-1][-1] if jobs else {}
-        projections = dict(_rule_projection(manifest, observations, (frozen or {}).get("packets", {})))
+        theses = {key: [row.get("cruxx") for _, (row, _, _) in sorted(slots.items())]
+                  for key, slots in observations.items() if slots}
+        projections = dict(rule_projection(manifest, (frozen or {}).get("packets", {}), theses))
         if rubric_mode == "candidate":
             results = [{**result, **projections[result["listing"]]} for result in results]
             additional["rubric_version"] = rebalance_rules.RULES_VERSION

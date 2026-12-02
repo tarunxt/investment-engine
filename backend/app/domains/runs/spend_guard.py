@@ -35,6 +35,7 @@ class RunBudget:
     job_id: int
     portfolio: str
     threats: "Scope | None" = None
+    rebalance_observation: bool = False
 
 
 _active: ContextVar[RunBudget | None] = ContextVar("equity_run_budget", default=None)
@@ -104,6 +105,15 @@ def _root_query(root_id, user_id, portfolio):
         Workflow.user_id == user_id)
 
 
+def _observation_budget(root_id, user_id, portfolio, job_id):
+    from app.domains.scorecards.storage import of_kind
+    return select(Stage).join(Workflow, Workflow.id == Stage.workflow_id).where(
+        Stage.id == root_id, Stage.job_id == job_id, of_kind("rebalance_observation"),
+        Workflow.user_id == user_id, Workflow.portfolio == portfolio, Workflow.status != "cancelled",
+        Stage.status == "queued",
+    )
+
+
 async def history_budgets(db, workflows):
     scopes = {w.id: (w.user_id, w.portfolio) for w in workflows if w.portfolio in EQUITY_PORTFOLIOS}
     if not scopes:
@@ -130,6 +140,24 @@ async def history_budgets(db, workflows):
 def bind_job_budget(db, job):
     portfolio = getattr(job, "auto_rebalance_portfolio", None)
     sequence = getattr(job, "auto_rebalance_sequence", None)
+    from app.domains.scorecards import rebalance_observation_policy as observation
+    marked, observation_id = observation.job_marker(job)
+    if marked:
+        from app.domains.scorecards.rebalance_lean import FLASH_MODEL, LEAN_ROUTE
+        from app.domains.jobs.output_sources import scorecard_batch_for_job
+
+        batch = scorecard_batch_for_job(job)
+        if (type(observation_id) is not int or observation_id <= 0 or portfolio not in EQUITY_PORTFOLIOS
+                or sequence is not None or observation.campaign_limit(job.user_id) is None
+                or job.provider != "deepseek" or job.model != FLASH_MODEL or not batch
+                or batch.get("card") != "rebalance" or batch.get("rebalance_route") != LEAN_ROUTE
+                or batch.get("rebalance_challenger_model") is not None):
+            raise SpendLimitError("The Rebalance observation has no valid spending authorization.")
+        row = db.scalar(_observation_budget(observation_id, job.user_id, portfolio, job.id))
+        if row is None or row.summary_json.get("revision_id") != batch.get("rebalance_v2"):
+            raise SpendLimitError("The Rebalance observation spending authorization is unavailable.")
+        _amounts(row.summary_json)
+        return _active.set(RunBudget(row.id, job.user_id, job.id, portfolio, rebalance_observation=True))
     if portfolio not in EQUITY_PORTFOLIOS or sequence is None:
         # Older persisted jobs may only carry the workflow identity on the parent.
         from sqlalchemy import inspect
@@ -248,7 +276,14 @@ def reserve_transport(provider, model, phase, attempt_id, *, session_factory=Non
             if quote is None:
                 return
             amount, reference = quote
-            root = db.scalar(_root_query(context.root_id, context.user_id, context.portfolio).with_for_update(of=Stage))
+            if context.rebalance_observation:
+                from app.domains.scorecards.rebalance_observation_policy import campaign_limit
+                if campaign_limit(context.user_id) is None:
+                    raise SpendLimitError("Rebalance observation spending is disabled for this account.")
+                query = _observation_budget(context.root_id, context.user_id, context.portfolio, context.job_id)
+            else:
+                query = _root_query(context.root_id, context.user_id, context.portfolio)
+            root = db.scalar(query.with_for_update(of=Stage))
             if root is None:
                 raise SpendLimitError("Run spending authorization disappeared; dispatch declined.")
             limit, held = _amounts(root.summary_json)

@@ -17,9 +17,10 @@ from .research import download
 from .technical_sources import collect as collect_history
 from .technical_v3 import normalise
 from .rebalance_filings import archived_results, comparable, issuer_results, published, statement
-from .rebalance_identity import aliases
+from . import market_archive
+from .rebalance_identity import SIEMENS_ALIAS, SIEMENS_IDENTITY, SWING_IDENTITIES, aliases
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from app.domains.zerodha.upstox_quotes import technical_instruments
+from app.domains.zerodha.upstox_quotes import MASTER_TTL, technical_instruments
 
 HORIZONS = {"technical-short": 20, "technical-medium": 60, "technical-long": 200}
 RESULTS = "https://www.nseindia.com/api/integrated-filing-results"
@@ -271,6 +272,7 @@ async def collect(manifest, username, cached_history=None, *, refresh=False):
         from .rebalance_us import collect as collect_us
         return await collect_us(manifest, cached_history, refresh=refresh)
     cutoff = datetime.fromisoformat(manifest["as_of"])
+    recovery_at = datetime.now(timezone.utc) if refresh else None
     stocks = manifest["stocks"]
     try:
         cache = redis_client()
@@ -283,6 +285,14 @@ async def collect(manifest, username, cached_history=None, *, refresh=False):
                 master=await technical_instruments(client)
             except (OSError,httpx.HTTPError,ValueError,RuntimeError):
                 master={}
+            if not master:
+                keys = {stock["listing"] for stock in stocks}
+                alias_targets = {SWING_IDENTITIES[key][0] for key in keys & SWING_IDENTITIES.keys()}
+                if SIEMENS_ALIAS in keys:
+                    alias_targets.add(SIEMENS_IDENTITY[0])
+                master = await market_archive.read_cached(
+                    market_archive.read_india_identities, keys | alias_targets, recovery_at or cutoff, MASTER_TTL,
+                )
             resolved=aliases(stocks,master)
             canonical={s["listing"]:resolved.get(s["listing"],s["listing"]) for s in stocks}
             listing_stocks={k:{**s,"listing":k,"symbol":k.split(":",1)[1]} for s in stocks for k in [canonical[s["listing"]]]}
@@ -329,14 +339,15 @@ async def collect(manifest, username, cached_history=None, *, refresh=False):
                         for key, result in zip(tasks, completed)}
             history, news, reports = await asyncio.gather(
                 collect_source(collect_history(history_manifest, username, previous=cached_history, sessions=210,
-                                               recovery_as_of=datetime.now(timezone.utc) if refresh else None),
+                                               recovery_as_of=recovery_at, durable=True),
                                {"listings": {}, "calendars": {}, "notices": ["Historical prices unavailable"]}, "India history"),
                 collect_source(collect_news(history_manifest), {"notices": ["Exchange notices unavailable"]}, "exchange notices"),
                 get_reports(),
             )
             from .rebalance_close import recover_closes
             await collect_source(asyncio.wait_for(
-                recover_closes(client, cache, history_manifest, username, history, master, refresh=refresh), timeout=18),
+                recover_closes(client, cache, history_manifest, username, history, master,
+                               refresh=refresh, upgrade_receipt=True), timeout=18),
                 None, "exchange close recovery")
             diagnostics,filings_by_key={},{}
             for k in listing_stocks:
@@ -355,7 +366,8 @@ async def collect(manifest, username, cached_history=None, *, refresh=False):
                 original[key] = {**packet, "units": stock["units"], "settled": stock.get("settled"),
                                  "verified_listing": verified, "price_evidence": packet["price_evidence"] if key == verified else None}
             return {"version":4,"readiness_version":1,"as_of":manifest["as_of"],"packets":original,
-                    "notices":sorted(set(history["notices"]+news.get("notices",[])))}
+                    "notices":sorted(set(history["notices"]+news.get("notices",[]))),
+                    **({"market_archive": history["market_archive"]} if "market_archive" in history else {})}
     finally:
         if cache is not None:
             await cache.aclose()

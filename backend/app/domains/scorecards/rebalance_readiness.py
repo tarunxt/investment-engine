@@ -188,6 +188,39 @@ def annotate(result,research, *, score_supported_factors=False):
     return result
 
 
+def recovered_rule_view(result, manifest, previous, research, policy):
+    """Add review scores from a same-cutoff evidence refresh to an immutable saved result."""
+    from .rebalance_output import rule_projection
+    from .rebalance_rules import RULES_VERSION
+
+    if (result.get("rebalance_version") != 2 or result.get("source_recovered_shadow")
+            or research.get("as_of") != manifest.get("as_of")):
+        return result
+    packets = research["packets"]
+    previous_packets = previous.get("packets", {})
+    theses = {}
+    for row in result["rows"]:
+        key = row["listing"]
+        thesis = (row.get("rubric_shadow") or row).get("factor_sources", {}).get("cruxx")
+        if not thesis or key not in packets:
+            continue
+        source = previous_packets.get(key, {}).get("refs", {}).get(thesis.get("ref"))
+        if not source:
+            continue
+        packet = packets[key]
+        # A reused ref ID may name a different item in the new packet.
+        same_ref = next((ref for ref in packet["allowed"].get("cruxx", ())
+                         if packet["refs"].get(ref) == source), None)
+        if same_ref is not None:
+            theses[key] = [{**thesis, "ref": same_ref}]
+    if policy.get("horizon_weeks") is not None:
+        manifest = {**manifest, "research_horizon_weeks": policy["horizon_weeks"]}
+    shadows = dict(rule_projection(manifest, packets, theses))
+    return {**result, "rubric_shadow_version": RULES_VERSION, "source_recovered_shadow": True,
+            "rows": [{**row, "rubric_shadow": shadows[row["listing"]]}
+                     if row["listing"] in shadows else row for row in result["rows"]]}
+
+
 async def recover(db, original, owner, username, *, portfolio="india"):
     from .rebalance_audit import replay
     rev_id=original.data["revision_id"]
@@ -202,10 +235,12 @@ async def recover(db, original, owner, username, *, portfolio="india"):
         parent = {**parent, "unassessed_trace":historical}
     orig_id,workflow_id=original.id,original.row.workflow_id
     prior=await storage.lookup(db,owner,portfolio,"packet",settings.get("packet_id")) if settings.get("packet_id") else None
-    packet=await prepare(db,rev,owner,username,prior.data["research"] if prior else {},refresh=True)
+    previous = prior.data["research"] if prior else {}
+    packet=await prepare(db,rev,owner,username,previous,refresh=True)
     def refreshed(result):
-        return annotate(dict(result), packet.data["research"],
-                        score_supported_factors=settings.get("score_supported_factors", False))
+        research = packet.data["research"]
+        updated = recovered_rule_view(result, rev.manifest, previous, research, settings.get("rebalance_policy") or {})
+        return annotate(dict(updated), research, score_supported_factors=settings.get("score_supported_factors", False))
 
     if original.data.get("data_recovery") and settings.get("packet_id")==packet.id:
         return replay(refreshed(parent))
@@ -217,7 +252,11 @@ async def recover(db, original, owner, username, *, portfolio="india"):
     settings.update(packet_id=packet.id,assignments=[],parent=None)
     child=await storage.append(db,workflow_id,"attempt",identity,{"card":"rebalance","settings":settings,
         "data_recovery":True,"recovered_from":orig_id},revision_id=rev_id)
-    result=refreshed({**parent,"phase_seconds":{"sources":packet.data["research"]["collection_seconds"]} if "collection_seconds" in packet.data["research"] else {},"id":child.id,"recovered_from":orig_id,"evidence_only":True,"jobs":0,"completed":0})
+    result = {**parent, "phase_seconds": {"sources": packet.data["research"]["collection_seconds"]}
+        if "collection_seconds" in packet.data["research"] else {}, "id": child.id, "recovered_from": orig_id,
+        "evidence_only": True, "jobs": 0, "completed": 0}
+    result.pop("source_recovered_shadow", None)
+    result = refreshed(result)
     child.row.summary_json={**child.data,"result":result}
     child.row.status=result["status"]
     await db.commit()

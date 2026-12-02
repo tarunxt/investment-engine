@@ -62,6 +62,7 @@ const SPORTS_EVENT_COMPARISONS_PROXY_TIMEOUT_MS = 18_000;
 const SPORTS_RANKINGS_BACKEND_PROXY_ATTEMPT_TIMEOUT_MS = 12_500;
 const SPORTS_RANKINGS_BACKEND_PROXY_TOTAL_TIMEOUT_MS = 14_000;
 const ZERODHA_PROTECTED_ORDER_TIMEOUT_MS = 180_000;
+const REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = 185_000;
 const DEFAULT_BACKEND_PROXY_MUTATION_TIMEOUT_MS = 8_000;
 const EVENT_TRENDS_SCAN_COUNT_MUTATION_TIMEOUT_MS = 20_000;
 const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
@@ -272,6 +273,14 @@ function getResearchHistoryReadScope(method: string, path: string) {
   return undefined;
 }
 
+function getEquityReadCircuitScope(method: string, path: string) {
+  if (!SAFE_FALLBACK_METHODS.has(method)) return undefined;
+  if (/^runs\/scorecards\/(india|indmoney_us)\/attempts\/[0-9]+\/rebalance-(shadow|observation)$/.test(path)) return "runs/scorecards/rebalance-review";
+  if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return "runs/scorecards/read";
+  if (path === "indmoney-us/portfolio") return "indmoney-us/portfolio-overview";
+  return undefined;
+}
+
 function isBullpen008Read(method: string, path: string) {
   return (
     SAFE_FALLBACK_METHODS.has(method) &&
@@ -344,12 +353,17 @@ function isZerodhaSyncRequest(method: string, path: string) {
   );
 }
 
+function isScorecardEvidenceRecovery(method: string, path: string) {
+  return method === "POST" && /^runs\/scorecards\/(india|indmoney_us)\/attempts\/[0-9]+\/recover$/.test(path);
+}
+
 function isPairwiseValidationRead(method: string, path: string) {
   return SAFE_FALLBACK_METHODS.has(method) &&
     /^runs\/scorecards\/(india|indmoney_us)\/pairwise-(rollout|ranking-validation)$/.test(path);
 }
 
 function getProxyAttemptTimeoutMs(method: string, path: string) {
+  if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
@@ -406,6 +420,7 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
 }
 
 function getProxyTotalTimeoutMs(method: string, path: string) {
+  if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
@@ -519,7 +534,8 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
       ? path
       : SAFE_FALLBACK_METHODS.has(request.method) && isZerodhaSyncRequest(request.method, path)
       ? "zerodha/sync"
-      : getCapturedPortfolioAnalysisReadScope(request.method, path)
+      : getEquityReadCircuitScope(request.method, path)
+        ?? getCapturedPortfolioAnalysisReadScope(request.method, path)
         ?? getResearchHistoryReadScope(request.method, path);
   const resolvedCandidates = resolveBackendApiCandidates(request).map(
     (candidate) => ({ ...candidate, circuitScope: readCircuitScope }),

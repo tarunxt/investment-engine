@@ -128,6 +128,51 @@ test("database history routes use fixed circuit scopes distinct from wallet read
   assert.match(source, /circuitScope: readCircuitScope/);
 });
 
+test("Rebalance review and portfolio overview use separate bounded read circuits", () => {
+  const source = read("../app/backend-api/[...path]/route.ts");
+  const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
+  const fn = parsed.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "getEquityReadCircuitScope");
+  assert.ok(fn);
+  const js = ts.transpileModule(fn.getText(parsed), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const scope = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]); ${js}; return getEquityReadCircuitScope;`)();
+  for (const market of ["india", "indmoney_us"]) {
+    const base = `runs/scorecards/${market}`;
+    assert.equal(scope("GET", base + "/attempts/123/rebalance-shadow"), "runs/scorecards/rebalance-review");
+    assert.equal(scope("GET", base + "/attempts/678/rebalance-observation"), "runs/scorecards/rebalance-review");
+    assert.equal(scope("POST", base + "/attempts/678/rebalance-observation"), undefined);
+    assert.equal(scope("GET", base + "/workflows/456/technical-coverage"), "runs/scorecards/read");
+  }
+  assert.equal(scope("GET", "indmoney-us/portfolio"), "indmoney-us/portfolio-overview");
+  assert.equal(scope("GET", "indmoney-us/portfolio/123"), undefined);
+  assert.match(source, /: getEquityReadCircuitScope\(request\.method, path\)\s*\?\? getCapturedPortfolioAnalysisReadScope/);
+});
+
+test("only scorecard evidence recovery receives the longer BFF and edge deadline", () => {
+  const route = read("../app/backend-api/[...path]/route.ts");
+  const parsed = ts.createSourceFile("route.ts", route, ts.ScriptTarget.Latest, true);
+  const fn = parsed.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "isScorecardEvidenceRecovery");
+  assert.ok(fn);
+  const js = ts.transpileModule(fn.getText(parsed), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const isRecovery = new Function(`${js}; return isScorecardEvidenceRecovery;`)();
+  for (const market of ["india", "indmoney_us"]) {
+    const path = `runs/scorecards/${market}/attempts/52/recover`;
+    assert.equal(isRecovery("POST", path), true);
+    assert.equal(isRecovery("GET", path), false);
+    assert.equal(isRecovery("POST", path.replace("recover", "rebalance-observation")), false);
+  }
+  assert.match(route, /REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = 185_000/);
+  for (const file of ["frontend-site.conf", "api-site.conf", "investor.conf"]) {
+    const nginx = read("../../deploy/no-docker/nginx/" + file);
+    assert.match(nginx, /attempts\/\[0-9\]\+\/recover\$ \{[^}]*proxy_read_timeout 195s;/);
+  }
+});
+
 test("public health reads have isolated circuits for deployment probes", () => {
   const source = read("../app/backend-api/[...path]/route.ts");
   assert.match(
@@ -154,16 +199,18 @@ test("clustering progress uses a bounded dedicated circuit across scan IDs", () 
 test("only saved Pairwise validation reads get the longer proxy budget", () => {
   const source = read("../app/backend-api/[...path]/route.ts");
   const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
-  const names = ["isPairwiseValidationRead", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
+  const names = ["isPairwiseValidationRead", "isScorecardEvidenceRecovery", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
   const functions = names.map(name => {
     const declaration = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration);
     return declaration.getText(parsed);
   }).join("\n");
   const proxyBudget = Number(source.match(/PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
+  const recoveryBudget = Number(source.match(/REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
   const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const budgets = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
     const PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ${proxyBudget};
+    const REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = ${recoveryBudget};
     ${js}; return [getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs];`)();
 
   for (const budget of budgets) {
@@ -176,6 +223,7 @@ test("only saved Pairwise validation reads get the longer proxy budget", () => {
       }
       assert.equal(budget("GET", `runs/scorecards/${market}/pairwise-metrics`), 20_000);
       assert.equal(budget("GET", `runs/scorecards/${market}/pairwise-rollout/other`), 20_000);
+      assert.equal(budget("POST", `runs/scorecards/${market}/attempts/23/recover`), 185_000);
     }
   }
   const api = read("../lib/independentScorecards.ts");

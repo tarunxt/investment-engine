@@ -94,8 +94,10 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                 margins,
                 captured_at=now,
                 source=source,
+                broker_funds_observed_at=datetime.now(tz=timezone.utc),
             )
             snapshot = snapshot_repo.upsert_snapshot(user_id, snapshot_data)
+            cash_receipt = snapshot_data.get("equity_delivery_cash")
             audit.log(
                 user_id,
                 "portfolio_sync_completed",
@@ -107,6 +109,7 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                     "available_margin": snapshot.available_margin,
                     "net_positions_count": snapshot.net_positions_count,
                     "day_positions_count": snapshot.day_positions_count,
+                    **({"snapshot_id": snapshot.id, "equity_delivery_cash": cash_receipt} if cash_receipt else {}),
                 },
             )
             db.commit()

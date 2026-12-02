@@ -137,9 +137,21 @@ async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us
             row.update(units=None, settled=None, weight=None, value=None)
     for row in listings.values():
         row.update(currency="INR" if india else "USD", position_status="unknown" if row["units"] is None else "held" if row["units"] else "absent")
+    captured = utc(snap.captured_at)
+    cash = None
+    if not any(row["origin"] == "holding" for row in unresolved):
+        if india:
+            from app.domains.zerodha.cash_evidence import read_equity_delivery_receipt
+
+            cash = await read_equity_delivery_receipt(db, owner, snap.id, captured, datetime.now(timezone.utc))
+        else:
+            from app.domains.indmoney_us.cash_evidence import read_verified_cash
+
+            cash = await read_verified_cash(owner, snap, captured)
     return {"version": 1, **({"listing_aliases": aliases} if aliases else {}), "owner_id":owner,"research_horizon_weeks": [2,12], "portfolio": workflow.portfolio, "sequence": workflow.sequence, "market": market,
             "currency": "INR" if india else "USD", "as_of": datetime.now(timezone.utc).isoformat(),
-            "verified_listings":corrections, "snapshot_id": snap.id, "snapshot_at": utc(snap.captured_at).isoformat(), "swing_job_ids": selected,
-            "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else snap.wallet_balance,"captured_at":utc(snap.captured_at).isoformat()},
+            "verified_listings":corrections, "snapshot_id": snap.id, "snapshot_at": captured.isoformat(), "swing_job_ids": selected,
+            "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else snap.wallet_balance,"captured_at":captured.isoformat()},
+            **({"spendable_cash": cash} if cash else {}),
             "stocks": sorted(listings.values(), key=lambda row: row["listing"]), "evidence": evidence, "unresolved": unresolved}
 

@@ -574,7 +574,7 @@ function Evidence({
               </summary>
               <Feedback query={scores} />
               {savedRebalance && scores.data ? <RebalanceStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks}
-                onRecover={api.recover} onShadowRead={api.rebalanceShadow}/> : scores.data && card==="technical" ? (
+                onRecover={api.recover} onShadowRead={api.rebalanceShadow} observation={{client, portfolio:brokerKey(market)}}/> : scores.data && card==="technical" ? (
                 <TechnicalStockScores key={scores.data.id} result={scores.data} market={market === "zerodha" ? "india" : "us"} onRecover={id=>api.recover(id)} />
               ) : scores.data && sharedThreats ? (
                 <ThreatStockScores onRefresh={async id=>showThreatRecovery(await api.repairThreats(id))} key={scores.data.id} result={scores.data}

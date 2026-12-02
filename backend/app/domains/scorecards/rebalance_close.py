@@ -13,14 +13,16 @@ from .technical_sources import ERRORS, archive_url, extract_archive
 QUOTE_URL = "https://api.upstox.com/v3/market-quote/ohlc"
 
 
-async def recover_closes(client, cache, manifest, username, history, master, *, refresh, optional_volume=False):
+async def recover_closes(client, cache, manifest, username, history, master, *, refresh, optional_volume=False,
+                         upgrade_receipt=False):
     if not refresh:
         return
-    from .rebalance_evidence import daily_bars_before
+    from .rebalance_evidence import close_receipt, daily_bars_before
 
     cutoff = datetime.fromisoformat(manifest["as_of"])
     recovery_as_of = datetime.now(timezone.utc)
     missing = defaultdict(dict)
+    observed_keys = set()
     dates = {}
     for stock in manifest["stocks"]:
         key = stock["listing"]
@@ -33,9 +35,19 @@ async def recover_closes(client, cache, manifest, username, history, master, *, 
         isin = master.get(key, {}).get("isin")
         rows = history["listings"].setdefault(key, [])
         observed, _ = daily_bars_before(rows, cutoff, {day: close}, recovery_as_of)
-        if isin and datetime.fromisoformat(close) <= cutoff and day not in observed:
-            missing[venue][key] = isin
-            dates[venue] = (day, close)
+        if not isin or datetime.fromisoformat(close) > cutoff:
+            continue
+        if day in observed:
+            if not upgrade_receipt:
+                continue
+            recorded = {day: [row for row in observed[day] if row.get("isin") == isin
+                              and row.get("basis") == "venue-raw"]}
+            receipt, conflict = close_receipt(key, "india", isin, day, [(recorded, False)], cutoff.isoformat())
+            if receipt or conflict:
+                continue
+            observed_keys.add(key)
+        missing[venue][key] = isin
+        dates[venue] = (day, close)
 
     def retain(key, item):
         item["received_at"] = datetime.now(timezone.utc).isoformat()
@@ -49,6 +61,16 @@ async def recover_closes(client, cache, manifest, username, history, master, *, 
             rows = await asyncio.to_thread(extract_archive, data, venue, day, close, wanted, url)
             for key, candidates in rows.items():
                 if len(candidates) == 1 and candidates[0].get("isin") == wanted[key]:
+                    if key in observed_keys:
+                        # An official file can replace a provisional broker
+                        # candle in this new review. Preserve distinct official
+                        # observations and all other completed sessions.
+                        history["listings"][key] = [
+                            row for row in history["listings"][key]
+                            if not (isinstance(row, dict) and row.get("basis") == "unverified-provider"
+                                    and row.get("listing", key) == key and row.get("isin", wanted[key]) == wanted[key]
+                                    and str(row.get("as_of", ""))[:10] == day)
+                        ]
                     retain(key, dict(candidates[0], recovered_close=True))
                     del wanted[key]
         except ERRORS:
@@ -57,7 +79,8 @@ async def recover_closes(client, cache, manifest, username, history, master, *, 
     # A later official publication may be used only in a separate recovery output.
     await asyncio.gather(*(exchange(venue, wanted) for venue, wanted in missing.items()))
 
-    instruments = {venue + "_EQ|" + isin: key for venue, wanted in missing.items() for key, isin in wanted.items()}
+    instruments = {venue + "_EQ|" + isin: key for venue, wanted in missing.items()
+                   for key, isin in wanted.items() if key not in observed_keys}
     if not instruments or cache is None or not equity_analysis_configured_for(manifest["owner_id"], username):
         return
     owner = os.getenv("UPSTOX_LTP_OWNER_USER_ID") or manifest["owner_id"]

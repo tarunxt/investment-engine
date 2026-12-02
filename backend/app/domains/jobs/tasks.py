@@ -898,6 +898,14 @@ def _refresh_run_status(db, job_id: int) -> None:
             sa_select(RunJob).where(RunJob.job_id == job_id)
         ).scalars().all()
 
+        if not rj_rows:
+            # Research-only Rebalance jobs deliberately have no normal Run,
+            # completion mail, scorecard publication or Stage 4 reconciliation.
+            from app.domains.scorecards.rebalance_observation import publish_terminal
+
+            publish_terminal(db, job_id)
+            return
+
         for rj in rj_rows:
             # Serialize sibling snapshots so a late processing update cannot
             # overwrite the final aggregate when model calls finish together.

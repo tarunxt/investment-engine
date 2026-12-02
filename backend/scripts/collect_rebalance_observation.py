@@ -29,7 +29,7 @@ def original_settings(doc):
     return settings
 
 
-async def usage_snapshot(db, owner, job_ids):
+async def usage_snapshot(db, owner, job_ids, *, verified_no_calls=False, artifact=None):
     from app.domains.api_usage.models import ApiUsageAttemptEvent
 
     if not job_ids:
@@ -44,6 +44,9 @@ async def usage_snapshot(db, owner, job_ids):
                   "estimated_cost_usd": row.tariff_estimated_cost_usd,
                   "provider_billed_cost_usd": row.provider_billed_cost_usd} for row in finished]
     amounts = [row.provider_billed_cost_usd for row in finished]
+    if verified_no_calls and not rows and artifact:
+        return {"receipt": "no-provider-calls:" + digest({"artifact": artifact, "jobs": sorted(job_ids)}),
+                "cost_usd": 0.0}, telemetry
     if (not finished or starts != {row.attempt_id for row in finished} or set(job_ids) != {row.job_id for row in finished}
             or not all(value is not None and isfinite(value) and value >= 0 for value in amounts)
             or any(row.duplicate_of_attempt_id or row.tool_tariff_estimated_cost_usd or row.tool_provider_billed_cost_usd
@@ -59,8 +62,16 @@ async def export_pair(db, owner, portfolio, baseline_id, candidate_id):
     if baseline_id == candidate_id:
         raise ValueError("Select two distinct attempts.")
     baseline = await storage.lookup(db, owner, portfolio, "attempt", baseline_id)
-    candidate = await storage.lookup(db, owner, portfolio, "attempt", candidate_id)
-    old_settings, new_settings = original_settings(baseline), original_settings(candidate)
+    candidate = await storage.lookup(db, owner, portfolio, "rebalance_observation", candidate_id)
+    old_settings = original_settings(baseline)
+    isolated = candidate is not None
+    if isolated:
+        if candidate.data.get("baseline_id") != baseline_id or not candidate.result_json:
+            raise ValueError("Select a terminal research observation for this baseline.")
+        new_settings = candidate.data["settings"]
+    else:
+        candidate = await storage.lookup(db, owner, portfolio, "attempt", candidate_id)
+        new_settings = original_settings(candidate)
     old_policy = old_settings.get("rebalance_policy") or {}
     new_policy = new_settings.get("rebalance_policy") or {}
     market = PORTFOLIOS[portfolio]
@@ -93,12 +104,17 @@ async def export_pair(db, owner, portfolio, baseline_id, candidate_id):
             "evidence": evidence, "telemetry": {}}
     for name, doc in (("baseline", baseline), ("candidate", candidate)):
         result = doc.result_json
-        variant = {"source": "observed", "artifact": f"rebalance-attempt:{doc.id}",
+        prefix = "rebalance-observation" if name == "candidate" and isolated else "rebalance-attempt"
+        variant = {"source": "observed", "artifact": f"{prefix}:{doc.id}",
                    "evidence_digest": evidence_digest, "rows": result["rows"]}
         if name == "candidate":
             variant.update(version=new_policy["version"], route=new_policy["route"],
                            challenger=new_policy.get("challenger_model"))
-        billing, usage = await usage_snapshot(db, owner, set(result.get("job_ids", [])))
+        billing, usage = await usage_snapshot(
+            db, owner, set(result.get("job_ids", [])),
+            verified_no_calls=isolated and name == "candidate" and doc.data.get("no_provider_calls") is True,
+            artifact=variant["artifact"],
+        )
         if billing:
             variant["billing"] = billing
         pair[name] = variant

@@ -227,6 +227,7 @@ def build_portfolio_snapshot(
     *,
     captured_at: datetime | None = None,
     source: str = "manual",
+    broker_funds_observed_at: datetime | None = None,
 ) -> dict[str, Any]:
     captured_at = captured_at or datetime.now(tz=timezone.utc)
     if captured_at.tzinfo is None:
@@ -278,5 +279,12 @@ def build_portfolio_snapshot(
         "net_positions": net_positions,
         "day_positions": day_positions,
     }
+    if broker_funds_observed_at is not None:
+        from .cash_evidence import equity_delivery_receipt
+
+        if all(row["day_sell_value"] == 0 for row in day_positions):
+            snapshot["equity_delivery_cash"] = equity_delivery_receipt(
+                margins_payload, captured_at, broker_funds_observed_at,
+            )
     _require_numbers(snapshot, ("holdings_market_value", "holdings_pnl", "holdings_day_change_value", "available_margin", "positions_pnl", "positions_m2m"), "snapshot")
     return snapshot
