@@ -30,7 +30,7 @@ _backend = settings.celery_result_backend or settings.redis_url
 celery = RecoveryCelery("worker", broker=_broker, backend=_backend, task_cls=RecoveryTask)
 
 celery.steps["consumer"].add(PairwiseDelivery)
-celery.conf.imports = ("app.domains.scorecards.pair_task",)
+celery.conf.imports = ("app.domains.scorecards.pair_task", "app.domains.scorecards.tasks")
 
 # Recovery of advisory verification requests lives in the consumer service,
 # rather than adding a recurring Beat task or touching financial workflows.
@@ -102,6 +102,11 @@ celery.conf.update(
     enable_utc=True
 )
 celery.conf.beat_schedule = {
+    "relay-equity-threats-work": {
+        "task": "app.domains.scorecards.tasks.relay_threat_work",
+        "schedule": schedule(run_every=20),
+        "options": {"queue": "beat", "expires": 18},
+    },
     "india-rebalance-issuer-statements": {
         "task":"app.domains.scorecards.tasks.refresh_rebalance_filing_archive",
         "schedule":crontab(minute=28,hour="*/4"),

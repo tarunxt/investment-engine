@@ -172,7 +172,7 @@ def normalize_threat_publication(entry, cutoff):
         pass  # The common evidence audit records the exclusion.
 
 
-def threats_by_slot(slot_rows, cutoff, *, typed_confidence=False):
+def threats_by_slot(slot_rows, cutoff, *, typed_confidence=False, include_trace=False):
     fields = {"Category":"category","Scenario":"scenario_id","Trigger":"trigger","Likelihood":"likelihood","Impact":"impact",
               "Downside":"downside","Source":"source_url","As of":"published_at","Confidence":"confidence","Rationale":"rationale"}
     boundary = datetime.fromisoformat(cutoff)
@@ -181,6 +181,8 @@ def threats_by_slot(slot_rows, cutoff, *, typed_confidence=False):
         exchange,symbol = listing.split(":",1)
         for item in json_items(row.get("Evidence")):
             entry = {"Exchange":exchange,"Symbol":symbol,**{k:str(item.get(v,"")) for k,v in fields.items()}}
+            if include_trace:
+                entry["_evidence_trace"] = item["_evidence_trace"]
             category = re.fullmatch(r"C([1-8])", entry["Category"].strip(), re.IGNORECASE)
             if category:
                 entry["Category"] = category[1]

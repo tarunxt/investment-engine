@@ -87,7 +87,7 @@ export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFin
         calculatedAction:action,calculatedUnitsChange:units==null?null:action==="Sell All"||action==="Trim"?-units:units,
         technicalScanSourceRunId:final.source_runs.technical??null}}];
   });
-  return {rows:bound,revision:{investorProfile:final.policy?.investor_profile,finalId:final.id ?? undefined,preview:final.id == null,sequence:final.sequence,version:final.schema,formula,weights:final.policy?.weights,capturedAt:final.updated_at ?? null,replayed:false,
+  return {rows:bound,revision:{investorProfile:final.policy?.investor_profile,finalId:final.id ?? undefined,preview:final.id == null,sequence:final.sequence,version:final.schema,formula,weights:final.policy?.weights,capturedAt:final.updated_at ?? null,replayed:false,threats:final.threats,
     differences:[],divisors:[],originals:new Map<string,number>(),saved, finalRows:evidence}};
 }
 

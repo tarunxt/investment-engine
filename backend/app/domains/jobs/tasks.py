@@ -1439,8 +1439,11 @@ def execute_ai_job(self, job_id: int) -> None:
             MissingTechnicalListings, UnavailableTechnicalCoverage, merge_technical_rows, missing_listing_prompt,
             technical_identity_instructions, validate_technical_prices, normalize_technical_rows,
         )
-        prompt_to_execute += technical_identity_instructions(job.prompt)
         batch = scorecard_batch_for_job(job)
+        from app.domains.jobs import threats_worker
+        threat_request = threats_worker.request_for_batch(batch)
+        if threat_request is None:
+            prompt_to_execute += technical_identity_instructions(job.prompt)
         rebalance_records = None
         if batch and batch.get("rebalance_v2"):
             from app.domains.scorecards.rebalance_worker import execute as execute_rebalance
@@ -1455,7 +1458,10 @@ def execute_ai_job(self, job_id: int) -> None:
             runtime_metadata_json = {**(runtime_metadata_json or {}),"rebalance_records":rebalance_records}
         else:
             with provider_usage_phase("initial_generation"):
-                result = provider.generate(prompt=prompt_to_execute, model=job.model)
+                if threat_request is not None:
+                    result = provider.generate(prompt=job.prompt, model=job.model, threats=threat_request)
+                else:
+                    result = provider.generate(prompt=prompt_to_execute, model=job.model)
         if _job_was_cancelled(repo, job_id):
             return
         tokens_in = result.tokens_in
@@ -1470,6 +1476,22 @@ def execute_ai_job(self, job_id: int) -> None:
             response_sources=result.web_sources,
         )
         content = (result.content or "").strip()
+        if threat_request is not None:
+            returned, notice, receipt = threats_worker.validate_response(content, batch, result, threat_request)
+            runtime_metadata_json = {**(runtime_metadata_json or {}), "threat_transport": receipt}
+            if not returned:
+                raise RuntimeError(f"{job.provider}/{job.model} returned invalid output contract ({notice})")
+            _update_job_status(
+                repo, job, JobStatus.PARTIAL if notice else JobStatus.COMPLETED,
+                response=content, error_message=notice, tokens_in=tokens_in, tokens_out=tokens_out,
+                estimated_cost=estimated_cost, web_search_used=web_search_used,
+                web_search_queries=web_search_queries, web_sources=web_sources,
+                runtime_metadata_json=runtime_metadata_json,
+            )
+            _publish_job_update(job)
+            _refresh_run_status(db, job_id)
+            WorkerLogHelper.log_task_complete("execute_ai_job", "n/a", (monotonic() - started_at) * 1000, job_id)
+            return
         if not content:
             raise RuntimeError(
                 f"{job.provider}/{job.model} returned empty output after generation"

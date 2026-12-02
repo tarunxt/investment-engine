@@ -86,7 +86,7 @@ async def available(db, owner, portfolio, sequence):
     if not rev:
         return {"revision_id":None,"cards":{}}
     data = Stage.summary_json
-    final = (await db.execute(scoped(Stage.id,data["result"]["attempts"],data["result"]["pending_cards"]).where(storage.of_kind("final",rev))
+    final = (await db.execute(scoped(Stage.id,data["result"]["attempts"],data["result"]["pending_cards"],data["result"]["threats"]).where(storage.of_kind("final",rev))
                              .order_by(Stage.id.desc()).limit(1))).first()
     rows_expr = data["result"]["rows"]
     postgres = db.get_bind().dialect.name=="postgresql"
@@ -106,12 +106,13 @@ async def available(db, owner, portfolio, sequence):
         projections=[func.jsonb_array_length(cast(rows_expr,JSONB)),count_rows(stock["score"].as_string().is_not(None)),valid,returned,complete]
     else:
         projections=[rows_expr]
-    items = (await db.execute(scoped(Stage.id,Stage.run_id,data["card"].as_string(),data["result"]["scoring_version"].as_integer(),data["result"]["pair_counts"],data["result"]["technical_counts"],data["result"]["technical_bullish"].as_integer(),data["result"]["status"].as_string(),data["result"]["threat_diagnostics"],data["result"]["jobs"].as_integer(),*projections)
+    result = data["result"]
+    items = (await db.execute(scoped(Stage.id,Stage.run_id,data["card"].as_string(),result["scoring_version"].as_integer(),result["pair_counts"],result["technical_counts"],result["technical_bullish"].as_integer(),func.coalesce(result["status"].as_string(),Stage.status),result["threat_diagnostics"],result["threat_counts"],result["jobs"].as_integer(),*projections)
              .where(storage.of_kind("attempt",rev),data["card"].as_string().in_(["technical","pairwise","threats"]))
              .order_by(Stage.id.desc()))).all()
     cards = {}
     ranks={}
-    for output,run,card,version,pair_counts,technical_counts,bullish,status,threat_diagnostics,jobs,*info in items:
+    for output,run,card,version,pair_counts,technical_counts,bullish,status,threat_diagnostics,threat_counts,jobs,*info in items:
         if not info[0]:
             continue
         if postgres:
@@ -137,6 +138,11 @@ async def available(db, owner, portfolio, sequence):
             cards[card]["technical_counts"]={**technical_counts,"bullish":bullish, **({"jobs_dispatched":jobs} if jobs is not None else {})}
         if card=="threats":
             cards[card].update(threat_returned=returned,threat_complete=complete,threat_status=status)
+            if status in {"queued", "processing", "pending", "running"}:
+                cards[card]["preview"] = True
+            if threat_counts:
+                cards[card].update(threat_counts=threat_counts, threat_returned=threat_counts.get("returned", returned),
+                                   threat_complete=threat_counts.get("complete", complete))
             if threat_diagnostics:
                 cards[card]["threat_diagnostics"] = threat_diagnostics
     threats = cards.get("threats")
@@ -183,6 +189,8 @@ async def available(db, owner, portfolio, sequence):
     if final_summary:
         if final and final[0] == final_summary["id"] and final[2]:
             final_summary["pending_cards"] = final[2]
+        if final and final[0] == final_summary["id"] and final[3]:
+            final_summary["threats"] = final[3]
         if pair and final and final[0]==final_summary["id"] and (used:=(final[1] or {}).get("pairwise")):
             used_counts=await db.scalar(scoped(data["result"]["pair_counts"]).where(Stage.id==used,storage.of_kind("attempt",rev)))
             if used_counts:

@@ -5,7 +5,7 @@ import { PairwiseCoverage } from "./PairwiseCoverage";
 import { RebalanceSourceCheck, RebalanceStockScores } from "./RebalanceStockScores";
 import { Grid } from "./ScorecardResultGrid";
 import { TechnicalValidation } from "./TechnicalValidation";
-import { ThreatStockScores } from "./ThreatStockScores";
+import { ThreatStockScores, leadingVerifiedThreat } from "./ThreatStockScores";
 import { TechnicalStockScores } from "./TechnicalStockScores";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
@@ -18,6 +18,7 @@ import type { ProviderModelTarget, RunListItem } from "@/types/api";
 import { captureWorkflowOwner, isCurrentWorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { usCompanyNameForDisplay } from "@/lib/usSecurityIdentity";
+import { formatApiTimestamp } from "@/lib/datetime";
 
 const titles = {rebalance:"Rebalance", technical:"Technical", threats:"Threats", pairwise:"Pairwise",source:"Merge contenders",actionables:"Final Actionables"};
 const button="rounded-md border border-indigo-300 bg-white px-3 py-2 text-sm font-medium text-indigo-800 disabled:opacity-50";
@@ -159,9 +160,12 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     const coverage={"Coverage":r.coverage,...(r.reason?{"Assessment reason":r.reason}:{})};
     if(card==="pairwise")return {...identity,"Pairwise score /100":r.score,"Wins":r.wins,"Ties":r.ties,"Losses":r.losses,
       "Valid comparisons":r.valid,"Expected comparisons":r.expected,"Coverage %":r.coverage_pct,...coverage,"Comparisons":r.comparisons};
-    if(card==="threats")return {...identity,...(r.categories as Record<string,unknown>),"Stock threat /100":r.stock_threat,"Safety /100":r.score,
-      "Assessed categories /8":r.assessed,...coverage,"Extreme impact":String(r.extreme??false),
-      "Leading threat":raw.map(v=>v["Leading threat"]).filter(Boolean).join(" · "),"Trigger or event date":raw.map(v=>v["Trigger or event date"]).filter(Boolean).join(" · "),"Evidence":r.evidence};
+    if(card==="threats"){
+      const leading=leadingVerifiedThreat(r);
+      return {...identity,...(r.categories as Record<string,unknown>),"Stock threat /100":r.stock_threat,"Safety /100":r.score,
+        "Assessed categories /8":r.assessed,...coverage,"Verified severe event":r.extreme===true?"Yes":"—",
+        "Leading verified threat":leading?.trigger,"Catalyst date":leading?.event_date,"Evidence":r.evidence};
+    }
     if(card==="technical")return {...identity,...Object.fromEntries(["Primary Setup","Secondary Setups","Bias","Premarket trend","Last 5 candles trend",
       "Confidence Score","Trigger Level","Invalidation Level","Evidence source and as-of","Technical rationale"].map(k=>[k,raw.length===1?raw[0][k]:raw.map(v=>v[k])])),
       "Technical score /100":r.score,...coverage,"Mean signed terms":r.signed_terms};
@@ -214,7 +218,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
           onRecover={async outputId=>{const updated=await api.recover(outputId);selectedOutput.current=updated.id;setVersion(n=>n+1);return updated;}}
           onRetryCommentary={async()=>{await launch("technical",result.id);setVersion(n=>n+1);}}/>:card==="threats"&&(broker==="india"||result.threat_version===2)?<ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={result.id} result={result} onRecover={async id=>{const next=await api.recover(id);selectedOutput.current=next.id;setResult(next);return next;}} onRetry={async id=>{selectedOutput.current=await launch("threats",id);setVersion(n=>n+1);}}/>:card==="pairwise"?<PairwiseStockScores key={result.id} result={result} stocks={detail?.manifest.stocks}/>:card!=="rebalance"&&<Grid rows={resultRows}/>}
         {card==="rebalance"&&<><h3>Rebalance output</h3>{!result.rebalance_audit && result.model_tables?.map(t=><section key={t.job_id}><h4>Slot {t.slot} · {t.model} · Job {t.job_id}</h4><Grid rows={t.rows}/></section>)}<h3>Scores for Stage 4</h3>{result.rebalance_audit?<><RebalanceStockScores key={result.id} result={result} onRecover={async id=>{const child=await api.recover(id);selectedOutput.current=child.id;setResult(child);setVersion(n=>n+1);return child;}}/>{((result.rebalance_audit.coverage.provisional+result.rebalance_audit.coverage.unassessed)>0 || result.rows.some(row=>Object.values((row.trade_gaps??{}) as Record<string,string[]>).some(fields=>fields.length))) && <button type="button" className={button} disabled={busy} onClick={()=>perform(async()=>{await launch("rebalance",result.id);})}>Refresh evidence and repair missing fields</button>}</>:<Grid rows={resultRows}/>}</>}
-        {!!result.research_notices?.length&&<details><summary>Research source availability</summary><ul>{result.research_notices.map(n=><li key={n}>{n}</li>)}</ul></details>}
+        {card!=="threats"&&!!result.research_notices?.length&&<details><summary>Research source availability</summary><ul>{result.research_notices.map(n=><li key={n}>{n}</li>)}</ul></details>}
         {result.balanced_schedule&&<details><summary>Balanced schedule comparison</summary><Grid rows={[result.balanced_schedule]}/></details>}
         {result.cost_per_judgment_usd!=null&&<p>Estimated cost per judged pair: US${result.cost_per_judgment_usd.toFixed(5)}</p>}
         {!!result.order_checks?.length&&<details><summary>Reversed-order comparison results</summary><Grid rows={result.order_checks}/></details>}
@@ -238,7 +242,12 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {final&&<>{!followLatest && cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}
       {!!final.pending_cards?.length && <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>}
       <p>Final #{final.id} · Stage 2 #{final.revision_id} · {Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
-      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason}))}/>
+      {final.threats && <div className="space-y-1 rounded-lg border border-slate-200 p-3 text-sm">
+        <p className="font-semibold">Threats evidence used by this final</p>
+        <p>Assessment {final.threats.assessment_output_id == null ? "unavailable" : `#${final.threats.assessment_output_id}${final.threats.assessment_revision_id == null ? "" : ` · Stage 2 #${final.threats.assessment_revision_id}`}${final.threats.assessment_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.assessment_as_of)}` : ""}`}</p>
+        <p>Scoring {final.threats.scoring_output_id == null ? "unavailable" : `from output #${final.threats.scoring_output_id} · ${final.threats.scoring_freshness}${final.threats.scoring_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.scoring_as_of)}` : ""}`}. Assigned weight {fmt(final.threats.assigned_weight)}% · available weight {fmt(final.threats.available_weight)}%.</p>
+      </div>}
+      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason}))}/>
       <div className="flex gap-2">{cards.filter(c=>final.attempts[c]).map(c=><button className={button} key={c} onClick={()=>{selectedOutput.current=final.attempts[c]!;setStage(c);}}>{titles[c]} #{final.attempts[c]}</button>)}</div></>}
     </section>}
   </dialog>;

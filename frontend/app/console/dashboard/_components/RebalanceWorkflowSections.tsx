@@ -890,6 +890,7 @@ type BasketScoreRevision = {
   preview?: boolean;
   sourceNotice?: string;
   weights?: Record<string,number>;
+  threats?: CardFinal["threats"];
   finalRows?: Map<string, FinalRow>;
   formula: ScoreMatrixFormulaConfig | null;
   differences: string[];
@@ -2702,6 +2703,24 @@ function ZerodhaBasketPreviewDialog(props: Parameters<typeof ScopedZerodhaBasket
     }}
   />;
 }
+function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]>; rows?: Map<string, FinalRow>}) {
+  const severe = [...(rows?.values() ?? [])].filter(row => row.threats?.severe);
+  const scoring = source.scoring_output_id;
+  const assessment = source.assessment_output_id;
+  return <details className="mb-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800">
+    <summary className="cursor-pointer font-semibold">
+      Threats evidence {scoring ? `· Scorecard output #${scoring} (${source.scoring_freshness})` : "· No consolidated score used"}
+      {severe.length > 0 && ` · Severe verified events for ${severe.length} listings`}
+    </summary>
+    <p className="mt-2">{assessment ? `Assessment output #${assessment} · Stage 2 #${source.assessment_revision_id} · ${source.assessment_status} · ${formatTimestamp(source.assessment_as_of)}` : "No saved assessment"}</p>
+    {scoring && <p>Scoring evidence · Stage 2 #{source.scoring_revision_id} · {formatTimestamp(source.scoring_as_of)}</p>}
+    <p>Assigned weight {source.assigned_weight}% · Available weight {source.available_weight}%</p>
+    {severe.length > 0 && <ul className="mt-2 list-inside list-disc">
+      {severe.map(row => <li key={row.listing}>{row.listing} · {row.threats?.assessment_freshness} evidence · {row.threats?.verified_categories ?? "—"}/8 categories</li>)}
+    </ul>}
+  </details>;
+}
+
 function ScopedZerodhaBasketPreviewDialog({
   open,
   loading,
@@ -3218,6 +3237,9 @@ function ScopedZerodhaBasketPreviewDialog({
                 {scoreRevision?.sourceNotice && (
                   <p className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{scoreRevision.sourceNotice}</p>
                 )}
+                {scoreRevision?.threats && <BasketThreats
+                  source={scoreRevision.threats} rows={scoreRevision.finalRows}
+                />}
                 {error ? (
                   <div className={cn("mb-5 rounded-2xl border p-4 text-sm",
                     usBasket && (/^Viewing the last|waiting for eligible|without an eligible saved basket/.test(error))
@@ -5920,7 +5942,7 @@ ${zerodhaExecutionMode === "direct_market"
             const run = await apiService.getRun(output.run_id).catch(() => null);
             if (run?.id === output.run_id) Object.assign(stage, getRunProgress(run), { lastRunId: run.id });
           }
-          stage.threatCounts={diagnostics:output.threat_diagnostics,expected:output.expected,returned:output.threat_returned??0,scored:output.covered,complete:output.threat_complete??0,status:output.threat_status??"unassessed"};
+          stage.threatCounts={diagnostics:output.threat_diagnostics,expected:output.expected,returned:output.threat_returned??0,scored:output.covered,complete:output.threat_complete??0,...output.threat_counts,status:output.threat_status??"unassessed"};
         }
         stage.evidenceCoverage=`${output.covered}/${output.expected} ${card==="pairwise"?"pairs judged":"stocks scored"}`;
         stage.workflowSequence=sequence;
@@ -7718,6 +7740,9 @@ ${zerodhaExecutionMode === "direct_market"
                 result = await retryWorkflowRead(() => api.result(queued.id), card + " saved output", stopped,confirming);
               }
               if (stopped()) return;
+              if (card === "threats" && !run && result.run_id != null) {
+                run = await apiService.getRun(result.run_id).catch(() => null);
+              }
               pendingCards.delete(card);
               retainOutput(card, result);
               await markCompleted(portfolio,card,{...(run?{...summarizeRun(run),...getRunProgress(run),lastRunId:run.id}:{

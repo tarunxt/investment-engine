@@ -197,8 +197,9 @@ async def exercise_single_job_start(monkeypatch, card):
         assert assignment["listings"]==keys
 
 
-def test_scorecard_start_dispatches_exactly_one_job_per_india_card(monkeypatch):
+def test_legacy_scorecard_start_dispatches_exactly_one_job_per_india_card(monkeypatch):
     import asyncio
+    monkeypatch.setenv("CREDX_THREATS_PROTOCOL_V1", "")
     for card in ("rebalance", "threats", "pairwise"):
         asyncio.run(exercise_single_job_start(monkeypatch, card))
 

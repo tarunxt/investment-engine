@@ -356,6 +356,10 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     technical_v3 = card == "technical" and (portfolio == "india" or shared_us(card))
     technical_us = portfolio == "indmoney_us" and card == "technical" and not technical_v3
     shared_threats = card == "threats" and (portfolio == "india" or shared_us(card))
+    if shared_threats:
+        from . import threat_workflow
+        if threat_workflow.enabled(portfolio):
+            return await threat_workflow.admit(db, user, portfolio, rev, body)
     pair_v3 = card == "pairwise" and (portfolio == "india" or shared_us(card))
     rebalance_v2 = card == "rebalance" and (portfolio == "india" or shared_us(card))
     packet_key = "rebalance-preflight-v1" if rebalance_v2 else "pairwise-v3" if pair_v3 else "technical-v3" if technical_v3 else "market-v2"
@@ -759,6 +763,10 @@ async def observations(db, attempt, uid, portfolio):
 @router.get("/{portfolio}/attempts/{attempt_id}")
 async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     a=await owned(db,user.id,portfolio,"attempt",attempt_id,lock=True)
+    if a.data.get("threat_work"):
+        from .threat_workflow import reconcile
+        rev = await owned(db, user.id, portfolio, "revision", a.data["revision_id"], card="threats")
+        return await reconcile(db, a, rev)
     from .rebalance_audit import replay
     if a.data.get("card")=="bottom" and not a.result_json:
         return {"id":a.id,"status":"processing","rows":[],"jobs":0,"completed":0}
@@ -883,7 +891,7 @@ async def repair_threat_evidence(attempt_id:int, db:AsyncSession=Depends(get_asy
     from copy import deepcopy
     from .threat_output import target_gaps
     original = await owned(db,user.id,portfolio,"attempt",attempt_id)
-    if original.data["card"]!="threats" or not original.result_json:
+    if original.data["card"]!="threats" or not original.result_json or original.row.status == "processing":
         raise HTTPException(409,"Select a saved Threats scorecard")
     result = deepcopy(original.result_json)
     if result.get("assessment_version") != 3:
@@ -900,14 +908,14 @@ async def repair_threat_evidence(attempt_id:int, db:AsyncSession=Depends(get_asy
     prior = await pair_evidence.attempt_packet(db,original)
     wf, parent, settings, manifest = original.row.workflow_id, original.id, dict(original.data["settings"]), revision.manifest
     owner, username = user.id,user.username
-    history = await threat_recovery.saved_inputs(db,revision_id) if portfolio == "india" else None
+    history = await threat_recovery.saved_inputs(db,revision_id)
     await db.commit()
     if portfolio == "india":
         from .threat_sources import collect
         packet = await collect(manifest,username,wanted,previous=prior,venue_history=history)
     else:
         from .threat_us import collect
-        packet = await collect(manifest,wanted,previous=prior)
+        packet = await collect(manifest,wanted,previous=prior,venue_history=history)
     identity = f"threats/evidence/{parent}/"+digest([packet["matrix"],packet.get("issuer_sources"),packet["history_gaps"],packet.get("issuer_trace")])
     if all(packet.get(k)==prior.get(k) for k in ("matrix","issuer_sources","history_gaps","targets","exposure_required","issuer_trace")):
         return result
@@ -939,21 +947,27 @@ async def recover_pairs(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depen
         from .rebalance_readiness import recover
         return await recover(db,original,user.id,user.username,**({"portfolio": portfolio} if portfolio != "india" else {}))
     if original.data["card"]=="threats" and original.result_json and (portfolio=="india" or original.result_json.get("assessment_version")==3):
-        if original.result_json.get("assessment_version")==3:
-            return original.result_json
-        key = f"threats/replay-v3/{attempt_id}"
+        if original.data.get("threat_work") and original.row.status == "processing":
+            raise HTTPException(409, "Wait for the Threats attempt to finish before replaying.")
+        key = f"threats/replay-v4/{attempt_id}"
         rev_id = original.data["revision_id"]
         existing = await storage.by_key(db,"attempt",key,workflow_id=original.row.workflow_id,revision_id=rev_id)
         if existing:
             return existing.result_json
         from .threat_output import project as project_threats
         revision = await owned(db,user.id,portfolio,"revision",rev_id,card="threats")
-        projected = project_threats(revision.manifest,await observations(db,original,user.id,portfolio))
+        if original.data.get("threat_work"):
+            from .threat_workflow import _observations
+            notes, _ = await _observations(db, original, user.id, portfolio)
+        else:
+            notes = await observations(db, original, user.id, portfolio)
+        projected = project_threats(revision.manifest,notes) if notes else original.result_json
         threat_coverage.annotate(projected, await pair_evidence.attempt_packet(db, original))
         counts = projected["threat_counts"]
         status = "completed" if counts["complete"]==counts["expected"] and not projected["errors"] else "partial" if counts["scored"] else "unassessed"
+        settings = {**original.data["settings"], "parent": attempt_id, "assignments": []}
         record = await storage.append(db,original.row.workflow_id,"attempt",key,
-            {"card":"threats","settings":original.data["settings"],"recovered_from":attempt_id},revision_id=rev_id)
+            {"card":"threats","settings":settings,"recovered_from":attempt_id,"data_recovery":True},revision_id=rev_id)
         record.row.run_id = original.row.run_id
         out = {**original.result_json,**projected,"id":record.id,"recovered_from":attempt_id,"scored":counts["scored"],"status":status}
         record.row.status = status
@@ -1171,7 +1185,15 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     rows=calculate_final(rev.manifest,outputs,cfg)
     if body.compare_with is not None:
         return {"comparison":compare_formula(rows,outputs,body.compare_with)}
+    from .threat_lineage import final_threats
+    threats = await final_threats(
+        db, w.id, rev, rows, cfg, selected.get("threats"),
+        available_weight=(available_card_weights(cfg, outputs) if cfg.get("redistribute_unavailable")
+                          else cfg["weights"]).get("threats", 0),
+    )
     key=digest([rev.digest,attempts,cfg])
+    if threats:
+        key = digest([key, threats])
     if pending:
         key = digest([key, pending])
     if board_version is not None:
@@ -1184,7 +1206,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     if not item:
         result={"schema":"independent-scorecards-v1","portfolio":portfolio,"sequence":w.sequence,"revision_id":rev.id,
                 "manifest_hash":rev.digest,"attempts":attempts,"source_runs":run_ids,"policy":cfg,
-                "rows":rows}
+                "rows":rows, **({"threats":threats} if threats else {})}
         if cfg.get("redistribute_unavailable"):
             result.update(pending_cards=pending, available_weights=available_card_weights(cfg, outputs))
         item=await storage.append(db,w.id,"final",key,{"digest":key,"result":result},revision_id=rev.id)
@@ -1197,6 +1219,13 @@ async def prompt_preview(portfolio:Portfolio,revision_id:int,card:Card,db:AsyncS
     first=next(batches(rev.manifest["stocks"],card,portfolio=portfolio),([],[]))
     packet_key = {"technical":"technical-v3","pairwise":"pairwise-v3","threats":"threats-v3","rebalance":"rebalance-v2"}.get(card,"market-v2") if portfolio=="india" else {"technical":"technical-v3","pairwise":"pairwise-v3","threats":"threats-v3","rebalance":"rebalance-preflight-v1"}.get(card,"market-v2")
     packet = await storage.by_key(db,"packet",packet_key,revision_id=rev.id)
+    if card == "threats":
+        from .threat_workflow import enabled, _batches
+        updated = await storage.by_key(db,"packet","threats-v4",revision_id=rev.id)
+        if updated and enabled(portfolio):
+            research = {**updated.data["research"], "threat_protocol": 1}
+            previews = _batches(rev, research, threat_coverage.plan(research))
+            return {"prompt": previews[0][1] if previews else "Awaiting usable sources for a risk category."}
     if packet is None and portfolio=="india" and card=="threats":
         packet = await storage.by_key(db,"packet","threats-v2",revision_id=rev.id)
     research = packet.data["research"] if packet else None

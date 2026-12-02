@@ -104,7 +104,10 @@ def audited_evidence(rows, universe=None, *, strict=False, snapshot_date=None):
                                   for field in ("Trigger", "Downside")):
                     raise ValueError("Adverse event requires trigger and downside evidence")
                 likelihood = int(row.get("Likelihood", ""))
-                event_score(likelihood, int(row.get("Impact", "")))
+                impact = int(row.get("Impact", ""))
+                if impact == 0:
+                    raise ValueError("Zero impact requires documented category-wide absence")
+                event_score(likelihood, impact)
                 definitions[scenario].add((category, likelihood))
             appearances[(listing, category if scenario == "clear" else None, scenario)].append(record)
             accepted.append((listing, category, scenario, row, record))
@@ -150,6 +153,8 @@ def stock_scorecards(rows):
                 continue
             likelihood = int(row["Likelihood"])
             impact = None if row["Impact"].lower() == "unknown" else int(row["Impact"])
+            if impact == 0:
+                continue
             value = event_score(likelihood, impact)
             if identities.setdefault(scenario, (category, likelihood)) != (category, likelihood):
                 conflicts.add(scenario)

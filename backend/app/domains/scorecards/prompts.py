@@ -73,6 +73,9 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
     if card == "technical" and research and research.get("version") == 3:
         from .technical_output import prompt
         return prompt(revision, keys, research)
+    if card == "threats" and research and research.get("threat_protocol") == 1:
+        from .threat_protocol import prompt
+        return prompt(revision, keys, research)
     context = {k: v for k, v in manifest.items() if k not in ("stocks", "evidence", "unresolved")}
     context.pop("owner_id", None)
     context.pop("verified_listings", None)
@@ -162,9 +165,10 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
         template += "\n## 1. Latest Portfolio Snapshot\n| Exchange | Stock Symbol | Current Units |\n|---|---|---|\n"
         template += "\n".join(f"| {r['exchange']} | {r['symbol']} | {r['units']} |" for r in rows if r["origin"] in ("holding","both"))
         template += "\n## 2. Stage 2 evidence\n"
-    if card == "technical" and research and research.get("us_technical_version"):
+    if research and (card == "technical" and research.get("us_technical_version")
+                     or card == "threats" and research.get("threat_version") == 2):
         web_marker = "\n[STAGE2_SHARED_EVIDENCE_ONLY]\n"
     else:
-        web_marker = "\n" if card=="threats" and research and research.get("threat_version")==2 else "\n[ENABLE_WEB_SEARCH]\n"
+        web_marker = "\n[ENABLE_WEB_SEARCH]\n"
     return marker + web_marker + template + "\n" + json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
 

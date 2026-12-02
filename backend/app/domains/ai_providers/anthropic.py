@@ -8,7 +8,12 @@ from anthropic.types import TextBlock
 from app.domains.runs.spend_guard import budget_active
 from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
-from app.domains.ai_providers.base import AIProviderResponse, BaseAIProvider
+from app.domains.ai_providers.base import (
+    AIProviderResponse,
+    BaseAIProvider,
+    FROZEN_THREATS_INSTRUCTIONS,
+    FrozenThreatsRequest,
+)
 
 MODEL_PRICING_PER_1M_TOKENS = {
     "claude-opus-4-7": {"input": 15.00, "output": 75.00},
@@ -43,19 +48,30 @@ class AnthropicProvider(BaseAIProvider):
             **({"max_retries": 0} if budget_active() else {}),
         )
 
-    def generate(self, *, prompt: str, model: str) -> AIProviderResponse:
+    def generate(self, *, prompt: str, model: str,
+                 threats: FrozenThreatsRequest | None = None) -> AIProviderResponse:
+        client, options = self.client, {}
+        if threats is not None:
+            client = client.with_options(max_retries=0, timeout=threats.timeout_seconds)
+            options["system"] = FROZEN_THREATS_INSTRUCTIONS
+            if model in {"claude-opus-4-7", "claude-sonnet-4-6"}:
+                options["output_config"] = {"format": {"type": "json_schema", "schema": threats.schema}}
         response = metered_call(
-            self.client.messages.create, provider=self.provider_name, meter_model=model,
+            client.messages.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
             model=model,
-            max_tokens=8096,
+            max_tokens=threats.max_output_tokens if threats is not None else 8096,
             messages=[
                 {"role": "user", "content": prompt},
             ],
+            **options,
         )
 
-        raw = next((b.text for b in response.content if isinstance(b, TextBlock)), "")
-        content = "{" + raw  # restore the prefill character Anthropic strips from the reply
+        if threats is not None:
+            content = "".join(b.text for b in response.content if isinstance(b, TextBlock))
+        else:
+            raw = next((b.text for b in response.content if isinstance(b, TextBlock)), "")
+            content = "{" + raw  # restore the prefill character Anthropic strips from the reply
 
         usage = response.usage
         tokens_in = getattr(usage, "input_tokens", 0) or 0
@@ -71,7 +87,8 @@ class AnthropicProvider(BaseAIProvider):
                 tokens_out=tokens_out,
             ),
             provider=self.provider_name,
-            model=model,
+            model=(getattr(response, "model", None) or model) if threats is not None else model,
+            finish_reason=getattr(response, "stop_reason", None) if threats is not None else None,
         )
 
     @staticmethod

@@ -132,3 +132,35 @@ def refresh_threat_archive():
 @celery.task(soft_time_limit=240,time_limit=270)
 def refresh_rebalance_filing_archive():
     return asyncio.run(_refresh_threat_archive(filings=True))
+
+
+@celery.task(soft_time_limit=100, time_limit=115, acks_late=True)
+def process_threat_work(attempt_id):
+    async def run():
+        from app.infrastructure.database.session import AsyncSessionLocal, async_engine
+        from .threat_workflow import advance
+        try:
+            async with AsyncSessionLocal() as db:
+                await advance(db, attempt_id)
+        finally:
+            await async_engine.dispose()
+    return asyncio.run(run())
+
+
+@celery.task(soft_time_limit=15, time_limit=20)
+def relay_threat_work():
+    import time
+    from . import storage
+    from .threat_workflow import due
+
+    async def load():
+        from app.infrastructure.database.session import AsyncSessionLocal, async_engine
+        try:
+            async with AsyncSessionLocal() as db:
+                return (await db.scalars(select(storage.Stage.id).where(*due(int(time.time())))
+                                         .order_by(storage.Stage.id).limit(20))).all()
+        finally:
+            await async_engine.dispose()
+
+    for attempt_id in asyncio.run(load()):
+        process_threat_work.apply_async(args=(attempt_id,), retry=False)
