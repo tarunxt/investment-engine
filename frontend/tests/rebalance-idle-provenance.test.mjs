@@ -90,9 +90,15 @@ test('default reconciliation remains unchanged and newer derivation can supersed
 test('history read failure is unavailable and cannot replace saved evidence with empty history', async () => {
   const initial = await hydrate({histories: [record('completed', 3)]});
   let error;
-  const result = await hydrate({initial, historyFailure: Error('Workflow schema is not ready'), onError: value => {error=value;}});
-  assert.match(error, /Saved workflow history unavailable.*Workflow schema is not ready/);
-  assert.deepEqual(result, initial);
+  for (const [message, expected] of [
+    ['Workflow schema is not ready', 'Saved workflow history unavailable: Workflow schema is not ready'],
+    ['The backend did not respond in time (18 seconds). Please retry.', 'Saved workflow history unavailable: The backend did not respond in time (18 seconds).'],
+    ['Please retry.', 'Saved workflow history unavailable.'],
+  ]) {
+    const result = await hydrate({initial, historyFailure: Error(message), onError: value => {error=value;}});
+    assert.equal(error, expected);
+    assert.deepEqual(result, initial);
+  }
   await hydrate({initial, onError: value => {error=value;}});
   assert.equal(error, null);
 });
