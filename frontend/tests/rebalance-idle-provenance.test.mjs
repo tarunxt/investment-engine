@@ -133,6 +133,22 @@ test('INDmoney sync reload uses the count recorded by the saved stage', async ()
   assert.equal(result.indmoneyUs.sync.portfolioStockCount, 18);
 });
 
+test('INDmoney stages with missing audit records do not inherit older workflow results', async () => {
+  const first = { ...record('completed', 9), portfolio: 'indmoney_us' };
+  const previous = await hydrate({ usHistories: [first] });
+  assert.equal(previous.indmoneyUs.actionables.recommendedStocks, 9);
+
+  const latest = { ...first, sequence: 8, stages: [{ ...first.stages[0], stage: 'technical', status: 'partial' }] };
+  const { indmoneyUs } = await hydrate({ initial: previous, usHistories: [latest, first] });
+  assert.equal(indmoneyUs.technical.workflowSequence, 8);
+  assert.equal(indmoneyUs.technical.runStatus, 'partial');
+  assert.deepEqual(indmoneyUs.actionables, {
+    workflowSequence: 8,
+    runStatus: 'no saved stage record',
+    state: 'idle',
+  });
+});
+
 test('an older active INDmoney sync recovers its count from one matching snapshot', async () => {
   const initial = await hydrate();
   initial.indmoneyUs.sync = { state: 'completed', completedAt: oldTime };

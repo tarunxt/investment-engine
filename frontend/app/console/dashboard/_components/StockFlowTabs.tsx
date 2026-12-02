@@ -705,6 +705,7 @@ export function RebalanceStockFlowTrigger({
 
 export function RebalanceStockFlowDialog({
   portfolio,
+  workflowSequence,
   publishedFlow,
   formulaConfig,
   buyThresholds,
@@ -715,6 +716,7 @@ export function RebalanceStockFlowDialog({
   onClose,
 }: {
   portfolio: RebalanceStockFlowPortfolio | null;
+  workflowSequence?: number;
   publishedFlow?: ReactNode;
   formulaConfig: ScoreMatrixFormulaConfig;
   buyThresholds: Record<RebalanceStockFlowPortfolio, number>;
@@ -739,14 +741,15 @@ export function RebalanceStockFlowDialog({
   if (!portfolio) return null;
   const title = PORTFOLIOS.find((item) => item.id === portfolio)!.title;
 
-  const indiaFlow = <ZerodhaRebalanceStockFlowWidget
-              formulaConfig={formulaConfig}
-              buyThreshold={buyThresholds.zerodha}
-              buyThresholdDraft={buyThresholdDrafts.zerodha}
-              onBuyThresholdDraftChange={(value) => onBuyThresholdDraftChange("zerodha", value)}
-              buyThresholdSaveError={buyThresholdSaveError}
-              buyThresholdPersistence={buyThresholdPersistence}
-            />;
+  const ComparisonFlow = portfolio === "zerodha" ? ZerodhaRebalanceStockFlowWidget : IndMoneyRebalanceStockFlowWidget;
+  const comparisonFlow = <ComparisonFlow
+    formulaConfig={formulaConfig}
+    buyThreshold={buyThresholds[portfolio]}
+    buyThresholdDraft={buyThresholdDrafts[portfolio]}
+    onBuyThresholdDraftChange={(value) => onBuyThresholdDraftChange(portfolio, value)}
+    buyThresholdSaveError={buyThresholdSaveError}
+    buyThresholdPersistence={buyThresholdPersistence}
+  />;
 
   return (
     <div
@@ -785,18 +788,12 @@ export function RebalanceStockFlowDialog({
         </header>
         <div className="min-h-0 min-w-0 overflow-auto p-3 sm:p-5">
           {publishedFlow}
-          {portfolio === "zerodha" ? (
-            publishedFlow ? <details className="mt-5"><summary>Current formula comparison</summary>{indiaFlow}</details> : indiaFlow
-          ) : (
-            <IndMoneyRebalanceStockFlowWidget
-              formulaConfig={formulaConfig}
-              buyThreshold={buyThresholds.indmoneyUs}
-              buyThresholdDraft={buyThresholdDrafts.indmoneyUs}
-              onBuyThresholdDraftChange={(value) => onBuyThresholdDraftChange("indmoneyUs", value)}
-              buyThresholdSaveError={buyThresholdSaveError}
-              buyThresholdPersistence={buyThresholdPersistence}
-            />
-          )}
+          {workflowSequence && !publishedFlow ? (
+            <p role="status">Saved Final Actionables are unavailable for workflow #{workflowSequence}.</p>
+          ) : null}
+          {workflowSequence || publishedFlow
+            ? <details className="mt-5"><summary>Compare latest saved sources across runs</summary>{comparisonFlow}</details>
+            : comparisonFlow}
         </div>
       </section>
     </div>
