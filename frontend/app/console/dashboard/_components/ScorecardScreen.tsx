@@ -530,7 +530,8 @@ function Evidence({
             {scores.data && <PairwiseCoverage result={scores.data} market={market}/>}</>}
           <Feedback query={output} />
           {output.data && !sharedThreats && !savedRebalance && card!=="technical" && renderOutput(output.data, card)}
-          {!run && (
+          {/* A Threats recovery uses its own receipt below, independent of the history run. */}
+          {!run && !activeThreatRetry && (
             <>
               {jobsTable(jobs)}
               {!sharedThreats && jobs.map((j) => (

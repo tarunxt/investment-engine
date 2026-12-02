@@ -25,9 +25,32 @@ async def test_legacy_bottom_no_setup_is_presented_as_assessed_without_rewriting
         await db.commit()
         shown = await board.present(db,7,{"version":0,"enabled":["bottom"],"weights":{"bottom":100},"custom":[]})
         entry = shown["latest"]["bottom"]
-        assert entry["status"] == "completed" and entry["assessed"] == 0
+        assert entry["status"] == "completed" and entry["assessed"] == 1
+        assert entry["expected"] == entry["returned"] == 1
         assert entry["quality"] == "0 scored · 1 no setup · 0 unassessed" and "error" not in entry
         assert attempt.row.status == "unassessed" and attempt.result_json["rows"] == saved_rows
+
+
+@pytest.mark.anyio
+async def test_legacy_bottom_board_counts_reconcile_against_frozen_inputs(audit_db):
+    async with audit_db.sessions() as db:
+        revision = await storage.append(db, 7001, "revision", "bottom-intake", {"manifest": {
+            "stocks":[{"listing":f"NSE:{symbol}"} for symbol in ("A", "B", "C")],
+            "unresolved":[{"exchange":"NSE", "symbol":"D", "origin":"holding", "reason":"Ambiguous listing"}],
+        }})
+        saved_rows = [{"listing":"NSE:A", "score":0, "setup_state":"scored"},
+                      {"listing":"NSE:B", "score":None, "setup_state":"no_setup"},
+                      {"listing":"NSE:EXTRA", "score":90}]
+        attempt = await storage.append(db, 7001, "attempt", "bottom-intake", {"card":"bottom",
+            "result":{"rows":saved_rows, "status":"completed"}}, revision_id=revision.id)
+        attempt.row.status = "completed"
+        await db.commit()
+        shown = await board.present(db, 7, {"version":0, "enabled":["bottom"], "weights":{"bottom":100}, "custom":[]})
+        entry = shown["latest"]["bottom"]
+        assert (entry["expected"], entry["returned"], entry["assessed"]) == (4, 4, 2)
+        assert entry["status"] == "partial" and entry["quality"] == "1 scored · 1 no setup · 2 unassessed"
+        assert "Ambiguous listing (1 listings)" in entry["error"]
+        assert attempt.row.status == "completed" and attempt.result_json["rows"] == saved_rows
 
 
 @pytest.mark.anyio

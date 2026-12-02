@@ -24,6 +24,7 @@ export function Decisions({output}:{output:Output}) {
   const rows = state.rows ?? [];
   const entries = rows.filter(r=>r.qty);
   const amount = entries.reduce((sum,r)=>sum+(r.qty??0)*(r.price??0),0);
+  const shadow = state.setup_shadow?.paper_preview;
   return <div className="space-y-3">
     <p className="text-sm">{entries.length} sized entries · Total ₹{num(amount)} · Market data {date(state.market_as_of ?? state.at)} IST</p>
     <ActionablesResult state={state}/>
@@ -31,6 +32,15 @@ export function Decisions({output}:{output:Output}) {
     <Table headers={["Stock","Decision","Score /100","Price ₹","Breakout ₹","Max buy ₹","Qty","Amount ₹","Stop ₹","Target ₹","Net R/R"]}
       rows={rows.map(r=>({key:r.symbol,cells:[<TradingViewSymbolLink key="stock" symbol={r.symbol}/>,calculation.button(r,"reason"),<ScoreCalculation key="score" row={r} output={output}/>,...decisionFields.map(field => calculation.button(r,field))]}))}
       empty={state.status === "failed" ? "No final basket was produced by this run." : state.at ? "No entry qualified in this run." : "Awaiting the first completed run."}/>
+    {shadow && <details className="space-y-2">
+      <summary className="cursor-pointer font-semibold">Shadow paper preview · {shadow.sized} sized</summary>
+      <p className="text-sm text-slate-600">Setup method v{state.setup_shadow?.version} · {shadow.evaluated} assessed under the same paper sizing limits.</p>
+      <Table headers={["Stock", "Shadow score /100", "Shadow decision", "Paper quantity"]}
+        empty="No shadow paper rows were saved."
+        rows={shadow.rows.map(row => ({key:row.symbol,cells:[
+          <TradingViewSymbolLink key="stock" symbol={row.symbol}/>, row.score ?? "—", row.reason, row.qty ?? "—",
+        ]}))}/>
+    </details>}
     {calculation.popup()}
   </div>;
 }

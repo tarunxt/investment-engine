@@ -9,7 +9,7 @@ import { date, labels, type Output, type Row } from "./model";
 import { IndiaScoreDetails } from "./ScoreCalculation";
 
 type ScoreResult = Pick<CardResult, "rows"> & Partial<Pick<CardResult,
-  "id" | "as_of" | "status" | "error" | "native_output" | "input_count">>;
+  "id" | "as_of" | "status" | "error" | "native_output" | "input_count" | "revision_id" | "recovered_from">>;
 
 const outcomes = {
   scored: "Scored",
@@ -32,6 +32,7 @@ type ScoreRow = {
   reason: string;
   reasonCode: string;
   entryState: string;
+  bounceTrace: { first: string; last: string; peakAt: string; peakPrice: number | null } | null;
   points: Record<string, number | null>;
   evidence: Record<string, unknown>;
   native?: Row;
@@ -56,7 +57,7 @@ function nativeCardRow(row: Row): CardRow {
   return {
     listing: row.symbol, score: row.score ?? null, coverage: row.score == null ? "Unassessed" : "Complete",
     setup_state: row.setup_state, reason_code: row.reason_code, entry_state: row.entry_state,
-    name: row.name, source: row.source, evidence: row.evidence,
+    name: row.name, source: row.source, evidence: row.evidence, bounce_trace: row.bounce_trace,
   };
 }
 
@@ -67,6 +68,7 @@ function scoreRows(result: ScoreResult): ScoreRow[] {
     const legacy = native.get(row.listing);
     const output = object(row.output);
     const evidence = object(row.evidence ?? legacy?.evidence);
+    const bounce = object(evidence.bounce_trace ?? row.bounce_trace ?? legacy?.bounce_trace);
     const points = object(row.points ?? legacy?.points);
     const score = numeric(row.score === undefined ? output["Score /100"] : row.score);
     const outcome = outcomeOf(row.setup_state, score);
@@ -77,6 +79,10 @@ function scoreRows(result: ScoreResult): ScoreRow[] {
       reason: text(output.Reason) || text(row.reason) || legacy?.reason || outcomes[outcome],
       reasonCode: text(row.reason_code) || legacy?.reason_code || "",
       entryState: text(row.entry_state) || legacy?.entry_state || "",
+      bounceTrace: text(bounce.first_touch) && text(bounce.last_touch) ? {
+        first: text(bounce.first_touch), last: text(bounce.last_touch),
+        peakAt: text(bounce.peak_at), peakPrice: numeric(bounce.peak_price),
+      } : null,
       points: Object.fromEntries(factors.map(([key, label]) => [
         key, numeric(points[key] ?? points[label] ?? output[label]),
       ])),
@@ -91,17 +97,23 @@ function csvValue(value: string | number | null) {
   return '"' + cell.replaceAll('"', '""') + '"';
 }
 
-export function bottomScoreCsv(result: ScoreResult) {
-  const columns = [...headers, "Reason code", "Entry state", ...factorHeaders];
-  const values = scoreRows(result).map(row => [
+export function bottomScoreCsv(result: ScoreResult, market: BoardMarket = "india") {
+  const columns = [...headers, "Reason code", "Entry state", ...factorHeaders,
+    "Score bounce first touch", "Score bounce second touch", "Score bounce peak time", "Score bounce peak price",
+    "Portfolio", "Saved receipt", "Input revision", "Recovered from", "Expected inputs", "Saved status"];
+  const rows = scoreRows(result);
+  const values = rows.map(row => [
     row.listing, row.name, outcomes[row.outcome], row.score, row.reason, row.asOf, row.source,
     row.reasonCode, row.entryState, ...factors.map(([key]) => row.points[key]),
+    row.bounceTrace?.first ?? "", row.bounceTrace?.last ?? "", row.bounceTrace?.peakAt ?? "", row.bounceTrace?.peakPrice ?? null,
+    market, result.id ?? null, result.revision_id ?? null, result.recovered_from ?? null,
+    result.input_count ?? rows.length, result.status ?? "",
   ]);
   return [columns, ...values].map(items => items.map(csvValue).join(",")).join("\r\n");
 }
 
 function download(result: ScoreResult, market: BoardMarket) {
-  const url = URL.createObjectURL(new Blob(["\ufeff", bottomScoreCsv(result)], {type:"text/csv;charset=utf-8"}));
+  const url = URL.createObjectURL(new Blob(["\ufeff", bottomScoreCsv(result, market)], {type:"text/csv;charset=utf-8"}));
   const link = document.createElement("a");
   link.href = url;
   link.download = `bottom-fishing-${market}${result.id ? "-attempt-" + result.id : ""}.csv`;
@@ -178,6 +190,13 @@ export function BottomScoreResults({result, market = "india", view = "scores", e
         <button type="button" className="text-indigo-700" onClick={() => dialog.current?.close()}>Close</button>
       </div>
       <p className="mb-2">{outcomes[selected.outcome]} · {selected.reason}</p>
+      {selected.entryState && <p className="mb-2 text-sm text-slate-600">Entry state · {selected.entryState.replaceAll("_", " ")}</p>}
+      {selected.bounceTrace && <p className="mb-2 text-sm text-slate-600">
+        Support touches used for score · {evidenceTime(selected.bounceTrace.first)} and {evidenceTime(selected.bounceTrace.last)}.
+        {selected.bounceTrace.peakAt && ` Peak on ${evidenceTime(selected.bounceTrace.peakAt)}`}
+        {selected.bounceTrace.peakPrice != null && ` at ${market === "india" ? "₹" : "$"}${selected.bounceTrace.peakPrice.toFixed(2)}`}
+        {selected.bounceTrace.peakAt || selected.bounceTrace.peakPrice != null ? "." : ""}
+      </p>}
       {market === "india" && selected.native && result.native_output
         ? <IndiaScoreDetails row={selected.native} output={result.native_output}/>
         : <Table columns={["Factor", "Points"]} empty="No factor breakdown was recorded for this listing."

@@ -16,7 +16,7 @@ from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, us_tick
 from app.domains.dashboard.distribution_us import sec_directory, sec_download
 from app.domains.indmoney_us.alpaca_quotes import MIC
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from . import market_archive
+from . import bottom_metrics, market_archive
 from .research import NEW_YORK, bar
 from .us_market_sessions import session_schedule
 
@@ -351,8 +351,11 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         if key in keys and identities.get(key) == identity
     }, schedule)
     cached = await read_bottom_prices(cache_keys, schedule, cutoff)
+    for key in cache_keys:
+        bottom_metrics.cache_event("us_bottom_daily", key in cached)
     fetched = {}
-    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False,
+                                 event_hooks=bottom_metrics.http_hooks()) as client:
         gate = asyncio.Semaphore(8)
 
         async def load(key):
@@ -515,7 +518,8 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expe
     def status(value):
         return {"catalyst_status": value} if documents else {}
 
-    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False,
+                                 event_hooks=bottom_metrics.http_hooks()) as client:
         async with redis_client() as cache:
             try:
                 directory = await sec_directory(client, cache, datetime.now(NEW_YORK).date())
