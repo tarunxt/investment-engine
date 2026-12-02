@@ -132,12 +132,12 @@ test("Rebalance review and portfolio overview use separate bounded read circuits
   const source = read("../app/backend-api/[...path]/route.ts");
   const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
   const fn = parsed.statements.find(node =>
-    ts.isFunctionDeclaration(node) && node.name?.text === "getResearchHistoryReadScope");
+    ts.isFunctionDeclaration(node) && node.name?.text === "getEquityReadCircuitScope");
   assert.ok(fn);
   const js = ts.transpileModule(fn.getText(parsed), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const scope = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]); ${js}; return getResearchHistoryReadScope;`)();
+  const scope = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]); ${js}; return getEquityReadCircuitScope;`)();
   for (const market of ["india", "indmoney_us"]) {
     const base = `runs/scorecards/${market}`;
     assert.equal(scope("GET", base + "/attempts/123/rebalance-shadow"), "runs/scorecards/rebalance-review");
@@ -146,7 +146,8 @@ test("Rebalance review and portfolio overview use separate bounded read circuits
     assert.equal(scope("GET", base + "/workflows/456/technical-coverage"), "runs/scorecards/read");
   }
   assert.equal(scope("GET", "indmoney-us/portfolio"), "indmoney-us/portfolio-overview");
-  assert.equal(scope("GET", "indmoney-us/portfolio/123"), "indmoney-us/portfolio-snapshot");
+  assert.equal(scope("GET", "indmoney-us/portfolio/123"), undefined);
+  assert.match(source, /: getEquityReadCircuitScope\(request\.method, path\)\s*\?\? getCapturedPortfolioAnalysisReadScope/);
 });
 
 test("only scorecard evidence recovery receives the longer BFF and edge deadline", () => {

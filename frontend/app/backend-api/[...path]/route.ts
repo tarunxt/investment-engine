@@ -267,12 +267,17 @@ function getResearchHistoryReadScope(method: string, path: string) {
   // output. Keep their deadline and circuit separate from wallet/broker reads.
   if (path === "runs" || path === "runs/auto-rebalance-history") return "runs/history";
   if (/^runs\/auto-rebalance-history\/(india|indmoney_us)\/[0-9]+(?:\/score-verification)?$/.test(path)) return "runs/workflow-detail";
-  if (/^runs\/scorecards\/(india|indmoney_us)\/attempts\/[0-9]+\/rebalance-(shadow|observation)$/.test(path)) return "runs/scorecards/rebalance-review";
-  if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return "runs/scorecards/read";
-  if (path === "indmoney-us/portfolio") return "indmoney-us/portfolio-overview";
   if (/^indmoney-us\/portfolio\/[0-9]+$/.test(path)) return "indmoney-us/portfolio-snapshot";
   if (/^runs\/[0-9]+$/.test(path)) return "runs/detail";
   if (path === "providers") return "providers";
+  return undefined;
+}
+
+function getEquityReadCircuitScope(method: string, path: string) {
+  if (!SAFE_FALLBACK_METHODS.has(method)) return undefined;
+  if (/^runs\/scorecards\/(india|indmoney_us)\/attempts\/[0-9]+\/rebalance-(shadow|observation)$/.test(path)) return "runs/scorecards/rebalance-review";
+  if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return "runs/scorecards/read";
+  if (path === "indmoney-us/portfolio") return "indmoney-us/portfolio-overview";
   return undefined;
 }
 
@@ -529,7 +534,8 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
       ? path
       : SAFE_FALLBACK_METHODS.has(request.method) && isZerodhaSyncRequest(request.method, path)
       ? "zerodha/sync"
-      : getCapturedPortfolioAnalysisReadScope(request.method, path)
+      : getEquityReadCircuitScope(request.method, path)
+        ?? getCapturedPortfolioAnalysisReadScope(request.method, path)
         ?? getResearchHistoryReadScope(request.method, path);
   const resolvedCandidates = resolveBackendApiCandidates(request).map(
     (candidate) => ({ ...candidate, circuitScope: readCircuitScope }),
