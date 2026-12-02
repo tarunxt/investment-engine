@@ -128,8 +128,15 @@ test("dashboard selects enabled sources and keeps each latest observed component
   assert.deepEqual(us.cash, {value:0,at:old});
   assert.equal(us.portfolio.at,newer);
   assert.deepEqual(mergeBalances(us, emptyBalance), us);
-  const india = indiaBalance({latest:null,history:[{captured_at:old,holdings_market_value:100,available_margin:30}]});
-  assert.equal(balanceTotal(india),130);
+  const indiaSnapshot = {
+    captured_at: old, holdings_market_value: 100,
+    kite_holdings: {market_value: 200}, available_margin: 30,
+  };
+  const india = indiaBalance({latest:null,history:[indiaSnapshot]});
+  assert.equal(balanceTotal(india),230);
+  assert.equal(balanceTotal(indiaBalance({
+    latest: {...indiaSnapshot, kite_holdings: {market_value: null}}, history: [],
+  })), null);
   assert.equal(balanceTotal({...india, cash:null}),null);
   assert.equal(balanceTotal(bullpenBalance({positionsSource:"redis-cache", fetchedAt:newer,summary:{walletValue:100,cashBalance:20}})),100);
 });
