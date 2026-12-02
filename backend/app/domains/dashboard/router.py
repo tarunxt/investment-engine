@@ -10,10 +10,11 @@ from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
 from app.domains.auth.sidebar_visibility import editor_settings, effective_ids
 from app.domains.polymarket.access import user_can_access_singleton_bullpen_runtime
-from app.domains.dashboard.schemas import DashboardFxRate, DashboardSummaryResponse
+from app.domains.dashboard.schemas import DashboardFxRate, DashboardPerformanceResponse, DashboardSummaryResponse, Market
 from app.domains.dashboard.service import build_dashboard_summary, load_dashboard_fx
 from app.domains.dashboard.market_reviews import router as market_review_router
-from app.domains.dashboard.distributions import Market, load_distribution
+from app.domains.dashboard.distributions import load_distribution
+from app.domains.dashboard.portfolio_performance import load_performance
 from app.infrastructure.database.session import get_async_db
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -63,7 +64,19 @@ async def get_dashboard_summary(
 async def portfolio_distributions(market: Market, response: Response, db=Depends(get_async_db),
                                   current_user: User = Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
-    allowed = effective_ids(await editor_settings(db, current_user.id))
+    await require_market_enabled(db, current_user.id, market)
+    return await load_distribution(db, current_user.id, market)
+
+
+async def require_market_enabled(db, user_id: int, market: Market):
+    allowed = effective_ids(await editor_settings(db, user_id))
     if allowed is not None and ("india-portfolio" if market == "india" else "us-portfolio") not in allowed:
         raise HTTPException(403, "Portfolio is not enabled")
-    return await load_distribution(db, current_user.id, market)
+
+
+@router.get("/performance/{market}", response_model=DashboardPerformanceResponse)
+async def portfolio_performance(market: Market, response: Response, db=Depends(get_async_db),
+                                current_user: User = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    await require_market_enabled(db, current_user.id, market)
+    return await load_performance(db, current_user.id, market)

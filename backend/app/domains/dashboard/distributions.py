@@ -5,7 +5,6 @@ import json
 import logging
 import math
 from datetime import timedelta, timezone, datetime
-from typing import Literal
 from zoneinfo import ZoneInfo
 
 from redis.exceptions import RedisError
@@ -25,8 +24,8 @@ from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_totals
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from .distribution_cache import remembered
+from .schemas import Market
 
-Market = Literal["india", "us"]
 MODELS = {"india": ZerodhaPortfolioSnapshot, "us": IndMoneyUsPortfolioSnapshot}
 log = logging.getLogger(__name__)
 

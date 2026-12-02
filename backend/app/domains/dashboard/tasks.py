@@ -217,3 +217,12 @@ def capture_daily_dashboard_portfolios(
 def collect_distribution_evidence(owner, market, snapshot_id, captured_at):
     from .distribution_sources import collect
     asyncio.run(collect(owner, market, snapshot_id, captured_at))
+
+
+@celery.task(soft_time_limit=30, time_limit=40, ignore_result=True)
+def collect_benchmark_history(market):
+    from .benchmarks import INDICES, refresh_index_history
+
+    if market not in INDICES:
+        raise ValueError("Unknown dashboard benchmark market")
+    asyncio.run(refresh_index_history(market))

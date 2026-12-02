@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
+
+Market = Literal["india", "us"]
+Benchmark = Literal["nifty", "sensex", "nasdaq"]
 
 
 class DashboardSectionMeta(BaseModel):
@@ -115,3 +118,33 @@ class DashboardSummaryResponse(BaseModel):
         default_factory=DashboardPortfolioHistory
     )
     sections: dict[str, DashboardSectionMeta]
+
+
+class DashboardMover(BaseModel):
+    symbol: str
+    name: str
+    exchange: str
+    change_pct: FiniteFloat
+
+
+class DashboardMovers(BaseModel):
+    captured_at: datetime
+    gainers: list[DashboardMover] = Field(max_length=5)
+    losers: list[DashboardMover] = Field(max_length=5)
+    missing_changes: int = Field(ge=0)
+    partial_holdings: bool
+
+
+class DashboardSessionPerformance(BaseModel):
+    day: date
+    basis: Literal["close", "intraday"] = "close"
+    portfolio_pct: FiniteFloat | None = None
+    portfolio_captured_at: datetime | None = None
+    benchmarks: dict[Benchmark, FiniteFloat] = Field(default_factory=dict)
+
+
+class DashboardPerformanceResponse(BaseModel):
+    market: Market
+    movers: DashboardMovers | None
+    sessions: list[DashboardSessionPerformance] = Field(max_length=30)
+    benchmark_status: Literal["pending", "ready", "unavailable"]
