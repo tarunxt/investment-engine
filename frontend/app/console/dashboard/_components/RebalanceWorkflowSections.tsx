@@ -5665,8 +5665,12 @@ ${zerodhaExecutionMode === "direct_market"
         : null;
     const runs = runsResult.status === "fulfilled" ? runsResult.value : [];
     const failedHistory = [zerodhaHistoryResult, indmoneyHistoryResult].find(result => result.status === "rejected");
-    setWorkflowHistoryError(failedHistory?.status === "rejected"
-      ? `Saved workflow history unavailable: ${normalizeError(failedHistory.reason)}. Refresh to retry.` : null);
+    if (failedHistory) {
+      const detail = normalizeError(failedHistory.reason).replace(/(?:^|\s+)Please retry[.!]?$/i, "");
+      setWorkflowHistoryError(detail ? `Saved workflow history unavailable: ${detail}` : "Saved workflow history unavailable.");
+    } else {
+      setWorkflowHistoryError(null);
+    }
     // A failed history read cannot establish a newer stage result. The other
     // portfolio may still refresh, and the latest holdings count is independent.
     const historyByPortfolio: Record<
@@ -8351,7 +8355,7 @@ ${zerodhaExecutionMode === "direct_market"
                     }}
                     refresh={loadLatestIdleStageInfo}/>
               : !showPauseKillControls && !(isUs ? usHistoryReady : indiaHistoryReady) ?
-                <button type="button" onClick={() => void loadLatestIdleStageInfo()}>{workflowHistoryError ? "Retry workflow status" : "Checking workflow status…"}</button>
+                workflowHistoryError ? null : <span role="status">Checking workflow status…</span>
               : showPauseKillControls ? (
                 <>
                   <Button
@@ -8654,7 +8658,14 @@ ${zerodhaExecutionMode === "direct_market"
       </section>
       </>}
       {!llmDialogStage && modelSaveError && <p role="alert" className="text-sm text-red-800">{modelSaveError}</p>}
-      {workflowHistoryError ? <div role="alert" className="mb-4 rounded border border-amber-500 p-3">{workflowHistoryError}</div> : null}
+      {workflowHistoryError ? (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded border border-amber-500 p-3">
+          <p role="alert">{workflowHistoryError}</p>
+          <Button type="button" variant="outline" onClick={() => void loadLatestIdleStageInfo()}>
+            Retry workflow history
+          </Button>
+        </div>
+      ) : null}
 
       <RebalanceStockFlowDialog
         portfolio={stockFlowPortfolio}

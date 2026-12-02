@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, Info, Loader2, Trophy, X } from "lucide-react";
 
+import { useReviewDialog } from "@/hooks/useReviewDialog";
 import {
   BULLPEN_SCAN_FILTER_DETAILS,
   type BullpenScanFilterDetailId,
@@ -67,6 +68,7 @@ export function BullpenScanFiltersPopupBridge({
     workspaceProfile === "bullpen007" ? undefined : workspaceProfile;
   const [isOpen, setIsOpen] = useState(false);
   const [detailId, setDetailId] = useState<BullpenScanFilterDetailId | null>(null);
+  const filtersDialog = useReviewDialog<HTMLDivElement>(isOpen, () => setIsOpen(false));
   const [oddsFloor, setOddsFloor] = useState(1);
   const [savedOddsFloor, setSavedOddsFloor] = useState(1);
   const [highestOddsFloor, setHighestOddsFloor] = useState(90);
@@ -162,17 +164,7 @@ export function BullpenScanFiltersPopupBridge({
       void loadOddsFloor();
     }
 
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      if (detailId) {
-        setDetailId(null);
-        return;
-      }
-      setIsOpen(false);
-    }
-
     document.addEventListener("click", handleClick, true);
-    document.addEventListener("keydown", handleKeyDown);
     const handleReapplyFinished = (event: Event) => {
       const detail = (event as CustomEvent<{ success: boolean; message?: string }>).detail;
       setIsReapplying(false);
@@ -190,13 +182,12 @@ export function BullpenScanFiltersPopupBridge({
     );
     return () => {
       document.removeEventListener("click", handleClick, true);
-      document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener(
         eventNames.reapplyFinished,
         handleReapplyFinished,
       );
     };
-  }, [detailId]);
+  }, [eventNames.reapplyFinished, eventNames.settingsUpdated, settingsProfile]);
 
   async function reapplyFilters() {
     if (isReapplying || isFloorLoading) return;
@@ -431,8 +422,9 @@ export function BullpenScanFiltersPopupBridge({
         }}
       >
         <div
+          {...filtersDialog}
           role="dialog"
-          aria-modal="true"
+          aria-modal={!detailId}
           aria-labelledby="bullpen-stage-one-scan-filters-title"
           className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_32px_90px_-32px_rgba(15,23,42,0.55)] dark:border-slate-700 dark:bg-slate-950"
         >
@@ -696,6 +688,7 @@ export function BullpenScanFiltersPopupBridge({
                     <button
                       type="button"
                       onClick={() => setDetailId("excludeSports")}
+                      aria-haspopup="dialog"
                       className="min-w-0 flex-1 text-left focus:outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-blue-300"
                     >
                       <p className="font-semibold text-slate-950 dark:text-slate-50">
@@ -709,6 +702,7 @@ export function BullpenScanFiltersPopupBridge({
                       type="button"
                       onClick={() => setDetailId("excludeSports")}
                       aria-label={`View ${SPORTS_FILTER_DETAIL.label} filter details`}
+                      aria-haspopup="dialog"
                       className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-blue-200 bg-white text-slate-500 transition hover:border-blue-400 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300 dark:border-blue-700 dark:bg-slate-950 dark:text-slate-300"
                     >
                       <Info className="h-4 w-4" />
@@ -777,6 +771,7 @@ export function BullpenScanFiltersPopupBridge({
                     <button
                       type="button"
                       onClick={() => setDetailId(id)}
+                      aria-haspopup="dialog"
                       className="min-w-0 flex-1 text-left focus:outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-emerald-300"
                     >
                       <p className="font-semibold text-slate-950 dark:text-slate-50">
@@ -790,6 +785,7 @@ export function BullpenScanFiltersPopupBridge({
                       type="button"
                       onClick={() => setDetailId(id)}
                       aria-label={`View ${detail.label} filter details`}
+                      aria-haspopup="dialog"
                       className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition hover:border-emerald-300 hover:text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-300 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
                     >
                       <Info className="h-4 w-4" />
