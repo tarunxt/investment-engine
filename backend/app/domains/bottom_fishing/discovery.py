@@ -100,17 +100,23 @@ def daily_pattern(bars, tick, isin, membership, rules):
         if not spaced or i - spaced[-1] >= rules.touch_gap:
             spaced.append(i)
     peak = low
+    bounce_trace = None
     rebound = False
     touch_days = set(touches)
     for first in touches:
         between_high = None
+        between_peak = None
         for last in range(first+1, len(bars)):
             if last in touch_days and last-first >= rules.touch_gap:
-                peak = max(peak, between_high)
+                if between_high > peak or (bounce_trace is None and between_high == peak):
+                    peak = between_high
+                    bounce_trace = dict(first_touch=bars[first]["as_of"], last_touch=bars[last]["as_of"],
+                                        peak_at=bars[between_peak]["as_of"], peak_price=peak)
                 if not rebound:
                     rebound = rules.check("rebound", between_touches_high=between_high, **span) is True
             current_high = bars[last]["high"]
-            between_high = current_high if between_high is None else max(between_high,current_high)
+            if between_high is None or current_high > between_high:
+                between_high, between_peak = current_high, last
     flags = dict(universe=membership, liquidity=liquid, touches=width>0 and len(spaced)>=rules.min_touches,
                  rebound=width>0 and rebound)
     row = dict(flags, low=low, high=high)
@@ -122,4 +128,6 @@ def daily_pattern(bars, tick, isin, membership, rules):
                    previous=bars[-1]["close"], stop=low-.1*width, target=high-.1*width,
                    member=membership, isin=isin, discovery_flags=flags, minimum=rules.minimum,
                    close_formula=rules.formulas["proximity"])
+    if bounce_trace is not None:
+        pattern["bounce_trace"] = bounce_trace
     return row, pattern

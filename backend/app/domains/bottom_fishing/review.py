@@ -158,8 +158,10 @@ async def execute_review(sessions, owner, request_id):
             version, settings = await store.latest(db, owner, store.CONFIG, store.Settings().model_dump())
             job.update(version=version, settings=settings)
         stages = job.get("stages", list(store.STAGES))
-        if "score" in stages and "score_inputs" not in settings:
-            settings = {**settings, "score_inputs": await score_inputs.plan(db, owner, settings)}
+        if "score" in stages:
+            settings = {**settings, "setup_shadow": settings.get("setup_method_version", 1) == 1}
+            if "score_inputs" not in settings:
+                settings["score_inputs"] = await score_inputs.plan(db, owner, settings)
             job["settings"] = settings
         _, portfolio = await store.latest(db, owner, store.CYCLE, {})
         job.update(status="running", stage=stages[0], token=token, attempts=job.get("attempts",0)+1,
@@ -167,6 +169,17 @@ async def execute_review(sessions, owner, request_id):
         record.details = json.dumps(job)
         await db.commit()
 
+    from app.domains.scorecards import bottom_metrics
+
+    with bottom_metrics.capture() as telemetry:
+        await review_claimed(sessions, owner, username, request_id, job, portfolio, now, telemetry)
+
+
+async def review_claimed(sessions, owner, username, request_id, job, portfolio, now, telemetry):
+    from app.domains.scorecards import bottom_metrics
+
+    settings, version, token = job["settings"], job["version"], job["token"]
+    stages = job.get("stages", list(store.STAGES))
     state = {}
     phase = "Kite portfolio sync"
     async def persist_sync(updated):
@@ -198,13 +211,16 @@ async def execute_review(sessions, owner, request_id):
             if stage_output is not None:
                 name, output = stage_output
                 store.append(db, owner, store.STAGE_OUTPUT + name, dict(request_id=request_id, version=version,
-                    mode="Manual review", settings=settings, finished_at=times[name], state=output))
+                    mode="Manual review", settings=settings, requested_at=job.get("requested_at"),
+                    worker_started_at=job.get("started_at"),
+                    finished_at=times[name], state=output))
             if finish:
                 finished = datetime.now(INDIA).isoformat()
                 if current.get("stage") == "actionables" or state["status"] == "failed":
                     times[current["stage"]] = finished
-                result = dict(request_id=request_id, mode="Manual review", finished_at=finished,
-                              settings=settings, version=version, state=state)
+                result = dict(request_id=request_id, mode="Manual review", requested_at=job.get("requested_at"),
+                              worker_started_at=job.get("started_at"),
+                              finished_at=finished, settings=settings, version=version, state=state)
                 if stages == list(store.STAGES):
                     store.append(db, owner, store.REVIEW, result)
                 current.update(status=state["status"], finished_at=finished, error=state.get("error"))
@@ -230,6 +246,8 @@ async def execute_review(sessions, owner, request_id):
             async def save(stage, result):
                 if result.get("status") == "partial":
                     state["status"] = "partial"
+                if stage == "score":
+                    result["telemetry"] = telemetry.finish()
                 if stage == "sync":
                     state["kite_sync"] = result["kite_sync"]
                 await checkpoint(stage, run_times={stage:datetime.now(INDIA).isoformat()}, stage_output=(stage,result))
@@ -244,7 +262,7 @@ async def execute_review(sessions, owner, request_id):
         if not equity_analysis_configured_for(owner,username):
             raise ValueError("Market data unavailable for this account")
         async with asyncio.timeout(525), redis_client() as cache, httpx.AsyncClient(
-                timeout=12, follow_redirects=False,
+                timeout=12, follow_redirects=False, event_hooks=bottom_metrics.http_hooks(),
                 headers={"User-Agent":"Cred-X market research (https://cred-x.in)"}) as client:
             holidays = await market.calendar(client,cache,now)
             stamp, calendar = candle_cutoff(now,holidays)
@@ -264,6 +282,8 @@ async def execute_review(sessions, owner, request_id):
                             "rows", "setups", "scans", "sync", "at", "status"):
                     state[key] = scored[key]
                 state["scorecard_inputs"] = scored.get("scorecard_inputs")
+                if "setup_shadow" in scored:
+                    state["setup_shadow"] = scored["setup_shadow"]
             else:
                 levels, series, fundamentals, benchmark, coverage, native = await review_screen(
                     client, cache, owner, settings, stamp, calendar, state, capture)
@@ -271,15 +291,24 @@ async def execute_review(sessions, owner, request_id):
                 phase = "scorecard"
                 paper_cycle(state,score_inputs.scoring_settings(settings),stamp,levels,series,fundamentals,benchmark,coverage,calendar,preview=True)
                 observed = state.get("original_results", {})
-                score_inputs.record_inputs(state, settings, native | score_inputs.listing_keys(observed))
+                native_inputs = native | score_inputs.listing_keys(observed)
+                score_inputs.record_inputs(state, settings, native_inputs)
+                if settings.get("setup_shadow"):
+                    from .cloud_score import score_setup_shadow
+                    state["setup_shadow"] = score_setup_shadow(
+                        levels, series, fundamentals, settings, stamp, benchmark, coverage, calendar, native_inputs,
+                    )
                 state["screen_symbols"] = sorted(k for k in native if k in state["setups"])
                 if (coverage.get("query_missing",0) or coverage["covered"] < coverage["universe"]
                         or coverage["current_candles"] < coverage["patterns"]
                         or any(row["reason"].startswith("Missing ") for row in state["rows"])):
                     state["status"] = "partial"
                 scored_at = datetime.now(INDIA).isoformat()
+            state["telemetry"] = telemetry.finish()
             await checkpoint("actionables", run_times={"score": scored_at})
             phase = "final actionables"
+            from .cloud_score import record_shadow_paper_preview
+            record_shadow_paper_preview(state, settings, stamp)
             size_entries(state,settings,stamp,preview=True)
             state["actionables"] = summarize(state["rows"])
             if state["actionables"]["status"] == "partial":
@@ -313,6 +342,8 @@ async def execute_review(sessions, owner, request_id):
             score_inputs.record_inputs(state, settings, score_inputs.listing_keys(report),
                                        failure="Missing market evidence after the review stopped")
         state.update(status="failed", error=f"Review stopped during {phase}: {reason}")
+    if "score" in stages and stages == list(store.STAGES) and "telemetry" not in state:
+        state["telemetry"] = telemetry.finish()
     await checkpoint(finish=True)
 
 
