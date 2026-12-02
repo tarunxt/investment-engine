@@ -13,6 +13,7 @@ BACKEND = Path(__file__).parents[1]
 A11_REVISION = 'jobs_admission_dispatch_001'
 ARCHIVE_REVISION = 'market_evidence_archive_001'
 OUTCOME_REVISION = 'technical_outcome_labels_001'
+BOTTOM_FISHING_REVISION = 'bottom_fishing_inputs_001'
 
 def config():
     value = Config(str(BACKEND / 'alembic.ini'))
@@ -27,15 +28,18 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert [revision.revision for revision in delta] == [A11_REVISION]
     roadmap = graph.iterate_revisions(OUTCOME_REVISION, A11_REVISION)
     assert [revision.revision for revision in roadmap] == [OUTCOME_REVISION, ARCHIVE_REVISION]
+    assert graph.get_revision(BOTTOM_FISHING_REVISION).down_revision == OUTCOME_REVISION
     forward = graph.iterate_revisions(graph.get_current_head(), A11_REVISION)
-    assert OUTCOME_REVISION in {revision.revision for revision in forward}
+    assert {OUTCOME_REVISION, BOTTOM_FISHING_REVISION} <= {revision.revision for revision in forward}
 
 
 def assert_roadmap_schema(db, baseline_tables):
-    from app.models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity, TechnicalOutcomeBatch
+    from app.models import (BottomFishingIssuerInput, BottomFishingSessionInput, MarketActionWindow, MarketDailyBar,
+                            MarketInstrumentIdentity, TechnicalOutcomeBatch)
 
     inspector = inspect(db)
-    tables = [model.__table__ for model in (MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity, TechnicalOutcomeBatch)]
+    tables = [model.__table__ for model in (MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity,
+                                            TechnicalOutcomeBatch, BottomFishingSessionInput, BottomFishingIssuerInput)]
     assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables}
     for table in tables:
         assert [(col['name'], col['nullable']) for col in inspector.get_columns(table.name)] == [
@@ -56,7 +60,7 @@ def assert_roadmap_schema(db, baseline_tables):
                    or not Path('/.dockerenv').exists(), reason='Explicit disposable Docker PostgreSQL not configured')
 def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
     from alembic import command
-    from app.domains.scorecards.recovery_schema import apply as apply_technical_schema
+    from app.domains.scorecards.recovery_schema import apply as apply_recovery_schema
     url = make_url(os.environ['CREDX_AUDIT_TEST_POSTGRES_URL'])
     if url.get_backend_name() != 'postgresql' or not (url.database or '').startswith('credx_audit_test'):
         pytest.fail('Refusing non-disposable PostgreSQL migration target')
@@ -72,8 +76,8 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         # Never upgrade unrelated heads, including excluded Bullpen data repairs.
         command.upgrade(config(), 'a12_cost_session_merge_001')
         with isolated.begin() as db:
-            with pytest.raises(RuntimeError, match="outside the approved Technical upgrade path"):
-                apply_technical_schema(db, config())
+            with pytest.raises(RuntimeError, match="outside the approved contained schema upgrade path"):
+                apply_recovery_schema(db, config())
             assert db.scalar(text('SELECT version_num FROM alembic_version')) == 'a12_cost_session_merge_001'
         historical_id = uuid4()
         with isolated.begin() as db:
@@ -93,11 +97,11 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         # Idempotent targeted upgrade must preserve the ledger.
         command.upgrade(config(), A11_REVISION)
 
-        # Test only the two additive scorecard revisions in the downgrade path.
+        # Test only the reviewed additive scorecard revisions in the downgrade path.
         with isolated.begin() as db:
-            apply_technical_schema(db, config())
+            apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == OUTCOME_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BOTTOM_FISHING_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), A11_REVISION)
         with isolated.connect() as db:
@@ -107,11 +111,18 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         # The recovery release also resumes after an archive-only install.
         command.upgrade(config(), ARCHIVE_REVISION)
         with isolated.begin() as db:
-            apply_technical_schema(db, config())
-        with isolated.begin() as db:
-            apply_technical_schema(db, config())
+            apply_recovery_schema(db, config())
+        # Production already had the outcomes tables when the screener was released.
+        command.downgrade(config(), OUTCOME_REVISION)
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == OUTCOME_REVISION
+            assert 'bottom_fishing_session_inputs' not in inspect(db).get_table_names()
+            assert 'bottom_fishing_issuer_inputs' not in inspect(db).get_table_names()
+        with isolated.begin() as db:
+            apply_recovery_schema(db, config())
+        with isolated.begin() as db:
+            apply_recovery_schema(db, config())
+        with isolated.connect() as db:
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BOTTOM_FISHING_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:
