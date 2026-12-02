@@ -72,8 +72,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         # Never upgrade unrelated heads, including excluded Bullpen data repairs.
         command.upgrade(config(), 'a12_cost_session_merge_001')
         with isolated.begin() as db:
-            from alembic.util import CommandError
-            with pytest.raises(CommandError):
+            with pytest.raises(RuntimeError, match="outside the approved Technical upgrade path"):
                 apply_technical_schema(db, config())
             assert db.scalar(text('SELECT version_num FROM alembic_version')) == 'a12_cost_session_merge_001'
         historical_id = uuid4()

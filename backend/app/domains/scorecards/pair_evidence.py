@@ -22,7 +22,8 @@ def reconcile(manifest, history, prior):
     from .signals import features
     cutoff = manifest["as_of"]
     keys = [s["listing"] for s in manifest["stocks"]]
-    benchmark_key = history.get("benchmark_listing", BENCHMARK)
+    from .pair_policy import BENCHMARKS
+    benchmark_key = history.get("benchmark_listing") or BENCHMARKS.get(manifest.get("market"), BENCHMARK)
     original = prior.get("packets", {})
     packets = {}
     candle_sources = {}
@@ -188,6 +189,8 @@ def finish(result,attempt,research,revision_id):
              research["packets"], research.get("candle_sources"), research.get("catalyst_status"))}
     if attempt.data["settings"].get("shared_scorecard"):
         out["shared_method_version"] = 1
+    if policy := attempt.data["settings"].get("pair_policy"):
+        out["pair_policy"] = policy
     attempt.row.status=status
     attempt.row.summary_json={**attempt.data,"result":out}
     return out

@@ -9,7 +9,7 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 new Function("exports", compiled)(exports);
-const { activePairRecovery, pairwiseOutputSummary, pairwiseIsActive, pairwiseTableRows, parsePairwiseBudget } = exports;
+const { activePairRecovery, pairwiseOutputSummary, pairwiseIsActive, pairwiseTableRows, parsePairwiseBudget, unjudgedPairwiseRows } = exports;
 
 test("every manifest listing remains visible in India and US through incremental and final coverage", () => {
   for (const [a, b, unknown] of [["NSE:A", "BSE:B", "NSE:X"], ["NASDAQ:A", "NYSE:B", "NYSE:X"]]) {
@@ -56,4 +56,62 @@ test("the optional INR planning budget rejects invalid and rounded-down values",
   for (const invalid of ["0", "0.001", "100000.01", "-1", "1e2", "Infinity"]) {
     assert.throws(() => parsePairwiseBudget(invalid), /Pairwise planning budget/);
   }
+});
+
+test("both markets attribute eight missing-evidence comparisons once each", () => {
+  for (const [venue, otherVenue] of [["NSE", "BSE"], ["NASDAQ", "NYSE"]]) {
+    const missing = `${venue}:MISSING`;
+    const opponents = Array.from({length: 8}, (_, i) => `${otherVenue}:OPP${i}`);
+    const rows = [
+      {listing: missing, comparisons: opponents.map(opponent => ({opponent, verdict: "UNKNOWN", evidence: []}))},
+      ...opponents.map(listing => ({listing, comparisons: [{opponent: missing, verdict: "UNKNOWN", evidence: []}]})),
+    ];
+    const gaps = unjudgedPairwiseRows({rows, status: "partial", evidence_readiness: [
+      {listing: missing, ready: false, reason: "Listing identity unresolved"},
+    ]});
+    assert.equal(gaps.length, 8);
+    assert.deepEqual(new Set(gaps.map(gap => [gap["First listing"], gap["Second listing"]].find(listing => listing !== missing))), new Set(opponents));
+    assert.ok(gaps.every(gap => gap.Reason === `${missing} · Listing identity unresolved`));
+  }
+});
+
+test("pair diagnostics preserve specific failures, skip judged pairs and explain older gaps", () => {
+  const a = "NSE:A", b = "NSE:B", c = "NSE:C", d = "NSE:D", e = "NSE:E", f = "NSE:F";
+  const rows = [{listing: a, comparisons: [
+    {opponent: b, verdict: "UNKNOWN"},
+    {opponent: c, verdict: "UNKNOWN"},
+    {opponent: d, verdict: "UNKNOWN", evidence: [{result: a}, {result: d}]},
+    {opponent: e, verdict: "UNKNOWN", evidence: [{result: "UNKNOWN"}]},
+    {opponent: f, verdict: "TIE"},
+  ]}];
+  const result = {rows, status: "partial",
+    pair_diagnostics: [{pairs: [
+      {pair: [b,a], reason: "invalid_citation"}, {pair: [a,b], reason: "invalid_citation"},
+      {pair: [a,e], reason: "explicit_abstention"}, {pair: [a,f], reason: "missing_record"},
+      {pair: [a,"NOT-SCHEDULED"], reason: "missing_record"},
+    ]}],
+    batch_diagnostics: [{pairs: [[b,a]], code: "assignment_missing"}],
+  };
+  const gaps = unjudgedPairwiseRows(result);
+  assert.deepEqual(gaps.map(row => [row["Second listing"], row.Reason]), [
+    [b, "Model comparison did not cite verified evidence · Saved model batch receipt missing"],
+    [c, "Legacy gap · no pair-specific reason was saved"],
+    [d, "Model votes had no majority"],
+    [e, "Model abstained"],
+  ]);
+  assert.equal(unjudgedPairwiseRows({...result, status: "processing"})[1].Reason, "Awaiting a saved judgment");
+  assert.deepEqual(unjudgedPairwiseRows({...result, rows: [{listing: a}]}), []);
+});
+
+test("available packets with no recorded batch give an evidence-only or dispatch reason", () => {
+  const a = "NASDAQ:A", b = "NYSE:B";
+  const result = {
+    status: "unassessed", rows: [{listing: a, comparisons: [{opponent: b, verdict: "UNKNOWN"}]}],
+    pair_counts: {jobs: 0}, evidence_readiness: [a, b].map(listing => ({listing, ready: true})),
+  };
+  assert.equal(unjudgedPairwiseRows(result)[0].Reason, "No model batch was recorded for this comparison");
+  assert.equal(unjudgedPairwiseRows({...result, batch_diagnostics: [{code: "provider_unavailable"}]})[0].Reason,
+    "Selected model was unavailable");
+  assert.equal(unjudgedPairwiseRows({...result, errors: [{code: "dispatch_blocked", reason: "Estimate exceeds budget"}]})[0].Reason,
+    "Estimate exceeds budget");
 });

@@ -178,7 +178,7 @@ function PortfolioView({
   }
   const india = p.market === "india",
     cashName = india ? "Available margin" : "Wallet",
-    portfolioName = india ? "Settled holdings" : "Holdings";
+    portfolioName = india ? "Equity holdings" : "Holdings";
   const total = balanceTotal(p.balance),
     val = p.balance.portfolio?.value,
     cash = p.balance.cash?.value;
@@ -251,7 +251,7 @@ function PortfolioView({
                   <strong>{money(p.market, total)}</strong>
                   <p>
                     {india
-                      ? "Settled holdings exclude T1"
+                      ? "Equity holdings include shares awaiting settlement (T1)"
                       : "Saved US portfolio · USD"}
                   </p>
                 </div>
@@ -324,7 +324,7 @@ function PortfolioView({
                 <CaptureHistory p={p} select={select} />
                 <section className={s.card}>
                   <h3>
-                    {india ? "Largest settled holdings" : "Reconciliation"}
+                    {india ? "Largest holdings" : "Reconciliation"}
                   </h3>
                   {india ? (
                     <table>

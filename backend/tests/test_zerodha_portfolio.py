@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from app.domains.zerodha.portfolio import build_portfolio_snapshot
+from app.domains.zerodha.portfolio import build_portfolio_snapshot, kite_holdings_totals
 
 
 def test_build_portfolio_snapshot_computes_totals_and_ist_date():
@@ -89,3 +89,20 @@ def test_saved_market_value_preserves_settled_basis_with_t1_exposure():
     assert snapshot["holdings"][0]["t1_quantity"] == 2
     assert raw == {"tradingsymbol": "SYNTHETIC", "exchange": "NSE", "quantity": 10,
                    "t1_quantity": 2, "last_price": 100, "average_price": 80, "pnl": 200, "day_change": 0}
+
+
+def test_kite_totals_revalue_legacy_captures_and_reconcile_broker_cost():
+    rows = [
+        dict(quantity=0, t1_quantity=4, last_price=120, average_price=115,
+             pnl=20, close_price=121.25, market_value=0),
+        dict(quantity=12, t1_quantity=4, last_price=75, average_price=72.22,
+             pnl=44.51, day_change=0.35, market_value=900),
+    ]
+    # A T1 share that settles moves between the two quantity fields.
+    settled = [dict(rows[0], quantity=4, t1_quantity=0), rows[1]]
+    expected = dict(market_value=1680, invested_value=1615.49, day_change_value=0.60)
+    assert kite_holdings_totals(rows, 2) == expected
+    assert kite_holdings_totals(settled, 2) == expected
+    assert kite_holdings_totals(rows, 3)["market_value"] is None
+    assert kite_holdings_totals([dict(rows[0], t1_quantity=None)], 1)["market_value"] is None
+    assert kite_holdings_totals([], 0)["market_value"] == 0

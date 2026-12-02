@@ -2,6 +2,8 @@
 from alembic import command
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from alembic.script.revision import RevisionError
+from alembic.util import CommandError
 from sqlalchemy import select, text
 
 from .market_archive_models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity
@@ -45,5 +47,8 @@ def apply(connection, config):
             raise RuntimeError("Technical schema revision was not recorded")
     elif current != OUTCOMES:
         # A later compatible release can use these tables without changing its schema.
-        list(graph.iterate_revisions(current, OUTCOMES))
+        try:
+            list(graph.iterate_revisions(current, OUTCOMES))
+        except (CommandError, RevisionError) as exc:
+            raise RuntimeError("Database revision is outside the approved Technical upgrade path") from exc
     verify_tables(connection)

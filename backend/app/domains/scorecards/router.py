@@ -234,6 +234,37 @@ async def research_performance(portfolio:Portfolio, top:int=Query(5,ge=1,le=30),
     return await evaluate(db,user.id,portfolio,top,cost_bps)
 
 
+@router.get("/{portfolio}/pairwise-ranking-validation")
+async def pairwise_ranking_validation(portfolio: Portfolio, db: AsyncSession = Depends(get_async_db),
+                                      user: User = Depends(get_current_user)):
+    from .pair_trial import ranking_validation
+    return await ranking_validation(db, user.id, portfolio)
+
+
+@router.get("/{portfolio}/pairwise-design")
+async def pairwise_design(portfolio: Portfolio, db: AsyncSession = Depends(get_async_db),
+                          user: User = Depends(get_current_user)):
+    from .pair_design import saved_design
+    return await saved_design(db, user.id, portfolio)
+
+
+@router.get("/{portfolio}/finals/{final_id}/pairwise-preview")
+async def pairwise_candidate_preview(
+    portfolio: Portfolio, final_id: int,
+    method: Literal["bradley_terry", "deterministic", "selective", "without_pairwise"] = "selective",
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .pair_rollout import saved_candidate
+    return await saved_candidate(db, user.id, portfolio, final_id, method)
+
+
+@router.get("/{portfolio}/pairwise-rollout")
+async def pairwise_rollout(portfolio: Portfolio, db: AsyncSession = Depends(get_async_db),
+                           user: User = Depends(get_current_user)):
+    from .pair_rollout import saved_rollout
+    return await saved_rollout(db, user.id, portfolio)
+
+
 @router.get("/{portfolio}/pairwise-trials")
 async def pairwise_trials(portfolio:Portfolio,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     from .pair_trial import saved_trials
@@ -265,6 +296,14 @@ async def bottom_performance_report(
 ):
     from .bottom_metrics import report
     return await report(db, user.id, portfolio, scope=scope, days=days, limit=limit)
+
+
+@router.get("/{portfolio}/pairwise-metrics")
+async def pairwise_metrics(portfolio: Portfolio, limit: int = Query(60, ge=1, le=100),
+                           db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+    from .pair_metrics import saved_metrics
+
+    return await saved_metrics(db, user.id, portfolio, limit=limit)
 
 
 @router.get("/india/technical-validation")
@@ -833,8 +872,15 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     else:
         config["research"]=research
     if pair_v3:
+        from .pair_policy import freeze_policy
+
         if history is not None:
             await pair_evidence.save_history(db,rev,w.id,history)
+        inherited = parent.data["settings"].get("pair_policy") if parent else None
+        pair_policy = freeze_policy(rev.manifest, research, body.pair_mode, inherited=inherited,
+                                    historic_parent=parent is not None)
+        config["pair_policy"] = pair_policy
+        research = {**research, "pair_policy": pair_policy}
         keys=[s["listing"] for s in rev.manifest["stocks"]]
         previous=research["packets"] if parent else None
         selected,_=pair_plan.plan(keys,research,body.pair_mode,parent.result_json if parent else None,previous)
@@ -992,7 +1038,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
 def pair_batch_context(keys, pairs, research, cutoff):
     from .pair_records import compact_enabled, validation_packets
     packets = research["packets"]
-    sources = validation_packets(packets, keys, cutoff) if compact_enabled() else {
+    sources = validation_packets(packets, keys, cutoff) if compact_enabled(research) else {
         key: {"sources": {source_id: {"url": ref["url"], "as_of": ref["as_of"]}
                           for source_id, ref in packets[key]["sources"].items()}}
         for key in keys

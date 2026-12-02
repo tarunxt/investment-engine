@@ -176,7 +176,7 @@ const ZERODHA_HOLDINGS_SORT_ACCESSORS = {
   },
   quantity: {
     type: "number",
-    getValue: (holding: ZerodhaPortfolioHolding) => holding.quantity,
+    getValue: (holding: ZerodhaPortfolioHolding) => holding.kite?.quantity,
   },
   average_price: {
     type: "number",
@@ -188,7 +188,7 @@ const ZERODHA_HOLDINGS_SORT_ACCESSORS = {
   },
   market_value: {
     type: "number",
-    getValue: (holding: ZerodhaPortfolioHolding) => holding.market_value,
+    getValue: (holding: ZerodhaPortfolioHolding) => holding.kite?.market_value,
   },
   pnl: {
     type: "number",
@@ -196,7 +196,7 @@ const ZERODHA_HOLDINGS_SORT_ACCESSORS = {
   },
   day_change_value: {
     type: "number",
-    getValue: (holding: ZerodhaPortfolioHolding) => holding.day_change_value,
+    getValue: (holding: ZerodhaPortfolioHolding) => holding.kite?.day_change_value,
   },
 } satisfies Record<
   ZerodhaHoldingsSortColumn,
@@ -283,12 +283,12 @@ function SnapshotHistoryChart({
   selectedSnapshotDate: string | null;
   onSelect: (snapshotDate: string) => void;
 }) {
-  const chartData = [...history]
-    .sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date))
-    .map((snapshot) => ({
-      ...snapshot,
-      value: snapshot.holdings_market_value || 0,
-    }));
+  const chartData = history
+    .flatMap((snapshot) => {
+      const value = snapshot.kite_holdings?.market_value;
+      return value == null ? [] : [{ ...snapshot, value }];
+    })
+    .sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date));
 
   if (chartData.length === 0) {
     return null;
@@ -504,6 +504,7 @@ export function PortfolioSnapshotsPanel({
     ZERODHA_HOLDINGS_SORT_ACCESSORS,
     (holding) => `${holding.exchange}:${holding.tradingsymbol}`,
   );
+  const dayChange = selectedSnapshot.kite_holdings?.day_change_value;
   return (
     <div className="flex flex-col gap-5">
       <div className="border border-gray-200 bg-white shadow-sm">
@@ -543,9 +544,14 @@ export function PortfolioSnapshotsPanel({
         <div className="grid grid-cols-1 gap-5 px-5 py-5 xl:grid-cols-2">
           <div className="grid gap-4 sm:grid-cols-2">
             <MetricCard
-              label="Settled Holdings Value (excludes T1)"
-              value={formatCurrency(selectedSnapshot.holdings_market_value)}
+              label="Equity Holdings Value (includes T1)"
+              value={formatCurrency(selectedSnapshot.kite_holdings?.market_value)}
               icon={Wallet}
+            />
+            <MetricCard
+              label="Invested Value"
+              value={formatCurrency(selectedSnapshot.kite_holdings?.invested_value)}
+              icon={Briefcase}
             />
             <MetricCard
               label="Holdings P&L"
@@ -563,17 +569,9 @@ export function PortfolioSnapshotsPanel({
             />
             <MetricCard
               label="Day Change"
-              value={formatCurrency(selectedSnapshot.holdings_day_change_value)}
-              icon={
-                selectedSnapshot.holdings_day_change_value >= 0
-                  ? TrendingUp
-                  : TrendingDown
-              }
-              tone={
-                selectedSnapshot.holdings_day_change_value >= 0
-                  ? "positive"
-                  : "negative"
-              }
+              value={formatCurrency(dayChange)}
+              icon={dayChange == null ? Activity : dayChange >= 0 ? TrendingUp : TrendingDown}
+              tone={dayChange == null ? undefined : dayChange >= 0 ? "positive" : "negative"}
             />
             <MetricCard
               label="Net Position M2M"
@@ -632,7 +630,7 @@ export function PortfolioSnapshotsPanel({
                       className="pb-2 pr-4"
                     />
                     <SortableTableHeader
-                      label="Settled Qty"
+                      label="Qty (includes T1)"
                       activeDirection={
                         holdingsSort?.column === "quantity"
                           ? holdingsSort.direction
@@ -674,7 +672,7 @@ export function PortfolioSnapshotsPanel({
                       className="pb-2 pr-4"
                     />
                     <SortableTableHeader
-                      label="Settled Value (excludes T1)"
+                      label="Current Value"
                       activeDirection={
                         holdingsSort?.column === "market_value"
                           ? holdingsSort.direction
@@ -739,7 +737,7 @@ export function PortfolioSnapshotsPanel({
                         </span>
                       </td>
                       <td className="py-2.5 pr-4 text-gray-700">
-                        {formatCount(holding.quantity)}
+                        {formatCount(holding.kite?.quantity)}
                       </td>
                       <td className="py-2.5 pr-4 text-gray-700">
                         {formatPrice(holding.average_price)}
@@ -748,7 +746,7 @@ export function PortfolioSnapshotsPanel({
                         {formatPrice(holding.last_price)}
                       </td>
                       <td className="py-2.5 pr-4 text-gray-700">
-                        {formatCurrency(holding.market_value)}
+                        {formatCurrency(holding.kite?.market_value)}
                       </td>
                       <td
                         className={cn(
@@ -761,10 +759,10 @@ export function PortfolioSnapshotsPanel({
                       <td
                         className={cn(
                           "py-2.5 font-medium",
-                          toneClass(holding.day_change_value),
+                          toneClass(holding.kite?.day_change_value),
                         )}
                       >
-                        {formatCurrency(holding.day_change_value)}
+                        {formatCurrency(holding.kite?.day_change_value)}
                       </td>
                     </tr>
                   ))}

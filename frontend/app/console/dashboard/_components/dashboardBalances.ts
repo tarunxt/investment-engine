@@ -88,7 +88,7 @@ export function indiaBalance(overview: ZerodhaPortfolioOverviewResponse) {
   for (const row of [...overview.history, overview.latest]) {
     if (row)
       result = mergeBalances(result, {
-        portfolio: amount(row.holdings_market_value, row.captured_at),
+        portfolio: amount(row.kite_holdings?.market_value, row.captured_at),
         cash: amount(row.available_margin, row.captured_at),
         wallet: null,
       });
@@ -171,7 +171,10 @@ export function bullpenBalance(snapshot: BullpenPositionsResponse): Balance {
 }
 
 function cacheKey(userId: number, source: Source) {
-  return `investment-engine:dashboard-overview-cache:v4:user:${userId}:${source}`;
+  const prefix = source === "zerodha"
+    ? "investment-engine:dashboard-overview-cache:v5:user:"
+    : "investment-engine:dashboard-overview-cache:v4:user:";
+  return `${prefix}${userId}:${source}`;
 }
 
 export function readBalance(userId: number, source: Source): Balance {
@@ -188,6 +191,7 @@ export function readBalance(userId: number, source: Source): Balance {
         wallet: field("wallet"),
       };
     }
+    if (source === "zerodha") return emptyBalance;
     const old = JSON.parse(
       localStorage.getItem(
         `investment-engine:dashboard-overview-cache:v3:user:${userId}`,
@@ -196,16 +200,13 @@ export function readBalance(userId: number, source: Source): Balance {
     // Summary history in v3 used a combined amount as portfolio and an artificial zero for cash.
     // Only the original latest snapshot contains separately captured components.
     const key = {
-      zerodha: "zerodhaOverview",
       indmoney: "indmoneyOverview",
       bullpen: "bullpenPositions",
     }[source];
     const value = old?.version === 2 && old.entries?.[key]?.value;
     if (value) {
       if (source === "bullpen") return bullpenBalance(value);
-      return source === "zerodha"
-        ? indiaBalance({ latest: value.latest, history: [] })
-        : usBalance({ latest: value.latest, history: [] });
+      return usBalance({ latest: value.latest, history: [] });
     }
   } catch {
     /* A blocked or invalid browser cache cannot prevent a portfolio read. */

@@ -167,7 +167,7 @@ export function BrokerDistributions({
               money(market, sum(top)) + " of " + money(market, sum(items))}
           </p>
           <small>
-            {market === "us" ? "Parsed holdings" : "Settled holdings"} ·{" "}
+            {market === "us" ? "Parsed holdings" : "Equity holdings including T1"} ·{" "}
             {basis === "cost" ? "invested cost" : "market value"}
           </small>
         </div>

@@ -35,11 +35,11 @@ export function Holdings({
   const india = p.market === "india";
   const cols: Partial<Record<Column, string>> = {
     symbol: "Holding",
-    quantity: india ? "Settled qty" : "Qty",
+    quantity: "Qty",
     average: "Average",
     price: india ? "LTP" : "Market",
     cost: "Invested",
-    value: india ? "Settled value" : "Current",
+    value: "Current",
     pnl: "P&L",
     ...(india ? { day: "Day change" } : { pct: "P&L %", dayPct: "1D %" }),
     weight: "Weight",
@@ -75,7 +75,7 @@ export function Holdings({
   return (
     <section className={s.card}>
       <div className={s.tools}>
-        <h2>{india ? "Settled holdings" : "Parsed holdings"}</h2>
+        <h2>{india ? "Equity holdings" : "Parsed holdings"}</h2>
         <input
           type="search"
           aria-label="Search holdings"
@@ -86,7 +86,7 @@ export function Holdings({
       </div>
       <p>
         {rows.length} of {p.rows.length} holdings
-        {india ? " · Settled value excludes T1" : ""}
+        {india ? " · Quantities include T1 shares" : ""}
       </p>
       <div className={s.scroll}>
         <table className={s.holdings}>
@@ -160,7 +160,12 @@ export function Holdings({
                         )}
                       </>
                     ) : (
-                      fmt(r, k)
+                      <>
+                        {fmt(r, k)}
+                        {k === "quantity" && (r.pendingQuantity ?? 0) > 0 && (
+                          <small>T1: {r.pendingQuantity?.toLocaleString("en-IN")}</small>
+                        )}
+                      </>
                     )}
                   </td>
                 ))}
