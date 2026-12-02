@@ -146,7 +146,11 @@ def calculate_final(manifest, attempts, config):
             reversal_entry = (action == "Buy New" and sources == {"bottom"} and not stock.get("sources")
                               and (not is_us or "bottom" in tables))
             qualified = "Confirmed breakout" if is_us and attempts.get("bottom", {}).get("bottom_version") != 2 else "Qualified"
-            if reversal_entry and tables.get("bottom", {}).get(key, {}).get("output", {}).get("Reason") != qualified:
+            bottom = tables.get("bottom", {}).get(key, {})
+            entry_state = bottom.get("entry_state")
+            bottom_eligible = (entry_state == "qualified" if entry_state is not None
+                               else bottom.get("output", {}).get("Reason") == qualified)
+            if reversal_entry and not bottom_eligible:
                 eligibility = "Reversal entry needs a qualified support setup and breakout"
             if not complete or eligibility == "Reversal entry needs a qualified support setup and breakout":
                 action = units = None

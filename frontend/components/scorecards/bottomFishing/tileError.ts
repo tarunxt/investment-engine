@@ -54,7 +54,9 @@ export function tileError(stage: Stage, info: StageInfo, output: Output, failedJ
   if (stage !== "score" && state.screen_status !== "completed") issues.push(...screenIssues(state));
   if (stage !== "screen" && state.score_status !== "completed") {
     for (const row of state.rows ?? []) {
-      if (row.reason?.startsWith("Missing ")) issues.push(`${row.symbol} · ${row.reason}`);
+      if (["missing","unresolved","unsupported","failed"].includes(row.setup_state ?? "") || row.reason?.startsWith("Missing ")) {
+        issues.push(`${row.symbol} · ${row.reason}`);
+      }
     }
   }
   const reviewWarning = stage === "actionables";

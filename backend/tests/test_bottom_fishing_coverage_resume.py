@@ -101,7 +101,7 @@ async def test_cold_issuer_budget_goes_to_quoted_listing_and_records_provider_er
     cache.mget.return_value = [None, None]
     settings = store.Settings(screen_query="Current price > 10 AND Market Capitalization > 100").model_dump()
     report, *_ = await cloud_screen.query_matches(None, cache, 1, settings, stamp, {(stamp.date() - timedelta(days=1)).isoformat(): ""})
-    fetch.assert_awaited_once_with(None, cache, "NSE:B")
+    fetch.assert_awaited_once_with(None, cache, "NSE:B", isin=master["NSE:B"]["isin"])
     assert report["unknown"] == 2 and not report["complete"]
     assert "HTTP 503 (1)" in report["error"]
     assert cache.set.await_args.kwargs["ex"] == 300
@@ -179,7 +179,7 @@ async def test_closing_recovery_fetches_issuer_evidence_after_midnight_at_the_or
         assert partial["unknown"] == 1
         fetch.assert_not_awaited()
         full, *_ = await cloud_screen.query_matches(*args, partial, closing_publication=True)
-        fetch.assert_awaited_once_with(None, cache, "NSE:A")
+        fetch.assert_awaited_once_with(None, cache, "NSE:A", isin=isin)
         assert full["complete"] and full["rows"][0]["columns"]["Current price"] == 20
         assert full["issuer_evidence_as_of"] == after_midnight.isoformat()
 

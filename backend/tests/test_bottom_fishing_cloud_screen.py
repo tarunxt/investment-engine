@@ -31,7 +31,8 @@ async def test_cloud_scans_query_before_discovery_and_removes_old_matches(monkey
         return await cloud_screen.scan(None,AsyncMock(),1,store.Settings(screen_query="Current price > 100").model_dump(),stamp,{"2026-11-25":""})
     first = await scan()
     assert [r["symbol"] for r in first["original_results"]["rows"]] == ["FIRST"]
-    assert first["score_status"] == "completed" and first["at"] == stamp.isoformat() and first["rows"] == []
+    assert first["score_status"] == "completed" and first["at"] == stamp.isoformat()
+    assert [(row["symbol"], row["setup_state"]) for row in first["rows"]] == [("NSE:FIRST", "no_setup")]
     quotes["NSE_EQ|INE179A01014"]["price"] = 99
     quotes["NSE_EQ|INE121A01024"]["price"] = 101
     assert [r["symbol"] for r in (await scan())["original_results"]["rows"]] == ["SECOND"]
@@ -60,7 +61,8 @@ async def test_score_consumes_verified_screen_candles_and_keeps_missing_evidence
                                             settings,stamp,{},report,{})
     assert state["original_results"] is report and report["rows"][0]["proximity"] is True
     assert state["screen_status"] == "partial" and state["scored_at"]
-    assert [r["symbol"] for r in state["rows"]] == ["NSE:A"]
+    assert [r["symbol"] for r in state["rows"]] == ["NSE:A", "BSE:X"]
+    assert state["rows"][1]["reason_code"] == "unsupported_venue"
     assert [call.args[1] for call in candles.await_args_list] == ["benchmark","stock"]
     row = state["rows"][0]
     if missing_facts:

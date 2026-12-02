@@ -25,6 +25,9 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
   const [result,setResult]=useState<CardResult|null>(null);
   const [error,setError]=useState("");
   const [saved, setSaved] = useState<{sequence: number; latest: Board["latest"]}>();
+  const bottomAttempt = saved?.sequence === sequence ? saved?.latest?.bottom : board?.latest?.bottom;
+  const continuePolling = active || (bottomAttempt?.sequence === sequence &&
+    ["queued", "pending", "scheduled", "processing", "running"].includes(bottomAttempt?.status ?? ""));
   useEffect(() => {
     if (!sequence || !board) return;
     let current = true;
@@ -38,43 +41,44 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
         .finally(() => { pending = false; });
     };
     read();
-    const timer = active ? window.setInterval(read, 8000) : undefined;
+    const timer = continuePolling ? window.setInterval(read, 8000) : undefined;
     return () => { current = false; window.clearInterval(timer); };
-  }, [sequence, active, client, board, market]);
+  }, [sequence, continuePolling, client, board, market]);
   const tiles = board && !issue ? additionalBoardCards(board).map(d=>{
     const latest = board.latest?.[d.id];
     const scoped = saved?.sequence === sequence ? saved?.latest?.[d.id] : undefined;
-    const last = latest && latest.sequence === sequence && (!scoped || latest.id > scoped.id) ? latest : scoped;
+    const last = latest && (!sequence || latest.sequence === sequence) && (!scoped || latest.id > scoped.id) ? latest : scoped;
     const stageHref=(market==="india" ? libraryPath : usLibraryPath)+"/"+d.id;
-    const indiaBottom = d.id==="bottom" && market==="india";
+    const bottom = d.id==="bottom";
     const local = status[d.id];
-    const value = (local !== "queued" || active ? local : undefined) ?? last?.status ??
+    const value = (bottom ? last?.status : undefined) ?? (local !== "queued" || active ? local : undefined) ?? last?.status ??
       (active && selected(d.id) ? "queued" : undefined);
     const recorded = value?.split(" · ")[0].toLowerCase();
     const info: StageInfo = {state:recorded === "processing" || recorded === "running" ? "running"
-      : recorded === "queued" || recorded === "pending" ? "queued" : recorded === "completed" || recorded === "partial" ? "completed"
-      : value ? "failed" : "idle", runStatus:recorded, error:recorded === "queued" ? undefined : last?.error ?? value};
+      : recorded === "queued" || recorded === "pending" || recorded === "scheduled" ? "queued" : recorded === "completed" || recorded === "partial" || recorded === "unassessed" ? "completed"
+      : value ? "failed" : "idle", runStatus:recorded === "unassessed" ? "partial" : recorded, error:recorded === "queued" ? undefined : last?.error ?? value};
     const icon = <StageStatusIcon info={info} card={d.id} final={info.state === "completed" ? finalSummary : undefined}/>;
     const tile = <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
-      {indiaBottom ? <OgBottomScorecardHeader client={client} last={last ?? latest} status={icon} onStockFlow={onStockFlow}/> :
+      {bottom ? <OgBottomScorecardHeader client={client} last={last} status={icon} onStockFlow={onStockFlow} market={market}/> :
         <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>}
       {d.id === "bottom" && market === "indmoney_us" && <StrategyRiskHorizon market={market} strategy="Bottom Fishing" compact />}
       {d.id === "bottom" ? info.state !== "queued" && (last || info.error && info.state === "failed") && <dl className="mt-2 text-xs">{[
         ["Last Scan", last?.started_at ? new Date(last.started_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hour12:false}) + " IST" : "—"],
         ["LLMs Used", last ? "0" : "—"],
         ["Model coverage", "Rules-based scorecard"],
-        ["Stocks scored", last?.assessed == null ? "—" : last.assessed + " of " + last.expected],
+        ["Listings returned", last?.expected == null ? "—" : (last.returned ?? "—") + " of " + last.expected],
+        ["Listings assessed", last?.assessed == null ? "—" : last.assessed + " of " + last.expected],
         ["Duration", last?.duration_seconds == null ? "—" : new Date(last.duration_seconds*1000).toISOString().slice(11,19)],
         ["Cost incurred", last ? (market==="india" ? "₹0" : "$0") + " (model cost)" : "—"],
         ["Score Quality", last?.quality ?? "—"],
         ...(info.state === "failed" && info.error ? [["Error",info.error]] : last?.error ? [["Error",last.error]] : []),
       ].map(([label,detail])=><div key={label} className="flex justify-between gap-2"><dt>{label}</dt><dd className="text-right">{detail}</dd></div>)}</dl> : <><p>{d.summary}</p><p>{board.weights[d.id]}% weight · {value ?? "Ready for first run"}</p>
       <p>Score Quality · {last?.quality ?? "Awaiting saved scores"}</p></>}
-      {!indiaBottom && last && last.status!=="processing" && <button type="button" className="text-indigo-700 underline" onClick={async()=>{
+      {!bottom && last && last.status!=="processing" && <button type="button" className="text-indigo-700 underline" onClick={async()=>{
         if(result?.id===last.id){setResult(null);return;}
         try{setError("");setResult(await scorecardApi(client,market).result(last.id));}catch(e){setError(String(e));}
       }}>Saved output · workflow #{last.sequence}</button>}
-      {!indiaBottom && last&&result?.id===last.id&&(result.native_output ? <StageOutput stage="score" output={result.native_output}/> : result.rows.length
+      {!bottom && last&&result?.id===last.id&&(result.native_output ? <StageOutput stage="score" output={result.native_output}/> : result.rows.length
         ? <Grid rows={result.rows.map(r=>Object.keys(r.output??{}).length?r.output as Record<string,unknown>:{"Listing":r.listing,"Score /100":r.score,"Coverage":r.coverage})}/>
         : <p>{result.error ?? "No listings in this run."}</p>)}
     </article>;

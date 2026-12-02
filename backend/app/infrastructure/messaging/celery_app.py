@@ -30,7 +30,7 @@ _backend = settings.celery_result_backend or settings.redis_url
 celery = RecoveryCelery("worker", broker=_broker, backend=_backend, task_cls=RecoveryTask)
 
 celery.steps["consumer"].add(PairwiseDelivery)
-celery.conf.imports = ("app.domains.scorecards.pair_task",)
+celery.conf.imports = ("app.domains.scorecards.pair_task", "app.domains.scorecards.tasks")
 
 # Recovery of advisory verification requests lives in the consumer service,
 # rather than adding a recurring Beat task or touching financial workflows.
@@ -90,6 +90,8 @@ celery.conf.task_routes = {
     "app.domains.fx_rates.tasks.refresh_usd_inr_rate": {"queue": "beat"},
     "app.domains.dashboard.tasks.capture_daily_dashboard_portfolios": {"queue": "beat"},
     "app.domains.bottom_fishing.tasks.*": {"queue": "ai"},
+    "app.domains.scorecards.tasks.run_india_bottom_scorecard": {"queue": "ai"},
+    "app.domains.scorecards.tasks.run_us_bottom_scorecard": {"queue": "ai"},
     "app.domains.zerodha.tasks.*": {"queue": "ai"},
     "app.infrastructure.database.outbox.tasks.*": {"queue": "beat"},
 }

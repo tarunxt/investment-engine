@@ -1,6 +1,10 @@
 """US listing reversals based on completed daily market data."""
 import asyncio
 from datetime import datetime, time, timedelta
+import json
+import logging
+from math import isfinite
+import re
 from urllib.parse import quote
 
 import httpx
@@ -16,6 +20,7 @@ LOOKBACK = 20
 RULES = Discovery(lookback=LOOKBACK, formulas={**DEFAULTS, "liquidity": "Median turnover >= 1000000"})
 WEIGHTS = {"Support bounce": 20, "Floor proximity": 15, "Relative strength": 15, "Recovery": 10}
 COLUMNS = ["Listing", "Score /100", "Coverage", "Reason", *WEIGHTS, "Session", "Source"]
+log = logging.getLogger(__name__)
 METHODOLOGY = (
     "Use the 20 completed sessions before the scoring session. Median daily dollar turnover must reach $1 million. "
     "Require two touches within 10% of the range floor at least five sessions apart, a rebound spanning at least "
@@ -89,13 +94,15 @@ def recent(session, cutoff):
     return False
 
 
-def row(listing, state, reason, score=None, points=None, evidence=None):
+def row(listing, state, reason, score=None, points=None, evidence=None, *, reason_code=None, shared=False):
     coverage = "Unassessed" if state == "missing" else "Complete"
-    output = {"Listing": listing, "Score /100": score, "Coverage": coverage, "Reason": reason, **(points or {})}
-    if evidence:
-        output.update(Session=evidence["session"], Source=SOURCE)
+    factors = {key: (points or {}).get(key) for key in (SHARED_WEIGHTS if shared else WEIGHTS)}
+    output = {"Listing": listing, "Score /100": score, "Coverage": coverage, "Reason": reason, **factors,
+              "Session": (evidence or {}).get("session"),
+              "Source": (evidence or {}).get("listing_source") or (SOURCE if evidence and not shared else None)}
     return {"listing": listing, "score": score, "coverage": coverage, "setup_state": state,
-            "output": output, "points": points or {}, **({"evidence": evidence} if evidence else {})}
+            "reason_code": reason_code or state, "output": output, "points": points or {},
+            **({"evidence": evidence} if evidence else {})}
 
 
 def score_listing(listing, sessions, candles, benchmark):
@@ -106,6 +113,7 @@ def score_listing(listing, sessions, candles, benchmark):
     previous, close = candles[prior]["close"], candles[latest]["close"]
     evidence = {
         "session": latest.isoformat(), "lookback_start": sessions[0].isoformat(),
+        "as_of": candles[latest]["as_of"],
         "listing_source": candles[latest]["url"], "benchmark_source": benchmark[latest]["url"],
         "previous_close": previous, "score_close": close,
     }
@@ -132,27 +140,37 @@ def score_listing(listing, sessions, candles, benchmark):
 
 
 async def evaluate(stocks, cutoff):
+    from .us_market import sessions as session_window
+
     listings = [stock["listing"] for stock in stocks]
     if not listings:
         return [], None
+    schedule = session_window(cutoff, LOOKBACK + 1)
+    closes = {datetime.fromisoformat(at).date(): datetime.fromisoformat(at) for at in schedule.values()}
+    sessions = list(closes)
     async with httpx.AsyncClient(timeout=5, follow_redirects=False, headers={"User-Agent": "Mozilla/5.0"}) as client:
-        benchmark = await history(client, BENCHMARK, cutoff)
-        sessions = sorted(benchmark)[-(LOOKBACK + 1):]
-        if len(sessions) != LOOKBACK + 1 or not all(benchmark[day] for day in sessions) or not recent(sessions[-1], cutoff):
-            return [row(key, "missing", "Missing recent verified SPY daily candles") for key in listings], None
+        benchmark = await history(client, BENCHMARK, cutoff, sessions, closes=closes)
+        if len(sessions) != LOOKBACK + 1 or not all(benchmark.get(day) for day in sessions):
+            return [row(key, "missing", "Missing recent verified SPY daily candles",
+                        reason_code="benchmark_unavailable") for key in listings], None
 
         gate = asyncio.Semaphore(6)
 
         async def score(key):
-            async with gate:
-                candles = benchmark if key == BENCHMARK else await history(client, key, cutoff, sessions)
-                return score_listing(key, sessions, candles, benchmark)
+            try:
+                async with gate:
+                    candles = benchmark if key == BENCHMARK else await history(client, key, cutoff, sessions, closes=closes)
+                    return score_listing(key, sessions, candles, benchmark)
+            except Exception:
+                log.exception("US legacy Bottom Fishing evidence failed for listing %s", key)
+                return row(key, "missing", "US daily evidence could not be evaluated", reason_code="market_evidence_error")
 
         jobs = {key: asyncio.create_task(score(key)) for key in listings}
         try:
             await asyncio.wait(jobs.values(), timeout=140)
-            rows = [job.result() if job.done() else row(key, "missing", "US daily candle fetch timed out")
-                    for key, job in jobs.items()]
+            rows = [jobs[key].result() if jobs[key].done() and not jobs[key].cancelled()
+                    else row(key, "missing", "US daily candle fetch timed out", reason_code="market_evidence_timeout")
+                    for key in listings]
         finally:
             for job in jobs.values():
                 if not job.done():
@@ -170,39 +188,135 @@ SHARED_METHODOLOGY = (
 
 def shared_score(listing, schedule, candles, benchmark, facts=None, *, weights=None):
     days = list(schedule)
+    weights = SHARED_WEIGHTS if weights is None else weights
     if len(days) != LOOKBACK + 1 or not all(candles.get(day) for day in days):
-        return row(listing, "missing", "Missing verified US daily candles in the SPY-aligned window")
+        return row(listing, "missing", "Missing verified US daily candles in the SPY-aligned window",
+                   evidence={"session": days[-1] if days else None,
+                             "missing_sessions": [day for day in days if not candles.get(day)]},
+                   reason_code="market_history_unavailable", shared=True)
     prior, latest = days[-2:]
     lookback = [candles[day] for day in days[:-1]]
     previous, close = candles[prior]["close"], candles[latest]["close"]
     evidence = {"session": latest, "listing_source": candles[latest]["url"], "score_close": close,
+                "as_of": candles[latest].get("as_of") or latest,
+                "listing_feed": candles[latest].get("feed"), "listing_basis": candles[latest].get("basis"),
                 "previous_close": previous, "financials": facts or {}}
     tick = .0001 if previous < 1 else .01
     _, pattern = daily_pattern(lookback, tick, None, True, RULES)
     if not pattern or not at_close(pattern, previous):
-        return row(listing, "no_setup", "No qualifying US support setup", evidence=evidence)
+        return row(listing, "no_setup", "No qualifying US support setup", evidence=evidence,
+                   reason_code="no_qualifying_setup", shared=True)
     if close < pattern["low"]:
-        return row(listing, "no_setup", "Closed below support", evidence=evidence)
+        return row(listing, "no_setup", "Closed below support", evidence=evidence,
+                   reason_code="support_broken", shared=True)
     width = pattern["width"]
     setup = {**pattern, "tick": tick, "discovery": previous, "previous": previous,
              "stop": pattern["low"]-.1*width, "target": pattern["high"]-.1*width}
-    relative = benchmark[latest]["close"] / benchmark[prior]["close"] - 1 if all(d in benchmark for d in days[-2:]) else None
-    scored = score_setup(setup, close, previous, relative, facts, weights or SHARED_WEIGHTS, benchmark_name="SPY")
+    missing_benchmark, relative = [], None
+    if weights["strength"]:
+        closes = {day: (benchmark.get(day) or {}).get("close") for day in (prior, latest)}
+        missing_benchmark = [day for day, value in closes.items()
+                             if type(value) not in (int, float) or not isfinite(value) or value <= 0]
+        if not missing_benchmark:
+            relative = closes[latest] / closes[prior] - 1
+    scored = score_setup(setup, close, previous, relative, facts, weights, benchmark_name="SPY")
+    evidence.update({key: scored[key] for key in ("risk", "rr", "max_buy", "stop", "target") if key in scored})
     return row(listing, "scored" if "score" in scored else "missing", scored["reason"],
                scored.get("score"), scored.get("points"), {**evidence, "support": pattern["low"],
-               "breakout": pattern["breakout"], "benchmark_source": (benchmark.get(latest) or {}).get("url")})
+               "range_high": pattern["high"], "touches": pattern["touches"],
+               "breakout": pattern["breakout"], "benchmark_source": (benchmark.get(latest) or {}).get("url"),
+               "benchmark_missing_sessions": missing_benchmark},
+               reason_code="benchmark_unavailable" if missing_benchmark else scored.get("reason_code"), shared=True)
 
 
-async def evaluate_shared(stocks, cutoff, *, owner=None):
+def expected_issuer_ids(stocks):
+    result = {}
+    for stock in stocks:
+        identity = stock.get("identity")
+        if not isinstance(identity, str) or not identity.startswith("us:"):
+            continue
+        try:
+            security_id, _, _ = json.loads(identity[3:])
+        except (ValueError, TypeError):
+            continue
+        match = re.fullmatch(r"SEC:(\d{1,10}):.+", security_id) if isinstance(security_id, str) else None
+        if match:
+            result[stock["listing"]] = int(match[1])
+    return result
+
+
+async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial_evidence_version=1,
+                          financial_shadow=False, previous=None):
     from . import us_market
-    from .financials_us import bottom_facts
+    from .financials_us import BOTTOM_FINANCIAL_EVIDENCE_VERSION, bottom_facts
+    from app.domains.bottom_fishing.strategy import FINANCIAL_FACTORS
 
     keys = [stock["listing"] for stock in stocks]
-    schedule, history = await us_market.histories([*keys, BENCHMARK], cutoff, LOOKBACK + 1, owner=owner)
-    benchmark = history[BENCHMARK]
-    initial = [shared_score(key, schedule, history[key], benchmark) for key in keys]
-    eligible = [r["listing"] for r in initial if r["setup_state"] == "missing" and r.get("points")]
-    sources = await us_market.issuer_packets(eligible, cutoff, facts=True) if eligible else {}
-    rows = [shared_score(key, schedule, history[key], benchmark, bottom_facts(sources.get(key, {}), cutoff))
-            if key in sources else before for key, before in zip(keys, initial)]
+    if not keys:
+        return [], None
+    weights = SHARED_WEIGHTS if weights is None else weights
+    history_options = {"previous": previous} if previous is not None else {}
+    identities = {stock["listing"]: stock["identity"] for stock in stocks if stock.get("identity")}
+    if identities:
+        history_options["bottom_identities"] = identities
+    history_keys = [*keys, BENCHMARK] if weights["strength"] and BENCHMARK not in keys else keys
+    schedule, history = await us_market.histories(history_keys, cutoff, LOOKBACK + 1, owner=owner, **history_options)
+    benchmark = history.get(BENCHMARK, {})
+
+    def score(key, issuer=None, *, evidence_version=financial_evidence_version):
+        facts = None
+        if issuer is not None:
+            facts = bottom_facts(issuer, cutoff, evidence_version=evidence_version)
+            if issuer.get("issue"):
+                facts["error"] = issuer["issue"]
+        return shared_score(key, schedule, history.get(key, {}), benchmark, facts, weights=weights)
+
+    initial = []
+    for key in keys:
+        try:
+            initial.append(score(key))
+        except Exception:
+            log.exception("US Bottom Fishing market evidence failed for listing %s", key)
+            initial.append(row(key, "missing", "US daily evidence could not be evaluated",
+                               reason_code="market_evidence_error", shared=True))
+
+    needs_financials = any(weights[key] > 0 for key in FINANCIAL_FACTORS)
+    eligible = [r["listing"] for r in initial if needs_financials and r["setup_state"] == "missing" and r.get("points")]
+    issuer_ids = expected_issuer_ids(stocks)
+    issuer_options = {"expected_ciks": {key: issuer_ids[key] for key in eligible if key in issuer_ids}} if issuer_ids else {}
+    sources = {}
+    if eligible:
+        try:
+            sources = await us_market.issuer_packets(eligible, cutoff, facts=True, **issuer_options)
+        except Exception:
+            log.exception("US Bottom Fishing issuer source unavailable")
+    rows = []
+    eligible = set(eligible)
+    for before in initial:
+        key = before["listing"]
+        if key in eligible:
+            issuer = sources.get(key) or {"issue": "SEC company facts unavailable"}
+            try:
+                observed = score(key, issuer)
+            except Exception:
+                log.exception("US Bottom Fishing financial evidence failed for listing %s", key)
+                before["evidence"]["financials"] = {"error": "SEC company facts could not be evaluated"}
+            else:
+                if financial_shadow and financial_evidence_version != BOTTOM_FINANCIAL_EVIDENCE_VERSION:
+                    try:
+                        trial = score(key, issuer, evidence_version=BOTTOM_FINANCIAL_EVIDENCE_VERSION)
+                        financials = trial["evidence"]["financials"]
+                        observed["evidence"]["financial_shadow"] = {
+                            "version": BOTTOM_FINANCIAL_EVIDENCE_VERSION, "score": trial["score"],
+                            "reason_code": trial["reason_code"], "reason": trial["output"]["Reason"],
+                            "accessions": financials.get("accessions", {}), "stale_factors": financials.get("stale_factors", []),
+                        }
+                    except Exception:
+                        log.exception("US Bottom Fishing financial shadow failed for listing %s", key)
+                        observed["evidence"]["financial_shadow"] = {
+                            "version": BOTTOM_FINANCIAL_EVIDENCE_VERSION, "reason_code": "shadow_evidence_error",
+                        }
+                rows.append(observed)
+                continue
+        rows.append(before)
     return rows, next(reversed(schedule.values()), None)

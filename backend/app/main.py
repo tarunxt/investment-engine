@@ -153,11 +153,19 @@ async def lifespan(app: FastAPI):
     from app.domains.scorecards.screener_runs import serve as serve_screeners
     app.state.screener_wake = asyncio.Event()
     screener_worker = asyncio.create_task(serve_screeners(AsyncSessionLocal, app.state.screener_wake))
+    from app.domains.scorecards.us_bfs import serve as serve_us_bfs
+    app.state.us_bfs_wake = asyncio.Event()
+    us_bfs_worker = asyncio.create_task(serve_us_bfs(AsyncSessionLocal, app.state.us_bfs_wake))
     paper_scheduler = asyncio.create_task(serve_bottom_fishing(AsyncSessionLocal))
     technical_worker=asyncio.create_task(serve_technical_evidence(AsyncSessionLocal))
+    from app.domains.scorecards.bottom_work import serve as serve_bottom_scorecards
+    bottom_worker = asyncio.create_task(serve_bottom_scorecards(AsyncSessionLocal))
     try:
         yield
     finally:
+        us_bfs_worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await us_bfs_worker
         screener_worker.cancel()
         with suppress(asyncio.CancelledError):
             await screener_worker
@@ -170,6 +178,9 @@ async def lifespan(app: FastAPI):
         paper_scheduler.cancel()
         with suppress(asyncio.CancelledError):
             await paper_scheduler
+        bottom_worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await bottom_worker
         technical_worker.cancel()
         with suppress(asyncio.CancelledError):
             await technical_worker
@@ -364,6 +375,8 @@ app.include_router(us_screener_router)
 app.include_router(scorecards_router)
 from app.domains.bottom_fishing.store import router as bottom_fishing_router
 app.include_router(bottom_fishing_router)
+from app.domains.scorecards.us_bfs import router as us_bfs_router
+app.include_router(us_bfs_router)
 app.include_router(runs_router)
 app.include_router(runs_ws_router)
 app.include_router(trading_bots_router)

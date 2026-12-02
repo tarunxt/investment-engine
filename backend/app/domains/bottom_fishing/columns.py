@@ -171,7 +171,7 @@ async def enrich(client, cache, guard, instruments, settings, stamp, calendar, r
         async with issuer_gate:
             try:
                 identity="BSE:"+row["exchange_token"] if row["exchange"]=="BSE" else key
-                fields,_=await issuer(client,cache,identity)
+                fields,_=await issuer(client,cache,identity,isin=row.get("isin"))
                 values={canonical[k.casefold()]:v for k,v in fields.get("display",{}).items()
                         if k.casefold() in canonical and k!="Current price"}
             except (httpx.HTTPError, ValueError, IndexError, KeyError):

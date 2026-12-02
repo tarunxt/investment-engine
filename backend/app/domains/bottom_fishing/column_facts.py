@@ -7,23 +7,35 @@ from statistics import mean
 
 def number(value):
     try:
-        n = float(str(value).strip().replace(",", "").removesuffix("%"))
+        text = str(value).strip().replace(",", "").replace("−", "-").removesuffix("%")
+        if text.startswith("(") and text.endswith(")"):
+            text = "-" + text[1:-1]
+        n = float(text)
         return n if math.isfinite(n) else None
     except (TypeError, ValueError):
         return None
 
 
-def sheet(root, section):
+def sheet(root, section, *, strict=False):
     tables = root.xpath('//section[@id=$section]//table[thead and tbody]', section=section)
     if not tables:
         return {}
     table = tables[0]
-    headers = [x.text_content().strip() for x in table.xpath('./thead/tr[last()]/th')][1:]
+    headers = [" ".join(x.text_content().split()) for x in table.xpath('./thead/tr[last()]/th')][1:]
+    if strict and len(set(headers)) != len(headers):
+        raise ValueError(f"Ambiguous reporting columns in {section}")
     fields = {}
+    ambiguous = set()
     for tr in table.xpath('./tbody/tr'):
         cells = tr.xpath('./td')
         if cells:
             name = " ".join(cells[0].text_content().replace("+", "").split())
+            if strict and (name in fields or len(cells) != len(headers) + 1
+                           or any(c.get("colspan", "1") != "1" for c in cells)):
+                ambiguous.add(name)
+            if name in ambiguous:
+                fields.pop(name, None)
+                continue
             fields[name] = dict(zip(headers, (number(c.text_content()) for c in cells[1:])))
     return fields
 

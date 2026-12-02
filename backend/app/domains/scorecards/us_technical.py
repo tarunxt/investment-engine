@@ -41,33 +41,44 @@ async def alpaca_history(client, owner, listings, cutoff, closes):
             "adjustment": "split", "asof": last.isoformat(), "start": first.isoformat(),
             "end": (last + timedelta(days=1)).isoformat(), "limit": 1000,
         }
+        observed, duplicates, tokens = {}, set(), set()
         try:
-            response = await client.get(ALPACA_BARS, params=params, headers=headers)
-            response.raise_for_status()
-            payload = response.json()
-            if payload.get("next_page_token"):
-                return {}
-            result = {}
-            for vendor, candles in payload["bars"].items():
-                if vendor not in vendors:
-                    continue
-                dated = {}
-                for candle in candles:
-                    stamp = datetime.fromisoformat(candle["t"])
-                    if stamp.tzinfo is None:
-                        continue
-                    day = stamp.astimezone(NEW_YORK).date()
-                    if day not in closes:
-                        continue
-                    if day in dated:
-                        dated = {}
+            # The caller's fallback has its own deadline. Finish here first so
+            # a slow later page cannot discard earlier verified observations.
+            async with asyncio.timeout(7):
+                for _ in range(4):
+                    response = await client.get(ALPACA_BARS, params=params, headers=headers)
+                    response.raise_for_status()
+                    payload = response.json()
+                    if not isinstance(payload.get("bars"), dict):
                         break
-                    dated[day] = bar(day, NEW_YORK, [candle.get(k) for k in "ohlcv"], ALPACA_BARS, cutoff,
-                                     close_at=closes[day].isoformat())
-                result[symbols[vendor]] = dated
-            return result
-        except LOOKUP_ERRORS:
-            return {}
+                    for vendor, candles in payload["bars"].items():
+                        if vendor not in vendors or not isinstance(candles, list):
+                            continue
+                        dated = observed.setdefault(vendor, {})
+                        for candle in candles:
+                            try:
+                                stamp = datetime.fromisoformat(candle["t"])
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                            if stamp.utcoffset() is None:
+                                continue
+                            day = stamp.astimezone(NEW_YORK).date()
+                            if day not in closes:
+                                continue
+                            if day in dated:
+                                duplicates.add(vendor)
+                                break
+                            dated[day] = bar(day, NEW_YORK, [candle.get(k) for k in "ohlcv"], ALPACA_BARS, cutoff,
+                                             close_at=closes[day].isoformat())
+                    token = payload.get("next_page_token")
+                    if not isinstance(token, str) or not token or token in tokens:
+                        break
+                    tokens.add(token)
+                    params = {**params, "page_token": token}
+        except (TimeoutError, *LOOKUP_ERRORS):
+            pass
+        return {symbols[vendor]: dates for vendor, dates in observed.items() if vendor not in duplicates}
 
     vendors = sorted(symbols)
     size = min(40, max(1, 1000 // len(closes)))

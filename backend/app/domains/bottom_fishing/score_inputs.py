@@ -1,5 +1,18 @@
 """Resolve the inputs for the Bottom Fishing scorecard without changing its Stage 2 output."""
 from app.domains.scorecards.universe import digest
+from .discovery import passed, undecided
+
+
+MISSING_REASONS = {
+    "identity_mismatch": "Missing verified evidence for the frozen instrument identity",
+    "unverified_identity": "Missing verified instrument identity",
+    "missing_corporate_actions": "Missing verified corporate-action history",
+    "missing_daily_history": "Missing verified daily price history",
+}
+
+
+def listing_keys(report):
+    return {f"{row.get('exchange', 'NSE')}:{row['symbol']}" for row in report.get("rows", []) if row.get("symbol")}
 
 
 async def plan(db, owner, settings):
@@ -12,7 +25,7 @@ async def plan(db, owner, settings):
     current = "bottom" not in prefs and (bool(version) or "bottom" in settings.get("inputs", ["bottom"]))
     if current and not prefs and len(choices) == 1 and "bottom" in settings.get("inputs", ["bottom"]):
         return None
-    sources = {}
+    sources, identities = {}, {}
     for source, ids in choices.items():
         for run_id in ids:
             for row in outputs[source].get(run_id, {}).get("rows", []):
@@ -20,7 +33,11 @@ async def plan(db, owner, settings):
                 refs = sources.setdefault(key, [])
                 if source not in refs:
                     refs.append(source)
-    return dict(current=current, runs=choices, sources=sources, fingerprint=digest([current, choices]))
+                if row.get("isin"):
+                    identities.setdefault(key, set()).add(row["isin"])
+    return dict(current=current, runs=choices, sources=sources,
+                identities={key: sorted(values) for key, values in identities.items()},
+                fingerprint=digest([current, choices]))
 
 
 def apply_candidates(settings, native, levels):
@@ -34,16 +51,42 @@ def apply_candidates(settings, native, levels):
     return {key: value for key,value in levels.items() if key in allowed}
 
 
-def record_inputs(state, settings, native):
+def record_inputs(state, settings, native, *, observations=None, minimum=5, failure=None):
     plan = settings.get("score_inputs")
-    if plan is None:
-        return
-    candidates = set(plan["sources"]) | (native if plan["current"] else set())
-    state["scorecard_inputs"] = dict(current_bottom=plan["current"], runs=plan["runs"],
-        candidate_count=len(candidates), evaluated_count=len(state["rows"]), fingerprint=plan["fingerprint"])
-    for row in state["rows"]:
-        key = row["symbol"]
-        row["sources"] = list(dict.fromkeys((["bottom"] if plan["current"] and key in native else []) + plan["sources"].get(key, [])))
+    current = plan["current"] if plan is not None else "bottom" in settings.get("inputs", [])
+    selected = plan["sources"] if plan is not None else {}
+    candidates = set(selected) | (set(native) if current else set())
+    existing = {row["symbol"]: row for row in state["rows"]}
+    rows = []
+    ordered = [key for key in existing if key in candidates] + sorted(candidates - existing.keys())
+    for key in ordered:
+        row = existing.get(key)
+        if row is None:
+            evidence = (observations or {}).get(key, {})
+            if not key.startswith("NSE:"):
+                outcome, code, reason = "unsupported", "unsupported_venue", "Bottom Fishing support analysis requires a verified NSE listing"
+            elif failure:
+                outcome, code, reason = "missing", "evidence_acquisition_failed", failure
+            elif evidence.get("evidence_reason") in MISSING_REASONS:
+                code = evidence["evidence_reason"]
+                outcome, reason = "missing", MISSING_REASONS[code]
+            elif (evidence.get("identity_matches") is not False and "low" in evidence
+                  and not passed(evidence, minimum) and not undecided(evidence, minimum)):
+                outcome, code, reason = "no_setup", "no_qualifying_setup", "No qualifying support setup"
+            else:
+                outcome, code, reason = "missing", "missing_support_evidence", "Missing verified support evidence"
+            row = dict(symbol=key, score=None, reason=reason, reason_code=code, setup_state=outcome)
+        elif row.get("setup_state") is None:
+            row["setup_state"] = ("scored" if row.get("score") is not None else
+                                  "no_setup" if row.get("reason") == "Support broken" else "missing")
+        row["sources"] = list(dict.fromkeys((["bottom"] if current and key in native else []) + selected.get(key, [])))
+        rows.append(row)
+    state["rows"] = rows
+    counts = {name: sum(row["setup_state"] == name for row in rows)
+              for name in ("scored", "no_setup", "missing", "unsupported")}
+    state["scorecard_inputs"] = dict(current_bottom=current, runs=plan["runs"] if plan is not None else {},
+        candidate_count=len(candidates), evaluated_count=counts["scored"] + counts["no_setup"],
+        fingerprint=plan["fingerprint"] if plan is not None else None, **counts)
 
 
 def scoring_settings(settings):

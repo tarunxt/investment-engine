@@ -419,7 +419,7 @@ export default function PortfolioDistributions({
                     scope={scope}
                     family={f}
                     dashboardBreakdown
-                    controls={f === "action" && scope !== "combined" && portfolioStrategies[scope].length > 1 && (
+                    controls={f === "action" && scope === "india" && portfolioStrategies[scope].length > 1 && (
                       <select className={s.control} aria-label={marketNames[scope] + " action strategy"}
                         value={strategies[scope]} onChange={e => setStrategies({...strategies, [scope]: e.target.value as PortfolioStrategy})}>
                         {portfolioStrategies[scope].map(id => <option key={id} value={id}>{portfolioStrategyNames[id]}</option>)}

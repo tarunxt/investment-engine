@@ -105,7 +105,7 @@ function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market
       {!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) && <div id="inputs"><ScorecardInputs strategy="og" card={method.id}/></div>}
       <section className="space-y-6 rounded-xl border bg-white p-5">
         <div id={us ? "inputs" : undefined}><h2 className="mb-2 font-semibold">Inputs</h2>{board.custom.find(c=>c.id===method.id)?.sources.map(s=><p key={s} className="text-sm">{sourceLabels[s]}</p>)}<p className="whitespace-pre-wrap">{method.inputs}</p></div>
-        <div><h2 className="mb-2 font-semibold">{us && method.id==="bottom" ? "Scoring rules" : "Prompt"}</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
+        <div><h2 className="mb-2 font-semibold">{method.id==="bottom" ? "Scoring rules" : "Prompt"}</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
         <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><SortableDataTable className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></SortableDataTable></div></div>
         {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
       </section></>}

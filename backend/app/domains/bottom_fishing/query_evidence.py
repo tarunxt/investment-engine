@@ -152,7 +152,7 @@ async def apply_screen(client,cache,guard,settings,stamp,calendar,levels,series,
         async with gate:
             if latest or fields-{"price","day_return","macd","previous_macd"}:
                 try:
-                    published,_ = await issuer(client,cache,k)
+                    published,_ = await issuer(client,cache,k,isin=setup.get("isin"))
                     values.update(published)
                 except (httpx.HTTPError,ValueError,KeyError,IndexError):
                     pass

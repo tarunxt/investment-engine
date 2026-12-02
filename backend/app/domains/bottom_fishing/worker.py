@@ -124,7 +124,8 @@ async def collect_evidence(client, cache, guard, stamp, levels, state, coverage)
             eligible = k in state["setups"] or (s and bars and at_close(s,bars[-1]["close"]))
             if eligible:
                 try:
-                    facts = await market.facts(client,cache,k)
+                    instrument_isin = master[k].partition("|")[2]
+                    facts = await market.facts(client,cache,k,isin=instrument_isin or None)
                 except (httpx.HTTPError, KeyError, ValueError, IndexError):
                     pass
             return k,bars,facts
