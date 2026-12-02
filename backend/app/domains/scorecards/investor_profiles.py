@@ -83,7 +83,7 @@ def assess(card, score, row, status, factors):
     return score, 0, "Usable evidence fraction unavailable"
 
 
-def adjusted_score(weights, scores, coverage, data, factors, *, redistribute_missing=False):
+def adjusted_score(weights, scores, coverage, data, factors, *, redistribute_missing=False, pairwise_replay=None):
     assigned = dict(weights)
     core_weight = sum(weights.get(k, 0) for k in CORE)
     no_setup = data.get("bottom", {}).get("setup_state") == "no_setup" and scores.get("bottom") is None
@@ -98,7 +98,10 @@ def adjusted_score(weights, scores, coverage, data, factors, *, redistribute_mis
             assigned = {k: (weight * 100 / total if k in usable else 0) for k, weight in assigned.items()}
     details = {}
     for k, weight in assigned.items():
-        used, fraction, reason = assess(k, scores[k], data[k], coverage[k], factors)
+        if k == "pairwise" and pairwise_replay is not None:
+            used, fraction, reason = pairwise_replay
+        else:
+            used, fraction, reason = assess(k, scores[k], data[k], coverage[k], factors)
         if k == "bottom" and no_setup:
             reason = "Not applicable · no reversal setup"
         effective = weight * fraction

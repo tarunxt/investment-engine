@@ -48,7 +48,7 @@ def annotate_technical_result(output):
     return output
 
 
-def score_listing(key, market, tables, attempts, config):
+def score_listing(key, market, tables, attempts, config, *, pairwise_replay=None):
     shared_us_output = market == "us" and any(a.get("shared_method_version") == 1 for a in attempts.values())
     scores,contributions,coverage={}, {}, {}
     for card in config["weights"]:
@@ -84,7 +84,8 @@ def score_listing(key, market, tables, attempts, config):
     profile_details = {}
     if config.get("formula_version") == profiles.VERSION:
         data = {k: tables.get(k, {}).get(key, {}) for k in scores}
-        final, available, details = profiles.adjusted_score(config["weights"], scores, coverage, data, config["factors"], redistribute_missing=shared_us_output)
+        final, available, details = profiles.adjusted_score(config["weights"], scores, coverage, data, config["factors"],
+            redistribute_missing=shared_us_output, pairwise_replay=pairwise_replay)
         contributions = {k: d["points"] if d["effective"] else None for k, d in details.items()}
         complete = all(config["weights"].get(k, 0) > 0 and coverage.get(k) == "Complete"
                        and (k != "rebalance" or data[k].get("coverage") == "Complete") and details[k]["evidence"] == 1 for k in profiles.CORE)
@@ -113,14 +114,15 @@ def redistributed_card_weights(weights, available):
     return {**dict.fromkeys(weights, 0), **adjusted}
 
 
-def calculate_final(manifest, attempts, config):
+def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
     if config.get("redistribute_unavailable"):
         config = {**config, "weights": available_card_weights(config, attempts)}
     tables={card:{r["listing"]:r for r in output["rows"]} for card,output in attempts.items()}
     rows=[]
     for stock in manifest["stocks"]:
         key=stock["listing"]
-        scored, complete = score_listing(key, manifest.get("market"), tables, attempts, config)
+        replay = pairwise_replay.get(key) if pairwise_replay is not None else None
+        scored, complete = score_listing(key, manifest.get("market"), tables, attempts, config, pairwise_replay=replay)
         final = scored["final"]
         signed=6*final/100-3 if final is not None else None
         position=stock["settled"]

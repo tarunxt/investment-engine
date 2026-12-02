@@ -1,5 +1,6 @@
 """Bind Pairwise job receipts to frozen assignments and project usable work."""
 from collections import defaultdict
+from datetime import datetime, timezone
 
 from app.domains.jobs.output_sources import scorecard_batch_for_job
 from app.domains.runs.models import Run
@@ -14,6 +15,41 @@ TERMINAL = frozenset({"partial", "completed", "failed", "cancelled"})
 
 def batch_id(keys, pairs):
     return digest([keys, pairs])
+
+
+def _retry_rescued(result, parent):
+    if parent is None or "attempted_pairs" not in parent or "batch_diagnostics" not in parent:
+        return None
+
+    def receipt_edges(data):
+        unresolved_receipts = {tuple(sorted(pair)) for issue in data["batch_diagnostics"] for pair in issue.get("pairs", [])}
+        return {tuple(sorted(pair)) for pair in data["attempted_pairs"]} - unresolved_receipts
+
+    def judged(rows):
+        return {(row["listing"], item["opponent"]) for row in rows for item in row["comparisons"]
+                if row["listing"] < item["opponent"] and item["verdict"] != "UNKNOWN"}
+
+    return len(receipt_edges(result) & receipt_edges(parent) & (judged(result["rows"]) - judged(parent["rows"])))
+
+
+def _runtime(attempt, result, *, preview=False, terminal=False, parent=None):
+    previous = attempt.data.get("preview")
+    recorded = dict(result.get("runtime_evidence", (previous or {}).get("runtime_evidence", {})))
+    observed = datetime.now(timezone.utc).isoformat()
+    if preview and previous is None:
+        recorded.setdefault("preview_at", observed)
+    counts = result["pair_counts"]
+    if counts["judged"] and not (previous or {}).get("pair_counts", {}).get("judged"):
+        recorded.setdefault("scored_at", observed)
+    if terminal:
+        recorded.setdefault("terminal_at", observed)
+    if "attempted_pairs" in result and not preview:
+        attempted = {tuple(sorted(pair)) for pair in result["attempted_pairs"]}
+        votes = pair_plan.saved_votes(result["rows"])
+        recorded["abstained"] = sum(bool(records) and all(vote["result"] == "UNKNOWN" for vote in records.values())
+                                     for edge, records in votes.items() if edge in attempted)
+        recorded["retry_rescued"] = _retry_rescued(result, parent)
+    result["runtime_evidence"] = recorded
 
 
 def observations(jobs, settings):
@@ -83,11 +119,13 @@ async def snapshot(db, attempt, revision, packets, parent, previous, jobs):
                 0, (max(j.updated_at for j, *_ in terminal) - min(j.created_at for j, *_ in terminal)).total_seconds(),
             )
     result["completed"] = len(terminal)
+    _runtime(attempt, result, terminal=not processing, parent=parent.result_json if parent else None)
     return result, processing
 
 
 def save_preview(attempt, result, packets, revision_id):
     original = attempt.data
+    _runtime(attempt, result, preview=True)
     out = pair_evidence.finish(result, attempt, packets, revision_id)
     out.update(status="processing", completed=result.get("completed", 0))
     attempt.row.status = "processing"
