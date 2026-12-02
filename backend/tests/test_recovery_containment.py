@@ -6,7 +6,7 @@ from celery import Celery, Task
 from kombu.transport.redis import PrefixedStrictRedis
 
 from app.core.recovery import (
-    ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
+    ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
     DISTRIBUTION_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
     RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
     require_indmoney_analysis,
@@ -367,11 +367,46 @@ def test_transport_prefix_keeps_legacy_reservations_outside_recovery(recovery):
         assert prefixed[1] not in legacy
     assert app.backend.get_key_for_task("fixture").startswith(TRANSPORT_PREFIX.encode())
     assert app.conf.task_create_missing_queues is False
-    assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
+    assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
                                          PAPER_TASK, DISTRIBUTION_TASK}
     assert "app.domains.scorecards.tasks" in app.conf.imports
     assert app.conf.beat_schedule == {}
     assert app.conf.worker_enable_remote_control is False
+
+
+def test_threat_work_publication_and_consumption_use_recovery_queue(recovery, monkeypatch):
+    from app.domains.scorecards.tasks import process_threat_work
+
+    assert process_threat_work.name == THREATS_TASK
+    app = RecoveryCelery("threats-test", broker="redis://localhost:6379/0",
+                         backend="redis://localhost:6379/0", task_cls=RecoveryTask)
+    configure_recovery_queue(app)
+    published = []
+
+    def send(self, name, **options):
+        published.append((name, options))
+        return SimpleNamespace(id="fixture-threat-task")
+
+    monkeypatch.setattr(Celery, "send_task", send)
+
+    @app.task(name=THREATS_TASK, shared=False)
+    def task(attempt_id):
+        return attempt_id
+
+    task.apply_async(args=[123], queue="ai", exchange="beat", routing_key="auto_live")
+    task.before_start("fixture-threat-task", [123], {})
+    assert task(123) == 123
+    name, options = published[0]
+    assert name == THREATS_TASK and list(options["args"]) == [123]
+    assert all(options[key] == ANALYSIS_QUEUE for key in ("queue", "exchange", "routing_key"))
+
+    for denied in ("app.domains.scorecards.tasks.relay_threat_work",
+                   "app.domains.scorecards.tasks.refresh_threat_archive",
+                   THREATS_TASK + ".extra",
+                   "app.domains.polymarket_auto_live.tasks.execute_auto_live_order_intent"):
+        with pytest.raises(RecoveryBlocked):
+            app.send_task(denied)
+    assert len(published) == 1
 
 
 def test_recovery_rejects_brokers_without_key_isolation(recovery):

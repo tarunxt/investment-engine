@@ -16,10 +16,12 @@ from test_threats_evidence_coverage import CUTOFF, batch
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("recovery_mode", ["0", "1"])
 @pytest.mark.parametrize(("portfolio", "market", "venue"), [
     ("india", "india", "NSE"), ("indmoney_us", "us", "NASDAQ"),
 ])
-async def test_threats_persists_manifest_and_recovers_exact_gaps(audit_db, monkeypatch, portfolio, market, venue):
+async def test_threats_persists_manifest_and_recovers_exact_gaps(audit_db, monkeypatch, portfolio, market, venue, recovery_mode):
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", recovery_mode)
     monkeypatch.setenv("CREDX_THREATS_PROTOCOL_V1", "india,indmoney_us")
     broker = Mock()
     monkeypatch.setattr(tasks.process_threat_work, "apply_async", broker)

@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.core.recovery import require_equity_analysis
 from app.domains.auth.models import User
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_sources import SOURCE_CONTEXT_KIND
@@ -145,6 +146,7 @@ async def admit(db, user, portfolio, revision, body):
 
 def due(now):
     return (storage.of_kind("attempt"), storage.Stage.status == "processing",
+            storage.Stage.summary_json["card"].as_string() == "threats",
             storage.Stage.summary_json["threat_work"]["next_at"].as_integer() <= now)
 
 
@@ -346,6 +348,7 @@ async def advance(db, attempt_id):
     attempt = storage.Document(row)
     work = attempt.data["threat_work"]
     owner, portfolio = work["owner"], work["portfolio"]
+    require_equity_analysis(portfolio)
     revision = await storage.lookup(db, owner, portfolio, "revision", attempt.data["revision_id"], card="threats")
     if not revision:
         raise RuntimeError("Threats revision is unavailable")
