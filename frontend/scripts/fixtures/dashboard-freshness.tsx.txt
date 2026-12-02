@@ -35,6 +35,7 @@ window.savedPrefs={};
 window.readDashboard=async url=>{
   if(url.endsWith("/preferences"))return window.savedPrefs;
   if(url.includes("market-reviews"))return [];
+  if(url.endsWith("/scorecards/india/latest-final") || url.endsWith("/scorecards/indmoney_us/latest-final"))return null;
   if(url.includes("/distributions/")){
     const market=url.split("/").pop();
     return {market,snapshot:1,complete:true,at:stamp,cash_at:stamp,cash:0,evidence_state:"ready",rows:[{listing:"TEST:X",symbol:"X",cost:10,value:20,facts:{industry:"Banks"}}]};
