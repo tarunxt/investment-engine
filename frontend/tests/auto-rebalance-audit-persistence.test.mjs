@@ -27,6 +27,8 @@ const boardExports = {};
 new Function("exports","require",compile(readFileSync(new URL("../lib/scorecardBoard.ts", import.meta.url),"utf8")))(boardExports,()=>({}));
 const preflightExports = {};
 new Function("exports", compile(readFileSync(new URL("../lib/rebalancePreflight.ts", import.meta.url), "utf8")))(preflightExports);
+const pairwiseExports = {};
+new Function("exports", compile(readFileSync(new URL("../lib/pairwisePresentation.ts", import.meta.url), "utf8")))(pairwiseExports);
 const priceExports = {};
 new Function("exports", compile(readFileSync(new URL("../lib/technicalPriceEvidence.ts", import.meta.url), "utf8")))(priceExports);
 const rebalanceSource = readFileSync(new URL("../lib/rebalance.ts", import.meta.url), "utf8");
@@ -143,7 +145,7 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     },
   };
   const bindings = {
-    pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", scoreSupportedFactors: false,
+    pairPlanningBudget: {}, runSpendLimit: {}, ...pairwiseExports, scoreSupportedFactors: false,
     indiaBoard, usBoard:{version:0,enabled:cards,custom:[],catalog:[],weights:{rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}},
     usBoardIssue:"", reloadUsBoard:()=>{}, boardIssue:"", reloadBoard:()=>{}, screenLibrary:{assigned:{og:["swing",...extraScreens]}},screenLibraryIssue:"",
     usScreenLibrary:{assigned:{og:["swing"]}}, usScreenLibraryIssue:"", reloadUsScreeners:()=>{},
@@ -440,7 +442,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       activeAutoRebalanceMetadata: {}, preflightPortfolios: {}, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolios: {}, workflowExecution:{current:{zerodha:{}}}, states: { zerodha: workflowStates },
       hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(), activeExecution: value => ["queued", "running", "processing"].includes(value),
       technicalRecoveryActive: false, pairRecoveryActive: false, pairRecovery: undefined,
-      pairSchedule: "balanced", pairPlanningBudget: "", runSpendLimit: "", RunSpendLimitNotice: () => null, scoreSupportedFactors: true,
+      pairPlanningBudget: {}, runSpendLimit: {}, RunSpendLimitNotice: () => null, scoreSupportedFactors: true,
       analysisOnlyRuns: { zerodha: false }, AnalysisOnlyRunControl: () => createElement("input", { "aria-label": "Analysis only", type: "checkbox" }),
       specificMode: { zerodha: false }, selectedStages: { zerodha: new Set() },
       shouldShowQuotaLlmSwitchWarning: () => false, Link: "a", History: "span", Loader2: "span", Play: "span", Button: "button",
@@ -720,7 +722,8 @@ test("a terminal US Technical recovery still polls for the newly saved evidence"
   let loaded=0;
   let cleanup;
   const bindings={
-    states:{zerodha:{technical:{},pairwise:{}},indmoneyUs:{technical:{published:{technical_recovery:{state:"scheduled"}}}}},
+    states:{zerodha:{technical:{},pairwise:{}},indmoneyUs:{technical:{published:{technical_recovery:{state:"scheduled"}}},pairwise:{}}},
+    activePairRecovery:pairwiseExports.activePairRecovery,
     latestIndiaWorkflow:{status:"completed"},latestUsWorkflow:{status:"completed"},surface:{market:"indmoneyUs"},
     activeExecution:status=>status==="running",
     useEffect:fn=>{cleanup=fn();},

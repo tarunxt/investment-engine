@@ -19,6 +19,7 @@ export interface IndiaWorkflowCheckpoint {
   swingPrompt: string;
   analysisOnly: boolean;
   budget?: WorkflowSpendLimit;
+  pairPlanningBudget?: number;
   syncBaseline?: string | null;
   snapshot?: { captured_at: string; holdings_count: number; id?: number };
   swingRunId?: number;

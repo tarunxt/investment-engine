@@ -120,13 +120,6 @@ class AutoRebalanceRunReservationRequest(BaseModel):
     max_cost_inr: Decimal | None = Field(default=None, ge=0, le=100_000, decimal_places=2)
     budget_parent_sequence: int | None = Field(default=None, strict=True, gt=0)
 
-    @model_validator(mode="after")
-    def validate_zerodha_cap(self):
-        if self.portfolio != "india" and (self.max_cost_inr is not None or self.budget_parent_sequence is not None):
-            raise ValueError("Whole-run spending limits apply to Zerodha workflows only")
-        return self
-
-
     side_effect_policy: RunSideEffectPolicy | None = None
     portfolio: str
 

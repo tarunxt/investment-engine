@@ -55,6 +55,7 @@ _DISABLE_TOOL_MARKER = "[STAGE2_SHARED_EVIDENCE_ONLY]"
 _REBALANCE_MAX_COMPLETION_TOKENS = 8192
 # DeepSeek counts generated reasoning against the same cap as final output.
 _REBALANCE_MAX_THINKING_TOKENS = 2 * _REBALANCE_MAX_COMPLETION_TOKENS
+_PAIR_LINES_MARKER = "[PAIR_RECORDS_V3]"
 
 
 def _looks_like_tool_trace(text: str) -> bool:
@@ -102,6 +103,9 @@ def _requires_json_output(prompt: str) -> bool:
 
 
 def _determine_output_kind(prompt: str) -> str:
+    # This card validates independent JSON lines and salvages valid subsets itself.
+    if _PAIR_LINES_MARKER in (prompt or "")[:180]:
+        return "plain"
     if _requires_json_output(prompt):
         return "json"
     if _requires_markdown_table_output(prompt):
@@ -363,6 +367,7 @@ class DeepSeekProvider(BaseAIProvider):
             )
         # SYSTEM_MESSAGE["content"] = _SYSTEM_MESSAGE["content"].replace("{{current_date}}", current_date).replace("{{model}}", model)
         output_kind = _determine_output_kind(prompt)
+        pair_lines = _PAIR_LINES_MARKER in (prompt or "")[:180]
 
         messages: list[dict] = [
             SYSTEM_MESSAGE,
@@ -405,7 +410,7 @@ class DeepSeekProvider(BaseAIProvider):
             message = choices[0].message
             tool_calls = getattr(message, "tool_calls", None)
 
-            if not tool_calls:
+            if pair_lines or not tool_calls:
                 content = getattr(message, "content", "") or ""
                 break
 
@@ -472,7 +477,7 @@ class DeepSeekProvider(BaseAIProvider):
 
         # If tool loop did not produce final content, force a final assistant turn
         # without tools so we don't silently return empty output.
-        if not content:
+        if not content and not pair_lines:
             # DeepSeek can occasionally return HTTP 200 with an empty choice/content,
             # especially after a tool round. Treat that as a transient provider
             # response and make bounded no-tool recovery attempts before handing the
@@ -625,7 +630,7 @@ class DeepSeekProvider(BaseAIProvider):
                     cleaned = (
                         getattr(rewrite_choices[0].message, "content", "") or ""
                     ).strip()
-        elif _looks_like_tool_trace(cleaned):
+        elif not pair_lines and _looks_like_tool_trace(cleaned):
             rewrite_response = metered_call(
                 self.client.chat.completions.create, provider=self.provider_name, meter_model=model,
                 phase="format_repair", tariff_rates=tariff_rates(model),

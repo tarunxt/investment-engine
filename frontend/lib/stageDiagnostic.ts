@@ -80,8 +80,11 @@ export function stageDiagnostic(info: StageInfo, outcome: Outcome): Cause | null
   if (published?.technical_counts) return cause("evidence", "◷", "Price history incomplete");
   if (published?.pair_counts) {
     const p = published.pair_counts;
+    if (!p.expected) return cause("neutral", "ⓘ", "No assigned opponents");
     if (p.one_missing || p.both_missing) return cause("evidence", "◷", "Pair evidence missing");
-    return cause("validation", "◐", p.errors ? "Verdicts rejected" : "Awaiting judgments");
+    if (p.judged >= p.expected) return null;
+    const active = published.preview || Boolean(recovery && recovery.next_at > 0);
+    return cause("validation", "◐", active ? "Awaiting judgments" : p.errors ? "Verdicts rejected" : "Unresolved judgments");
   }
   if ((info.failedLlms ?? 0) > 0) return cause("validation", "◐", `${info.failedLlms} model ${info.failedLlms === 1 ? "job" : "jobs"} failed`);
   if ((info.partialLlms ?? 0) > 0) return cause("validation", "◐", `${info.partialLlms} partial model ${info.partialLlms === 1 ? "response" : "responses"}`);

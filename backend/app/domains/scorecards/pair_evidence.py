@@ -1,5 +1,6 @@
 """Recover the dated market inputs while keeping original attempts and finals immutable."""
 from datetime import datetime
+from math import isfinite
 from sqlalchemy import select
 
 from . import storage
@@ -90,6 +91,7 @@ def reconcile(manifest, history, prior):
             candle_sources[key] = "Previously verified" if ready(packet) else "Still missing"
 
     return {"version":2,"pair_protocol":3,"packets":packets,"candle_sources":candle_sources,
+            "catalyst_status": prior.get("catalyst_status", {}),
             "listings":{k:[*normalized[k],*(r for r in prior.get("listings",{}).get(k,[])
                          if r.get("kind")!="daily_bar")] if ready(packets[k]) and normalized[k]
                          else prior.get("listings",{}).get(k,[]) for k in keys},
@@ -138,7 +140,8 @@ async def repair(db, original, owner, username, *, requested=None, portfolio="in
     await db.commit()
     if portfolio != "india":
         refreshed = await news(manifest, missing or keys)
-        prior = {**refreshed, "listings": {**prior.get("listings", {}), **refreshed["listings"]}, "packets": prior_packets}
+        prior = {**refreshed, "listings": {**prior.get("listings", {}), **refreshed["listings"]}, "packets": prior_packets,
+                 "catalyst_status": {**prior.get("catalyst_status", {}), **refreshed.get("catalyst_status", {})}}
     updated=previous
     if missing or benchmark_missing:
         action_only = {k for k in missing if previous and
@@ -147,11 +150,14 @@ async def repair(db, original, owner, username, *, requested=None, portfolio="in
         updated=await collect(manifest,username,{**(previous or {}), "prior_bars":seed},missing,pair_repair=True,action_only=action_only)
     research=reconcile(manifest,updated,prior) if updated else initial
     signature=digest(research["packets"])
-    identity=f"pairwise/evidence/{source_id}/{signature}"
+    diagnostics = digest(research.get("catalyst_status", {}))
+    identity=f"pairwise/evidence/{source_id}/{signature}/{diagnostics}"
     rev=await storage.lookup(db,owner,portfolio,"revision",rev_id,lock=True,card="pairwise")
     if updated:
         await save_history(db,rev,wf,updated)
-    if old.get("pair_protocol")==3 and digest(prior_packets)==signature and prior.get("candle_sources")==research.get("candle_sources"):
+    if (old.get("pair_protocol") == 3 and digest(prior_packets) == signature
+            and prior.get("candle_sources") == research.get("candle_sources")
+            and prior.get("catalyst_status") == research.get("catalyst_status")):
         await db.commit()
         return old
     existing=await storage.by_key(db,"attempt",identity,revision_id=rev_id)
@@ -173,12 +179,13 @@ async def repair(db, original, owner, username, *, requested=None, portfolio="in
 def finish(result,attempt,research,revision_id):
     counts=result["pair_counts"]
     scored=sum(r["score"] is not None for r in result["rows"])
-    status="completed" if counts["expected"] and counts["judged"]==counts["expected"] and not counts["errors"] else "partial" if scored else "unassessed"
+    status="completed" if counts["judged"] == counts["expected"] else "partial" if scored else "unassessed"
     out={**result,"id":attempt.id,"revision_id":revision_id,"card":"pairwise","status":status,
          "scored":scored,"jobs":counts["jobs"],"completed":counts["jobs"],"source_hashes":result.get("source_hashes",{}),
          "retry_after":max((v.get("retry_after") or 0 for v in research.get("provider_status",{}).values()),default=0),
          "as_of":research.get("as_of"),"observed_at":research.get("observed_at"),
-         "research_notices":research.get("notices",[]),"evidence_readiness":evidence_detail(research["packets"],research.get("candle_sources"))}
+         "research_notices":research.get("notices",[]),"evidence_readiness":evidence_detail(
+             research["packets"], research.get("candle_sources"), research.get("catalyst_status"))}
     if attempt.data["settings"].get("shared_scorecard"):
         out["shared_method_version"] = 1
     attempt.row.status=status
@@ -195,10 +202,17 @@ async def news(manifest, keys=None):
     stocks=manifest["stocks"]
     if manifest.get("market") == "us":
         from .us_market import issuer_packets
-        issuers = await issuer_packets(keys if keys is not None else [s["listing"] for s in stocks], cutoff, documents=True)
+        requested = keys if keys is not None else [s["listing"] for s in stocks]
+        issuers = await issuer_packets(requested, cutoff, documents=True)
+        statuses = {}
+        for key in requested:
+            issuer = issuers.get(key, {})
+            statuses[key] = issuer.get("catalyst_status") or ("verified" if issuer.get("documents") else "unknown")
+        unavailable = sum(status not in ("verified", "no_recent_filings") for status in statuses.values())
         return {"listings": {key: [{**doc, "kind":"filing_excerpt", "text":doc["excerpt"]}
                                    for doc in issuer.get("documents", [])] for key, issuer in issuers.items()
-                             if issuer.get("documents")}, "notices": []}
+                             if issuer.get("documents")}, "catalyst_status": statuses,
+                "notices": [f"SEC catalyst evidence incomplete for {unavailable} listings"] if unavailable else []}
     observations={s["listing"]:[] for s in stocks}
     async with httpx.AsyncClient(timeout=4.5) as client:
         async def fetch(venue,url):
@@ -213,7 +227,7 @@ async def news(manifest, keys=None):
     return {"listings":observations,"notices":[n for n in notices if n]}
 
 
-async def check_budget(prompts,target,budget):
+async def _cost_estimates(prompts, target):
     from fastapi import HTTPException
     from app.domains.ai_providers.deepseek import DeepSeekProvider
     from app.domains.ai_providers.openai import OpenAIProvider
@@ -224,7 +238,27 @@ async def check_budget(prompts,target,budget):
     fx=await load_persisted_usd_inr_rate()
     if not provider or not fx.value:
         raise HTTPException(422,"Pairwise cost estimate unavailable for this model or INR conversion")
-    estimated=sum(provider.estimate_prompt_cost_usd(target.model,p) for p in prompts)*fx.value
+    rate = float(fx.value)
+    estimates = [provider.estimate_prompt_cost_usd(target.model, prompt) * rate for prompt in prompts]
+    if any(not isfinite(estimate) or estimate <= 0 for estimate in estimates):
+        raise HTTPException(422, "Pairwise cost estimate unavailable for this model")
+    return estimates
+
+
+async def fit_budget(prompts, target, budget):
+    estimated, count = 0, 0
+    for cost in await _cost_estimates(prompts, target):
+        if estimated + cost > budget:
+            break
+        estimated += cost
+        count += 1
+    return count, estimated
+
+
+async def check_budget(prompts, target, budget):
+    from fastapi import HTTPException
+
+    estimated = sum(await _cost_estimates(prompts, target))
     if estimated>budget:
         raise HTTPException(422,f"Estimated INR {estimated:.2f} for {len(prompts)} model calls exceeds the INR {budget:.2f} planning budget")
     return estimated
