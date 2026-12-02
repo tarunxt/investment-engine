@@ -17,6 +17,18 @@ class AIProviderResponse:
     web_search_used: bool = False
     web_search_queries: list[str] = field(default_factory=list)
     web_sources: list[str] = field(default_factory=list)
+    finish_reason: str | None = None
+    provider_model: str | None = None
+    request_id: str | None = None
+
+
+def is_rebalance_records_prompt(prompt: str) -> bool:
+    """Identify the structured scorecard protocol at the start of a prompt."""
+    first_line, _, remaining = (prompt or "").partition("\n")
+    return bool(
+        re.fullmatch(r"\[INDEPENDENT_SCORECARD:(india|us):rebalance:\d+\]", first_line)
+        and remaining.startswith("[REBALANCE_RECORDS_V2]\n[STAGE2_SHARED_EVIDENCE_ONLY]\n")
+    )
 
 
 ProviderExecutionPhase = Literal[

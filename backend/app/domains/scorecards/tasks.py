@@ -79,7 +79,7 @@ def recover_pair_history(self,owner,output_id):
 
 
 @celery.task(soft_time_limit=200,time_limit=220,acks_late=True)
-def warm_rebalance_sources(owner, revision_id):
+def warm_rebalance_sources(owner, revision_id, portfolio="india"):
     """Start the public-data backfill at Stage 2. This task creates no model jobs."""
     async def run():
         from app.infrastructure.database.session import AsyncSessionLocal, async_engine
@@ -88,7 +88,7 @@ def warm_rebalance_sources(owner, revision_id):
         from .rebalance_readiness import prepare
         try:
             async with AsyncSessionLocal() as db:
-                rev=await storage.lookup(db,owner,"india","revision",revision_id,card="rebalance")
+                rev=await storage.lookup(db,owner,portfolio,"revision",revision_id,card="rebalance")
                 if rev:
                     username=await db.scalar(select(User.username).where(User.id==owner))
                     packet=await prepare(db,rev,owner,username)
@@ -96,6 +96,40 @@ def warm_rebalance_sources(owner, revision_id):
         finally:
             await async_engine.dispose()
     return asyncio.run(run())
+
+
+@celery.task(bind=True, max_retries=2, soft_time_limit=40, time_limit=55, acks_late=True)
+def publish_rebalance_result(self, owner, portfolio, sequence, run_id, revision_id):
+    """Project the terminal run from paid checkpoints even if its UI is closed."""
+    from app.infrastructure.database.session import AsyncSessionLocal, async_engine
+    from app.domains.auth.models import User
+    from . import rebalance_progress, storage
+    from .router import attempt_result
+
+    async def run():
+        try:
+            async with AsyncSessionLocal() as db:
+                stage = storage.Stage
+                match = (await db.execute(select(stage.id, stage.workflow_id).join(storage.Workflow).where(
+                    stage.run_id == run_id, storage.of_kind("attempt", revision_id),
+                    stage.summary_json["card"].as_string() == "rebalance", storage.Workflow.user_id == owner,
+                    storage.Workflow.portfolio == portfolio, storage.Workflow.sequence == sequence,
+                ))).one_or_none()
+                user = await db.get(User, owner) if match else None
+                if user is None:
+                    return
+                result = await attempt_result(portfolio, match.id, db, user)
+                if result["status"] != "processing":
+                    await rebalance_progress.reconcile_pending_final(db, user, portfolio, match.workflow_id, revision_id)
+                    await db.commit()
+        finally:
+            await async_engine.dispose()
+
+    try:
+        return asyncio.run(run())
+    except Exception as exc:
+        log.exception("Rebalance projection failed for run %s", run_id)
+        raise self.retry(exc=exc, countdown=15 * (self.request.retries + 1))
 
 
 async def _refresh_threat_archive(*, filings=False):

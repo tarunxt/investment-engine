@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     anthropic_api_key: Optional[str] = None
     deepseek_api_key: Optional[str] = None
     deepseek_api_base: Optional[str] = None  # e.g., "https://api.deepseek.com/v1"
+    rebalance_deepseek_non_thinking: bool = Field(
+        default=False, validation_alias="CREDX_REBALANCE_DEEPSEEK_NON_THINKING",
+    )
 
     # Verified all-inclusive contractual INR bounds for capped dispatches.
     zerodha_run_charge_ceilings: dict[str, dict] = Field(default_factory=dict)

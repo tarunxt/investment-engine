@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timedelta
 import json
+import logging
 import re
 from urllib.parse import quote
 
@@ -20,6 +21,28 @@ BENCHMARK = "NYSEARCA:SPY"
 AGENT = "Cred-X Market Research (https://cred-x.in)"
 ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, etree.LxmlError, RedisError)
 FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
+logger = logging.getLogger(__name__)
+
+
+async def source_results(tasks, timeout):
+    if not tasks:
+        return {}
+    try:
+        await asyncio.wait(tasks.values(), timeout=timeout)
+    finally:
+        for task in tasks.values():
+            if not task.done():
+                task.cancel()
+        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    observations = {}
+    for key, result in zip(tasks, results):
+        if isinstance(result, asyncio.CancelledError):
+            continue
+        if isinstance(result, Exception):
+            logger.warning("US market evidence unavailable for %s", key, exc_info=result)
+        else:
+            observations[key] = result
+    return observations
 
 
 def sessions(cutoff, count):
@@ -152,15 +175,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None):
             return max((archived, fresh), key=lambda rows: (last in rows, len(rows)))
 
         tasks = {key: asyncio.create_task(load(key)) for key in keys}
-        if tasks:
-            try:
-                await asyncio.wait(tasks.values(), timeout=38)
-            finally:
-                for task in tasks.values():
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks.values(), return_exceptions=True)
-        observed = {key: task.result() if not task.cancelled() else {} for key, task in tasks.items()}
+        available = await source_results(tasks, timeout=38)
+        observed = {key: available.get(key, {}) for key in keys}
         pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
         if owner is not None and pending and schedule:
             from .us_technical import alpaca_history
@@ -253,13 +269,5 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
                     return result
 
             tasks = {cik: asyncio.create_task(load(cik)) for cik in set(keys.values()) if cik}
-            if tasks:
-                try:
-                    await asyncio.wait(tasks.values(), timeout=35)
-                finally:
-                    for task in tasks.values():
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*tasks.values(), return_exceptions=True)
-            return {key: tasks[cik].result() if cik and not tasks[cik].cancelled() else {}
-                    for key, cik in keys.items()}
+            available = await source_results(tasks, timeout=35)
+            return {key: available.get(cik, {}) for key, cik in keys.items()}

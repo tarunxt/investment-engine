@@ -104,6 +104,7 @@ async def bse_filings(client, code, isin, cutoff):
 
 
 async def issuer_results(client, cache, isin, nse, bse, cutoff):
+    from .filing_archive import lookup
     from .rebalance_evidence import filings
     key = f"rebalance:filings:v2:{isin or nse}:{cutoff.date()}"
     docs, reasons = [], []
@@ -120,10 +121,16 @@ async def issuer_results(client, cache, isin, nse, bse, cutoff):
                 docs=recent(json.loads(saved),cutoff)
         except (RedisError,ValueError):
             pass
+    archived = await lookup(cache, isin, cutoff)
+    docs.extend(archived)
+    # A fresh authoritative archive record can serve the initial scorer directly.
+    # Older archived filings remain available while live discovery looks for updates.
+    fresh_archive = any(cutoff - timedelta(hours=6) <= datetime.fromisoformat(doc["as_of"])
+                        for doc in archived)
     for source, identifier, fetch in (("NSE",nse,lambda:filings(client,nse,cutoff)),
                                        ("BSE",bse,lambda:bse_filings(client,bse,isin,cutoff))):
         docs=period_documents(docs)
-        if (source=="BSE" or (cache and saved)) and any(comparable(d["facts"]) for d in docs):
+        if (source=="BSE" or saved or fresh_archive) and any(comparable(d["facts"]) for d in docs):
             break
         if not identifier:
             reasons.append(source+" issuer identifier unavailable")
@@ -139,8 +146,6 @@ async def issuer_results(client, cache, isin, nse, bse, cutoff):
             reasons.append(source+" filing request timed out")
         except (ValueError,TypeError,KeyError,ElementTree.ParseError,httpx.HTTPError,OSError) as exc:
             reasons.append(f"{source} filing unavailable ({type(exc).__name__})")
-    from .filing_archive import lookup
-    docs.extend(await lookup(cache, isin, cutoff))
     docs=sorted({d["url"]:d for d in recent(docs,cutoff)}.values(),key=lambda d:(comparable(d["facts"]),d["as_of"]),reverse=True)[:3]
     docs=period_documents(docs)
     if docs and cache:

@@ -19,7 +19,8 @@ import { formatDuration } from "@/components/shared/WorkflowStageTile";
 import { StageDurationBreakdownDialog } from "./StageDurationBreakdownDialog";
 import { useRebalanceCostQuote } from "@/hooks/useRebalanceCostQuote";
 import { formatApiTimestamp, formatCompactStageTime } from "@/lib/datetime";
-import { cards, scorecardApi, type CardKey } from "@/lib/independentScorecards";
+import { cards, scorecardApi, type CardKey, type CardResult } from "@/lib/independentScorecards";
+import { isScorecardRunning } from "@/lib/rebalancePresentation";
 import {
   cardNames,
   inputRevision,
@@ -69,27 +70,32 @@ const elapsed = (start?: string | null, end?: string | null) =>
   start && end ? (formatDuration(start, end) ?? "—") : "—";
 
 // Each result belongs to its exact request, including during rapid navigation and retries.
-function useRead<T>(read: () => Promise<T>, enabled = true) {
+function useRead<T>(read: () => Promise<T>, enabled = true, pollWhile?: (value:T)=>boolean) {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState<{ read: typeof read; version: number; value?: T; error?: string }>();
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    void Promise.resolve()
-      .then(read)
-      .then(
-        (value) => {
-          if (active) setResult({ read, version, value });
-        },
-        (error) => {
-          if (active)
-            setResult({ read, version, error: error instanceof Error ? error.message : String(error) });
-        },
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastValue: T | undefined;
+    async function poll() {
+      try {
+        const value = await read();
+        if (!active) return;
+        lastValue = value;
+        setResult({ read, version, value });
+      } catch (error) {
+        if (!active) return;
+        setResult({ read, version, value: lastValue, error: error instanceof Error ? error.message : String(error) });
+      }
+      if (lastValue !== undefined && pollWhile?.(lastValue)) timer = setTimeout(poll, 5000);
+    }
+    void poll();
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [read, enabled, version]);
+  }, [read, enabled, version, pollWhile]);
   const current = enabled && result?.read === read && result.version === version ? result : undefined;
   return {
     data: current?.value,
@@ -98,6 +104,7 @@ function useRead<T>(read: () => Promise<T>, enabled = true) {
     retry: () => setVersion((n) => n + 1),
   };
 }
+const pollRebalanceResult = (result: CardResult) => isScorecardRunning(result.status);
 function Feedback({ query }: { query: { loading: boolean; error?: string; retry: () => void } }) {
   if (query.loading)
     return (
@@ -301,7 +308,8 @@ function Evidence({
   const attempt=matching.find(a=>a.id===published?.output_id)??matching[0];
   const attemptId = attempt?.id;
   const readResult = useCallback(() => api.result(attemptId!), [api, attemptId, refresh]);
-  const scores = useRead(readResult, !!attempt && (tab === "flow" || tab === "output"));
+  const scores = useRead(readResult, !!attempt && (tab === "flow" || tab === "output"),
+    card === "rebalance" ? pollRebalanceResult : undefined);
   const readOutput = useCallback(() => client.getRun(runId!), [client, runId, refresh]);
   const output = useRead(readOutput, !!runId && tab === "output");
   const watchingRecovery=card==="technical" && ["scheduled","recovering"].includes(published?.technical_recovery?.state??(scores.data?.recovery && "state" in scores.data.recovery ? scores.data.recovery.state : ""));
@@ -311,6 +319,7 @@ function Evidence({
     return ()=>window.clearInterval(timer);
   },[watchingRecovery,sequence,attemptId]);
   const threatTarget=scores.data?.threat_target ?? jobs[0];
+  const savedRebalance = card === "rebalance" && Boolean(scores.data?.rebalance_audit || scores.data?.rebalance_version === 2);
   const sharedUsThreats = card==="threats" && market!=="zerodha" && scores.data?.threat_version===2;
   if (!history.data) return <Feedback query={history} />;
   if (!stage) return <p className={panel}>This workflow has no recorded {cardNames[card]} scorecard.</p>;
@@ -490,7 +499,7 @@ function Evidence({
         <section className="min-w-0 space-y-3">
           {card==="pairwise" && <><Feedback query={scores}/>{scores.data && <PairwiseStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks}/>}</>}
           <Feedback query={output} />
-          {output.data && !sharedUsThreats && card!=="technical" && renderOutput(output.data, card)}
+          {output.data && !sharedUsThreats && !savedRebalance && card!=="technical" && renderOutput(output.data, card)}
           {!run && (
             <>
               {jobsTable(jobs)}
@@ -510,12 +519,12 @@ function Evidence({
           )}
           {card==="pairwise" && scores.data && <PairwiseCoverage result={scores.data}/>}
           {attempt && card!=="pairwise" && (
-            <details className={panel} open={card==="technical"||market==="zerodha"||sharedUsThreats?true:undefined}>
+            <details className={panel} open={savedRebalance||card==="technical"||market==="zerodha"||sharedUsThreats?true:undefined}>
               <summary className="cursor-pointer font-semibold">
-                Saved stock scores · Output #{attempt.id}
+                {scores.data && isScorecardRunning(scores.data.status) ? "Stock scores in progress" : "Saved stock scores"} · Output #{attempt.id}
               </summary>
               <Feedback query={scores} />
-              {scores.data?.rebalance_audit && card==="rebalance" ? <RebalanceStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" ? (
+              {savedRebalance && scores.data ? <RebalanceStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" ? (
                 <TechnicalStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} />
               ) : scores.data && card==="threats" && (market==="zerodha" || sharedUsThreats) ? (
                 <ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} onRetry={revision && threatTarget ? async id=>{
@@ -536,6 +545,7 @@ function Evidence({
               )}
             </details>
           )}
+          {savedRebalance && output.data && <details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
           {sharedUsThreats && output.data && <details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
           {card==="technical"&&market==="zerodha"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={api.technicalExecutions}/>}
           {card==="technical"&&output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}

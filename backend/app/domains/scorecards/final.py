@@ -44,7 +44,7 @@ def score_listing(key, market, tables, attempts, config):
             score,divisor=weighted(terms,factors)
             if divisor < sum(factors.values()):
                 status="Partial"
-            elif card=="rebalance" and divisor and factors and not (market == "us" and attempts.get(card, {}).get("rebalance_version") == 2):
+            elif card=="rebalance" and divisor and factors and attempts.get(card, {}).get("rebalance_version") != 2:
                 status="Complete"
         if card=="pairwise" and (attempts.get(card,{}).get("pair_counts") or {}).get("mode")=="balanced":
             status="Balanced trial"

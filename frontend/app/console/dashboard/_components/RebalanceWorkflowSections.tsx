@@ -7616,7 +7616,17 @@ ${zerodhaExecutionMode === "direct_market"
             return broker === "indmoney_us" ? {...priorPolicy,weights:boardWeights(board),investor_profile:board.investor_profile ?? null,formula_version:"coverage-adjusted-v1"}
               : board.version ? {...priorPolicy,weights:boardWeights(board),investor_profile:board.investor_profile ?? null} : priorPolicy;
           })();
-          function updateActionables(final: CardFinal, pending: string[], finalSummary?: FinalCounts) {
+          function updateActionables(final: CardFinal, pending: string[], savedSummary?: FinalCounts) {
+            const finalSummary = savedSummary ?? {
+              id: final.id, scored: final.rows.filter(row => row.final != null).length,
+              assessed: final.rows.filter(row => row.final != null).length,
+              complete: final.rows.filter(row => row.status === "Complete").length,
+              holds: final.rows.filter(row => row.action === "Hold").length,
+              eligible: final.rows.filter(row => row.trade_eligible).length,
+              blocked: final.rows.filter(row => !row.trade_eligible && row.action !== "Hold").length,
+              rebalance_output: final.attempts.rebalance ?? null,
+              rebalance_inputs: final.attempts.rebalance ? final.rows.filter(row => row.scores?.rebalance != null).length : null,
+            };
             const labels = pending.map(card => board ? cardLabel(board, card) : card).join(", ");
             const partialNotice = pending.length
               ? `Results available. Waiting for ${labels}.`
@@ -7627,8 +7637,8 @@ ${zerodhaExecutionMode === "direct_market"
               workflowSequence:sequence,
               runStatus: pending.length ? "Results updating" : final.rows.every(row => row.status === "Complete") ? "saved calculation" : "partial",
               partialNotice,
-              recommendedStocks:finalSummary?.eligible ?? final.rows.filter(row=>row.status==="Complete" && row.action!==null && row.action!=="Hold" && (row.suggested_units??0)>0).length,
-              finalSummary, finalSources:final.attempts, rebalanceInputs:finalSummary?.rebalance_inputs,
+              recommendedStocks:finalSummary.eligible,
+              finalSummary, finalSources:final.attempts, rebalanceInputs:finalSummary.rebalance_inputs,
               frozenFinal:{schema:final.schema,final_id:final.id,workflow_sequence:sequence},
             };
             updateStage(portfolio, "actionables", info);
@@ -7646,15 +7656,7 @@ ${zerodhaExecutionMode === "direct_market"
               if (!finalStarted) { finalStarted = true; markRunning(portfolio,"actionables"); }
               const final = await api.finalize(source.id,sequence,attempts,config,broker==="india",pending);
               if (!execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) {
-                updateActionables(final, pending, {
-                  id: final.id, scored: final.rows.filter(row => row.final != null).length,
-                  assessed: final.rows.filter(row => row.final != null).length,
-                  complete: final.rows.filter(row => row.status === "Complete").length,
-                  holds: final.rows.filter(row => row.action === "Hold").length,
-                  eligible: final.rows.filter(row => row.trade_eligible).length,
-                  blocked: final.rows.filter(row => !row.trade_eligible && row.action !== "Hold").length,
-                  rebalance_output: final.attempts.rebalance ?? null, rebalance_inputs: null,
-                });
+                updateActionables(final, final.pending_cards ?? pending);
               }
             }).catch(error => {
               if (!execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) updateStage(portfolio, "actionables", {
@@ -7683,13 +7685,23 @@ ${zerodhaExecutionMode === "direct_market"
               const confirming = (waiting:boolean) => {
                 if (!stopped()) updateStage(portfolio,card,{runStatus:waiting ? "confirming execution" : "processing"});
               };
+              const readSavedResult = async (id:number) => {
+                const read = () => retryWorkflowRead(() => api.result(id), card+" saved output", stopped,confirming);
+                let saved = await read();
+                while (["pending", "queued", "processing", "running"].includes(saved.status) && !stopped()) {
+                  await sleep(POLL_INTERVAL_MS);
+                  saved = await read();
+                }
+                return saved;
+              };
               let queued=await retryWorkflowRead(() => api.start(source.id,card,{sequence, request_key:"workflow-"+sequence,targets:targets[card] ?? [],
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
                 ...(broker === "india" && card === "pairwise" ? {pair_mode:pairSchedule} : {}),
                 ...(budget !== null ? {estimated_budget_inr:budget} : {})}), card+" start confirmation", stopped,confirming);
               let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,
-                queued.scoring_version===3 || card==="pairwise" || (broker==="indmoney_us" && card==="technical"));
-              let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped,confirming);
+                queued.scoring_version===3 || card==="rebalance" || card==="pairwise" || (broker==="indmoney_us" && card==="technical"));
+              let result=await readSavedResult(queued.id);
+              if (stopped()) return;
               if (progressive) retainOutput(card, result);
               if (card==="rebalance" && result.rebalance_readiness && result.status!=="completed" &&
                   (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !(await stopIfRequested())) {
@@ -7704,18 +7716,16 @@ ${zerodhaExecutionMode === "direct_market"
                     queued=await api.start(source.id,card,{sequence,request_key:"workflow-"+sequence+"-ready-"+refreshed.id,
                       retry_attempt_id:refreshed.id,targets:targets[card]??[],score_supported_factors:Boolean(scoreSupported)});
                     run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,true);
-                    result=await api.result(queued.id);
+                    const repaired = await readSavedResult(queued.id);
+                    if (stopped()) return;
+                    if (["failed", "cancelled"].includes(repaired.status)) throw new Error("Recovery output unavailable");
+                    result=repaired;
                   }
                 } catch (error) {
                   if (execution.cancelled) throw error;
                   // A failed follow-up does not invalidate the pinned original output.
                   result=original;queued=priorQueued;run=priorRun;
                 }
-              }
-              while (["pending", "queued", "processing", "running"].includes(result.status)) {
-                if (stopped()) return;
-                await sleep(POLL_INTERVAL_MS);
-                result = await retryWorkflowRead(() => api.result(queued.id), card + " saved output", stopped,confirming);
               }
               if (stopped()) return;
               pendingCards.delete(card);
@@ -7787,7 +7797,7 @@ ${zerodhaExecutionMode === "direct_market"
             const final=await api.finalize(source.id,sequence,chosen,{...config,redistribute_unavailable:progressive},broker==="india",progressive ? [] : undefined);
             const frozenCoverage = await api.coverage?.(sequence).catch(() => null);
             const finalSummary=frozenCoverage?.final_summary?.id===final.id?frozenCoverage.final_summary:undefined;
-            const saved=await markCompleted(portfolio,"actionables",updateActionables(final, [], finalSummary));
+            const saved=await markCompleted(portfolio,"actionables",updateActionables(final, final.pending_cards ?? [], finalSummary));
             if (saved?.saved===false && /Final calculation could not be verified/i.test(saved.error)) throw new Error(saved.error);
           } else completeSkippedStage(portfolio,"actionables","Stage 4 not selected");
         } else {

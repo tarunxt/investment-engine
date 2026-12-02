@@ -312,7 +312,7 @@ async def test_venue_archive_reused_when_second_run_adds_a_stock(monkeypatch):
     pipe.execute=AsyncMock()
     redis.pipeline.return_value.__aenter__.return_value=pipe
     monkeypatch.setattr(sources,"redis_client",lambda:redis)
-    monkeypatch.setattr(sources,"configured_for",lambda *args:False)
+    monkeypatch.setattr(sources,"equity_analysis_configured_for",lambda *args:False)
     monkeypatch.setattr(sources,"session_calendar",lambda *args:{day:day+"T15:30:00+05:30"})
     master={f"NSE:{k}":{"isin":f"ID{i}","tick":.05} for i,k in enumerate(("A","B","NIFTYBEES"))}
     monkeypatch.setattr(sources,"technical_instruments",AsyncMock(return_value=master))
@@ -385,7 +385,7 @@ async def test_identity_repair_reuses_the_frozen_complete_score_without_archives
     redis = AsyncMock()
     redis.get.return_value = "[]"
     monkeypatch.setattr(sources,"redis_client",lambda:redis)
-    monkeypatch.setattr(sources,"configured_for",lambda *args:False)
+    monkeypatch.setattr(sources,"equity_analysis_configured_for",lambda *args:False)
     download = AsyncMock(side_effect=AssertionError("unexpected candle fetch"))
     monkeypatch.setattr(sources,"supplement_indian_bars",download)
     packet = await sources.collect({"as_of":CUT,"stocks":[stock,{"listing":target}],"owner_id":1},"owner",previous,{raw})
