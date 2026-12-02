@@ -1,6 +1,7 @@
 """Comparable SEC observations available at the scorecard's decision time."""
 from datetime import date, datetime
 from math import isfinite
+import re
 
 from .research import NEW_YORK
 
@@ -16,17 +17,22 @@ TAGS = {
     "long_debt": ("LongTermDebtAndFinanceLeaseObligationsNoncurrent", "LongTermDebtNoncurrent"),
 }
 FORMS = {"10-Q", "10-K", "20-F", "40-F", "6-K"}
+IFRS_REBALANCE_TAGS = {
+    "sales": ("Revenue",),
+    "profit": ("ProfitLoss",),
+    "operating": ("ProfitLossFromOperatingActivities",),
+}
 
 
-def observations(issuer, cutoff):
-    facts = issuer.get("facts", {}).get("us-gaap", {})
+def observations(issuer, cutoff, *, taxonomy="us-gaap", currency="USD", tags=TAGS):
+    facts = issuer.get("facts", {}).get(taxonomy, {})
     index = {row["accession"]: row["as_of"] for row in issuer.get("index", [])}
     current_day = cutoff.astimezone(NEW_YORK).date()
     results = {}
-    for field, tags in TAGS.items():
+    for field, concepts in tags.items():
         rows = {}
-        for tag in tags:
-            for row in facts.get(tag, {}).get("units", {}).get("USD", []):
+        for tag in concepts:
+            for row in facts.get(tag, {}).get("units", {}).get(currency, []):
                 if row.get("form") not in FORMS:
                     continue
                 try:
@@ -38,10 +44,10 @@ def observations(issuer, cutoff):
                     available = datetime.fromisoformat(exact_time) <= cutoff if exact_time else filed < current_day
                 except (TypeError, ValueError, KeyError, OverflowError):
                     continue
-                if not available or end > filed or not isfinite(value):
+                if not available or end > filed or (start and start > end) or not isfinite(value):
                     continue
                 key = (start, end)
-                priority = tags.index(tag)
+                priority = concepts.index(tag)
                 existing = rows.get(key)
                 if existing is None or (priority, -filed.toordinal()) < existing[0]:
                     rows[key] = ((priority, -filed.toordinal()), value, row.get("accn"), tag)
@@ -88,15 +94,27 @@ def bottom_facts(issuer, cutoff):
     return {**result, "accessions": traces}
 
 
-def rebalance_reports(issuer, cutoff):
-    facts = observations(issuer, cutoff)
+def _comparable_annual_facts(facts):
+    for values in facts.values():
+        periods = duration(values, 350, 380)
+        if not periods:
+            continue
+        latest = periods[0]
+        if any(350 <= (latest[1] - past[1]).days <= 380 and past[1] < latest[0]
+               and values[past][2] == values[latest][2] for past in periods[1:]):
+            return True
+    return False
+
+
+def _report_facts(issuer, cutoff, taxonomy, currency, tags):
+    facts = observations(issuer, cutoff, taxonomy=taxonomy, currency=currency, tags=tags)
     periods = {}
     accessions = {}
     for field in ("sales", "profit", "operating"):
         windows = duration(facts[field], 75, 105)[:6] + duration(facts[field], 350, 380)[:3]
         for period in windows:
             value, accession, concept = facts[field][period]
-            periods.setdefault(period, {})[concept] = [value, "USD"]
+            periods.setdefault(period, {})[concept] = [value, currency]
             if accession:
                 accessions.setdefault(period,set()).add(accession)
     if not periods:
@@ -105,6 +123,24 @@ def rebalance_reports(issuer, cutoff):
     index = [item for item in issuer.get("index", []) if item["accession"] in filing_accessions]
     if not index:
         return []
-    return [{**index[0], "kind": "results", "facts_url": issuer["facts_url"], "scope": "consolidated",
+    newest = max(index, key=lambda filing: datetime.fromisoformat(filing["as_of"]))
+    return [{**newest, "kind": "results", "facts_url": issuer.get("facts_url"), "scope": "consolidated",
+             "taxonomy": taxonomy, "reporting_currency": currency,
+             "medium_long_comparable": _comparable_annual_facts(facts),
              "facts": [{"period": [d.isoformat() for d in period], "values": values, "accessions": sorted(accessions.get(period, ()))}
                        for period, values in sorted(periods.items(), key=lambda item: item[0][1], reverse=True)]}]
+
+
+def rebalance_reports(issuer, cutoff):
+    for taxonomy, tags in (("us-gaap", TAGS), ("ifrs-full", IFRS_REBALANCE_TAGS)):
+        facts = issuer.get("facts", {}).get(taxonomy, {})
+        currencies = {unit for field in ("sales", "profit", "operating") for concept in tags[field]
+                      for unit in facts.get(concept, {}).get("units", {}) if re.fullmatch(r"[A-Z]{3}", unit)}
+        reports = [report for currency in sorted(currencies)
+                   for report in _report_facts(issuer, cutoff, taxonomy, currency, tags)]
+        if reports:
+            return [max(reports, key=lambda report: (
+                len(report["facts"]), sum(len(row["values"]) for row in report["facts"]),
+                report["reporting_currency"] == "USD",
+            ))]
+    return []

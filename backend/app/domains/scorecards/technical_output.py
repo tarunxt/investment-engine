@@ -1,7 +1,12 @@
 """Revision-3 annotation contract and projection. Model commentary cannot change a factor."""
 import json
 from collections import Counter
+from hashlib import sha256
 from app.domains.jobs.output_contracts.document import parse_markdown
+
+from . import technical_records
+from .technical_records import assignment_contract, legacy_eligible
+from .technical_v3 import WEIGHTS
 
 COLUMNS = ("Listing","Score /100","Coverage","Primary setup","Entry state","Strongest driver",
            "Contrary evidence or missing input","Trigger / invalidation","Evidence IDs","Legacy five-candle trend")
@@ -14,7 +19,9 @@ def prompt(revision, keys, research):
     payload=[]
     for key in keys:
         r=research["technical"].get(key,{})
-        candles=sorted(research.get("listings",{}).get(key,[]),key=lambda v:v["as_of"])[-5:]
+        candles=sorted((bar for bar in research.get("listings",{}).get(key,[]) if isinstance(bar,dict)
+                        and isinstance(bar.get("as_of"),str) and {"open","high","low","close"} <= bar.keys()),
+                       key=lambda bar:bar["as_of"])[-5:]
         payload.append({"listing":key,"score":r.get("score"),"coverage":r.get("coverage","Insufficient data"),
                         "factors":{k:{field:v.get(field) for field in ("value","points","inputs","reason")} for k,v in r.get("factors",{}).items()},
                         "sources":{label:{f:(src.get("last_bar") or {}).get(f) for f in ("as_of","url")} for label,src in r.get("sources",{}).items()},
@@ -36,30 +43,82 @@ def prompt(revision, keys, research):
 
 
 def evidence_ids(r):
-    stock=r.get("sources",{}).get("stock",{})
+    stock=(r.get("sources") or {}).get("stock") or {}
     ids=["STATUS"]
     if stock.get("last_bar"):
         ids.append("PRICE")
-    if r.get("factors",{}).get("Relative strength",{}).get("value") is not None:
+    if ((r.get("factors") or {}).get("Relative strength") or {}).get("value") is not None:
         ids.append("BENCH")
     return ids
+
+
+def ensure_ledgers(manifest, research):
+    """Project a retryable placeholder when a listing's evidence packet is absent."""
+    research = research or {}
+    rows = dict(research.get("technical") or {})
+    for stock in manifest["stocks"]:
+        key = stock["listing"]
+        row = rows.get(key)
+        if (isinstance(row, dict) and {"score", "coverage", "factors", "readiness"} <= row.keys()
+                and isinstance(row["factors"], dict) and isinstance(row["readiness"], dict)
+                and all(isinstance(data, dict) and "value" in data for data in row["factors"].values())):
+            continue
+        cutoff = manifest.get("as_of")
+        reason = "Technical evidence packet unavailable for this listing"
+        rows[key] = {
+            "version": 3, "listing": key, "as_of": cutoff, "session": None,
+            "input_hash": sha256(json.dumps([key, cutoff, reason]).encode()).hexdigest(),
+            "score": None, "coverage": "Insufficient data", "coverage_pct": 0,
+            "factors": {name: {"weight": weight, "value": None, "points": None, "inputs": {}, "reason": reason}
+                        for name, weight in WEIGHTS.items()},
+            "reason": reason, "direction": "Unassessed", "range": None,
+            "flags": [], "sources": {}, "vintage": "unavailable", "benchmark_missing_sessions": [],
+            "readiness": {"setup": "20-session range", "entry": "Unassessed"},
+            "provider_status": {"reason": reason},
+        }
+    return {**research, "listings": research.get("listings") or {}, "calendars": research.get("calendars") or {},
+            "notices": research.get("notices") or [], "technical": rows}
+
+
+def same_evidence(left, right):
+    fingerprint = left.get("input_hash")
+    return bool(fingerprint and fingerprint == right.get("input_hash"))
+
+
+def carry_parent(research, previous):
+    """Carry verified parent fields only when the input ledger is identical."""
+    comments = dict(research.get("carried_comments", {}))
+    baselines = dict(research.get("legacy_baselines", {}))
+    grades = dict(research.get("carried_legacy_grades", {}))
+    for row in (previous or {}).get("rows", ()):
+        key = row["listing"]
+        if not same_evidence(row.get("technical_v3") or {}, research.get("technical", {}).get(key) or {}):
+            continue
+        if row.get("raw_rows") and not row.get("model_disagreement"):
+            comments[key] = (row["raw_rows"][0], row.get("commentary_job"))
+        if row.get("legacy_score") is not None and baselines.get(key) is None:
+            baselines[key] = row["legacy_score"]
+        grade = (row.get("signed_terms") or {}).get("candles")
+        if grade is not None and row.get("legacy_grade_job") is not None:
+            grades[key] = (grade, row["legacy_grade_job"])
+    return {**research, "carried_comments": comments, "legacy_baselines": baselines, "carried_legacy_grades": grades}
 
 
 def annotations(content, assigned):
     blocks,findings=parse_markdown(content or "")
     tables=[b for b in blocks if b.kind=="table" and tuple(b.headers)==COLUMNS]
-    if len(tables)!=1 or any(f.severity=="error" for f in findings):
+    if len(tables)!=1 or any(f.severity=="error" and f.code!="row_width" for f in findings):
         return {}, "Technical commentary requires the frozen v3 table"
     valid={}
     counts=Counter()
     for cells in tables[0].rows:
-        if len(cells)!=len(COLUMNS):
-            continue
-        r=dict(zip(COLUMNS,cells))
-        k=r["Listing"]
+        k=cells[0] if cells else None
         if k not in assigned:
             continue
         counts[k]+=1
+        if len(cells)!=len(COLUMNS):
+            continue
+        r=dict(zip(COLUMNS,cells))
         refs={i.strip() for i in r["Evidence IDs"].split(",")}
         if refs and refs <= set(assigned[k]) and r["Strongest driver"].strip() and r["Contrary evidence or missing input"].strip():
             valid[k]=r
@@ -67,43 +126,70 @@ def annotations(content, assigned):
 
 
 def project(manifest, jobs):
-    research=jobs[-1][-1]
+    latest=jobs[-1][-1]
+    research=ensure_ledgers(manifest, latest)
     accepted=dict(research.get("carried_comments",{}))
+    compact_grades=dict(research.get("carried_legacy_grades",{}))
     errors=[]
     for job,slot,keys,_,packet in jobs:
-        refs={k:evidence_ids(packet["technical"][k]) for k in keys}
-        rows,issue=annotations(job.response,refs) if job.status in ("completed","partial") else ({},job.status)
-        if issue or rows.keys()!=refs.keys():
+        assigned_packet=ensure_ledgers(manifest,packet)
+        packet_rows=assigned_packet["technical"]
+        job_prompt=getattr(job,"prompt","") or ""
+        mode=next((mode for mode,marker in technical_records.MODE_MARKERS.items() if marker in job_prompt),None)
+        issue=None
+        rows={}
+        if job.status not in ("completed","partial"):
+            issue=job.status
+        elif mode:
+            rows=technical_records.response_records(job.response,assignment_contract(keys,assigned_packet,mode))
+        else:
+            refs={k:evidence_ids(packet_rows.get(k) or {}) for k in keys}
+            rows,issue=annotations(job.response,refs)
+        if issue or rows.keys()!=set(keys):
             errors.append({"job_id":job.id,"reason":issue or "Missing or invalid listing commentary"})
-        accepted.update({k:(v,job.id) for k,v in rows.items()})
-    return saved_rows(manifest,research,accepted,errors,[j.id for j,*_ in jobs])
+        for key,value in rows.items():
+            ledger=research["technical"].get(key) or {}
+            if packet is not latest and not same_evidence(packet_rows.get(key) or {},ledger):
+                continue
+            if mode=="legacy":
+                compact_grades[key]=(value,job.id)
+            elif mode=="commentary":
+                accepted[key]=(technical_records.render_annotation(ledger,value),job.id)
+            else:
+                accepted[key]=(value,job.id)
+    return saved_rows(manifest,research,accepted,errors,[j.id for j,*_ in jobs],compact_grades=compact_grades)
 
 
-def saved_rows(manifest,research,accepted,errors,job_ids):
+def saved_rows(manifest,research,accepted,errors,job_ids,*,compact_grades=None):
+    research=ensure_ledgers(manifest,research)
+    compact_grades=compact_grades or research.get("carried_legacy_grades",{})
     results=[]
     for stock in manifest["stocks"]:
         key=stock["listing"]
         r=research["technical"][key]
         a,job=accepted.get(key,({},None))
         mismatch=False
-        if a:
+        if a and "Score /100" in a:
             try:
                 copied=None if a["Score /100"] in ("—","-","") else float(a["Score /100"])
                 mismatch=copied!=r["score"] or a["Coverage"]!=r["coverage"]
-            except ValueError:
+            except (ValueError,TypeError):
                 mismatch=True
-        legacy=None
-        bars={b["as_of"][:10] for b in research["listings"].get(key,[]) if b.get("kind")=="daily_bar"}
+        legacy,legacy_job=compact_grades.get(key,(None,None))
+        bars={b["as_of"][:10] for b in research["listings"].get(key,[]) if isinstance(b,dict)
+              and b.get("kind")=="daily_bar" and isinstance(b.get("as_of"),str)}
         days=list(research["calendars"].get(key.split(":")[0],{}))[-5:]
-        if a.get("Legacy five-candle trend") in ("-3","-2","-1","0","1","2","3","+1","+2","+3") and len(days)==5 and set(days)<=bars and "PRICE" in {v.strip() for v in a.get("Evidence IDs","").split(",")}:
+        if legacy is None and a.get("Legacy five-candle trend") in ("-3","-2","-1","0","1","2","3","+1","+2","+3") and len(days)==5 and set(days)<=bars and "PRICE" in {v.strip() for v in a.get("Evidence IDs","").split(",")}:
             legacy=int(a["Legacy five-candle trend"])
+            legacy_job=job
         baseline=research.get("legacy_baselines",{}).get(key)
         if baseline is None and legacy is not None:
             baseline=(legacy+3)*100/6
-        results.append({"listing":key,"score":r["score"],"coverage":r["coverage"],"reason":r["reason"],"technical_v3":r,
+        results.append({"listing":key,"score":r["score"],"coverage":r["coverage"],"reason":technical_records.default_reason(r),"technical_v3":r,
                         "terms":{k:v["value"] for k,v in r["factors"].items()},"readiness":r["readiness"],
                         "legacy_score":baseline,"signed_terms":{"candles":legacy},
-                        "raw_rows":[a] if a else [],"commentary_job":job,"model_disagreement":mismatch})
+                        "raw_rows":[a] if a else [],"commentary_job":job,"model_disagreement":mismatch,
+                        **({"legacy_grade_job":legacy_job} if legacy_job is not None else {})})
     groups={}
     for row in results:
         key=row["technical_v3"].get("canonical_listing",row["listing"])
@@ -113,7 +199,10 @@ def saved_rows(manifest,research,accepted,errors,job_ids):
                   "Insufficient data" if any(v["score"] is None for v in rows) else "Provisional"
                   for rows in groups.values())
     counts={"expected":len(groups),"complete":count["Complete"],"provisional":count["Provisional"],
-            "insufficient":count["Insufficient data"],"commentary":len(accepted)}
+            "insufficient":count["Insufficient data"],"commentary":sum(bool(row["raw_rows"]) for row in results),
+            "commentary_eligible":sum(row["score"] is not None for row in results),
+            "commentary_missing":sum(row["score"] is not None and (not row["raw_rows"] or row["model_disagreement"]) for row in results),
+            "legacy_scored":sum(row["legacy_score"] is not None for row in results)}
     counts["jobs_dispatched"] = len(set(job_ids))
     counts["timing"] = research.get("timing", {})
     gaps = {}

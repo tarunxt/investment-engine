@@ -20,6 +20,7 @@ import { StageDurationBreakdownDialog } from "./StageDurationBreakdownDialog";
 import { useRebalanceCostQuote } from "@/hooks/useRebalanceCostQuote";
 import { formatApiTimestamp, formatCompactStageTime } from "@/lib/datetime";
 import { cards, scorecardApi, type CardKey, type CardResult } from "@/lib/independentScorecards";
+import { isScorecardRunning } from "@/lib/rebalancePresentation";
 import {
   cardNames,
   inputRevision,
@@ -67,38 +68,34 @@ const brokerName = (market: ScorecardMarket) => (market === "zerodha" ? "Zerodha
 const title = (card: CardKey) => cardNames[card] + " Scorecards";
 const elapsed = (start?: string | null, end?: string | null) =>
   start && end ? (formatDuration(start, end) ?? "—") : "—";
-const threatAssessmentInProgress = (result: CardResult) => result.status === "processing";
 
 // Each result belongs to its exact request, including during rapid navigation and retries.
-function useRead<T>(read: () => Promise<T>, enabled = true, refreshWhile?: (value: T) => boolean) {
+function useRead<T>(read: () => Promise<T>, enabled = true, pollWhile?: (value:T)=>boolean) {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState<{ read: typeof read; version: number; value?: T; error?: string }>();
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    function load() {
-      void Promise.resolve().then(read).then(
-        (value) => {
-          if (!active) return;
-          setResult({ read, version, value });
-          if (refreshWhile?.(value)) timer = setTimeout(load, 3500);
-        },
-        (error) => {
-          if (active)
-            setResult(current => ({
-              read, version, value: current?.read === read && current.version === version ? current.value : undefined,
-              error: error instanceof Error ? error.message : String(error),
-            }));
-        },
-      );
+    let lastValue: T | undefined;
+    async function poll() {
+      try {
+        const value = await read();
+        if (!active) return;
+        lastValue = value;
+        setResult({ read, version, value });
+      } catch (error) {
+        if (!active) return;
+        setResult({ read, version, value: lastValue, error: error instanceof Error ? error.message : String(error) });
+      }
+      if (lastValue !== undefined && pollWhile?.(lastValue)) timer = setTimeout(poll, 5000);
     }
-    load();
+    void poll();
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [read, enabled, version, refreshWhile]);
+  }, [read, enabled, version, pollWhile]);
   const current = enabled && result?.read === read && result.version === version ? result : undefined;
   return {
     data: current?.value,
@@ -107,6 +104,7 @@ function useRead<T>(read: () => Promise<T>, enabled = true, refreshWhile?: (valu
     retry: () => setVersion((n) => n + 1),
   };
 }
+const pollScorecardResult = (result: CardResult) => isScorecardRunning(result.status);
 function Feedback({ query }: { query: { loading: boolean; error?: string; retry: () => void } }) {
   if (query.loading)
     return (
@@ -310,12 +308,12 @@ function Evidence({
   const matching=attempts.filter(a=>runId?a.run_id===runId:a.id===published?.output_id);
   const attempt=matching.find(a=>a.id===published?.output_id)??matching[0];
   const activeThreatRetry = card === "threats" && threatRetry && attempt?.id === threatRetry.sourceAttempt ? threatRetry : null;
-  const attemptId = activeThreatRetry?.id ?? attempt?.id;
+  const attemptId = activeThreatRetry?.id ?? attempt?.id ?? ((card === "technical" || card === "threats") && execution === null ? published?.output_id : undefined);
   const readResult = useCallback(() => api.result(attemptId!), [api, attemptId, refresh]);
-  const scores = useRead(readResult, !!attemptId && (tab === "flow" || tab === "output"), card === "threats" ? threatAssessmentInProgress : undefined);
+  const scores = useRead(readResult, !!attemptId && (tab === "flow" || tab === "output"), card === "rebalance" || card === "threats" ? pollScorecardResult : undefined);
   const outputRunId = activeThreatRetry ? scores.data?.run_id ?? activeThreatRetry.runId : runId;
   const readOutput = useCallback(() => client.getRun(outputRunId!), [client, outputRunId, refresh]);
-  const output = useRead(readOutput, !!outputRunId && tab === "output" && (!activeThreatRetry || !!scores.data && !threatAssessmentInProgress(scores.data)));
+  const output = useRead(readOutput, !!outputRunId && tab === "output" && (!activeThreatRetry || !!scores.data && !pollScorecardResult(scores.data)));
   const watchingRecovery=card==="technical" && ["scheduled","recovering"].includes(published?.technical_recovery?.state??(scores.data?.recovery && "state" in scores.data.recovery ? scores.data.recovery.state : ""));
   useEffect(()=>{
     if(!watchingRecovery)return;
@@ -323,6 +321,7 @@ function Evidence({
     return ()=>window.clearInterval(timer);
   },[watchingRecovery,sequence,attemptId]);
   const threatTarget=scores.data?.threat_target ?? jobs[0];
+  const savedRebalance = card === "rebalance" && Boolean(scores.data?.rebalance_audit || scores.data?.rebalance_version === 2);
   const sharedThreats = card==="threats" && (market==="zerodha" || scores.data?.threat_version===2);
   const showThreatRecovery = (next: CardResult) => {
     if (attempt && next.id !== attemptId) setThreatRetry({sourceAttempt:attempt.id,id:next.id,runId:next.run_id ?? null});
@@ -393,12 +392,12 @@ function Evidence({
         {revision && <span>Stage 2 #{revision}</span>}
         {attemptId && <span>Output #{attemptId}</span>}
         {tools?.onManage && revision && (
-          <button className={button} onClick={() => tools.onManage?.(card, revision, attempt?.id)}>
+          <button className={button} onClick={() => tools.onManage?.(card, revision, attemptId)}>
             Scorecard controls
           </button>
         )}
       </div>
-      {published && <p className="text-sm">Available output #{published.output_id} · {published.technical_counts ? published.technical_counts.complete + published.technical_counts.provisional : published.covered}/{published.technical_counts?.expected ?? published.expected} {card==="pairwise"?"pairs judged":"stocks scored"} · Stage 4 {published.used_output_id ? `used output #${published.used_output_id} in final #${published.final_id}` : "has no saved reference"}</p>}
+      {published && <p className="text-sm">Available output #{published.output_id} · {published.technical_counts ? published.technical_counts.complete + published.technical_counts.provisional : published.covered}/{published.technical_counts?.expected ?? published.expected} {card==="pairwise"?"pairs judged":"stocks scored"}{published.technical_counts?.stage4_scored != null && ` · ${published.technical_counts.stage4_scored}/${published.technical_counts.source_rows ?? published.technical_counts.expected} ready for Stage 4`} · Stage 4 {published.used_output_id ? `used output #${published.used_output_id} in final #${published.final_id}` : "has no saved reference"}</p>}
       {run && ["failed","partial","cancelled","canceled"].includes(run.status) && jobs.some(j=>j.error_message) && <details className={panel}><summary>Execution #{run.id} diagnostics</summary>{jobs.filter(j=>j.error_message).map(j=><p key={j.id}>Job #{j.id} · {j.error_message}</p>)}</details>}
       {stage.error_message && (!run || (stage.run_id===run.id && !jobs.length)) && (
         <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
@@ -506,7 +505,7 @@ function Evidence({
         <section className="min-w-0 space-y-3">
           {card==="pairwise" && <><Feedback query={scores}/>{scores.data && <PairwiseStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks}/>}</>}
           <Feedback query={output} />
-          {output.data && !sharedThreats && card!=="technical" && renderOutput(output.data, card)}
+          {output.data && !sharedThreats && !savedRebalance && card!=="technical" && renderOutput(output.data, card)}
           {!run && (
             <>
               {jobsTable(jobs)}
@@ -526,13 +525,13 @@ function Evidence({
           )}
           {card==="pairwise" && scores.data && <PairwiseCoverage result={scores.data}/>}
           {attemptId && card!=="pairwise" && (
-            <details className={panel} open={card==="technical"||market==="zerodha"||sharedThreats?true:undefined}>
+            <details className={panel} open={savedRebalance||card==="technical"||market==="zerodha"||sharedThreats?true:undefined}>
               <summary className="cursor-pointer font-semibold">
-                Saved stock scores · Output #{attemptId}
+                {scores.data && isScorecardRunning(scores.data.status) ? "Stock scores in progress" : "Saved stock scores"} · Output #{attemptId}
               </summary>
               <Feedback query={scores} />
-              {scores.data?.rebalance_audit && card==="rebalance" ? <RebalanceStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" ? (
-                <TechnicalStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} />
+              {savedRebalance && scores.data ? <RebalanceStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" ? (
+                <TechnicalStockScores key={scores.data.id} result={scores.data} market={market === "zerodha" ? "india" : "us"} onRecover={id=>api.recover(id)} />
               ) : scores.data && sharedThreats ? (
                 <ThreatStockScores onRefresh={async id=>showThreatRecovery(await api.repairThreats(id))} key={scores.data.id} result={scores.data}
                   stage4={published && {outputId:published.used_output_id,finalId:published.final_id}}
@@ -556,6 +555,7 @@ function Evidence({
               )}
             </details>
           )}
+          {savedRebalance && output.data && <details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
           {sharedThreats && (output.data || (!run && !activeThreatRetry && jobs.length > 0)) && <details className={panel}>
             <summary>Original model output</summary>
             {output.data ? renderOutput(output.data,card) : jobs.map(job => (
@@ -565,7 +565,7 @@ function Evidence({
               </article>
             ))}
           </details>}
-          {card==="technical"&&market==="zerodha"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={api.technicalExecutions}/>}
+          {card==="technical"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={market==="zerodha"?api.technicalExecutions:undefined}/>}
           {card==="technical"&&output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
         </section>
       )}

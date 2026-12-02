@@ -6014,7 +6014,8 @@ ${zerodhaExecutionMode === "direct_market"
     };
   }, [loadLatestIdleStageInfo]);
 
-  const technicalRecoveryActive=["scheduled","recovering"].includes(states.zerodha.technical.published?.technical_recovery?.state??"");
+  const technicalRecoveryActive = [states.zerodha, states.indmoneyUs].some(({ technical }) =>
+    ["scheduled", "recovering"].includes(technical.published?.technical_recovery?.state ?? ""));
   const pairRecovery = states.zerodha.pairwise.published?.recovery;
   const pairRecoveryActive = Boolean(pairRecovery && (pairRecovery.status
     ? activeExecution(pairRecovery.status) : pairRecovery.next_at > 0));
@@ -7169,12 +7170,22 @@ ${zerodhaExecutionMode === "direct_market"
       const checks: PreflightCheck[] = [
         { label: "LLM configuration", run: async () => {
           if (resume) return;
-          const modelStages = (["swing", ...cards] as const).filter(shouldRunCurrentStage);
+          const modelStages = (["swing", ...cards] as const).filter(stage =>
+            shouldRunCurrentStage(stage) && (stage !== "technical" || portfolio === "zerodha"));
           if (!modelStages.length) return;
-          const [providers, saved] = await Promise.all([
-            apiService.getProviders({ prompt: swingPrompts[portfolio] }),
-            loadModelPreferences(),
-          ]);
+          let providers, saved;
+          try {
+            [providers, saved] = await Promise.all([
+              apiService.getProviders({ prompt: swingPrompts[portfolio] }),
+              loadModelPreferences(),
+            ]);
+          } catch (error) {
+            if (modelStages.includes("swing")) throw error;
+            for (const stage of modelStages) {
+              if (stage !== "swing" && stage !== "technical") cardModelErrors[stage] = normalizeError(error);
+            }
+            return;
+          }
           const issues: string[] = [];
           const compatible = new Map(getCompatibleTargets(providers).map(target => [targetKey(target), target]));
           for (const stage of modelStages) {
@@ -7185,7 +7196,7 @@ ${zerodhaExecutionMode === "direct_market"
               : !targets[stage]?.length ? `${stage} has no compatible model. Open its LLM selector and choose a configured model.` : null;
             if (modelIssue) {
               if (stage === "swing") issues.push(modelIssue);
-              else cardModelErrors[stage] = modelIssue;
+              else if (stage !== "technical") cardModelErrors[stage] = modelIssue;
             }
           }
           if (issues.length) throw new Error(issues.join("\n"));
@@ -7638,7 +7649,17 @@ ${zerodhaExecutionMode === "direct_market"
             return broker === "indmoney_us" ? {...priorPolicy,weights:boardWeights(board),investor_profile:board.investor_profile ?? null,formula_version:"coverage-adjusted-v1"}
               : board.version ? {...priorPolicy,weights:boardWeights(board),investor_profile:board.investor_profile ?? null} : priorPolicy;
           })();
-          function updateActionables(final: CardFinal, pending: string[], finalSummary?: FinalCounts) {
+          function updateActionables(final: CardFinal, pending: string[], savedSummary?: FinalCounts) {
+            const finalSummary = savedSummary ?? {
+              id: final.id, scored: final.rows.filter(row => row.final != null).length,
+              assessed: final.rows.filter(row => row.final != null).length,
+              complete: final.rows.filter(row => row.status === "Complete").length,
+              holds: final.rows.filter(row => row.action === "Hold").length,
+              eligible: final.rows.filter(row => row.trade_eligible).length,
+              blocked: final.rows.filter(row => !row.trade_eligible && row.action !== "Hold").length,
+              rebalance_output: final.attempts.rebalance ?? null,
+              rebalance_inputs: final.attempts.rebalance ? final.rows.filter(row => row.scores?.rebalance != null).length : null,
+            };
             const labels = pending.map(card => board ? cardLabel(board, card) : card).join(", ");
             const partialNotice = pending.length
               ? `Results available. Waiting for ${labels}.`
@@ -7649,8 +7670,8 @@ ${zerodhaExecutionMode === "direct_market"
               workflowSequence:sequence,
               runStatus: pending.length ? "Results updating" : final.rows.every(row => row.status === "Complete") ? "saved calculation" : "partial",
               partialNotice,
-              recommendedStocks:finalSummary?.eligible ?? final.rows.filter(row=>row.status==="Complete" && row.action!==null && row.action!=="Hold" && (row.suggested_units??0)>0).length,
-              finalSummary, finalSources:final.attempts, rebalanceInputs:finalSummary?.rebalance_inputs,
+              recommendedStocks:finalSummary.eligible,
+              finalSummary, finalSources:final.attempts, rebalanceInputs:finalSummary.rebalance_inputs,
               frozenFinal:{schema:final.schema,final_id:final.id,workflow_sequence:sequence},
             };
             updateStage(portfolio, "actionables", info);
@@ -7666,17 +7687,9 @@ ${zerodhaExecutionMode === "direct_market"
               const config = await loadFinalPolicy();
               if (!Object.keys(attempts).some(card => scoredCards.has(card) && config.weights[card] > 0)) return;
               if (!finalStarted) { finalStarted = true; markRunning(portfolio,"actionables"); }
-              const final = await api.finalize(source.id,sequence,attempts,config,broker==="india",pending);
+              const final = await api.finalize(source.id,sequence,attempts,config,true,pending);
               if (!execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) {
-                updateActionables(final, pending, {
-                  id: final.id, scored: final.rows.filter(row => row.final != null).length,
-                  assessed: final.rows.filter(row => row.final != null).length,
-                  complete: final.rows.filter(row => row.status === "Complete").length,
-                  holds: final.rows.filter(row => row.action === "Hold").length,
-                  eligible: final.rows.filter(row => row.trade_eligible).length,
-                  blocked: final.rows.filter(row => !row.trade_eligible && row.action !== "Hold").length,
-                  rebalance_output: final.attempts.rebalance ?? null, rebalance_inputs: null,
-                });
+                updateActionables(final, final.pending_cards ?? pending);
               }
             }).catch(error => {
               if (!execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) updateStage(portfolio, "actionables", {
@@ -7686,7 +7699,12 @@ ${zerodhaExecutionMode === "direct_market"
           };
           const retainOutput = (card: string, result: CardResult) => {
             if (!["completed","partial","unassessed"].includes(result.status)) return;
-            const scored = result.rows.some(row => typeof row.score === "number" && Number.isFinite(row.score));
+            const scored = card === "technical" && result.technical_counts?.stage4_scored != null
+              ? result.technical_counts.stage4_scored > 0
+              : result.rows.some(row => {
+                const score = card === "technical" && row.technical_v3 && result.stage4_method === "legacy" ? row.legacy_score : row.score;
+                return typeof score === "number" && Number.isFinite(score);
+              });
             if (scored) scoredCards.add(card);
             if (!progressive || scored || (card === "bottom" && result.rows.some(row => row.setup_state === "no_setup"))) chosen[card]=result.id;
             publishAvailable();
@@ -7696,6 +7714,7 @@ ${zerodhaExecutionMode === "direct_market"
             markRunning(portfolio,card,{totalLlms:targets[card]?.length});
             // Never substitute a previous output when the explicitly requested rerun fails.
             delete chosen[card];
+            let technicalEvidence: CardResult | undefined;
             try {
               if (execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               if (cardModelErrors[card]) throw new Error(cardModelErrors[card]);
@@ -7705,13 +7724,45 @@ ${zerodhaExecutionMode === "direct_market"
               const confirming = (waiting:boolean) => {
                 if (!stopped()) updateStage(portfolio,card,{runStatus:waiting ? "confirming execution" : "processing"});
               };
+              const readSavedResult = async (id:number) => {
+                const read = () => retryWorkflowRead(() => api.result(id), card+" saved output", stopped,confirming);
+                let saved = await read();
+                while (["pending", "queued", "processing", "running"].includes(saved.status) && !stopped()) {
+                  await sleep(POLL_INTERVAL_MS);
+                  saved = await read();
+                }
+                return saved;
+              };
               let queued=await retryWorkflowRead(() => api.start(source.id,card,{sequence, request_key:"workflow-"+sequence,targets:targets[card] ?? [],
+                ...(card === "technical" ? {technical_mode:"auto" as const} : {}),
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
                 ...(broker === "india" && card === "pairwise" ? {pair_mode:pairSchedule} : {}),
                 ...(budget !== null ? {estimated_budget_inr:budget} : {})}), card+" start confirmation", stopped,confirming);
+              const technicalPublication = (result: CardResult, runId: number | null) => {
+                const counts = result.technical_counts;
+                return counts ? {
+                  output_id: result.id, run_id: runId, covered: counts.complete + counts.provisional, expected: counts.expected,
+                  technical_counts: { ...counts, bullish: result.technical_bullish },
+                  technical_recovery: result.recovery && "state" in result.recovery ? result.recovery : undefined,
+                  used_output_id: null, final_id: null,
+                } : undefined;
+              };
+              if (card === "technical" && queued.evidence_id != null) {
+                technicalEvidence = await api.result(queued.evidence_id).catch(() => undefined);
+                if (stopped()) return;
+                if (technicalEvidence) {
+                  const published = technicalPublication(technicalEvidence, null);
+                  updateStage(portfolio, card, {
+                    ...(published ? { published, evidenceCoverage:`${published.covered}/${published.expected} scored` } : {}),
+                    workflowSequence: sequence,
+                  });
+                  if (progressive) retainOutput(card, technicalEvidence);
+                }
+              }
               let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,
-                queued.scoring_version===3 || card==="pairwise" || (broker==="indmoney_us" && card==="technical"));
-              let result=await retryWorkflowRead(() => api.result(queued.id),card+" saved output",stopped,confirming);
+                queued.scoring_version===3 || card==="rebalance" || card==="pairwise" || (broker==="indmoney_us" && card==="technical"));
+              let result=await readSavedResult(queued.id);
+              if (stopped()) return;
               if (progressive) retainOutput(card, result);
               if (card==="rebalance" && result.rebalance_readiness && result.status!=="completed" &&
                   (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !(await stopIfRequested())) {
@@ -7726,7 +7777,10 @@ ${zerodhaExecutionMode === "direct_market"
                     queued=await api.start(source.id,card,{sequence,request_key:"workflow-"+sequence+"-ready-"+refreshed.id,
                       retry_attempt_id:refreshed.id,targets:targets[card]??[],score_supported_factors:Boolean(scoreSupported)});
                     run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,true);
-                    result=await api.result(queued.id);
+                    const repaired = await readSavedResult(queued.id);
+                    if (stopped()) return;
+                    if (["failed", "cancelled"].includes(repaired.status)) throw new Error("Recovery output unavailable");
+                    result=repaired;
                   }
                 } catch (error) {
                   if (execution.cancelled) throw error;
@@ -7734,25 +7788,21 @@ ${zerodhaExecutionMode === "direct_market"
                   result=original;queued=priorQueued;run=priorRun;
                 }
               }
-              while (["pending", "queued", "processing", "running"].includes(result.status)) {
-                if (stopped()) return;
-                await sleep(POLL_INTERVAL_MS);
-                result = await retryWorkflowRead(() => api.result(queued.id), card + " saved output", stopped,confirming);
-              }
               if (stopped()) return;
               if (card === "threats" && !run && result.run_id != null) {
                 run = await apiService.getRun(result.run_id).catch(() => null);
               }
               pendingCards.delete(card);
               retainOutput(card, result);
+              const publishedTechnical = card === "technical" ? technicalPublication(result, queued.run_id) : undefined;
+              const expectedListings = publishedTechnical?.expected ?? source.manifest.stocks.length;
+              const scoredListings = publishedTechnical?.covered ?? result.scored ?? 0;
               await markCompleted(portfolio,card,{...(run?{...summarizeRun(run),...getRunProgress(run),lastRunId:run.id}:{
-                totalLlms:0,completedLlms:0,...(broker === "india" ? {runStatus:result.status === "completed" ? "completed" : "partial"} : {})}),
-                ...(result.status !== "completed" ? {partialNotice:`Scorecard ${result.status}. ${result.scored ?? 0} of ${source.manifest.stocks.length} listings have verified scores.`} : {}),
+                totalLlms:0,completedLlms:0,...(broker === "india" || card === "technical" ? {runStatus:result.status === "completed" ? "completed" : "partial"} : {})}),
+                ...(result.status !== "completed" ? {partialNotice:`Scorecard ${result.status}. ${scoredListings} of ${expectedListings} listings have verified scores.`} : {}),
                 ...(card==="threats" && result.threat_counts ? {threatCounts:{...result.threat_counts,diagnostics:result.threat_diagnostics,status:result.status}} : {}),
-                recommendedStocks:result.scored ?? 0,evidenceCoverage:result.pair_counts ? `${result.pair_counts.judged}/${result.pair_counts.expected} pairs judged` : String(result.scored ?? 0)+"/"+source.manifest.stocks.length+" scored",
-                ...(card==="technical" && result.technical_counts ? {published:{output_id:result.id,run_id:queued.run_id,
-                  covered:result.scored??0,expected:result.rows.length,technical_counts:{...result.technical_counts,bullish:result.technical_bullish},
-                  technical_recovery:result.recovery && "state" in result.recovery ? result.recovery : undefined,used_output_id:null,final_id:null}} : {}),
+                recommendedStocks:scoredListings,evidenceCoverage:result.pair_counts ? `${result.pair_counts.judged}/${result.pair_counts.expected} pairs judged` : `${scoredListings}/${expectedListings} scored`,
+                ...(publishedTechnical ? { published:publishedTechnical } : {}),
                 ...(result.pair_counts ? {published:{output_id:result.id,run_id:queued.run_id,covered:result.pair_counts.judged,expected:result.pair_counts.expected,pair_counts:result.pair_counts,used_output_id:null,final_id:null}} : {}),
                 ...(result.rebalance_audit?{published:{output_id:result.id,run_id:run?.id??null,covered:result.rebalance_audit.coverage.assessed,
                   expected:result.rows.length,used_output_id:null,final_id:null,counts:result.rebalance_audit.coverage,actions:result.rebalance_audit.actions,
@@ -7760,6 +7810,16 @@ ${zerodhaExecutionMode === "direct_market"
                 finalInputs:{stage2_revision:source.id,attempt:result.id}});
             } catch (error) {
               if (execution.cancelled) throw error;
+              if (technicalEvidence && isCurrentWorkflowOwner(runtimeOwner)) {
+                const notice = `Scores saved in output #${technicalEvidence.id}. Model processing was interrupted.`;
+                pendingCards.delete(card);
+                retainOutput(card, technicalEvidence);
+                await markCompleted(portfolio, card, {
+                  runStatus:"partial", activeRunId:null, partialNotice:notice,
+                  finalInputs:{stage2_revision:source.id,attempt:technicalEvidence.id},
+                });
+                return;
+              }
               const endedAt = new Date().toISOString();
               updateStage(portfolio,card,{state:"failed",runStatus:"failed",endedAt,error:normalizeError(error),activeRunId:null});
               await recordAutoRebalanceStage(portfolio,card,"failed",{runStatus:"failed",endedAt,error:normalizeError(error),finalInputs:{stage2_revision:source.id}});
@@ -7809,10 +7869,10 @@ ${zerodhaExecutionMode === "direct_market"
             if (await stopIfRequested()) return;
             if (!finalStarted) markRunning(portfolio,"actionables");
             const config = await loadFinalPolicy();
-            const final=await api.finalize(source.id,sequence,chosen,{...config,redistribute_unavailable:progressive},broker==="india",progressive ? [] : undefined);
+            const final=await api.finalize(source.id,sequence,chosen,{...config,redistribute_unavailable:progressive},true,progressive ? [] : undefined);
             const frozenCoverage = await api.coverage?.(sequence).catch(() => null);
             const finalSummary=frozenCoverage?.final_summary?.id===final.id?frozenCoverage.final_summary:undefined;
-            const saved=await markCompleted(portfolio,"actionables",updateActionables(final, [], finalSummary));
+            const saved=await markCompleted(portfolio,"actionables",updateActionables(final, final.pending_cards ?? [], finalSummary));
             if (saved?.saved===false && /Final calculation could not be verified/i.test(saved.error)) throw new Error(saved.error);
           } else completeSkippedStage(portfolio,"actionables","Stage 4 not selected");
         } else {

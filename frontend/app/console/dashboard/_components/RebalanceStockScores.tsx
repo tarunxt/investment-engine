@@ -4,7 +4,8 @@ import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { useRef, useState } from "react";
 import { CanonicalRecommendationTable, REBALANCE_HEADER_ORDER } from "@/components/InvestmentRecommendationTable";
-import type { CardResult, CardRow, RebalanceReadiness } from "@/lib/independentScorecards";
+import type { CardResult, CardRow, RebalanceReadiness, StockInput } from "@/lib/independentScorecards";
+import { isScorecardRunning, rebalancePresentation } from "@/lib/rebalancePresentation";
 
 const labels:Record<string,string> = {cruxx:"Core thesis","technical-short":"Short-term technicals",
   "technical-medium":"Medium-term technicals","technical-long":"Long-term technicals",
@@ -33,7 +34,9 @@ export function RebalanceSourceCheck({data}:{data:RebalanceReadiness}) {
     </details></section>;
 }
 
-export function RebalanceStockScores({result:original,onRecover}:{result:CardResult;onRecover?:(id:number)=>Promise<CardResult>}) {
+export function RebalanceStockScores({result:original,stocks,onRecover}:{
+  result:CardResult;stocks?:StockInput[];onRecover?:(id:number)=>Promise<CardResult>;
+}) {
   const [updated,setUpdated]=useState<CardResult|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -41,7 +44,7 @@ export function RebalanceStockScores({result:original,onRecover}:{result:CardRes
   const [current,setCurrent]=useState<CardRow|null>(null);
   const dialog=useRef<HTMLDialogElement>(null);
   const audit=result.rebalance_audit;
-  if (!audit) return null;
+  if (!audit) return <RebalanceOutputTables result={result} stocks={stocks}/>;
   const terms=(current?.signed_terms ?? {}) as Record<string,number|null>;
   const totalWeight=Object.values(audit.weights).reduce((a,b)=>a+b,0);
   const available=Number(current?.available_weight ?? 0);
@@ -50,7 +53,7 @@ export function RebalanceStockScores({result:original,onRecover}:{result:CardRes
   return <section className="space-y-3">
     {result.rebalance_readiness && <RebalanceSourceCheck data={result.rebalance_readiness}/>}
     {result.evidence_only && <p>Evidence-only output #{result.id} · Scores retained from #{result.recovered_from} · 0 model calls</p>}
-    {onRecover && counts.complete<result.rows.length && <button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={async()=>{
+    {onRecover && !isScorecardRunning(result.status) && counts.complete<result.rows.length && <button type="button" disabled={busy} className="rounded border px-3 py-1" onClick={async()=>{
       setBusy(true);setError("");try {setUpdated(await onRecover(result.id));} catch(e){setError(e instanceof Error?e.message:String(e));} finally {setBusy(false);}
     }}>{busy?"Checking sources…":"Refresh source evidence · no model charge"}</button>}
     {error && <p role="alert">{error}</p>}
@@ -60,7 +63,7 @@ export function RebalanceStockScores({result:original,onRecover}:{result:CardRes
         {result.unassessed_trace?.[row.listing]?.map(reason=><span key={reason}> · {reason}</span>)}
         {result.rebalance_readiness?.rows.find(item=>item.listing===row.listing)?.state==="awaiting" && " · Awaiting eligible source evidence"}
       </li>)}</ul></details>}
-    <RebalanceOutputTables result={result}/>
+    <RebalanceOutputTables result={result} stocks={stocks}/>
     <details><summary className="cursor-pointer font-semibold">Score calculations by listing</summary>
     <SortableDataTable className="w-full text-left text-sm">
       <thead><tr>{["Listing","Score /100","Supported weight","Coverage","Action"].map(h=><th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>
@@ -89,22 +92,26 @@ export function RebalanceStockScores({result:original,onRecover}:{result:CardRes
   </section>;
 }
 
-export function RebalanceOutputTables({result}: {result: CardResult}) {
+export function RebalanceOutputTables({result,stocks}: {result: CardResult;stocks?:StockInput[]}) {
+  const [showModels,setShowModels] = useState(false);
+  const rows = rebalancePresentation(result, stocks);
   const tables = (result.model_tables ?? []).filter(table => table.rows.length);
-  const renderRows = (rows: Record<string, unknown>[], title?: string) => (
-    <CanonicalRecommendationTable canonicalTable={{
-      title, headers: REBALANCE_HEADER_ORDER,
-      rows: rows.map(row => Object.fromEntries(REBALANCE_HEADER_ORDER.map(header =>
-        [header, String(row[header] ?? "—")]))),
-    }} />
+  const canonicalRows = (values: Record<string, unknown>[]) => values.map(row =>
+    Object.fromEntries(REBALANCE_HEADER_ORDER.map(header => [header, String(row[header] ?? "—")])),
   );
-  if (tables.length) return <>{tables.map(table =>
-    <section key={table.job_id}>{renderRows(table.rows, `Slot ${table.slot} · ${table.model} · Job #${table.job_id}`)}</section>
-  )}</>;
-  const rows = result.rows.flatMap(row => {
-    if (Array.isArray(row.raw_rows) && row.raw_rows.length) return row.raw_rows;
-    const [exchange, symbol] = row.listing.split(":");
-    return [{"Exchange Symbol": symbol ? exchange : "—", "Stock Symbol": symbol ?? exchange}];
-  });
-  return renderRows(rows);
+  return <>
+    <p role="status">{rows.length} Stage 2 listings · {rows.filter(row => row.status === "Complete" || row.status === "Provisional").length} scored
+      {isScorecardRunning(result.status) && " · Updating as model results are saved"}</p>
+    <CanonicalRecommendationTable rowDetails={rows} canonicalTable={{
+      title:"Rebalance results by listing", headers:REBALANCE_HEADER_ORDER, rows:canonicalRows(rows.map(row=>row.display)),
+    }}/>
+    {!!tables.length && <details onToggle={event=>setShowModels(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium">Saved model outputs ({tables.length})</summary>
+      {showModels && <p className="my-2 text-sm text-slate-600">The listing table shows one saved analysis per stock. Model outputs preserve each slot’s original analysis.</p>}
+      {showModels && tables.map(table => <details key={table.job_id} className="my-2">
+        <summary className="cursor-pointer">Slot {table.slot} · {table.model} · Job #{table.job_id} · {table.rows.length} rows</summary>
+        <CanonicalRecommendationTable canonicalTable={{headers:REBALANCE_HEADER_ORDER,rows:canonicalRows(table.rows)}}/>
+      </details>)}
+    </details>}
+  </>;
 }

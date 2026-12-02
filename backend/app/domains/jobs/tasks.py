@@ -928,6 +928,17 @@ def _refresh_run_status(db, job_id: int) -> None:
             # Push the triggering job's full data to the per-run channel so the
             # detail page can update response text, tokens, and cost in real-time.
             updated_job = next((j for j in stage_jobs if j.id == job_id), None)
+            if updated_job is not None and not recovery_mode() and all(j.status in JobStatus.terminal() for j in stage_jobs):
+                batch = scorecard_batch_for_job(updated_job) or {}
+                if (batch.get("rebalance_v2") and run.auto_rebalance_portfolio in {"india", "indmoney_us"}
+                        and run.auto_rebalance_sequence):
+                    try:
+                        from app.domains.scorecards.tasks import publish_rebalance_result
+                        publish_rebalance_result.delay(
+                            user_id, run.auto_rebalance_portfolio, run.auto_rebalance_sequence, run_id, batch["rebalance_v2"],
+                        )
+                    except Exception:
+                        logger.exception("Could not queue the Rebalance projection for run %s", run_id)
             if updated_job is not None:
                 status_val = (
                     updated_job.status.value
@@ -1442,8 +1453,6 @@ def execute_ai_job(self, job_id: int) -> None:
         batch = scorecard_batch_for_job(job)
         from app.domains.jobs import threats_worker
         threat_request = threats_worker.request_for_batch(batch)
-        if threat_request is None:
-            prompt_to_execute += technical_identity_instructions(job.prompt)
         rebalance_records = None
         if batch and batch.get("rebalance_v2"):
             from app.domains.scorecards.rebalance_worker import execute as execute_rebalance
@@ -1461,6 +1470,7 @@ def execute_ai_job(self, job_id: int) -> None:
                 if threat_request is not None:
                     result = provider.generate(prompt=job.prompt, model=job.model, threats=threat_request)
                 else:
+                    prompt_to_execute += technical_identity_instructions(job.prompt)
                     result = provider.generate(prompt=prompt_to_execute, model=job.model)
         if _job_was_cancelled(repo, job_id):
             return
@@ -1496,53 +1506,59 @@ def execute_ai_job(self, job_id: int) -> None:
             raise RuntimeError(
                 f"{job.provider}/{job.model} returned empty output after generation"
             )
-        price_evidence = []
-        content, excluded_prices = normalize_technical_rows(job.prompt, content, price_evidence)
-        if price_evidence:
-            runtime_metadata_json = {**(runtime_metadata_json or {}), "technical_price_evidence": price_evidence}
         partial_price_notice = None
-        for attempt in range(_MAX_STOCK_REPAIR_ATTEMPTS + 1):
-            try:
-                validate_technical_prices(job.prompt, content)
-                break
-            except UnavailableTechnicalCoverage as unavailable:
-                runtime_metadata_json = {**(runtime_metadata_json or {}), "technical_chart_coverage": "unavailable"}
-                partial_price_notice = str(unavailable)
-                break
-            except MissingTechnicalListings as missing:
-                if set(missing.ids) <= excluded_prices and missing.accepted_count > 0:
-                    partial_price_notice = "Technical price validation excluded listings: " + ", ".join(missing.ids)
-                    break
-                if attempt == _MAX_STOCK_REPAIR_ATTEMPTS:
-                    raise
-                repair_prompt = missing_listing_prompt(job.prompt, missing.ids)
-            if _job_was_cancelled(repo, job_id):
-                return
-            with provider_usage_phase("row_repair"):
-                repair = provider.generate(prompt=repair_prompt, model=job.model)
-            tokens_in += repair.tokens_in
-            tokens_out += repair.tokens_out
-            estimated_cost = round(estimated_cost + repair.cost, 6)
-            web_search_used, web_search_queries, web_sources = merge_web_metadata(
-                web_search_used, web_search_queries, web_sources,
-                response_used=repair.web_search_used, response_queries=repair.web_search_queries,
-                response_sources=repair.web_sources,
-            )
-            if _job_was_cancelled(repo, job_id):
-                return
-            supplement, rejected = normalize_technical_rows(repair_prompt, repair.content or "", price_evidence)
-            excluded_prices.update(rejected)
+        if rebalance_records is None:
+            price_evidence = []
+            content, excluded_prices = normalize_technical_rows(job.prompt, content, price_evidence)
             if price_evidence:
                 runtime_metadata_json = {**(runtime_metadata_json or {}), "technical_price_evidence": price_evidence}
-            try:
-                validate_technical_prices(repair_prompt, supplement)
-            except MissingTechnicalListings:
-                pass  # A partial supplement can still contribute validated rows.
-            content = merge_technical_rows(content, supplement)
+            for attempt in range(_MAX_STOCK_REPAIR_ATTEMPTS + 1):
+                try:
+                    validate_technical_prices(job.prompt, content)
+                    break
+                except UnavailableTechnicalCoverage as unavailable:
+                    runtime_metadata_json = {**(runtime_metadata_json or {}), "technical_chart_coverage": "unavailable"}
+                    partial_price_notice = str(unavailable)
+                    break
+                except MissingTechnicalListings as missing:
+                    if set(missing.ids) <= excluded_prices and missing.accepted_count > 0:
+                        partial_price_notice = "Technical price validation excluded listings: " + ", ".join(missing.ids)
+                        break
+                    if attempt == _MAX_STOCK_REPAIR_ATTEMPTS:
+                        raise
+                    repair_prompt = missing_listing_prompt(job.prompt, missing.ids)
+                if _job_was_cancelled(repo, job_id):
+                    return
+                with provider_usage_phase("row_repair"):
+                    repair = provider.generate(prompt=repair_prompt, model=job.model)
+                tokens_in += repair.tokens_in
+                tokens_out += repair.tokens_out
+                estimated_cost = round(estimated_cost + repair.cost, 6)
+                web_search_used, web_search_queries, web_sources = merge_web_metadata(
+                    web_search_used, web_search_queries, web_sources,
+                    response_used=repair.web_search_used, response_queries=repair.web_search_queries,
+                    response_sources=repair.web_sources,
+                )
+                if _job_was_cancelled(repo, job_id):
+                    return
+                supplement, rejected = normalize_technical_rows(repair_prompt, repair.content or "", price_evidence)
+                excluded_prices.update(rejected)
+                if price_evidence:
+                    runtime_metadata_json = {**(runtime_metadata_json or {}), "technical_price_evidence": price_evidence}
+                try:
+                    validate_technical_prices(repair_prompt, supplement)
+                except MissingTechnicalListings:
+                    pass  # A partial supplement can still contribute validated rows.
+                content = merge_technical_rows(content, supplement)
         if rebalance_records is not None:
             missing=rebalance_records["missing"]
             if missing:
                 partial_price_notice=f"{len(missing)}/{len(batch['listings'])} listings have unavailable research or trade fields"
+        elif batch and batch.get("technical_records"):
+            from app.domains.scorecards.technical_records import response_records
+            accepted = response_records(content, batch["technical_records"])
+            if len(accepted) != len(batch["listings"]):
+                partial_price_notice = f"Technical model returned {len(accepted)}/{len(batch['listings'])} valid records"
         elif batch and batch.get("technical_v3"):
             from app.domains.scorecards.technical_output import annotations
             accepted, issue = annotations(content, batch["technical_v3"])

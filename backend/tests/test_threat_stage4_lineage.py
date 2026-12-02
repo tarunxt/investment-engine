@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.domains.scorecards import router, storage
-from app.domains.scorecards.basket_preview import latest_basket, us_basket_preview
+from app.domains.scorecards.basket_preview import latest_basket, recovered_basket_preview, us_basket_preview
 from app.domains.scorecards.coverage import available
 from app.domains.scorecards.threat_lineage import admitted_rows, final_threats
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
@@ -108,3 +108,39 @@ async def test_india_preview_labels_score_from_before_latest_unscored_assessment
         assert preview["threats"]["scoring_output_id"] == scored.id
         assert preview["threats"]["scoring_freshness"] == "carried"
         assert preview["rows"][0]["threats"]["severe"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("portfolio", "listing"), [("india", "NSE:A"), ("indmoney_us", "NASDAQ:A")])
+async def test_technical_recovery_keeps_final_threats_assessment_pinned(audit_db, portfolio, listing):
+    async with audit_db.sessions() as db:
+        parent = await db.get(storage.Workflow, 7001)
+        parent.portfolio = portfolio
+        revision = await storage.append(db, parent.id, "revision", "mixed", {"digest": "mixed", "manifest": {
+            "market": "india" if portfolio == "india" else "us", "as_of": CURRENT,
+            "stocks": [{"listing": listing, "units": 0, "settled": 0}],
+        }})
+        threat_row = {"listing": listing, "score": None, "coverage": "Unassessed", "assessed": 1}
+        threat = await save(db, parent.id, revision, "initial-threat", "threats",
+                            [{**threat_row, "evidence": [evidence(5)]}], "unassessed")
+        technical = await save(db, parent.id, revision, "initial-tech", "technical", [
+            {"listing": listing, "score": 60, "coverage": "Complete"},
+        ], "completed")
+        owner = SimpleNamespace(id=parent.user_id)
+        final = await router.finalize(portfolio, revision.id, router.Finalize(
+            sequence=parent.sequence, attempts={"technical": technical.id},
+            weights={"technical": 80, "threats": 20, "rebalance": 0, "pairwise": 0},
+            redistribute_unavailable=True,
+        ), db, owner)
+        await save(db, parent.id, revision, "latest-threat", "threats", [threat_row], "unassessed")
+        updated = await save(db, parent.id, revision, "recovered-tech", "technical", [
+            {"listing": listing, "score": 70, "coverage": "Complete"},
+        ], "completed")
+        updated.row.summary_json = {**updated.data, "recovered_from": technical.id}
+        await db.flush()
+        pinned = await storage.lookup(db, owner.id, portfolio, "final", final["id"])
+        preview = await recovered_basket_preview(db, pinned, owner.id, portfolio)
+        assert preview["threats"]["assessment_output_id"] == threat.id
+        assert preview["rows"][0]["threats"]["severe"]
+        assert preview["rows"][0]["final"] == 70
+        assert not preview["rows"][0]["trade_eligible"]

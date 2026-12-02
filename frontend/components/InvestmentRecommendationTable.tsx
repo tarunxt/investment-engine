@@ -748,7 +748,10 @@ export default function InvestmentRecommendationTable({
   return <CanonicalRecommendationTable canonicalTable={canonicalTable} />;
 }
 
-export function CanonicalRecommendationTable({canonicalTable}: {canonicalTable: CanonicalTable}) {
+export function CanonicalRecommendationTable({canonicalTable, rowDetails}: {
+  canonicalTable: CanonicalTable;
+  rowDetails?: readonly { listing: string; status: string; reason: string }[];
+}) {
   return (
     <div className="space-y-4">
       {canonicalTable.title ? (
@@ -772,7 +775,7 @@ export function CanonicalRecommendationTable({canonicalTable}: {canonicalTable: 
           </thead>
 	          <tbody className="divide-y divide-gray-200">
 	            {canonicalTable.rows.map((row, rowIdx) => (
-	              <tr key={rowIdx} className="hover:bg-gray-50">
+	              <tr key={rowDetails?.[rowIdx]?.listing ?? rowIdx} className="hover:bg-gray-50">
 	                {canonicalTable.headers.map((header) => {
 	                  const cellValue = row[header];
 	                  const stockSymbol = row['Stock Symbol'] || row['Stock Name'];
@@ -804,6 +807,12 @@ export function CanonicalRecommendationTable({canonicalTable}: {canonicalTable: 
                         )}
                       >
 	                      {content}
+                        {header === "Stock Symbol" && rowDetails?.[rowIdx] && (
+                          <span className="mt-1 block max-w-52 whitespace-normal text-xs text-slate-600">
+                            <span className="font-semibold">{rowDetails[rowIdx].status}</span>
+                            {rowDetails[rowIdx].reason && <span className="block">{rowDetails[rowIdx].reason}</span>}
+                          </span>
+                        )}
 	                    </td>
 	                  );
 	                })}

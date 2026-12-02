@@ -286,7 +286,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const api={
     publish:async data=>{publications.push(data);await onPublish?.(data);return {id:77};},
     read:async id=>({id,attempts:[],finals:[],manifest:{sequence:100,stocks:[{}]}}),
-    start:async(id,card,body)=>{created.push({revision:id,stage:card,...body});if(failCard===card)throw Error("offline fixture failure");return {id:created.length,run_id:created.length};},
+    start:async(id,card,body)=>{created.push({revision:id,stage:card,...body});if(failCard===card)throw Error("offline fixture failure");return {id:created.length,run_id:card==="technical"&&body.technical_mode==="auto" ? null : created.length};},
     result:async id=>{
       await waitForCard?.(created[id-1]?.stage);
       return {id,status:"completed",scored:1,rows:[{listing:"NASDAQ:TEST",score:70,coverage:"Complete"}]};
@@ -373,12 +373,16 @@ test('invalid saved INDmoney snapshot fails sync before any paid stage is queued
   assert.match(result.preflightErrors.join(' '), /My US Stocks/);
 });
 
-test('one Stage 2 publication feeds four independent jobs with the selected Swing evidence',async()=>{
+test('one Stage 2 publication feeds four independent scorecards including model-free US Technical',async()=>{
   const r=await executeWorkflow();
   assert.deepEqual(r.errors,[]);
   assert.deepEqual(r.publications[0].swing_job_ids.sort(),[501,502,503]);
   assert.deepEqual(r.created.map(c=>c.stage),["swing","rebalance","technical","threats","pairwise"]);
-  assert.ok(r.created.slice(1).every(c=>c.revision===77 && c.targets.length===2));
+  assert.ok(r.created.slice(1).every(c=>c.revision===77));
+  const technical=r.created.find(c=>c.stage==="technical");
+  assert.equal(technical.technical_mode,"auto");
+  assert.deepEqual(technical.targets,[]);
+  assert.ok(r.created.slice(1).filter(c=>c.stage!=="technical").every(c=>c.targets.length===2));
   assert.deepEqual(r.runReads,[]);
 });
 

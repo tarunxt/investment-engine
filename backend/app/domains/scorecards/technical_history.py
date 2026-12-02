@@ -27,7 +27,7 @@ async def prior_bars(db, manifest, keys):
             result[key]={"instrument":source["instrument"],"bars":rows,"stock":source,"as_of":ledger.get("as_of")}
     return result
 
-async def closing_display(db, owner, result):
+async def closing_display(db, owner, result, portfolio="india"):
     """Attach dated reference values only. Current score and coverage stay authoritative."""
     pending = {}
     for row in result["rows"]:
@@ -43,10 +43,10 @@ async def closing_display(db, owner, result):
     if wanted:
         stage = storage.Stage
         documents = (select(stage.summary_json["result"]["rows"]).select_from(stage).join(Workflow)
-                     .where(Workflow.user_id == owner, Workflow.portfolio == "india",
+                     .where(Workflow.user_id == owner, Workflow.portfolio == portfolio,
                             storage.of_kind("attempt"), stage.id < result["id"],
                             stage.summary_json["card"].as_string() == "technical")
-                     .order_by(stage.id.desc()).execution_options(yield_per=4))
+                     .order_by(stage.id.desc()).limit(64).execution_options(yield_per=4))
         async for rows in await db.stream_scalars(documents):
             for prior in rows or ():
                 key = prior["listing"]

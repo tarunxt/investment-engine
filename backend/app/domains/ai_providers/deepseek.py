@@ -13,12 +13,14 @@ from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
 from app.domains.api_usage.recorder import record_provider_usage_call
 from app.domains.ai_providers.deepseek_billing import reported_cost_usd, tariff_rates
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
     FROZEN_THREATS_INSTRUCTIONS,
     FrozenThreatsRequest,
     ProviderCallError,
+    is_rebalance_records_prompt,
 )
 from app.domains.ai_providers.tools import web_search as web_search_tool
 from app.domains.ai_providers.tools.public_queries import admitted_query
@@ -52,6 +54,9 @@ _MAX_TOOL_ROUNDS = 8
 _MAX_DSML_RECOVERY_SEARCHES = 4
 _MAX_EMPTY_FINAL_RECOVERY_ATTEMPTS = 2
 _DISABLE_TOOL_MARKER = "[STAGE2_SHARED_EVIDENCE_ONLY]"
+_REBALANCE_MAX_COMPLETION_TOKENS = 8192
+# DeepSeek counts generated reasoning against the same cap as final output.
+_REBALANCE_MAX_THINKING_TOKENS = 2 * _REBALANCE_MAX_COMPLETION_TOKENS
 
 
 def _looks_like_tool_trace(text: str) -> bool:
@@ -295,6 +300,47 @@ class DeepSeekProvider(BaseAIProvider):
             ).strip() or tool_trace
         return recovered, token_usage, search_queries, search_sources, cost
 
+    def _generate_scorecard_records(self, *, prompt: str, model: str, technical_limit: int | None) -> AIProviderResponse:
+        # The scorecard worker validates individual NDJSON records, preserves
+        # complete prefixes after truncation, and owns its bounded row repair.
+        # Provider-side rewriting or automatic transport retries would spend
+        # outside that retry budget and can overwrite valid lines.
+        client = self.client.with_options(max_retries=0)
+        non_thinking = technical_limit is not None or (
+            settings.rebalance_deepseek_non_thinking and model == "deepseek-v4-flash"
+        )
+        options = {"extra_body": {"thinking": {"type": "disabled"}}} if non_thinking else {}
+        limit = technical_limit or (_REBALANCE_MAX_COMPLETION_TOKENS if non_thinking else _REBALANCE_MAX_THINKING_TOKENS)
+        response = metered_call(
+            client.chat.completions.create,
+            provider=self.provider_name,
+            meter_model=model,
+            tariff_rates=tariff_rates(model),
+            instrumentation_scope="sdk_call_retries_disabled",
+            model=model,
+            messages=[
+                {"role": "system", "content": "Use only supplied evidence. Return newline-delimited JSON records."},
+                {"role": "user", "content": prompt},
+            ],
+            tool_choice="none",
+            max_tokens=limit,
+            **options,
+        )
+        token_usage = self._token_usage_from_response_usage(getattr(response, "usage", None))
+        cost = self._record_response_usage(response, model, token_usage)
+        choice = response.choices[0] if response.choices else None
+        return AIProviderResponse(
+            content=(choice.message.content or "").strip() if choice else "",
+            tokens_in=token_usage["tokens_in"],
+            tokens_out=token_usage["tokens_out"],
+            cost=cost,
+            provider=self.provider_name,
+            model=model,
+            finish_reason=getattr(choice, "finish_reason", None),
+            provider_model=getattr(response, "model", None),
+            request_id=getattr(response, "_request_id", None),
+        )
+
     def generate(self, *, prompt: str, model: str,
                  threats: FrozenThreatsRequest | None = None) -> AIProviderResponse:
         if model not in self.supported_models:
@@ -309,6 +355,9 @@ class DeepSeekProvider(BaseAIProvider):
 
         if threats is not None:
             return self._generate_frozen_threats(prompt, model, threats)
+        technical_limit = technical_record_output_limit(prompt)
+        if technical_limit or is_rebalance_records_prompt(prompt):
+            return self._generate_scorecard_records(prompt=prompt, model=model, technical_limit=technical_limit)
 
         SYSTEM_MESSAGE = _SYSTEM_MESSAGE.copy()
         if _DISABLE_TOOL_MARKER in (prompt or ""):
@@ -629,6 +678,7 @@ class DeepSeekProvider(BaseAIProvider):
         response = metered_call(
             client.chat.completions.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=tariff_rates(model),
+            instrumentation_scope="sdk_call_retries_disabled",
             model=model,
             messages=[{"role": "system", "content": FROZEN_THREATS_INSTRUCTIONS},
                       {"role": "user", "content": prompt}],
@@ -651,6 +701,7 @@ class DeepSeekProvider(BaseAIProvider):
             tokens_out=token_usage["tokens_out"], cost=round(cost, 12),
             provider=self.provider_name, model=getattr(response, "model", None) or model,
             finish_reason=finish_reason,
+            provider_model=getattr(response, "model", None), request_id=getattr(response, "_request_id", None),
         )
 
     @staticmethod

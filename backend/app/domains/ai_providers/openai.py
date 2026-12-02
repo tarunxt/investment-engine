@@ -15,9 +15,11 @@ from app.domains.ai_providers.base import (
     BaseAIProvider,
     FROZEN_THREATS_INSTRUCTIONS,
     FrozenThreatsRequest,
+    is_rebalance_records_prompt,
 )
 from app.domains.ai_providers.tools import web_search as web_search_tool
 from app.domains.ai_providers.tools.public_queries import admitted_query
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 from app.domains.ai_providers.web_metadata import (
     extract_web_search_sources,
     merge_web_metadata,
@@ -86,6 +88,7 @@ class OpenAIProvider(BaseAIProvider):
         response = metered_call(
             client.responses.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
+            instrumentation_scope="sdk_call_retries_disabled",
             model=model, instructions=FROZEN_THREATS_INSTRUCTIONS, input=prompt,
             tools=[], max_output_tokens=request.max_output_tokens,
             text={"format": {"type": "json_schema", "name": "threats_decisions",
@@ -100,6 +103,7 @@ class OpenAIProvider(BaseAIProvider):
             provider=self.provider_name, model=getattr(response, "model", None) or model,
             finish_reason=(getattr(getattr(response, "incomplete_details", None), "reason", None)
                            or getattr(response, "status", None)),
+            provider_model=getattr(response, "model", None), request_id=getattr(response, "_request_id", None),
         )
 
     def _generate_simple(
@@ -109,11 +113,19 @@ class OpenAIProvider(BaseAIProvider):
         model: str,
     ) -> AIProviderResponse:
 
+        record_limit = technical_record_output_limit(prompt)
+        scorecard_records = bool(record_limit) or is_rebalance_records_prompt(prompt)
+        client = self.client.with_options(max_retries=0) if scorecard_records else self.client
+        scorecard_options = {
+            "max_output_tokens": record_limit or 16384,
+            "instrumentation_scope": "sdk_call_retries_disabled",
+        } if scorecard_records else {}
         response = metered_call(
-            self.client.responses.create, provider=self.provider_name, meter_model=model,
+            client.responses.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
             model=model,
             input=prompt,
+            **scorecard_options,
         )
 
         usage = getattr(response, "usage", None)
@@ -123,9 +135,8 @@ class OpenAIProvider(BaseAIProvider):
 
         content = (response.output_text or "").strip()
 
-        needs_table = self._requires_table_output(prompt)
-        needs_stock_recommendation_table = self._requires_stock_recommendation_output(prompt)
-        if needs_table and not self._looks_like_markdown_table(content):
+        if not scorecard_records and self._requires_table_output(prompt) and not self._looks_like_markdown_table(content):
+            needs_stock_recommendation_table = self._requires_stock_recommendation_output(prompt)
             minimum_rows = 5 if needs_stock_recommendation_table else 1
             rewrite = metered_call(
                 self.client.responses.create, provider=self.provider_name, meter_model=model,
@@ -161,6 +172,12 @@ class OpenAIProvider(BaseAIProvider):
             web_search_used=False,
             web_search_queries=[],
             web_sources=[],
+            finish_reason=(
+                getattr(getattr(response, "incomplete_details", None), "reason", None)
+                or getattr(response, "status", None)
+            ) if scorecard_records else None,
+            provider_model=getattr(response, "model", None) if scorecard_records else None,
+            request_id=getattr(response, "_request_id", None) if scorecard_records else None,
         )
 
     def _generate_with_tools(

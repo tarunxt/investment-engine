@@ -1,10 +1,62 @@
 """Append an evidence-only revision; historical outputs and baskets are immutable."""
 from datetime import datetime, timezone
-from fastapi import HTTPException
 from . import storage
+from .final import annotate_technical_result
 from .technical_output import saved_rows
 from .technical_sources import collect
 from .universe import digest
+
+
+def prior_evidence_is_stronger(prior, current):
+    if current is None or current.get("coverage_pct", 0) < prior.get("coverage_pct", 0):
+        return True
+    if prior.get("score") is not None and current.get("score") is None:
+        return True
+    factors = current.get("factors", {})
+    return any(value.get("value") is not None and factors.get(name, {}).get("value") is None
+               for name, value in prior.get("factors", {}).items())
+
+
+def same_ledger(prior, current):
+    return bool(prior.get("input_hash") and current and current.get("input_hash") == prior["input_hash"])
+
+
+def merge_evidence(old, previous, updated, requested):
+    """Merge repaired evidence without modifying untouched rows and their provenance."""
+    already_v3 = old.get("scoring_version") == 3
+    technical = {**previous.get("technical", {}), **updated.get("technical", {})}
+    listings = {**previous.get("listings", {}), **updated.get("listings", {})}
+    fresh_baselines = updated.get("legacy_baselines", {})
+    baselines = {**previous.get("legacy_baselines", {}), **fresh_baselines}
+    annotations = dict(previous.get("original_annotations", {}))
+    refs = {}
+    for row in old["rows"]:
+        key = row["listing"]
+        if not already_v3:
+            if row.get("score") is not None:
+                baselines[key] = row["score"]
+            continue
+        prior = row["technical_v3"]
+        current = technical.get(key)
+        if key not in requested or prior_evidence_is_stronger(prior, current):
+            technical[key] = current = prior
+            listings[key] = previous.get("listings", {}).get(key, [])
+            baselines[key] = row.get("legacy_score")
+        unchanged = same_ledger(prior, current)
+        if not unchanged and key not in fresh_baselines:
+            baselines.pop(key, None)
+        if unchanged and row.get("legacy_score") is not None:
+            # Frozen, already available grades keep their previous source. A prior
+            # null must never replace a grade computed from recovered US candles.
+            baselines[key] = row["legacy_score"]
+        if row.get("raw_rows"):
+            annotation = row["raw_rows"][0]
+            job = row.get("commentary_job")
+            annotations.setdefault(key, {"row": annotation, "job": job, "input_hash": prior.get("input_hash")})
+            if unchanged:
+                refs[key] = (annotation, job)
+    return {**updated, "technical": technical, "listings": listings, "carried_comments": refs,
+            "legacy_baselines": baselines, "original_annotations": annotations}
 
 
 async def recover(db, original, owner, username, only=None, commit=True, portfolio="india"):
@@ -35,26 +87,16 @@ async def recover(db, original, owner, username, only=None, commit=True, portfol
                     for bar in rows if bar.get("kind")=="daily_bar"]
         previous={"listings":{key:frozen_bars(rows) for key,rows in previous.get("listings",{}).items()}}
     updated=await collect(manifest,username,{**previous,"prior_bars":prior},requested, recovery_as_of=datetime.now(timezone.utc))
-    refs={}
-    baselines={}
-    annotations=dict(previous.get("original_annotations",{}))
-    for r in old["rows"]:
-        key=r["listing"]
-        if already_v3:
-            prior=r["technical_v3"]
-            current=updated["technical"][key]
-            # Recovery cannot discard already verified portions of a frozen packet.
-            if current["coverage_pct"]<prior["coverage_pct"] or (prior["score"] is not None and current["score"] is None):
-                updated["technical"][key]=prior
-                updated["listings"][key]=previous["listings"].get(key,[])
-            if r.get("raw_rows"):
-                annotations.setdefault(key,{"row":r["raw_rows"][0],"job":r["commentary_job"],"input_hash":prior["input_hash"]})
-            if r["raw_rows"] and updated["technical"][key]["input_hash"]==prior["input_hash"]:
-                refs[key]=(r["raw_rows"][0],r["commentary_job"])
-        baselines[key]=r.get("legacy_score") if already_v3 else r["score"]
-    updated.update(carried_comments=refs,legacy_baselines=baselines,original_annotations=annotations)
-    signature=digest([(k,r["input_hash"]) for k,r in sorted(updated["technical"].items())])
-    if already_v3 and all(r["technical_v3"]["input_hash"]==updated["technical"][r["listing"]]["input_hash"] for r in old["rows"]):
+    updated = merge_evidence(old, previous, updated, requested)
+    refs = updated["carried_comments"]
+    annotations = updated["original_annotations"]
+    signature = digest([[key, ledger.get("input_hash"), updated["legacy_baselines"].get(key)]
+                        for key, ledger in sorted(updated["technical"].items())])
+    if already_v3 and all(
+        same_ledger(row["technical_v3"], updated["technical"].get(row["listing"]))
+        and row.get("legacy_score") == updated["legacy_baselines"].get(row["listing"])
+        for row in old["rows"]
+    ):
         return old
     await storage.lookup(db,owner,portfolio,"revision",rev_id,lock=True)
     identity=f"technical/recover/{original_id}/{signature}"
@@ -78,10 +120,11 @@ async def recover(db, original, owner, username, only=None, commit=True, portfol
     scored=sum(row["score"] is not None for row in result["rows"])
     status="completed" if counts["complete"]==counts["expected"] else "partial" if scored else "unassessed"
     out={**result,"id":record.id,"revision_id":rev_id,"card":"technical","status":status,"scored":scored,
-         "jobs":0,"completed":0,"research_notices":updated["notices"],"recovered_from":original_id,
+         "jobs":0,"completed":0,"research_notices":updated.get("notices", []),"recovered_from":original_id,
          "stage4_method":old.get("stage4_method","legacy"),"source_hashes":{}}
     if settings.get("shared_scorecard"):
         out.update(shared_method_version=1, as_of=manifest["as_of"])
+    annotate_technical_result(out)
     record.row.status=status
     record.row.summary_json={**record.data,"result":out}
     if commit:

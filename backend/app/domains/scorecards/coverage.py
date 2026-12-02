@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from . import storage
 from .storage import Stage
+from .final import technical_stage4_score
 
 
 def summary(card, rows):
@@ -16,8 +17,16 @@ def summary(card, rows):
 
 def output_rank(version, counts, scored, output):
     """Shared by the live board and the paginated Technical catalogue."""
-    rank = (counts["complete"], -counts["insufficient"], output) if counts else (scored, 0, output)
+    rank = (counts["complete"], -counts["insufficient"], counts.get("stage4_scored", 0), output) if counts else (scored, 0, 0, output)
     return (version, rank)
+
+
+def stage4_value(result, stock):
+    version = result["scoring_version"].as_integer()
+    method = result["stage4_method"].as_string()
+    return case((
+        (version == 3) & ((method != "v3") | method.is_(None)), stock["legacy_score"].as_string()
+    ), else_=stock["score"].as_string())
 
 
 async def technical_catalogue(db, owner, portfolio, sequences):
@@ -31,11 +40,20 @@ async def technical_catalogue(db, owner, portfolio, sequences):
     length = func.jsonb_array_length(cast(rows, JSONB)) if postgres else func.json_array_length(rows)
     if postgres:
         stocks = func.jsonb_array_elements(cast(rows, JSONB)).table_valued("value").alias("stock")
-        numeric_score = cast(stocks.c.value, JSONB)["score"].as_string().is_not(None)
+        stock = cast(stocks.c.value, JSONB)
+        numeric_score = stock["score"].as_string()
+        effective_score = stage4_value(result, stock)
     else:
         stocks = func.json_each(rows).table_valued("value").alias("stock")
-        numeric_score = func.json_extract(stocks.c.value, "$.score").is_not(None)
-    legacy_scored = select(func.count()).select_from(stocks).where(numeric_score).correlate(Stage).scalar_subquery()
+        numeric_score = func.json_extract(stocks.c.value, "$.score")
+        effective_score = case((
+            (result["scoring_version"].as_integer() == 3) & (func.coalesce(result["stage4_method"].as_string(), "legacy") != "v3"),
+            func.json_extract(stocks.c.value, "$.legacy_score"),
+        ), else_=numeric_score)
+    def count_rows(value):
+        return select(func.count()).select_from(stocks).where(value.is_not(None)).correlate(Stage).scalar_subquery()
+    legacy_scored = count_rows(numeric_score)
+    stage4_scored = case((data["card"].as_string() == "technical", count_rows(effective_score)))
     scored = case((data["card"].as_string() == "technical", func.coalesce(
         result["scored"].as_integer(), result["technical_counts"]["complete"].as_integer(), legacy_scored
     )))
@@ -45,7 +63,7 @@ async def technical_catalogue(db, owner, portfolio, sequences):
         Workflow.sequence, Stage.stage, Stage.id, Stage.run_id,
         data["revision_id"].as_integer(), data["card"].as_string(),
         result["scoring_version"].as_integer(), result["technical_counts"],
-        scored, length,
+        scored, length, stage4_scored,
     ).select_from(Stage).join(Workflow).where(
         Workflow.user_id == owner, Workflow.portfolio == portfolio, Workflow.sequence.in_(sequences),
         storage.of_kind("attempt") | storage.of_kind("revision"),
@@ -58,10 +76,12 @@ async def technical_catalogue(db, owner, portfolio, sequences):
         else:
             latest_attempts.setdefault(sequence, revision or 0)
     ranks, summaries = {}, {}
-    for sequence, _, output, run, revision, card, version, counts, scored, length in docs:
+    for sequence, _, output, run, revision, card, version, counts, scored, length, effective in docs:
         if card != "technical" or not length or revision != max(revision_ids.get(sequence, 0), latest_attempts.get(sequence, 0)):
             continue
-        rank = output_rank(version == 3, counts if portfolio == "india" else None, scored or 0, output)
+        if version == 3 and counts:
+            counts = {**counts, "stage4_scored": effective or 0}
+        rank = output_rank(version == 3, counts if portfolio == "india" or version == 3 else None, scored or 0, output)
         if sequence in ranks and ranks[sequence] >= rank:
             continue
         ranks[sequence] = rank
@@ -103,25 +123,34 @@ async def available(db, owner, portfolio, sequence):
             return select(func.count()).select_from(arr).where(condition).correlate(Stage).scalar_subquery()
         returned=count_rows(func.jsonb_array_length(stock["raw_rows"])>0)
         complete=count_rows(stock["coverage"].as_string()=="Complete")
-        projections=[func.jsonb_array_length(cast(rows_expr,JSONB)),count_rows(stock["score"].as_string().is_not(None)),valid,returned,complete]
+        effective = count_rows(stage4_value(data["result"], stock).is_not(None))
+        projections=[func.jsonb_array_length(cast(rows_expr,JSONB)),count_rows(stock["score"].as_string().is_not(None)),valid,returned,complete,effective]
     else:
         projections=[rows_expr]
     result = data["result"]
-    items = (await db.execute(scoped(Stage.id,Stage.run_id,data["card"].as_string(),result["scoring_version"].as_integer(),result["pair_counts"],result["technical_counts"],result["technical_bullish"].as_integer(),func.coalesce(result["status"].as_string(),Stage.status),result["threat_diagnostics"],result["threat_counts"],result["jobs"].as_integer(),*projections)
-             .where(storage.of_kind("attempt",rev),data["card"].as_string().in_(["technical","pairwise","threats"]))
-             .order_by(Stage.id.desc()))).all()
+    items = (await db.execute(scoped(
+        Stage.id, Stage.run_id, data["card"].as_string(), result["scoring_version"].as_integer(),
+        result["pair_counts"], result["technical_counts"], result["technical_bullish"].as_integer(),
+        func.coalesce(result["status"].as_string(), Stage.status), result["threat_diagnostics"],
+        result["threat_counts"], result["jobs"].as_integer(), result["stage4_method"].as_string(), *projections,
+    ).where(storage.of_kind("attempt",rev),data["card"].as_string().in_(["technical","pairwise","threats"]))
+        .order_by(Stage.id.desc()))).all()
     cards = {}
     ranks={}
-    for output,run,card,version,pair_counts,technical_counts,bullish,status,threat_diagnostics,threat_counts,jobs,*info in items:
+    for output,run,card,version,pair_counts,technical_counts,bullish,status,threat_diagnostics,threat_counts,jobs,stage4_method,*info in items:
         if not info[0]:
             continue
         if postgres:
-            n,scored,judgments,returned,complete=info
+            n,scored,judgments,returned,complete,stage4_scored=info
             got,total=(scored or 0,n) if card in ("technical","threats") else ((judgments or 0)//2,n*(n-1)//2)
         else:
             got,total=summary(card,info[0])
             returned=sum(bool(r.get("raw_rows")) for r in info[0])
             complete=sum(r.get("coverage")=="Complete" for r in info[0])
+            method = {"scoring_version": version, "stage4_method": stage4_method}
+            stage4_scored = sum(technical_stage4_score(row, method) is not None for row in info[0]) if card == "technical" else 0
+        if technical_counts and card == "technical":
+            technical_counts = {**technical_counts, "stage4_scored": stage4_scored or 0, "stage4_method": stage4_method or "legacy"}
         if card=="threats" and card in cards:
             continue
         if pair_counts:

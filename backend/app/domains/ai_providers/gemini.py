@@ -19,6 +19,7 @@ from app.domains.ai_providers.base import (
 from app.domains.ai_providers.web_metadata import (
     dedupe_strings,
 )
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 
 MODEL_PRICING_PER_1M_TOKENS = {
     "gemini-2.5-flash": {
@@ -207,14 +208,15 @@ class GeminiProvider(BaseAIProvider):
         # Native grounding chooses queries inside the provider and cannot enforce
         # our public-field projection. Keep it disabled; original analysis input
         # remains unchanged. Re-enable only through a separately mediated route.
-        format_options = {"temperature": 0.7} if threats is None else {
+        record_limit = technical_record_output_limit(prompt)
+        format_options = {"temperature": 0.0 if record_limit else 0.7} if threats is None else {
             "system_instruction": FROZEN_THREATS_INSTRUCTIONS,
             "response_mime_type": "application/json",
             "response_json_schema": threats.schema,
         }
         config = types.GenerateContentConfig(
             thinking_config=_thinking_config_for_model(model),
-            max_output_tokens=threats.max_output_tokens if threats is not None else MAX_OUTPUT_TOKENS,
+            max_output_tokens=threats.max_output_tokens if threats is not None else (record_limit or MAX_OUTPUT_TOKENS),
             tools=None,
             **format_options,
         )
@@ -312,6 +314,7 @@ class GeminiProvider(BaseAIProvider):
             web_search_queries=web_search_queries,
             web_sources=web_sources,
             finish_reason=finish_reason,
+            provider_model=actual_model if threats is not None else None,
         )
 
     @staticmethod

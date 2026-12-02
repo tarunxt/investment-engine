@@ -22,7 +22,7 @@ def number(value, low, high, *, integer=False):
         return None
     try:
         n = float(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
     return n if math.isfinite(n) and low <= n <= high and (not integer or n.is_integer()) else None
 

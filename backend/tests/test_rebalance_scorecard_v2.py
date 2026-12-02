@@ -84,7 +84,7 @@ def test_bad_buy_sizing_cannot_make_a_trade_eligible_and_legacy_hold_replays():
     manifest={"stocks":[{"listing":KEY,"units":0,"settled":0}]}
     result=project("rebalance",manifest,[(job,0,[KEY],[],{"version":4,"packets":{KEY:p}})])
     final=calculate_final(manifest,{"rebalance":result},policy({"rebalance":100,"technical":0,"threats":0,"pairwise":0},{}))[0]
-    assert final["status"]=="Complete" and not final["trade_eligible"] and final["suggested_units"] is None
+    assert final["status"]=="Provisional" and not final["trade_eligible"] and final["suggested_units"] is None
     base=dict.fromkeys(HEADERS["rebalance"],1)
     base.update({"Exchange Symbol":"NSE","Stock Symbol":"EXAMPLE",out.ACTION_HEADER:"Hold","Upside Horizon (% return)":"-"})
     result={"card":"rebalance","rows":[],"model_tables":[{"job_id":1,"rows":[base]}]}
@@ -343,7 +343,7 @@ async def test_rebalance_close_fallback_matches_instrument_and_frozen_session(mo
     history = {"calendars":{"NSE":{day:close}}, "listings":{key:[]}}
     master = {key:{"isin": "INE123456789"}}
     monkeypatch.setattr(closing, "download", AsyncMock(side_effect=httpx.ReadTimeout("unavailable")))
-    monkeypatch.setattr(closing, "configured_for", lambda *args: True)
+    monkeypatch.setattr(closing, "equity_analysis_configured_for", lambda *args: True)
     monkeypatch.setattr(closing.QuoteGuard, "admit", AsyncMock(return_value=True))
     monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "fixture")
     candle = {"ts": int(datetime.fromisoformat(close).timestamp()*1000), "open":10, "high":12,
