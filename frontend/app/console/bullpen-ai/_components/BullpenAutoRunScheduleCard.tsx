@@ -16,6 +16,7 @@ import { type BullpenQuestion, type BullpenQuestionRow, type BullpenScanSnapshot
 import type { BullpenActivePositionLlmAnalysis } from "@/lib/bullpenActivePositions";
 import { buildBullpenInvestmentDisplay } from "@/lib/bullpenInvestments";
 import { useAuth } from "@/hooks/useAuth";
+import { useReviewDialog } from "@/hooks/useReviewDialog";
 import { BullpenEventIdentityResolver, buildBullpenEventIdentityFromDecision, buildBullpenEventIdentityFromPosition } from "@/lib/bullpenEventIdentityResolver";
 import { isActiveBullpenPosition, isClaimableBullpenPosition, resolveBullpenPreferredPortfolioValue, resolveBullpenTotalPortfolioValue, sumBullpenPortfolioPositionValue, sumCurrentPositionValue, type BullpenActivePositionView, type BullpenPositionsSnapshotLineage, type BullpenPositionsSource, type BullpenPositionsSummary } from "@/lib/bullpenPositions";
 import { resolveLatestVerifiedStage1Portfolio, resolveVerifiedStage1PortfolioSnapshot, selectLatestVerifiedStage1Portfolio, shouldUseVerifiedStage1PortfolioFallback } from "@/lib/bullpenVerifiedPortfolio";
@@ -2492,6 +2493,10 @@ export function BullpenAutoRunScheduleCard({
     useState<Stage2To3StrategyDialogState | null>(null);
   const [isTradeAmountInfoDialogOpen, setIsTradeAmountInfoDialogOpen] =
     useState(false);
+  const tradeAmountDialog = useReviewDialog<HTMLDivElement>(
+    isTradeAmountInfoDialogOpen,
+    () => setIsTradeAmountInfoDialogOpen(false),
+  );
   const [scheduleStartInput, setScheduleStartInput] = useState("");
   const [consoleScanScope, setConsoleScanScope] = useState<
     "trending" | "full_universe"
@@ -5710,6 +5715,7 @@ export function BullpenAutoRunScheduleCard({
                   onClick={() => setIsTradeAmountInfoDialogOpen(true)}
                   className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-fuchsia-200 text-fuchsia-700 transition hover:bg-fuchsia-50 focus:outline-none focus:ring-2 focus:ring-fuchsia-300"
                   aria-label="Show trade amount formula"
+                  aria-haspopup="dialog"
                 >
                   <Info className="h-3 w-3" />
                 </button>
@@ -7180,7 +7186,7 @@ export function BullpenAutoRunScheduleCard({
 
         {isTradeAmountInfoDialogOpen ? (
           <div className="fixed inset-0 z-[180] flex items-center justify-center bg-slate-950/60 p-4 text-slate-950">
-            <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_32px_90px_-32px_rgba(15,23,42,0.55)]">
+            <div {...tradeAmountDialog} role="dialog" aria-modal="true" aria-label="Trade amount formula" className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_32px_90px_-32px_rgba(15,23,42,0.55)]">
               <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-5">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-[0.22em] text-fuchsia-700">
