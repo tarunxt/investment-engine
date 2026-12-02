@@ -151,6 +151,40 @@ async def test_issuer_redirects_require_same_host_and_consolidated_basis(locatio
 
 
 @pytest.mark.asyncio
+async def test_closing_recovery_fetches_issuer_evidence_after_midnight_at_the_original_market_close(monkeypatch):
+    from fakeredis.aioredis import FakeRedis
+
+    stamp = datetime(2026, 11, 27, 15, 30, tzinfo=cloud_screen.INDIA)
+    after_midnight = stamp + timedelta(hours=9)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return after_midnight.astimezone(tz)
+
+    isin = "INE179A01014"
+    monkeypatch.setattr(cloud_screen, "datetime", Clock)
+    monkeypatch.setattr(cloud_screen, "technical_instruments", AsyncMock(return_value={
+        "NSE:A": dict(isin=isin, series="EQ", name="A"),
+    }))
+    monkeypatch.setattr(cloud_screen, "exchange_close", AsyncMock(return_value={f"NSE_EQ|{isin}": {"price": 20}}))
+    fetch = AsyncMock(return_value=({"cap": 200}, {}))
+    monkeypatch.setattr(cloud_screen, "issuer", fetch)
+    calendar = {"2026-11-26": "", stamp.date().isoformat(): stamp.isoformat()}
+    settings = store.Settings(screen_query="Current price > 10 AND Market Capitalization > 100").model_dump()
+
+    async with FakeRedis(decode_responses=True) as cache:
+        args = (None, cache, 1, settings, stamp, calendar)
+        partial, *_ = await cloud_screen.query_matches(*args)
+        assert partial["unknown"] == 1
+        fetch.assert_not_awaited()
+        full, *_ = await cloud_screen.query_matches(*args, partial, closing_publication=True)
+        fetch.assert_awaited_once_with(None, cache, "NSE:A")
+        assert full["complete"] and full["rows"][0]["columns"]["Current price"] == 20
+        assert full["issuer_evidence_as_of"] == after_midnight.isoformat()
+
+
+@pytest.mark.asyncio
 async def test_throttled_scan_keeps_known_matches_without_blasting_pending_issuers(monkeypatch):
     stamp = datetime.now(cloud_screen.INDIA).replace(second=0, microsecond=0)
     isins = ["INE179A01014", "INE121A01024", "INE121B01024"]
