@@ -132,11 +132,33 @@ try {
       if (state === "reference") await board.getByText("Estimated INR", {exact:true}).waitFor();
       if (state === "success") {
         const performance = board.getByRole("region", { name: "Portfolio market performance" });
-        for (const title of ["India top gainers", "India top losers", "US top gainers", "US top losers"]) {
+        const moverCharts = {
+          "India top gainers": ["NSE:IN0", "NSE:IN1", "NSE:IN2", "NSE:IN3", "NSE:IN4"],
+          "India top losers": ["BSE:IN9", "NSE:IN8", "NSE:IN7", "NSE:IN6", "NSE:IN5"],
+          "US top gainers": ["US0", "NASDAQ:US1", "NASDAQ:US2", "NASDAQ:US3", "NASDAQ:US4"],
+          "US top losers": ["NYSE:US9", "NASDAQ:US8", "NASDAQ:US7", "NASDAQ:US6", "NASDAQ:US5"],
+        };
+        const chartUrl = symbol => `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}`;
+        for (const [title, symbols] of Object.entries(moverCharts)) {
           const table = performance.getByRole("table", { name: title, exact: true });
-          await table.getByRole("row").nth(5).waitFor();
+          const links = table.getByRole("link");
+          await links.last().waitFor();
           assert.equal(await table.getByRole("row").count(), 6);
+          assert.deepEqual(
+            await links.evaluateAll(anchors => anchors.map(a => [a.href, a.target, a.rel])),
+            symbols.map(symbol => [chartUrl(symbol), "_blank", "noopener noreferrer"]),
+          );
         }
+        await page.context().route("https://www.tradingview.com/chart/**", route => route.fulfill({
+          contentType: "text/html",
+          body: "<title>TradingView chart fixture</title>",
+        }));
+        const [chart] = await Promise.all([
+          page.waitForEvent("popup"),
+          performance.getByRole("link", { name: "American Company 0 US0" }).click(),
+        ]);
+        await chart.waitForURL(chartUrl("US0"));
+        await chart.close();
         const indiaChart = performance.getByRole("group", { name: "India daily percentage change chart" });
         const usChart = performance.getByRole("group", { name: "US daily percentage change chart" });
         await indiaChart.getByText("+1.36%", { exact: true }).waitFor();

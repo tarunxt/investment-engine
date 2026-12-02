@@ -49,6 +49,12 @@ window.readDashboard=async url=>{
       exchange: domestic ? "NSE" : "NASDAQ",
       change_pct: i < 5 ? 7.35 - i : -i - 0.25,
     }));
+    if (domestic) {
+      stocks[9].exchange = "BSE";
+    } else {
+      stocks[0].exchange = "";
+      stocks[9].exchange = "NYSE";
+    }
     return {
       market,
       movers: scenario === "empty" ? null : {

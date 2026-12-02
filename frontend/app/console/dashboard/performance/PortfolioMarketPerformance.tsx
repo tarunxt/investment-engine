@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { TrendingDown, TrendingUp } from "lucide-react";
+import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { BenchmarkComparison } from "./BenchmarkComparison";
@@ -55,9 +56,16 @@ function Movers({ market, state, visible }: { market: Market; state?: MarketStat
                 <tbody className="divide-y divide-slate-100">
                   {rows.map(row => (
                     <tr key={row.exchange + ":" + row.symbol}>
-                      <th className="min-w-0 px-3 py-2.5 text-left font-medium leading-tight [overflow-wrap:anywhere]" scope="row">
-                        {row.name}
-                        {row.name !== row.symbol && <span className="mt-0.5 block text-xs font-normal text-slate-600">{row.symbol}</span>}
+                      <th className="min-w-0 text-left font-medium leading-tight [overflow-wrap:anywhere]" scope="row">
+                        <TradingViewSymbolLink
+                          symbol={row.symbol}
+                          exchange={row.exchange}
+                          market={market}
+                          className="block px-3 py-2.5 focus-visible:-outline-offset-2"
+                        >
+                          {row.name}
+                          {row.name !== row.symbol && <span className="mt-0.5 block text-xs font-normal text-slate-600">{row.symbol}</span>}
+                        </TradingViewSymbolLink>
                       </th>
                       <td className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${configDirection.value}`}>
                         {visible ? percentChange(row.change_pct) : "••••"}
