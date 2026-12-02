@@ -91,11 +91,14 @@ function Board({owner}:{owner:WorkflowOwner}){
   const kite = manual?.kite_sync ?? data?.stage_outputs?.sync?.state.kite_sync ?? (sameReview ? state.kite_sync : undefined);
   const screen=data && stageOutput(data,"screen");
   const score=data && stageOutput(data,"score");
+  const scoreRows=score?.state.rows;
+  const scored=scoreRows?.filter(row=>row.score!=null).length ?? 0;
+  const noSetup=scoreRows?.filter(row=>row.setup_state==="no_setup").length ?? 0;
   const selected=selection && data ? stageOutput(data,selection.stage) : output;
   const dates=[kite?.captured_at,screen?.state.market_as_of,score?.state.at,state.at];
   const metrics=[
     ["Kite holdings",kite?.holdings_count],["Query matches",screen?.state.original_results?.rows.length],
-    ["Scored listings",score?.state.rows?.filter(r=>r.score!=null).length],["Sized entries",state.rows?.filter(r=>r.qty).length]
+    ["Scored listings",scoreRows ? scored : undefined],["Sized entries",state.rows?.filter(r=>r.qty).length]
   ];
   const currentStage=manual?.stage?stages.indexOf(manual.stage):-1;
   const sectionRoute=selection?route+"/"+selection.stage+(viewNames[selection.section]?"?view="+viewNames[selection.section]:""):"";
@@ -144,8 +147,8 @@ function Board({owner}:{owner:WorkflowOwner}){
           <dl className="mt-2 text-xs">{stage==="screen" ? <ScreenMetrics marketAt={dates[i]} runAt={data ? stageLastRun(data,stage) : undefined} count={dates[i]?screen?.state.original_results?.rows.length:undefined}/> : <><div className="flex justify-between gap-2"><dt>{stage==="sync"?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
             <div className="flex justify-between gap-2"><dt>Last run (IST)</dt><dd>{date(data ? stageLastRun(data,stage) : undefined)}</dd></div>
             <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div></>}
-            {stage==="score" && <div className="flex justify-between gap-2"><dt>Score Quality</dt><dd>{score?.state.rows
-              ? `${score.state.rows.filter(row=>row.score!=null).length} complete · ${score.state.rows.filter(row=>row.score==null).length} unassessed`
+            {stage==="score" && <div className="flex justify-between gap-2"><dt>Score Quality</dt><dd>{scoreRows
+              ? `${scored} scored · ${noSetup} no setup · ${scoreRows.length-scored-noSetup} unassessed`
               : "Awaiting saved scores"}</dd></div>}
             {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-slate-700">
               <dt className="font-semibold">{errorRow.label}</dt>
@@ -166,7 +169,7 @@ function Board({owner}:{owner:WorkflowOwner}){
       routeUrl={sectionRoute} onClose={()=>setSelection(null)} onRetry={()=>void model.refresh()} loading={!data}>
       <div className="space-y-3 p-5 text-sm">{!data?<p>Loading strategy…</p>:selection.section==="Inputs"||selection.section==="Weights"?
         <Inputs stage={selection.stage} weights={selection.section==="Weights"} data={data} save={model.save} run={model.run} active={model.active||model.sending}/>:
-        selection.section==="Live results"?<CloudResults output={screen} model={model}/>:selection.section==="Stock Flow"?<StockFlow output={selected}/>:<StageOutput stage={selection.stage} output={stageOutput(data,selection.stage)}/>}</div>
+        selection.section==="Live results"?<CloudResults output={screen} model={model}/>:selection.section==="Stock Flow"?<StockFlow output={selected} stage={selection.stage}/>:<StageOutput stage={selection.stage} output={stageOutput(data,selection.stage)}/>}</div>
     </SavedOutputDialog>}
   </section></TileRunSelection.Provider>;
 }

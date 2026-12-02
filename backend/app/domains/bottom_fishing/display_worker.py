@@ -199,7 +199,7 @@ async def fill(sessions, owner):
                 finance_key, price_key, last = keys(row, session, report.get("history_day", stamp.isoformat()))
                 async def financials():
                     symbol = row["exchange_token"] if row["exchange"] == "BSE" else row["symbol"]
-                    fields, _ = await issuer(client, cache, f"{row['exchange']}:{symbol}")
+                    fields, _ = await issuer(client, cache, f"{row['exchange']}:{symbol}", isin=row["isin"])
                     values = {CANONICAL[k.casefold()]: v for k, v in fields.get("display", {}).items()
                               if k.casefold() in CANONICAL and k != "Current price"}
                     return values, fields.get("quarter")
@@ -224,7 +224,7 @@ async def fill(sessions, owner):
                 async def named_ratio(metric):
                     async def fetch():
                         symbol = row["exchange_token"] if row["exchange"] == "BSE" else row["symbol"]
-                        fields, _ = await issuer(client, cache, f"{row['exchange']}:{symbol}")
+                        fields, _ = await issuer(client, cache, f"{row['exchange']}:{symbol}", isin=row["isin"])
                         direct = fields.get("display", {}).get(metric)
                         if direct is not None:
                             return {metric: direct}, fields.get("quarter")

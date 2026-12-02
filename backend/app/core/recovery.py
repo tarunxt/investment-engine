@@ -14,11 +14,13 @@ from app.shared.exceptions import AppException
 ANALYSIS_TASK = "app.domains.jobs.tasks.execute_ai_job"
 ZERODHA_SYNC_TASK = "app.domains.zerodha.tasks.sync_portfolio_snapshot_task"
 PAIRWISE_TASK = "app.domains.scorecards.pair_task.advance_pairwise"
+INDIA_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_india_bottom_scorecard"
 US_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_us_bottom_scorecard"
 PAPER_TASK = "app.domains.bottom_fishing.tasks.advance_paper"
 DISTRIBUTION_TASK = "app.domains.dashboard.tasks.collect_distribution_evidence"
 RECOVERY_TASKS = frozenset({
-    ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK,
+    ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, INDIA_BOTTOM_SCORECARD_TASK,
+    US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK,
 })
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
@@ -238,6 +240,7 @@ def recovery_http_allowed(method, path):
             "/runs/scorecards/india/bottom-fishing/inputs", "/runs/scorecards/india/bottom-fishing/run",
             "/runs/scorecards/india/bottom-fishing/screen/closing-export",
             "/runs/scorecards/india/bottom-fishing/columns", "/runs/scorecards/india/bottom-fishing/columns/import",
+            "/runs/scorecards/indmoney_us/bottom-fishing/screens", "/runs/scorecards/indmoney_us/bottom-fishing/runs",
         }:
             return True
         if re.fullmatch(r"/runs/scorecards/india/workflows/[1-9][0-9]*/prepare-swing-source", path):

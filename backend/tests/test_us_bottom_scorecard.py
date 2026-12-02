@@ -94,7 +94,9 @@ async def test_us_board_add_worker_output_and_final(audit_db, monkeypatch):
         await bottom.execute(*args, "indmoney_us")
         scorer.assert_awaited_once()
         saved = await router.attempt_result("indmoney_us", started["id"], db, user)
-        assert saved["status"] == "completed" and saved["rows"] == [result_row]
+        assert saved["status"] == "completed" and len(saved["rows"]) == 1
+        assert all(saved["rows"][0][key] == result_row[key] for key in ("listing", "score", "coverage", "points"))
+        assert saved["rows"][0]["entry_state"] == "ineligible"
         preview = await us_basket_preview(db, user.id, 42)
         assert preview["attempts"] == {"bottom": started["id"]}
         final = await router.finalize("indmoney_us", rev.id, router.Finalize(

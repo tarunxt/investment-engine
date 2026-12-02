@@ -217,7 +217,7 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             for listing, key, index in warm:
                 try:
                     issuer_key = listing if listing.startswith("NSE:") else "BSE:" + master[listing]["exchange_token"]
-                    published, _ = await issuer(client, cache, issuer_key)
+                    published, _ = await issuer(client, cache, issuer_key, isin=master[listing]["isin"])
                 except IssuerRateLimited as exc:
                     rate_limit = str(exc)
                     break
@@ -348,7 +348,7 @@ async def refresh(sessions,owner):
     now = datetime.now(INDIA)
     async with redis_client() as cache, httpx.AsyncClient(timeout=8,follow_redirects=False) as client:
         stamp, calendar = candle_cutoff(now,await market.calendar(client,cache,now))
-        slot = f"bottom:cloud:scored:v3:{owner}:{version}:{column_version}:{fingerprint}:{stamp.isoformat()}"
+        slot = f"bottom:cloud:scored:v4:{owner}:{version}:{fingerprint}:{stamp.isoformat()}"
         lease = f"bottom:cloud:lock:{owner}"
         token = uuid4().hex
         saved = previous.get("state", {})
@@ -359,7 +359,7 @@ async def refresh(sessions,owner):
             slot += f":export:{export_id}"
         if final_candle and not export:
             return
-        if (previous.get("closing_export_id", 0) == export_id and previous.get("version") == version and previous.get("column_version") == column_version
+        if (previous.get("closing_export_id", 0) == export_id and previous.get("version") == version
                 and previous.get("input_fingerprint", "") == fingerprint
                 and saved.get("market_as_of") == stamp.isoformat()):
             if final_candle and previous.get("final_candle_attempt"):
@@ -381,11 +381,15 @@ async def refresh(sessions,owner):
             except Exception as exc:
                 log.exception("Cloud BFS scan failed")
                 state.update(status="failed",error=f"Cloud refresh failed ({type(exc).__name__}).")
+                same_receipt = previous.get("version") == version and saved.get("market_as_of") == stamp.isoformat()
+                prior = saved.get("original_results", {}) if same_receipt else {}
+                state["rows"] = []
+                score_inputs.record_inputs(state, {**settings, "score_inputs": inputs}, score_inputs.listing_keys(prior),
+                                           failure="Missing market evidence after a failed refresh")
             async with sessions() as db:
                 await store.lock(db,owner)
                 current,_ = await store.read_settings(db, owner)
-                current_columns, _ = await latest(db,owner,columns.PREF,columns.DEFAULT)
-                if current != version or current_columns != column_version:
+                if current != version:
                     return
                 latest_inputs = await score_inputs.plan(db, owner, settings)
                 if (latest_inputs["fingerprint"] if latest_inputs else "") != fingerprint:

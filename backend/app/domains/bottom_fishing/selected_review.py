@@ -66,25 +66,33 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                 screen = await saved_input(sessions,owner,job["version"],"screen")
             if "score" in stages:
                 await begin("score")
-                if screen["market_as_of"] != market_at:
-                    raise ValueError("The saved screen is from an earlier market candle. Include the screen tile to refresh it.")
-                guard = ManualReviewQuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-review", [])
-                if "levels" in screen:
-                    levels, coverage = screen["levels"], screen["coverage"]
-                    series, facts = await collect_evidence(client,cache,guard,stamp,levels,previous,coverage)
-                    levels = score_inputs.apply_candidates(settings,set(levels),levels)
-                    scored = paper_cycle(previous,score_inputs.scoring_settings(settings),stamp,levels,series,facts,
-                                         screen["benchmark"],coverage,calendar,preview=True)
-                    score_inputs.record_inputs(scored,settings,set(screen["levels"]))
-                    scored.update(market_as_of=market_at, original_results=screen["original_results"])
-                    scored["score_status"] = "partial" if any(row["reason"].startswith("Missing ") for row in scored["rows"]) else "completed"
-                    scored["status"] = scored["score_status"]
-                else:
-                    master = await market.technical_instruments(client)
-                    instruments = {key:key[:3]+"_EQ|"+item["isin"] for key,item in master.items() if item.get("isin")}
-                    scored = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar,
-                                                 deepcopy(screen["original_results"]), previous,
-                                                 **({"cached_financials": True} if closing_edition.at_close(stamp, calendar) else {}))
+                report = screen["original_results"]
+                try:
+                    if screen["market_as_of"] != market_at:
+                        raise ValueError("The saved screen is from an earlier market candle. Include the screen tile to refresh it.")
+                    guard = ManualReviewQuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-review", [])
+                    if "levels" in screen:
+                        levels, coverage = screen["levels"], screen["coverage"]
+                        series, facts = await collect_evidence(client,cache,guard,stamp,levels,previous,coverage)
+                        levels = score_inputs.apply_candidates(settings,set(levels),levels)
+                        scored = paper_cycle(previous,score_inputs.scoring_settings(settings),stamp,levels,series,facts,
+                                             screen["benchmark"],coverage,calendar,preview=True)
+                        score_inputs.record_inputs(scored, settings, score_inputs.listing_keys(report))
+                        scored.update(market_as_of=market_at, original_results=report)
+                        scored["score_status"] = "partial" if scored["scorecard_inputs"]["missing"] else "completed"
+                        scored["status"] = scored["score_status"]
+                    else:
+                        master = await market.technical_instruments(client)
+                        instruments = {key:key[:3]+"_EQ|"+item["isin"] for key,item in master.items() if item.get("isin")}
+                        scored = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar,
+                                                     deepcopy(report), previous,
+                                                     **({"cached_financials": True} if closing_edition.at_close(stamp, calendar) else {}))
+                except Exception:
+                    receipt = dict(rows=[], status="failed", score_status="failed", market_as_of=market_at,
+                                   original_results=report, error="Missing current evidence for the selected scorecard inputs")
+                    score_inputs.record_inputs(receipt, settings, score_inputs.listing_keys(report), failure=receipt["error"])
+                    await save("score", receipt)
+                    raise
                 scored["scored_at"] = datetime.now(now.tzinfo).isoformat()
                 await save("score",scored)
 

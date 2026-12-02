@@ -4,23 +4,22 @@ import asyncio
 import os
 import logging
 from collections import Counter
-import time
-from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from app.domains.bottom_fishing import market, store
 from app.domains.bottom_fishing.cloud_score import finish_screen
 from app.domains.bottom_fishing.review import ManualReviewQuoteGuard, candle_cutoff
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for, technical_instruments
-from . import storage
+from . import bottom_rows, storage
 from .board import read_board
 
 
 def score_rows(stocks, state):
-    by_listing = {row["symbol"]: row for row in state["rows"]}
+    by_listing = {row["symbol"]: row for row in state.get("rows", ())}
     discovery = state.get("original_results", {})
     candidates = {"NSE:" + item["symbol"]: item for item in discovery.get("rows", []) if item.get("exchange") == "NSE"}
     from app.domains.bottom_fishing.discovery import undecided
@@ -34,8 +33,16 @@ def score_rows(stocks, state):
                     and evidence.get("qualified") is False and not undecided(evidence, discovery.get("minimum", 5)))
         setup_state = "scored" if score is not None else "no_setup" if no_setup else "missing"
         reason = row.get("reason") or ("No qualifying support setup" if no_setup else "Missing verified support evidence")
-        rows.append({"listing": key, "score": score, "coverage": "Complete" if score is not None or no_setup else "Unassessed",
-                     "setup_state": setup_state, "output": {"Listing": key, "Score /100": score, "Reason": reason}, "points": row.get("points", {})})
+        if not key.startswith("NSE:"):
+            setup_state, reason, code = "unsupported", "No verified NSE listing for this setup", "unsupported_venue"
+        elif evidence.get("identity_matches") is False:
+            setup_state, reason, code = "unresolved", evidence.get("evidence_reason") or "Listing identity could not be verified", "identity_unresolved"
+        else:
+            setup_state = row.get("setup_state") or setup_state
+            code = row.get("reason_code") or ("no_support_setup" if no_setup else "evidence_missing")
+        rows.append({"listing": key, "score": score, "setup_state": setup_state, "reason_code": code,
+                     "output": {"Reason": reason}, "points": row.get("points", {}),
+                     "evidence": {**evidence, **{k: v for k, v in row.items() if k not in {"score", "points"}}}})
     return rows
 
 
@@ -56,7 +63,9 @@ async def start(db, user, revision_id, launch, background, portfolio="india"):
     w = await workflow(db, user.id, portfolio, launch.sequence)
     if w.status == "cancelled":
         raise HTTPException(409, "This workflow was cancelled")
-    await owned(db, user.id, portfolio, "revision", revision_id, lock=True, card="bottom")
+    revision = await owned(db, user.id, portfolio, "revision", revision_id, lock=True, card="bottom")
+    if revision.row.workflow_id != w.id:
+        raise HTTPException(409, "The Bottom Fishing input belongs to a different workflow")
     board = await read_board(db, user.id, portfolio)
     if "bottom" not in board["enabled"] or board["version"] != launch.board_version:
         raise HTTPException(409, "Bottom Fishing is unavailable on this version of your scorecard board")
@@ -68,95 +77,165 @@ async def start(db, user, revision_id, launch, background, portfolio="india"):
         if portfolio == "india":
             version, settings = await store.read_settings(db, user.id)
             settings["inputs"] = ["bottom"]
+            settings["setup_method_version"] = 2 if os.getenv("CREDX_BOTTOM_INDIA_SETUP_V2") == "1" else 1
+            settings["setup_shadow"] = settings["setup_method_version"] == 1
         else:
             from .market_policy import shared_us
-            version, settings = (2, {"shared_scorecard": True}) if shared_us("bottom") else (1, {})
+            from app.domains.bottom_fishing.strategy import WEIGHTS
+            financial_version = 2 if os.getenv("CREDX_BOTTOM_US_FINANCIAL_V2") == "1" else 1
+            version, settings = (2, {"shared_scorecard": True, "weights": dict(WEIGHTS),
+                                     "financial_evidence_version": financial_version,
+                                     "financial_shadow": financial_version == 1}) if shared_us("bottom") else (1, {})
         attempt = await storage.append(db, w.id, "attempt", identity,
-            {"card":"bottom", "settings":settings, "configuration_version":version}, revision_id=revision_id)
-    lease = None
-    if not attempt.result_json and attempt.data.get("lease_until",0) <= time.time():
-        lease = uuid4().hex
-        attempt.row.summary_json = {**attempt.data, "lease":lease, "lease_until":time.time()+300}
+            {"card":"bottom", "settings":settings, "configuration_version":version, "work_version":1,
+             "input_count": len(bottom_rows.inputs(revision.manifest))}, revision_id=revision_id)
     attempt_id = attempt.id
+    # The revision lock serializes launch, and the attempt lock serializes a worker claim.
+    if attempt.data.get("work_version") != 1 and not attempt.result_json:
+        attempt.row.summary_json = {**attempt.data, "work_version": 1,
+                                    "input_count": len(bottom_rows.inputs(revision.manifest))}
     await db.commit()
-    if lease and portfolio == "india":
-        background.add_task(execute, user.id, attempt_id, revision_id, lease)
-    elif lease:
-        from .tasks import run_us_bottom_scorecard
-        try:
-            await asyncio.to_thread(run_us_bottom_scorecard.apply_async,
-                                    (user.id, attempt_id, revision_id, lease), retry=False)
-        except Exception:
-            logging.getLogger(__name__).exception("Could not queue US Bottom Fishing scorecard %s", attempt_id)
-            await save_result(db, user.id, portfolio, attempt_id, revision_id, lease, "failed",
-                              {"rows": [], "scored": 0, "error": "US Bottom Fishing worker queue is unavailable"})
+    from .bottom_work import dispatch
+    await dispatch(db, user.id, portfolio, attempt_id)
     return {"id":attempt_id, "run_id":None}
 
 
 async def evaluate(owner, stocks, cutoff, settings):
+    if cutoff.date() < datetime.now(market.INDIA).date():
+        settings = {**settings, "facts_cutoff": cutoff.isoformat()}
     async with redis_client() as cache, httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
         stamp, calendar = candle_cutoff(cutoff, await market.calendar(client, cache, cutoff))
         master = await technical_instruments(client)
-        requested = {s["listing"] for s in stocks} | {market.BENCH}
-        instruments = {k:"NSE_EQ|" + master[k]["isin"] for k in requested
-                       if k.startswith("NSE:") and master.get(k, {}).get("isin")}
+        comparisons = [{"symbol": stock["listing"][4:], "exchange": "NSE",
+                        **({"isin": stock["isin"]} if stock.get("isin") else {})}
+                       for stock in stocks if stock["listing"].startswith("NSE:")]
+        expected = {"NSE:" + row["symbol"]: row.get("isin") for row in comparisons}
+        instruments = {key: "NSE_EQ|" + master[key]["isin"] for key in expected.keys() | {market.BENCH}
+                       if master.get(key, {}).get("isin") and expected.get(key) in (None, master[key]["isin"])}
         guard = ManualReviewQuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-cloud", [])
-        report = {"complete": True, "rows": [{"symbol": s["listing"][4:], "exchange":"NSE"}
-                                             for s in stocks if s["listing"] in instruments]}
+        report = {"complete": True, "rows": comparisons}
         state = await finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, {})
     return state
+
+
+async def previous_result(db, owner, portfolio, attempt):
+    parent_id = attempt.data.get("recovered_from")
+    parent = await storage.lookup(db, owner, portfolio, "attempt", parent_id) if parent_id else None
+    return parent.result_json if parent and parent.result_json else {}
+
+
+def payload(attempt, rows, *, status, **fields):
+    expected = attempt.data.get("input_count", len(rows))
+    counts = {**assessment(rows), **bottom_rows.counts(rows, expected)}
+    return {"id": attempt.id, "revision_id": attempt.data["revision_id"], "card": "bottom",
+            "jobs": 0, "completed": 0, "status": status, "input_count": expected,
+            "rows": rows, "scored": counts["scored"], "assessment": counts, **fields}
+
+
+async def pending_result(db, owner, portfolio, attempt):
+    revision = await storage.lookup(db, owner, portfolio, "revision", attempt.data["revision_id"], card="bottom")
+    stocks = bottom_rows.inputs(revision.manifest) if revision else []
+    parent = await previous_result(db, owner, portfolio, attempt)
+    cancelled = attempt.row.status == "cancelled"
+    rows = bottom_rows.reconcile(stocks, previous=[r for r in parent.get("rows", ())
+                                                  if r.get("setup_state") in bottom_rows.TERMINAL],
+                                 state="cancelled" if cancelled else "pending",
+                                 reason="Assessment cancelled" if cancelled else "Waiting for verified evidence",
+                                 code="cancelled" if cancelled else "queued")
+    return payload(attempt, rows, status="cancelled" if cancelled else "processing",
+                   as_of=revision.manifest.get("as_of") if revision else None)
+
+
+async def read_result(db, owner, portfolio, attempt):
+    result = attempt.result_json
+    if not result:
+        return await pending_result(db, owner, portfolio, attempt)
+    if "input_count" in result:
+        return result
+    revision = await storage.lookup(db, owner, portfolio, "revision", attempt.data["revision_id"], card="bottom")
+    if not revision:
+        return result
+    stocks = bottom_rows.inputs(revision.manifest)
+    failed = attempt.row.status == "failed"
+    rows = bottom_rows.reconcile(stocks, result.get("rows", ()), state="failed" if failed else "missing",
+                                 reason=result.get("error") or "No assessment recorded in this historical attempt")
+    return {**result, **payload(attempt, rows, status=result["status"])}
 
 
 async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
     from app.infrastructure.database.session import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
-        attempt = await storage.lookup(db,owner,portfolio,"attempt",attempt_id)
-        revision = await storage.lookup(db,owner,portfolio,"revision",revision_id,card="bottom")
-        if (not attempt or not revision or attempt.row.status == "cancelled" or attempt.result_json or attempt.data.get("lease") != lease
+        attempt = await storage.lookup(db, owner, portfolio, "attempt", attempt_id, lock=True)
+        revision = await storage.lookup(db, owner, portfolio, "revision", revision_id, card="bottom")
+        if (not attempt or not revision or attempt.row.status == "cancelled" or attempt.result_json
+                or attempt.data.get("lease") != lease or attempt.data.get("running_lease") == lease
                 or attempt.data.get("card") != "bottom" or attempt.data.get("revision_id") != revision_id):
             return
         settings = attempt.data["settings"]
-        stocks = revision.manifest["stocks"]
         cutoff = datetime.fromisoformat(revision.manifest["as_of"])
+        previous = await previous_result(db, owner, portfolio, attempt)
+        prior_rows = previous.get("rows", ())
+        stocks = bottom_rows.inputs(revision.manifest)
+        complete = {row["listing"] for row in prior_rows if row.get("setup_state") in bottom_rows.TERMINAL}
+        needed = [s for s in stocks if not s.get("unresolved") and s["listing"] not in complete]
+        attempt.row.summary_json = {**attempt.data, "running_lease": lease}
+        await db.commit()
+
+    fields = {"methodology": {"settings": settings, "market": portfolio}, "cutoff": cutoff.isoformat()}
+    if settings.get("shared_scorecard"):
+        fields.update(bottom_version=2, shared_method_version=1)
     try:
         async with asyncio.timeout(240):
-            if portfolio == "india":
-                state = await evaluate(owner, stocks, cutoff.astimezone(market.INDIA), settings)
-                rows, as_of = score_rows(stocks, state), state["market_as_of"]
-                native = {"mode":"OG Strategy", "settings":settings,
-                          "state":{k:state[k] for k in ("rows","scored_at","market_as_of","score_status") if k in state}}
-            else:
+            observed, as_of = [], previous.get("as_of")
+            if portfolio == "india" and needed:
+                state = await evaluate(owner, needed, cutoff.astimezone(market.INDIA), settings)
+                observed, as_of = score_rows(needed, state), state["market_as_of"]
+                old_native = (previous.get("native_output") or {}).get("state", {}).get("rows", ())
+                native = {row["symbol"]: row for row in old_native}
+                native.update({row["symbol"]: row for row in state.get("rows", ())})
+                fields["native_output"] = {"mode": "OG Strategy", "settings": settings,
+                    "state": {**{k: state[k] for k in ("scored_at", "market_as_of", "score_status", "setup_shadow") if k in state},
+                              "rows": list(native.values())}}
+            elif needed:
                 from . import bottom_us
                 if settings.get("shared_scorecard"):
-                    rows, as_of = await bottom_us.evaluate_shared(stocks, cutoff, owner=owner)
+                    observed, as_of = await bottom_us.evaluate_shared(needed, cutoff, owner=owner,
+                        weights=settings.get("weights"), financial_evidence_version=settings.get("financial_evidence_version", 1),
+                        financial_shadow=settings.get("financial_shadow", False))
                 else:
-                    rows, as_of = await bottom_us.evaluate(stocks, cutoff)
-                native = None
-        counts = assessment(rows)
-        status = counts["status"]
-        result = {"rows":rows, "scored":counts["scored"], "assessment":counts}
-        if settings.get("shared_scorecard"):
-            result.update(bottom_version=2, shared_method_version=1, cutoff=cutoff.isoformat())
+                    observed, as_of = await bottom_us.evaluate(needed, cutoff)
+        rows = bottom_rows.reconcile(stocks, observed, previous=prior_rows)
+        result = assessment(rows)
+        status = result["status"] if stocks else "completed"
+        if result["error"]:
+            fields["error"] = result["error"]
         if as_of is not None:
-            result["as_of"] = as_of
-        if native is not None:
-            result["native_output"] = native
-        if counts["error"]:
-            result["error"] = counts["error"]
-
+            fields["as_of"] = as_of
     except Exception as exc:
         logging.getLogger(__name__).exception("Bottom Fishing scorecard %s failed", attempt_id)
         status = "failed"
-        result = {"rows":[], "scored":0, "error":f"Bottom Fishing market evidence could not be prepared ({type(exc).__name__})."}
+        fields["error"] = f"Bottom Fishing market evidence could not be prepared ({type(exc).__name__})."
+        rows = bottom_rows.reconcile(stocks, previous=[row for row in prior_rows if row.get("setup_state") in bottom_rows.TERMINAL],
+                                     state="failed", reason=fields["error"], code="evidence_task_failed")
     async with AsyncSessionLocal() as db:
-        await save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, result)
+        await save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, rows, fields)
 
 
-async def save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, result):
-    attempt = await storage.lookup(db,owner,portfolio,"attempt",attempt_id,lock=True)
-    if not attempt or attempt.row.status == "cancelled" or attempt.data.get("lease") != lease or attempt.result_json:
+async def save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, rows, fields):
+    original = await storage.lookup(db, owner, portfolio, "attempt", attempt_id)
+    if not original:
+        return
+    workflow = await db.scalar(select(storage.Workflow).where(
+        storage.Workflow.id == original.row.workflow_id).with_for_update())
+    if not workflow or workflow.status == "cancelled":
+        return
+    db.expire(original.row)
+    attempt = await storage.lookup(db, owner, portfolio, "attempt", attempt_id, lock=True)
+    if (not attempt or attempt.row.status == "cancelled" or attempt.data.get("revision_id") != revision_id
+            or attempt.data.get("lease") != lease or attempt.result_json):
         return
     attempt.row.status = status
-    attempt.row.summary_json = {**attempt.data, "result":{**result, "id":attempt_id, "revision_id":revision_id,
-        "card":"bottom", "jobs":0, "completed":0, "status":status}}
+    attempt.row.summary_json = {**attempt.data, "result": payload(attempt, rows, status=status, **fields)}
+    from .bottom_work import queue_recovery
+    await queue_recovery(db, attempt, rows)
     await db.commit()

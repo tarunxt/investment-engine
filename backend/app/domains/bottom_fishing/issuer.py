@@ -8,6 +8,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 from lxml import html
+from redis.exceptions import LockNotOwnedError
 from .score_financials import score_financials
 from . import screen_ratios
 from .column_facts import statement_columns
@@ -136,12 +137,36 @@ def issuer_url(listing):
     return "https://www.screener.in/company/" + quote(symbol, safe="") + "/consolidated/"
 
 
-async def issuer(client, cache, listing):
-    symbol = listing.split(":",1)[1]
-    key = "bottom:query-issuer:v5:"+listing
+def verified_facts_key(listing, isin):
+    return f"bottom:verified-financials:v3:{isin}" if isin else "bottom:verified-financials:v2:" + listing
+
+
+async def issuer(client, cache, listing, *, isin=None):
+    key = "bottom:query-issuer:v5:" + listing + (f"|{isin}" if isin else "")
     raw = await cache.get(key)
     if raw:
         return json.loads(raw)
+    if not isin:
+        return await fetch_issuer(client, cache, listing, key, isin)
+    lock = cache.lock(f"bottom:issuer:fetch:{isin}", timeout=90, blocking_timeout=3)
+    acquired = await lock.acquire()
+    try:
+        raw = await cache.get(key)
+        if raw:
+            return json.loads(raw)
+        if not acquired:
+            raise httpx.ReadTimeout("Issuer evidence is being prepared in another run")
+        return await fetch_issuer(client, cache, listing, key, isin)
+    finally:
+        if acquired:
+            try:
+                await lock.release()
+            except LockNotOwnedError:
+                pass
+
+
+async def fetch_issuer(client, cache, listing, key, isin):
+    symbol = listing.split(":",1)[1]
     page, url = await download_issuer(client, cache, issuer_url(listing))
     root = html.fromstring(page)
     verify_issuer(root,symbol)
@@ -157,22 +182,48 @@ async def issuer(client, cache, listing):
     except ValueError as exc:
         score_facts = {"error": str(exc)}
     score_facts.update(source=url, observed=observed.isoformat())
+    if isin:
+        score_facts["isin"] = isin
     if "error" not in score_facts:
-        await cache.set("bottom:verified-financials:v2:"+listing, json.dumps(score_facts,allow_nan=False), ex=86400)
+        verified_key = verified_facts_key(listing, isin)
+        if isin:
+            history_key = verified_key + ":history"
+            latest = await cache.zrevrange(history_key, 0, 0)
+            values = {k: v for k, v in score_facts.items() if k != "observed"}
+            earlier = json.loads(latest[0]) if latest else {}
+            if values != {k: v for k, v in earlier.items() if k != "observed"}:
+                await cache.zadd(history_key, {json.dumps(score_facts, allow_nan=False): observed.timestamp()})
+                await cache.zremrangebyrank(history_key, 0, -65)
+            await cache.expire(history_key, 400 * 86400)
+        await cache.set(verified_key, json.dumps(score_facts,allow_nan=False), ex=86400)
     result = [fields,score_facts]
     await cache.set(key,json.dumps(result,allow_nan=False),ex=300)
     return result
 
 
-async def facts(client, cache, listing, *, cached_only=False):
-    saved = await cache.get("bottom:verified-financials:v2:"+listing)
+async def facts(client, cache, listing, *, cached_only=False, isin=None, cutoff=None):
+    key = verified_facts_key(listing, isin)
+    if cutoff is not None:
+        archived = await cache.zrevrangebyscore(key + ":history", cutoff.timestamp(), "-inf", start=0, num=1) if isin else []
+        if archived:
+            saved = json.loads(archived[0])
+            try:
+                age = (cutoff.astimezone(INDIA).replace(tzinfo=None) - datetime.strptime(saved["quarter"], "%b %Y")).days
+            except (ValueError, KeyError):
+                age = -1
+            if 0 <= age <= 200 and saved.get("isin") == isin:
+                return saved
+        return dict(source=issuer_url(listing), error="Missing issuer evidence observed by the historical cutoff.")
+    saved = await cache.get(key)
     if saved:
-        return json.loads(saved)
+        parsed = json.loads(saved)
+        if not isin or parsed.get("isin") == isin:
+            return parsed
     if cached_only:
         return dict(source=issuer_url(listing), error="No cached issuer financials for the closing edition.")
     for attempt in range(2):
         try:
-            _, score_facts = await issuer(client, cache, listing)
+            _, score_facts = await issuer(client, cache, listing, **({"isin": isin} if isin else {}))
             return score_facts
         except httpx.TransportError as exc:
             reason = type(exc).__name__

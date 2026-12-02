@@ -1,14 +1,25 @@
 """Version 1 deterministic NSE cash-equity paper strategy, all timestamps IST."""
-from math import floor
+from math import floor, isfinite
 from statistics import median
 
 WEIGHTS = dict(bounce=20, proximity=15, strength=15, recovery=10, roce=12, sales=10, profit=10, leverage=8)
 # Estimated charges + slippage on each side for the simulation.
 COST = 0.002
+FINANCIAL_FACTORS = {"roce": "ROCE", "sales": "quarterly sales growth",
+                     "profit": "quarterly profit growth", "leverage": "debt/equity"}
+
+
+def finite(value):
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        return False
+    try:
+        return isfinite(value)
+    except OverflowError:
+        return False
 
 
 def clamp(value):
-    return max(0.0, min(1.0, value))
+    return max(0.0, min(1.0, value)) if finite(value) else 0.0
 
 
 def breakout_levels(bars, tick):
@@ -42,13 +53,15 @@ def support(bars, tick, metrics=None):
                 **breakout_levels(bars, tick), previous=bars[-1]["close"], stop=low-.1*width, target=high-.1*width)
 
 
-def fundamental_factors(facts):
+def fundamental_factors(facts, weights=WEIGHTS):
+    facts = facts if isinstance(facts, dict) else {}
     factors = {}
     missing = []
-    for field, label in (("roce", "ROCE"), ("sales", "quarterly sales growth"),
-                         ("profit", "quarterly profit growth"), ("leverage", "debt/equity")):
-        value = (facts or {}).get(field)
-        if value is None:
+    for field, label in FINANCIAL_FACTORS.items():
+        if not weights[field]:
+            continue
+        value = facts.get(field)
+        if not finite(value) or (field == "leverage" and value < 0):
             missing.append(label)
         else:
             factors[field] = 1-value/2 if field == "leverage" else value/25
@@ -57,41 +70,57 @@ def fundamental_factors(facts):
 
 def evaluate(setup, price, previous, benchmark_return, facts, weights, *, benchmark_name="NIFTYBEES"):
     """Score the same eight factors in either market."""
-    low, width = setup["low"], setup["width"]
-    risk = price*(1+COST) - setup["stop"]*(1-COST)
-    reward = setup["target"]*(1-COST) - price*(1+COST)
-    maximum = (setup["target"] + 2*setup["stop"])*(1-COST)/(3*(1+COST))
-    result = dict(price=price, stop=setup["stop"], target=setup["target"], breakout=setup["breakout"], previous_close=previous,
-                  max_buy=round(floor(maximum/setup["tick"])*setup["tick"], 6), risk=risk,
-                  rr=round(reward/risk, 4) if risk > 0 else None)
-    if setup.get("invalid"):
-        return dict(result, reason="Support broken")
-    factors = dict(bounce=setup["bounce"], proximity=1-(setup["discovery"]-low)/(.15*width),
-                   recovery=(price-setup["discovery"])/(.25*width))
-    missing = []
-    if benchmark_return is None:
-        missing.append(f"{benchmark_name} return")
+    low, width = setup.get("low"), setup.get("width")
+    stop, target, tick, breakout = (setup.get(key) for key in ("stop", "target", "tick", "breakout"))
+    if not all(finite(v) and v > 0 for v in (price, low, width, stop, target, tick, breakout)) or stop >= target:
+        return {"reason": "Missing valid support levels or price", "reason_code": "invalid_support_geometry"}
+    previous = previous if finite(previous) and previous > 0 else None
+    risk = price*(1+COST) - stop*(1-COST)
+    reward = target*(1-COST) - price*(1+COST)
+    maximum = (target + 2*stop)*(1-COST)/(3*(1+COST))
+    ticks = maximum/tick
+    if not all(finite(value) for value in (risk, reward, ticks)):
+        return {"reason": "Missing valid support levels or price", "reason_code": "invalid_support_geometry"}
+    ratio = reward/risk if risk > 0 else None
+    result = dict(price=price, stop=stop, target=target, breakout=breakout, previous_close=previous,
+                  max_buy=round(floor(ticks)*tick, 6), risk=risk,
+                  rr=round(ratio, 4) if finite(ratio) else None)
+    if setup.get("invalid") or price < low:
+        return dict(result, reason="Support broken", reason_code="support_broken")
+    factors = {"bounce": setup.get("bounce")}
+    discovery = setup.get("discovery")
+    if finite(discovery) and discovery > 0 and .15 * width > 0:
+        factors.update(proximity=1-(discovery-low)/(.15*width), recovery=(price-discovery)/(.25*width))
+    prior = setup.get("previous")
+    if weights["strength"] and finite(benchmark_return) and finite(prior) and prior > 0:
+        factors["strength"] = .5+((price/prior-1)-benchmark_return)/.04
+    labels = {"bounce": "support bounce", "proximity": "discovery price", "recovery": "recovery price",
+              "strength": f"{benchmark_name} return or comparable prior close"}
+    missing = [label for key, label in labels.items() if weights[key] and not finite(factors.get(key))]
+    if isinstance(facts, dict):
+        facts = {key: value for key, value in facts.items() if key not in FINANCIAL_FACTORS or finite(value)}
     else:
-        factors["strength"] = .5+((price/setup["previous"]-1)-benchmark_return)/.04
-    financial, missing_financials = fundamental_factors(facts)
+        facts = None
+    financial, missing_financials = fundamental_factors(facts, weights)
     factors.update(financial)
     missing.extend(missing_financials)
-    points = {k:round(clamp(v)*weights[k], 4) for k,v in factors.items()}
+    points = {k: 0.0 if not weight else round(clamp(factors[k])*weight, 4)
+              for k, weight in weights.items() if not weight or finite(factors.get(k))}
     if missing:
         reason = "Missing " + ", ".join(missing)
         if missing_financials and facts and facts.get("error"):
             reason += " · " + facts["error"]
-        return dict(result, points=points, financials=facts, reason=reason)
+        return dict(result, points=points, financials=facts, reason=reason, reason_code="missing_score_evidence")
     score = round(sum(points.values()), 2)
     if score < 70:
-        reason = "Score below 70"
+        reason, code = "Score below 70", "below_threshold"
     elif previous is None or not previous < setup["breakout"] <= price:
-        reason = "Waiting for fresh breakout"
+        reason, code = "Waiting for fresh breakout", "awaiting_breakout"
     elif risk <= 0 or price > result["max_buy"]:
-        reason = "Reward/risk below 2 after costs"
+        reason, code = "Reward/risk below 2 after costs", "insufficient_reward_risk"
     else:
-        reason = "Qualified"
-    return dict(result, score=score, points=points, reason=reason, financials=facts)
+        reason, code = "Qualified", "qualified"
+    return dict(result, score=score, points=points, reason=reason, reason_code=code, financials=facts)
 
 
 def quantity(capital, positions, pending, price, risk, realized=0, *, evidence=None):

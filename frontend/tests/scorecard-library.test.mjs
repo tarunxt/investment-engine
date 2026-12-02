@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
-import {existsSync} from "node:fs";
+import {existsSync, readFileSync} from "node:fs";
 import {build} from "esbuild";
 import {chromium} from "playwright";
 
@@ -12,10 +12,17 @@ const mocks = {
   "@/services/api": `export class APIError extends Error {}; export const apiService={
     get:async path=> path.includes("/indmoney_us/") ? (
       path.endsWith("/methodology/bottom") ? {id:"bottom",name:"Bottom Fishing Scorecard",inputs:"Completed SPY sessions",summary:"US reversal setup",prompt:"Use verified US candles.",columns:["Listing","Score /100"]} :
-      path.endsWith("/attempts/71") ? {id:71,rows:[{listing:"NASDAQ:TEST",output:{Listing:"NASDAQ:TEST","Score /100":85}}]} :
+      path.endsWith("/attempts/71") ? {id:71,input_count:2,rows:[
+        {listing:"NASDAQ:TEST",score:85,output:{Listing:"NASDAQ:TEST","Score /100":85}},
+        {listing:"NASDAQ:INCOMPLETE",score:null,setup_state:"missing",output:{Reason:"Missing SPY-aligned candles"}}]} :
       path.endsWith("/board") ? JSON.parse(sessionStorage.usBoard) : {latest:{}}) :
       path.endsWith("/methodology/bottom") ? {prompt:"Saved factor methodology"} :
-      path.endsWith("/attempts/71") ? {id:71,rows:[],native_output:{mode:"OG Strategy",state:{rows:[{symbol:"NSE:OGTEST",score:72,reason:"OG saved row"}]}}} :
+      path.endsWith("/attempts/71") ? {id:71,input_count:4,rows:[
+        {listing:"NSE:OGTEST",score:72,setup_state:"scored",output:{Reason:"OG saved row"}},
+        {listing:"NSE:ZERO",name:"=Imported",score:0,setup_state:"scored",output:{Reason:"Zero total is measured"}},
+        {listing:"NSE:NONE",score:null,setup_state:"no_setup",output:{Reason:"No qualifying support setup"}},
+        {listing:"NSE:WAIT",score:null,setup_state:"pending",output:{Reason:"Waiting for candles"}},
+      ],native_output:{mode:"OG Strategy",state:{rows:[{symbol:"NSE:OGTEST",score:72,reason:"OG saved row"}]}}} :
       path.includes("/screeners/inputs/") ? {version:0,groups:[]} :
       path.endsWith("/board?sequence=272") ? {latest:{}} : path.endsWith("/board") ? JSON.parse(sessionStorage.board) : {id:"technical",name:"Technical",summary:"Price evidence",inputs:"OHLCV",prompt:"Assess the price",columns:["Listing","Score /100"]},
     getProviders:async()=>[{configured:true,name:"fixture",models:["offline"]}],
@@ -131,26 +138,42 @@ try {
   await tile.getByText("Last Scan").waitFor();
   assert.equal(await page.getByText("Saved output · workflow #271").count(), 0);
   const menu = page.getByRole("button", {name:"Bottom Fishing Scorecard actions"});
-  const destinations = {"History":"/console/auto-rebalance-runs/zerodha","Scorecard history":scorePath+"?view=scorecard-history",
-    "Scorecard controls":"/console/zerodha/scorecards/library/bottom#inputs","Weights":scorePath+"?view=weights","Open stage":scorePath};
+  const attemptPath = "/console/zerodha/bottom-fishing/attempts/71";
+  assert.equal(await title.getAttribute("href"), attemptPath);
+  const destinations = {"History":"/console/auto-rebalance-runs/zerodha",
+    "Scorecard controls":"/console/zerodha/scorecards/library/bottom#inputs","Weights":scorePath+"?view=weights","Open stage":attemptPath};
   await menu.click();
   for (const [label,href] of Object.entries(destinations)) {
     assert.equal(await page.getByRole("menuitem",{name:label,exact:true}).getAttribute("href"),href);
   }
-  await page.getByRole("menuitem",{name:"Stock Flow",exact:true}).click();
+  await page.getByRole("menuitem",{name:"Workflow stock flow",exact:true}).click();
   assert.equal(await page.locator("body").getAttribute("data-flow"),"og");
   for (const [label,content] of Object.entries({"Inputs":"Stage 2 screener inputs","Models":"eight rules-based factors",
-    "Prompt":"Saved factor methodology","Saved output":"OG saved row","Duration":"19 seconds","Calculation":"NSE:OGTEST"})) {
+    "Scoring rules":"Saved factor methodology","Saved output":"OG saved row","Duration":"19 seconds","Calculation":"NSE:OGTEST","Stock Flow":"No qualifying support setup"})) {
     await menu.click();
     await page.getByRole("menuitem",{name:label,exact:true}).click();
     const dialog = page.getByRole("dialog",{name:"Bottom Fishing Scorecard · "+label});
     if (label === "Calculation") {
+      await dialog.getByText("NSE:NONE",{exact:true}).waitFor();
       await dialog.getByRole("button",{name:"Score calculation for "+content}).click();
       const breakdown = page.getByRole("dialog",{name:"Score calculation for "+content});
       await breakdown.getByText("Factor formula").waitFor();
       await breakdown.getByRole("button",{name:"Close",exact:true}).click();
     } else {
       await dialog.getByText(content,{exact:false}).first().waitFor();
+    }
+    if (label === "Saved output") {
+      await dialog.getByText("4/4 listings returned", {exact:false}).waitFor();
+      await dialog.getByRole("button",{name:"Score /100",exact:true}).click();
+      const listings=dialog.locator("tbody tr td:first-child");
+      assert.deepEqual(await listings.allTextContents(),["NSE:ZERO","NSE:OGTEST","NSE:NONE","NSE:WAIT"]);
+      await dialog.getByRole("combobox",{name:"Outcome"}).selectOption("no_setup");
+      assert.deepEqual(await listings.allTextContents(),["NSE:NONE"]);
+      const download=page.waitForEvent("download");
+      await dialog.getByRole("button",{name:"Download CSV"}).click();
+      const csv=readFileSync(await (await download).path(),"utf8");
+      for(const listing of ["NSE:ZERO","NSE:OGTEST","NSE:NONE","NSE:WAIT"]) assert.ok(csv.includes(listing));
+      assert.ok(csv.includes("'=Imported"));
     }
     await dialog.getByRole("button",{name:"Done"}).click();
   }
@@ -264,9 +287,14 @@ try {
   await profile.getByRole("button",{name:"Lower aggressive",pressed:true}).waitFor();
   await profile.getByRole("button",{name:"Done"}).click();
   await page.getByRole("button",{name:"Open saved run"}).click();
-  await page.getByRole("button",{name:"Saved output · workflow #271"}).click();
-  await page.getByRole("columnheader",{name:"Score /100"}).waitFor();
-  await page.getByRole("cell",{name:"85",exact:true}).waitFor();
+  await page.getByRole("button",{name:"Bottom Fishing Scorecard actions"}).click();
+  await page.getByRole("menuitem",{name:"Saved output",exact:true}).click();
+  const usOutput=page.getByRole("dialog",{name:"Bottom Fishing Scorecard · Saved output"});
+  await usOutput.getByRole("columnheader",{name:"Score /100"}).waitFor();
+  const usScore=usOutput.getByRole("button",{name:"Score calculation for NASDAQ:TEST",exact:true});
+  await usScore.waitFor();
+  assert.equal(await usScore.innerText(),"85.00");
+  await usOutput.getByText("Missing SPY-aligned candles",{exact:true}).waitFor();
   console.log("PASS Explore, methodology, create, account weights, cancellation, total validation and reload.");
 } finally {
   await browser?.close();
