@@ -13,7 +13,7 @@ import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, routeI
 import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights, cardLabel, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
 import { CustomBoardTiles } from "@/components/scorecards/CustomBoardTiles";
-import { cards, isCard, migratedPolicy, scorecardApi, type FinalRow, type CardFinal, type CardKey, type CardPolicy, type CardResult, type FinalCounts } from "@/lib/independentScorecards";
+import { cards, isCard, migratedPolicy, scorecardApi, type AvailableOutput, type FinalRow, type CardFinal, type CardKey, type CardPolicy, type CardResult, type FinalCounts } from "@/lib/independentScorecards";
 import { ScorecardReview } from "./ScorecardReview";
 import { useReviewDialog } from "@/hooks/useReviewDialog";
 import { ZerodhaRunGate } from "@/components/shared/ZerodhaRunGate";
@@ -5651,8 +5651,72 @@ ${zerodhaExecutionMode === "direct_market"
   }, [runtimeOwner, apiService, basketSafety, zerodhaBasketPlacing, zerodhaBasketLtpRefreshing, zerodhaBasketDetailsData.portfolioSnapshot, zerodhaOrderSubmissionBlockedReason, selectedZerodhaBasketIds, zerodhaBasketOrders, zerodhaBasketSubmission?.phase, zerodhaExecutionMode]);
 
   const savedStageReadGeneration = useRef(0);
+  const technicalReadScope = useRef<Partial<Record<WorkflowPortfolio, { sequence: number; resultGeneration: number }>>>({});
   const loadLatestIdleStageInfo = useCallback(async () => {
     const generation = ++savedStageReadGeneration.current;
+    const historyReads = {
+      zerodha: apiService.getAutoRebalanceHistory("india", { limit: 1 }),
+      indmoneyUs: apiService.getAutoRebalanceHistory("indmoney_us", { limit: 1 }),
+    };
+    const latestHistory = (items: AutoRebalanceHistoryItemResponse[]) =>
+      items.reduce<AutoRebalanceHistoryItemResponse | null>(
+        (latest, item) => !latest || item.sequence > latest.sequence ? item : latest, null);
+    const technicalPatch = (sequence: number, revision: number | null, output: AvailableOutput): Partial<StageInfo> => {
+      const counts = output.technical_counts;
+      const complete = !output.preview && output.expected > 0 &&
+        (counts ? counts.complete : output.covered) === output.expected;
+      const evidenceOnly = output.run_id == null || counts?.jobs_dispatched === 0;
+      return {
+        published: output,
+        workflowSequence: sequence,
+        sourceRevision: revision ?? undefined,
+        evidenceCoverage: `${output.covered}/${output.expected} stocks scored`,
+        recommendedStocks: output.covered,
+        ...(complete && evidenceOnly ? { runStatus: "completed", partialNotice: null, error: null, errorDetails: undefined } : {}),
+      };
+    };
+    const showTechnical = (portfolio: WorkflowPortfolio, sequence: number, stage: Partial<StageInfo>, patch: Partial<StageInfo>) => {
+      const scope = technicalReadScope.current[portfolio];
+      if (!isCurrentWorkflowOwner(runtimeOwner) || scope?.sequence !== sequence || generation < scope.resultGeneration) return;
+      scope.resultGeneration = generation;
+      setStates(current => {
+        if (!isCurrentWorkflowOwner(runtimeOwner) || technicalReadScope.current[portfolio] !== scope || generation < scope.resultGeneration) return current;
+        const existing = current[portfolio].technical;
+        if ((existing.workflowSequence ?? 0) > sequence) return current;
+        const executing = workflowExecution.current[portfolio].executing || runningPortfolios[portfolio];
+        if (executing && (existing.workflowSequence !== sequence || existing.state === "running" || existing.state === "queued")) return current;
+        return { ...current, [portfolio]: { ...current[portfolio], technical: executing
+          ? { ...existing, ...patch }
+          : { ...stage, ...patch, state: "idle" } } };
+      });
+    };
+    // Recovery publishes after stage history is recorded, and must display even if other reads are slow.
+    const readTechnical = async (portfolio: WorkflowPortfolio) => {
+      const history = latestHistory((await historyReads[portfolio]).items);
+      if (!history || !isCurrentWorkflowOwner(runtimeOwner)) return null;
+      const scope = technicalReadScope.current[portfolio];
+      if (scope && scope.sequence > history.sequence) return null;
+      if (scope?.sequence !== history.sequence) {
+        technicalReadScope.current[portfolio] = { sequence: history.sequence, resultGeneration: 0 };
+      }
+      const api = scorecardApi(apiService, portfolio === "zerodha" ? "india" : "indmoney_us");
+      const saved = await api.technicalCoverage(history.sequence);
+      if (!isCurrentWorkflowOwner(runtimeOwner)) return null;
+      const output = saved.cards.technical;
+      if (!output) {
+        const current = technicalReadScope.current[portfolio];
+        if (current?.sequence === history.sequence) current.resultGeneration = Math.max(current.resultGeneration, generation);
+        return { sequence: history.sequence, patch: null, revision: saved.revision_id };
+      }
+      const stage = summarizeAutoRebalanceHistoryStage(history, "technical", usdInrRate);
+      const patch = technicalPatch(history.sequence, saved.revision_id, output);
+      showTechnical(portfolio, history.sequence, stage, patch);
+      return { sequence: history.sequence, patch, revision: saved.revision_id };
+    };
+    const technicalReads = {
+      zerodha: readTechnical("zerodha").catch(() => null),
+      indmoneyUs: readTechnical("indmoneyUs").catch(() => null),
+    };
     const [
       zerodhaOverviewResult,
       indmoneyOverviewResult,
@@ -5667,9 +5731,8 @@ ${zerodhaExecutionMode === "direct_market"
       apiService.zerodhaThreatsLatest(),
       apiService.indmoneyUsThreatsLatest(),
       fetchDashboardRecentFullRuns(),
-      // The overview projects one current workflow and then reads its exact coverage.
-      apiService.getAutoRebalanceHistory("india", { limit: 1 }),
-      apiService.getAutoRebalanceHistory("indmoney_us", { limit: 1 }),
+      historyReads.zerodha,
+      historyReads.indmoneyUs,
     ]);
 
     if (!isCurrentWorkflowOwner(runtimeOwner) || generation !== savedStageReadGeneration.current) return;
@@ -5711,14 +5774,12 @@ ${zerodhaExecutionMode === "direct_market"
           : [],
     };
 
-    const latestIndia = historyByPortfolio.zerodha.reduce<AutoRebalanceHistoryItemResponse | null>(
-      (latest, item) => !latest || item.sequence > latest.sequence ? item : latest, null);
+    const latestIndia = latestHistory(historyByPortfolio.zerodha);
     if (zerodhaHistoryResult.status === "fulfilled") {
       setLatestIndiaWorkflow(latestIndia);
       setIndiaHistoryReady(true);
     }
-    const latestUs = historyByPortfolio.indmoneyUs.reduce<AutoRebalanceHistoryItemResponse | null>(
-      (latest, item) => !latest || item.sequence > latest.sequence ? item : latest, null);
+    const latestUs = latestHistory(historyByPortfolio.indmoneyUs);
     if (indmoneyHistoryResult.status === "fulfilled") {
       setLatestUsWorkflow(latestUs);
       setUsHistoryReady(true);
@@ -5918,7 +5979,21 @@ ${zerodhaExecutionMode === "direct_market"
     await Promise.all((["zerodha","indmoneyUs"] as const).map(async portfolio => {
       const sequence = Math.max(0,...historyByPortfolio[portfolio].map(item=>item.sequence));
       if (!sequence) return;
-      const saved = await scorecardApi(apiService,portfolio==="zerodha"?"india":"indmoney_us").coverage(sequence).catch(()=>null);
+      const api = scorecardApi(apiService, portfolio === "zerodha" ? "india" : "indmoney_us");
+      const [saved, savedTechnical] = await Promise.all([
+        api.coverage(sequence).catch(() => null), technicalReads[portfolio],
+      ]);
+      const technicalStage = nextByPortfolio[portfolio].technical;
+      if (!technicalStage.workflowSequence || technicalStage.workflowSequence === sequence) {
+        if (savedTechnical?.sequence === sequence) {
+          technicalStage.sourceRevision = savedTechnical.revision ?? undefined;
+          if (savedTechnical.patch) Object.assign(technicalStage, savedTechnical.patch);
+        } else if (saved?.cards.technical) {
+          const patch = technicalPatch(sequence, saved.revision_id, saved.cards.technical);
+          showTechnical(portfolio, sequence, technicalStage, patch);
+          Object.assign(technicalStage, patch);
+        }
+      }
       if (saved?.revision_id) {
         Object.assign(nextByPortfolio[portfolio].swing, {sourceRevision:saved.revision_id, sourceListingCount:saved.listing_count});
       }
@@ -5932,7 +6007,7 @@ ${zerodhaExecutionMode === "direct_market"
           ...(waiting ? {runStatus:"Results updating",partialNotice:`Results available. Waiting for ${waiting}.`,
             frozenFinal:{schema:"independent-scorecards-v1",final_id:f.id,workflow_sequence:sequence}} : {})});
       }
-      for(const card of ["technical","pairwise","rebalance","threats"] as const){
+      for(const card of ["pairwise","rebalance","threats"] as const){
         const output=saved?.cards[card];
         if(!output) continue;
         const stage=nextByPortfolio[portfolio][card];
@@ -5971,6 +6046,8 @@ ${zerodhaExecutionMode === "direct_market"
           const latest = portfolio === "zerodha" ? latestIndia : latestUs;
           if (latest) {
             if ((existing.workflowSequence ?? 0) <= latest.sequence) {
+              if (stage === "technical" && !incoming.published && existing.published && existing.workflowSequence === latest.sequence &&
+                  (!incoming.sourceRevision || incoming.sourceRevision === existing.sourceRevision)) return;
               next[portfolio][stage] = { ...incoming, state: "idle" };
             }
             return;

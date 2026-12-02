@@ -15,16 +15,22 @@ from statistics import mean
 import httpx
 from redis.exceptions import RedisError
 
+from . import market_archive
 from .rebalance_identity import SIEMENS_ALIAS, SIEMENS_IDENTITY, SIEMENS_SHORT_ALIAS, SWING_IDENTITIES, documented_alias
 from .research import INDIA, bar, download, supplement_indian_bars
 from .technical_v3 import BENCHMARK, calculate, normalise
 from .universe import digest
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for, technical_instruments
+from app.domains.zerodha.upstox_quotes import (
+    MASTER_TTL,
+    equity_analysis_configured_for,
+    technical_instruments,
+    technical_instruments_observed_at,
+)
 
 log = logging.getLogger(__name__)
 HOLIDAYS = "https://api.upstox.com/v2/market/holidays"
-MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
+MASTER = market_archive.INDIA_MASTER
 ERRORS = (httpx.HTTPError, ValueError, OSError, KeyError, TypeError, EOFError, RuntimeError, RedisError, zipfile.BadZipFile)
 # Published 2026 Indian cash-equity calendar, including the Budget and Muhurat sessions.
 CLOSED_2026 = set("01-15 01-26 03-03 03-26 03-31 04-03 04-14 05-01 05-28 06-26 09-14 10-02 10-20 11-10 11-24 12-25".split())
@@ -152,11 +158,7 @@ def dated_bars(rows):
     return result
 
 
-def archive_url(venue, day):
-    stamp=day.replace("-","")
-    if venue=="NSE":
-        return f"https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{stamp}_F_0000.csv.zip"
-    return f"https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{stamp}_F_0000.CSV.ZIP"
+archive_url = market_archive.india_bar_url
 
 
 def extract_archive(data, venue, day, close, wanted, url):
@@ -287,10 +289,11 @@ def resolve_history_instruments(stocks, master, previous):
     return aliases
 
 
-async def collect(manifest, username, previous=None, requested=None, *, sessions=60, pair_repair=False, action_only=(), recovery_as_of=None):
+async def collect(manifest, username, previous=None, requested=None, *, sessions=60, pair_repair=False,
+                  action_only=(), recovery_as_of=None, durable=False):
     if manifest.get("market") == "us":
         from .technical_us import collect as collect_us
-        return await collect_us(manifest, previous, requested, count=sessions)
+        return await collect_us(manifest, previous, requested, count=sessions, **({"durable": True} if durable else {}))
     cutoff=datetime.fromisoformat(manifest["as_of"])
     receipt=datetime.now(timezone.utc)
     availability_cutoff = recovery_as_of or (receipt if pair_repair else cutoff)
@@ -304,10 +307,19 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
     per_key={k:[] for k in keys}
     actions={}
     action_urls={}
+    action_obs={}
     calendars=dict(previous.get("calendars",{})) if pair_repair else {}
     calendar_events = {}
     master={}
     sources={}
+    archive_stats = {"market": "india", "bars_requested": 0, "bar_hits": 0, "bars_available": 0,
+                     "public_archive_http_requests": 0, "public_action_http_requests": 0, "action_window_hits": 0}
+    new_bars = {}
+    new_actions = {}
+    durable_isins = {}
+    actions_observed = None
+    master_observed = None
+    master_keys = keys | {VERIFIED_ALIASES[k][0] for k in keys if k in VERIFIED_ALIASES}
     eligible_token=equity_analysis_configured_for(manifest["owner_id"], username)
     auth={"Authorization":"Bearer "+os.environ["UPSTOX_ANALYTICS_TOKEN"]} if eligible_token else {}
     redis=None
@@ -357,7 +369,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                             period[year] = dates
             except ERRORS:
                 pass
-            if pair_repair:
+            if pair_repair or durable:
                 calendar_events.update(verified_calendar_events(previous.get("calendar_events")))
             for dated_events in period.values():
                 calendar_events.update(dated_events)
@@ -367,11 +379,18 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 if not dates:
                     notices.append(f"Verified {venue} exchange calendar unavailable at {cutoff.isoformat()}")
         async def instruments():
-            nonlocal master
+            nonlocal master, master_observed
             try:
                 master=await technical_instruments(client)
+                if durable:
+                    master_observed = technical_instruments_observed_at()
             except ERRORS:
                 notices.append("Instrument master unavailable")
+                if durable:
+                    master = await market_archive.read_cached(
+                        market_archive.read_india_identities, master_keys, availability_cutoff, MASTER_TTL,
+                    )
+                    archive_stats["identity_hits"] = len(master)
         await asyncio.gather(calendar(),instruments())
         aliases={} if pair_repair else resolve_aliases(ids,master,manifest["stocks"])
         frozen_isins = {
@@ -440,8 +459,31 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                     action_urls[isin] = source["action_url"]
         archive_status = {}
         semaphore=asyncio.Semaphore(8)
+        if durable:
+            durable_isins = {k: master[k]["isin"] for k in keys if k in master
+                             and (k not in frozen_isins or frozen_isins[k] == master[k]["isin"])}
+            venue_keys = {venue: {k: i for k, i in durable_isins.items() if k.startswith(venue + ":")}
+                          for venue in calendars}
+            archive_stats["venues"] = {}
+            for venue, exact in venue_keys.items():
+                schedule = calendars[venue]
+                cached_bars = await market_archive.read_cached(
+                    market_archive.read_bars, "india", exact, schedule, availability_cutoff,
+                )
+                requested_bars = len(schedule) * len(exact)
+                hit_count = sum(len(rows) for rows in cached_bars.values())
+                archive_stats["venues"][venue] = {"sessions": len(schedule), "exact_listings": len(exact),
+                                                   "bars_requested": requested_bars, "bar_hits": hit_count}
+                archive_stats["bars_requested"] += requested_bars
+                archive_stats["bar_hits"] += hit_count
+                for key, rows in cached_bars.items():
+                    by_day = {r["as_of"][:10] for r in records[key]
+                              if r.get("isin") == exact[key] and r.get("basis") == "venue-raw"}
+                    additions = {day: row for day, row in rows.items() if day not in by_day}
+                    records[key] = [r for r in records[key] if r["as_of"][:10] not in additions]
+                    records[key].extend(additions.values())
 
-        async def archive_bytes(file_key, url):
+        async def archive_bytes(file_key, url, close):
             saved = await cached(file_key)
             if not saved and redis is not None:
                 try:
@@ -450,8 +492,8 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                     acquired = True
                 if not acquired:
                     # Allow an overlapping run to reuse the winning fetch without requesting the venue again.
-                    for _ in range(5):
-                        await asyncio.sleep(.15)
+                    for _ in range(20 if durable else 5):
+                        await asyncio.sleep(.2 if durable else .15)
                         saved = await cached(file_key)
                         if saved:
                             break
@@ -460,6 +502,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
             if saved:
                 return (base64.b64decode(saved["zip"], validate=True), saved["received_at"],
                         saved.get("published_at"), True)
+            archive_stats["public_archive_http_requests"] += 1
             async with client.stream("GET", url) as response:
                 response.raise_for_status()
                 modified = response.headers.get("last-modified")
@@ -468,8 +511,14 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                     chunks.extend(chunk)
                     if len(chunks) > 6_000_000:
                         raise ValueError("Oversized archive")
-            return (bytes(chunks), datetime.now(timezone.utc).isoformat(),
-                    parsedate_to_datetime(modified).isoformat() if modified else None, False)
+            received = datetime.now(timezone.utc)
+            try:
+                published = market_archive.timestamp(parsedate_to_datetime(modified)) if modified else None
+            except (ValueError, TypeError, OverflowError):
+                published = None
+            if published and not datetime.fromisoformat(close) <= published <= received:
+                published = None
+            return (bytes(chunks), received.isoformat(), published.isoformat() if published else None, False)
 
         async def history(venue,day,close):
             subset={k:master.get(k,{}).get("isin") for k in keys if k.startswith(venue+":")}
@@ -505,7 +554,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 url=archive_url(venue,day)
                 async with semaphore:
                     try:
-                        archive = await archive_bytes(file_key, url)
+                        archive = await archive_bytes(file_key, url, close)
                         if archive is None:
                             if day == max(calendars[venue]):
                                 archive_status[venue] = "Archive fetch already requested"
@@ -531,6 +580,8 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                             archive_status[venue] = (f"Exchange HTTP {exc.response.status_code}"
                                 if isinstance(exc,httpx.HTTPStatusError) else type(exc).__name__)
             for key,rows in found.items():
+                if key in durable_isins and len(rows) == 1:
+                    new_bars.setdefault(key, {})[day] = rows[0]
                 rows=[r for r in dated_bars(rows) if not r.get("published_at")
                       or eligible_vintage(r, availability_cutoff)]
                 by_day={r["as_of"][:10] for r in rows}
@@ -540,17 +591,32 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
         exchange_actions=("https://www.nseindia.com/api/corporates-corporateActions?index=equities"
                           +f"&from_date={start_day:%d-%m-%Y}&to_date={end_day:%d-%m-%Y}")
         isins={master[k]["isin"] for k in keys if k in master}
-        dual_listed=isins & {i["isin"] for k,i in master.items() if k.startswith("NSE:")}
+        dual_listed=isins & {i["isin"] for k,i in master.items() if k.startswith("NSE:") or i.get("nse_listed")}
+        if durable:
+            action_keys = {k: i for k, i in durable_isins.items() if i in dual_listed and i not in actions}
+            action_windows = await market_archive.read_cached(
+                market_archive.read_action_windows, action_keys,
+                {k: (start_day.isoformat(), end_day.isoformat()) for k in action_keys}, receipt,
+            )
+            archive_stats["action_window_hits"] = len(action_windows)
+            for key, window in action_windows.items():
+                actions[action_keys[key]] = window["actions"]
+                action_urls[action_keys[key]] = window["url"]
+                action_obs[action_keys[key]] = window["observed_at"]
         try:
             wanted_actions = dual_listed - actions.keys()
             bulk=await cached(f"nse-actions:{start_day}:{end_day}") if wanted_actions else []
             if bulk is None:
+                archive_stats["public_action_http_requests"] += 1
                 bulk=json.loads(await download(client,exchange_actions))
                 if isinstance(bulk,list) and bulk:
                     await cache(f"nse-actions:{start_day}:{end_day}",bulk,3600)
             if wanted_actions:
-                actions.update(nse_actions(bulk,wanted_actions))
+                new_actions = nse_actions(bulk, wanted_actions)
+                actions_observed = datetime.now(timezone.utc)
+                actions.update(new_actions)
                 action_urls.update({isin:exchange_actions for isin in wanted_actions})
+                action_obs.update({isin: actions_observed.isoformat() for isin in wanted_actions})
         except ERRORS:
             notices.append("NSE corporate-action ledger unavailable")
         async def ledger(isin):
@@ -633,6 +699,22 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                             records[k].append({**r, "as_of": dates[day], "basis": "unverified-provider"})
     if redis is not None:
         await redis.aclose()
+    if durable:
+        archive_stats["identities_written"] = await market_archive.write_cached(
+            market_archive.store_india_identities, master_keys, master, master_observed,
+        ) if master_observed else 0
+        archive_stats["bars_written"] = await market_archive.write_cached(
+            market_archive.store_bars, "india", durable_isins, new_bars,
+        ) if new_bars else 0
+        archive_stats["action_windows_written"] = await market_archive.write_cached(
+            market_archive.store_action_windows, durable_isins, start_day.isoformat(), end_day.isoformat(),
+            new_actions, exchange_actions, actions_observed,
+        ) if new_actions else 0
+        archive_stats["bar_misses"] = archive_stats["bars_requested"] - archive_stats["bar_hits"]
+        archive_stats["bars_available"] = sum(
+            len({row["as_of"][:10] for row in records[k]
+                 if row["as_of"][:10] in calendars.get(k.partition(":")[0], {})}) for k in durable_isins
+        )
     series={}
     for k in keys:
         meta=master.get(k,{})
@@ -669,6 +751,8 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
             per_key[k].append("Exceptional price gap requires source reconciliation")
         sources[k]={"instrument":isin,"tick":meta.get("tick"),"master":MASTER,"calendar":HOLIDAYS,
                     "action_url":action_urls.get(isin),
+                    **({"action_observed_at": action_obs[isin]} if isin in action_obs else {}),
+                    **({"master_observed_at": meta["observed_at"]} if meta.get("observed_at") else {}),
                     "actions":events,"history_hash":digest(sorted(({a:b for a,b in r.items() if a!="received_at"} for r in records[k]),key=lambda r:(r["as_of"],r["url"]))),
                     "last_bar":max(records[k],key=lambda r:r["as_of"],default=None)}
     scoring_started = datetime.now(timezone.utc)
@@ -717,4 +801,4 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
               "score_seconds": round((finished-scoring_started).total_seconds(), 3)}
     return {"version":3,"timing":timing,"technical":ledgers,"notices":sorted(set(notices)),"calendars":calendars,"provider_status":provider_status,
             "listings":{**previous.get("listings",{}),**records},"benchmark":records[BENCHMARK],
-            "calendar_events": list(calendar_events.values())}
+            "calendar_events": list(calendar_events.values()), **({"market_archive": archive_stats} if durable else {})}

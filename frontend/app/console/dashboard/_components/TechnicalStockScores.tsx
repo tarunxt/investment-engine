@@ -49,8 +49,11 @@ export function TechnicalStockScores({result,revision,market="india",onRecover,o
   const current=recovered?.from===result.id?recovered.data:result;
   const recovery=current.recovery && "state" in current.recovery ? current.recovery : undefined;
   const counts=current.technical_counts;
+  const archive=counts?.market_archive;
   const data=selection&&lines(selection);
   const usEvidence=selection?.us_candle_evidence as UsCandleEvidence|undefined;
+  const legacyShadow=selection?.legacy_shadow as {score:number|null;reason?:string;sessions?:string[]}|undefined;
+  const legacyReuse=selection?.legacy_reuse as {attempt_id:number;job_id:number;model:string}|undefined;
   const original=selection?.original_annotation as {row:Record<string,string>;job:number}|undefined;
   const annotation=(selection?.raw_rows as Record<string,string>[]|undefined)?.[0]??original?.row;
   const rank={Complete:0,Provisional:1};
@@ -73,7 +76,12 @@ export function TechnicalStockScores({result,revision,market="india",onRecover,o
     {current.us_technical_version ? <p>Five completed US sessions · Stage 2 #{revision??current.revision_id} · Output #{current.id}</p> :
       counts&&<p>20-session direction · Stage 2 #{revision??current.revision_id} · Output #{current.id}</p>}
     <p>Ready for Stage 4 · {stage4Scored}/{counts?.source_rows ?? counts?.expected ?? current.rows.length}{stage4Method === "legacy" ? " · Five-candle score" : stage4Method === "v3" ? " · 20-session score" : ""}</p>
+    {Boolean(counts?.legacy_reused)&&<p>{counts?.legacy_reused} five-candle grades reused from matching saved evidence.</p>}
     {counts&&<p>Model commentary · {annotated}/{eligible} eligible rows{current.jobs > current.completed ? " · In progress" : ""}</p>}
+    {archive&&<details><summary className="cursor-pointer font-semibold">Market data retrieval</summary>
+      <p>{archive.bar_hits}/{archive.bars_requested} bars reused from the archive · {archive.bars_available} available · {archive.bars_written ?? 0} new versions saved.</p>
+      <p>{archive.public_archive_http_requests} public history requests{archive.public_action_http_requests != null ? ` · ${archive.public_action_http_requests} corporate-action requests` : ""}{archive.supplemental_history_requests != null ? ` · ${archive.supplemental_history_requests} supplemental history requests` : ""}{counts?.timing?.evidence_seconds != null ? ` · Evidence retrieval ${fmt(counts.timing.evidence_seconds, 2)} s` : ""}</p>
+    </details>}
     <div className="overflow-x-auto"><SortableDataTable className="w-full text-left"><thead className="bg-slate-100"><tr>
       {["Listing","Score /100","Coverage","Decision session","Setup / entry","Reason"].map(k=><th key={k} className={cell}>{k}</th>)}</tr></thead>
       <tbody>{ordered.map(r=>{const v=lines(r);const previous=r.previous_close_score as {score:number;session:string}|undefined;const ready=r.readiness as {setup?:string;entry?:string}|undefined;
@@ -106,6 +114,8 @@ export function TechnicalStockScores({result,revision,market="india",onRecover,o
         <p>{Object.entries(data.readiness).filter(([,v])=>v!=null).map(([k,v])=>k+" "+v).join(" · ")}</p>
         {data.reason&&<p>{technicalReason(data.reason)}</p>}{data.flags.length>0&&<p>{data.flags.join(" · ")}</p>}
         <p>Legacy comparison {fmt(selection.legacy_score)} /100{selection.legacy_grade_job ? ` · grade from job #${selection.legacy_grade_job}` : ""}{selection.commentary_job ? ` · commentary from job #${selection.commentary_job}` : ""}{selection.model_disagreement?" · model value disagreed with the backend":""}</p>
+        {legacyReuse&&<p>Grade reused from output #{legacyReuse.attempt_id}, job #{legacyReuse.job_id} · {legacyReuse.model}</p>}
+        {legacyShadow&&<p>Rule-based five-candle comparison · {legacyShadow.score==null ? legacyShadow.reason : `${fmt(legacyShadow.score)} /100 · from ${legacyShadow.sessions?.[0]} through ${legacyShadow.sessions?.at(-1)}`} · Research only</p>}
         {annotation&&<dl>{["Strongest driver","Contrary evidence or missing input","Trigger / invalidation","Evidence IDs"].map(k=><div key={k}><dt className="font-semibold">{k}</dt><dd>{annotation[k]??"—"}</dd></div>)}</dl>}
         <Evidence name="Stock" source={data.sources.stock??{}} market={market}/><Evidence name="Benchmark" source={data.sources.benchmark??{}} market={market}/>
         <p className="break-all text-xs">Calculation input hash {data.input_hash}</p></>:

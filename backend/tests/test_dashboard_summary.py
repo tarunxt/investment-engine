@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 from types import SimpleNamespace
 
@@ -444,3 +444,136 @@ def test_daily_portfolio_snapshot_is_idempotent_per_user_and_date():
     }
 
     assert "uq_dashboard_portfolio_daily_snapshots_user_date" in constraint_names
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_movers_limit_each_sign_and_deduplicate_the_same_holding(market):
+    from app.domains.dashboard.portfolio_performance import rank_movers
+
+    india = market == "india"
+    symbol = "tradingsymbol" if india else "symbol"
+    change = "day_change_percentage" if india else "market_change_percent"
+    value = "market_value" if india else "current_value"
+    rows = [
+        {symbol: f"S{i}", "quantity": 1, "exchange": "NSE", "isin": f"INE0000{i + 6:05d}",
+         change: i, value: 100}
+        for i in range(-6, 7)
+    ]
+    rows.extend([
+        {**rows[-1], "exchange": "BSE", value: 10, change: -21},
+        {symbol: "MISSING", "quantity": 1, change: None},
+        {symbol: "SOLD", "quantity": 0, change: 99},
+    ])
+    gainers, losers, missing = rank_movers(rows, market)
+    assert [row.change for row in gainers] == [6, 5, 4, 3, 2]
+    assert [row.change for row in losers] == [-6, -5, -4, -3, -2]
+    assert missing == 1
+
+
+def test_index_changes_use_adjacent_closes_and_ignore_incomplete_intraday_bars():
+    from app.domains.dashboard.benchmarks import NEW_YORK, index_returns, intraday_returns, session_closes
+
+    now = datetime(2026, 11, 27, 12, 32, tzinfo=NEW_YORK)
+    closes = session_closes("us", now, include_open=True)
+    tuesday, wednesday, friday = sorted(closes)[-3:]
+    assert (tuesday.day, wednesday.day, friday.day, closes[friday].hour) == (24, 25, 27, 13)
+    assert not index_returns({tuesday: 100, friday: 106}, [tuesday, wednesday, friday])
+    prices = {tuesday: 100, wednesday: 105, friday: 110}
+    assert index_returns(prices, [tuesday, wednesday, friday])[friday] == pytest.approx(100 * (110 / 105 - 1))
+    bars = [(now.replace(minute=15), 107.1), (now.replace(minute=30), 108)]
+    result = intraday_returns(bars, closes, prices, now)
+    assert len(result[friday]) == 1
+    assert result[friday][0] == (int(now.replace(minute=30).timestamp()), pytest.approx(2))
+
+
+def test_comparison_uses_the_broker_market_date_and_a_quote_before_capture():
+    from app.domains.dashboard.benchmarks import INDIA, NEW_YORK, IndexHistory
+    from app.domains.dashboard.portfolio_performance import build_sessions, portfolio_returns
+
+    day = date(2026, 12, 1)
+    us_close = datetime(2026, 12, 1, 16, tzinfo=NEW_YORK)
+    stamp = us_close - timedelta(minutes=53)
+    assert stamp.astimezone(INDIA).date() != day
+    us_sessions = {day: us_close}
+    saved = [(stamp, 5, 103, 3, -3)]  # Older import with an inconsistent sign.
+    performance = portfolio_returns(saved, "us", us_sessions)
+    history = IndexHistory(
+        sessions=us_sessions, returns={"nasdaq": {day: 9.0}}, intraday={"nasdaq": {day: [
+            (int((stamp - timedelta(minutes=7)).timestamp()), 1.2),
+            (int((stamp + timedelta(minutes=8)).timestamp()), 4),
+        ]}},
+    )
+    result = build_sessions("us", us_sessions, performance, history)[0]
+    assert result.day == day and result.portfolio_pct == 3
+    assert result.basis == "intraday" and result.benchmarks == {"nasdaq": 1.2}
+    history.intraday.clear()
+    assert build_sessions("us", us_sessions, performance, history)[0].benchmarks == {}
+
+    india_close = datetime(2026, 12, 1, 15, 30, tzinfo=INDIA)
+    india_sessions = {day: india_close}
+    after_close = india_close + timedelta(minutes=40)
+    assert portfolio_returns([(after_close, 8, 108, 8, None)], "india", india_sessions) == {day: (after_close, 8)}
+
+
+@pytest.mark.anyio
+async def test_saved_india_performance_includes_t1_shares_and_filters_the_owner():
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from app.domains.dashboard.portfolio_performance import load_saved_data
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    model = ZerodhaPortfolioSnapshot
+    now = datetime(2026, 12, 2, 12, tzinfo=UTC)
+    captured = now - timedelta(minutes=10)
+    holdings = [
+        {"tradingsymbol": "ONE", "quantity": 1, "t1_quantity": 0, "last_price": 110, "day_change": 10},
+        {"tradingsymbol": "TWO", "quantity": 0, "t1_quantity": 2, "last_price": 90, "day_change": -10},
+    ]
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(model.__table__.create)
+        async with async_sessionmaker(engine)() as db:
+            db.add_all([
+                model(
+                    user_id=owner, captured_at=stamp, snapshot_date=stamp.date(),
+                    holdings_count=2, holdings=holdings, holdings_market_value=110,
+                    holdings_day_change_value=10,
+                )
+                for owner, stamp in [(12, captured), (34, now)]
+            ])
+            await db.commit()
+            snapshot, history = await load_saved_data(db, 12, "india", now)
+        assert snapshot.captured_at.replace(tzinfo=UTC) == captured
+        assert len(history) == 1 and history[0][2:] == (290, -10, None)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_dashboard_performance_has_an_owner_and_does_not_bypass_policy(monkeypatch):
+    from fastapi import HTTPException
+    from app.core.recovery import BENCHMARK_TASK, recovery_http_allowed
+    from app.domains.dashboard.tasks import collect_benchmark_history
+
+    async def policy(db, owner):
+        assert owner == 42
+        return ["india-portfolio"]
+
+    async def load(db, owner, market):
+        assert owner == 42 and market == "india"
+        return {"market": market, "movers": None}
+
+    monkeypatch.setattr(dashboard_router, "editor_settings", policy)
+    monkeypatch.setattr(dashboard_router, "effective_ids", lambda settings: settings)
+    monkeypatch.setattr(dashboard_router, "load_performance", load)
+    owner = SimpleNamespace(id=42)
+    response = Response()
+    assert (await dashboard_router.portfolio_performance("india", response, None, owner))["market"] == "india"
+    assert response.headers["cache-control"] == "private, no-store"
+    with pytest.raises(HTTPException) as error:
+        await dashboard_router.portfolio_performance("us", Response(), None, owner)
+    assert error.value.status_code == 403
+    assert collect_benchmark_history.name == BENCHMARK_TASK
+    assert recovery_http_allowed("GET", "/dashboard/performance/india")
+    assert recovery_http_allowed("GET", "/dashboard/performance/us")
+    assert not recovery_http_allowed("POST", "/dashboard/performance/us")

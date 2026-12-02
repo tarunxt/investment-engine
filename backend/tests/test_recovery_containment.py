@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from celery import Celery, Task
@@ -7,7 +8,7 @@ from kombu.transport.redis import PrefixedStrictRedis
 
 from app.core.recovery import (
     ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
-    DISTRIBUTION_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
+    BENCHMARK_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
     RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
     require_indmoney_analysis,
 )
@@ -27,6 +28,26 @@ def test_default_preserves_normal_policy(monkeypatch):
     assert not recovery_mode()
     require_bullpen_command_allowed(["polymarket", "buy"])
     require_indmoney_analysis(None, {"kind": "polymarket_bullpen_event"}, auto_export=True)
+
+
+@pytest.mark.anyio
+async def test_technical_outcome_task_bounds_duplicate_worker_scans(recovery, monkeypatch):
+    from redis.asyncio import Redis
+    from app.domains.scorecards import tasks, technical_outcome_backfill
+    from app.infrastructure.database import session
+
+    cache = SimpleNamespace(set=AsyncMock(side_effect=[True, None]), aclose=AsyncMock())
+    dispose = AsyncMock()
+    scan = AsyncMock(return_value={"claimed": True, "verified": 1})
+    monkeypatch.setattr(Redis, "from_url", lambda *args, **kwargs: cache)
+    monkeypatch.setattr(session, "async_engine", SimpleNamespace(dispose=dispose))
+    monkeypatch.setattr(technical_outcome_backfill, "run_batch", scan)
+
+    assert await tasks._backfill_technical_outcomes() == {"claimed": True, "verified": 1}
+    assert await tasks._backfill_technical_outcomes() is None
+    scan.assert_awaited_once_with(session.AsyncSessionLocal)
+    assert all(call.kwargs == {"nx": True, "ex": 270} for call in cache.set.await_args_list)
+    assert cache.aclose.await_count == dispose.await_count == 2
 
 
 @pytest.mark.anyio
@@ -368,7 +389,7 @@ def test_transport_prefix_keeps_legacy_reservations_outside_recovery(recovery):
     assert app.backend.get_key_for_task("fixture").startswith(TRANSPORT_PREFIX.encode())
     assert app.conf.task_create_missing_queues is False
     assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
-                                         PAPER_TASK, DISTRIBUTION_TASK}
+                                         PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK}
     assert "app.domains.scorecards.tasks" in app.conf.imports
     assert app.conf.beat_schedule == {}
     assert app.conf.worker_enable_remote_control is False

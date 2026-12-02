@@ -1,6 +1,6 @@
 """Point-in-time US market observations for the common equity scorecards."""
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import logging
@@ -16,7 +16,7 @@ from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, us_tick
 from app.domains.dashboard.distribution_us import sec_directory, sec_download
 from app.domains.indmoney_us.alpaca_quotes import MIC
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from . import bottom_metrics
+from . import bottom_metrics, market_archive
 from .research import NEW_YORK, bar
 from .us_market_sessions import session_schedule
 
@@ -125,7 +125,7 @@ def nasdaq_records(payload, listing, cutoff, schedule, url):
     return {key: tail[key] for key in reversed(tail)}
 
 
-async def history(client, listing, cutoff, schedule):
+async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_nasdaq=True):
     if not schedule:
         return {}
     ticker = us_ticker(listing.split(":", 1)[1])
@@ -136,6 +136,8 @@ async def history(client, listing, cutoff, schedule):
     for host in ("query2", "query1"):
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
         try:
+            if telemetry is not None:
+                telemetry["public_archive_http_requests"] += 1
             response = await client.get(url, params=params)
             response.raise_for_status()
             rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule, str(response.request.url))
@@ -146,12 +148,14 @@ async def history(client, listing, cutoff, schedule):
             best = rows
         if len(best) == len(schedule):
             break
-    if len(best) == len(schedule):
+    if len(best) == len(schedule) or not allow_nasdaq:
         return best
     venue, symbol = listing.split(":", 1)
     security = "etf" if listing == BENCHMARK or venue == "NYSEARCA" else "stocks"
     api = f"https://api.nasdaq.com/api/quote/{quote(symbol, safe='')}/historical"
     try:
+        if telemetry is not None:
+            telemetry["public_archive_http_requests"] += 1
         response = await client.get(api, headers=NASDAQ_HEADERS, params={
             "assetclass": security, "fromdate": next(iter(schedule)), "todate": next(reversed(schedule)),
             "limit": len(schedule) + 1,
@@ -296,11 +300,57 @@ def captured_history(rows, identity):
             for day, row in rows.items()}
 
 
-async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None):
+def reconciled(first, second):
+    overlap = first.keys() & second.keys()
+    return bool(overlap) and all(
+        all(first[day].get(field) == second[day].get(field) for field in (*OHLCV, "basis", "feed"))
+        for day in overlap
+    )
+
+
+def coherent(rows):
+    return len({(row.get("basis"), row.get("feed")) for row in rows.values()}) <= 1
+
+
+def in_progress_open(cutoff, schedule):
+    local = cutoff.astimezone(NEW_YORK)
+    if not schedule or next(reversed(schedule)) == local.date().isoformat():
+        return None
+    open_at = datetime.combine(local.date(), time(9, 30), NEW_YORK)
+    if local < open_at:
+        return None
+    return open_at if any(day == local.date() and local < close
+                          for day, close in session_schedule(local.date(), 1)) else None
+
+
+async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None,
+                    archive_stats=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     prior = (previous or {}).get("listings", {})
     identities = {**(bottom_identities or {}), **(identities or {})}
+    durable = archive_stats is not None
+    shared = {}
+    persisted = {}
+    basis_check_at = in_progress_open(cutoff, schedule) if durable else None
+    last = next(reversed(schedule), None)
+
+    def quality(rows):
+        return last in rows, len(rows)
+
+    if durable:
+        if BENCHMARK in keys:
+            identities.setdefault(BENCHMARK, BENCHMARK)
+        exact = {key: identities[key] for key in keys if key in identities
+                 and market_archive.identity_matches("us", key, identities[key])}
+        # A later capture may have restated prices around a split.
+        shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, cutoff)
+        shared = {key: rows for key, rows in shared.items() if coherent(rows)}
+        archive_stats.update(market="us", sessions=len(schedule), exact_listings=len(exact),
+                             bars_requested=len(schedule) * len(exact), public_archive_http_requests=0,
+                             supplemental_history_requests=0, basis_refreshes=0)
+        archive_stats["bar_hits"] = sum(len(rows) for rows in shared.values())
+        archive_stats["bar_misses"] = archive_stats["bars_requested"] - archive_stats["bar_hits"]
     shared_identities = {
         key: identity for key, identity in (bottom_identities or {}).items()
         if key in keys and identities.get(key) == identity
@@ -319,8 +369,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         rows = list(cached_short.get(key, {}).values())
         if isinstance(prior_rows, (list, tuple)):
             rows.extend(prior_rows)
-        validated = archived_history(rows, key, schedule, identities.get(key))
-        if len({(row.get("basis"), row.get("feed")) for row in validated.values()}) <= 1:
+        validated = archived_history(rows, key, schedule, None if key == BENCHMARK else identities.get(key))
+        if coherent(validated):
             archived[key] = validated
     fetched = {}
     async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False,
@@ -328,28 +378,64 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         gate = asyncio.Semaphore(8)
 
         async def load(key):
-            if key in cached:
+            if key in cached and not basis_check_at:
                 return cached[key]
             identity = identities.get(key)
             saved = archived.get(key, {})
-            if len(saved) == len(schedule):
+            public = shared.get(key) or cached.get(key, {})
+            if public and saved and reconciled(saved, public):
+                saved = {**public, **saved}
+            elif public and quality(public) > quality(saved):
+                saved = public
+            complete = len(saved) == len(schedule)
+            last_receipt = market_archive.timestamp(saved.get(last, {}).get("received_at")) if basis_check_at else None
+            recheck_basis = bool(
+                basis_check_at and complete and public and (not last_receipt or last_receipt < basis_check_at)
+            )
+            if complete and not recheck_basis:
                 return saved
+            query = schedule
+            incremental = (durable and public and saved and
+                           all((row.get("basis"), row.get("feed")) in market_archive.US_FEEDS for row in saved.values()))
+            if recheck_basis:
+                # A split can take effect during the current session before a daily candle is available.
+                archive_stats["basis_refreshes"] += 1
+                query = {last: schedule[last]}
+            elif incremental:
+                days = list(schedule)
+                missing = [index for index, day in enumerate(days) if day not in saved]
+                query = {day: schedule[day] for day in days[max(0, missing[0] - 1):missing[-1] + 2]}
+            options = {"telemetry": archive_stats} if durable else {}
             async with gate:
-                fresh = captured_history(await history(client, key, cutoff, schedule), identity)
+                fresh = captured_history(await history(client, key, cutoff, query, **options), identity)
+                if query != schedule and (not reconciled(saved, fresh)
+                                          or (not recheck_basis and not (fresh.keys() - saved.keys()))):
+                    # A source change or split can restate the entire window.
+                    fresh = captured_history(await history(client, key, cutoff, schedule, **options), identity)
             if key in cache_keys and fresh:
                 fetched[key] = fresh
-            # Fill gaps only if the provider and archived prices agree on their overlapping basis.
-            overlap = saved.keys() & fresh.keys()
-            if overlap and all(all(saved[day].get(f) == fresh[day].get(f) for f in (*OHLCV, "basis", "feed"))
-                               for day in overlap):
+            same = reconciled(saved, fresh)
+            if durable and key in exact and fresh and (not public or public.keys() <= fresh.keys() or reconciled(public, fresh)):
+                persisted[key] = fresh
+            if recheck_basis and not (same or len(fresh) == len(schedule)):
+                return fresh
+            if same:
                 return {**fresh, **saved}
-            last = next(reversed(schedule), None)
-            return max((saved, fresh), key=lambda rows: (last in rows, len(rows)))
+            return max((saved, fresh), key=quality)
 
         tasks = {key: asyncio.create_task(load(key)) for key in keys}
         available = await source_results(tasks, timeout=38)
+
+        def timed_out(key):
+            bars = shared.get(key) or archived.get(key, {})
+            if basis_check_at:
+                last_receipt = market_archive.timestamp(bars.get(last, {}).get("received_at"))
+                if not last_receipt or last_receipt < basis_check_at:
+                    return {}
+            return bars
+
         observed = {
-            key: available[key] if key in available else archived.get(key, {})
+            key: available[key] if key in available else timed_out(key)
             for key in keys
         }
         pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
@@ -358,6 +444,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             closes = {datetime.fromisoformat(close).date(): datetime.fromisoformat(close) for close in schedule.values()}
             # Keep each provider on its own adjustment and volume basis.
             try:
+                if durable:
+                    archive_stats["supplemental_history_requests"] += 1
                 fallback = await asyncio.wait_for(alpaca_history(client, owner, pending, cutoff, closes), timeout=9)
             except (TimeoutError, *ERRORS):
                 fallback = {}
@@ -378,6 +466,11 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
              for key, rows in fetched.items() if key in short_keys}
     await asyncio.gather(save_bottom_prices(cache_keys, schedule, fetched, cutoff),
                          save_bottom_prices(short_keys, short_schedule, short, cutoff))
+    if durable:
+        archive_stats["bars_available"] = sum(len(observed[key]) for key in exact)
+        archive_stats["bars_written"] = await market_archive.write_cached(
+            market_archive.store_bars, "us", exact, persisted,
+        ) if persisted else 0
     return schedule, observed
 
 

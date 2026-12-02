@@ -121,8 +121,7 @@ for service in investor-backend investor-recovery-analysis; do
   state=$(sudo systemctl show "$service" --property=ActiveState --value)
   [[ "$state" == inactive || "$state" == failed ]]
 done
-# The existing recovery units keep their producer/consumer environment and
-# explicit queue selection. Do not install normal units or run migrations.
+# The recovery units keep their environment and explicit queue selection.
 sudo -u "$APP_USER" env APP_ROOT="$APP_ROOT" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" bash <<'SH'
 set -euo pipefail
 cd "$APP_ROOT/backend"
@@ -130,7 +129,7 @@ source "$APP_ROOT/deploy/no-docker/load-env-file.sh"
 load_env_file "$BACKEND_ENV_FILE"
 export CREDX_RECOVERY_MODE=1
 .venv/bin/python - <<'PY'
-from app.core.recovery import ANALYSIS_QUEUE,TRANSPORT_PREFIX,ZERODHA_SYNC_TASK,AUDIT_TASK,require_equity_analysis,stored_audit_recovery_enabled,recovery_http_allowed
+from app.core.recovery import ANALYSIS_QUEUE,TRANSPORT_PREFIX,ZERODHA_SYNC_TASK,AUDIT_TASK,TECHNICAL_OUTCOMES_TASK,require_equity_analysis,stored_audit_recovery_enabled,recovery_http_allowed
 from app.infrastructure.messaging.celery_app import celery
 from app.core.config import settings
 assert (not settings.recommendation_audit_enabled and not settings.recommendation_audit_recovery_stored_only_enabled) or stored_audit_recovery_enabled(settings)
@@ -145,6 +144,7 @@ assert celery.conf.result_backend_transport_options['global_keyprefix'] == TRANS
 assert not celery.conf.beat_schedule
 assert not celery.conf.worker_enable_remote_control
 assert ZERODHA_SYNC_TASK in celery.tasks
+assert TECHNICAL_OUTCOMES_TASK in celery.tasks
 if stored_audit_recovery_enabled(settings): assert AUDIT_TASK in celery.tasks
 assert not recovery_http_allowed('POST','/zerodha/orders')
 assert all(q.name == ANALYSIS_QUEUE for q in celery.conf.task_queues)
@@ -166,10 +166,17 @@ from app.domains.scorecards.us_market_sessions import completed_sessions
 dates, close = completed_sessions(datetime.now(timezone.utc), SESSIONS)
 assert len(dates) == SESSIONS and dates[-1] == close.date()
 print('Candidate US Bottom Fishing market session calculation verified.')
+# Install only the reviewed additive archive and outcome schema. A code
+# rollback can safely leave these tables and their captured evidence in place.
+from alembic.config import Config
+from app.domains.scorecards.recovery_schema import apply
+with sync_engine.begin() as connection:
+    apply(connection, Config("alembic.ini"))
+print('Technical market archive and outcome schema verified.')
 PY
 SH
 # Existing recovery units and their environment/queue policy stay in place.
-# No systemd drop-in, daemon-reload, migration or normal unit installation.
+# No systemd drop-in, daemon-reload or normal unit installation.
 # The workflow stopped both processes before replacing their source.
 sudo systemctl start investor-recovery-analysis investor-backend
 wait_for_backend_ready
