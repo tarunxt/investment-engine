@@ -4,6 +4,7 @@ import { type ReactNode, useContext, useEffect, useSyncExternalStore } from 'rea
 import { portfolioStrategies } from "@/lib/portfolioStrategies";
 import { AuthContext } from '@/hooks/useAuth';
 import { BottomFishingBoard } from '@/components/scorecards/BottomFishingBoard';
+import { UsBottomFishingBoard } from '@/components/scorecards/bottomFishing/UsBottomFishingStrategy';
 import { PortfolioWorkflowSlot, type WorkflowMarket } from './WorkflowSurfaceSlots';
 
 function subscribe(onChange: () => void) {
@@ -30,7 +31,8 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       return false;
     }
   }, () => false);
-  const workflowAnchor = hash === workflowHash || (market === 'zerodha' && ['#og-screeners', '#bfs-screeners'].includes(hash));
+  const workflowAnchor = hash === workflowHash || (market === 'zerodha' && ['#og-screeners', '#bfs-screeners'].includes(hash)) ||
+    (market === 'indmoneyUs' && ['#us-screeners', '#us-bottom-fishing'].includes(hash));
   const showWorkflow = hash ? workflowAnchor : rememberedWorkflow;
 
   useEffect(() => {
@@ -60,7 +62,8 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow}>{children}</div>
       <div hidden={!showWorkflow}>
         <PortfolioWorkflowSlot market={market} />
-        {portfolioStrategies[market === "zerodha" ? "india" : "us"].includes("bfs") && showWorkflow && <BottomFishingBoard />}
+        {portfolioStrategies[market === "zerodha" ? "india" : "us"].includes("bfs") && showWorkflow &&
+          (market === "zerodha" ? <BottomFishingBoard /> : <UsBottomFishingBoard />)}
       </div>
     </>
   );

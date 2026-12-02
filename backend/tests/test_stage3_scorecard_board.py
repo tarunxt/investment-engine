@@ -232,9 +232,12 @@ def test_pair_citations_are_scoped_to_the_assigned_side():
 @pytest.mark.anyio
 async def test_bottom_fishing_install_runs_native_score_once_and_can_feed_final(audit_db, monkeypatch):
     from fastapi import BackgroundTasks
-    from app.domains.scorecards import bottom
+    from app.domains.scorecards import bottom, tasks
     from app.infrastructure.database import session
+    from unittest.mock import Mock
     owner = SimpleNamespace(id=7,username="fixture")
+    dispatch = Mock()
+    monkeypatch.setattr(tasks.run_india_bottom_scorecard, "apply_async", dispatch)
     monkeypatch.setattr(bottom,"equity_analysis_configured_for",lambda *_:True)
     monkeypatch.setattr(session,"AsyncSessionLocal",audit_db.sessions)
     cutoff="2026-11-27T10:00:00+00:00"
@@ -249,8 +252,12 @@ async def test_bottom_fishing_install_runs_native_score_once_and_can_feed_final(
         bg=BackgroundTasks()
         launch=custom.Launch(sequence=42,board_version=installed["version"])
         submitted=await bottom.start(db,owner,rev.id,launch,bg)
-        assert (await bottom.start(db,owner,rev.id,launch,bg))==submitted and len(bg.tasks)==1
-        await bg()
+        assert (await bottom.start(db,owner,rev.id,launch,bg))==submitted
+        dispatch.assert_called_once()
+        pending = await router.attempt_result("india", submitted["id"], db, owner)
+        assert pending["status"] == "processing" and [r["listing"] for r in pending["rows"]] == ["NSE:A", "BSE:B"]
+        await db.rollback()
+        await bottom.execute(*dispatch.call_args.args[0])
         db.expire_all()
         output=await router.attempt_result("india",submitted["id"],db,owner)
         assert output["status"]=="partial" and output["scored"]==1

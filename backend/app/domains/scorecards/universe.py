@@ -63,14 +63,17 @@ async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us
         listed = {row["instrument"] for row in registry}
         registry.extend(row["identity"] for row in us_screener_rows if row["identity"]["instrument"] not in listed)
     listings, evidence, unresolved = {}, [], []
-    def listing(venue, ticker, name, origin):
+    def listing(venue, ticker, name, origin, *, job_id=None, screener_run=None):
         venue, ticker = str(venue or "").strip().upper(), str(ticker or "").strip().upper()
         identity = f"{venue}:{ticker}"
         if not india:
             (venue, ticker), identity, _ = resolve_listing((venue, ticker), registry)
         valid = (venue in {"NSE", "BSE"} if india else not identity.startswith("unresolved:"))
         if not valid or not re.fullmatch(r"[A-Z0-9&_.-]{1,64}", ticker):
-            unresolved.append({"exchange": venue, "symbol": ticker, "origin": origin, "reason": "Listing identity requires verification"})
+            unresolved.append({"exchange": venue, "symbol": ticker, "origin": origin,
+                               "reason": "Listing identity requires verification",
+                               **({"job_id": job_id} if job_id else {}),
+                               **({"screener_run": screener_run} if screener_run else {})})
             return None
         key = f"{venue}:{ticker}"
         return listings.setdefault(key, {"listing": key, "identity": identity, "exchange": venue, "symbol": ticker,
@@ -107,7 +110,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us
         blocks = {block.index:block for block in source.blocks}
         for observation in source.rows:
             raw = dict(observation.source_values)
-            row = listing(raw.get("exchange_symbol"), raw.get("stock_symbol"), raw.get("stock_name"), "swing")
+            row = listing(raw.get("exchange_symbol"), raw.get("stock_symbol"), raw.get("stock_name"), "swing", job_id=job.id)
             if not row:
                 continue
             if row["origin"] == "holding":
@@ -119,7 +122,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us
             evidence.append({"original_headers":list(block.headers),"original_row":original,"listing": row["listing"], "run_id": run.id, "job_id": job.id, "model": job.model,
                              "source_time": utc(job.updated_at).isoformat(), "row": {k: str(v) if v is not None else None for k,v in raw.items()}})
     for match in us_screener_rows:
-        row = listing(match["exchange"], match["symbol"], match["name"], "bottom")
+        row = listing(match["exchange"], match["symbol"], match["name"], "bottom", screener_run=us_screener_ref)
         if row:
             if row["origin"] == "holding":
                 row["origin"] = "both"

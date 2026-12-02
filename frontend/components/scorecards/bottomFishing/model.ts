@@ -1,7 +1,10 @@
 import {URLs} from "@/lib/urls";
+import type {BoardMarket} from "@/lib/scorecardBoard";
 
 export const apiPath = () => URLs.runs.list() + "/scorecards/india/bottom-fishing";
 export const route = "/console/zerodha/bottom-fishing";
+export const scoreAttemptPath = (market:BoardMarket, attempt:number) =>
+  (market === "india" ? route : "/console/indmoney-us/bottom-fishing") + "/attempts/" + attempt;
 export const stages = ["sync", "screen", "score", "actionables"] as const;
 export type Stage = typeof stages[number];
 export const titles = {sync:"Sync Kite portfolio", screen:"Bottom Fishing Screen", score:"Bottom Fishing Scorecard", actionables:"Bottom Fishing Actionables"};
@@ -9,7 +12,7 @@ export const labels: Record<string,string> = {bounce:"Support bounce", proximity
 export type Discovery={lookback:number;min_touches:number;touch_gap:number;minimum:number;formulas:Record<string,string>};
 export type Settings = {discovery?:Discovery;screen_query?:string; latest_results?:boolean; inputs:string[]; capital:number; weights:Record<string,number>};
 type Sizing = {capital:number;cash:number;reserved_risk:number;order_cap:number;cash_cap:number;trade_risk_cap:number;portfolio_risk_cap:number};
-export type Row = {financials?:{basis?:string;quarter?:string;balance?:string;roce_period?:string;source?:string;error?:string}|null;previous_close?:number|null; sizing?:Sizing; symbol:string; sources:string[]; discovered?:string; score?:number; price?:number; breakout?:number; max_buy?:number; stop?:number; target?:number; rr?:number; risk?:number; qty?:number; reason:string; points?:Record<string,number>};
+export type Row = {financials?:{basis?:string;quarter?:string;balance?:string;roce_period?:string;source?:string;error?:string}|null;previous_close?:number|null; sizing?:Sizing; symbol:string; sources:string[]; discovered?:string; score?:number|null; price?:number; breakout?:number; max_buy?:number; stop?:number; target?:number; rr?:number; risk?:number; qty?:number; reason:string; points?:Record<string,number>; setup_state?:string; reason_code?:string; entry_state?:string; name?:string; source?:string|string[]; evidence?:Record<string,unknown>};
 type Setup = {tick?:number; breakout_highs?:number[]; discovered:string; discovery:number; low:number; high:number; invalid?:boolean};
 type Coverage = {at:string; universe:number; covered:number; patterns?:number; current_candles?:number; query_passed?:number; query_excluded?:number; query_missing?:number};
 type KiteHolding = {tradingsymbol:string; exchange:string; quantity:number; average_price:number;
@@ -19,12 +22,12 @@ type KiteSync = {captured_at:string; holdings_count?:number; holdings?:KiteHoldi
 export type ScreenMatch = {column_status?:Record<string,"ready"|"retry"|"loading"|"insufficient_history"|"missing_price">;issuer_observed_at?:string;issuer_quarter?:string;columns?:Record<string,number>;qualified?:boolean;name:string; symbol:string; exchange?:string; universe?:boolean; liquidity?:boolean; touches?:boolean;
   rebound?:boolean; proximity?:boolean; close?:number};
 export type Actionables = {status:"completed"|"partial"; evaluated:number; sized:number; blocked:{symbol:string; reason:string}[]} | {status:"failed"};
-export type State = {actionables?:Actionables; scorecard_inputs?:{current_bottom:boolean;runs:Record<string,number[]>};screen_status?:string; score_status?:string; scored_at?:string; original_results?:{closing_edition?:boolean;closing_export?:{session:string;total:number;excluded:string[];unresolved:string[]};missing_counts?:Record<string,number>;pending_sample?:Record<string,string[]>;pending_inputs?:Record<string,{missing:string[]}>;discovery_undecided?:number;column_names?:string[];minimum?:number;column_schema?:number;at:string; source?:string; unknown?:number; universe_size?:number; total?:number; complete:boolean; error?:string; rows:ScreenMatch[]}; kite_sync?:KiteSync; screen_query?:{text:string;latest_results:boolean}; sync?:Coverage; at?:string; market_as_of?:string; error?:string; status?:string; scans?:Coverage[]; rows?:Row[]; setups?:Record<string,Setup>;
+export type State = {actionables?:Actionables; scorecard_inputs?:{current_bottom:boolean;runs:Record<string,number[]>;candidate_count?:number;evaluated_count?:number;scored?:number;no_setup?:number;missing?:number;unsupported?:number};screen_status?:string; score_status?:string; scored_at?:string; original_results?:{closing_edition?:boolean;closing_export?:{session:string;total:number;excluded:string[];unresolved:string[]};missing_counts?:Record<string,number>;pending_sample?:Record<string,string[]>;pending_inputs?:Record<string,{missing:string[]}>;discovery_undecided?:number;column_names?:string[];minimum?:number;column_schema?:number;at:string; source?:string; unknown?:number; universe_size?:number; total?:number; complete:boolean; error?:string; rows:ScreenMatch[]}; kite_sync?:KiteSync; screen_query?:{text:string;latest_results:boolean}; sync?:Coverage; at?:string; market_as_of?:string; error?:string; status?:string; scans?:Coverage[]; rows?:Row[]; setups?:Record<string,Setup>;
   positions?:Record<string,{qty:number; entry:string; price:number; stop:number; target:number}>; realized?:number; closed?:{symbol:string; qty:number; reason:string; pnl:number; end:string}[]};
 export type Output = {version?:number; request_id?:number; finished_at?:string; mode:string; settings?:Settings; state:State};
 export type Manual = {stages?:Stage[];last_run_at?:Partial<Record<Stage,string>>; started_at?:string; finished_at?:string; kite_sync?:KiteSync; id:number; status:string; stage?:Stage; error?:string};
 export type Snapshot = {stage_outputs?:Partial<Record<Stage,Output>>;columns?:{names:string[];version:number;session:string;imported:Record<string,Record<string,number>>};live?:Output|null; query_fields?:string[]; version:number; settings:Settings; state:State; manual?:Manual; review?:Output};
-export const num = (x?:number) => x == null ? "—" : x.toLocaleString("en-IN",{maximumFractionDigits:2});
+export const num = (x?:number|null) => x == null ? "—" : x.toLocaleString("en-IN",{maximumFractionDigits:2});
 export const date = (x?:string) => x ? new Date(x).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",hour12:false}) : "—";
 export const latestOutput = (data:Snapshot):Output => data.stage_outputs?.actionables ?? data.review ?? {mode:"Kite portfolio", state:{}};
 export function stageOutput(data:Snapshot, stage:Stage):Output {

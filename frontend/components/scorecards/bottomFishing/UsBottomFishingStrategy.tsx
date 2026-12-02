@@ -1,0 +1,305 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { useAuth } from "@/hooks/useAuth";
+import { type CardResult, SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
+import { URLs } from "@/lib/urls";
+import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
+import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
+import { apiService } from "@/services/api";
+import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from "../ScorecardPresentation";
+import { BottomScoreResults } from "./BottomScoreResults";
+import { StageHeader } from "./StageHeader";
+import { date } from "./model";
+
+const path = "/console/indmoney-us/bottom-fishing";
+const broker = "/console/indmoney-us";
+const title = "Bottom Fishing Strategy";
+const tabs = [["portfolio", "Portfolio snapshot"], ["screen", "Screener"], ["score", "Scorecard"],
+  ["paper", "Paper Basket"], ["history", "History"]];
+const active = (status?: string) => status === "queued" || status === "running";
+const amount = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"});
+const usd = (value?: number | null) => value == null ? "—" : amount.format(value);
+const isUsable = (screen: Screen) => !screen.stale && (screen.status === "completed" || screen.status === "partial" && screen.matches > 0);
+
+type Screen = {id: number; sequence?: number | null; status: string; matches: number; unknown?: number | null;
+  as_of?: string; finished_at?: string; source?: string; stale: boolean; error?: string};
+type Portfolio = {id: number; captured_at: string; holdings_count: number};
+type Assessment = {scored: number; no_setup: number; assessed: number; missing: number};
+type PaperSummary = {entries: number; remaining_cash_usd: number; planned_risk_usd: number};
+type PaperDecision = {listing: string; score: number | null; decision: string; quantity: number;
+  entry_usd: number | null; estimated_cost_usd: number; stop_usd: number | null; target_usd: number | null};
+type Run = {id: number; status: string; screen: Screen; portfolio?: Portfolio | null; input_count: number; assessment: Assessment;
+  as_of?: string; requested_at?: string; finished_at?: string; paper_cash_usd: number; max_position_usd: number;
+  paper_state?: PaperSummary; error?: string; version: number};
+type RunDetail = Run & {rows: CardResult["rows"]; candidates: {listing: string; name: string}[]; paper_rows: PaperDecision[]};
+type Overview = {latest?: Run | null; screen?: Screen | null; portfolio?: Portfolio | null};
+type HistoryPage<T> = {items: T[]; next_before?: number | null};
+type ScreenDetail = {screen: Screen; og_attempt?: number | null; report?: {rows: {exchange: string; symbol: string; name: string; close?: number}[]}};
+type Client = typeof apiService;
+
+function href(view: string, record?: number, screen?: number) {
+  const params = new URLSearchParams({view});
+  if (record != null) params.set("record", String(record));
+  if (screen != null) params.set("screen", String(screen));
+  return `${path}?${params}`;
+}
+
+function apiPath(suffix = "") {
+  return URLs.runs.list() + "/scorecards/indmoney_us/bottom-fishing" + suffix;
+}
+
+function useOwner() {
+  const {user} = useAuth();
+  const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
+  return owner?.id === user?.id ? owner : null;
+}
+
+function useSaved<T>(client: Client, suffix: string, again: number | string, shouldPoll?: (value: T) => boolean) {
+  const [state, setState] = useState<{value?: T; error?: string}>({});
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function load() {
+      try {
+        const value = await client.get<T>(apiPath(suffix), SCORECARD_READ_OPTIONS);
+        if (!live) return;
+        setState({value});
+        if (shouldPoll?.(value)) timer = setTimeout(load, 4000);
+      } catch (error) {
+        if (live) setState(previous => ({...previous, error: String(error)}));
+      }
+    }
+    void load();
+    return () => {live = false; clearTimeout(timer);};
+  }, [client, suffix, again, shouldPoll]);
+  return state;
+}
+
+const pollOverview = (value: Overview) => active(value.screen?.status) || active(value.latest?.status);
+const pollRun = (value: RunDetail) => active(value.status);
+const paperMode = "Paper preview";
+
+export function UsBottomFishingBoard() {
+  const owner = useOwner();
+  return owner ? <Board key={owner.generation} owner={owner}/> : null;
+}
+
+function Board({owner}: {owner: WorkflowOwner}) {
+  const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
+  const {value} = useSaved<Overview>(client, "", 0, pollOverview);
+  const result = value?.latest;
+  const associations = [
+    ["Portfolio snapshot", href("portfolio", result?.id), value?.portfolio ? `${value.portfolio.holdings_count} holdings` : "View saved snapshot"],
+    ["Bottom Fishing Screener", href("screen"), value?.screen ? `${value.screen.matches} verified matches` : "Run the US screener"],
+    ["Bottom Fishing Scorecard", href("score", result?.id), result ? `${result.assessment.scored} scored · ${result.input_count} inputs` : "Score the selected screen"],
+    ["Paper Basket", href("paper", result?.id), result?.paper_state ? `${result.paper_state.entries} paper entries` : "View paper decisions"],
+  ];
+  return <section id="us-bottom-fishing" aria-label={title} className="mt-6 scroll-mt-16 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div><h2 className="text-lg font-semibold">{title}</h2><p className="text-sm text-slate-600">INDmoney US · {paperMode}</p></div>
+      <Link href={href("screen")} className={scorecardButton}>Open strategy</Link>
+    </header>
+    <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {associations.map(([label, url, description]) => <Link key={label} href={url} className="rounded-xl border border-indigo-100 bg-white p-3 hover:border-indigo-300">
+        <h3 className="text-sm font-semibold">{label}</h3><p className="mt-1 text-xs text-slate-600">{description}</p>
+      </Link>)}
+    </div>
+  </section>;
+}
+
+export function UsBottomFishingPage({view, record, screenId}: {view?: string; record?: number; screenId?: number}) {
+  const owner = useOwner();
+  const tab = tabs.some(([id]) => id === view) ? String(view) : "screen";
+  return owner ? <Page key={owner.generation} owner={owner} tab={tab} record={record} screenId={screenId}/>
+    : <p role="status" className={scorecardPage}>Loading account…</p>;
+}
+
+function Page({owner, tab, record, screenId}: {owner: WorkflowOwner; tab: string; record?: number; screenId?: number}) {
+  const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
+  const [refresh, setRefresh] = useState(0);
+  const reload = () => setRefresh(value => value + 1);
+  const {value, error} = useSaved<Overview>(client, "", refresh, pollOverview);
+  const attempt = record ?? value?.latest?.id;
+  return <div className={scorecardPage}>
+    <StageHeader heading={`${title} · US`}
+      workflow={{label: "INDmoney US · Rebalance", href: broker + "#us-bottom-fishing"}}
+      home={{label: "My IndMoney Portfolio", href: broker + "#broker-portfolio"}}
+      tabs={tabs} currentView={tab} tabHref={id => href(id, ["portfolio", "score", "paper"].includes(id) ? record : undefined,
+        id === "screen" ? screenId : undefined)}/>
+    {error && <ErrorText error={error} retry={reload}/>}
+    {tab === "screen" && (screenId
+      ? <SavedScreen key={screenId} client={client} screenId={screenId}/>
+      : <ScreenInput client={client} current={value?.screen} reload={reload}/>)}
+    {tab === "history" && <RunHistory client={client}/>}
+    {tab === "portfolio" && record == null && <PortfolioPanel portfolio={value?.portfolio}/>}
+    {["portfolio", "score", "paper"].includes(tab) && (tab !== "portfolio" || record != null) && (attempt
+      ? <SavedRun key={attempt} id={attempt} client={client} tab={tab}/>
+      : value && <section className={scorecardPanel}><p>No paper scorecard is saved.</p><Link className={scorecardButton + " mt-3"} href={href("screen")}>Select a screen</Link></section>)}
+  </div>;
+}
+
+function ErrorText({error, retry}: {error: string; retry?: () => void}) {
+  return <p role="alert" className="text-rose-800">{error} {retry && <button type="button" className="underline" onClick={retry}>Retry</button>}</p>;
+}
+
+function ScreenInput({client, current, reload}: {client: Client; current?: Screen | null; reload: () => void}) {
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState("");
+  const [before, setBefore] = useState<number>();
+  const [localRevision, setLocalRevision] = useState(0);
+  const listRevision = `${localRevision}/${current && !active(current.status) ? current.id : ""}`;
+  const {value, error} = useSaved<HistoryPage<Screen>>(client, "/screens" + (before ? `?before=${before}` : ""), listRevision);
+  async function scan() {
+    setBusy(true);
+    setIssue("");
+    try {
+      await client.post<Screen>(apiPath("/screens"), {});
+      reload();
+    } catch (error) {setIssue(String(error));}
+    finally {setBusy(false);}
+  }
+  return <section className={scorecardPanel + " space-y-4"}>
+    <h2 className="text-lg font-semibold">Bottom Fishing Screener</h2>
+    <div className="flex flex-wrap items-center gap-3">
+      <button type="button" className={scorecardButton} disabled={busy || active(current?.status)} onClick={() => void scan()}>
+        {busy ? "Starting screen…" : "Run US screener"}
+      </button>
+      {current && <><Status value={current.status}/><span>{current.matches} verified matches</span></>}
+    </div>
+    {issue && <ErrorText error={issue}/>}
+    {current?.error && <p className="text-amber-950">{current.error}</p>}
+    {error && <ErrorText error={error} retry={() => setLocalRevision(value => value + 1)}/>}
+    {value && <>
+      <p className="text-sm text-slate-600">Select a saved screen to score its confirmed matches. Screens from OG Strategy are available as inputs.</p>
+      <Table columns={["Screen receipt", "Source", "Market data (IST)", "Status", "Matches", "Unassessed"]} empty="No US Bottom Fishing screens saved yet."
+        rows={value.items.map(screen => ({key: screen.id, cells: [<Link key="screen" className="underline" href={href("screen", undefined, screen.id)}>Screen #{screen.id}</Link>,
+          screen.sequence ? `OG Strategy #${screen.sequence}` : "US screener", date(screen.as_of), screen.stale ? "Earlier market session" : screen.status,
+          screen.matches, screen.unknown ?? "—"]}))}/>
+      <HistoryNav before={before} next={value.next_before} change={setBefore}/>
+    </>}
+  </section>;
+}
+
+function SavedScreen({client, screenId}: {client: Client; screenId: number}) {
+  const [refresh, setRefresh] = useState(0);
+  const {value, error} = useSaved<ScreenDetail>(client, `/screens/${screenId}`, refresh);
+  const screen = value?.screen;
+  if (!screen) return error ? <ErrorText error={error} retry={() => setRefresh(value => value + 1)}/> : <p role="status">Loading saved screen…</p>;
+  return <section className={scorecardPanel + " space-y-4"}>
+    <h2 className="text-lg font-semibold">Saved screen #{screen.id}</h2>
+    <div className="flex flex-wrap items-center gap-3"><Status value={screen.status}/><span>Market data {date(screen.as_of)} IST</span>
+      {screen.sequence && <span>OG Strategy run #{screen.sequence}</span>}</div>
+    {screen.error && <p className="text-amber-950">{screen.error}</p>}
+    {isUsable(screen) ? <LaunchForm client={client} screen={screen}/> : <p>Choose an assessed screen from its stated session to start a paper run.</p>}
+    <Table columns={["Listing", "Company", "Close (USD)"]} empty="This screen has no confirmed matches."
+      rows={(value.report?.rows ?? []).map(row => ({key: `${row.exchange}:${row.symbol}`,
+        cells: [`${row.exchange}:${row.symbol}`, row.name, usd(row.close)]}))}/>
+    <div className="flex flex-wrap gap-2">
+      <Link href={href("screen")} className={scorecardButton}>Saved screens</Link>
+      {value.og_attempt && <Link className={scorecardButton} href={`${path}/attempts/${value.og_attempt}`}>OG scorecard attempt #{value.og_attempt}</Link>}
+    </div>
+  </section>;
+}
+
+function LaunchForm({client, screen}: {client: Client; screen: Screen}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState("");
+  async function launch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setIssue("");
+    setBusy(true);
+    try {
+      const run = await client.post<Run>(apiPath("/runs"), {screen_record: screen.id,
+        paper_cash_usd: values.get("paperCash"), max_position_usd: values.get("maxPosition")});
+      router.push(href("score", run.id));
+    } catch (error) {setIssue(String(error));}
+    finally {setBusy(false);}
+  }
+  return <form className="flex flex-wrap items-end gap-3 rounded-xl bg-indigo-50 p-3" onSubmit={event => void launch(event)}>
+    <label className="grid gap-1 text-sm">Paper cash (USD)
+      <input required name="paperCash" type="number" min="0.01" max="1000000" step="0.01" defaultValue="1000" className="w-36 rounded border bg-white px-2 py-1"/>
+    </label>
+    <label className="grid gap-1 text-sm">Position cap (USD)
+      <input required name="maxPosition" type="number" min="0.01" max="100000" step="0.01" defaultValue="100" className="w-36 rounded border bg-white px-2 py-1"/>
+    </label>
+    <button type="submit" className={scorecardButton} disabled={busy}>{busy ? "Starting paper run…" : "Score and preview paper basket"}</button>
+    {issue && <ErrorText error={issue}/>}
+  </form>;
+}
+
+function PortfolioPanel({portfolio}: {portfolio?: Portfolio | null}) {
+  return <section className={scorecardPanel + " space-y-3"}>
+    <h2 className="text-lg font-semibold">Portfolio snapshot</h2>
+    {portfolio ? <p>Snapshot #{portfolio.id} · {portfolio.holdings_count} holdings · {date(portfolio.captured_at)} IST</p>
+      : <p>No INDmoney snapshot was linked. Paper sizing uses the cash entered for this run.</p>}
+    <Link href={broker + "#broker-portfolio"} className={scorecardButton}>My IndMoney Portfolio</Link>
+  </section>;
+}
+
+function SavedRun({client, id, tab}: {client: Client; id: number; tab: string}) {
+  const [refresh, setRefresh] = useState(0);
+  const {value, error} = useSaved<RunDetail>(client, "/runs/" + id, refresh, pollRun);
+  if (!value) return error ? <ErrorText error={error} retry={() => setRefresh(value => value + 1)}/> : <p role="status">Loading saved paper run…</p>;
+  const context = <div className="flex flex-wrap items-center gap-3">
+    <Status value={value.status}/><span>Paper run #{id}</span><Link className="underline" href={href("screen", undefined, value.screen.id)}>Screen #{value.screen.id}</Link>
+    <span>Market data {date(value.as_of)} IST</span>
+  </div>;
+  return <div className="space-y-4">
+    <section className={scorecardPanel + " space-y-3"}>
+      {context}
+      {error && <ErrorText error={error} retry={() => setRefresh(value => value + 1)}/>}
+      {value.error && tab !== "score" && <ErrorText error={value.error}/>}
+      <nav className="flex flex-wrap gap-2" aria-label="Saved paper run">
+        <Link className={scorecardButton} href={href("score", value.id)}>Scorecard</Link>
+        <Link className={scorecardButton} href={href("paper", value.id)}>Paper Basket</Link>
+        <Link className={scorecardButton} href={href("portfolio", value.id)}>Portfolio snapshot</Link>
+      </nav>
+    </section>
+    {tab === "portfolio" ? <PortfolioPanel portfolio={value.portfolio}/>
+      : tab === "paper" ? <PaperBasket value={value}/>
+      : <section className={scorecardPanel + " space-y-3"}><h2 className="text-lg font-semibold">Bottom Fishing Scorecard</h2>
+        <BottomScoreResults market="indmoney_us" result={value}/></section>}
+  </div>;
+}
+
+function PaperBasket({value}: {value: RunDetail}) {
+  return <section className={scorecardPanel + " space-y-4"}>
+    <h2 className="text-lg font-semibold">Paper Basket</h2>
+    <p>Cash {usd(value.paper_cash_usd)} · Position cap {usd(value.max_position_usd)} · Whole shares</p>
+    {value.paper_state && <p>{value.paper_state.entries} paper entries · Remaining cash {usd(value.paper_state.remaining_cash_usd)} · Planned risk {usd(value.paper_state.planned_risk_usd)}</p>}
+    <p className="text-sm text-slate-600">The preview uses the saved scorecard price, a net reward/risk minimum of 2 and paper risk limits of 0.5% per entry and 1.5% for the basket.</p>
+    <Table columns={["Listing", "Score /100", "Decision", "Shares", "Entry (USD)", "Est. spend (USD)", "Stop (USD)", "Target (USD)"]}
+      empty={active(value.status) ? "Paper decisions will appear after scoring." : "This paper run has no listings to size."}
+      rows={value.paper_rows.map(row => ({key: row.listing, cells: [row.listing, row.score?.toFixed(2) ?? "—", row.decision,
+        row.quantity, usd(row.entry_usd), usd(row.estimated_cost_usd), usd(row.stop_usd), usd(row.target_usd)]}))}/>
+  </section>;
+}
+
+function RunHistory({client}: {client: Client}) {
+  const [before, setBefore] = useState<number>();
+  const [refresh, setRefresh] = useState(0);
+  const {value, error} = useSaved<HistoryPage<Run>>(client, "/runs" + (before ? `?before=${before}` : ""), refresh);
+  return <section className={scorecardPanel + " space-y-4"}>
+    <h2 className="text-lg font-semibold">Paper run history</h2>
+    {error && <ErrorText error={error} retry={() => setRefresh(value => value + 1)}/>}
+    {value ? <>
+      <Table columns={["Paper run", "Market data (IST)", "Status", "Inputs", "Scored", "Paper entries"]} empty="No paper runs saved yet."
+        rows={value.items.map(run => ({key: run.id, cells: [<Link key="run" className="underline" href={href("score", run.id)}>#{run.id}</Link>,
+          date(run.as_of), run.status, run.input_count, run.assessment.scored, run.paper_state?.entries ?? "—"]}))}/>
+      <HistoryNav before={before} next={value.next_before} change={setBefore}/>
+    </> : !error && <p role="status">Loading run history…</p>}
+  </section>;
+}
+
+function HistoryNav({before, next, change}: {before?: number; next?: number | null; change: (id?: number) => void}): ReactNode {
+  if (!(before || next)) return null;
+  return <div className="flex flex-wrap gap-2">
+    {before != null && <button className={scorecardButton} type="button" onClick={() => change()}>Newest receipts</button>}
+    {next != null && <button className={scorecardButton} type="button" onClick={() => change(next)}>Older receipts</button>}
+  </div>;
+}

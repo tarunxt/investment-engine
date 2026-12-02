@@ -17,6 +17,7 @@ from app.domains.zerodha.upstox_history import BASE as UPSTOX_HISTORY_URL, daily
 from app.domains.zerodha.upstox_quotes import technical_instruments
 from .issuer import facts, financials  # preserve published market-data entry points
 from .discovery import DEFAULTS, Discovery, daily_pattern
+from .strategy import finite
 
 INDEX = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
 INDEX_FALLBACK = "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv"
@@ -127,17 +128,21 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
                for size,stocks in universes.items()}
         return rules.check("universe", **flags, nse_equity=int(listing.get("series")=="EQ"),
                            isin_match=int(key in master and (key not in members or listing["isin"]==members[key])))
-    keys = {k:v for k,v in members.items() if master.get(k,{}).get("isin")==v}
+    keys = {k:v for k,v in members.items() if master.get(k,{}).get("isin")==v} if comparison is None else {}
     if comparison is None and (rules.minimum < 5 or rules.formulas["universe"] != DEFAULTS["universe"]):
         keys.update({k:v["isin"] for k,v in master.items() if k.startswith("NSE:") and v["series"]=="EQ"
                      and v.get("isin") and (k not in members or v["isin"] == members[k])})
     keys.update({k:master[k]["isin"] for k in [BENCH] if k in master and k.startswith("NSE:")})
-    rows = {"NSE:"+r["symbol"]:r for r in (comparison or [])}
+    rows = {"NSE:"+r["symbol"]:r for r in (comparison or []) if r.get("exchange", "NSE") == "NSE"}
     for k, row in rows.items():
+        current = master.get(k, {}).get("isin")
         row["universe"] = membership(k)
-        row["identity_matches"] = k in master and (k not in members or master[k]["isin"] == members[k])
-        if k in master and (k not in members or master[k]["isin"] == members[k]):
-            keys[k] = master[k]["isin"]
+        row["identity_matches"] = bool(current and (k not in members or current == members[k])
+                                       and row.get("isin") in (None, "", current))
+        if row["identity_matches"]:
+            keys[k] = current
+        else:
+            row["evidence_reason"] = "identity_mismatch" if current else "unverified_identity"
     holidays = await calendar(client, cache, stamp)
     sessions = session_calendar(stamp.replace(hour=0, minute=0), "NSE", holidays, rules.lookback)
     if len(sessions) != rules.lookback:
@@ -185,15 +190,23 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
     covered = 0
     for k,isin in keys.items():
         bars = [d[k].copy() for d in days if k in d and d[k]["isin"]==isin]
+        if k == BENCH and k not in rows:
+            continue
         events = actions.get(isin)
-        if events is None or len(bars)!=rules.lookback or any(not a["multiplier"] for a in events):
+        if events is None or any(not finite(a.get("multiplier")) or a["multiplier"] <= 0 for a in events):
+            if k in rows:
+                rows[k]["evidence_reason"] = "missing_corporate_actions"
+            continue
+        if len(bars) != rules.lookback:
+            if k in rows:
+                rows[k]["evidence_reason"] = "missing_daily_history"
             continue
         for b in bars:
             factor = math.prod(a["multiplier"] for a in events if b["as_of"][:10]<a["date"]<=day)
             for f in ("high","low","close"):
                 b[f] /= factor
             b["volume"] = b["volume"]*factor if b["volume"] is not None else None
-        covered += int(k in members)
+        covered += int(k in (rows if comparison is not None else members))
         member = membership(k)
         flags, pattern = daily_pattern(bars, master[k]["tick"], isin, member, rules)
         if k in rows:
@@ -202,18 +215,30 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
             levels[k] = pattern
     benchmark = days[-1].get(BENCH)
     mismatches = [k for k, isin in members.items() if k in master and master[k].get("isin") != isin]
-    return levels, benchmark and benchmark["close"], dict(universe=len(members), covered=covered,
-                                                        identity_mismatches=mismatches, **action_coverage)
+    return levels, benchmark and benchmark["close"], dict(
+        universe=len(members) if comparison is None else len(rows), covered=covered,
+        identity_mismatches=mismatches, **action_coverage)
 
 
 async def previous_session_close(client, cache, guard, instrument, session):
     key = f"bottom:benchmark-close:{instrument}:{session}"
     cached = await cache.get(key)
     if cached is not None:
-        return float(cached)
+        try:
+            close = float(cached)
+        except (ValueError, TypeError):
+            close = None
+        if finite(close) and close > 0:
+            return close
     history = await daily_history(client, cache, guard, instrument, session, session, sessions=(session,))
     candle = history.candles.get(session)
-    return candle.values[4] if candle is not None else None
+    if candle is None:
+        return None
+    close = candle.values[4]
+    if not finite(close) or close <= 0:
+        return None
+    await cache.set(key, str(close), ex=7*86400)
+    return close
 
 
 async def candles(client, key, stamp, guard):
@@ -224,20 +249,31 @@ async def candles(client, key, stamp, guard):
 
     async def saved_bars():
         raw = await cache.get(cache_key)
-        return json.loads(raw) if raw else {}
+        try:
+            saved = json.loads(raw) if raw else {}
+        except (ValueError, TypeError):
+            return {}
+        return {key: bar for key, bar in saved.items() if isinstance(bar, dict) and key == bar.get("end")
+                and finite(bar.get("close")) and bar["close"] > 0} if isinstance(saved, dict) else {}
 
     def through_cutoff(bars):
         return [bars[end] for end in sorted(bars) if end <= cutoff]
 
+    # A later bar in the cache does not repair a missing historical cutoff.
+    previous = (stamp - timedelta(minutes=5)).isoformat()
+
+    def has_window(bars):
+        return cutoff in bars and (stamp.time().hour == 9 and stamp.time().minute == 20 or previous in bars)
+
     bars = await saved_bars()
-    if bars and max(bars) >= cutoff:
+    if has_window(bars):
         return through_cutoff(bars)
     lock = cache.lock(cache_key + ":lock", timeout=20, blocking_timeout=2)
     if not await lock.acquire():
         return through_cutoff(await saved_bars())
     try:
         bars = await saved_bars()
-        if (bars and max(bars) >= cutoff) or not await guard.admit():
+        if has_window(bars) or not await guard.admit():
             return through_cutoff(bars)
         instrument = quote(key, safe="")
         if stamp.date() == datetime.now(INDIA).date():
@@ -249,8 +285,16 @@ async def candles(client, key, stamp, guard):
             await guard.backoff(response.headers.get("Retry-After"))
         response.raise_for_status()
         observed = datetime.now(INDIA)
-        for t, op, hi, lo, cl, vol, *_ in response.json()["data"]["candles"]:
-            start = datetime.fromisoformat(t)
+        for values in response.json()["data"]["candles"]:
+            if not isinstance(values, list) or len(values) < 6:
+                continue
+            t, op, hi, lo, cl, vol, *_ = values
+            if not isinstance(t, str) or not all(finite(x) for x in (op, hi, lo, cl, vol)):
+                continue
+            try:
+                start = datetime.fromisoformat(t)
+            except ValueError:
+                continue
             if start.tzinfo is None:
                 continue
             end = start.astimezone(INDIA) + timedelta(minutes=5)

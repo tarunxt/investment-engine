@@ -6,25 +6,45 @@ import httpx
 
 from . import market, score_inputs
 from .issuer import issuer_url
-from .strategy import fundamental_factors, clamp
+from .strategy import FINANCIAL_FACTORS, fundamental_factors, clamp
 from .engine import paper_cycle, roll
-from .discovery import Discovery, passed, proximity, undecided
+from .discovery import Discovery, at_close, passed, proximity, undecided
+
+
+def first_setup(pattern, bars, cutoff):
+    for bar in bars:
+        if (bar["end"][:10] == cutoff[:10] and bar["end"] <= cutoff
+                and bar["close"] >= pattern["low"] and at_close(pattern, bar["close"])):
+            return dict(pattern, discovery=bar["close"], discovered=bar["end"], setup_method_version=2)
+    return None
 
 
 async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, *,
                         screen_only=False, cached_financials=False):
     rules = Discovery.model_validate(settings.get("discovery", {}))
     cutoff = stamp.isoformat()
-    rows = {"NSE:" + row["symbol"]: row for row in report["rows"] if row["exchange"] == "NSE"}
-    native = set(rows)
+    observations = {row["exchange"] + ":" + row["symbol"]: row for row in report["rows"]}
+    native = set(observations)
     plan = settings.get("score_inputs")
     if plan:
         for key in plan["sources"]:
             if key.startswith("NSE:"):
-                rows.setdefault(key, dict(exchange="NSE", symbol=key[4:]))
+                row = observations.setdefault(key, dict(exchange="NSE", symbol=key[4:]))
+                identities = set(plan.get("identities", {}).get(key, []))
+                if row.get("isin"):
+                    identities.add(row["isin"])
+                if len(identities) == 1:
+                    row["isin"] = next(iter(identities))
+                elif identities:
+                    row.update(identity_matches=False, evidence_reason="identity_mismatch")
+    rows = {key: row for key, row in observations.items() if key.startswith("NSE:")
+            and row.get("evidence_reason") != "identity_mismatch"}
     allowed = score_inputs.apply_candidates(settings, native, rows)
     state = roll({}, stamp)
+    setup_version = settings.get("setup_method_version", 1)
+    state["setup_method_version"] = setup_version
     if (previous.get("day") == state["day"] and (previous.get("at") or "") <= cutoff
+            and previous.get("setup_method_version", 1) == setup_version
             and (previous.get("discovery") or Discovery().model_dump()) == rules.model_dump()):
         state["setups"] = {k: dict(v) for k, v in previous.get("setups", {}).items() if k in allowed and v.get("isin")
                            and instruments.get(k) == "NSE_EQ|" + v["isin"]}
@@ -46,6 +66,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     gate = asyncio.Semaphore(4)
 
     async def get_bars(key):
+        if rows.get(key, {}).get("identity_matches") is False:
+            return
         try:
             async with gate:
                 bars = await market.candles(client, instruments[key], stamp, guard)
@@ -84,9 +106,9 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         except TimeoutError:
             pass
 
-    qualified = {k for k, row in rows.items() if passed(row, rules.minimum)}
+    qualified = {k for k, row in rows.items() if row.get("identity_matches") is not False and passed(row, rules.minimum)}
     for row in report["rows"]:
-        row["qualified"] = passed(row, rules.minimum)
+        row["qualified"] = row.get("identity_matches") is not False and passed(row, rules.minimum)
     report["minimum"] = rules.minimum
     report["discovery_undecided"] = sum(undecided(row, rules.minimum) for row in report["rows"] if row.get("identity_matches") is not False)
     if errors:
@@ -97,33 +119,50 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         return dict(original_results=report, market_as_of=cutoff, screen_status=status, status=status,
                     screen_query=dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False)))
     qualified.intersection_update(allowed)
+    reconstructed = {}
+    if setup_version == 2 or settings.get("setup_shadow"):
+        for key in prioritized:
+            if key in allowed and key in levels and key in series:
+                if setup := first_setup(levels[key], series[key], cutoff):
+                    reconstructed[key] = setup
+        if setup_version == 2:
+            for key, item in reconstructed.items():
+                state["setups"].setdefault(key, item)
     selected = {k: levels[k] for k in qualified if k in levels}
     # A selected listing with a viable daily pattern still needs its closed candle
     # before the final discovery filter can decide. Keep it visible without qualifying it.
     awaiting_candle = {key for key in allowed if key in levels and key not in series and (key in qualified or undecided(rows[key], rules.minimum))}
     candidates = qualified | set(state["setups"])
+    effective_settings = score_inputs.scoring_settings(settings)
+    weights = effective_settings["weights"]
     facts = {}
-    if previous.get("market_as_of") == cutoff:
+    facts_cutoff = settings.get("facts_cutoff")
+    if isinstance(facts_cutoff, str):
+        facts_cutoff = datetime.fromisoformat(facts_cutoff)
+    if not facts_cutoff and previous.get("market_as_of") == cutoff:
         for row in previous.get("rows", []):
             key = row["symbol"]
             isin = previous.get("setups", {}).get(key, {}).get("isin")
             if (isin and instruments.get(key) == "NSE_EQ|" + isin and row.get("financials")
-                    and not fundamental_factors(row["financials"])[1]):
+                    and not fundamental_factors(row["financials"], weights)[1]):
                 facts[key] = row["financials"]
 
     async def get_facts(key):
         try:
             async with gate:
                 options = {"cached_only": True} if cached_financials else {}
+                if isin := (levels.get(key) or state["setups"].get(key) or rows.get(key) or {}).get("isin"):
+                    options["isin"] = isin
+                if facts_cutoff:
+                    options["cutoff"] = facts_cutoff
                 facts[key] = await market.facts(client, cache, key, **options)
         except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
             coverage.setdefault("fundamental_errors", {})[key] = type(exc).__name__
 
-    effective_settings = score_inputs.scoring_settings(settings)
-    if candidates and "bottom" in effective_settings["inputs"]:
+    if candidates and "bottom" in effective_settings["inputs"] and any(weights[k] for k in FINANCIAL_FACTORS):
         try:
             async with asyncio.timeout(35):
-                await asyncio.gather(*(get_facts(k) for k in candidates if k not in facts and (k in series or k in levels or k in state["setups"])))
+                await asyncio.gather(*(get_facts(k) for k in sorted(candidates) if k not in facts and k in series))
         except TimeoutError:
             for key in candidates:
                 if key not in facts:
@@ -141,7 +180,7 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         if row["reason"] != "Missing current closed candle":
             continue
         key = row["symbol"]
-        factors, _ = fundamental_factors(facts.get(key))
+        factors, _ = fundamental_factors(facts.get(key), weights)
         pattern = state["setups"].get(key) or levels.get(key)
         if pattern and "bounce" in pattern:
             factors["bounce"] = pattern["bounce"]
@@ -149,8 +188,14 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
                 factors["proximity"] = 1-(pattern["discovery"]-pattern["low"])/(.15*pattern["width"])
         row["points"] = {field:round(clamp(value)*effective_settings["weights"][field], 4)
                          for field,value in factors.items()}
-    score_inputs.record_inputs(state, settings, native)
-    incomplete = any(row["reason"].startswith("Missing ") for row in state["rows"])
+    score_inputs.record_inputs(state, settings, native, observations=observations, minimum=rules.minimum)
+    incomplete = bool(state["scorecard_inputs"]["missing"])
+    if setup_version == 1 and settings.get("setup_shadow"):
+        shadow = roll({}, stamp)
+        shadow["setups"] = reconstructed
+        paper_cycle(shadow, effective_settings, stamp, selected, series, facts, benchmark, coverage, calendar, preview=True)
+        score_inputs.record_inputs(shadow, settings, native, observations=observations, minimum=rules.minimum)
+        state["setup_shadow"] = {"version": 2, "rows": shadow["rows"], "coverage": shadow["scorecard_inputs"]}
     state.update(discovery=rules.model_dump(), market_as_of=cutoff, original_results=report, sync=dict(at=cutoff, **coverage),
                  screen_query=dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False)),
                  screen_status="partial" if screen_partial else "completed",

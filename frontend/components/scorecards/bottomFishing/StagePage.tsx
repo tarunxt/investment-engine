@@ -63,7 +63,7 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
             {shown.finished_at||shown.state.at ? <span>{date(id==="sync" && shown.state.kite_sync ? shown.state.kite_sync.captured_at : shown.finished_at??shown.state.at)} IST</span> : null}
             <span>{shown.mode==="Paper cycle"?"Archived simulation":shown.mode}</span></div>
             {id!=="actionables" && !(id==="sync" && shown.state.kite_sync) && shown.state.error && <p role="alert">{shown.state.error}</p>}
-            {currentView==="stock-flow"?<StockFlow output={shown}/>:<StageOutput stage={id} output={shown}/>}</>}
+            {currentView==="stock-flow"?<StockFlow output={shown} stage={id}/>:<StageOutput stage={id} output={shown}/>}</>}
       </section>})}
   </div>;
 }

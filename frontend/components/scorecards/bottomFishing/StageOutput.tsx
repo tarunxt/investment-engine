@@ -3,6 +3,7 @@ import {ActionablesResult} from "./ActionablesResult";
 import {useValueCalculation} from "./ValueCalculation";
 import {decisionFields} from "./valueCalculations";
 import {ScoreCalculation} from "./ScoreCalculation";
+import {BottomScoreResults, nativeScoreResult} from "./BottomScoreResults";
 import Link from "next/link";
 import {useState} from "react";
 import {defaultDiscovery,thresholdName,filterKeys} from "./DiscoveryEditor";
@@ -11,7 +12,7 @@ import {route} from "./model";
 import {TradingViewSymbolLink} from "@/components/shared/TradingViewSymbolLink";
 import {Table as ScorecardTable} from "../ScorecardPresentation";
 import type {ReactNode} from "react";
-import {date, labels, num, type Output, type Stage} from "./model";
+import {date, num, type Output, type Stage} from "./model";
 
 export function Table({headers,rows,empty}:{headers:string[]; rows:{key:string;cells:ReactNode[]}[];empty:string}) {
   return <ScorecardTable columns={headers} rows={rows} empty={empty}/>;
@@ -132,16 +133,18 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
     const passed=report?.rows.filter(r=>filterKeys.filter(k=>r[k]===true).length>=minimum).length??0;
     return <>{state.scored_at && report && <p className="text-sm text-slate-700">{report.rows.length} query matches · {passed} qualified under <strong>{thresholdName(minimum)}</strong> · {(state.rows??[]).filter(r=>r.score!=null).length} scored.
       {state.scorecard_inputs && <> Stage 3 used the runs selected in Inputs.</>}</p>}
-      <Table headers={["Stock","Score /100",...Object.values(labels),"Decision"]} empty={state.scored_at ? (output.settings?.inputs?.length===0 ? "Scorecard ran with the screen input disabled." : "Scorecard ran. No eligible listings among the confirmed results.") : "No scored listings recorded."}
-    rows={(state.rows??[]).map(r=>({key:r.symbol,cells:[<TradingViewSymbolLink key="stock" symbol={r.symbol}/>,<ScoreCalculation key="score" row={r} output={output}/>,...Object.keys(labels).map(k=>num(r.points?.[k])),r.reason]}))}/></>;
+      <BottomScoreResults result={nativeScoreResult(output)} view="calculations" empty={state.scored_at
+        ? (output.settings?.inputs?.length===0 ? "Scorecard ran with the screen input disabled." : "Scorecard ran. No eligible listings among the confirmed results.")
+        : "No scored listings recorded."}/></>;
   }
   return <Decisions output={output}/>;
 }
 
-export function StockFlow({output}:{output:Output}) {
+export function StockFlow({output,stage}:{output:Output;stage?:Stage}) {
   const calculation = useValueCalculation(output);
   const s=output.state, rows=new Map((s.rows??[]).map(r=>[r.symbol,r]));
   const symbols=Array.from(new Set([...Object.keys(s.setups??{}),...rows.keys()]));
+  if (stage==="score") return <BottomScoreResults result={nativeScoreResult(output)} view="flow"/>;
   return <><p>{num(s.sync?.covered)} histories synced · {symbols.length} discovered · {Array.from(rows.values()).filter(r=>r.score!=null).length} scored</p>
     <Table headers={["Stock","Screen (IST)","Score /100","Stage 4 decision","Qty"]} empty="No stocks have progressed through the screen." rows={symbols.map(k=>{
       const row=rows.get(k);return {key:k,cells:[<TradingViewSymbolLink key="stock" symbol={k}/>,date(s.setups?.[k]?.discovered),row?<ScoreCalculation key="score" row={row} output={output}/>:"—",row?calculation.button(row,"reason"):"Outside selected scorecard inputs",row?calculation.button(row,"qty"):"—"]};

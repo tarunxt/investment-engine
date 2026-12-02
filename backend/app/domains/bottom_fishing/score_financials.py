@@ -2,6 +2,7 @@
 from datetime import datetime
 
 from .column_facts import sheet
+from .strategy import finite
 
 
 def reporting_columns(table):
@@ -15,12 +16,15 @@ def reporting_columns(table):
                 date = datetime.strptime(period, "%b %Y")
             except ValueError:
                 continue
-            columns[date, "standalone" if standalone else "consolidated"] = header
+            key = date, "standalone" if standalone else "consolidated"
+            if key in columns and columns[key] != header:
+                raise ValueError("Ambiguous reporting period")
+            columns[key] = header
     return columns
 
 
 def score_financials(root):
-    quarters = sheet(root, "quarters")
+    quarters = sheet(root, "quarters", strict=True)
     columns = reporting_columns(quarters)
     if not columns:
         raise ValueError("Quarterly reporting periods unavailable")
@@ -38,8 +42,10 @@ def score_financials(root):
                         ("profit", quarters.get("Net Profit", {}))):
         value, previous = values.get(current), values.get(prior)
         if value is not None and previous is not None and previous > 0:
-            facts[key] = 100 * (value / previous - 1)
-        elif prior is not None:
+            growth = 100 * (value / previous - 1)
+            if finite(growth):
+                facts[key] = growth
+        if key not in facts and prior is not None:
             issues.append(f"{key.capitalize()} requires current and positive prior-year figures")
 
     def latest_column(table):
@@ -49,16 +55,18 @@ def score_financials(root):
             return latest.strftime("%b %Y"), periods.get((latest, basis))
         return None, None
 
-    balances = sheet(root, "balance-sheet")
+    balances = sheet(root, "balance-sheet", strict=True)
     period, header = latest_column(balances)
     debt, capital, reserves = (balances.get(label, {}).get(header)
                                for label in ("Borrowings", "Equity Capital", "Reserves"))
-    if None not in (debt, capital, reserves) and capital + reserves > 0:
-        facts.update(balance=period, leverage=debt / (capital + reserves))
-    else:
+    if None not in (debt, capital, reserves) and debt >= 0 and finite(capital + reserves) and capital + reserves > 0:
+        leverage = debt / (capital + reserves)
+        if finite(leverage):
+            facts.update(balance=period, leverage=leverage)
+    if "leverage" not in facts:
         issues.append(f"Latest {basis} balance sheet lacks comparable debt or positive equity")
 
-    ratios = sheet(root, "ratios")
+    ratios = sheet(root, "ratios", strict=True)
     period, header = latest_column(ratios)
     roce = ratios.get("ROCE %", {}).get(header)
     if roce is not None:

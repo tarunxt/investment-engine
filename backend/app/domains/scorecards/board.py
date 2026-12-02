@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from app.domains.auth.models import ActivityLog, User
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
@@ -23,6 +23,7 @@ Source = Literal["listings", "positions", "swing"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 BASE_COLUMNS = ["Listing", "Score /100"]
+BOTTOM_COLUMNS = ("Listing", "Company", "Outcome", "Score /100", "Reason", "Evidence cutoff", "Source")
 INTRO = {
     "bottom": ("Bottom Fishing Scorecard", "Scores verified NSE support setups with the Bottom Fishing strategy’s eight technical and fundamental factors."),
     "rebalance": ("Rebalance", "Assesses each holding and contender for a 2–12 week trade, including action and position sizing."),
@@ -259,16 +260,15 @@ def methodology(card, portfolio="india"):
         "market":portfolio, "as_of":"{cutoff_time}", "stocks":[], "evidence":[]})
     if portfolio == "indmoney_us":
         if card == "bottom":
-            from .bottom_us import COLUMNS, METHODOLOGY, SHARED_METHODOLOGY
+            from .bottom_us import METHODOLOGY, SHARED_METHODOLOGY
             from .market_policy import shared_us
             if shared_us(card):
-                from app.domains.bottom_fishing.strategy import WEIGHTS
                 return {"id": card, "name": INTRO[card][0], "summary": US_SHARED_BOTTOM_SUMMARY,
                         "inputs": "Verified US candles, SPY and comparable SEC filings.", "prompt": SHARED_METHODOLOGY,
-                        "columns": ["Listing", "Score /100", "Coverage", "Reason", *WEIGHTS]}
+                        "columns": list(BOTTOM_COLUMNS)}
             return {"id": card, "name": INTRO[card][0], "summary": US_BOTTOM_SUMMARY,
                     "inputs": "Frozen Stage 2 US listings, completed USD daily OHLCV and the matching SPY sessions.",
-                    "prompt": METHODOLOGY, "columns": COLUMNS}
+                    "prompt": METHODOLOGY, "columns": list(BOTTOM_COLUMNS)}
         inputs = {
             "rebalance": "Saved IndMoney holdings and USD cash, Swing evidence and company fundamentals.",
             "technical": "Verified US listings, completed US sessions and dated chart evidence.",
@@ -299,7 +299,7 @@ def methodology(card, portfolio="india"):
         return {"id":card, "name":INTRO[card][0], "summary":INTRO[card][1],
                 "inputs":"Stage 2 listings, closed NSE candles, benchmark returns, issuer financials and saved Bottom Fishing weights.",
                 "prompt":"Deterministic. Sum the weighted support bounce, floor proximity, relative strength, recovery, ROCE, sales growth, profit growth and leverage factors. Missing required evidence leaves the listing unassessed.",
-                "columns":["Listing", "Score /100", "Coverage", "Reason"]}
+                "columns":list(BOTTOM_COLUMNS)}
     if card == "rebalance":
         prompt = instructions(rev.id, {"as_of":"{cutoff_time}", "listings":{}})
         inputs = "Frozen holdings and contenders, Swing theses, portfolio capital, dated price evidence and issuer filings."
@@ -334,11 +334,29 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
         if sequence is not None:
             ids = ids.where(Workflow.sequence == sequence)
         ids = ids.group_by(card)
-        rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.created_at, stage.updated_at, stage.summary_json["result"]["error"].as_string(), stage.summary_json["result"]["rows"]).join(Workflow).where(stage.id.in_(ids)))
-        for key, i, seq, status, started, updated_at, error, saved in rows:
+        result = stage.summary_json["result"]
+        expected = stage.summary_json["input_count"].as_integer()
+        legacy_rows = case((expected.is_(None), result["rows"]))
+        rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.created_at,
+            stage.updated_at, result["error"].as_string(), legacy_rows, expected, result["assessment"],
+            stage.summary_json["recovered_from"].as_integer()).join(Workflow).where(stage.id.in_(ids)))
+        for key, i, seq, status, started, updated_at, error, saved, expected_count, counts, recovery_parent in rows:
             entry = {"id": i, "sequence": seq, "status": status}
             if key == "bottom":
                 entry["started_at"] = started.replace(tzinfo=timezone.utc).isoformat()
+                if expected_count is not None:
+                    entry["expected"] = expected_count
+                    if isinstance(counts, dict):
+                        entry.update(assessed=counts["assessed"], returned=counts["returned"],
+                            quality=f"{counts['scored']} scored · {counts['no_setup']} no setup · {counts['missing']} unassessed",
+                            duration_seconds=max(0, round((updated_at-started).total_seconds())))
+                    elif recovery_parent:
+                        entry["recovered_from"] = recovery_parent
+                        entry["quality"] = "Evidence recovery scheduled"
+                    if error:
+                        entry["error"] = error
+                    latest[key] = entry
+                    continue
                 if isinstance(saved, list):
                     entry["duration_seconds"] = max(0, round((updated_at-started).total_seconds()))
                 if error:

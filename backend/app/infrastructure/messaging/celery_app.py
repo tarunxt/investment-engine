@@ -90,6 +90,8 @@ celery.conf.task_routes = {
     "app.domains.fx_rates.tasks.refresh_usd_inr_rate": {"queue": "beat"},
     "app.domains.dashboard.tasks.capture_daily_dashboard_portfolios": {"queue": "beat"},
     "app.domains.bottom_fishing.tasks.*": {"queue": "ai"},
+    "app.domains.scorecards.tasks.run_india_bottom_scorecard": {"queue": "ai"},
+    "app.domains.scorecards.tasks.run_us_bottom_scorecard": {"queue": "ai"},
     "app.domains.zerodha.tasks.*": {"queue": "ai"},
     "app.infrastructure.database.outbox.tasks.*": {"queue": "beat"},
 }

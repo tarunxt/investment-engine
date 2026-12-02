@@ -62,7 +62,8 @@ async def test_minimum_qualifies_stage_three_with_missing_candle(monkeypatch,min
     report=dict(rows=[dict(exchange="NSE",symbol="X")],complete=True)
     settings=store.Settings(discovery=Discovery(minimum=minimum)).model_dump()
     result=await cloud_score.finish_screen(None,None,None,{"NSE:X":"instrument"},settings,stamp,{},report,{})
-    assert result["scored_at"] and len(result["rows"])==expected
+    assert result["scored_at"] and len(result["rows"]) == 1
+    assert result["rows"][0]["setup_state"] == ("no_setup" if minimum == 5 else "missing")
     assert report["rows"][0]["qualified"]==bool(expected)
     if expected:
         assert result["rows"][0]["reason"]=="Missing current closed candle"

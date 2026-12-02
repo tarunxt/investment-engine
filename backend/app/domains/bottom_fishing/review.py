@@ -270,7 +270,8 @@ async def execute_review(sessions, owner, request_id):
                 await checkpoint("score", run_times={"screen": datetime.now(INDIA).isoformat()})
                 phase = "scorecard"
                 paper_cycle(state,score_inputs.scoring_settings(settings),stamp,levels,series,fundamentals,benchmark,coverage,calendar,preview=True)
-                score_inputs.record_inputs(state, settings, native)
+                observed = state.get("original_results", {})
+                score_inputs.record_inputs(state, settings, native | score_inputs.listing_keys(observed))
                 state["screen_symbols"] = sorted(k for k in native if k in state["setups"])
                 if (coverage.get("query_missing",0) or coverage["covered"] < coverage["universe"]
                         or coverage["current_candles"] < coverage["patterns"]
@@ -306,6 +307,11 @@ async def execute_review(sessions, owner, request_id):
             reason = type(exc).__name__
         if phase == "final actionables":
             state["actionables"] = {"status": "failed"}
+        if "score" in stages and stages == list(store.STAGES) and not state.get("scorecard_inputs"):
+            report = state.get("original_results") or job.get("original_results") or {}
+            state.setdefault("rows", [])
+            score_inputs.record_inputs(state, settings, score_inputs.listing_keys(report),
+                                       failure="Missing market evidence after the review stopped")
         state.update(status="failed", error=f"Review stopped during {phase}: {reason}")
     await checkpoint(finish=True)
 

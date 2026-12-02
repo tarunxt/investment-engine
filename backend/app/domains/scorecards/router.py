@@ -930,14 +930,17 @@ async def observations(db, attempt, uid, portfolio):
 
 @router.get("/{portfolio}/attempts/{attempt_id}")
 async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    a=await owned(db,user.id,portfolio,"attempt",attempt_id)
+    if a.data.get("card") == "bottom":
+        from . import bottom
+        return await bottom.read_result(db, user.id, portfolio, a)
+    db.expire(a.row)
     a=await owned(db,user.id,portfolio,"attempt",attempt_id,lock=True)
     if a.data.get("threat_work"):
         from .threat_workflow import reconcile
         rev = await owned(db, user.id, portfolio, "revision", a.data["revision_id"], card="threats")
         return await reconcile(db, a, rev)
     from .rebalance_audit import replay
-    if a.data.get("card")=="bottom" and not a.result_json:
-        return {"id":a.id,"status":"processing","rows":[],"jobs":0,"completed":0}
     if a.result_json:
         if a.result_json.get("scoring_version")==3:
             work=await technical_queue.work_for(db,a)
