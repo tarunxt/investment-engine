@@ -1,9 +1,10 @@
 """Run the native Bottom Fishing scorecard against a strategy's frozen listing set."""
-from datetime import datetime
+from datetime import datetime, timezone
 import asyncio
 import os
 import logging
 from collections import Counter
+from time import perf_counter
 
 import httpx
 from fastapi import HTTPException
@@ -14,7 +15,7 @@ from app.domains.bottom_fishing.cloud_score import finish_screen
 from app.domains.bottom_fishing.review import ManualReviewQuoteGuard, candle_cutoff
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for, technical_instruments
-from . import bottom_rows, storage
+from . import bottom_metrics, bottom_rows, bottom_work, storage
 from .board import read_board
 
 
@@ -59,6 +60,7 @@ def assessment(rows):
 
 
 async def start(db, user, revision_id, launch, background, portfolio="india"):
+    started = perf_counter()
     from .router import owned, workflow
     w = await workflow(db, user.id, portfolio, launch.sequence)
     if w.status == "cancelled":
@@ -73,7 +75,8 @@ async def start(db, user, revision_id, launch, background, portfolio="india"):
         raise HTTPException(403, "Market data for Bottom Fishing is unavailable for this account")
     identity = f"bottom/workflow-{launch.sequence}"
     attempt = await storage.by_key(db, "attempt", identity, workflow_id=w.id, revision_id=revision_id)
-    if not attempt:
+    new_attempt = not attempt
+    if new_attempt:
         if portfolio == "india":
             version, settings = await store.read_settings(db, user.id)
             settings["inputs"] = ["bottom"]
@@ -95,15 +98,16 @@ async def start(db, user, revision_id, launch, background, portfolio="india"):
         attempt.row.summary_json = {**attempt.data, "work_version": 1,
                                     "input_count": len(bottom_rows.inputs(revision.manifest))}
     await db.commit()
-    from .bottom_work import dispatch
-    await dispatch(db, user.id, portfolio, attempt_id)
+    ready_ms = round((perf_counter() - started) * 1000) if new_attempt else None
+    await bottom_work.dispatch(db, user.id, portfolio, attempt_id, first_table_ready_ms=ready_ms)
     return {"id":attempt_id, "run_id":None}
 
 
 async def evaluate(owner, stocks, cutoff, settings):
     if cutoff.date() < datetime.now(market.INDIA).date():
         settings = {**settings, "facts_cutoff": cutoff.isoformat()}
-    async with redis_client() as cache, httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+    async with redis_client() as cache, httpx.AsyncClient(
+            timeout=8, follow_redirects=False, event_hooks=bottom_metrics.http_hooks()) as client:
         stamp, calendar = candle_cutoff(cutoff, await market.calendar(client, cache, cutoff))
         master = await technical_instruments(client)
         comparisons = [{"symbol": stock["listing"][4:], "exchange": "NSE",
@@ -137,8 +141,9 @@ async def pending_result(db, owner, portfolio, attempt):
     stocks = bottom_rows.inputs(revision.manifest) if revision else []
     parent = await previous_result(db, owner, portfolio, attempt)
     cancelled = attempt.row.status == "cancelled"
-    rows = bottom_rows.reconcile(stocks, previous=[r for r in parent.get("rows", ())
-                                                  if r.get("setup_state") in bottom_rows.TERMINAL],
+    rows = bottom_rows.reconcile(stocks, attempt.data.get("checkpoint_rows", ()),
+                                 previous=[r for r in parent.get("rows", ())
+                                           if r.get("setup_state") in bottom_rows.TERMINAL],
                                  state="cancelled" if cancelled else "pending",
                                  reason="Assessment cancelled" if cancelled else "Waiting for verified evidence",
                                  code="cancelled" if cancelled else "queued")
@@ -174,16 +179,65 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
         settings = attempt.data["settings"]
         cutoff = datetime.fromisoformat(revision.manifest["as_of"])
         previous = await previous_result(db, owner, portfolio, attempt)
-        prior_rows = previous.get("rows", ())
+        prior_rows = [*previous.get("rows", ()), *attempt.data.get("checkpoint_rows", ())]
+        created_at = attempt.row.created_at
+        first_table_ready_ms = attempt.data.get("first_table_ready_ms")
         stocks = bottom_rows.inputs(revision.manifest)
         complete = {row["listing"] for row in prior_rows if row.get("setup_state") in bottom_rows.TERMINAL}
         needed = [s for s in stocks if not s.get("unresolved") and s["listing"] not in complete]
-        attempt.row.summary_json = {**attempt.data, "running_lease": lease}
+        attempt.row.summary_json = {**attempt.data, "running_lease": lease,
+                                    "worker_started_at": datetime.now(timezone.utc).isoformat()}
         await db.commit()
 
+    newly_checkpointed = {}
+
+    async def checkpoint(observations):
+        by_key = {row["listing"]: row for row in observations}
+        durable = []
+        for stock in needed:
+            if raw := by_key.get(stock["listing"]):
+                row = bottom_rows.present(stock, raw)
+                if row["setup_state"] in bottom_rows.TERMINAL:
+                    durable.append(row)
+        if durable:
+            try:
+                async with AsyncSessionLocal() as db:
+                    await bottom_work.save_checkpoint(db, owner, portfolio, attempt_id, revision_id, lease, durable)
+            except Exception:
+                logging.getLogger(__name__).exception("Bottom Fishing checkpoint write failed for attempt %s", attempt_id)
+            newly_checkpointed.update({row["listing"]: row for row in durable})
+
     fields = {"methodology": {"settings": settings, "market": portfolio}, "cutoff": cutoff.isoformat()}
+    if first_table_ready_ms is not None:
+        fields["first_table_ready_ms"] = first_table_ready_ms
+    queue_ms = (round(max(0, (datetime.now(timezone.utc) - created_at.replace(tzinfo=timezone.utc)).total_seconds()) * 1000)
+                if created_at else None)
     if settings.get("shared_scorecard"):
         fields.update(bottom_version=2, shared_method_version=1)
+    with bottom_metrics.capture() as telemetry, bottom_work.checkpointing(checkpoint):
+        observed, as_of, failure = await evaluate_attempt(owner, portfolio, needed, cutoff, settings, previous, fields)
+    fields["telemetry"] = telemetry.finish(first_table_ready_ms=first_table_ready_ms)
+    if queue_ms is not None:
+        fields["telemetry"]["queue_ms"] = queue_ms
+    if failure:
+        status = "failed"
+        fields["error"] = failure
+        rows = bottom_rows.reconcile(stocks, list(newly_checkpointed.values()),
+                                     previous=[row for row in prior_rows if row.get("setup_state") in bottom_rows.TERMINAL],
+                                     state="failed", reason=failure, code="evidence_task_failed")
+    else:
+        rows = bottom_rows.reconcile(stocks, observed, previous=prior_rows)
+        result = assessment(rows)
+        status = result["status"] if stocks else "completed"
+        if result["error"]:
+            fields["error"] = result["error"]
+        if as_of is not None:
+            fields["as_of"] = as_of
+    async with AsyncSessionLocal() as db:
+        await save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, rows, fields)
+
+
+async def evaluate_attempt(owner, portfolio, needed, cutoff, settings, previous, fields):
     try:
         async with asyncio.timeout(240):
             observed, as_of = [], previous.get("as_of")
@@ -204,21 +258,11 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
                         financial_shadow=settings.get("financial_shadow", False))
                 else:
                     observed, as_of = await bottom_us.evaluate(needed, cutoff)
-        rows = bottom_rows.reconcile(stocks, observed, previous=prior_rows)
-        result = assessment(rows)
-        status = result["status"] if stocks else "completed"
-        if result["error"]:
-            fields["error"] = result["error"]
-        if as_of is not None:
-            fields["as_of"] = as_of
+        await bottom_work.publish_progress(observed)
+        return observed, as_of, None
     except Exception as exc:
-        logging.getLogger(__name__).exception("Bottom Fishing scorecard %s failed", attempt_id)
-        status = "failed"
-        fields["error"] = f"Bottom Fishing market evidence could not be prepared ({type(exc).__name__})."
-        rows = bottom_rows.reconcile(stocks, previous=[row for row in prior_rows if row.get("setup_state") in bottom_rows.TERMINAL],
-                                     state="failed", reason=fields["error"], code="evidence_task_failed")
-    async with AsyncSessionLocal() as db:
-        await save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, rows, fields)
+        logging.getLogger(__name__).exception("Bottom Fishing scorecard evidence collection failed")
+        return [], None, f"Bottom Fishing market evidence could not be prepared ({type(exc).__name__})."
 
 
 async def save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, rows, fields):
@@ -232,10 +276,10 @@ async def save_result(db, owner, portfolio, attempt_id, revision_id, lease, stat
     db.expire(original.row)
     attempt = await storage.lookup(db, owner, portfolio, "attempt", attempt_id, lock=True)
     if (not attempt or attempt.row.status == "cancelled" or attempt.data.get("revision_id") != revision_id
-            or attempt.data.get("lease") != lease or attempt.result_json):
+            or attempt.data.get("lease") != lease or attempt.result_json or not bottom_work.lease_active(attempt)):
         return
     attempt.row.status = status
-    attempt.row.summary_json = {**attempt.data, "result": payload(attempt, rows, status=status, **fields)}
-    from .bottom_work import queue_recovery
-    await queue_recovery(db, attempt, rows)
+    retained = {key: value for key, value in attempt.data.items() if key != "checkpoint_rows"}
+    attempt.row.summary_json = {**retained, "result": payload(attempt, rows, status=status, **fields)}
+    await bottom_work.queue_recovery(db, attempt, rows)
     await db.commit()

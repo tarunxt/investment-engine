@@ -1,5 +1,5 @@
 from datetime import datetime
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -184,6 +184,7 @@ async def test_bulk_timeout_uses_only_exact_cached_adjustments_and_does_not_free
     cache=AsyncMock()
     cache.get.side_effect=kv.get
     cache.mget.side_effect=lambda keys:[kv.get(k) for k in keys]
+    cache.pipeline = MagicMock()
     monkeypatch.setattr(market, "calendar", AsyncMock(return_value=[]))
     monkeypatch.setattr(market, "session_calendar", lambda *args: sessions)
     monkeypatch.setattr(market, "technical_instruments", AsyncMock(return_value=master))

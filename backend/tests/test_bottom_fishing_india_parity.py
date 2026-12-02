@@ -115,3 +115,24 @@ def test_shifted_and_duplicate_rows_cannot_supply_financial_values():
      <tr><td>Profit</td><td>3</td><td>4</td></tr><tr><td>Other</td><td>(1,200)</td><td>2</td></tr>
      </tbody></table></section>""")
     assert sheet(root, "quarters", strict=True) == {"Other": {"Sep 2026": -1200, "Sep 2025": 2}}
+
+
+@pytest.mark.asyncio
+async def test_adjusted_setup_cache_requires_matching_evidence_and_rules(monkeypatch):
+    from unittest.mock import Mock
+    from fakeredis.aioredis import FakeRedis
+    from app.domains.bottom_fishing import market
+    from app.domains.bottom_fishing.discovery import Discovery
+
+    method = Mock(return_value=({"trend": True}, {"isin": "INE000A01001"}))
+    monkeypatch.setattr(market, "daily_pattern", method)
+    rows = {"NSE:ONE": ([{"close": 100, "as_of": "2026-11-30T15:30:00+05:30"}], .05, "INE000A01001", True)}
+    async with FakeRedis() as cache:
+        await market.prepared_patterns(cache, Discovery(), "rules-a", rows)
+        again = await market.prepared_patterns(cache, Discovery(), "rules-a", rows)
+        assert again["NSE:ONE"][1]["isin"] == "INE000A01001"
+        assert method.call_count == 1
+        await market.prepared_patterns(cache, Discovery(), "rules-b", rows)
+        rows["NSE:ONE"][0][0]["close"] = 101
+        await market.prepared_patterns(cache, Discovery(), "rules-a", rows)
+        assert method.call_count == 3

@@ -6,9 +6,10 @@ import os
 import httpx
 
 from app.domains.zerodha.upstox_quote_guard import redis_client
+from app.domains.scorecards import bottom_metrics
 from . import closing_edition, market, score_inputs, store
 from .actionables import summarize
-from .cloud_score import finish_screen
+from .cloud_score import finish_screen, record_shadow_paper_preview, score_setup_shadow
 from .cloud_screen import scan
 from .engine import paper_cycle, roll, size_entries
 from .review import ManualReviewQuoteGuard, candle_cutoff, sync_kite_portfolio
@@ -39,7 +40,8 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
     scored = None
     if "screen" in stages or "score" in stages:
         await begin("screen" if "screen" in stages else "score")
-        async with redis_client() as cache, httpx.AsyncClient(timeout=12, follow_redirects=False) as client:
+        async with redis_client() as cache, httpx.AsyncClient(
+                timeout=12, follow_redirects=False, event_hooks=bottom_metrics.http_hooks()) as client:
             stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
             market_at = stamp.isoformat()
             previous = roll(deepcopy(portfolio), stamp)
@@ -77,7 +79,12 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                         levels = score_inputs.apply_candidates(settings,set(levels),levels)
                         scored = paper_cycle(previous,score_inputs.scoring_settings(settings),stamp,levels,series,facts,
                                              screen["benchmark"],coverage,calendar,preview=True)
-                        score_inputs.record_inputs(scored, settings, score_inputs.listing_keys(report))
+                        native = score_inputs.listing_keys(report)
+                        score_inputs.record_inputs(scored, settings, native)
+                        if settings.get("setup_shadow"):
+                            scored["setup_shadow"] = score_setup_shadow(
+                                levels, series, facts, settings, stamp, screen["benchmark"], coverage, calendar, native,
+                            )
                         scored.update(market_as_of=market_at, original_results=report)
                         scored["score_status"] = "partial" if scored["scorecard_inputs"]["missing"] else "completed"
                         scored["status"] = scored["score_status"]
@@ -101,13 +108,14 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
         source = scored if scored is not None else await saved_input(sessions,owner,job["version"],"score")
         stamp = datetime.fromisoformat(source["market_as_of"])
         state = {**roll(deepcopy(portfolio),stamp), **{k:deepcopy(source[k]) for k in
-                 ("rows","setups","scans","at","market_as_of","scored_at","scorecard_inputs") if k in source}}
+                 ("rows","setups","scans","at","market_as_of","scored_at","scorecard_inputs","setup_shadow") if k in source}}
         # Legacy reviews store rows after sizing. Re-evaluate eligible entries against the current reservations.
         for row in state["rows"]:
             if row["reason"] in ("Proposed buy","Already held or attempted today","Cash or planned-risk limit"):
                 row["reason"] = "Qualified"
                 row.pop("qty",None)
                 row.pop("sizing",None)
+        record_shadow_paper_preview(state, settings, stamp)
         size_entries(state,settings,stamp,preview=True)
         state["actionables"] = summarize(state["rows"])
         state["status"] = state["actionables"]["status"]

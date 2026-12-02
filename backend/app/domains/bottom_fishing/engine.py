@@ -68,6 +68,8 @@ def paper_cycle(state, settings, stamp, levels, series, fundamentals, benchmark_
         if not set(sources).intersection(settings["inputs"]):
             continue
         row = dict(symbol=k, sources=sources)
+        if s and s.get("bounce_trace"):
+            row["bounce_trace"] = s["bounce_trace"]
         if not s:
             row["reason"] = "No qualifying bottom setup"
         elif current is None:

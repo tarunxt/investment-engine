@@ -342,8 +342,9 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
         legacy_rows = case((expected.is_(None), result["rows"]))
         rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.created_at,
             stage.updated_at, result["error"].as_string(), legacy_rows, expected, result["assessment"],
-            stage.summary_json["recovered_from"].as_integer()).join(Workflow).where(stage.id.in_(ids)))
-        for key, i, seq, status, started, updated_at, error, saved, expected_count, counts, recovery_parent in rows:
+            stage.summary_json["recovered_from"].as_integer(), stage.summary_json["revision_id"].as_integer())
+            .join(Workflow).where(stage.id.in_(ids)))
+        for key, i, seq, status, started, updated_at, error, saved, expected_count, counts, recovery_parent, revision_id in rows:
             entry = {"id": i, "sequence": seq, "status": status}
             if key == "bottom":
                 entry["started_at"] = started.replace(tzinfo=timezone.utc).isoformat()
@@ -360,31 +361,34 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
                         entry["error"] = error
                     latest[key] = entry
                     continue
+                if isinstance(saved, list) or revision_id:
+                    from . import bottom_rows
+                    from .bottom import assessment
+                    revision = await storage.lookup(db, owner, portfolio, "revision", revision_id, sequence=seq,
+                                                    card="bottom") if revision_id else None
+                    if revision:
+                        inputs = bottom_rows.inputs(revision.manifest)
+                        state = {"failed":"failed", "cancelled":"cancelled", "processing":"pending"}.get(status, "missing")
+                        saved = bottom_rows.reconcile(inputs, saved or (), state=state,
+                                                      reason=error or "No assessment recorded in this historical attempt")
                 if isinstance(saved, list):
+                    counts = assessment(saved)
+                    entry.update(expected=len(saved), returned=len(saved), assessed=counts["assessed"],
+                                 quality=f"{counts['scored']} scored · {counts['no_setup']} no setup · {counts['missing']} unassessed")
                     entry["duration_seconds"] = max(0, round((updated_at-started).total_seconds()))
+                    if status in ("completed", "partial", "unassessed"):
+                        entry["status"] = counts["status"] if saved else status
+                        error = counts["error"]
                 if error:
                     entry["error"] = error
-                elif isinstance(saved, list) and status in ("partial", "unassessed"):
-                    from collections import Counter
-                    reasons = Counter(
-                        row.get("output", {}).get("Reason") or "Missing verified support evidence"
-                        for row in saved if row.get("score") is None
-                    )
-                    entry["error"] = "; ".join(f"{reason} ({count} listings)" for reason, count in sorted(reasons.items()))
+                latest[key] = entry
+                continue
             if isinstance(saved, list):
                 complete = sum(row.get("score") is not None and row.get("coverage") == "Complete" for row in saved)
                 assessed = sum(row.get("score") is not None for row in saved)
                 entry["assessed"] = assessed
                 entry["expected"] = len(saved)
                 entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
-                if key == "bottom" and status in ("completed", "partial", "unassessed"):
-                    from .bottom import assessment
-                    counts = assessment(saved)
-                    entry.update(status=counts["status"],
-                                 quality=f"{counts['scored']} scored · {counts['no_setup']} no setup · {counts['missing']} unassessed")
-                    entry.pop("error", None)
-                    if counts["error"]:
-                        entry["error"] = counts["error"]
             latest[key] = entry
 
     removed = set(board.get("removed", []))

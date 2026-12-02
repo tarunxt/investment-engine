@@ -1,5 +1,7 @@
 """Durable dispatch and scoped evidence recovery for native Bottom Fishing."""
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import time
 from uuid import uuid4
@@ -12,9 +14,44 @@ log = logging.getLogger(__name__)
 LEASE_SECONDS = 300
 MAX_DISPATCHES = 3
 MAX_RECOVERIES = 2
+_progress = ContextVar("bottom_scorecard_progress", default=None)
 
 
-async def dispatch(db, owner, portfolio, attempt_id):
+@contextmanager
+def checkpointing(save):
+    token = _progress.set(save)
+    try:
+        yield
+    finally:
+        _progress.reset(token)
+
+
+async def publish_progress(rows):
+    if (save := _progress.get()) is not None and rows:
+        await save(rows)
+
+
+def lease_active(attempt):
+    return attempt.data.get("lease_until", 0) > time.time()
+
+
+async def save_checkpoint(db, owner, portfolio, attempt_id, revision_id, lease, rows):
+    attempt = await storage.lookup(db, owner, portfolio, "attempt", attempt_id, lock=True)
+    if (not attempt or attempt.row.status != "processing" or attempt.result_json
+            or attempt.data.get("revision_id") != revision_id or attempt.data.get("lease") != lease
+            or attempt.data.get("running_lease") != lease or not lease_active(attempt)):
+        return
+    existing = {row["listing"]: row for row in attempt.data.get("checkpoint_rows", ())}
+    before = len(existing)
+    for row in rows:
+        if row["setup_state"] in bottom_rows.TERMINAL:
+            existing.setdefault(row["listing"], row)
+    if before != len(existing):
+        attempt.row.summary_json = {**attempt.data, "checkpoint_rows": list(existing.values())}
+        await db.commit()
+
+
+async def dispatch(db, owner, portfolio, attempt_id, *, first_table_ready_ms=None):
     from . import bottom, tasks
 
     attempt = await storage.lookup(db, owner, portfolio, "attempt", attempt_id, lock=True)
@@ -38,7 +75,11 @@ async def dispatch(db, owner, portfolio, attempt_id):
         await db.commit()
         return
     lease = uuid4().hex
-    attempt.row.summary_json = {**data, "lease": lease, "lease_until": now + LEASE_SECONDS, "dispatches": count + 1}
+    observations = {}
+    if first_table_ready_ms is not None and "first_table_ready_ms" not in data:
+        observations["first_table_ready_ms"] = first_table_ready_ms
+    attempt.row.summary_json = {**data, **observations, "lease": lease,
+                                "lease_until": now + LEASE_SECONDS, "dispatches": count + 1}
     await db.commit()
 
     try:
