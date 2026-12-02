@@ -1213,12 +1213,29 @@ async def rebalance_shadow(portfolio: Portfolio, attempt_id: int, db: AsyncSessi
     })
 
 
+def saved_threat_result(attempt, portfolio):
+    result = attempt.result_json
+    if portfolio != "india" and result.get("assessment_version") != 3:
+        return result
+    targets = (attempt.data.get("settings") or {}).get("targets") or []
+    return {
+        **result,
+        "threat_target": result.get("threat_target") or (targets[0] if targets else None),
+        "threat_diagnostics": result.get("threat_diagnostics") or threat_coverage.diagnostics(result.get("rows", ())),
+    }
+
+
 @router.get("/{portfolio}/attempts/{attempt_id}")
 async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     a=await owned(db,user.id,portfolio,"attempt",attempt_id)
     if a.data.get("card") == "bottom":
         from . import bottom
         return await bottom.read_result(db, user.id, portfolio, a)
+    if (a.data.get("card") == "threats" and a.result_json
+            and a.row.status in {"completed", "partial", "unassessed", "failed", "cancelled"}
+            and (not a.data.get("threat_work") or a.data["threat_work"].get("phase") == "done")):
+        # Replays create a distinct immutable attempt. A saved read need not lock it.
+        return saved_threat_result(a, portfolio)
     db.expire(a.row)
     a=await owned(db,user.id,portfolio,"attempt",attempt_id,lock=True)
     if a.data.get("threat_work"):
@@ -1247,10 +1264,8 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
             frozen=await pair_evidence.attempt_packet(db,a) if a.data.get("settings") else {}
             if frozen.get("packets") and frozen.get("version")==4:
                 return replay(annotate(dict(a.result_json),frozen, score_supported_factors=a.data["settings"].get("score_supported_factors",False)))
-        if a.data["card"]=="threats" and (portfolio=="india" or a.result_json.get("assessment_version")==3):
-            targets = a.data["settings"]["targets"]
-            return {**a.result_json, "threat_target":targets[0] if targets else None,
-                    "threat_diagnostics":a.result_json.get("threat_diagnostics") or threat_coverage.diagnostics(a.result_json["rows"])}
+        if a.data["card"]=="threats":
+            return saved_threat_result(a, portfolio)
         return replay(a.result_json) if portfolio=="india" or a.result_json.get("rebalance_version")==2 else a.result_json
     if a.data["settings"].get("pair_protocol") == 3:
         return await paired_attempt_output(db, user, portfolio, a)

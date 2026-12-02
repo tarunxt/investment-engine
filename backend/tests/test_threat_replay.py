@@ -44,10 +44,11 @@ async def test_rechecks_failed_archived_json_without_provider_calls(audit_db, mo
         db.add(job)
         await db.flush()
         db.add(RunJob(run_id=run.id, job_id=job.id, stage=1))
+        target = {"provider": "deepseek", "model": "deepseek-v4-flash"}
         saved = await storage.append(db, workflow_id, "attempt", "source", {
             "card": "threats", "settings": {"threat_protocol": 1, "packet_id": research.id, "threat_batches": [assigned]},
             "threat_work": {"phase": "done"},
-            "result": {"assessment_version": 3, "threat_counts": {"returned_cells": 0}},
+            "result": {"assessment_version": 3, "threat_counts": {"returned_cells": 0}, "threat_target": target},
         }, revision_id=revision.id)
         saved.row.run_id = run.id
         saved.row.status = "unassessed"
@@ -70,6 +71,46 @@ async def test_rechecks_failed_archived_json_without_provider_calls(audit_db, mo
         assert job.status == JobStatus.FAILED and job.response == response
         broker.assert_not_called()
         dispatch.assert_not_awaited()
+        owned = router.owned
+        reads = []
+
+        async def unlocked_read(db, owner, market, kind, record_id, **kwargs):
+            reads.append((kind, record_id, kwargs.get("lock", False)))
+            assert not kwargs.get("lock"), "Terminal saved replay must use a lock-free read"
+            return await owned(db, owner, market, kind, record_id, **kwargs)
+
+        monkeypatch.setattr(router, "owned", unlocked_read)
+        reconcile = AsyncMock(side_effect=AssertionError("Terminal replay should not be reconciled"))
+        monkeypatch.setattr(threat_workflow, "reconcile", reconcile)
+        async with audit_db.sessions() as reader:
+            persisted = await router.attempt_result(portfolio, replay["id"], reader, actor)
+            assert persisted == replay
+            assert persisted["threat_target"] == target
+        assert reads == [("attempt", replay["id"], False)]
+        reconcile.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_active_threats_read_still_locks_before_reconciliation(audit_db, monkeypatch):
+    async with audit_db.sessions() as db:
+        revision = await storage.append(db, 7001, "revision", "active", {"manifest": {"stocks": []}})
+        active = await storage.append(db, 7001, "attempt", "active", {
+            "card": "threats", "threat_work": {"phase": "collecting"}, "result": {"status": "processing"},
+        }, revision_id=revision.id)
+        await db.commit()
+        owned = router.owned
+        reads = []
+
+        async def observe_read(db, owner, market, kind, record_id, **kwargs):
+            reads.append((kind, record_id, kwargs.get("lock", False)))
+            return await owned(db, owner, market, kind, record_id, **kwargs)
+
+        monkeypatch.setattr(router, "owned", observe_read)
+        reconcile = AsyncMock(return_value={"status": "processing"})
+        monkeypatch.setattr(threat_workflow, "reconcile", reconcile)
+        assert (await router.attempt_result("india", active.id, db, SimpleNamespace(id=7)))["status"] == "processing"
+        assert reads == [("attempt", active.id, False), ("attempt", active.id, True), ("revision", revision.id, False)]
+        reconcile.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("market", "venue", "size"), [("india", "NSE", 74), ("us", "NASDAQ", 205)])
