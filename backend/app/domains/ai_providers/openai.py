@@ -13,6 +13,8 @@ from app.core.config import settings
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
+    FROZEN_THREATS_INSTRUCTIONS,
+    FrozenThreatsRequest,
     is_rebalance_records_prompt,
 )
 from app.domains.ai_providers.tools import web_search as web_search_tool
@@ -71,11 +73,38 @@ class OpenAIProvider(BaseAIProvider):
         *,
         prompt: str,
         model: str,
+        threats: FrozenThreatsRequest | None = None,
     ) -> AIProviderResponse:
+        if threats is not None:
+            return self._generate_frozen_threats(prompt, model, threats)
         if self._requires_live_web_context(prompt):
             return self._generate_with_tools(prompt=prompt, model=model)
 
         return self._generate_simple(prompt=prompt, model=model)
+
+    def _generate_frozen_threats(self, prompt: str, model: str,
+                                 request: FrozenThreatsRequest) -> AIProviderResponse:
+        client = self.client.with_options(max_retries=0, timeout=request.timeout_seconds)
+        response = metered_call(
+            client.responses.create, provider=self.provider_name, meter_model=model,
+            phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
+            instrumentation_scope="sdk_call_retries_disabled",
+            model=model, instructions=FROZEN_THREATS_INSTRUCTIONS, input=prompt,
+            tools=[], max_output_tokens=request.max_output_tokens,
+            text={"format": {"type": "json_schema", "name": "threats_decisions",
+                             "schema": request.schema, "strict": True}},
+        )
+        usage = getattr(response, "usage", None)
+        tokens_in = getattr(usage, "input_tokens", 0) or 0
+        tokens_out = getattr(usage, "output_tokens", 0) or 0
+        return AIProviderResponse(
+            content=(response.output_text or "").strip(), tokens_in=tokens_in, tokens_out=tokens_out,
+            cost=self._estimate_cost(model=model, tokens_in=tokens_in, tokens_out=tokens_out),
+            provider=self.provider_name, model=getattr(response, "model", None) or model,
+            finish_reason=(getattr(getattr(response, "incomplete_details", None), "reason", None)
+                           or getattr(response, "status", None)),
+            provider_model=getattr(response, "model", None), request_id=getattr(response, "_request_id", None),
+        )
 
     def _generate_simple(
         self,

@@ -6,6 +6,7 @@ from .basket_screeners import final_response, row_labels
 from .final import available_card_weights, calculate_final, policy, technical_stage4_score, usable_card_row
 from .investor_profiles import VERSION, remaining_weights
 from .screener_library import read_library
+from .threat_lineage import admitted_rows, decorate, latest_assessment
 from .universe import utc
 
 
@@ -72,13 +73,16 @@ async def latest_basket(db, owner, selected):
         cfg.update(formula_version=VERSION, investor_profile=current.get("investor_profile"))
 
     attempts = {card: item.id for card, (item, _) in sources.items()}
-    if latest and previous.get("attempts") == attempts and previous_policy == cfg:
+    threat = await latest_assessment(db, owner=owner) if "threats" in weights else None
+    if (latest and previous.get("attempts") == attempts and previous_policy == cfg
+            and (threat is None or previous.get("threats", {}).get("assessment_output_id") == threat.id)):
         return await final_response(db, latest, owner, "india")
 
     # Each output contributes only its own rows. Prefer the newest input revision
     # when two publications describe the same exchange-qualified listing.
     outputs = {card: item.result_json for card, (item, _) in sources.items()}
     stocks, screeners = {}, {}
+    cutoffs = {key: revision.manifest.get("as_of") for key, revision in revisions.items()}
     _, library = await read_library(db, owner)
     names = {entry["id"]: entry["name"] for entry in library["custom"]}
     for card, (item, _) in sorted(sources.items(), key=lambda source: source[1][0].data["revision_id"]):
@@ -87,17 +91,46 @@ async def latest_basket(db, owner, selected):
         for row in manifest["stocks"]:
             listing = row["listing"]
             if listing in listings:
-                stocks[listing] = row
+                stocks[listing] = row, item.data["revision_id"]
                 labels = row_labels(row, set(manifest.get("swing_job_ids", [])), names)
                 screeners.setdefault(listing, {}).update(dict.fromkeys(labels))
-    rows = calculate_final({"market": "india", "stocks": list(stocks.values())}, outputs, cfg)
     latest_source, sequence = max(sources.values(), key=lambda source: source[0].id)
+    assessment_revision = None
+    if threat:
+        revision_id = threat.data["revision_id"]
+        assessment_revision = revisions.get(revision_id) or await storage.lookup(db, owner, "india", "revision", revision_id)
+    identity_inputs = dict(stocks)
+    if assessment_revision:
+        manifest = assessment_revision.manifest
+        cutoffs[assessment_revision.id] = manifest.get("as_of")
+        for stock in manifest["stocks"]:
+            key = stock["listing"]
+            if key in identity_inputs and identity_inputs[key][1] < assessment_revision.id:
+                identity_inputs[key] = stock, assessment_revision.id
+    current_revision = max(cutoffs)
+    used = sources["threats"][0] if "threats" in sources else None
+    used_revision = revisions[used.data["revision_id"]] if used else None
+    if used:
+        outputs["threats"] = admitted_rows(used, used_revision, identity_inputs, cutoffs)
+        if not any(row.get("score") is not None for row in outputs["threats"]["rows"]):
+            used = None
+            del outputs["threats"]
+            attempts.pop("threats")
+    rows = calculate_final({"market": "india", "stocks": [row for row, _ in stocks.values()]}, outputs, cfg)
+    threat_sources = {}
+    if "threats" in weights:
+        threat_sources["threats"] = decorate(
+            rows, assessment=threat, assessment_revision=assessment_revision, used=used,
+            used_revision=used_revision, revision_id=current_revision, as_of=cutoffs[current_revision],
+            assigned_weight=weights["threats"], available_weight=assigned["threats"] if used else 0,
+            stock_inputs=identity_inputs, cutoffs=cutoffs,
+        )
     return {
         "id": None, "preview": True, "schema": "independent-scorecards-v1", "portfolio": "india",
         "sequence": sequence, "revision_id": latest_source.data["revision_id"],
         "updated_at": max(utc(item.row.updated_at) for item, _ in sources.values()),
-        "attempts": attempts, "source_runs": {card: item.row.run_id for card, (item, _) in sources.items()},
-        "source_sequences": {card: seq for card, (_, seq) in sources.items()},
+        "attempts": attempts, "source_runs": {card: sources[card][0].row.run_id for card in attempts},
+        "source_sequences": {card: sources[card][1] for card in attempts}, **threat_sources,
         "policy": cfg,
         "dual_venues": {row["listing"]: {"isin": row["isin"], "listings": row["venue_listings"]}
                         for row in rows if row.get("isin") and row.get("venue_listings")},
@@ -141,6 +174,14 @@ async def us_basket_preview(db, owner, sequence):
     config.update(formula_version=VERSION, investor_profile=current.get("investor_profile"))
     manifest = revision.manifest
     rows = calculate_final(manifest, {card: item.result_json for card, item in sources.items()}, config)
+    threat_sources = {}
+    if "threats" in saved_weights:
+        threat = await latest_assessment(db, workflow_id=latest.workflow_id, revision_id=revision.id)
+        threat_sources["threats"] = decorate(
+            rows, assessment=threat, assessment_revision=revision, used=sources.get("threats"),
+            used_revision=revision, revision_id=revision.id, as_of=manifest.get("as_of"),
+            assigned_weight=saved_weights["threats"], available_weight=weights.get("threats", 0),
+        )
     jobs = set(manifest.get("swing_job_ids", []))
     return {
         "id": None, "preview": True, "schema": "independent-scorecards-v1", "portfolio": "indmoney_us",
@@ -148,7 +189,7 @@ async def us_basket_preview(db, owner, sequence):
         "snapshot_at": manifest["snapshot_at"],
         "updated_at": max(utc(item.row.updated_at) for item in sources.values()),
         "attempts": {card: item.id for card, item in sources.items()},
-        "source_runs": {card: item.row.run_id for card, item in sources.items()}, "policy": config,
+        "source_runs": {card: item.row.run_id for card, item in sources.items()}, "policy": config, **threat_sources,
         "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, {})} for row in rows],
     }
 
@@ -188,6 +229,7 @@ async def recovered_basket_preview(db, pinned, owner, portfolio):
     if not revision:
         return None
     outputs = {"technical": recovered.result_json}
+    saved_threat = None
     for card, attempt_id in attempt_ids.items():
         if card == "technical":
             continue
@@ -195,7 +237,27 @@ async def recovered_basket_preview(db, pinned, owner, portfolio):
         if not item or not item.result_json:
             return None
         outputs[card] = item.result_json
+        if card == "threats":
+            saved_threat = item
     rows = calculate_final(revision.manifest, outputs, config)
+    weights = available_card_weights(config, outputs) if config.get("redistribute_unavailable") else config["weights"]
+    threat_sources = {}
+    if receipt := result.get("threats"):
+        assessment_id = receipt.get("assessment_output_id")
+        assessment = (await storage.lookup(db, owner, portfolio, "attempt", assessment_id)) if assessment_id else None
+        if assessment_id and (not assessment or assessment.data.get("card") != "threats"
+                              or assessment.data.get("revision_id") != revision_id or not assessment.result_json):
+            return None
+        scoring_id = receipt.get("scoring_output_id")
+        if scoring_id and (not saved_threat or saved_threat.id != scoring_id
+                           or saved_threat.data.get("revision_id") != revision_id):
+            return None
+        threat_sources["threats"] = decorate(
+            rows, assessment=assessment, assessment_revision=revision,
+            used=saved_threat if scoring_id else None, used_revision=revision, revision_id=revision_id,
+            as_of=revision.manifest.get("as_of"), assigned_weight=receipt["assigned_weight"],
+            available_weight=weights.get("threats", 0) if scoring_id else 0,
+        )
     if rows == result.get("rows"):
         return None
     original = await final_response(db, pinned, owner, portfolio)
@@ -205,8 +267,9 @@ async def recovered_basket_preview(db, pinned, owner, portfolio):
         "recovered_technical_output_id": recovered.id, "updated_at": utc(recovered.row.updated_at),
         "attempts": {**attempt_ids, "technical": recovered.id},
         "source_runs": {**(result.get("source_runs") or {}), "technical": recovered.row.run_id},
+        **threat_sources,
         "rows": [{**row, "trade_eligible": False, "screeners": screeners.get(row["listing"], [])} for row in rows],
     }
     if config.get("redistribute_unavailable"):
-        preview["available_weights"] = available_card_weights(config, outputs)
+        preview["available_weights"] = weights
     return preview

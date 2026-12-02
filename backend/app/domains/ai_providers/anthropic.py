@@ -8,7 +8,13 @@ from anthropic.types import TextBlock
 from app.domains.runs.spend_guard import budget_active
 from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
-from app.domains.ai_providers.base import AIProviderResponse, BaseAIProvider, is_rebalance_records_prompt
+from app.domains.ai_providers.base import (
+    AIProviderResponse,
+    BaseAIProvider,
+    FROZEN_THREATS_INSTRUCTIONS,
+    FrozenThreatsRequest,
+    is_rebalance_records_prompt,
+)
 from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 
 MODEL_PRICING_PER_1M_TOKENS = {
@@ -44,25 +50,37 @@ class AnthropicProvider(BaseAIProvider):
             **({"max_retries": 0} if budget_active() else {}),
         )
 
-    def generate(self, *, prompt: str, model: str) -> AIProviderResponse:
+    def generate(self, *, prompt: str, model: str,
+                 threats: FrozenThreatsRequest | None = None) -> AIProviderResponse:
         record_limit = technical_record_output_limit(prompt)
-        scorecard_records = bool(record_limit) or is_rebalance_records_prompt(prompt)
-        client = self.client.with_options(max_retries=0) if scorecard_records else self.client
-        meter_options = {"instrumentation_scope": "sdk_call_retries_disabled"} if scorecard_records else {}
+        scorecard_records = threats is not None or bool(record_limit) or is_rebalance_records_prompt(prompt)
+        client, options = self.client, {}
+        if scorecard_records:
+            options["instrumentation_scope"] = "sdk_call_retries_disabled"
+        if threats is not None:
+            client = client.with_options(max_retries=0, timeout=threats.timeout_seconds)
+            options["system"] = FROZEN_THREATS_INSTRUCTIONS
+            if model in {"claude-opus-4-7", "claude-sonnet-4-6"}:
+                options["output_config"] = {"format": {"type": "json_schema", "schema": threats.schema}}
+        elif scorecard_records:
+            client = client.with_options(max_retries=0)
         response = metered_call(
             client.messages.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
             model=model,
-            max_tokens=record_limit or 8096,
+            max_tokens=threats.max_output_tokens if threats is not None else (record_limit or 8096),
             messages=[
                 {"role": "user", "content": prompt},
             ],
-            **meter_options,
+            **options,
         )
 
         text_blocks = (block.text for block in response.content if isinstance(block, TextBlock))
-        # Keep the historical prefill for older prompts and return typed records as received.
-        content = "\n".join(text_blocks) if scorecard_records else "{" + next(text_blocks, "")
+        if threats is not None:
+            content = "".join(text_blocks)
+        else:
+            # Keep the historical prefill for older prompts.
+            content = "\n".join(text_blocks) if scorecard_records else "{" + next(text_blocks, "")
 
         usage = response.usage
         tokens_in = getattr(usage, "input_tokens", 0) or 0
@@ -78,7 +96,7 @@ class AnthropicProvider(BaseAIProvider):
                 tokens_out=tokens_out,
             ),
             provider=self.provider_name,
-            model=model,
+            model=(getattr(response, "model", None) or model) if threats is not None else model,
             finish_reason=getattr(response, "stop_reason", None) if scorecard_records else None,
             provider_model=getattr(response, "model", None) if scorecard_records else None,
             request_id=getattr(response, "_request_id", None) if scorecard_records else None,

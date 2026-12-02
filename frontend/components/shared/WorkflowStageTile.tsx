@@ -9,6 +9,7 @@ import { StageErrorDetails } from "@/components/shared/StageErrorDetails";
 import { formatRebalanceCost, type StageCost } from "@/lib/rebalanceCost";
 import { cn } from "@/lib/utils";
 import { formatCompactStageTime } from "@/lib/datetime";
+import type { ThreatCounts, ThreatDiagnostics } from "@/lib/independentScorecards";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
 
 export type WorkflowStageKey =
@@ -71,7 +72,7 @@ export type StageInfo = StageCost & {
   finalInputs?: Record<string, unknown>;
   published?: import("@/lib/independentScorecards").AvailableOutput;
   evidenceCoverage?: string;
-  threatCounts?: {diagnostics?:import("@/lib/independentScorecards").ThreatDiagnostics;expected:number;returned:number;scored:number;complete:number;status:string};
+  threatCounts?: Omit<ThreatCounts, "jobs_passed" | "verified_cells"> & {verified_cells?:number;diagnostics?:ThreatDiagnostics;status:string};
   distinctModels?: number;
   pairCoverage?: string;
   pairStatus?: "completed" | "partial";
@@ -313,6 +314,7 @@ export function getStageOutcome(info: StageInfo) {
   if (pair && info.published?.run_id==null && !info.activeRunId && info.published?.recovery?.phase!=="judging") {
     return pair.judged===pair.expected && pair.expected>0 && !pair.errors ? "completed" : pair.judged ? "partial" : "unassessed";
   }
+  if (info.threatCounts?.status === "processing" && info.state !== "failed") return "running";
   if (info.published && info.published.run_id == null && !info.activeRunId && (info.threatCounts || info.published.counts)) {
     if (info.threatCounts) return info.threatCounts.status==="completed" ? "completed" : info.threatCounts.scored ? "partial" : "unassessed";
     return info.published.counts!.complete===info.published.expected && info.published.expected>0 ? "completed" : info.published.covered ? "partial" : "unassessed";
@@ -429,8 +431,8 @@ export function getStageTileError(info: StageInfo): StageTileRow {
   if (!error && info.threatCounts) {
     const t=info.threatCounts;
     const cause=t.scored<t.expected ? "Insufficient verified risk categories" : t.complete<t.expected ? "Some risk categories unresolved" : "Unresolved validation errors";
-    return {label:"Assessment",value:t.status==="completed"?"Complete":cause,detail:t.status==="completed"?null:
-      `${t.scored}/${t.expected} listings meet the three-category threshold. ${t.complete}/${t.expected} have all eight categories resolved.\n${t.returned} listing rows returned.${t.diagnostics ? ` ${t.diagnostics.usable ?? "Unknown"} listings with usable evidence, ${t.diagnostics.scoreable} with sources for three or more categories. ${t.diagnostics.confidence_rejected} confidence rejections.` : ""} Open the stage to inspect category assessments and sources.`};
+    return {label:"Assessment",value:t.status==="processing"?"In progress":t.status==="completed"?"Complete":cause,detail:t.status==="completed"?null:
+      `${t.scored}/${t.expected} listings meet the three-category threshold. ${t.complete}/${t.expected} have all eight categories resolved.\n${t.returned} model listing rows returned.${t.diagnostics ? ` ${t.diagnostics.scoreable} listings have sources for three or more categories. ${t.diagnostics.confidence_rejected} confidence rejections.` : ""} Open the stage to inspect category assessments and sources.`};
   }
   const partial = info.partialNotice?.trim() ? info.partialNotice :
     info.runStatus === "partial" || (info.partialLlms ?? 0) > 0
@@ -452,7 +454,8 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
   const pairs=info.published?.pair_counts;
   const tech=info.published?.technical_counts;
   const work=info.published?.technical_recovery;
-  const evidenceOnly=Boolean(info.published && !info.activeRunId && !info.published.preview && ((pairs || tech || info.threatCounts || info.published.counts) && info.published.run_id==null || tech?.jobs_dispatched===0));
+  const threat=info.threatCounts;
+  const evidenceOnly=Boolean(info.published && !info.activeRunId && !info.published.preview && threat?.status!=="processing" && ((pairs || tech || threat || info.published.counts) && info.published.run_id==null || tech?.jobs_dispatched===0));
   return [
     ...(stage === "rebalance" && info.published?.counts ? [
       {label:"Score coverage",value:`${info.published.counts.assessed}/${info.published.expected} scored · ${info.published.counts.complete} complete · ${info.published.counts.unassessed} unassessed`},
@@ -495,22 +498,22 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       {label:"Results recorded",value:`${pairs.returned}/${pairs.expected} · ${pairs.jobs} model job${pairs.jobs===1?"":"s"}`},
       {label:"Missing evidence",value:`${pairs.one_missing} pairs on one side · ${pairs.both_missing} on both`},
       {label:"Fully compared",value:`${pairs.complete_stocks}/${pairs.listings} listings · ${pairs.mode}`},
-    ] : info.threatCounts ? [
-      {label:"Listings in scope",value:String(info.threatCounts.expected)},
-      {label:"Score Quality",value:`${info.threatCounts.complete} complete · ${info.threatCounts.scored-info.threatCounts.complete} provisional · ${info.threatCounts.expected-info.threatCounts.scored} unassessed`},
-      {label:"Listings returned",value:`${info.threatCounts.returned}/${info.threatCounts.expected}`},
-      ...(info.threatCounts.diagnostics ? [
-        ...(info.threatCounts.diagnostics.usable != null ? [
-          {label:"With usable category evidence",value:`${info.threatCounts.diagnostics.usable}/${info.threatCounts.expected}`},
-          {label:"With verified sub-scores",value:`${info.threatCounts.diagnostics.assessed ?? 0}/${info.threatCounts.expected}`},
-          {label:"With consolidated scores",value:`${info.threatCounts.scored}/${info.threatCounts.expected}`},
-        ] : []),
-        {label:"Sources for ≥3 categories",value:`${info.threatCounts.diagnostics.scoreable}/${info.threatCounts.expected} listings`},
-        {label:"No assigned sources",value:String(info.threatCounts.diagnostics.without_sources)},
-        ...(info.threatCounts.diagnostics.confidence_rejected ? [{label:"Confidence format rejected",value:`${info.threatCounts.diagnostics.confidence_rejected} assessments · recheck saved evidence`}] : []),
-        ...(info.threatCounts.diagnostics.confidence_recovered ? [{label:"Confidence format recovered",value:`${info.threatCounts.diagnostics.confidence_recovered} assessments`}] : []),
+    ] : threat ? [
+      {label:"Listings in scope",value:String(threat.expected)},
+      ...(threat.rendered != null ? [{label:"Table rows",value:`${threat.rendered}/${threat.expected}`}] : []),
+      {label:"Score Quality",value:`${threat.complete} complete · ${threat.scored-threat.complete} provisional · ${threat.expected-threat.scored} ${running ? "awaiting a score" : "unassessed"}`},
+      {label:"Model listings returned",value:threat.assigned == null ? String(threat.returned) : `${threat.returned}/${threat.assigned} assigned`},
+      ...(threat.verified_cells != null ? [{label:"Verified category cells",value:`${threat.verified_cells}/${threat.expected * 8}`}] : []),
+      {label:"Consolidated scores",value:`${threat.scored}/${threat.expected}`},
+      ...(threat.diagnostics ? [
+        ...(threat.diagnostics.usable != null ? [{label:"With usable category evidence",value:`${threat.diagnostics.usable}/${threat.expected}`}] : []),
+        ...(threat.diagnostics.assessed != null ? [{label:"With verified sub-scores",value:`${threat.diagnostics.assessed}/${threat.expected}`}] : []),
+        {label:"Sources for ≥3 categories",value:`${threat.diagnostics.scoreable}/${threat.expected} listings`},
+        {label:"No assigned sources",value:String(threat.diagnostics.without_sources)},
+        ...(threat.diagnostics.confidence_rejected ? [{label:"Confidence format rejected",value:`${threat.diagnostics.confidence_rejected} assessments · recheck saved evidence`}] : []),
+        ...(threat.diagnostics.confidence_recovered ? [{label:"Confidence format recovered",value:`${threat.diagnostics.confidence_recovered} assessments`}] : []),
       ] : []),
-      {label:"Fully assessed",value:`${info.threatCounts.complete}/${info.threatCounts.expected}`},
+      {label:"Fully assessed",value:`${threat.complete}/${threat.expected}`},
     ] : info.published?.counts ? [
       ...(info.published.readiness ? [{label:"Source readiness",value:info.published.readiness.ready+" full · "+info.published.readiness.provisional+" partial · "+info.published.readiness.awaiting+" awaiting evidence"}] : []),
       {label:"Listings assessed",value:String(info.published.counts.assessed)},
@@ -534,10 +537,15 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
 }
 
 export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
+  const threats = info.finalSummary?.threats;
   return [
     { label: "Last update", value: formatCompactStageTime(info.completedAt ?? info.startedAt) },
     ...(info.finalSummary ? [
       {label:"Rebalance inputs",value:info.finalSummary.rebalance_output ? `${info.finalSummary.rebalance_inputs ?? "—"} listings · Output #${info.finalSummary.rebalance_output}` : "No Rebalance output selected"},
+      ...(threats ? [{label:"Threats input",value:threats.scoring_output_id != null
+        ? `Output #${threats.scoring_output_id} · ${threats.scoring_freshness}`
+        : threats.assessment_output_id != null ? `Assessment #${threats.assessment_output_id} · no score contribution` : "No verified score contribution",
+        detail:`Assigned weight ${threats.assigned_weight}% · available weight ${threats.available_weight}%`}] : []),
       ...(info.finalSummary.pairwise && info.finalSummary.pairwise.judged<info.finalSummary.pairwise.expected ? [{label:"Pairwise input",value:`Pending · ${info.finalSummary.pairwise.judged}/${info.finalSummary.pairwise.expected} judged in #${info.finalSummary.pairwise.used}${info.finalSummary.pairwise.completed_output ? " · completed output #"+info.finalSummary.pairwise.completed_output+" available for recalculation" : ""}`}] : []),
       ...(info.finalSummary.scored!=null ? [{label:"Listings with a final score",value:`${info.finalSummary.scored}/${info.finalSummary.assessed}`}] : []),
       ...(info.finalSources ? [{label:"Saved inputs",value:`Final #${info.finalSummary.id}`,detail:Object.entries(info.finalSources).map(([card,id]) => `${card} · ${id == null ? "No output selected" : "Output #"+id}`).join("\n")}] : []),

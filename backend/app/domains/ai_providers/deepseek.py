@@ -17,6 +17,8 @@ from app.domains.ai_providers.scorecard_output_limits import technical_record_ou
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
+    FROZEN_THREATS_INSTRUCTIONS,
+    FrozenThreatsRequest,
     ProviderCallError,
     is_rebalance_records_prompt,
 )
@@ -339,7 +341,8 @@ class DeepSeekProvider(BaseAIProvider):
             request_id=getattr(response, "_request_id", None),
         )
 
-    def generate(self, *, prompt: str, model: str) -> AIProviderResponse:
+    def generate(self, *, prompt: str, model: str,
+                 threats: FrozenThreatsRequest | None = None) -> AIProviderResponse:
         if model not in self.supported_models:
             raise ProviderCallError(
                 provider=self.provider_name,
@@ -350,6 +353,8 @@ class DeepSeekProvider(BaseAIProvider):
                 retryable=False,
             )
 
+        if threats is not None:
+            return self._generate_frozen_threats(prompt, model, threats)
         technical_limit = technical_record_output_limit(prompt)
         if technical_limit or is_rebalance_records_prompt(prompt):
             return self._generate_scorecard_records(prompt=prompt, model=model, technical_limit=technical_limit)
@@ -665,6 +670,38 @@ class DeepSeekProvider(BaseAIProvider):
             web_search_used=web_search_used,
             web_search_queries=web_search_queries,
             web_sources=web_sources,
+        )
+
+    def _generate_frozen_threats(self, prompt: str, model: str,
+                                 request: FrozenThreatsRequest) -> AIProviderResponse:
+        client = self.client.with_options(max_retries=0, timeout=request.timeout_seconds)
+        response = metered_call(
+            client.chat.completions.create, provider=self.provider_name, meter_model=model,
+            phase="request", tariff_rates=tariff_rates(model),
+            instrumentation_scope="sdk_call_retries_disabled",
+            model=model,
+            messages=[{"role": "system", "content": FROZEN_THREATS_INSTRUCTIONS},
+                      {"role": "user", "content": prompt}],
+            tool_choice="none", response_format={"type": "json_object"},
+            max_tokens=request.max_output_tokens, extra_body={"thinking": {"type": "disabled"}},
+        )
+        token_usage = self._token_usage_from_response_usage(getattr(response, "usage", None))
+        cost = self._record_response_usage(response, model, token_usage)
+        choices = getattr(response, "choices", None) or []
+        choice = choices[0] if choices else None
+        message = getattr(choice, "message", None)
+        finish_reason = getattr(choice, "finish_reason", None)
+        if getattr(message, "tool_calls", None):
+            # Unexpected tool calls are output failures for the scoped retry.
+            content, finish_reason = "", "unexpected_tool_calls"
+        else:
+            content = getattr(message, "content", None) or ""
+        return AIProviderResponse(
+            content=content.strip(), tokens_in=token_usage["tokens_in"],
+            tokens_out=token_usage["tokens_out"], cost=round(cost, 12),
+            provider=self.provider_name, model=getattr(response, "model", None) or model,
+            finish_reason=finish_reason,
+            provider_model=getattr(response, "model", None), request_id=getattr(response, "_request_id", None),
         )
 
     @staticmethod

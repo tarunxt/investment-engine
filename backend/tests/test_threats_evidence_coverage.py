@@ -144,6 +144,7 @@ from test_auto_rebalance_audit_durability import audit_db, anyio_backend
 @pytest.mark.anyio
 async def test_start_and_repair_only_charge_when_new_sources_can_score(audit_db, monkeypatch):
     from app.domains.scorecards import router, storage, threat_sources
+    monkeypatch.setenv("CREDX_THREATS_PROTOCOL_V1", "")
     keys=["NSE:A","NSE:B"]
     manifest={"market":"india","as_of":CUTOFF,"owner_id":7,"stocks":[
         {"listing":k,"exchange":"NSE","symbol":k[-1],"units":1,"origin":"holding","name":k} for k in keys]}

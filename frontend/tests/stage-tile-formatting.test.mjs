@@ -176,7 +176,8 @@ test('Threats distinguishes returned rows, provisional scores and full assessmen
   const info = {state:'completed', runStatus:'completed',threatCounts:{expected:34,returned:34,scored:0,complete:0,status:'unassessed'}};
   assert.equal(ui.getStageOutcome(info),'unassessed');
   const rows=ui.getLlmStageTileRows(info,0);
-  assert.equal(rows.find(r=>r.label==='Listings returned').value,'34/34');
+  assert.equal(rows.find(r=>r.label==='Model listings returned').value,'34');
+  assert.equal(rows.find(r=>r.label==='Consolidated scores').value,'0/34');
   assert.equal(rows.find(r=>r.label==='Assessment').value,'Insufficient verified risk categories');
   assert.ok(!rows.some(r=>r.label==='Stocks recommended'));
   assert.equal(ui.getStageOutcome({...info,threatCounts:{...info.threatCounts,scored:34,status:'partial'}}),'partial');
@@ -242,6 +243,19 @@ test('an evidence-only Threats attempt explains its own threshold and a saved fi
   const final=ui.getActionablesStageTileRows({state:'completed',finalSummary:{assessed:34,complete:0,scored:32,blocked:34}});
   assert.equal(final.find(r=>r.label==='Listings with a final score').value,'32/34');
   assert.equal(final.find(r=>r.label==='Fully assessed').value,'0/34');
+});
+
+test("Threats tile tracks pending table rows separately from paid assignments and verified cells", () => {
+  const info = {state:"idle", published:{output_id:600,run_id:null,covered:0,expected:19,preview:true},
+    threatCounts:{expected:19,rendered:19,assigned:7,returned:3,verified_cells:4,scored:0,complete:0,status:"processing"}};
+  assert.equal(ui.getStageOutcome(info), "running");
+  const rows = Object.fromEntries(ui.getLlmStageTileRows(info,0,"threats").map(row=>[row.label,row.value]));
+  assert.equal(rows["Table rows"], "19/19");
+  assert.equal(rows["Model listings returned"], "3/7 assigned");
+  assert.equal(rows["Verified category cells"], "4/152");
+  assert.equal(rows["Consolidated scores"], "0/19");
+  assert.equal(rows.Assessment, "In progress");
+  assert.notEqual(rows["Cost incurred"], "₹0.00 · evidence only");
 });
 
 test("Pairwise progress names batches separately and a running tile reports the known cost", () => {

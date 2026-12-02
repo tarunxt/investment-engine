@@ -12,6 +12,8 @@ from app.core.config import get_gemini_api_keys
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
+    FROZEN_THREATS_INSTRUCTIONS,
+    FrozenThreatsRequest,
     ProviderCallError,
 )
 from app.domains.ai_providers.web_metadata import (
@@ -135,10 +137,12 @@ def _extract_grounding_web_metadata(chunk: object) -> tuple[list[str], list[str]
     return dedupe_strings(queries), dedupe_strings(sources)
 
 
-def _client_for_key(api_key):
+def _client_for_key(api_key, *, single_request_timeout=None):
     options = {"api_version": "v1alpha"}
-    if budget_active():
+    if budget_active() or single_request_timeout is not None:
         options["retry_options"] = {"attempts": 1}
+    if single_request_timeout is not None:
+        options["timeout"] = max(1, int(single_request_timeout * 1000))
     return genai.Client(api_key=api_key, http_options=options)
 
 
@@ -162,6 +166,7 @@ class GeminiProvider(BaseAIProvider):
         *,
         prompt: str,
         model: str,
+        threats: FrozenThreatsRequest | None = None,
     ) -> AIProviderResponse:
         if model not in self.supported_models:
             raise ProviderCallError(
@@ -175,6 +180,9 @@ class GeminiProvider(BaseAIProvider):
         self._last_usage_attempt_id = None
         last_error: Exception | None = None
         requested_model = (model or "").strip()
+        if threats is not None:
+            self.client = _client_for_key(self._api_keys[0], single_request_timeout=threats.timeout_seconds)
+            return self._generate_once(prompt=prompt, model=requested_model, threats=threats)
         for key_index, api_key in enumerate(self._api_keys):
             try:
                 self.client = _client_for_key(api_key)
@@ -195,16 +203,22 @@ class GeminiProvider(BaseAIProvider):
         prompt: str,
         model: str,
         usage_retry: bool = False,
+        threats: FrozenThreatsRequest | None = None,
     ) -> AIProviderResponse:
         # Native grounding chooses queries inside the provider and cannot enforce
         # our public-field projection. Keep it disabled; original analysis input
         # remains unchanged. Re-enable only through a separately mediated route.
         record_limit = technical_record_output_limit(prompt)
+        format_options = {"temperature": 0.0 if record_limit else 0.7} if threats is None else {
+            "system_instruction": FROZEN_THREATS_INSTRUCTIONS,
+            "response_mime_type": "application/json",
+            "response_json_schema": threats.schema,
+        }
         config = types.GenerateContentConfig(
             thinking_config=_thinking_config_for_model(model),
-            temperature=0.0 if record_limit else 0.7,
-            max_output_tokens=record_limit or MAX_OUTPUT_TOKENS,
+            max_output_tokens=threats.max_output_tokens if threats is not None else (record_limit or MAX_OUTPUT_TOKENS),
             tools=None,
+            **format_options,
         )
 
         contents = [
@@ -218,6 +232,8 @@ class GeminiProvider(BaseAIProvider):
         max_chars = MAX_RESPONSE_CHARS
 
         usage_metadata = None
+        finish_reason = None
+        actual_model = model
         web_search_used = False
         web_search_queries: list[str] = []
         web_sources: list[str] = []
@@ -239,6 +255,12 @@ class GeminiProvider(BaseAIProvider):
                 attempt.observe(chunk)
 
                 text = getattr(chunk, "text", None)
+                if threats is not None:
+                    actual_model = getattr(chunk, "model_version", None) or actual_model
+                    candidates = getattr(chunk, "candidates", None) or []
+                    if candidates:
+                        reason = getattr(candidates[0], "finish_reason", None)
+                        finish_reason = getattr(reason, "value", reason) or finish_reason
 
                 if text:
                     full_text_parts.append(text)
@@ -287,10 +309,12 @@ class GeminiProvider(BaseAIProvider):
                 tokens_out=tokens_out,
             ),
             provider=self.provider_name,
-            model=model,
+            model=actual_model,
             web_search_used=web_search_used,
             web_search_queries=web_search_queries,
             web_sources=web_sources,
+            finish_reason=finish_reason,
+            provider_model=actual_model if threats is not None else None,
         )
 
     @staticmethod
