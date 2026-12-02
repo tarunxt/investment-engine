@@ -183,8 +183,15 @@ try {
   assert.equal(await childLink.evaluate(el => el === document.activeElement), true);
   await page.keyboard.press('Tab');
   assert.equal(await childClose.evaluate(el => el === document.activeElement), true);
+  for (const column of ['#', 'Event', 'Yes odds', 'No odds', 'Close time']) {
+    await page.keyboard.press('Tab');
+    const sortButton = child.getByRole('button', {name:column,exact:true});
+    assert.equal(await sortButton.evaluate(el => el === document.activeElement), true);
+  }
   await page.keyboard.press('Tab');
   assert.equal(await childLink.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await childClose.evaluate(el => el === document.activeElement), true);
   await page.keyboard.press('Escape');
   assert.equal(await page.getByRole('dialog', {name:'All scanned events',exact:true}).isVisible(), true, 'Escape must preserve parent dialog');
   await child.waitFor({state:'hidden'});
