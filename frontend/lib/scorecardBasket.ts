@@ -29,7 +29,12 @@ export function routeIndiaFinal<T extends BasketFinal>(final:T|null, holdings:re
     const route=held.length ? held[0].exchange+":"+held[0].tradingsymbol : canonical;
     for (const key of group.listings) rows.delete(key);
     const [exchange,symbol]=route.split(":");
+    const pricingMismatch=source.sizing_plan && (source.sizing_plan.price_listing
+      ? route !== source.sizing_plan.price_listing : route !== canonical);
     rows.set(route,{...source,listing:route,exchange,symbol,research_listing:canonical,verified_venues:group,
+      ...(pricingMismatch ? {
+        trade_eligible:false, suggested_units:null, sizing_reason:"Verified sizing price is for another broker venue",
+      } : {}),
       screeners:[...new Set(members.flatMap(row=>row.screeners ?? []))]});
   }
   return {...final,rows:[...rows.values()]};
@@ -78,9 +83,11 @@ export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFin
     if(!source)return [];
     const action=source.action ? parseActionLabel(source.action) : null;
     const units=source.suggested_units;
-    const price=source.price ?? Number(row.stock.representative["Price Per Unit"]);
+    const calculatedPlan=source.sizing_plan;
+    const price=calculatedPlan ? calculatedPlan.price : source.price ?? Number(row.stock.representative["Price Per Unit"]);
     const estimate={currentUnits:source.settled,currentInvestmentAmount:source.value,
-      units,amount:units!=null&&price!=null&&Number.isFinite(price)&&price>0?units*price:null};
+      units,amount:units == null ? null : calculatedPlan ? calculatedPlan.gross_amount
+        : price!=null&&Number.isFinite(price)&&price>0 ? units*price : null};
     return [{...row,formulaScore:source.signed,formulaAction:action,formulaEstimate:estimate,
       independentEligible:(source.trade_eligible ?? (source.sizing_reason == null || source.sizing_reason === "Subject to broker order checks" || source.sizing_reason === "Hold")) && source.status==="Complete" && source.signed!=null && source.settled!=null && source.action!=null,
       detail:{...row.detail,calculationPolicy:final.schema,calculatedScore:source.signed,detailedRationaleFinalScore:source.signed,

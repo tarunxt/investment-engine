@@ -19,7 +19,7 @@ import { captureWorkflowOwner, isCurrentWorkflowOwner } from "@/lib/workflowOwne
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { usCompanyNameForDisplay } from "@/lib/usSecurityIdentity";
 import { formatApiTimestamp } from "@/lib/datetime";
-import { isScorecardRunning } from "@/lib/rebalancePresentation";
+import { formatRebalanceMoney, isScorecardRunning } from "@/lib/rebalancePresentation";
 import { pairwiseIsActive, parsePairwiseBudget } from "@/lib/pairwisePresentation";
 
 const titles = {rebalance:"Rebalance", technical:"Technical", threats:"Threats", pairwise:"Pairwise",source:"Merge contenders",actionables:"Final Actionables"};
@@ -226,7 +226,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
         <button disabled={busy||Object.values(confirmation).some(v=>!v.trim())} className={button} onClick={()=>void perform(async()=>{
           if(!detail.manifest.unresolved.some(r=>r.symbol===confirmation.symbol))throw Error("Choose a symbol listed as unresolved.");
           const f=detail.manifest;
-          const next=await api.publish({sequence:f.sequence,request_key:crypto.randomUUID(),snapshot_id:f.snapshot_id,captured_at:f.snapshot_at,swing_job_ids:f.swing_job_ids,verified_listings:[...(f.verified_listings??[]),confirmation]});
+          const next=await api.publish({sequence:f.sequence,request_key:crypto.randomUUID(),snapshot_id:f.snapshot_id,captured_at:f.snapshot_at,swing_job_ids:f.swing_job_ids,verified_listings:[...(f.verified_listings??[]),confirmation],
+            ...(f.strategy ? {strategy:f.strategy} : {})});
           setId(next.id);onRevision(next.id);setVersion(v=>v+1);
         })}>Publish corrected revision</button></fieldset>}</>}
       <button className={button} disabled={busy} onClick={()=>void perform(async()=>{const outcomes=await Promise.allSettled(cards.map(c=>launch(c)));setVersion(n=>n+1);const failed=outcomes.flatMap((r,i)=>r.status==="rejected"?[titles[cards[i]]+" · "+String(r.reason)]:[]);if(failed.length)throw Error(failed.join("\n"));})}>Run all four scorecards</button></>}</section>}
@@ -264,7 +265,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
           onRetryCommentary={configuredTargets("technical").length ? async outputId=>{await launch("technical",outputId);setVersion(n=>n+1);} : undefined}/>:card==="threats"&&(broker==="india"||result.threat_version===2)?<ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={result.id} result={result} onRecover={async id=>{const next=await api.recover(id);selectedOutput.current=next.id;setResult(next);return next;}} onRetry={async id=>{selectedOutput.current=await launch("threats",id);setVersion(n=>n+1);}}/>:card!=="pairwise"&&card!=="rebalance"&&<Grid rows={resultRows}/>}
         {card==="rebalance" && <>
           {result.rebalance_audit || result.rebalance_version===2 ? <RebalanceStockScores key={result.id} result={result}
-            stocks={detail?.manifest.stocks} onRecover={async id=>{
+            stocks={detail?.manifest.stocks} onShadowRead={api.rebalanceShadow} onRecover={async id=>{
               const child=await api.recover(id);
               selectedOutput.current=child.id;setResult(child);setVersion(n=>n+1);
               return child;
@@ -310,12 +311,28 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {final&&<>{!followLatest && cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}
       {!!final.pending_cards?.length && <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>}
       <p>Final #{final.id} · Stage 2 #{final.revision_id} · {Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
+      {final.policy.rebalance_sizing_version && <p className="text-sm text-slate-600">Saved portfolio sizing policy v{final.policy.rebalance_sizing_version}</p>}
       {final.threats && <div className="space-y-1 rounded-lg border border-slate-200 p-3 text-sm">
         <p className="font-semibold">Threats evidence used by this final</p>
         <p>Assessment {final.threats.assessment_output_id == null ? "unavailable" : `#${final.threats.assessment_output_id}${final.threats.assessment_revision_id == null ? "" : ` · Stage 2 #${final.threats.assessment_revision_id}`}${final.threats.assessment_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.assessment_as_of)}` : ""}`}</p>
         <p>Scoring {final.threats.scoring_output_id == null ? "unavailable" : `from output #${final.threats.scoring_output_id} · ${final.threats.scoring_freshness}${final.threats.scoring_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.scoring_as_of)}` : ""}`}. Assigned weight {fmt(final.threats.assigned_weight)}% · available weight {fmt(final.threats.available_weight)}%.</p>
       </div>}
-      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason}))}/>
+      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason,
+        ...(r.sizing_plan && {"Planned amount":formatRebalanceMoney(r.sizing_plan.gross_amount,r.sizing_plan.currency),
+          "Sizing price":formatRebalanceMoney(r.sizing_plan.price,r.sizing_plan.currency),
+          "Sizing price as of":r.sizing_plan.price_as_of ? formatApiTimestamp(r.sizing_plan.price_as_of) : null,
+          "Sizing details":r.sizing_plan})}))}/>
+      {final.rebalance_sizing_shadow?.review_only && <details className="rounded-lg border border-slate-200 p-3 text-sm">
+        <summary className="cursor-pointer font-semibold">Portfolio sizing comparison v{final.rebalance_sizing_shadow.version} · Review only</summary>
+        <Grid rows={final.rebalance_sizing_shadow.rows.map(r=>{
+          const saved=final.rows.find(row=>row.listing===r.listing);
+          const plan=r.sizing_plan;
+          return {"Listing":r.listing,"Saved action":saved?.action,"Rule-based action":r.action,"Coverage":r.status,
+            "Saved units":saved?.suggested_units,"Rule-based units":r.suggested_units,
+            "Planned amount":plan ? formatRebalanceMoney(plan.gross_amount,plan.currency) : null,
+            "Sizing / eligibility":r.sizing_reason,"Sizing details":plan};
+        })}/>
+      </details>}
       <div className="flex gap-2">{cards.filter(c=>final.attempts[c]).map(c=><button className={button} key={c} onClick={()=>{selectedOutput.current=final.attempts[c]!;setStage(c);}}>{titles[c]} #{final.attempts[c]}</button>)}</div></>}
     </section>}
   </dialog>;

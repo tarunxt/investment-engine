@@ -20,7 +20,7 @@ from app.infrastructure.locks.redis_lock import RedisLock
 from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
-from . import board, custom, rebalance_progress, technical_attempt, technical_queue, us_technical
+from . import board, custom, rebalance_policy, rebalance_progress, technical_attempt, technical_queue, us_technical
 from .market_policy import compact_technical_legacy, shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_progress, pair_work, threat_coverage
 from .storage import Stage
@@ -28,7 +28,10 @@ from .prompts import build_prompt, batches, CARDS, single_job_card
 from .scoring import project
 from .technical_output import evidence_ids as technical_evidence_ids
 from app.domains.recommendation_audit.schemas import Formula
-from .final import DEFAULT_WEIGHTS, available_card_weights, calculate_final, compare_formula, policy
+from .final import (
+    DEFAULT_WEIGHTS, available_card_weights, calculate_final, compare_formula, compare_rebalance_sizing,
+    pin_rebalance_policy, policy,
+)
 from .investor_profiles import VERSION
 from .universe import digest, publish_manifest
 from .research import collect as collect_research
@@ -75,6 +78,7 @@ class Publication(Request):
     captured_at: datetime
     swing_job_ids: list[int] = Field(max_length=500)
     verified_listings: list[VerifiedListing] = Field(default_factory=list,max_length=1000)
+    strategy: Literal["og", "bfs"] | None = None
 
 
 class Start(Request):
@@ -88,6 +92,8 @@ class Start(Request):
     technical_mode: Literal["auto", "commentary"] | None = None
     pair_mode: Literal['full','balanced'] = 'full'
     estimated_budget_inr: float | None = Field(default=None,gt=0,le=100000,allow_inf_nan=False)
+    strategy: Literal["og", "bfs"] | None = None
+    rebalance_mode: Literal["shadow", "candidate"] | None = None
 
 
 class Finalize(Request):
@@ -303,6 +309,8 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
     previous=await storage.by_key(db, "revision", body.request_key, workflow_id=w.id)
     if previous:
         m=previous.manifest
+        if m.get("strategy") and body.strategy and m["strategy"] != body.strategy:
+            raise HTTPException(409, "Publication key already names a different strategy")
         if bool(m.get("workflow_screen_batch")) != body.workflow_screen_batch or m.get("workflow_swing_id") != body.workflow_swing_id or m.get("verified_listings",[]) != [v.model_dump() for v in body.verified_listings] or body.snapshot_id is not None and m["snapshot_id"]!=body.snapshot_id or m.get("requested_swing_jobs", m["swing_job_ids"])!=sorted(set(body.swing_job_ids)) or datetime.fromisoformat(m["snapshot_at"])!=body.captured_at:
             raise HTTPException(409,"Publication key already names different source inputs")
         return {"id":previous.id,"manifest":m,"digest":previous.digest}
@@ -317,6 +325,8 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         if portfolio == "india":
             from .rebalance_identity import merge_dual_venues
             m = await merge_dual_venues(m)
+    if body.strategy:
+        m = {**m, "strategy": body.strategy}
     record=await storage.append(db, w.id, "revision", body.request_key, {"digest": digest(m), "manifest": m})
     out={"id":record.id,"manifest":m,"digest":record.digest}
     await db.commit()
@@ -545,7 +555,8 @@ async def start_technical(portfolio, rev, body, db, user):
 
 async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=False,blocked_pairs=(),retry_counts=None):
     owner = user.id
-    if card in (await board.read_board(db, owner, portfolio)).get("removed", []):
+    current_board = await board.read_board(db, owner, portfolio)
+    if card in current_board.get("removed", []):
         raise HTTPException(409, "Add this scorecard to the strategy before starting a new attempt.")
     rev = await owned(db,owner,portfolio,"revision",revision_id,card=card)
     pair_v3 = card == "pairwise" and (portfolio == "india" or shared_us(card))
@@ -565,16 +576,26 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         if threat_workflow.enabled(portfolio):
             return await threat_workflow.admit(db, user, portfolio, rev, body)
     rebalance_v2 = card == "rebalance" and (portfolio == "india" or shared_us(card))
+    if body.rebalance_mode and not rebalance_v2:
+        raise HTTPException(422, "Rebalance mode applies only to the shared Rebalance scorecard.")
+    strategy = rev.manifest.get("strategy")
+    if rebalance_v2 and body.strategy and strategy and body.strategy != strategy:
+        raise HTTPException(409, "Rebalance must use this Stage 2 revision's strategy.")
     packet_key = "rebalance-preflight-v1" if rebalance_v2 else "pairwise-v3" if pair_v3 else "market-v2"
     shared = pair_v3 or rebalance_v2
     repair_fields={}
+    prior_rebalance_policy = None
     if rebalance_v2 and body.retry_attempt_id:
         from .rebalance_recovery import gaps
         original=await owned(db,owner,portfolio,"attempt",body.retry_attempt_id)
         if original.data.get("revision_id")!=rev.id or original.data.get("card")!=card or not original.result_json or (portfolio != "india" and original.result_json.get("rebalance_version")!=2):
             raise HTTPException(422,"Select a finished Rebalance output from this Stage 2 revision")
-        if original.data["settings"].get("targets") != [t.model_dump() for t in body.targets]:
+        original_settings = original.data["settings"]
+        prior_rebalance_policy = original_settings.get("rebalance_policy")
+        if original_settings.get("requested_targets", original_settings.get("targets")) != [t.model_dump() for t in body.targets]:
             raise HTTPException(422,"Use the original Rebalance model slots for repair")
+        if prior_rebalance_policy and prior_rebalance_policy.get("mode") == "candidate":
+            raise HTTPException(422, "This attempt already used bounded thesis repair. Refresh evidence or start a new Rebalance attempt.")
         repair_fields=gaps(original.result_json)
         if not repair_fields:
             raise HTTPException(422,"All applicable Rebalance factors and sizing fields are present")
@@ -671,11 +692,42 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             config["evidence_only"]=True
     existing=await storage.by_key(db,"attempt",identity,revision_id=rev.id)
     if existing:
-        if bool(existing.data["settings"].get("check_pair_order"))!=body.check_pair_order or existing.row.workflow_id!=w.id or any(existing.data["settings"].get(k, "full" if k=="pair_mode" else None)!=v for k,v in config.items() if k not in ("packet_id", "shared_scorecard")):
+        settings = existing.data["settings"]
+        checked = {**settings, "targets": settings.get("requested_targets", settings.get("targets"))}
+        if (bool(settings.get("check_pair_order")) != body.check_pair_order or existing.row.workflow_id != w.id
+                or settings.get("requested_rebalance_mode") != body.rebalance_mode
+                or any(checked.get(k, "full" if k=="pair_mode" else None) != v for k,v in config.items()
+                       if k not in ("packet_id", "shared_scorecard"))):
             raise HTTPException(409,"Attempt key already names different inputs")
         return {"id":existing.id,"run_id":existing.row.run_id}
+    roadmap = None
     if rebalance_v2:
         config["rebalance_protocol"] = 2
+        try:
+            if body.retry_attempt_id:
+                if body.rebalance_mode and body.rebalance_mode != (prior_rebalance_policy or {}).get("mode"):
+                    raise ValueError("Repair keeps the original Rebalance policy.")
+                roadmap = prior_rebalance_policy
+            else:
+                roadmap = await asyncio.to_thread(
+                    rebalance_policy.resolve, rev.manifest["market"], strategy, owner,
+                    requested=body.rebalance_mode, profile=current_board.get("investor_profile"),
+                )
+            if roadmap and roadmap["mode"] == "candidate":
+                if rebalance_policy.FLASH not in config["targets"]:
+                    if body.rebalance_mode == "candidate":
+                        raise ValueError("Select DeepSeek Flash for the validated Rebalance candidate.")
+                    roadmap = rebalance_policy.resolve(rev.manifest["market"], strategy, owner, requested="shadow",
+                                                       profile=current_board.get("investor_profile"))
+                else:
+                    config["requested_targets"] = config["targets"]
+                    config["targets"] = [dict(rebalance_policy.FLASH)]
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if roadmap:
+            config["rebalance_policy"] = roadmap
+        if body.rebalance_mode:
+            config["requested_rebalance_mode"] = body.rebalance_mode
     if pair_v3 and not managed and not body.evidence_only:
         active = await db.scalar(select(Stage.id).where(storage.of_kind("pair_work",rev.id),
             Stage.workflow_id==w.id,Stage.status.in_(("queued","processing")),
@@ -752,13 +804,15 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         if body.score_supported_factors:
             from .rebalance_readiness import supported_listings
             eligible.update(supported_listings(research))
+        if roadmap and roadmap["mode"] == "candidate":
+            eligible = {key for key, packet in research["packets"].items() if packet["allowed"].get("cruxx")}
         if repair_fields:
             repair_fields={k:v for k,v in repair_fields.items() if k in eligible}
             config["repair_fields"]=repair_fields
             if not repair_fields:
                 raise HTTPException(422,"No newly ready Rebalance fields. Check source recovery before scoring.")
             eligible=set(repair_fields)
-        assignments=[(sorted(eligible),[])] if eligible and (portfolio=="india" or not body.evidence_only) else []
+        assignments=[(sorted(eligible),[])] if eligible and not body.evidence_only else []
     if shared_threats and not body.retry_attempt_id:
         packet = await storage.by_key(db,"packet","threats-v3",revision_id=rev.id)
         if not packet:
@@ -843,17 +897,18 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     attempt=await storage.append(db,w.id,"attempt",identity,{"card":card,"settings":config},revision_id=rev.id)
     shared_metadata = {"shared_method_version": 1, "as_of": rev.manifest["as_of"]} if config.get("shared_scorecard") else {}
     async def save_rebalance_evidence(message=None):
-        from .rebalance_output import project as project_records
         from .rebalance_readiness import annotate
-        empty=project_records(rev.manifest,[])
+        empty=rebalance_progress.project_records(rev.manifest, [], research, roadmap)
         notices = list(research.get("notices", []))
         if message:
             notices.append(message)
             empty["unassessed_trace"] = {row["listing"]: [message] for row in empty["rows"]}
-        result=annotate({**empty,**shared_metadata,"id":attempt.id,"card":card,"revision_id":rev.id,"status":"unassessed",
-            "jobs":0,"completed":0,"scored":0,"source_hashes":{},"research_notices":notices},research, score_supported_factors=body.score_supported_factors)
+        scored = sum(row.get("score") is not None for row in empty["rows"])
+        status = "partial" if scored else "unassessed"
+        result=annotate({**empty,**shared_metadata,"id":attempt.id,"card":card,"revision_id":rev.id,"status":status,
+            "jobs":0,"completed":0,"scored":scored,"source_hashes":{},"research_notices":notices},research, score_supported_factors=body.score_supported_factors)
         attempt.row.summary_json={**attempt.data,"settings":{**config,"assignments":[]},"result":result,"data_recovery":True}
-        attempt.row.status="unassessed"
+        attempt.row.status=status
         await db.commit()
         return {"id":attempt.id,"run_id":None}
     if rebalance_v2 and not assignments:
@@ -890,7 +945,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         "scorecard_batch": {
             "kind": "equity_scorecard_batch_v1", "card": card, "listings": keys,
             "absent_contenders": sorted(absent.intersection(keys)),
-            **({"rebalance_v2":rev.id,"repair_fields":repair_fields} if rebalance_v2 else {}),
+            **({"rebalance_v2":rev.id,"repair_fields":repair_fields,**rebalance_policy.batch_options(roadmap)} if rebalance_v2 else {}),
             **(pair_batch_context(keys, pairs, research, rev.manifest["as_of"])
                if card=="pairwise" and pairs and research.get("version")==2 else {}),
         },
@@ -906,7 +961,7 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
     redis=_get_redis()
     try:
         result=await CreateRunUseCase(db,RedisLock(redis)).execute(CreateRunCommand(
-            prompt=prompts[0],batch_prompts=prompts,scorecard_batches=batch_contexts,scorecard_attempt_id=attempt.id,targets=[RunModelTarget(**t.model_dump()) for t in body.targets],
+            prompt=prompts[0],batch_prompts=prompts,scorecard_batches=batch_contexts,scorecard_attempt_id=attempt.id,targets=[RunModelTarget(**t) for t in config["targets"]],
             stagger_gemini=not (portfolio == "india" and card == "rebalance"),
             user_id=UserId(user.id),allow_parallel=True,auto_rebalance_portfolio=portfolio,auto_rebalance_sequence=w.sequence,
             auto_rebalance_label=f"{w.label} ({card.title()} Scan)"))
@@ -1012,6 +1067,48 @@ async def observations(db, attempt, uid, portfolio):
         evidence.extend((job,settings.get("vote_slot", i%count),*assignments[i//count],
                          {**research,"order_check":True} if research and i//count>=settings.get("primary_batches",len(assignments)) else research) for i,job in enumerate(jobs))
     return evidence
+
+
+@router.get("/{portfolio}/attempts/{attempt_id}/rebalance-shadow")
+async def rebalance_shadow(portfolio: Portfolio, attempt_id: int, db: AsyncSession = Depends(get_async_db),
+                           user: User = Depends(get_current_user)):
+    """Compare a saved Rebalance output with the rule engine using its frozen inputs."""
+    from .rebalance_audit import replay
+
+    attempt = await owned(db, user.id, portfolio, "attempt", attempt_id, card="rebalance")
+    saved = attempt.result_json or {}
+    settings = attempt.data.get("settings", {})
+    if saved.get("rebalance_version") != 2 or not saved.get("rows"):
+        raise HTTPException(409, "Select a saved shared Rebalance output to preview the rules.")
+    if (settings.get("rebalance_policy") or {}).get("mode") == "candidate":
+        raise HTTPException(409, "Select the incumbent output to preview a comparison.")
+    if settings.get("parent") or attempt.data.get("recovered_from") or saved.get("recovered_from"):
+        raise HTTPException(409, "Select the original Rebalance output for a same-evidence review.")
+    revision_id = attempt.data["revision_id"]
+    revision = await owned(db, user.id, portfolio, "revision", revision_id, card="rebalance")
+    packet_id = settings.get("packet_id")
+    packet = await storage.lookup(db, user.id, portfolio, "packet", packet_id) if packet_id else None
+    research = packet.data.get("research") if packet and packet.data["revision_id"] == revision_id else None
+    if not research or research.get("version") != 4:
+        raise HTTPException(409, "The saved dated evidence packet is unavailable for this output.")
+    jobs = await observations(db, attempt, user.id, portfolio) if attempt.row.run_id else []
+    roadmap = {
+        **(settings.get("rebalance_policy") or {}),
+        "version": rebalance_policy.VERSION,
+        "mode": "shadow",
+        "market": revision.manifest["market"],
+        **({"strategy": revision.manifest["strategy"]} if revision.manifest.get("strategy") else {}),
+    }
+    computed = rebalance_progress.project_records(revision.manifest, jobs, research, roadmap)
+    shadows = {row["listing"]: row["rubric_shadow"] for row in computed["rows"] if "rubric_shadow" in row}
+    rows = [{**row, "rubric_shadow": shadows[row["listing"]]} if row["listing"] in shadows else row
+            for row in saved["rows"]]
+    return replay({
+        **saved, "rows": rows, "rebalance_policy": roadmap,
+        **({name: computed[name] for name in ("rubric_shadow_version", "rubric_version", "rubric_weights", "rubric_summary") if name in computed}),
+        "shadow_receipt": {"attempt_id": attempt_id, "revision_id": revision_id,
+                           "evidence_hash": digest(research["packets"]), "paid_requests": 0},
+    })
 
 
 @router.get("/{portfolio}/attempts/{attempt_id}")
@@ -1474,10 +1571,12 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     run_ids={card:doc.row.run_id for card,doc in selected.items()}
     if not outputs:
         raise HTTPException(422,"Select at least one saved output")
+    cfg = pin_rebalance_policy(cfg, outputs)
     pending = sorted(pending)
     rows=calculate_final(rev.manifest,outputs,cfg)
     if body.compare_with is not None:
         return {"comparison":compare_formula(rows,outputs,body.compare_with)}
+    sizing_shadow = compare_rebalance_sizing(rev.manifest, outputs, cfg)
     from .threat_lineage import final_threats
     threats = await final_threats(
         db, w.id, rev, rows, cfg, selected.get("threats"),
@@ -1485,6 +1584,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
                           else cfg["weights"]).get("threats", 0),
     )
     key=digest([rev.digest,attempts,cfg])
+    if sizing_shadow:
+        key = digest([key, "rebalance_sizing_shadow", sizing_shadow])
     if threats:
         key = digest([key, threats])
     if pending:
@@ -1501,7 +1602,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     if not item:
         result={"schema":"independent-scorecards-v1","portfolio":portfolio,"sequence":w.sequence,"revision_id":rev.id,
                 "manifest_hash":rev.digest,"attempts":attempts,"source_runs":run_ids,"policy":cfg,
-                "rows":rows, **({"threats":threats} if threats else {})}
+                "rows":rows, **({"threats":threats} if threats else {}),
+                **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {})}
         if cfg.get("redistribute_unavailable"):
             result.update(pending_cards=pending, available_weights=available_card_weights(cfg, outputs))
             if waiting_pairwise:

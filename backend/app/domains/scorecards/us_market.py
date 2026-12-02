@@ -26,6 +26,7 @@ ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError,
 FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
 OHLCV = ("open", "high", "low", "close", "volume")
 BOTTOM_PRICE_CACHE_TTL = 7 * 24 * 60 * 60
+SHARED_SHORT_PRICE_SESSIONS = 21  # Bottom Fishing's 20 sessions and its reference close.
 
 
 async def source_results(tasks, timeout):
@@ -299,11 +300,25 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
     keys = sorted(set(listings))
     prior = (previous or {}).get("listings", {})
     identities = {**(bottom_identities or {}), **(identities or {})}
-    cache_keys = bottom_price_cache_keys({
+    shared_identities = {
         key: identity for key, identity in (bottom_identities or {}).items()
         if key in keys and identities.get(key) == identity
-    }, schedule)
-    cached = await read_bottom_prices(cache_keys, schedule, cutoff)
+    }
+    cache_keys = bottom_price_cache_keys(shared_identities, schedule)
+    short_schedule = (dict(list(schedule.items())[-SHARED_SHORT_PRICE_SESSIONS:])
+                      if len(schedule) > SHARED_SHORT_PRICE_SESSIONS else {})
+    short_keys = bottom_price_cache_keys(shared_identities, short_schedule)
+    cached, cached_short = await asyncio.gather(read_bottom_prices(cache_keys, schedule, cutoff),
+                                               read_bottom_prices(short_keys, short_schedule, cutoff))
+    archived = {}
+    for key in keys:
+        prior_rows = prior.get(key, [])
+        rows = list(cached_short.get(key, {}).values())
+        if isinstance(prior_rows, (list, tuple)):
+            rows.extend(prior_rows)
+        validated = archived_history(rows, key, schedule, identities.get(key))
+        if len({(row.get("basis"), row.get("feed")) for row in validated.values()}) <= 1:
+            archived[key] = validated
     fetched = {}
     async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
         gate = asyncio.Semaphore(8)
@@ -312,28 +327,25 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             if key in cached:
                 return cached[key]
             identity = identities.get(key)
-            archived = archived_history(prior.get(key, []), key, schedule, identity)
-            if len({(row.get("basis"), row.get("feed")) for row in archived.values()}) > 1:
-                archived = {}
-            if len(archived) == len(schedule):
-                return archived
+            saved = archived.get(key, {})
+            if len(saved) == len(schedule):
+                return saved
             async with gate:
                 fresh = captured_history(await history(client, key, cutoff, schedule), identity)
-            if key in cache_keys and len(fresh) == len(schedule):
+            if key in cache_keys and fresh:
                 fetched[key] = fresh
             # Fill gaps only if the provider and archived prices agree on their overlapping basis.
-            overlap = archived.keys() & fresh.keys()
-            if overlap and all(all(archived[day].get(f) == fresh[day].get(f) for f in (*OHLCV, "basis", "feed"))
+            overlap = saved.keys() & fresh.keys()
+            if overlap and all(all(saved[day].get(f) == fresh[day].get(f) for f in (*OHLCV, "basis", "feed"))
                                for day in overlap):
-                return {**fresh, **archived}
+                return {**fresh, **saved}
             last = next(reversed(schedule), None)
-            return max((archived, fresh), key=lambda rows: (last in rows, len(rows)))
+            return max((saved, fresh), key=lambda rows: (last in rows, len(rows)))
 
         tasks = {key: asyncio.create_task(load(key)) for key in keys}
         available = await source_results(tasks, timeout=38)
         observed = {
-            key: available[key] if key in available else archived_history(
-                prior.get(key, []), key, schedule, identities.get(key))
+            key: available[key] if key in available else archived.get(key, {})
             for key in keys
         }
         pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
@@ -358,7 +370,10 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                 earlier = observed[key]
                 if (latest in rows, len(rows)) > (latest in earlier, len(earlier)):
                     observed[key] = rows
-    await save_bottom_prices(cache_keys, schedule, fetched, cutoff)
+    short = {key: {day: rows[day] for day in short_schedule if day in rows}
+             for key, rows in fetched.items() if key in short_keys}
+    await asyncio.gather(save_bottom_prices(cache_keys, schedule, fetched, cutoff),
+                         save_bottom_prices(short_keys, short_schedule, short, cutoff))
     return schedule, observed
 
 

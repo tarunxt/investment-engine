@@ -1,7 +1,9 @@
 from statistics import mean
 from math import isclose
 from . import investor_profiles as profiles
+from . import rebalance_sizing
 from .prompts import CARDS, CATEGORIES
+from .rebalance_rules import FACTOR_WEIGHTS, RULES_VERSION
 from .scoring import ACTION_SCORES, R_WEIGHTS, T_WEIGHTS, favorable, weighted, number
 
 DEFAULT_WEIGHTS = dict(zip(CARDS, [98*17/22,98*5/22,1,1]))
@@ -18,6 +20,16 @@ def policy(weights, factors, actions=None, *, custom_cards=()):
     if set(actions)!=set(ACTION_SCORES) or any(number(v,-3,3) is None for v in actions.values()):
         raise ValueError("Invalid consensus action mapping")
     return {"weights":weights,"factors":factors,"actions":actions}
+
+
+def pin_rebalance_policy(config, outputs):
+    output = outputs.get("rebalance", {})
+    if ((output.get("rebalance_policy") or {}).get("mode") == "candidate"
+            and output.get("rubric_version") == RULES_VERSION):
+        return {**config, "rebalance_rubric_version": RULES_VERSION,
+                "rebalance_rubric_weights": output.get("rubric_weights", dict(FACTOR_WEIGHTS)),
+                "rebalance_sizing_version": rebalance_sizing.VERSION}
+    return config
 
 
 def technical_uses_legacy(row, output):
@@ -57,7 +69,14 @@ def score_listing(key, market, tables, attempts, config):
         status=data.get("coverage","Unassessed")
         terms=dict(data.get("terms",{}))
         factors=config["factors"].get(card)
-        if card=="rebalance" and data.get("action"):
+        frozen_rubric = card == "rebalance" and config.get("rebalance_rubric_version") == RULES_VERSION
+        if frozen_rubric:
+            # The candidate has a full-denominator, neutral-adjusted score. Its
+            # versioned factors supersede the legacy action vote and multipliers.
+            factors = None
+            if data.get("rubric_version") != RULES_VERSION:
+                score, status = None, "Unassessed"
+        elif card=="rebalance" and data.get("action"):
             terms["action"]=favorable(config["actions"][data["action"]])
             factors=factors or R_WEIGHTS
         if card == "technical" and data:
@@ -84,7 +103,10 @@ def score_listing(key, market, tables, attempts, config):
     profile_details = {}
     if config.get("formula_version") == profiles.VERSION:
         data = {k: tables.get(k, {}).get(key, {}) for k in scores}
-        final, available, details = profiles.adjusted_score(config["weights"], scores, coverage, data, config["factors"], redistribute_missing=shared_us_output)
+        final, available, details = profiles.adjusted_score(
+            config["weights"], scores, coverage, data, config["factors"], redistribute_missing=shared_us_output,
+            rebalance_rubric=config.get("rebalance_rubric_version"),
+        )
         contributions = {k: d["points"] if d["effective"] else None for k, d in details.items()}
         complete = all(config["weights"].get(k, 0) > 0 and coverage.get(k) == "Complete"
                        and (k != "rebalance" or data[k].get("coverage") == "Complete") and details[k]["evidence"] == 1 for k in profiles.CORE)
@@ -117,6 +139,7 @@ def calculate_final(manifest, attempts, config):
     if config.get("redistribute_unavailable"):
         config = {**config, "weights": available_card_weights(config, attempts)}
     tables={card:{r["listing"]:r for r in output["rows"]} for card,output in attempts.items()}
+    deterministic_sizes = config.get("rebalance_sizing_version") == rebalance_sizing.VERSION
     rows=[]
     for stock in manifest["stocks"]:
         key=stock["listing"]
@@ -124,10 +147,13 @@ def calculate_final(manifest, attempts, config):
         final = scored["final"]
         signed=6*final/100-3 if final is not None else None
         position=stock["settled"]
-        action=None if signed is None or position is None else ("Add more" if stock["units"] else "Buy New") if signed>=1 else "Hold" if signed>=-1 else "Trim" if signed>=-2 else "Sell All"
+        position_known = position is not None and (not deterministic_sizes or stock.get("units") is not None)
+        action=None if signed is None or not position_known else ("Add more" if stock["units"] else "Buy New") if signed>=1 else "Hold" if signed>=-1 else "Trim" if signed>=-2 else "Sell All"
         rebal=tables.get("rebalance",{}).get(key,{})
-        buys=[n for r in rebal.get("sizing_rows",rebal.get("raw_rows",[])) if (n:=number(r.get("Units Change"),0,1e15)) is not None and n>0]
-        units=position if action=="Sell All" else position/2 if action=="Trim" else mean(buys) if action in ("Add more","Buy New") and buys else 0 if action=="Hold" else None
+        buys=[] if deterministic_sizes else [n for r in rebal.get("sizing_rows",rebal.get("raw_rows",[])) if (n:=number(r.get("Units Change"),0,1e15)) is not None and n>0]
+        units=0 if action == "Hold" else None
+        if not deterministic_sizes:
+            units=position if action=="Sell All" else position/2 if action=="Trim" else mean(buys) if action in ("Add more","Buy New") and buys else units
         tech=tables.get("technical",{}).get(key,{})
         using_candidate=attempts.get("technical",{}).get("stage4_method")=="v3" and config["weights"]["technical"]>0
         alias=tech.get("technical_v3",{}).get("canonical_listing")
@@ -135,11 +161,11 @@ def calculate_final(manifest, attempts, config):
         constrained=using_candidate and (duplicate or tech.get("coverage")!="Complete" or bool(tech.get("technical_v3",{}).get("flags")))
         if constrained:
             action=units=None
-        sizing_blocked = attempts.get("rebalance",{}).get("rebalance_version")==2 and action in ("Buy New","Add more") and not buys
-        eligibility = (f"Technical alias already represented by {alias}" if duplicate else "Technical evidence incomplete or execution constrained" if constrained else "Incomplete positive-weight scores" if not complete else "Position unavailable" if position is None
+        sizing_blocked = not deterministic_sizes and attempts.get("rebalance",{}).get("rebalance_version")==2 and action in ("Buy New","Add more") and not buys
+        eligibility = (f"Technical alias already represented by {alias}" if duplicate else "Technical evidence incomplete or execution constrained" if constrained else "Incomplete positive-weight scores" if not complete else "Position unavailable" if not position_known
                        else "No position to sell" if action in ("Trim","Sell All") and position == 0
-                       else "Rebalance buy sizing unavailable" if sizing_blocked else "Hold" if action == "Hold" else "Suggested quantity unavailable" if units is None or units<=0
-                       else "Subject to broker order checks")
+                       else "Rebalance buy sizing unavailable" if sizing_blocked else "Hold" if action == "Hold" else "Suggested quantity unavailable" if not deterministic_sizes and (units is None or units<=0)
+                       else rebalance_sizing.ORDER_CHECKS)
         if "score_details" in scored:
             sources = {s.split(":", 1)[0] for s in stock.get("screener_runs", [])}
             is_us = manifest.get("market") == "us"
@@ -156,10 +182,12 @@ def calculate_final(manifest, attempts, config):
                 action = units = None
             if not complete and eligibility == "Incomplete positive-weight scores":
                 eligibility = "Incomplete core scorecard evidence"
-        rows.append({**stock, **scored,"trade_eligible":eligibility=="Subject to broker order checks",
+        rows.append({**stock, **scored,"trade_eligible":eligibility==rebalance_sizing.ORDER_CHECKS,
                      **({"technical_method":attempts["technical"].get("stage4_method","legacy"),"technical_range":tech["technical_v3"].get("range")} if tech.get("technical_v3") else {}),
                      "signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})
     rows.sort(key=lambda r:(r["status"]!="Complete", r["final"] is None, -(r["final"] or 0), r["listing"]))
+    if deterministic_sizes:
+        rebalance_sizing.apply_sizing(manifest, rows, tables)
     ranks={}
     for row in rows:
         status=row["status"]
@@ -167,6 +195,22 @@ def calculate_final(manifest, attempts, config):
         row["rank"]=ranks[status] if row["final"] is not None else None
     return rows
 
+
+def compare_rebalance_sizing(manifest, outputs, config):
+    """Project review-only quantities from recorded shadow rows and the same inputs."""
+    rebal = outputs.get("rebalance", {})
+    if rebal.get("rubric_shadow_version") != RULES_VERSION or not config["weights"].get("rebalance"):
+        return None
+    projected = [{"listing": row["listing"], **row["rubric_shadow"]}
+                 for row in rebal["rows"] if row.get("rubric_shadow")]
+    if len(projected) != len(rebal["rows"]) or not projected:
+        return None
+    shadow = {**outputs, "rebalance": {**rebal, "rows": projected, "rubric_version": RULES_VERSION,
+                                      "rebalance_policy": {"mode": "candidate"}}}
+    rows = calculate_final(manifest, shadow, pin_rebalance_policy(config, shadow))
+    return {"review_only": True, "version": rebalance_sizing.VERSION,
+            "rows": [{key: row[key] for key in ("listing", "final", "status", "action", "suggested_units",
+                                               "sizing_reason", "sizing_plan")} for row in rows]}
 
 
 def compare_formula(rows, outputs, previous):

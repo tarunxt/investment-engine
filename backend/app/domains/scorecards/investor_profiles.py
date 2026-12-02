@@ -1,5 +1,6 @@
 """OGS investor presets and evidence-adjusted listing scores."""
 from .scoring import R_WEIGHTS
+from .rebalance_rules import RULES_VERSION
 
 VERSION = "coverage-adjusted-v1"
 CORE = ("rebalance", "technical", "threats")
@@ -58,7 +59,7 @@ def pair_evidence(row):
     return 100 * (wins + ties / 2 + 2) / (judged + 4), judged / scheduled, detail
 
 
-def assess(card, score, row, status, factors):
+def assess(card, score, row, status, factors, rebalance_rubric=None):
     reason = row.get("output", {}).get("Reason") if card == "bottom" else None
     if card == "pairwise" and score is not None:
         return pair_evidence(row)
@@ -66,6 +67,14 @@ def assess(card, score, row, status, factors):
         return None, 0, reason or "Evidence missing"
     if status == "Complete":
         return score, 1, reason or "Complete"
+    if card == "rebalance" and rebalance_rubric == RULES_VERSION and row.get("rubric_version") == RULES_VERSION:
+        observed, expected = row.get("available_weight"), row.get("expected_weight")
+        if type(observed) is int and type(expected) is int and 0 < observed <= expected:
+            fraction = observed / expected
+            # Report effective evidence weight while keeping the contribution equal
+            # to the rubric's single neutral adjustment.
+            return max(0, min(100, 50 + (score - 50) / fraction)), fraction, "Dated rubric factor evidence"
+        return score, 0, "Usable rubric factor weight unavailable"
     if card == "technical" and status == "Provisional":
         factors_v3 = row.get("technical_v3", {}).get("factors", {})
         observed = [f for f in factors_v3.values() if f.get("value") is not None and f.get("weight", 0) > 0]
@@ -83,7 +92,7 @@ def assess(card, score, row, status, factors):
     return score, 0, "Usable evidence fraction unavailable"
 
 
-def adjusted_score(weights, scores, coverage, data, factors, *, redistribute_missing=False):
+def adjusted_score(weights, scores, coverage, data, factors, *, redistribute_missing=False, rebalance_rubric=None):
     assigned = dict(weights)
     core_weight = sum(weights.get(k, 0) for k in CORE)
     no_setup = data.get("bottom", {}).get("setup_state") == "no_setup" and scores.get("bottom") is None
@@ -98,7 +107,7 @@ def adjusted_score(weights, scores, coverage, data, factors, *, redistribute_mis
             assigned = {k: (weight * 100 / total if k in usable else 0) for k, weight in assigned.items()}
     details = {}
     for k, weight in assigned.items():
-        used, fraction, reason = assess(k, scores[k], data[k], coverage[k], factors)
+        used, fraction, reason = assess(k, scores[k], data[k], coverage[k], factors, rebalance_rubric)
         if k == "bottom" and no_setup:
             reason = "Not applicable · no reversal setup"
         effective = weight * fraction
