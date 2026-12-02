@@ -116,6 +116,7 @@ def test_basket_replay_keeps_published_grade_immutable_and_reports_eligibility_d
     saved["rows"][0]["action"] = "Hold"
     stale = technical_shadow_replay.compare_basket(saved, manifest, outputs, research)
     assert stale["status"] == "Published baseline could not be reproduced"
+    assert stale["baseline_difference"]["field"] == "action"
     assert "action_changed" not in stale
 
 
@@ -125,6 +126,7 @@ def test_basket_tracks_coverage_losses_only_when_original_evidence_is_available(
     research["listings"]["NSE:HELD"].pop()
     full = technical_shadow_replay.compare_basket(saved, manifest, outputs, research)
     assert (full["status"], full["shadow_scored"], full["lost_eligibility"]) == ("Compared", 0, 1)
+    assert full["comparison_kind"] == "Coverage loss only"
     research["technical"]["NSE:HELD"]["input_hash"] = "different"
     incomplete = technical_shadow_replay.compare_basket(saved, manifest, outputs, research)
     assert incomplete["status"] == "Original evidence incomplete for full basket comparison"
@@ -158,5 +160,7 @@ async def test_shadow_report_is_owner_scoped_and_uses_original_packet(audit_db):
         report = await technical_shadow_replay.report(db, 7)
         assert report["status"] == "Shadow only"
         assert report["compared_baskets"] == 1
+        assert report["grade_comparisons"] == 1
+        assert report["coverage_only_comparisons"] == 0
         assert [row["final_id"] for row in report["baskets"]] == [latest.id]
         assert report["baskets"][0]["prospective_scored"] == 1

@@ -21,23 +21,23 @@ def _score(value):
     return value if type(value) in (int, float) and 0 <= value <= 100 else None
 
 
-def _matches(saved, replayed):
+def baseline_difference(saved, replayed):
     if len(saved) != len(replayed):
-        return False
+        return {"reason": "Row count differs", "saved_rows": len(saved), "replayed_rows": len(replayed)}
     for original, current in zip(saved, replayed):
         if original.get("listing") != current["listing"]:
-            return False
+            return {"reason": "Listing order differs", "saved_listing": original.get("listing"), "replayed_listing": current["listing"]}
         for field in FINAL_FIELDS:
             if field not in original:
-                return False
+                return {"reason": "Field absent from historical baseline", "listing": current["listing"], "field": field}
             left, right = original[field], current[field]
             if left == right:
                 continue
             if field not in ("final", "suggested_units") or not all(
                 type(value) in (int, float) for value in (left, right)
             ) or not isclose(left, right, rel_tol=0, abs_tol=1e-9):
-                return False
-    return True
+                return {"reason": "Saved value differs", "listing": current["listing"], "field": field, "saved": left, "replayed": right}
+    return None
 
 
 def _shadow(research, row):
@@ -83,8 +83,9 @@ def compare_basket(saved, manifest, outputs, research):
         return {**comparison, "status": "Original evidence incomplete for full basket comparison"}
     try:
         old = calculate_final(manifest, outputs, policy)
-        if not _matches(saved.get("rows", []), old):
-            return {**comparison, "status": "Published baseline could not be reproduced"}
+        difference = baseline_difference(saved.get("rows", []), old)
+        if difference:
+            return {**comparison, "status": "Published baseline could not be reproduced", "baseline_difference": difference}
         changed = {**tech, "rows": [{**row, "legacy_score": scores.get(row["listing"])} for row in tech["rows"]]}
         alternative = calculate_final(manifest, {**outputs, "technical": changed}, policy)
     except (KeyError, TypeError, ValueError, ArithmeticError):
@@ -92,7 +93,8 @@ def compare_basket(saved, manifest, outputs, research):
 
     before = {row["listing"]: row for row in old}
     pairs = [(before[row["listing"]], row) for row in alternative]
-    return {**comparison, "status": "Compared", "action_changed": sum(a["action"] != b["action"] for a, b in pairs),
+    return {**comparison, "status": "Compared", "comparison_kind": "Grades and coverage" if comparison["paired"] else "Coverage loss only",
+            "action_changed": sum(a["action"] != b["action"] for a, b in pairs),
             "previously_eligible": sum(a["trade_eligible"] for a, _ in pairs),
             "shadow_eligible": sum(b["trade_eligible"] for _, b in pairs),
             "became_eligible": sum(not a["trade_eligible"] and b["trade_eligible"] for a, b in pairs),
@@ -121,7 +123,9 @@ def _replay(finals, documents):
         results.append({**audit, "decision_at": revision.manifest.get("as_of"),
                         **compare_basket(saved, revision.manifest, outputs, research)})
     return {"status": "Shadow only", "version": VERSION, "limit": LIMIT, "baskets": results,
-            "compared_baskets": sum(result["status"] == "Compared" for result in results)}
+            "compared_baskets": sum(result["status"] == "Compared" for result in results),
+            "grade_comparisons": sum(result.get("paired", 0) > 0 and result["status"] == "Compared" for result in results),
+            "coverage_only_comparisons": sum(result.get("comparison_kind") == "Coverage loss only" for result in results)}
 
 
 async def _read(db, owner, ids, kinds):

@@ -609,7 +609,7 @@ function Evidence({
               </article>
             ))}
           </details>}
-          {card==="technical"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={market==="zerodha"?api.technicalExecutions:undefined} shadow={market==="zerodha"?api.technicalLegacyShadow:undefined}/>}
+          {card==="technical"&&<TechnicalValidation key={sequence} read={api.technicalValidation} metrics={api.technicalMetrics} executions={market==="zerodha"?api.technicalExecutions:undefined} shadow={market==="zerodha"?api.technicalLegacyShadow:undefined}/>}
           {card==="technical"&&output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
         </section>
       )}
