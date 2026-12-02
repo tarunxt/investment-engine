@@ -75,7 +75,23 @@ async def filings(client, symbol, cutoff):
     return docs
 
 
+def daily_bars_before(records, cutoff):
+    by_day = {}
+    for record in records:
+        stamp = record.get("as_of")
+        if record.get("kind") != "daily_bar" or not isinstance(stamp, str):
+            continue
+        try:
+            observed_at = datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if observed_at.utcoffset() is not None and observed_at <= cutoff:
+            by_day[stamp[:10]] = record
+    return by_day
+
+
 def build(stocks, history, news, long_history, reports, as_of, diagnostics=None):
+    cutoff = datetime.fromisoformat(as_of)
     packets = {}
     issuer_reports = defaultdict(list)
     for stock in stocks:
@@ -93,11 +109,11 @@ def build(stocks, history, news, long_history, reports, as_of, diagnostics=None)
         calendar = history.get("calendars",{}).get(stock["exchange"],{})
         last_session = max(calendar, default=None)
         base = history.get("listings",{}).get(key,[]) or news.get("listings",{}).get(key,[])
+        candidates = [daily_bars_before(series, cutoff) for series in (base, long_history.get(key, []))]
         for factor, count in HORIZONS.items():
             day_counts[factor] = 0
             reasons[factor] = "No verified venue calendar" if not calendar else f"Fewer than {count} sessions"
-            for candidate in (base, long_history.get(key,[])):
-                by_day = {r["as_of"][:10]:r for r in candidate if r.get("kind")=="daily_bar" and datetime.fromisoformat(r["as_of"])<=datetime.fromisoformat(as_of)}
+            for by_day in candidates:
                 days = sorted(by_day)[-count:]
                 day_counts[factor]=max(day_counts[factor],len(days))
                 if len(days) == count and days[-1] != last_session:
