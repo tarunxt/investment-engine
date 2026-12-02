@@ -52,10 +52,10 @@ export function RebalanceStockScores({result:original,stocks,onRecover,onShadowR
     !result.recovered_from && !result.repaired_from && !result.evidence_only && !isScorecardRunning(result.status);
   const recoveredPreview = result.evidence_only && result.source_recovered_shadow;
   const preview = originalSaved || recoveredPreview
-    ? <RebalanceShadowPreview key={result.id} result={result} read={originalSaved ? onShadowRead : undefined}/>
+    ? <RebalanceShadowPreview key={"rules-"+result.id} result={result} read={originalSaved ? onShadowRead : undefined}/>
     : null;
   const trial = observation && originalSaved && ["completed", "partial", "unassessed"].includes(result.status)
-    ? <RebalanceObservationPanel key={result.id} baselineId={result.id} {...observation}/>
+    ? <RebalanceObservationPanel key={"trial-"+result.id} baselineId={result.id} {...observation}/>
     : null;
   if (!audit) return <>{preview}{trial}<RebalanceOutputTables result={result} stocks={stocks}/></>;
   const savedTotalWeight=Object.values(audit.weights).reduce((a,b)=>a+b,0);
