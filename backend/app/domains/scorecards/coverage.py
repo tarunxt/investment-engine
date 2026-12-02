@@ -121,7 +121,7 @@ async def available(db, owner, portfolio, sequence, *, technical_only=False):
     count = func.jsonb_array_length(jsonb_array(stocks)) if postgres else func.json_array_length(stocks)
     listing_count = await db.scalar(select(count).select_from(Stage).join(Workflow).where(
         Stage.id == rev, storage.of_kind("revision"), Workflow.user_id == owner, Workflow.portfolio == portfolio))
-    if postgres:
+    if postgres and not technical_only:
         # Aggregate historical JSON on the server. The dashboard never needs raw responses.
         rows_array = jsonb_array(rows_expr)
         arr=func.jsonb_array_elements(rows_array).table_valued("value").alias("stock")
@@ -157,9 +157,9 @@ async def available(db, owner, portfolio, sequence, *, technical_only=False):
     cards = {}
     ranks={}
     for output,run,card,version,pair_counts,technical_counts,bullish,status,threat_diagnostics,threat_counts,jobs,stage4_method,*info in items:
-        if not info[0] or (not postgres and not isinstance(info[0], list)):
+        if not info[0] or ((not postgres or technical_only) and not isinstance(info[0], list)):
             continue
-        if postgres:
+        if postgres and not technical_only:
             n,scored,judgments,returned,complete,stage4_scored=info
             got,total=(scored or 0,n) if card in ("technical","threats") else ((judgments or 0)//2,n*(n-1)//2)
         else:
