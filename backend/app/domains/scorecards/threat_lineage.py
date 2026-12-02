@@ -66,10 +66,11 @@ def actual_cutoff(result, manifest):
     return received or (expected if cutoff(expected) else None)
 
 
-def final_source(attempt, revision, workflow_id):
-    """Validate a live Stage 4 input even when the caller omits progressive mode."""
+def final_source(attempt, revision, workflow_id=None):
+    """Validate a Stage 4 input against the exact revision and optional workflow."""
     result = attempt.result_json
-    if (not result or attempt.row.workflow_id != workflow_id or attempt.data["revision_id"] != revision.id
+    if (not result or (workflow_id is not None and attempt.row.workflow_id != workflow_id)
+            or attempt.data["revision_id"] != revision.id
             or result.get("revision_id", revision.id) != revision.id):
         return False
     if not (revision.manifest.get("as_of") or result.get("as_of") or result.get("assessment_version")):

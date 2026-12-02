@@ -231,3 +231,38 @@ async def test_stage4_shadow_and_consumption_rollback_preserve_old_final(audit_d
         await db.flush()
         with pytest.raises(HTTPException, match="frozen cutoff"):
             await router.finalize(portfolio, revision.id, request, db, owner)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("portfolio", "listing"), [("india", "NSE:A"), ("indmoney_us", "NASDAQ:A")])
+async def test_manual_final_accepts_same_revision_threats_from_other_workflow(audit_db, portfolio, listing):
+    from fastapi import HTTPException
+
+    async with audit_db.sessions() as db:
+        workflow = await db.get(storage.Workflow, 7001)
+        workflow.portfolio = portfolio
+        other = storage.Workflow(user_id=workflow.user_id, portfolio=portfolio, sequence=43, label="Later rerun")
+        db.add(other)
+        revision = await storage.append(db, workflow.id, "revision", "pinned", {"digest": "pinned", "manifest": {
+            "market": "india" if portfolio == "india" else "us", "as_of": CURRENT,
+            "stocks": [{"listing": listing, "units": 0, "settled": 0}],
+        }})
+        result = await save(db, other.id, revision, "other-threats", "threats", [
+            {"listing": listing, "score": 68, "coverage": "Complete"},
+        ], "completed", revision_id=revision.id, as_of=CURRENT)
+        owner = SimpleNamespace(id=workflow.user_id)
+        request = router.Finalize(
+            sequence=workflow.sequence, attempts={"threats": result.id},
+            weights={"technical": 0, "threats": 100, "rebalance": 0, "pairwise": 0},
+        )
+        manual = await router.finalize(portfolio, revision.id, request, db, owner)
+        assert manual["attempts"] == {"threats": result.id}
+        assert manual["rows"][0]["final"] == 68
+        assert manual["threats"]["scoring_output_id"] == result.id
+        with pytest.raises(HTTPException, match="same Stage 2 revision|use this Stage 2 revision"):
+            await router.finalize(portfolio, revision.id, request.model_copy(update={"redistribute_unavailable": True}),
+                                  db, owner)
+        result.row.summary_json = {**result.data, "result": {**result.result_json, "as_of": "2026-12-02T10:00:01Z"}}
+        await db.flush()
+        with pytest.raises(HTTPException, match="frozen cutoff"):
+            await router.finalize(portfolio, revision.id, request, db, owner)

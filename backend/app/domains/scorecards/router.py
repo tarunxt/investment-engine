@@ -1544,8 +1544,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     rollout = threat_stage4(portfolio, user.id)
     threat_exclusion = None
     if threat := selected.get("threats"):
-        if not final_source(threat, rev, w.id):
-            raise HTTPException(409, "Threats score requires a terminal result with this workflow's frozen cutoff")
+        if not final_source(threat, rev, w.id if body.redistribute_unavailable else None):
+            raise HTTPException(409, "Threats score requires a terminal result with this revision's frozen cutoff")
         if not rollout.consume:
             selected.pop("threats")
             threat_exclusion = "stage4_consumption_disabled"
