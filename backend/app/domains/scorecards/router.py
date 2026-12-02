@@ -20,7 +20,7 @@ from app.infrastructure.locks.redis_lock import RedisLock
 from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
-from . import board, custom, rebalance_progress, technical_attempt, technical_queue, us_technical
+from . import board, custom, rebalance_progress, technical_attempt, technical_incumbent_cache, technical_queue, us_technical
 from .market_policy import compact_technical_legacy, shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_progress, pair_work, threat_coverage
 from .storage import Stage
@@ -47,7 +47,7 @@ async def shared_history(revision_id, manifest, username, seed=None):
     key = (manifest["owner_id"], revision_id)
     task = _packet_fetches.get(key)
     if task is None:
-        task = asyncio.create_task(collect(manifest,username,{"prior_bars":seed}) if seed else collect(manifest,username))
+        task = asyncio.create_task(collect(manifest, username, {"prior_bars": seed} if seed else None, durable=True))
         _packet_fetches[key] = task
         task.add_done_callback(lambda finished: _packet_fetches.pop(key, None))
     return await asyncio.shield(task)
@@ -308,8 +308,15 @@ async def pairwise_metrics(portfolio: Portfolio, limit: int = Query(60, ge=1, le
 
 @router.get("/india/technical-validation")
 async def technical_validation(db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    from .research import INDIA
     from .technical_validation import evaluate
-    return await evaluate(db,user.id,datetime.now(timezone.utc).date())
+    return await evaluate(db,user.id,datetime.now(INDIA).date())
+
+
+@router.get("/india/technical-legacy-shadow")
+async def india_technical_legacy_shadow(db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    from .technical_shadow_replay import report
+    return await report(db, user.id)
 
 
 @router.get("/indmoney_us/technical-validation")
@@ -349,6 +356,12 @@ async def technical_execution_review(observations:list[ExecutionObservation],db:
 async def workflow_coverage(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     from .coverage import available
     return await available(db,user.id,portfolio,sequence)
+
+
+@router.get("/{portfolio}/workflows/{sequence}/technical-coverage")
+async def workflow_technical_coverage(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+    from .coverage import available
+    return await available(db, user.id, portfolio, sequence, technical_only=True)
 
 
 @router.post("/india/workflows/{sequence}/prepare-swing-source")
@@ -533,6 +546,7 @@ async def start_technical(portfolio, rev, body, db, user):
     if body.technical_mode == "auto" and compact_technical_legacy():
         mode = "legacy"
     assignments = []
+    reused_grades = {}
     explicit_evidence = (body.evidence_only or not body.targets or
                          body.technical_mode == "auto" and (portfolio != "india" or method == "v3"))
     if not explicit_evidence:
@@ -546,15 +560,28 @@ async def start_technical(portfolio, rev, body, db, user):
         selected = {stock["listing"] for stock in manifest["stocks"] if eligible(stock["listing"])}
         if mode == "commentary":
             selected = technical_attempt.commentary_candidates(research["technical"], selected)
+        elif portfolio == "india" and method == "legacy":
+            model = technical_incumbent_cache.pinned_model(settings["targets"][0])
+            if model:
+                needed = {key for key in selected if research.get("legacy_baselines", {}).get(key) is None}
+                fingerprints = technical_incumbent_cache.exact_inputs(research, needed, mode)
+                reused_grades = await technical_incumbent_cache.find(db, owner, evidence_id, model, fingerprints)
+                selected -= reused_grades.keys()
+                settings["technical_incumbent_inputs"] = {key: fingerprints[key] for key in fingerprints.keys() & selected}
+                if reused_grades:
+                    settings["technical_incumbent_reuse"] = reused_grades
+                    research = technical_incumbent_cache.apply(research, reused_grades)
         assignments = [(ready, []) for keys, _ in batches(manifest["stocks"], "technical", portfolio=portfolio)
                        if (ready := [key for key in keys if key in selected])]
     message = ("Market evidence collection failed. Evidence recovery is available." if source_error else
                "Scored from verified market evidence. No model job requested." if explicit_evidence else
                "Verified market evidence saved. Model review is pending." if assignments else
+               "Reused the incumbent grades for matching verified evidence. No model job requested." if reused_grades else
                "No eligible verified listings need model review.")
     attempt = await owned(db, owner, portfolio, "attempt", evidence_id, lock=True)
     base = technical_attempt.view(attempt, manifest, research, method=method, message=message)
     base["commentary_status"] = "pending" if assignments else "skipped"
+    technical_incumbent_cache.audit(base, reused_grades)
     technical_attempt.save(attempt, base, settings=settings)
     await technical_queue.refresh_start(db, attempt, base, portfolio=portfolio)
     child = None
@@ -1076,6 +1103,7 @@ async def observations(db, attempt, uid, portfolio):
             if settings.get("parent"):
                 previous = await owned(db, uid, portfolio, "attempt", settings["parent"])
                 research = carry_parent(research, previous.result_json)
+            research = technical_incumbent_cache.apply(research, settings.get("technical_incumbent_reuse"))
         if "threat_targets" in settings:
             research = {**research, "targets": settings["threat_targets"]}
         if settings.get("pair_protocol") == 3:
@@ -1184,15 +1212,22 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     if a.data["card"]=="rebalance" and research and research.get("readiness_version"):
         from .rebalance_readiness import annotate
         annotate(out,research, score_supported_factors=a.data["settings"].get("score_supported_factors",False))
+    archived_grades = None
     if result.get("scoring_version")==3:
         out["stage4_method"] = "v3" if a.data["settings"].get("technical_validated") else "legacy"
         from .final import annotate_technical_result
 
         annotate_technical_result(out)
         if evidence_id:
-            kind = a.data["settings"].get("technical_model_mode") or "incumbent"
+            settings = a.data["settings"]
+            kind = settings.get("technical_model_mode") or "incumbent"
             out.update(evidence_id=evidence_id, model_work=kind,
                        commentary_status="partial" if out["errors"] else "completed")
+            costs = [job.estimated_cost for job, *_ in jobs if job.estimated_cost is not None]
+            out["technical_model_cost"] = {"work": kind, "estimated_usd": sum(costs) if costs else None,
+                                           "jobs_without_estimate": len(jobs) - len(costs)}
+            technical_incumbent_cache.audit(out, settings.get("technical_incumbent_reuse"))
+            archived_grades = await technical_incumbent_cache.archive_grades(db, user.id, out, settings)
         counts=out["technical_counts"]
         counts.setdefault("timing", {})["commentary_observed_complete"] = datetime.now(timezone.utc).isoformat()
         if counts["complete"]==counts["expected"]:
@@ -1200,7 +1235,8 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
         work=await technical_queue.enqueue(db,a,out,**({"portfolio": portfolio} if portfolio != "india" else {}))
         if work:
             out["recovery"]=technical_queue.summary(work)
-    a.row.summary_json={**a.data,"result":out}
+    a.row.summary_json={**a.data,"result":out,
+                        **({technical_incumbent_cache.ARCHIVE_KEY: archived_grades} if archived_grades else {})}
     a.row.status=out["status"]
     await db.commit()
     if result.get("scoring_version")==3:

@@ -6,6 +6,7 @@ from app.domains.scorecards import coverage, storage, technical_queue, technical
 from app.domains.scorecards.final import annotate_technical_result, available_card_weights, calculate_final, policy
 from app.domains.scorecards.final_recovery import recovered_outputs
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
+from test_auto_rebalance_audit_postgres import postgres_db
 
 
 def tech_row(key, score, legacy, evidence_hash, *, notes=(), pct=100):
@@ -94,6 +95,7 @@ async def test_board_exposes_effective_coverage_and_compatible_descendants(audit
         board = (await coverage.available(db, 7, portfolio, 42))["cards"]["technical"]
         assert board["covered"] == 1 and board["technical_counts"]["stage4_scored"] == 0
         assert board["technical_counts"]["stage4_method"] == "legacy"
+        assert (await coverage.available(db, 7, portfolio, 42, technical_only=True))["cards"] == {"technical": board}
         commentary = await publish("commentary", 60, 0, technical_evidence_id=base.id)
         await publish("regressive", 60, technical_evidence_id=base.id)
         selected = await recovered_outputs(db, workflow.id, revision.id, {"technical": base})
@@ -102,6 +104,63 @@ async def test_board_exposes_effective_coverage_and_compatible_descendants(audit
         assert board["output_id"] == commentary.id and board["technical_counts"]["stage4_scored"] == 1
         assert (await coverage.technical_catalogue(db, 7, portfolio, [42]))[42]["output_id"] == commentary.id
         assert base.result_json["rows"][0]["legacy_score"] is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio, venue", [("india", "NSE"), ("indmoney_us", "NASDAQ")])
+async def test_postgres_technical_projection_survives_historical_shapes(postgres_db, portfolio, venue):
+    from types import SimpleNamespace
+    from app.domains.scorecards.router import workflow_technical_coverage
+
+    expected = 74 if portfolio == "india" else 18
+    method = "legacy" if portfolio == "india" else "v3"
+    listings = [f"{venue}:EQUITY{index}" for index in range(expected)]
+    async with postgres_db.sessions() as db:
+        workflow = await db.get(storage.Workflow, 7001)
+        workflow.portfolio = portfolio
+        revision = await storage.append(db, workflow.id, "revision", "stage2", {
+            "manifest": {"stocks": [{"listing": key} for key in listings]},
+        })
+        base = await storage.append(db, workflow.id, "attempt", "old-tech", {
+            "card": "technical", "result": tech_output([tech_row(listings[0], None, None, "old", pct=0)]),
+        }, revision_id=revision.id)
+        complete = await storage.append(db, workflow.id, "attempt", "recovered-tech", {
+            "card": "technical", "result": annotate_technical_result(tech_output([
+                tech_row(key, 60 if index else 0, None, f"recovered-{index}")
+                for index, key in enumerate(listings)
+            ], method, jobs=0)),
+        }, revision_id=revision.id)
+        await storage.append(db, workflow.id, "attempt", "old-threats", {
+            "card": "threats", "result": {"rows": None},
+        }, revision_id=revision.id)
+        await storage.append(db, workflow.id, "attempt", "other-threats", {
+            "card": "threats", "result": {"rows": [{"score": 20, "raw_rows": None}], "threat_diagnostics": {"usable": 1}},
+        }, revision_id=revision.id)
+        await storage.append(db, workflow.id, "attempt", "old-pairs", {
+            "card": "pairwise", "settings": {}, "result": {"rows": [{"valid": "unknown"}, {"valid": 0}]},
+        }, revision_id=revision.id)
+        final = await storage.append(db, workflow.id, "final", "original", {
+            "result": {"attempts": {"technical": base.id}, "rows": None},
+        }, revision_id=revision.id)
+        await db.commit()
+
+        saved = await workflow_technical_coverage(portfolio, 42, db, SimpleNamespace(id=7))
+        assert saved["revision_id"] == revision.id
+        assert saved["listing_count"] == expected
+        assert set(saved["cards"]) == {"technical"}
+        technical = saved["cards"]["technical"]
+        assert technical["output_id"] == complete.id
+        assert technical["used_output_id"] == base.id
+        assert technical["final_id"] == final.id
+        assert technical["run_id"] is None
+        assert technical["covered"] == technical["expected"] == expected
+        assert technical["technical_counts"]["stage4_scored"] == (0 if method == "legacy" else expected)
+        assert technical["technical_counts"]["jobs_dispatched"] == 0
+        assert (await coverage.available(db, 7, portfolio, 42))["cards"]["technical"] == technical
+        assert (await coverage.technical_catalogue(db, 7, portfolio, [42]))[42]["output_id"] == complete.id
+        assert await workflow_technical_coverage(portfolio, 42, db, SimpleNamespace(id=8)) == {"revision_id": None, "cards": {}}
+        other = "indmoney_us" if portfolio == "india" else "india"
+        assert await workflow_technical_coverage(other, 42, db, SimpleNamespace(id=7)) == {"revision_id": None, "cards": {}}
 
 
 @pytest.mark.anyio
