@@ -33,7 +33,8 @@ async def collect(manifest, previous=None):
                                  for document in issuer.get("documents", [])]
         diagnostics[key] = {"verified_listing": key, "history": None if latest else "Verified latest US close missing",
                             "filings": [] if reports[key] else [issuer.get("issue") or "No comparable SEC USD financials"]}
-    packets = build(stocks, history, news, {}, manifest["as_of"], diagnostics)
+    packets = build(stocks, history, news, long_history={}, reports=reports,
+                    as_of=manifest["as_of"], diagnostics=diagnostics)
     for packet in packets.values():
         packet["market"] = "us"
     return {"version": 4, "readiness_version": 1, "packets": packets, "listings": history["listings"],

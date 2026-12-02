@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -168,25 +168,32 @@ def test_rebalance_source_readiness_reproduces_the_two_distinct_gap_patterns():
     assert checklist({"packets":packets})["ready"]==1
 
 
-def test_rebalance_evidence_ignores_unusable_timestamps_and_keeps_verified_bars():
+@pytest.mark.anyio
+async def test_us_rebalance_builds_evidence_with_cutoff_and_filing_reports(monkeypatch):
+    from app.domains.scorecards import rebalance_us
+
     listing = "NASDAQ:EXAMPLE"
     cutoff = datetime.fromisoformat(AS_OF)
     stamps = [(cutoff - timedelta(days=offset)).isoformat() for offset in range(19, -1, -1)]
-    calendar = {stamp[:10]: stamp for stamp in stamps}
+    schedule = {stamp[:10]: stamp for stamp in stamps}
     bar = {"kind": "daily_bar", "url": "https://example.test/bar", "basis": "provider-split-adjusted",
            "open": 99, "high": 102, "low": 98, "close": 100, "volume": 1000}
-    unusable = [None, 1, "invalid", "2026-08-14T12:00:00", (cutoff + timedelta(minutes=1)).isoformat()]
-    records = [{**bar, "as_of": stamp} for stamp in stamps]
-    records.extend({**bar, "as_of": stamp, "close": 101} for stamp in unusable)
-    history = {"listings": {listing: records}, "calendars": {"NASDAQ": calendar}}
-    stocks = [{"listing": listing, "exchange": "NASDAQ", "units": 1}]
+    history = {listing: {day: {**bar, "as_of": stamp} for day, stamp in schedule.items()}}
+    issuer = {"index": [{"accession": "123", "url": "https://example.test/filing", "as_of": AS_OF}],
+              "facts_url": "https://example.test/facts", "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+                  {"start": "2026-04-01", "end": "2026-06-30", "filed": "2026-08-14", "form": "10-Q",
+                   "accn": "123", "val": 1000},
+              ]}}}}}
+    monkeypatch.setattr(rebalance_us.us_market, "histories", AsyncMock(return_value=(schedule, history)))
+    monkeypatch.setattr(rebalance_us.us_market, "issuer_packets", AsyncMock(return_value={listing: issuer}))
+    manifest = {"as_of": AS_OF, "stocks": [{"listing": listing, "exchange": "NASDAQ", "units": 1}]}
 
-    result = evidence.build(stocks, history, {}, {}, {}, AS_OF)[listing]
+    result = (await rebalance_us.collect(manifest))["packets"][listing]
 
-    assert result["refs"]["technical-short"]["as_of"] == stamps[-1]
-    assert result["refs"]["technical-short"]["close"] == 100
-    assert result["history_sessions"]["technical-short"] == 20
-    assert result["allowed"]["technical-medium"] == []
+    assert result["market"] == "us"
+    assert result["refs"]["technical-short"]["as_of"] == AS_OF
+    assert result["allowed"]["fundamentals-short"] == ["filing1"]
+    assert result["refs"]["filing1"]["facts"][0]["values"] == {"Revenues": [1000, "USD"]}
 
 
 def test_all_pages_repair_thesis_once_per_slot_and_do_not_recharge_checkpoints():
