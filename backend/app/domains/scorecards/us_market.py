@@ -413,12 +413,17 @@ def filing_excerpt(data):
 
 
 async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expected_ciks=None):
+    listings = tuple(listings)
+
+    def status(value):
+        return {"catalyst_status": value} if documents else {}
+
     async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
         async with redis_client() as cache:
             try:
                 directory = await sec_directory(client, cache, datetime.now(NEW_YORK).date())
             except ERRORS:
-                return {}
+                return {key: status("issuer_directory_unavailable") for key in listings} if documents else {}
             keys = {key: directory.get(key.split(":")[0] + ":" + us_ticker(key.split(":")[1])) for key in listings}
             mismatches = {key for key, cik in (expected_ciks or {}).items() if keys.get(key) not in (None, cik)}
             for key in mismatches:
@@ -430,9 +435,12 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expe
                     url = f"https://data.sec.gov/submissions/CIK{cik:010}.json"
                     try:
                         submission = await sec_download(client, cache, url, 5_000_000)
+                        if int(submission.get("cik") or 0) != cik:
+                            raise ValueError("SEC filing index issuer does not match the listing")
                         index = filing_index(submission, cik, cutoff)
                     except ERRORS:
-                        return {"cik": cik, "documents": [], "issue": "SEC issuer filing index unavailable"}
+                        return {"cik": cik, "documents": [], "issue": "SEC issuer filing index unavailable",
+                                **status("issuer_index_unavailable")}
                     result = {"cik": cik, "documents": [], "index": index}
                     if documents:
                         for filing in index:
@@ -443,6 +451,12 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expe
                                 continue
                             if excerpt:
                                 result["documents"].append({**filing, "title": f"SEC Form {filing['form']}", "excerpt": excerpt})
+                        returned = len(result["documents"])
+                        result["catalyst_status"] = (
+                            "no_recent_filings" if not index else
+                            "verified" if returned == len(index) else
+                            "filing_documents_partial" if returned else "filing_documents_unavailable"
+                        )
                     if facts:
                         url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010}.json"
                         try:
@@ -460,10 +474,18 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expe
 
             tasks = {cik: asyncio.create_task(load(cik)) for cik in set(keys.values()) if cik}
             available = await source_results(tasks, timeout=35)
+            def packet_result(key, cik):
+                if key in mismatches:
+                    return {"issue": "Frozen US listing identity differs from the SEC issuer",
+                            **status("issuer_identity_mismatch")}
+                if not cik:
+                    return {"issue": "SEC issuer identity unavailable", **status("issuer_identity_unresolved")}
+                if tasks[cik].cancelled():
+                    return {"issue": "SEC issuer evidence unavailable", **status("issuer_request_timeout")}
+                return available.get(cik, {"issue": "SEC issuer evidence unavailable",
+                                           **status("issuer_index_unavailable")})
+
             return {
-                key: ({"issue": "Frozen US listing identity differs from the SEC issuer"}
-                      if key in mismatches else available.get(cik, {
-                          "issue": "SEC issuer evidence unavailable" if cik else "SEC issuer identity unavailable"
-                      }))
+                key: packet_result(key, cik)
                 for key, cik in keys.items()
             }

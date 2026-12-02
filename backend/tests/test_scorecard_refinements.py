@@ -161,7 +161,14 @@ async def exercise_single_job_start(monkeypatch, card):
         "targets":{k:["C3","C6","C8"] for k in keys},"notices":[]}
     monkeypatch.setattr(threat_sources, "collect", AsyncMock(return_value=threat_packet))
     monkeypatch.setattr(router, "workflow", AsyncMock(return_value=SimpleNamespace(id=2, sequence=5, label="Test")))
-    monkeypatch.setattr(router.storage, "append", AsyncMock(return_value=SimpleNamespace(id=3, data={"research":threat_packet if card=="threats" else evidence})))
+    async def append(_db, _workflow, kind, _identity, data, **_kwargs):
+        if kind == "packet":
+            return SimpleNamespace(id=3, data=data)
+        return SimpleNamespace(id=4, data=data, row=SimpleNamespace(status="queued", summary_json=data))
+
+    monkeypatch.setattr(router.storage, "append", append)
+    continuation = AsyncMock()
+    monkeypatch.setattr(router.pair_work, "register", continuation)
     monkeypatch.setattr(router, "_get_redis", lambda: AsyncMock())
     enqueue = AsyncMock(return_value=SimpleNamespace(id=10))
     monkeypatch.setattr(router.CreateRunUseCase, "execute", enqueue)
@@ -193,6 +200,7 @@ async def exercise_single_job_start(monkeypatch, card):
     assignment = command.scorecard_batches[0]["scorecard_batch"]
     if card=="pairwise":
         assert sum(len(b["scorecard_batch"]["pairs_v2"]) for b in command.scorecard_batches)==120
+        continuation.assert_awaited_once()
     else:
         assert assignment["listings"]==keys
 

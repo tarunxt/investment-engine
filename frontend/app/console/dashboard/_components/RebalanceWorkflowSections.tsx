@@ -62,6 +62,7 @@ import { basketActionGroup, indmoneyBasketHolding, kiteWeightContext, kiteHoldin
 import { PortfolioParametersTile } from "@/components/PortfolioParametersTile";
 import { portfolioParameterAssets, portfolioParameterMargin } from "@/lib/portfolioParameters";
 import { checkSwingRequestBudget, collectPreflightErrors, parseWorkflowSpendLimit, type PreflightCheck } from "@/lib/rebalancePreflight";
+import { activePairRecovery, pairwiseIsActive, pairwiseOutputSummary, parsePairwiseBudget } from "@/lib/pairwisePresentation";
 import { resolveTechnicalPriceEvidence } from "@/lib/technicalPriceEvidence";
 import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
@@ -4576,9 +4577,8 @@ export function RebalanceWorkflowSections({
   const [actionablesRecovery, setActionablesRecovery] = useState<{key:string;busy:boolean;error?:string}|null>(null);
   const [sourceSelections,setSourceSelections] = useState<Partial<Record<WorkflowPortfolio,number>>>({});
   const [scoreSupportedFactors] = useState(true);
-  const [pairSchedule] = useState<"balanced"|"full">("balanced");
-  const [pairPlanningBudget] = useState("");
-  const [runSpendLimit] = useState("");
+  const [pairPlanningBudget, setPairPlanningBudget] = useState<Partial<Record<WorkflowPortfolio, string>>>({});
+  const [runSpendLimit, setRunSpendLimit] = useState<Partial<Record<WorkflowPortfolio, string>>>({});
   const [cardPolicies,setCardPolicies] = useState<Partial<Record<WorkflowPortfolio,CardPolicy>>>({});
   const [preflightPortfolios, setPreflightPortfolios] = useState({ zerodha: false, indmoneyUs: false });
   const setPreflightPortfolio = useCallback((portfolio: WorkflowPortfolio, checking: boolean) => {
@@ -6016,9 +6016,10 @@ ${zerodhaExecutionMode === "direct_market"
 
   const technicalRecoveryActive = [states.zerodha, states.indmoneyUs].some(({ technical }) =>
     ["scheduled", "recovering"].includes(technical.published?.technical_recovery?.state ?? ""));
-  const pairRecovery = states.zerodha.pairwise.published?.recovery;
-  const pairRecoveryActive = Boolean(pairRecovery && (pairRecovery.status
-    ? activeExecution(pairRecovery.status) : pairRecovery.next_at > 0));
+  const pairRecoveryActive = (["zerodha", "indmoneyUs"] as const).some(portfolio => {
+    const pair = states[portfolio].pairwise.published;
+    return pair?.preview || activePairRecovery(pair?.recovery);
+  });
   useEffect(() => {
     const activeSaved = (latestIndiaWorkflow && activeExecution(latestIndiaWorkflow.status)) ||
       (surface?.market !== "zerodha" && latestUsWorkflow && activeExecution(latestUsWorkflow.status));
@@ -6615,6 +6616,7 @@ ${zerodhaExecutionMode === "direct_market"
       stage: WorkflowStageKey,
       runId: number,
       backendScored = false,
+      onProgress?: (run: RunResponse) => void,
     ) => {
       const execution = workflowExecution.current[portfolio];
       execution.jobs = [
@@ -6636,8 +6638,10 @@ ${zerodhaExecutionMode === "direct_market"
       try {
         run = await waitForRunCompletion(
           runId,
-          (progressRun) =>
-            updateStage(portfolio, stage, getRunProgress(progressRun)),
+          (progressRun) => {
+            updateStage(portfolio, stage, getRunProgress(progressRun));
+            onProgress?.(progressRun);
+          },
           () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
         );
       } catch (error) {
@@ -7103,13 +7107,12 @@ ${zerodhaExecutionMode === "direct_market"
           (!resume && savedWorkflow && activeExecution(savedWorkflow.status))) return;
       const market: SwingTradeMarket = portfolio === "zerodha" ? "india" : "us";
       let maxCostInr: number | undefined;
-      if (market === "india") {
-        try {
-          maxCostInr = resume?.budget?.max_cost_inr ?? parseWorkflowSpendLimit(runSpendLimit) ?? recovery?.maxCostInr ?? undefined;
-        } catch (error) {
-          setPreflightErrors(current => ({ ...current, [portfolio]: [normalizeError(error)] }));
-          return;
-        }
+      let pairBudget = resume?.pairPlanningBudget;
+      try {
+        maxCostInr = resume?.budget?.max_cost_inr ?? recovery?.maxCostInr ?? parseWorkflowSpendLimit(runSpendLimit[portfolio] ?? "");
+      } catch (error) {
+        setPreflightErrors(current => ({ ...current, [portfolio]: [normalizeError(error)] }));
+        return;
       }
       const runSpecificMode = Boolean(recovery) || specificMode[portfolio];
       const stagesToRun = new Set<WorkflowStageKey>(resume?.stages ?? (recovery ? [...cards, "actionables"] : selectedStages[portfolio]));
@@ -7211,11 +7214,11 @@ ${zerodhaExecutionMode === "direct_market"
           (market === "india" ? reloadBoard : reloadUsBoard)();throw new Error("Your scorecard board changed. Review the updated board and run again.");
         }
       }});
-      if (market === "india" && shouldRunCurrentStage("pairwise") && pairPlanningBudget !== "") {
-        checks.push({label:"Pairwise budget",run:async()=>{
-          const budget = Number(pairPlanningBudget);
-          if (!Number.isFinite(budget) || budget < 0.01 || budget > 100000) throw new Error("Enter a Pairwise planning budget between ₹0.01 and ₹100,000, or leave it blank.");
-        }});
+      const planningBudgetInput = pairPlanningBudget[portfolio];
+      if (!resume && shouldRunCurrentStage("pairwise") && planningBudgetInput) {
+        checks.push({ label: "Pairwise budget", run: async () => {
+          pairBudget = parsePairwiseBudget(planningBudgetInput);
+        } });
       }
       if (!mergeSelected && (customToRun.length || cards.some(shouldRunCurrentStage) || shouldRunCurrentStage("actionables"))) {
         checks.push({label:"Stage 2 publication", run:async()=>{
@@ -7297,7 +7300,7 @@ ${zerodhaExecutionMode === "direct_market"
             custom: customToRun.map(item => item.id), selectedInputs: [...selectedInputs[portfolio].rebalance],
             revision: recovery?.revision ?? sourceSelections[portfolio], targets, modelErrors: cardModelErrors,
             swingPrompt: swingPrompts[portfolio], analysisOnly: suppressRunOutputs, budget: confirmedBudget,
-            policy: cardPolicies[portfolio],
+            pairPlanningBudget: pairBudget, policy: cardPolicies[portfolio],
           };
           saveIndiaCheckpoint(checkpoint);
         }
@@ -7715,17 +7718,22 @@ ${zerodhaExecutionMode === "direct_market"
             // Never substitute a previous output when the explicitly requested rerun fails.
             delete chosen[card];
             let technicalEvidence: CardResult | undefined;
+            let recoveringPairwise = false;
             try {
               if (execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               if (cardModelErrors[card]) throw new Error(cardModelErrors[card]);
               const scoreSupported = card === "rebalance" && (broker === "india" || board?.shared_cards?.includes(card)) && scoreSupportedFactors;
-              const budget = broker === "india" && card === "pairwise" && pairPlanningBudget !== "" ? Number(pairPlanningBudget) : null;
+              const pairwise = card === "pairwise";
               const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
               const confirming = (waiting:boolean) => {
                 if (!stopped()) updateStage(portfolio,card,{runStatus:waiting ? "confirming execution" : "processing"});
               };
-              const readSavedResult = async (id:number) => {
-                const read = () => retryWorkflowRead(() => api.result(id), card+" saved output", stopped,confirming);
+              const readSavedResult = async (id:number, onProgress?: (output: CardResult) => void) => {
+                const read = async () => {
+                  const saved = await retryWorkflowRead(() => api.result(id), card+" saved output", stopped,confirming);
+                  onProgress?.(saved);
+                  return saved;
+                };
                 let saved = await read();
                 while (["pending", "queued", "processing", "running"].includes(saved.status) && !stopped()) {
                   await sleep(POLL_INTERVAL_MS);
@@ -7736,8 +7744,8 @@ ${zerodhaExecutionMode === "direct_market"
               let queued=await retryWorkflowRead(() => api.start(source.id,card,{sequence, request_key:"workflow-"+sequence,targets:targets[card] ?? [],
                 ...(card === "technical" ? {technical_mode:"auto" as const} : {}),
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
-                ...(broker === "india" && card === "pairwise" ? {pair_mode:pairSchedule} : {}),
-                ...(budget !== null ? {estimated_budget_inr:budget} : {})}), card+" start confirmation", stopped,confirming);
+                ...(pairwise ? { pair_mode: "balanced", ...(pairBudget !== undefined ? { estimated_budget_inr: pairBudget } : {}) } : {})}),
+                card+" start confirmation", stopped,confirming);
               const technicalPublication = (result: CardResult, runId: number | null) => {
                 const counts = result.technical_counts;
                 return counts ? {
@@ -7759,11 +7767,34 @@ ${zerodhaExecutionMode === "direct_market"
                   if (progressive) retainOutput(card, technicalEvidence);
                 }
               }
-              let run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,
-                queued.scoring_version===3 || card==="rebalance" || card==="pairwise" || (broker==="indmoney_us" && card==="technical"));
-              let result=await readSavedResult(queued.id);
+              const publishPairwiseCoverage = (output: CardResult) => {
+                const published = pairwiseOutputSummary(output, queued.run_id);
+                if (published && !stopped()) updateStage(portfolio, card, {
+                  published, evidenceCoverage: `${published.covered}/${published.expected} pairs judged`,
+                  finalInputs: { stage2_revision: source.id, attempt: output.id },
+                });
+              };
+              let observing = true;
+              let pairwiseRead: Promise<void> | undefined;
+              const observePairwise = () => {
+                if (pairwiseRead || stopped()) return;
+                pairwiseRead = api.result(queued.id).then(output => {
+                  if (observing) publishPairwiseCoverage(output);
+                }).catch(() => {
+                  // The next run poll or the terminal fetch can recover this read.
+                }).finally(() => { pairwiseRead = undefined; });
+              };
+              let run: RunResponse | null;
+              try {
+                run=queued.run_id==null?null:await waitForRunWithStageHandling(portfolio,card,queued.run_id,
+                  queued.scoring_version===3 || card==="rebalance" || pairwise || (broker==="indmoney_us" && card==="technical"),
+                  card==="pairwise" ? observePairwise : undefined);
+              } finally {
+                observing = false;
+              }
+              let result=await readSavedResult(queued.id, pairwise ? publishPairwiseCoverage : undefined);
               if (stopped()) return;
-              if (progressive) retainOutput(card, result);
+              if (progressive && card==="rebalance") retainOutput(card, result);
               if (card==="rebalance" && result.rebalance_readiness && result.status!=="completed" &&
                   (result.rebalance_readiness.awaiting || result.rebalance_readiness.provisional) && !(await stopIfRequested())) {
                 // The preflight can finish after the initial cohort. Score only newly ready listings.
@@ -7792,7 +7823,8 @@ ${zerodhaExecutionMode === "direct_market"
               if (card === "threats" && !run && result.run_id != null) {
                 run = await apiService.getRun(result.run_id).catch(() => null);
               }
-              pendingCards.delete(card);
+              recoveringPairwise = card === "pairwise" && pairwiseIsActive(result);
+              if (!recoveringPairwise) pendingCards.delete(card);
               retainOutput(card, result);
               const publishedTechnical = card === "technical" ? technicalPublication(result, queued.run_id) : undefined;
               const expectedListings = publishedTechnical?.expected ?? source.manifest.stocks.length;
@@ -7803,7 +7835,7 @@ ${zerodhaExecutionMode === "direct_market"
                 ...(card==="threats" && result.threat_counts ? {threatCounts:{...result.threat_counts,diagnostics:result.threat_diagnostics,status:result.status}} : {}),
                 recommendedStocks:scoredListings,evidenceCoverage:result.pair_counts ? `${result.pair_counts.judged}/${result.pair_counts.expected} pairs judged` : `${scoredListings}/${expectedListings} scored`,
                 ...(publishedTechnical ? { published:publishedTechnical } : {}),
-                ...(result.pair_counts ? {published:{output_id:result.id,run_id:queued.run_id,covered:result.pair_counts.judged,expected:result.pair_counts.expected,pair_counts:result.pair_counts,used_output_id:null,final_id:null}} : {}),
+                ...(result.pair_counts ? { published: pairwiseOutputSummary(result, queued.run_id) } : {}),
                 ...(result.rebalance_audit?{published:{output_id:result.id,run_id:run?.id??null,covered:result.rebalance_audit.coverage.assessed,
                   expected:result.rows.length,used_output_id:null,final_id:null,counts:result.rebalance_audit.coverage,actions:result.rebalance_audit.actions,
                   leading_factor:result.rebalance_readiness?.leading_factor,affected:result.rebalance_readiness?.affected}}:{}),
@@ -7824,7 +7856,7 @@ ${zerodhaExecutionMode === "direct_market"
               updateStage(portfolio,card,{state:"failed",runStatus:"failed",endedAt,error:normalizeError(error),activeRunId:null});
               await recordAutoRebalanceStage(portfolio,card,"failed",{runStatus:"failed",endedAt,error:normalizeError(error),finalInputs:{stage2_revision:source.id}});
             } finally {
-              if (pendingCards.delete(card)) publishAvailable();
+              if (!recoveringPairwise && pendingCards.delete(card)) publishAvailable();
               finishedStages.add(card);
             }
           };
@@ -7869,10 +7901,11 @@ ${zerodhaExecutionMode === "direct_market"
             if (await stopIfRequested()) return;
             if (!finalStarted) markRunning(portfolio,"actionables");
             const config = await loadFinalPolicy();
-            const final=await api.finalize(source.id,sequence,chosen,{...config,redistribute_unavailable:progressive},true,progressive ? [] : undefined);
+            const stillPending = [...pendingCards].filter(card => !chosen[card]);
+            const final=await api.finalize(source.id,sequence,chosen,{...config,redistribute_unavailable:progressive},true,progressive ? stillPending : undefined);
             const frozenCoverage = await api.coverage?.(sequence).catch(() => null);
             const finalSummary=frozenCoverage?.final_summary?.id===final.id?frozenCoverage.final_summary:undefined;
-            const saved=await markCompleted(portfolio,"actionables",updateActionables(final, final.pending_cards ?? [], finalSummary));
+            const saved=await markCompleted(portfolio,"actionables",updateActionables(final, final.pending_cards ?? stillPending, finalSummary));
             if (saved?.saved===false && /Final calculation could not be verified/i.test(saved.error)) throw new Error(saved.error);
           } else completeSkippedStage(portfolio,"actionables","Stage 4 not selected");
         } else {
@@ -8037,7 +8070,7 @@ ${zerodhaExecutionMode === "direct_market"
       recordAutoRebalanceStage,
       resetPortfolio,
       selectedInputs,
-      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, usBoard, usBoardIssue, reloadUsBoard, excludedExtras, screenLibrary, screenLibraryIssue, usScreenLibrary, usScreenLibraryIssue, reloadUsScreeners, pairSchedule, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
+      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, usBoard, usBoardIssue, reloadUsBoard, excludedExtras, screenLibrary, screenLibraryIssue, usScreenLibrary, usScreenLibraryIssue, reloadUsScreeners, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
       specificMode,
       updateStage,
       usdInrRate,
@@ -8528,6 +8561,23 @@ ${zerodhaExecutionMode === "direct_market"
                 <ZerodhaRunGate getStatus={getBrokerStatus} connect={connectBroker} disabled={isBusy}>{runButton}</ZerodhaRunGate>
               ) : runButton}
             </div>
+            {!isBusy && <details className="w-full rounded-lg border border-slate-200 p-2 text-sm">
+              <summary className="cursor-pointer">Run budget</summary>
+              <div className="mt-2 grid gap-2">
+                <label className="grid gap-1">Run LLM spending limit (₹)
+                  <input type="number" min="0" max="100000" step="0.01" className="rounded border border-slate-300 px-2 py-1"
+                    value={runSpendLimit[portfolio] ?? ""} placeholder="No limit set"
+                    onChange={event => setRunSpendLimit(current => ({ ...current, [portfolio]: event.target.value }))} />
+                </label>
+                {board?.enabled.includes("pairwise") && (broker === "india" || board.shared_cards?.includes("pairwise")) &&
+                  <label className="grid gap-1">Pairwise planning budget (₹)
+                    <input type="number" min="0.01" max="100000" step="0.01" className="rounded border border-slate-300 px-2 py-1"
+                      value={pairPlanningBudget[portfolio] ?? ""} placeholder="No budget set"
+                      onChange={event => setPairPlanningBudget(current => ({ ...current, [portfolio]: event.target.value }))} />
+                    <span className="text-xs text-slate-600">Balanced schedule. The planning estimate applies to Pairwise only.</span>
+                  </label>}
+              </div>
+            </details>}
             {section.portfolio !== "zerodha" && !surface && <AnalysisOnlyRunControl checked={analysisOnlyRuns[section.portfolio]} disabled={isBusy}
               onChange={checked => setAnalysisOnlyRuns(current => ({ ...current, [section.portfolio]: checked }))} />}
 

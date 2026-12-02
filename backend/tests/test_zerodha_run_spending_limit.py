@@ -30,21 +30,23 @@ def test_invalid_cap_rejected(amount):
 
 
 @pytest.mark.anyio
-async def test_all_stages_and_recovery_share_durable_headroom(monkeypatch, audit_db):
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_all_stages_and_recovery_share_durable_headroom(monkeypatch, audit_db, portfolio):
     engine = create_engine(audit_db.sync_url)
     sessions = sessionmaker(engine)
     monkeypatch.setattr(guard, "SyncSessionLocal", sessions)
     monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {"test:model:request": quote()})
     async with audit_db.sessions() as db:
         source = await db.get(Workflow, 7001)
+        source.portfolio = portfolio
         assert await guard.attach_budget(db, source, limit_paise=1000, parent_sequence=None) == {
             "max_cost_inr": 10, "headroom_inr": 10}
         await db.flush()
-        child = Workflow(user_id=7, portfolio="india", sequence=43, label="recovery")
+        child = Workflow(user_id=7, portfolio=portfolio, sequence=43, label="recovery")
         db.add(child)
         await guard.attach_budget(db, child, limit_paise=None, parent_sequence=42)
         for job_id, seq in [(79, 42), (80, 43)]:
-            db.add(Job(id=job_id, user_id=7, auto_rebalance_portfolio="india", auto_rebalance_sequence=seq,
+            db.add(Job(id=job_id, user_id=7, auto_rebalance_portfolio=portfolio, auto_rebalance_sequence=seq,
                        model="model", provider="test", prompt="offline"))
         await db.commit()
     calls = []
@@ -75,8 +77,17 @@ async def test_all_stages_and_recovery_share_durable_headroom(monkeypatch, audit
         with pytest.raises(guard.SpendLimitError, match="retain"):
             await guard.attach_budget(db, child, limit_paise=5000, parent_sequence=42)
         with pytest.raises(guard.SpendLimitError, match="not found"):
-            await guard.attach_budget(db, SimpleNamespace(user_id=8), limit_paise=1000, parent_sequence=42)
+            await guard.attach_budget(db, SimpleNamespace(user_id=8, portfolio=portfolio), limit_paise=1000, parent_sequence=42)
+        other = "indmoney_us" if portfolio == "india" else "india"
+        with pytest.raises(guard.SpendLimitError, match="not found"):
+            await guard.attach_budget(db, SimpleNamespace(user_id=7, portfolio=other), limit_paise=None,
+                                      parent_sequence=42)
     engine.dispose()
+
+
+def test_us_workflow_can_reserve_provider_spend():
+    body = Reservation(portfolio="indmoney_us", max_cost_inr="10.25", budget_parent_sequence=42)
+    assert str(body.max_cost_inr) == "10.25"
 
 
 @pytest.mark.anyio
@@ -123,16 +134,18 @@ async def test_zero_cap_unpriced_timeout_and_legacy(monkeypatch, audit_db):
 
 
 @pytest.mark.anyio
-async def test_first_requests_and_transport_agree_for_zero_cap(monkeypatch, audit_db):
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_first_requests_and_transport_agree_for_zero_cap(monkeypatch, audit_db, portfolio):
     target = SimpleNamespace(provider="test", model="model")
-    cmd = SimpleNamespace(user_id=7, auto_rebalance_portfolio="india", auto_rebalance_sequence=42, batch_prompts=())
+    cmd = SimpleNamespace(user_id=7, auto_rebalance_portfolio=portfolio, auto_rebalance_sequence=42, batch_prompts=())
     engine = create_engine(audit_db.sync_url)
     sessions = sessionmaker(engine)
     monkeypatch.setattr(guard, "SyncSessionLocal", sessions)
     async with audit_db.sessions() as db:
         workflow = await db.get(Workflow, 7001)
+        workflow.portfolio = portfolio
         await guard.attach_budget(db, workflow, limit_paise=0, parent_sequence=None)
-        db.add(Job(id=79, user_id=7, auto_rebalance_portfolio="india", auto_rebalance_sequence=42,
+        db.add(Job(id=79, user_id=7, auto_rebalance_portfolio=portfolio, auto_rebalance_sequence=42,
                    provider="test", model="model", prompt="offline"))
         await db.commit()
         for invalid in [{}, quote(False), quote(-1), {**quote(0), "valid_until":"2000-01-01T00:00:00+00:00"}]:

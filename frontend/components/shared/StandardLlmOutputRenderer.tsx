@@ -67,17 +67,35 @@ function jsonValue(line: string) {
 function pairAssignments(prompt: string) {
   const assignments = new Map<number, string>();
   for (const line of prompt.split("\n")) {
-    if (!line.trimStart().startsWith("{") || !line.includes('"assigned_pairs"')) continue;
+    if (!line.trimStart().startsWith("{")) continue;
     const bundle = jsonValue(line);
-    if (!Array.isArray(bundle?.assigned_pairs)) continue;
-    for (const pair of bundle.assigned_pairs) {
-      if (Number.isSafeInteger(pair?.n) && typeof pair?.pair_id === "string") assignments.set(pair.n, pair.pair_id);
+    if (Array.isArray(bundle?.assigned_pairs)) {
+      for (const pair of bundle.assigned_pairs) {
+        if (Number.isSafeInteger(pair?.n) && typeof pair?.pair_id === "string") assignments.set(pair.n, pair.pair_id);
+      }
+    } else if (Array.isArray(bundle?.listings) && Array.isArray(bundle?.pairs)) {
+      bundle.pairs.forEach((pair: unknown, index: number) => {
+        if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isSafeInteger)) return;
+        const left = bundle.listings[pair[0]-1]?.[0];
+        const right = bundle.listings[pair[1]-1]?.[0];
+        if (typeof left === "string" && typeof right === "string") assignments.set(index + 1, left + "~" + right);
+      });
     }
   }
   return assignments;
 }
 
+function positiveSourceId(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+const compactPairReasons: Record<string, string> = {
+  M: "Momentum", R: "Relative strength", V: "Relative volume", D: "Lower volatility",
+  C: "Dated catalyst", X: "Insufficient evidence",
+};
+
 export function parsePairwiseOutput(content: string, prompt: string): ParsedLlmTable | null {
+  const compact = prompt.includes("[PAIR_RECORDS_V3]");
   const assignments = pairAssignments(prompt);
   const rows: string[][] = [];
   const other: string[] = [];
@@ -91,6 +109,14 @@ export function parsePairwiseOutput(content: string, prompt: string): ParsedLlmT
     if (Array.isArray(record) && record.length === 5 && Number.isSafeInteger(record[0]) && record[0] > 0) {
       [number, result, reason, leftRefs, rightRefs] = record;
       pairId = assignments.get(record[0]);
+      if (compact && pairId) {
+        const [left, right] = pairId.split("~");
+        const outcomes: Record<string, string> = {A:left, B:right, T:"TIE", U:"UNKNOWN"};
+        result = typeof result === "string" && Object.hasOwn(outcomes, result) ? outcomes[result] : undefined;
+        reason = typeof reason === "string" && Object.hasOwn(compactPairReasons, reason) ? compactPairReasons[reason] : undefined;
+        leftRefs = leftRefs === null ? [] : positiveSourceId(leftRefs) ? [leftRefs] : undefined;
+        rightRefs = rightRefs === null ? [] : positiveSourceId(rightRefs) ? [rightRefs] : undefined;
+      }
     } else if (typeof record?.pair_id === "string") {
       pairId = record.pair_id;
       const [left, right] = record.pair_id.split("~");

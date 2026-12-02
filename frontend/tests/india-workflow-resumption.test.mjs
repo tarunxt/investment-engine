@@ -27,10 +27,10 @@ test("refresh resumes the reserved sequence through Final after Pause is release
       events.push("scorecard"); assert.equal(id,81); assert.equal(card,"technical");
       assert.deepEqual([args.sequence,args.request_key],[37,"workflow-37"]); return {id:90,run_id:null};
     },
-    result:async () => ({id:90,status:"completed",scored:1,rows:[{}]}),
+    result:async () => ({id:90,status:"completed",scored:1,rows:[{listing:"NSE:TEST",score:65}]}),
     finalize:async (id,sequence,attempts) => {
       assert.deepEqual([id,sequence,attempts],[81,37,{technical:90}]); events.push("final");
-      return {id:100,rows:[{status:"Complete",action:"Hold"}]};
+      return {id:100,attempts,rows:[{status:"Complete",action:"Hold"}]};
     },
   };
   const context = {
@@ -56,5 +56,5 @@ test("refresh resumes the reserved sequence through Final after Pause is release
   };
   const run = new Function(...Object.keys(context),code)(...Object.values(context));
   await run("zerodha",undefined,undefined,undefined,plan);
-  assert.deepEqual(events,["paused","saved sync","saved swing","scorecard","saved technical","final","saved actionables","cleared","released"]);
+  assert.deepEqual(events,["paused","saved sync","saved swing","scorecard","saved technical","final","final","saved actionables","cleared","released"]);
 });

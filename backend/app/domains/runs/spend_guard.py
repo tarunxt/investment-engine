@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 
-from sqlalchemy import select, update
+from sqlalchemy import select, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage, Run, RunJob
@@ -17,6 +17,7 @@ from app.infrastructure.database.sync_session import SyncSessionLocal
 
 BUDGET_STAGE = "sc1.budget.v1"
 MAX_PAISE = 10_000_000
+EQUITY_PORTFOLIOS = frozenset({"india", "indmoney_us"})
 
 
 class SpendLimitError(RuntimeError):
@@ -28,9 +29,10 @@ class RunBudget:
     root_id: int
     user_id: int
     job_id: int
+    portfolio: str
 
 
-_active: ContextVar[RunBudget | None] = ContextVar("zerodha_run_budget", default=None)
+_active: ContextVar[RunBudget | None] = ContextVar("equity_run_budget", default=None)
 
 
 def budget_active() -> bool:
@@ -52,9 +54,9 @@ def _receipt(record: dict | None) -> dict:
     return {"max_cost_inr": limit / 100, "headroom_inr": (limit - held) / 100}
 
 
-def _lookup(user_id: int, sequence: int):
+def _lookup(user_id: int, portfolio: str, sequence: int):
     return select(Stage).join(Workflow, Workflow.id == Stage.workflow_id).where(
-        Workflow.user_id == user_id, Workflow.portfolio == "india", Workflow.sequence == sequence,
+        Workflow.user_id == user_id, Workflow.portfolio == portfolio, Workflow.sequence == sequence,
         Stage.stage == BUDGET_STAGE,
     )
 
@@ -62,16 +64,17 @@ def _lookup(user_id: int, sequence: int):
 async def attach_budget(db, workflow, *, limit_paise: int | None, parent_sequence: int | None) -> dict:
     """Attach before the transaction that creates the new workflow commits."""
     if parent_sequence is not None:
+        portfolio = workflow.portfolio
         parent = await db.scalar(select(Workflow.id).where(
-            Workflow.user_id == workflow.user_id, Workflow.portfolio == "india",
+            Workflow.user_id == workflow.user_id, Workflow.portfolio == portfolio,
             Workflow.sequence == parent_sequence))
         if parent is None:
             raise SpendLimitError("The original workflow was not found for this account.")
-        source = await db.scalar(_lookup(workflow.user_id, parent_sequence))
+        source = await db.scalar(_lookup(workflow.user_id, portfolio, parent_sequence))
         if source is not None:
             root = source
             if "root_id" in source.summary_json:
-                root = await db.scalar(_root_query(source.summary_json["root_id"], workflow.user_id))
+                root = await db.scalar(_root_query(source.summary_json["root_id"], workflow.user_id, portfolio))
             if root is None:
                 raise SpendLimitError("Original workflow spending authorization is unavailable.")
             maximum, _ = _amounts(root.summary_json)
@@ -90,60 +93,62 @@ async def attach_budget(db, workflow, *, limit_paise: int | None, parent_sequenc
     return receipt
 
 
-def _root_query(root_id, user_id):
+def _root_query(root_id, user_id, portfolio):
     return select(Stage).join(Workflow, Workflow.id == Stage.workflow_id).where(
-        Stage.id == root_id, Stage.stage == BUDGET_STAGE, Workflow.portfolio == "india",
+        Stage.id == root_id, Stage.stage == BUDGET_STAGE, Workflow.portfolio == portfolio,
         Workflow.user_id == user_id)
 
 
 async def history_budgets(db, workflows):
-    ids = [w.id for w in workflows if w.portfolio == "india"]
-    if not ids:
+    scopes = {w.id: (w.user_id, w.portfolio) for w in workflows if w.portfolio in EQUITY_PORTFOLIOS}
+    if not scopes:
         return {}
     records = list((await db.scalars(select(Stage).where(
-        Stage.workflow_id.in_(ids), Stage.stage == BUDGET_STAGE))).all())
-    roots = {r.id: r for r in records if "root_id" not in r.summary_json}
-    missing = {r.summary_json["root_id"] for r in records if "root_id" in r.summary_json} - set(roots)
+        Stage.workflow_id.in_(scopes), Stage.stage == BUDGET_STAGE))).all())
+    roots = {r.id: (r, scopes[r.workflow_id]) for r in records if "root_id" not in r.summary_json}
+    missing = {r.summary_json["root_id"] for r in records if "root_id" in r.summary_json} - roots.keys()
     if missing:
-        owner = next(w.user_id for w in workflows if w.portfolio == "india")
-        rows = await db.scalars(select(Stage).join(Workflow, Workflow.id == Stage.workflow_id).where(
-            Stage.id.in_(missing), Stage.stage == BUDGET_STAGE,
-            Workflow.user_id == owner, Workflow.portfolio == "india"))
-        roots.update({r.id: r for r in rows})
-    return {r.workflow_id: _receipt(roots[r.summary_json.get("root_id", r.id)].summary_json) for r in records}
+        rows = await db.execute(select(Stage, Workflow.user_id, Workflow.portfolio)
+            .join(Workflow, Workflow.id == Stage.workflow_id).where(
+                Stage.id.in_(missing), Stage.stage == BUDGET_STAGE,
+                tuple_(Workflow.user_id, Workflow.portfolio).in_(set(scopes.values()))))
+        roots.update({r.id: (r, (owner, portfolio)) for r, owner, portfolio in rows})
+    receipts = {}
+    for record in records:
+        root = roots.get(record.summary_json.get("root_id", record.id))
+        if root is None or root[1] != scopes[record.workflow_id]:
+            raise SpendLimitError("Original workflow spending authorization is unavailable.")
+        receipts[record.workflow_id] = _receipt(root[0].summary_json)
+    return receipts
 
 
 def bind_job_budget(db, job):
-    # The run use case copies owner, portfolio and sequence onto every child
-    # before enqueue. Standalone Swing jobs carry these same durable fields.
     portfolio = getattr(job, "auto_rebalance_portfolio", None)
     sequence = getattr(job, "auto_rebalance_sequence", None)
-    if portfolio != "india" or sequence is None:
-        # Older jobs can have the workflow association only on the parent.
-        # Only load persisted ORM jobs; pre-persistence test values have no
-        # parent relation. Lookup errors on real jobs propagate fail-closed.
+    if portfolio not in EQUITY_PORTFOLIOS or sequence is None:
+        # Older persisted jobs may only carry the workflow identity on the parent.
         from sqlalchemy import inspect
         from app.domains.jobs.models import Job
         if isinstance(job, Job) and inspect(job).persistent:
-            linked = db.scalars(select(Run.auto_rebalance_sequence).join(RunJob, RunJob.run_id == Run.id)
-                                .where(RunJob.job_id == job.id, Run.user_id == job.user_id,
-                                       Run.auto_rebalance_portfolio == "india",
-                                       Run.auto_rebalance_sequence.is_not(None))).all()
-            sequences = set(linked)
-            if len(sequences) > 1 or (sequences and portfolio not in (None, "india")):
+            linked = set(db.execute(select(Run.auto_rebalance_portfolio, Run.auto_rebalance_sequence)
+                .join(RunJob, RunJob.run_id == Run.id).where(
+                    RunJob.job_id == job.id, Run.user_id == job.user_id,
+                    Run.auto_rebalance_portfolio.in_(EQUITY_PORTFOLIOS),
+                    Run.auto_rebalance_sequence.is_not(None))).all())
+            if len(linked) > 1 or any(portfolio not in (None, p) or sequence not in (None, n)
+                                      for p, n in linked):
                 raise SpendLimitError("Conflicting workflow identity; no paid work authorized.")
-            if sequences:
-                portfolio, sequence = "india", sequences.pop()
-        if portfolio != "india" or sequence is None:
+            if linked:
+                portfolio, sequence = linked.pop()
+        if portfolio not in EQUITY_PORTFOLIOS or sequence is None:
             return _active.set(None)
-    row = db.scalar(_lookup(job.user_id, sequence))
-    if row is None:  # Existing workflows without a cap retain their dispatch behavior.
+    row = db.scalar(_lookup(job.user_id, portfolio, sequence))
+    if row is None:
         return _active.set(None)
     data = row.summary_json
     if not isinstance(data, dict) or data.get("version") != 1:
         raise SpendLimitError("Invalid workflow spending authorization.")
-    return _active.set(RunBudget(data.get("root_id", row.id), job.user_id, job.id))
-
+    return _active.set(RunBudget(data.get("root_id", row.id), job.user_id, job.id, portfolio))
 
 def reset_job_budget(token):
     if token is not None:
@@ -176,14 +181,15 @@ def request_ceiling_paise(provider, model):
 
 async def check_run_requests(db, command, targets):
     """Reject an unaffordable set of first calls before saving jobs or queue obligations."""
-    if command.auto_rebalance_portfolio != "india" or command.auto_rebalance_sequence is None:
+    portfolio = command.auto_rebalance_portfolio
+    if portfolio not in EQUITY_PORTFOLIOS or command.auto_rebalance_sequence is None:
         return
-    budget = await db.scalar(_lookup(command.user_id, command.auto_rebalance_sequence))
+    budget = await db.scalar(_lookup(command.user_id, portfolio, command.auto_rebalance_sequence))
     if budget is None:
         return
     record = budget.summary_json
     if "root_id" in record:
-        root = await db.scalar(_root_query(record["root_id"], command.user_id))
+        root = await db.scalar(_root_query(record["root_id"], command.user_id, portfolio))
         if root is None:
             raise SpendLimitError("Original workflow spending authorization is unavailable.")
         record = root.summary_json
@@ -224,7 +230,7 @@ def reserve_transport(provider, model, phase, attempt_id, *, session_factory=Non
     # compare-and-swap also protects dialects which ignore SELECT FOR UPDATE.
     try:
         with (session_factory or SyncSessionLocal)() as db, db.begin():
-            root = db.scalar(_root_query(context.root_id, context.user_id).with_for_update(of=Stage))
+            root = db.scalar(_root_query(context.root_id, context.user_id, context.portfolio).with_for_update(of=Stage))
             if root is None:
                 raise SpendLimitError("Run spending authorization disappeared; dispatch declined.")
             limit, held = _amounts(root.summary_json)
