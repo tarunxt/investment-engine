@@ -214,12 +214,17 @@ def filing_excerpt(data):
 
 
 async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
+    listings = tuple(listings)
+
+    def status(value):
+        return {"catalyst_status": value} if documents else {}
+
     async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
         async with redis_client() as cache:
             try:
                 directory = await sec_directory(client, cache, datetime.now(NEW_YORK).date())
             except ERRORS:
-                return {}
+                return {key: status("issuer_directory_unavailable") for key in listings} if documents else {}
             keys = {key: directory.get(key.split(":")[0] + ":" + us_ticker(key.split(":")[1])) for key in listings}
             gate = asyncio.Semaphore(6)
 
@@ -228,9 +233,12 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
                     url = f"https://data.sec.gov/submissions/CIK{cik:010}.json"
                     try:
                         submission = await sec_download(client, cache, url, 5_000_000)
+                        if int(submission.get("cik") or 0) != cik:
+                            raise ValueError("SEC filing index issuer does not match the listing")
                         index = filing_index(submission, cik, cutoff)
                     except ERRORS:
-                        return {"cik": cik, "documents": [], "issue": "SEC issuer filing index unavailable"}
+                        return {"cik": cik, "documents": [], "issue": "SEC issuer filing index unavailable",
+                                **status("issuer_index_unavailable")}
                     result = {"cik": cik, "documents": [], "index": index}
                     if documents:
                         for filing in index:
@@ -241,6 +249,12 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
                                 continue
                             if excerpt:
                                 result["documents"].append({**filing, "title": f"SEC Form {filing['form']}", "excerpt": excerpt})
+                        returned = len(result["documents"])
+                        result["catalyst_status"] = (
+                            "no_recent_filings" if not index else
+                            "verified" if returned == len(index) else
+                            "filing_documents_partial" if returned else "filing_documents_unavailable"
+                        )
                     if facts:
                         url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010}.json"
                         try:
@@ -261,5 +275,8 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False):
                         if not task.done():
                             task.cancel()
                     await asyncio.gather(*tasks.values(), return_exceptions=True)
-            return {key: tasks[cik].result() if cik and not tasks[cik].cancelled() else {}
-                    for key, cik in keys.items()}
+            return {
+                key: status("issuer_identity_unresolved") if not cik else
+                status("issuer_request_timeout") if tasks[cik].cancelled() else tasks[cik].result()
+                for key, cik in keys.items()
+            }

@@ -20,6 +20,8 @@ import { StageDurationBreakdownDialog } from "./StageDurationBreakdownDialog";
 import { useRebalanceCostQuote } from "@/hooks/useRebalanceCostQuote";
 import { formatApiTimestamp, formatCompactStageTime } from "@/lib/datetime";
 import { cards, scorecardApi, type CardKey } from "@/lib/independentScorecards";
+import { activePairRecovery, pairwiseIsActive } from "@/lib/pairwisePresentation";
+import { activeExecution } from "@/components/scorecards/SavedWorkflowControls";
 import {
   cardNames,
   inputRevision,
@@ -69,7 +71,7 @@ const elapsed = (start?: string | null, end?: string | null) =>
   start && end ? (formatDuration(start, end) ?? "—") : "—";
 
 // Each result belongs to its exact request, including during rapid navigation and retries.
-function useRead<T>(read: () => Promise<T>, enabled = true) {
+function useRead<T>(read: () => Promise<T>, enabled = true, keepPrevious = false) {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState<{ read: typeof read; version: number; value?: T; error?: string }>();
   useEffect(() => {
@@ -82,20 +84,23 @@ function useRead<T>(read: () => Promise<T>, enabled = true) {
           if (active) setResult({ read, version, value });
         },
         (error) => {
-          if (active)
-            setResult({ read, version, error: error instanceof Error ? error.message : String(error) });
+          if (active) setResult(previous => ({
+            read, version, error: error instanceof Error ? error.message : String(error),
+            value: keepPrevious && previous?.read === read ? previous.value : undefined,
+          }));
         },
       );
     return () => {
       active = false;
     };
-  }, [read, enabled, version]);
-  const current = enabled && result?.read === read && result.version === version ? result : undefined;
+  }, [read, enabled, version, keepPrevious]);
+  const retry = useCallback(() => setVersion((n) => n + 1), []);
+  const current = enabled && result?.read === read && (keepPrevious || result.version === version) ? result : undefined;
   return {
     data: current?.value,
     error: current?.error,
     loading: enabled && !current,
-    retry: () => setVersion((n) => n + 1),
+    retry,
   };
 }
 function Feedback({ query }: { query: { loading: boolean; error?: string; retry: () => void } }) {
@@ -280,7 +285,7 @@ function Evidence({
   const { runs, standalone } =
     history.data && stage ? stageExecutions(history.data, stage) : { runs: [], standalone: [] };
   const readCoverage = useCallback(()=>api.coverage(sequence),[api,sequence,refresh]);
-  const coverage = useRead(readCoverage);
+  const coverage = useRead(readCoverage, true, card === "pairwise");
   const published = coverage.data?.cards[card];
   const run =
     published && execution===null && !published.run_id ? undefined : execution !== null
@@ -295,16 +300,28 @@ function Evidence({
   const readTemplate = useCallback(() => api.prompt(revision!, card), [api, revision, card]);
   const template = useRead(readTemplate, !!revision && tab === "prompts" && templateOpen);
   const readSource = useCallback(() => api.read(revision!,market==="zerodha"?card:undefined), [api, revision, refresh, market, card]);
-  const source = useRead(readSource, !!revision);
+  const source = useRead(readSource, !!revision, card === "pairwise");
   const attempts=source.data?.attempts.filter(a=>a.card===card)??[];
   const matching=attempts.filter(a=>runId?a.run_id===runId:a.id===published?.output_id);
   const attempt=matching.find(a=>a.id===published?.output_id)??matching[0];
-  const attemptId = attempt?.id;
+  const attemptId = attempt?.id ?? (card === "pairwise" && execution === null ? published?.output_id : undefined);
   const readResult = useCallback(() => api.result(attemptId!), [api, attemptId, refresh]);
-  const scores = useRead(readResult, !!attempt && (tab === "flow" || tab === "output"));
+  const scores = useRead(readResult, !!attemptId && (tab === "flow" || tab === "output"), card === "pairwise");
   const readOutput = useCallback(() => client.getRun(runId!), [client, runId, refresh]);
   const output = useRead(readOutput, !!runId && tab === "output");
   const watchingRecovery=card==="technical" && ["scheduled","recovering"].includes(published?.technical_recovery?.state??(scores.data?.recovery && "state" in scores.data.recovery ? scores.data.recovery.state : ""));
+  const watchingPairwise = card === "pairwise" && (published?.preview || activePairRecovery(published?.recovery) ||
+    pairwiseIsActive(scores.data) || Boolean(stage && activeExecution(stage.status) && !attemptId));
+  useEffect(()=>{
+    if (!watchingPairwise) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      coverage.retry();
+      source.retry();
+      scores.retry();
+    }, 25000);
+    return () => window.clearInterval(timer);
+  },[watchingPairwise,coverage.retry,source.retry,scores.retry]);
   useEffect(()=>{
     if(!watchingRecovery)return;
     const timer=window.setInterval(()=>{coverage.retry();source.retry();scores.retry();},20000);
@@ -488,7 +505,10 @@ function Evidence({
       )}
       {tab === "output" && (
         <section className="min-w-0 space-y-3">
-          {card==="pairwise" && <><Feedback query={scores}/>{scores.data && <PairwiseStockScores key={scores.data.id} result={scores.data} stocks={manifest?.stocks}/>}</>}
+          {card==="pairwise" && <><Feedback query={scores}/>{(scores.data || manifest) &&
+            <PairwiseStockScores key={attemptId ?? revision} result={scores.data} stocks={manifest?.stocks}
+              unresolved={manifest?.unresolved} loading={scores.loading || watchingPairwise} />}
+            {scores.data && <PairwiseCoverage result={scores.data} market={market}/>}</>}
           <Feedback query={output} />
           {output.data && !sharedUsThreats && card!=="technical" && renderOutput(output.data, card)}
           {!run && (
@@ -508,7 +528,6 @@ function Evidence({
               ))}
             </>
           )}
-          {card==="pairwise" && scores.data && <PairwiseCoverage result={scores.data}/>}
           {attempt && card!=="pairwise" && (
             <details className={panel} open={card==="technical"||market==="zerodha"||sharedUsThreats?true:undefined}>
               <summary className="cursor-pointer font-semibold">

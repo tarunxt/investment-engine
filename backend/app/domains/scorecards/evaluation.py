@@ -1,44 +1,50 @@
 """Out-of-sample comparisons of saved outputs. No provider calls or order execution."""
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import datetime, timezone
+from math import isfinite
 from statistics import mean
 
 from sqlalchemy import select
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from . import storage
+from .investor_profiles import pair_evidence
+from .research import INDIA, NEW_YORK
 from .storage import Stage
-from zoneinfo import ZoneInfo
+
+
+INDIA_BENCHMARK = "NSE:NIFTYBEES"
+US_BENCHMARK = "NYSEARCA:SPY"
 
 
 def sparse_agreement(rows, top=5):
     """Compare a balanced, lower-cost schedule to the actual full round robin."""
-    from hashlib import sha256
-    keys=sorted((r["listing"] for r in rows),key=lambda k:sha256(k.encode()).digest())
-    if len(keys)<=16 or any(r.get("coverage")!="Complete" for r in rows):
+    from .pair_plan import project_rows
+    from .pair_trial import archived_balanced_votes, top_set
+
+    keys = [row["listing"] for row in rows]
+    if len(keys) <= 16 or any(row.get("coverage") != "Complete" for row in rows):
         return None
-    scores={}
-    for r in rows:
-        i=keys.index(r["listing"])
-        opponents={keys[(i+d)%len(keys)] for d in (-4,-3,-2,-1,1,2,3,4)}
-        chosen=[v["verdict"] for v in r["comparisons"] if v["opponent"] in opponents]
-        if len(chosen)!=8 or "UNKNOWN" in chosen:
-            return None
-        scores[r["listing"]]=(chosen.count(r["listing"])+chosen.count("TIE")/2)/8
-    full=sorted(rows,key=lambda r:(-r["score"],r["listing"]))[:top]
-    sparse=sorted(keys,key=lambda k:(-scores[k],k))[:top]
-    return {"full_pairs":len(keys)*(len(keys)-1)//2,"sample_pairs":4*len(keys),
-            "top_overlap":len(set(sparse)&{r["listing"] for r in full}),"top_n":top}
+    archive = archived_balanced_votes(rows, keys)
+    if archive is None:
+        return None
+    sampled = project_rows(archive, keys)
+    return {"full_pairs": len(keys) * (len(keys) - 1) // 2, "sample_pairs": len(archive),
+            "top_overlap": len(top_set(rows, "score", top) & top_set(sampled, "score", top)), "top_n": top}
 
 
-def compare_dates(decisions, prices, top, cost_bps):
-    benchmark = prices.get("NSE:NIFTYBEES",{})
-    days=sorted(benchmark)
+def compare_dates(decisions, prices, top, cost_bps, *, benchmark_listing=INDIA_BENCHMARK,
+                  sessions=None, require_pairwise=True):
+    benchmark = prices.get(benchmark_listing, {})
+    days = sorted(sessions if sessions is not None else benchmark)
     results=[]
     for decision in decisions:
-        eligible = {k:v for k,v in decision["signals"].items() if all(v.get(x) is not None for x in ("current","revised","pairwise"))}
+        required = ("current", "revised", "pairwise") if require_pairwise else ("current", "revised")
+        eligible = {key: signals for key, signals in decision["signals"].items()
+                    if all(signals.get(field) is not None for field in required)}
         if len(eligible)<top:
             continue
-        start=next((i for i,day in enumerate(days) if day>decision["day"]),len(days))
+        start = bisect_right(days, decision["day"])
         # Reject a stale entry rather than silently jumping over a missing month of prices.
         if start==len(days) or (datetime.fromisoformat(days[start])-datetime.fromisoformat(decision["day"])).days>5:
             continue
@@ -48,7 +54,13 @@ def compare_dates(decisions, prices, top, cost_bps):
         def ranked(mode):
             def score(k):
                 s=eligible[k]
-                return s[mode] if mode!="combined" else (s["revised"]*weights[0]+s["pairwise"]*weights[1])/sum(weights)
+                if mode != "combined":
+                    return s[mode]
+                if s.get("pairwise") is None:
+                    return s["revised"]
+                pair_weight = weights[1] * s.get("pairwise_fraction", 1)
+                denominator = weights[0] + pair_weight
+                return (s["revised"] * weights[0] + s["pairwise"] * pair_weight) / denominator if denominator else s["revised"]
             return sorted(eligible,key=lambda k:(-score(k),k))[:top]
         baskets={m:ranked(m) for m in ("current","revised","combined")}
         for weeks in (2,4,8,12):
@@ -60,7 +72,7 @@ def compare_dates(decisions, prices, top, cost_bps):
             if (datetime.fromisoformat(window[-1])-datetime.fromisoformat(window[0])).days > weeks*7+7:
                 continue
             names=set().union(*baskets.values())
-            if any(any(day not in prices.get(k,{}) for day in window) for k in names):
+            if not all(valid_window(prices.get(k, {}), window) for k in {*names, benchmark_listing}):
                 continue
             breturn=benchmark[window[-1]]["close"]/benchmark[window[0]]["open"]-1
             added=set(baskets["combined"])-set(baskets["revised"])
@@ -100,40 +112,93 @@ def compare_dates(decisions, prices, top, cost_bps):
     return grouped
 
 
+def valid_window(prices, window):
+    """Avoid scoring a missing session or an apparent splice across price bases."""
+    bars = []
+    for day in window:
+        bar = prices.get(day)
+        if not bar or any(type(bar.get(field)) not in (int, float) or not isfinite(bar[field]) or bar[field] <= 0
+                          for field in ("open", "close")):
+            return False
+        bars.append(bar)
+    return all(max(a["close"], b["open"]) / min(a["close"], b["open"]) <= 1.45
+               for a, b in zip(bars, bars[1:]))
+
+
+def saved_decision(stamp, sequence, technical, pairwise, weights, zone):
+    pairs = {row["listing"]: row for row in pairwise}
+    signals = {}
+    for row in technical:
+        key = row["listing"]
+        old = pairs.get(key, {})
+        used, fraction, _ = pair_evidence(old)
+        legacy = row.get("legacy_score") if row.get("technical_v3") else row.get("score")
+        revised = row.get("score") if row.get("technical_v3") else (row.get("features") or {}).get("shadow_score")
+        signals[key] = {
+            "current": legacy, "revised": revised,
+            "pairwise": old.get("score") if old.get("coverage") == "Complete" else None,
+            "supported_pairwise": used, "supported_fraction": fraction,
+        }
+    local_day = (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(zone).date().isoformat()
+    return {"sequence": sequence, "day": local_day, "signals": signals,
+            "weights": [weights.get("technical", 0), weights.get("pairwise", 0)]}
+
+
 async def evaluate(db, owner, portfolio, top, cost_bps):
+    is_us = portfolio == "indmoney_us"
+    benchmark_listing, zone = (US_BENCHMARK, NEW_YORK) if is_us else (INDIA_BENCHMARK, INDIA)
     def scope(*cols):
-        return select(*cols).select_from(Stage).join(Workflow).where(Workflow.user_id==owner,Workflow.portfolio==portfolio)
-    data=Stage.summary_json
-    packets=(await db.execute(scope(data["revision_id"].as_integer(),data["research"])
-             .where(storage.of_kind("packet"),data["research"]["version"].as_integer()==2).order_by(Stage.id.desc()).limit(120))).all()
-    research_by_rev=dict(packets)
-    prices=defaultdict(dict)
-    for _,packet in reversed(packets):
-        for k,obs in {**packet["listings"],"NSE:NIFTYBEES":packet["benchmark"]}.items():
-            for bar in obs:
-                if bar.get("kind")=="daily_bar":
-                    prices[k].setdefault(bar["as_of"][:10],bar)
-    finals=(await db.execute(scope(Workflow.sequence,Stage.created_at,data["revision_id"].as_integer(),
-                data["result"]["attempts"],data["result"]["policy"]["weights"])
+        return select(*cols).select_from(Stage).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio)
+    data = Stage.summary_json
+    packets = (await db.execute(scope(data["research"])
+        .where(storage.of_kind("packet"), data["research"]["version"].as_integer().in_([2, 3]))
+        .order_by(Stage.id.desc()).limit(180))).scalars().all()
+    prices = defaultdict(dict)
+    recorded_sessions = set()
+    for packet in packets:
+        if packet.get("benchmark_listing", INDIA_BENCHMARK) != benchmark_listing:
+            continue
+        calendar = packet.get("calendars", {}).get(benchmark_listing.split(":")[0], {})
+        recorded_sessions.update(calendar)
+        if packet.get("version") != 2:
+            # Version-3 evidence may contain raw instrument bars, before the
+            # corporate-action normalization applied to saved Pairwise packets.
+            continue
+        for key, observations in {**packet.get("listings", {}), benchmark_listing: packet.get("benchmark", [])}.items():
+            for bar in observations:
+                if bar.get("kind") != "daily_bar":
+                    continue
+                try:
+                    stamp = datetime.fromisoformat(bar["as_of"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if stamp.tzinfo:
+                    prices[key].setdefault(stamp.astimezone(zone).date().isoformat(), bar)
+    finals = (await db.execute(scope(Workflow.sequence, Stage.created_at, data["result"]["attempts"],
+                data["result"]["policy"]["weights"])
             .where(storage.of_kind("final")).order_by(Stage.id.desc()).limit(150))).all()
-    unique={}
-    for seq,stamp,rev,refs,weights in finals:
-        if refs and refs.get("technical") and refs.get("pairwise") and rev in research_by_rev:
-            unique[seq]=(stamp,rev,refs,weights)
-    ids={refs[c] for _,_,refs,_ in unique.values() for c in ("technical","pairwise")}
-    outputs=dict((await db.execute(scope(Stage.id,data["result"]["rows"]).where(Stage.id.in_(ids)))).all()) if ids else {}
-    decisions=[]
-    for seq,(stamp,rev,refs,weights) in unique.items():
-        technical=outputs.get(refs["technical"]) or []
-        pairs={r["listing"]:r for r in outputs.get(refs["pairwise"]) or []}
-        signals={}
-        for row in technical:
-            key=row["listing"]
-            other=pairs.get(key,{})
-            if other.get("coverage")!="Complete":
-                continue
-            signals[key]={"current":row.get("score"),"revised":(row.get("features") or {}).get("shadow_score"),"pairwise":other.get("score")}
-        day=(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
-        decisions.append({"sequence":seq,"day":day,"signals":signals,"weights":[weights["technical"],weights["pairwise"]]})
-    return {"eligible_workflows":len(decisions),"top_n":top,"one_way_cost_bps":cost_bps,"benchmark":"NSE:NIFTYBEES",
-            "rows":compare_dates(decisions,prices,top,cost_bps)}
+    unique = {}
+    for seq, stamp, refs, weights in finals:
+        if refs and refs.get("technical") and weights:
+            unique.setdefault(seq, (stamp, refs, weights))
+    ids = {refs[card] for _, refs, _ in unique.values() for card in ("technical", "pairwise") if refs.get(card)}
+    outputs = dict((await db.execute(scope(Stage.id, data["result"]["rows"])
+        .where(storage.of_kind("attempt"), Stage.id.in_(ids)))).all()) if ids else {}
+    decisions = [
+        saved_decision(stamp, seq, outputs.get(refs["technical"]) or [], outputs.get(refs.get("pairwise")) or [], weights, zone)
+        for seq, (stamp, refs, weights) in unique.items()
+    ]
+    coverage_decisions = []
+    for decision in decisions:
+        signals = {key: {**row, "pairwise": row["supported_pairwise"], "pairwise_fraction": row["supported_fraction"]}
+                   for key, row in decision["signals"].items()}
+        coverage_decisions.append({**decision, "signals": signals})
+    # Recorded calendars prevent a missing benchmark observation from becoming a
+    # shorter horizon. Include older benchmark observations from legacy packets.
+    options = {"benchmark_listing": benchmark_listing,
+               "sessions": recorded_sessions | prices[benchmark_listing].keys()}
+    return {"eligible_workflows": len(decisions), "top_n": top, "one_way_cost_bps": cost_bps,
+            "benchmark": benchmark_listing, "market": "us" if is_us else "india",
+            "currency": "USD" if is_us else "INR", "session_timezone": zone.key,
+            "rows": compare_dates(decisions, prices, top, cost_bps, **options),
+            "coverage_aware_rows": compare_dates(coverage_decisions, prices, top, cost_bps, **options, require_pairwise=False)}

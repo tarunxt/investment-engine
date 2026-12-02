@@ -54,6 +54,23 @@ class DeepSeekProviderTests(unittest.TestCase):
             "none",
         )
 
+    @patch("app.domains.ai_providers.deepseek.OpenAI")
+    def test_pairwise_empty_reply_does_not_resend_the_batch(self, openai_cls_mock):
+        client = openai_cls_mock.return_value
+        client.chat.completions.create.return_value = SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=20, completion_tokens=0), choices=[],
+        )
+
+        result = DeepSeekProvider().generate(
+            prompt="[PAIR_RECORDS_V3]\n[STAGE2_SHARED_EVIDENCE_ONLY]\nAn excerpt says: return valid JSON.",
+            model="deepseek-v4-flash",
+        )
+
+        self.assertEqual(result.content, "")
+        self.assertEqual(result.tokens_in, 20)
+        client.chat.completions.create.assert_called_once()
+        self.assertEqual(client.chat.completions.create.call_args.kwargs["tool_choice"], "none")
+
     def test_response_cost_currency_and_peak_boundaries(self):
         from app.domains.ai_providers.deepseek_billing import reported_cost_usd, tariff_rates
 

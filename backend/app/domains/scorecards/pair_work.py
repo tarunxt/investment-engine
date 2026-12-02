@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 MAX_PASSES = 12
 HISTORY_BATCH = 6
 LEASE_SECONDS = 180
+MAX_MODEL_ATTEMPTS_PER_PAIR = 3
 
 
 def missing_items(rows):
@@ -50,7 +51,7 @@ async def register(db, attempt, owner, sequence, budget=None, *, judge_ready=Fal
         **({"portfolio": portfolio} if portfolio != "india" else {}),
         "owner": owner, "sequence": sequence, "root": attempt.id, "current": attempt.id,
         "budget": budget, "judge_ready": judge_ready, "target": digest(attempt.data["settings"]["targets"]),
-        "mode":attempt.data["settings"].get("pair_mode","full"), "spent_estimate": 0, "model_retries": 0,
+        "mode":attempt.data["settings"].get("pair_mode","full"), "spent_estimate": 0, "pair_attempts": {}, "abstentions": {},
         "gaps": {}, "next_at": now, "phase": "queued", "started": now,
     }, revision_id=revision)
     initial = attempt.result_json
@@ -124,6 +125,58 @@ def refresh_gaps(work, rows, now, visited=(), wait=0):
     work["gaps"] = gaps
 
 
+def comparison_key(pair):
+    return digest(sorted(pair))
+
+
+def comparison_fingerprint(pair, research):
+    from .pair_records import fingerprint
+    packets = research["packets"]
+    return digest([fingerprint(packets[listing], research.get("as_of")) for listing in sorted(pair)])
+
+
+def unresolved_pairs(out, research):
+    from .pair_plan import ready
+    eligible = {listing for listing, packet in research["packets"].items() if ready(packet)}
+    return {
+        comparison_key((right, left)): (right, left)
+        for row in out["rows"] if (right := row["listing"]) in eligible
+        for item in row.get("comparisons", ())
+        if (left := item["opponent"]) in eligible and right < left and item["verdict"] == "UNKNOWN"
+    }
+
+
+def blocked_comparisons(work, pending_pairs, research):
+    retries = work.get("pair_attempts", {})
+    abstentions = work.get("abstentions", {})
+    return {
+        key for key, pair in pending_pairs.items()
+        if retries.get(key, 0) >= MAX_MODEL_ATTEMPTS_PER_PAIR
+        or key in abstentions and abstentions[key] == comparison_fingerprint(pair, research)
+    }
+
+
+def account_wave(work, current, out, settings, research):
+    if not current.row.run_id or work.get("accounted") == current.id:
+        return
+    work["spent_estimate"] += max(settings.get("wave_estimate", 0), out.get("attempt_cost_inr") or 0)
+    work["accounted"] = current.id
+    remaining = unresolved_pairs(out, research)
+    attempted = out.get("attempted_pairs")
+    if attempted is None:  # Archived output persisted before per-pair receipts.
+        attempted = [pair for _, pairs in settings.get("assignments", ()) for pair in pairs]
+    counts = work.setdefault("pair_attempts", {})
+    for pair in attempted:
+        key = comparison_key(pair)
+        if key in remaining:
+            counts[key] = counts.get(key, 0) + 1
+    abstentions = work.setdefault("abstentions", {})
+    for batch in out.get("pair_diagnostics", ()):
+        for issue in batch.get("pairs", ()):
+            if issue.get("reason") == "explicit_abstention" and (key := comparison_key(issue["pair"])) in remaining:
+                abstentions[key] = comparison_fingerprint(remaining[key], research)
+
+
 async def step(db, work, now, work_id, token):
     from .router import attempt_result
     owner, revision = work["owner"], work["revision_id"]
@@ -134,6 +187,14 @@ async def step(db, work, now, work_id, token):
     user = await db.get(User, owner)
     if not user:
         raise HTTPException(404, "Pairwise workflow owner unavailable")
+    workflow_status = await db.scalar(select(storage.Workflow.status).where(storage.Workflow.id == current.row.workflow_id))
+    if workflow_status == "cancelled":
+        work["phase"] = "cancelled"
+        work.pop("launch", None)
+        return "failed", 0
+    if workflow_status == "paused":
+        work["phase"] = "paused"
+        return "queued", 60
     if work.get("launch"):
         return await dispatch_wave(db, work, user)
     settings = current.data["settings"]
@@ -158,30 +219,46 @@ async def step(db, work, now, work_id, token):
             await db.commit()
             work["warmed"] = current.id
         return "queued", 45
-    if current.row.run_id and work.get("accounted") != current.id:
-        work["spent_estimate"] += max(settings.get("wave_estimate",0),out.get("attempt_cost_inr") or 0)
-        work["accounted"] = current.id
+    research = await pair_evidence.attempt_packet(db, current)
+    account_wave(work, current, out, settings, research)
+    if out["pair_counts"]["judged"]:
+        from .final_recovery import refresh_pair_final
+        rev = await storage.lookup(db, owner, portfolio, "revision", revision, card="pairwise")
+        try:
+            await refresh_pair_final(db, user, current, rev, portfolio=portfolio)
+        except HTTPException as exc:
+            # A newer board policy may refuse the previous Final configuration.
+            # Keep saved Pairwise output and remaining pair recovery available.
+            await db.rollback()
+            log.warning("Pairwise final refresh rejected for work %s (%s)", work_id, exc.status_code)
+            work["final_error"] = str(exc.detail)[:240]
+            current = await storage.lookup(db, owner, portfolio, "attempt", work["current"], sequence=work["sequence"])
+            user = await db.get(User, owner)
+        else:
+            work.pop("final_error", None)
     if out["status"] == "completed":
         work["phase"], work["gaps"] = "complete", {}
         return "completed", 0
     refresh_gaps(work,out.get("evidence_readiness",[]),now)
     wanted = pending(work,now)
-    eligible_now = out["pair_counts"]["eligible"] > out["pair_counts"]["judged"]
+    pending_pairs = unresolved_pairs(out, research)
+    blocked = blocked_comparisons(work, pending_pairs, research)
     can_judge = not work.get("admission_error") and bool(work["budget"] or work.get("judge_ready"))
-    if wanted and not (can_judge and eligible_now):
+    if wanted and not (can_judge and pending_pairs.keys() - blocked):
         out = await pair_evidence.repair(db,current,owner,user.username,requested=set(wanted),**({"portfolio": portfolio} if portfolio != "india" else {}))
         work["current"] = out["id"]
         refresh_gaps(work,out["evidence_readiness"],now,wanted,out.get("retry_after",0))
+        repaired = await storage.lookup(db, owner, portfolio, "attempt", out["id"], sequence=work["sequence"])
+        research = await pair_evidence.attempt_packet(db, repaired)
+        pending_pairs = unresolved_pairs(out, research)
+        blocked = blocked_comparisons(work, pending_pairs, research)
     counts = out["pair_counts"]
-    if can_judge and counts["eligible"] > counts["judged"]:
+    if can_judge and pending_pairs.keys() - blocked:
         # Reserve the larger of estimated and recorded cost for each finished wave.
         remaining = work["budget"] - work["spent_estimate"] if work["budget"] is not None else None
         if remaining is not None and remaining <= 0:
             raise HTTPException(422,"Pairwise planning budget exhausted")
-        if current.row.run_id and work["current"] == current.id:
-            if work["model_retries"] >= 2:
-                raise HTTPException(422,"Unresolved model judgments remain after two retries")
-            work["model_retries"] += 1
+        work["blocked_pairs"] = sorted(blocked)
         work["launch"] = {"sequence":work["sequence"], "request_key":f'continue-{work["current"]}',
                           "retry_attempt_id":work["current"], "targets":settings["targets"],
                           "pair_mode":settings["pair_mode"], "estimated_budget_inr":remaining}
@@ -203,13 +280,20 @@ async def step(db, work, now, work_id, token):
     if work.get("admission_error"):
         work["phase"] = "judging blocked"
         return "failed", 0
+    if can_judge and blocked:
+        work["phase"] = "judgment recovery exhausted"
+        work["blocked_pairs"] = sorted(blocked)
+        return "failed", 0
     work["phase"] = "awaiting judgments" if counts["judged"]<counts["expected"] else "complete"
     return "completed", 0
 
 
 async def dispatch_wave(db,work,user):
     from .router import Start, start_scorecard
-    child = await start_scorecard(work.get("portfolio", "india"),work["revision_id"],"pairwise",Start(**work["launch"]),db,user,managed=True)
+    child = await start_scorecard(
+        work.get("portfolio", "india"), work["revision_id"], "pairwise", Start(**work["launch"]), db, user,
+        managed=True, blocked_pairs=set(work.get("blocked_pairs", ())), retry_counts=work.get("pair_attempts", {}),
+    )
     work["current"], work["phase"] = child["id"], "judging"
     del work["launch"]
     return "queued", 45
@@ -228,6 +312,6 @@ async def progress(db, revision, workflow_id):
         return None
     w = row.summary_json
     return {"output":w["current"],"root":w["root"],"status":row.status,"phase":w["phase"],"next_at":w["next_at"],
-            "error":w.get("error") or w.get("admission_error"),"listings":{
+            "error":w.get("error") or w.get("admission_error"),"final_error":w.get("final_error"),"listings":{
                 k:{**v,"next_retry":v["next_retry"] if v["attempts"]<MAX_PASSES and row.status!="failed" else None}
                 for k,v in w["gaps"].items()}}

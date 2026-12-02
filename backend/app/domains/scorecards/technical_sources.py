@@ -24,6 +24,7 @@ from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for, te
 
 log = logging.getLogger(__name__)
 HOLIDAYS = "https://api.upstox.com/v2/market/holidays"
+CALENDAR_ARCHIVE_TTL = 400 * 24 * 60 * 60
 MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
 ERRORS = (httpx.HTTPError, ValueError, OSError, KeyError, TypeError, EOFError, RuntimeError, RedisError, zipfile.BadZipFile)
 # Published 2026 Indian cash-equity calendar, including the Budget and Muhurat sessions.
@@ -31,10 +32,41 @@ CLOSED_2026 = set("01-15 01-26 03-03 03-26 03-31 04-03 04-14 05-01 05-28 06-26 0
 SPECIAL_2026 = {"02-01":time(15,30), "11-08":time(15,35)}
 
 
+def verified_calendar_events(events):
+    """Retain dated NSE/BSE session overrides from the published provider calendar."""
+    result = {}
+    for event in events if isinstance(events, list) else ():
+        if not isinstance(event, dict):
+            continue
+        day = event.get("date")
+        try:
+            if date.fromisoformat(day).isoformat() != day:
+                continue
+        except (TypeError, ValueError):
+            continue
+        reported_closed, reported_open = event.get("closed_exchanges"), event.get("open_exchanges")
+        closed = [venue for venue in reported_closed if venue in ("NSE", "BSE")] if isinstance(reported_closed, list) else []
+        opened = []
+        for entry in reported_open if isinstance(reported_open, list) else ():
+            if not isinstance(entry, dict) or entry.get("exchange") not in ("NSE", "BSE") or type(entry.get("end_time")) is not int:
+                continue
+            try:
+                close = datetime.fromtimestamp(entry["end_time"] / 1000, INDIA)
+            except (OSError, OverflowError, ValueError):
+                continue
+            if close.date().isoformat() == day:
+                opened.append({"exchange": entry["exchange"], "end_time": entry["end_time"]})
+        if closed or opened:
+            result[day] = {"date": day, "closed_exchanges": closed, "open_exchanges": opened}
+    return result
+
+
 def session_calendar(cutoff, venue, holidays, sessions=60):
     local=cutoff.astimezone(INDIA)
-    by_date={v["date"]:v for v in holidays if isinstance(v,dict) and v.get("date")}
-    years={d[:4] for d in by_date}
+    by_date = verified_calendar_events(holidays)
+    years = {day[:4] for day, entry in by_date.items()
+             if venue in entry.get("closed_exchanges", []) or
+             any(session.get("exchange") == venue for session in entry.get("open_exchanges", []))}
     schedule={}
     for offset in range(max(105, sessions * 2),-1,-1):
         day=local.date()-timedelta(days=offset)
@@ -244,6 +276,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
     actions={}
     action_urls={}
     calendars=dict(previous.get("calendars",{})) if pair_repair else {}
+    calendar_events = {}
     master={}
     sources={}
     eligible_token=equity_analysis_configured_for(manifest["owner_id"], username)
@@ -269,19 +302,36 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 pass
     async with httpx.AsyncClient(timeout=5,headers={"User-Agent":"Cred-X market research (https://cred-x.in)"}) as client:
         async def calendar():
+            year = cutoff.astimezone(INDIA).year
+            freshness_key = f"holidays:{receipt.astimezone(INDIA).year}"
             try:
-                saved=await cached("holidays:"+str(receipt.year))
+                saved = await cached(freshness_key)
                 if saved is None:
-                    response=await client.get(HOLIDAYS,headers=auth)
+                    response = await client.get(HOLIDAYS, headers=auth)
                     response.raise_for_status()
-                    saved=response.json()["data"]
-                    if not isinstance(saved,list):
+                    saved = response.json()["data"]
+                    if not isinstance(saved, list):
                         raise ValueError("Malformed trading calendar")
-                    await cache("holidays:"+str(receipt.year),saved,21600)
+                    await cache(freshness_key, saved, 21600)
             except ERRORS:
-                saved=[]
+                saved = []
+            observed = verified_calendar_events(saved)
+            if pair_repair:
+                calendar_events.update(verified_calendar_events(previous.get("calendar_events")))
+            for covered_year in (year - 1, year, year + 1):
+                prefix = f"{covered_year}-"
+                archive_key = f"holidays:verified:{covered_year}"
+                coverage = [row for day, row in observed.items() if day.startswith(prefix)]
+                if coverage:
+                    await cache(archive_key, coverage, CALENDAR_ARCHIVE_TTL)
+                elif pair_repair and covered_year <= year:
+                    calendar_events.update(verified_calendar_events(await cached(archive_key)))
+            calendar_events.update(observed)
             for venue in venues:
-                calendars[venue]=session_calendar(cutoff,venue,saved,sessions)
+                dates = session_calendar(cutoff, venue, list(calendar_events.values()), sessions)
+                calendars[venue] = dates
+                if not dates:
+                    notices.append(f"Verified {venue} exchange calendar unavailable at {cutoff.isoformat()}")
         async def instruments():
             nonlocal master
             try:
@@ -612,4 +662,5 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
               "evidence_seconds": round((scoring_started-receipt).total_seconds(), 2),
               "score_seconds": round((finished-scoring_started).total_seconds(), 3)}
     return {"version":3,"timing":timing,"technical":ledgers,"notices":sorted(set(notices)),"calendars":calendars,"provider_status":provider_status,
-            "listings":{**previous.get("listings",{}),**records},"benchmark":records[BENCHMARK]}
+            "listings":{**previous.get("listings",{}),**records},"benchmark":records[BENCHMARK],
+            "calendar_events": list(calendar_events.values())}
