@@ -268,7 +268,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
           onRetryCommentary={configuredTargets("technical").length ? async outputId=>{await launch("technical",outputId);setVersion(n=>n+1);} : undefined}/>:card==="threats"&&(broker==="india"||result.threat_version===2)?<ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={result.id} result={result} onRecover={async id=>{const next=await api.recover(id);selectedOutput.current=next.id;setResult(next);return next;}} onRetry={async id=>{selectedOutput.current=await launch("threats",id);setVersion(n=>n+1);}}/>:card!=="pairwise"&&card!=="rebalance"&&<Grid rows={resultRows}/>}
         {card==="rebalance" && <>
           {result.rebalance_audit || result.rebalance_version===2 ? <RebalanceStockScores key={result.id} result={result}
-            stocks={detail?.manifest.stocks} onShadowRead={api.rebalanceShadow} onRecover={async id=>{
+            stocks={detail?.manifest.stocks} onShadowRead={api.rebalanceShadow} observation={{client, portfolio:broker}} onRecover={async id=>{
               const child=await api.recover(id);
               selectedOutput.current=child.id;setResult(child);setVersion(n=>n+1);
               return child;

@@ -97,9 +97,9 @@ async def test_observation_export_scopes_every_record_and_rejects_changed_packet
     async def lookup(db, owner, scoped_portfolio, kind, id_, **kwargs):
         assert owner == 7 and scoped_portfolio == portfolio
         return {("attempt", 100): old, ("attempt", 101): candidate, ("packet", 2): evidence,
-                ("revision", 81): revision}[kind, id_]
+                ("revision", 81): revision}.get((kind, id_))
 
-    async def usage(db, owner, job_ids):
+    async def usage(db, owner, job_ids, **kwargs):
         assert owner == 7 and job_ids in ({100}, {101})
         return None, [{"estimated_cost_usd": .01}]
 

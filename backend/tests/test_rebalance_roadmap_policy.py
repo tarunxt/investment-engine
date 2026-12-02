@@ -69,9 +69,11 @@ def test_rebalance_policy_does_not_promote_failed_or_incomplete_gates(tmp_path, 
 async def test_read_only_shadow_preserves_incumbent_without_provider_calls(audit_db, monkeypatch, market, portfolio, listing):
     owner = SimpleNamespace(id=7)
     cutoff = "2026-12-02T16:00:00+00:00"
-    rows = [{"listing": listing, "score": 77.0, "coverage": "Partial"}]
+    extra = listing.split(":")[0] + ":EXTRA"
+    rows = [{"listing": listing, "score": 77.0, "coverage": "Partial", "raw_rows": [{"unused": "legacy detail"}]}]
     projector = lambda manifest, jobs, research, mode: {
-        "rows": [{"listing": listing, "score": 0, "rubric_shadow": {"score": 52.0}}], "rubric_version": "fixture",
+        "rows": [{"listing": listing, "score": 0, "rubric_shadow": {"score": 52.0}},
+                 {"listing": extra, "score": None, "rubric_shadow": {"score": None}}], "rubric_version": "fixture",
     }
     monkeypatch.setattr(rebalance_progress, "project_records", projector)
     calls = AsyncMock(side_effect=AssertionError("No provider dispatch on read"))
@@ -80,7 +82,7 @@ async def test_read_only_shadow_preserves_incumbent_without_provider_calls(audit
         workflow = AutoRebalanceWorkflow(user_id=owner.id, portfolio=portfolio, sequence=2, label="Fixture")
         db.add(workflow)
         await db.flush()
-        m = {"market": market, "as_of": cutoff, "stocks": [{"listing": listing}]}
+        m = {"market": market, "as_of": cutoff, "stocks": [{"listing": listing}, {"listing": extra}]}
         revision = await storage.append(db, workflow.id, "revision", "test", {"manifest": m, "digest": "m"})
         research = {"version": 4, "packets": {listing: {"price": 22}}}
         packet = await storage.append(db, workflow.id, "packet", "p", {"research": research}, revision_id=revision.id)
@@ -93,6 +95,16 @@ async def test_read_only_shadow_preserves_incumbent_without_provider_calls(audit
         assert view["rows"] == [{**rows[0], "rubric_shadow": {"score": 52.0}}]
         assert view["shadow_receipt"]["paid_requests"] == 0
         assert view["rebalance_policy"]["market"] == market
+        compact = await router.rebalance_shadow(portfolio, attempt.id, db, owner, view="compact")
+        assert compact["id"] == attempt.id and compact["revision_id"] == revision.id
+        assert compact["shadow_receipt"] == view["shadow_receipt"]
+        assert compact["rows"] == [
+            {"listing": listing, "score": 77.0, "action": None,
+             "coverage": "Partial", "rubric_shadow": {"score": 52.0}},
+            {"listing": extra, "score": None, "action": None,
+             "coverage": "Unassessed", "rubric_shadow": {"score": None}},
+        ]
+        assert "model_tables" not in compact
         assert attempt.result_json["rows"] == rows
         with pytest.raises(HTTPException) as missing:
             await router.rebalance_shadow(portfolio, attempt.id, db, SimpleNamespace(id=8))

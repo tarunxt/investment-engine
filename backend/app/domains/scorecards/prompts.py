@@ -145,7 +145,7 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
         if reverse_order:
             markers.append(REVERSE_MARKER)
         return "\n".join([*markers, instructions, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))])
-    context = {k: v for k, v in manifest.items() if k not in ("stocks", "evidence", "unresolved")}
+    context = {k: v for k, v in manifest.items() if k not in ("stocks", "evidence", "unresolved", "spendable_cash")}
     context.pop("owner_id", None)
     context.pop("verified_listings", None)
     context["revision_hash"] = revision.digest

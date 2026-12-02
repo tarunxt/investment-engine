@@ -42,7 +42,9 @@ export function RebalanceShadowPreview({ result, read }: {
   return (
     <details className="rounded-lg border border-slate-200 p-3 text-sm">
       <summary className="cursor-pointer font-semibold">Rule-based score comparison</summary>
-      <p className="my-2 text-slate-600">Compare with the same frozen evidence for output #{result.id}. Preview only · 0 model calls
+      <p className="my-2 text-slate-600">{result.source_recovered_shadow
+        ? "Compare using recovered sources for the saved cutoff."
+        : `Compare with the same frozen evidence for output #${result.id}.`} Preview only · 0 model calls
         {output.rubric_shadow_version && ` · ${output.rubric_shadow_version}`}</p>
       {!comparison.length && !preview && read && <button type="button" disabled={busy}
         className="rounded border px-3 py-1 disabled:opacity-50" onClick={() => void loadPreview()}>

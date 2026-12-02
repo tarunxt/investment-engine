@@ -37,7 +37,10 @@ from .investor_profiles import VERSION
 from .universe import digest, publish_manifest
 from .research import collect as collect_research
 
+from . import rebalance_observation
+
 router = APIRouter(prefix="/runs/scorecards", tags=["equity-scorecards"])
+router.include_router(rebalance_observation.router)
 Portfolio = Literal["india","indmoney_us"]
 Card = Literal["rebalance","technical","threats","pairwise"]
 log = logging.getLogger(__name__)
@@ -1128,7 +1131,7 @@ async def paired_attempt_output(db, user, portfolio, attempt):
     return out
 
 
-async def observations(db, attempt, uid, portfolio):
+async def observations(db, attempt, uid, portfolio, *, preloaded_packets=None):
     chain=[]
     while attempt:
         chain.append(attempt)
@@ -1147,10 +1150,13 @@ async def observations(db, attempt, uid, portfolio):
         settings = a.data["settings"]
         if settings.get("pair_protocol")!=3 and len(jobs)!=count*len(assignments):
             raise HTTPException(409,"Scorecard batch coverage is incomplete")
+        packet_id = settings.get("packet_id")
         research = settings.get("research")
-        if settings.get("packet_id"):
-            packet = await owned(db,uid,portfolio,"packet",settings["packet_id"])
-            research = packet.data["research"]
+        if packet_id:
+            research = (preloaded_packets or {}).get(packet_id)
+            if research is None:
+                packet = await owned(db, uid, portfolio, "packet", packet_id)
+                research = packet.data["research"]
         if a.data.get("technical_evidence_id"):
             from .technical_output import carry_parent, ensure_ledgers
 
@@ -1173,7 +1179,7 @@ async def observations(db, attempt, uid, portfolio):
 
 @router.get("/{portfolio}/attempts/{attempt_id}/rebalance-shadow")
 async def rebalance_shadow(portfolio: Portfolio, attempt_id: int, db: AsyncSession = Depends(get_async_db),
-                           user: User = Depends(get_current_user)):
+                           user: User = Depends(get_current_user), view: Literal["full", "compact"] = "full"):
     """Compare a saved Rebalance output with the rule engine using its frozen inputs."""
     from .rebalance_audit import replay
 
@@ -1193,7 +1199,9 @@ async def rebalance_shadow(portfolio: Portfolio, attempt_id: int, db: AsyncSessi
     research = packet.data.get("research") if packet and packet.data["revision_id"] == revision_id else None
     if not research or research.get("version") != 4:
         raise HTTPException(409, "The saved dated evidence packet is unavailable for this output.")
-    jobs = await observations(db, attempt, user.id, portfolio) if attempt.row.run_id else []
+    jobs = await observations(
+        db, attempt, user.id, portfolio, preloaded_packets={packet_id: research},
+    ) if attempt.row.run_id else []
     roadmap = {
         **(settings.get("rebalance_policy") or {}),
         "version": rebalance_policy.VERSION,
@@ -1203,14 +1211,30 @@ async def rebalance_shadow(portfolio: Portfolio, attempt_id: int, db: AsyncSessi
     }
     computed = rebalance_progress.project_records(revision.manifest, jobs, research, roadmap)
     shadows = {row["listing"]: row["rubric_shadow"] for row in computed["rows"] if "rubric_shadow" in row}
-    rows = [{**row, "rubric_shadow": shadows[row["listing"]]} if row["listing"] in shadows else row
-            for row in saved["rows"]]
-    return replay({
-        **saved, "rows": rows, "rebalance_policy": roadmap,
+    metadata = {
+        "rebalance_policy": roadmap,
         **({name: computed[name] for name in ("rubric_shadow_version", "rubric_version", "rubric_weights", "rubric_summary") if name in computed}),
         "shadow_receipt": {"attempt_id": attempt_id, "revision_id": revision_id,
                            "evidence_hash": digest(research["packets"]), "paid_requests": 0},
-    })
+    }
+    if view == "compact":
+        incumbents = {row["listing"]: row for row in saved["rows"]}
+        rows = []
+        for stock in revision.manifest["stocks"]:
+            listing = stock["listing"]
+            row = incumbents.get(listing, {})
+            rows.append({
+                "listing": listing, "score": row.get("score"), "action": row.get("action"),
+                "coverage": row.get("coverage", "Unassessed"),
+                **({"rubric_shadow": shadows[listing]} if listing in shadows else {}),
+            })
+        return {
+            "id": attempt_id, "revision_id": revision_id, "status": attempt.row.status,
+            "rebalance_version": 2, "rows": rows, "jobs": 0, "completed": 0, **metadata,
+        }
+    rows = [{**row, "rubric_shadow": shadows[row["listing"]]} if row["listing"] in shadows else row
+            for row in saved["rows"]]
+    return replay({**saved, "rows": rows, **metadata})
 
 
 def saved_threat_result(attempt, portfolio):

@@ -181,6 +181,7 @@ def apply_sizing(manifest, rows, tables):
                               "price_as_of": None, "price_source": None, **provenance,
                               "available_cash": amount_json(cash), "cash_as_of": cash_as_of,
                               "cash_source": funding_source if cash is not None else None,
+                              "cash_basis": manifest["spendable_cash"].get("basis") if cash is not None else None,
                               "reserve": amount_json(reserve), "issuer_cap": amount_json(cap),
                               "share_increment": amount_json(increment), "budget_remaining": None}
         _set_result(row, reason, Decimal(0) if reason == "Hold" else None)

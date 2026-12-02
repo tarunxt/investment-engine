@@ -6,7 +6,10 @@ import { useRef, useState } from "react";
 import { CanonicalRecommendationTable, REBALANCE_HEADER_ORDER } from "@/components/InvestmentRecommendationTable";
 import type { CardResult, RebalanceReadiness, StockInput } from "@/lib/independentScorecards";
 import { isScorecardRunning, rebalancePresentation } from "@/lib/rebalancePresentation";
+import type { ObservationClient } from "@/lib/rebalanceObservation";
+import type { AutoRebalancePortfolioKey } from "@/types/api";
 import { RebalanceFactorAudit, rebalanceFactorLabels as labels } from "./RebalanceFactorAudit";
+import { RebalanceObservationPanel } from "./RebalanceObservationPanel";
 import { RebalanceShadowPreview } from "./RebalanceShadowPreview";
 
 export function RebalanceSourceCheck({data}:{data:RebalanceReadiness}) {
@@ -32,8 +35,9 @@ export function RebalanceSourceCheck({data}:{data:RebalanceReadiness}) {
     </details></section>;
 }
 
-export function RebalanceStockScores({result:original,stocks,onRecover,onShadowRead}:{
+export function RebalanceStockScores({result:original,stocks,onRecover,onShadowRead,observation}:{
   result:CardResult;stocks?:StockInput[];onRecover?:(id:number)=>Promise<CardResult>;onShadowRead?:(id:number)=>Promise<CardResult>;
+  observation?:{client:ObservationClient;portfolio:AutoRebalancePortfolioKey};
 }) {
   const [updated,setUpdated]=useState<CardResult|null>(null);
   const [busy,setBusy]=useState(false);
@@ -44,11 +48,16 @@ export function RebalanceStockScores({result:original,stocks,onRecover,onShadowR
   const audit=result.rebalance_audit;
   const current=result.rows.find(row=>row.listing===listing);
   const policy=result.rebalance_policy;
-  const preview = result.rebalance_version === 2 && policy?.mode !== "candidate" &&
-    !result.recovered_from && !result.repaired_from && !isScorecardRunning(result.status)
-    ? <RebalanceShadowPreview key={result.id} result={result} read={onShadowRead}/>
+  const originalSaved = result.rebalance_version === 2 && policy?.mode !== "candidate" &&
+    !result.recovered_from && !result.repaired_from && !result.evidence_only && !isScorecardRunning(result.status);
+  const recoveredPreview = result.evidence_only && result.source_recovered_shadow;
+  const preview = originalSaved || recoveredPreview
+    ? <RebalanceShadowPreview key={result.id} result={result} read={originalSaved ? onShadowRead : undefined}/>
     : null;
-  if (!audit) return <>{preview}<RebalanceOutputTables result={result} stocks={stocks}/></>;
+  const trial = observation && originalSaved && ["completed", "partial", "unassessed"].includes(result.status)
+    ? <RebalanceObservationPanel key={result.id} baselineId={result.id} {...observation}/>
+    : null;
+  if (!audit) return <>{preview}{trial}<RebalanceOutputTables result={result} stocks={stocks}/></>;
   const savedTotalWeight=Object.values(audit.weights).reduce((a,b)=>a+b,0);
   const counts=audit.coverage;
   const routing=result.model_routing_runs ?? (result.model_routing ? [{...result.model_routing, job_id:null}] : []);
@@ -78,6 +87,7 @@ export function RebalanceStockScores({result:original,stocks,onRecover,onShadowR
       </li>)}</ul></details>}
     <RebalanceOutputTables result={result} stocks={stocks}/>
     {preview}
+    {trial}
     <details><summary className="cursor-pointer font-semibold">Score calculations by listing</summary>
     <SortableDataTable className="w-full text-left text-sm">
       <thead><tr>{["Listing","Score /100","Supported weight","Coverage","Action"].map(h=><th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead>

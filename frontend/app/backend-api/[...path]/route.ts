@@ -60,6 +60,7 @@ const SPORTS_EVENT_COMPARISONS_PROXY_TIMEOUT_MS = 18_000;
 const SPORTS_RANKINGS_BACKEND_PROXY_ATTEMPT_TIMEOUT_MS = 12_500;
 const SPORTS_RANKINGS_BACKEND_PROXY_TOTAL_TIMEOUT_MS = 14_000;
 const ZERODHA_PROTECTED_ORDER_TIMEOUT_MS = 180_000;
+const REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = 185_000;
 const DEFAULT_BACKEND_PROXY_MUTATION_TIMEOUT_MS = 8_000;
 const EVENT_TRENDS_SCAN_COUNT_MUTATION_TIMEOUT_MS = 20_000;
 const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
@@ -264,6 +265,9 @@ function getResearchHistoryReadScope(method: string, path: string) {
   // output. Keep their deadline and circuit separate from wallet/broker reads.
   if (path === "runs" || path === "runs/auto-rebalance-history") return "runs/history";
   if (/^runs\/auto-rebalance-history\/(india|indmoney_us)\/[0-9]+(?:\/score-verification)?$/.test(path)) return "runs/workflow-detail";
+  if (/^runs\/scorecards\/(india|indmoney_us)\/attempts\/[0-9]+\/rebalance-(shadow|observation)$/.test(path)) return "runs/scorecards/rebalance-review";
+  if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return "runs/scorecards/read";
+  if (path === "indmoney-us/portfolio") return "indmoney-us/portfolio-overview";
   if (/^indmoney-us\/portfolio\/[0-9]+$/.test(path)) return "indmoney-us/portfolio-snapshot";
   if (/^runs\/[0-9]+$/.test(path)) return "runs/detail";
   if (path === "providers") return "providers";
@@ -342,7 +346,12 @@ function isZerodhaSyncRequest(method: string, path: string) {
   );
 }
 
+function isScorecardEvidenceRecovery(method: string, path: string) {
+  return method === "POST" && /^runs\/scorecards\/(india|indmoney_us)\/attempts\/[0-9]+\/recover$/.test(path);
+}
+
 function getProxyAttemptTimeoutMs(method: string, path: string) {
+  if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
   if (isZerodhaSyncRequest(method, path)) return ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS;
@@ -398,6 +407,7 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
 }
 
 function getProxyTotalTimeoutMs(method: string, path: string) {
+  if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
   if (isZerodhaSyncRequest(method, path)) return ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS;

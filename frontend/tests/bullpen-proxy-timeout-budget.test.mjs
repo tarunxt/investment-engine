@@ -128,6 +128,50 @@ test("database history routes use fixed circuit scopes distinct from wallet read
   assert.match(source, /circuitScope: readCircuitScope/);
 });
 
+test("Rebalance review and portfolio overview use separate bounded read circuits", () => {
+  const source = read("../app/backend-api/[...path]/route.ts");
+  const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
+  const fn = parsed.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "getResearchHistoryReadScope");
+  assert.ok(fn);
+  const js = ts.transpileModule(fn.getText(parsed), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const scope = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]); ${js}; return getResearchHistoryReadScope;`)();
+  for (const market of ["india", "indmoney_us"]) {
+    const base = `runs/scorecards/${market}`;
+    assert.equal(scope("GET", base + "/attempts/123/rebalance-shadow"), "runs/scorecards/rebalance-review");
+    assert.equal(scope("GET", base + "/attempts/678/rebalance-observation"), "runs/scorecards/rebalance-review");
+    assert.equal(scope("POST", base + "/attempts/678/rebalance-observation"), undefined);
+    assert.equal(scope("GET", base + "/workflows/456/technical-coverage"), "runs/scorecards/read");
+  }
+  assert.equal(scope("GET", "indmoney-us/portfolio"), "indmoney-us/portfolio-overview");
+  assert.equal(scope("GET", "indmoney-us/portfolio/123"), "indmoney-us/portfolio-snapshot");
+});
+
+test("only scorecard evidence recovery receives the longer BFF and edge deadline", () => {
+  const route = read("../app/backend-api/[...path]/route.ts");
+  const parsed = ts.createSourceFile("route.ts", route, ts.ScriptTarget.Latest, true);
+  const fn = parsed.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "isScorecardEvidenceRecovery");
+  assert.ok(fn);
+  const js = ts.transpileModule(fn.getText(parsed), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const isRecovery = new Function(`${js}; return isScorecardEvidenceRecovery;`)();
+  for (const market of ["india", "indmoney_us"]) {
+    const path = `runs/scorecards/${market}/attempts/52/recover`;
+    assert.equal(isRecovery("POST", path), true);
+    assert.equal(isRecovery("GET", path), false);
+    assert.equal(isRecovery("POST", path.replace("recover", "rebalance-observation")), false);
+  }
+  assert.match(route, /REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = 185_000/);
+  for (const file of ["frontend-site.conf", "api-site.conf", "investor.conf"]) {
+    const nginx = read("../../deploy/no-docker/nginx/" + file);
+    assert.match(nginx, /attempts\/\[0-9\]\+\/recover\$ \{[^}]*proxy_read_timeout 195s;/);
+  }
+});
+
 test("public health reads have isolated circuits for deployment probes", () => {
   const source = read("../app/backend-api/[...path]/route.ts");
   assert.match(

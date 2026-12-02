@@ -255,6 +255,9 @@ def recovery_http_allowed(method, path):
             return True
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/attempts/[1-9][0-9]*/recover", path):
             return True
+        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/attempts/[1-9][0-9]*/rebalance-observation", path):
+            # The owner-explicit observation has its own bounded analysis budget.
+            return True
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/revisions(?:/[1-9][0-9]*/(?:final|(?:technical|threats|rebalance|pairwise)/start))?", path):
             return True
         # Recompute from the authenticated owner's saved sources and append only
