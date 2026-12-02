@@ -49,6 +49,8 @@ def _structured_rows(job, packet, targets, cutoff, assessments, audits):
                 event, error = threat_protocol.candidate(record, key, category, packet, cutoff)
                 assessments[cell] = {"status":"evidence_rejected" if error else record["status"],
                                      "reason":error or record["reason"]}
+                if not error and record["status"] == "inconclusive" and record.get("source_id"):
+                    assessments[cell]["source_id"] = record["source_id"]
                 if error:
                     audits[key].append({"Category":category,"Scenario":record.get("scenario_id", ""),
                                         "Disposition":"Excluded: "+error,"job_id":job.id,"source_id":record.get("source_id")})

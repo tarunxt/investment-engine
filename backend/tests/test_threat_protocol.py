@@ -151,3 +151,61 @@ def test_archived_markdown_keeps_accepted_source_and_rejects_nonclear_zero():
     assert len(verified) == 1 and verified[0]["source_id"] == "filing"
     assert verified[0]["Source"] == "https://example.org/filings/one"
     assert row["categories"]["Domestic economy"] is None
+
+
+def _inconclusive_fillers(key, category, source="filing"):
+    return {"id":key+"/"+category,"status":"inconclusive","reason":"No verified issuer exposure",
+            "source_id":source,"scenario_id":None,"trigger":None,"likelihood":None,"band":None,
+            "confidence":None,"evidence_quote":None,"exposure_source_id":None,"exposure_quote":None,
+            "event_date":None,"clear_quote":None}
+
+
+@pytest.mark.parametrize("venue", ["NSE", "NASDAQ"])
+def test_uniform_provider_inconclusive_records_render_without_fabricating_scores(venue):
+    listings = [f"{venue}:E{i}" for i in range(10)]
+    bundle = packet(listings[0], "C6")
+    bundle["targets"] = {key:["C6"] for key in listings}
+    bundle["matrix"] = {key:{"C6":["filing"]} for key in listings}
+    reply = encode([_inconclusive_fillers(key,"C6") for key in listings])
+    decisions, issues = protocol.parse_records(reply, bundle["targets"])
+    assert len(decisions) == 10 and not issues
+    assert set(decisions[listings[0],"C6"]) == {"id","status","reason","source_id"}
+    manifest = {"stocks":[{"listing":key} for key in listings],"as_of":CUTOFF}
+    result = project(manifest,[queued(reply,bundle)])
+    assert result["threat_counts"]["returned_cells"] == 10 and result["threat_counts"]["verified_cells"] == 0
+    for row in result["rows"]:
+        assert row["score"] is None and row["evidence"] == []
+        assert row["category_assessments"]["C6"] == {
+            "status":"inconclusive","reason":"No verified issuer exposure","source_id":"filing"}
+
+
+def test_null_fillers_preserve_required_data_identity_and_duplicate_checks():
+    key = "NSE:ABC"
+    targets = {key:["C1","C2","C3","C4","C5","C6","C7"]}
+    response = encode([
+        event(key,"C1",clear_quote=None),
+        event(key,"C2",clear_quote="An unrelated quoted claim"),
+        event(key,"C3",unknown_placeholder=None),
+        event(key,"C4",scenario_id=None),
+        {**_inconclusive_fillers(key,"C5"),"likelihood":4},
+        _inconclusive_fillers(key,"C6"),
+        _inconclusive_fillers("NASDAQ:ABC","C7"),
+    ]).replace('"scenario_id":null,"trigger":null,"likelihood":null',
+               '"scenario_id":null,"trigger":null,"likelihood":null,"likelihood":null')
+    decisions, issues = protocol.parse_records(response,targets)
+    assert set(decisions) == {(key,"C1")}
+    assert set(issues) == {None,*((key,cat) for cat in ("C2","C3","C4","C5","C6"))}
+
+
+def test_inconclusive_diagnostic_source_must_still_be_assigned_and_point_in_time():
+    key = "NASDAQ:ABC"
+    bundle = packet(key,"C6","C7","C8")
+    bundle["sources"]["late"] = {**bundle["sources"]["filing"],"received_at":"2026-12-02T12:30:01Z"}
+    bundle["matrix"][key]["C7"] = ["late"]
+    reply = encode([_inconclusive_fillers(key,"C6",source="unknown"),_inconclusive_fillers(key,"C7",source="late"),
+                    _inconclusive_fillers(key,"C8",source=None)])
+    result = project({"stocks":[{"listing":key}],"as_of":CUTOFF},[queued(reply,bundle)])
+    states = result["rows"][0]["category_assessments"]
+    assert all(states[category]["status"] == "evidence_rejected" for category in ("C6","C7"))
+    assert states["C8"]["status"] == "inconclusive" and "source_id" not in states["C8"]
+    assert result["threat_counts"]["verified_cells"] == 0
