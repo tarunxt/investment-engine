@@ -25,7 +25,16 @@ const fixture = await readFile(
 const mocks = {
   "@/hooks/useAuth": 'export const useAuth = () => ({user:{id:9001, role:"admin"}})',
   "@/hooks/useRebalanceCostQuote": 'export const fetchReferenceQuote = async () => ({rate:82,date:"2026-01-01",source:"Test reference"})',
-  "@/services/api": 'export class APIError extends Error{};export const apiService = {get:u=>window.readDashboard(u),put:async(u,p)=>{window.savedPrefs[p.field]=p.value;return {saved:true}}, zerodhaPortfolioOverview:()=>window.readSource("zerodha"), indmoneyUsPortfolioOverview:()=>window.readSource("indmoney")}',
+  "@/services/api": `export class APIError extends Error{};
+    export const apiService = {
+      get: u => window.readDashboard(u),
+      put: async (u, p) => { window.savedPrefs[p.field] = p.value; return {saved:true}; },
+      zerodhaPortfolioOverview: () => window.readSource("zerodha"),
+      indmoneyUsPortfolioOverview: () => window.readSource("indmoney"),
+      getAutoRebalanceHistory: async () => ({items: []}),
+      indmoneyVerifiedListings: async () => ({listings: []}),
+      indmoneyUsPortfolioSnapshot: async () => (await window.readSource("indmoney")).latest,
+    };`,
   "next/dynamic":
     'import React, {lazy,Suspense} from "react"; export default (load,options) => { const C=lazy(()=>load().then(component=>({default:component.default || component}))); return props=><Suspense fallback={options?.loading ? React.createElement(options.loading):null}><C {...props}/></Suspense> }',
   "next/link":
@@ -90,7 +99,7 @@ const browser = await chromium.launch({
 });
 const results = [];
 try {
-  for (const state of ["success", "loading", "empty", "cached", "mixed", "enabled", "reference"]) {
+  for (const state of ["success", "loading", "empty", "cached", "mixed", "enabled", "reference", "malformed-basket"]) {
     const page = await browser.newPage();
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
@@ -111,8 +120,12 @@ try {
         await overview.getByText("Components have different capture times.").waitFor();
         assert.ok((await overview.innerText()).includes("Cash · $0"));
       }
-      const total = {enabled:"₹2.26L", success:"₹2.16L", mixed:"₹2.12L", reference:"₹2.14L"}[state];
+      const total = {enabled:"₹2.26L", success:"₹2.16L", mixed:"₹2.12L", reference:"₹2.14L", "malformed-basket":"₹2.16L"}[state];
       await board.getByText(total, {exact:true}).waitFor();
+      if (state === "malformed-basket") {
+        await board.getByText(/Saved order basket data is incomplete/).first().waitFor();
+        assert.ok(await overview.isVisible());
+      }
       if (state === "reference") await board.getByText("Estimated INR", {exact:true}).waitFor();
       if (state === "success") {
         await page.getByRole("button",{name:"Hide investment numbers"}).click();
