@@ -37,24 +37,23 @@ STATUS_FIELDS = {
                 {"evidence_quote", "exposure_source_id", "exposure_quote", "event_date"}),
     "evidenced_clear": ({"source_id", "clear_quote", "confidence"}, set()),
     "reviewed_no_material_event": ({"source_id"}, set()),
-    "inconclusive": (set(), set()),
+    "inconclusive": (set(), {"source_id"}),
 }
+KNOWN_STATUS_FIELDS = set().union(*(required | optional for required, optional in STATUS_FIELDS.values()))
 
 
 def response_schema():
-    """Strict-provider schema. Locally we also allow absent optional adverse fields."""
+    """Strict-provider schema. Locally we also allow absent optional fields."""
     fields = {
         "id":STRING, "reason":STRING, "source_id":STRING, "scenario_id":STRING,
         "trigger":STRING, "likelihood":{"type":"integer","enum":[1,2,3,4,5]},
         "band":{"type":"string","enum":list(BANDS)},
         "confidence":{"type":"string","enum":list(CONFIDENCE)}, "clear_quote":STRING,
-        "evidence_quote":OPTIONAL_TEXT, "exposure_source_id":OPTIONAL_TEXT,
-        "exposure_quote":OPTIONAL_TEXT, "event_date":OPTIONAL_TEXT,
     }
     variants = []
     for status, (required, optional) in STATUS_FIELDS.items():
         keys = (COMMON_FIELDS | required | optional) - {"status"}
-        properties = {key: fields[key] for key in sorted(keys)}
+        properties = {key: OPTIONAL_TEXT if key in optional else fields[key] for key in sorted(keys)}
         properties["status"] = {"type":"string","enum":[status]}
         variants.append({"type":"object","properties":properties,"required":list(properties),"additionalProperties":False})
     return {"type":"object","properties":{"records":{"type":"array","items":{"anyOf":variants}}},
@@ -106,8 +105,9 @@ def prompt(revision, keys, packet):
         "Use evidenced_clear only with high confidence and source_id and a verbatim clear_quote explicitly "
         "establishing category-wide zero exposure. Use reviewed_no_material_event and source_id after checking a "
         "relevant source that supports the review but reports no material signal. Use inconclusive for insufficient "
-        "evidence. Missing news, a general headline or missing venue data never establish safety. "
-        "Supply no scores, URLs, publication dates, Markdown or extra fields. Optional adverse fields may be null.\n"
+        "evidence, with optional source_id only to identify an assigned source reviewed. Missing news, a general "
+        "headline or missing venue data never establish safety. Supply no scores, URLs, publication dates, Markdown "
+        "or extra fields. Omit fields that do not apply to the decision status.\n"
         f"Categories: {categories}.\n"
         'JSON example: {"records":[{"id":"EXCHANGE:TICKER/C1","status":"inconclusive","reason":"No verified issuer exposure"}]}\n'
     )
@@ -180,10 +180,20 @@ def _valid_text(value, limit):
             and not any(ord(c) < 32 and c not in "\t\r\n" or 0xD800 <= ord(c) <= 0xDFFF for c in value))
 
 
-def _valid_record(record):
+def _decision_fields(record):
     status = record.get("status")
     if record.duplicate_keys or not isinstance(status, str) or status not in STATUS_FIELDS:
-        return False
+        return None
+    required, optional = STATUS_FIELDS[status]
+    allowed = COMMON_FIELDS | required | optional
+    # Tolerate explicit null placeholders from the provider's wider record shape.
+    # Required fields, duplicate keys and any unrecognized fields still get checked.
+    return {key: value for key, value in record.items()
+            if value is not None or key in allowed or key not in KNOWN_STATUS_FIELDS}
+
+
+def _valid_record(record):
+    status = record["status"]
     required, optional = STATUS_FIELDS[status]
     if not COMMON_FIELDS | required <= record.keys() <= COMMON_FIELDS | required | optional:
         return False
@@ -230,10 +240,11 @@ def parse_records(response, targets):
             issues.setdefault(None, "Response contained an unassigned record")
             continue
         key = assigned[identity]
-        if not _valid_record(record):
+        fields = _decision_fields(record)
+        if fields is None or not _valid_record(fields):
             issues[key] = "Decision has invalid or duplicate fields"
             continue
-        normal = {k:v.strip() if isinstance(v,str) else v for k,v in record.items() if v is not None}
+        normal = {k:v.strip() if isinstance(v,str) else v for k,v in fields.items() if v is not None}
         if key in conflicted:
             continue
         if key in accepted and accepted[key] != normal:
@@ -273,7 +284,7 @@ def quoted_excerpt(doc, quote):
 def candidate(record, listing, category, packet, cutoff):
     """Build the score evidence from frozen metadata, or explain why it cannot be used."""
     status = record["status"]
-    if status == "inconclusive":
+    if status == "inconclusive" and not record.get("source_id"):
         return None, None
     source_id = record["source_id"]
     source = packet["sources"].get(source_id)
@@ -283,7 +294,7 @@ def candidate(record, listing, category, packet, cutoff):
         return None, "Venue source does not match the assigned instrument and category"
     if not dated_source(source, cutoff):
         return None, "Source publication or observation is outside the decision cutoff"
-    if status == "reviewed_no_material_event":
+    if status in ("inconclusive", "reviewed_no_material_event"):
         return None, None
 
     category_match = {"category":category,"source_id":source_id,"confidence":record["confidence"],"rationale":record["reason"]}

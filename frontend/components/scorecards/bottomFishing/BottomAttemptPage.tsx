@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
@@ -9,7 +10,8 @@ import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } 
 import { apiService } from "@/services/api";
 import { scorecardButton, scorecardPage, Status } from "../ScorecardPresentation";
 import { BottomScoreResults } from "./BottomScoreResults";
-import { titles } from "./model";
+import { date, titles } from "./model";
+import { bottomResearchLink } from "./researchModel";
 import { StageHeader } from "./StageHeader";
 
 export function BottomAttemptPage({attempt, market}:{attempt:number; market:BoardMarket}) {
@@ -50,7 +52,13 @@ function Attempt({attempt, market, owner}:{attempt:number; market:BoardMarket; o
       workflow={{label:india ? "Zerodha workflow" : "IndMoney US workflow", href:base + (india ? "#india-workflow" : "/rebalance")}}
       home={{label:india ? "Zerodha India" : "IndMoney US", href:base}}/>
     {error && <p role="alert">{error} <button type="button" className={scorecardButton} onClick={() => setRetry(n => n + 1)}>Retry</button></p>}
-    {result ? <><Status value={result.status}/><BottomScoreResults result={result} market={market}/></>
+    <div className="flex flex-wrap items-center gap-3 text-sm">
+      <Link className={scorecardButton} href={bottomResearchLink(market, "og", attempt)}>Validation and performance</Link>
+      {result && <><Status value={result.status}/>{result.revision_id && <span>Input revision #{result.revision_id}</span>}
+        {result.as_of && <span>Evidence cutoff {date(result.as_of)} IST</span>}
+        {result.recovered_from && <Link className="text-indigo-700 underline" href={`${base}/bottom-fishing/attempts/${result.recovered_from}`}>Recovered from attempt #{result.recovered_from}</Link>}</>}
+    </div>
+    {result ? <BottomScoreResults result={result} market={market}/>
       : !error && <p role="status">Loading saved scorecard attempt…</p>}
   </div>;
 }

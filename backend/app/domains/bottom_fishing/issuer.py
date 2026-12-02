@@ -202,6 +202,8 @@ async def fetch_issuer(client, cache, listing, key, isin):
 
 
 async def facts(client, cache, listing, *, cached_only=False, isin=None, cutoff=None):
+    from app.domains.scorecards.bottom_metrics import cache_event
+
     key = verified_facts_key(listing, isin)
     if cutoff is not None:
         archived = await cache.zrevrangebyscore(key + ":history", cutoff.timestamp(), "-inf", start=0, num=1) if isin else []
@@ -212,13 +214,17 @@ async def facts(client, cache, listing, *, cached_only=False, isin=None, cutoff=
             except (ValueError, KeyError):
                 age = -1
             if 0 <= age <= 200 and saved.get("isin") == isin:
+                cache_event("issuer_history", True)
                 return saved
+        cache_event("issuer_history", False)
         return dict(source=issuer_url(listing), error="Missing issuer evidence observed by the historical cutoff.")
     saved = await cache.get(key)
     if saved:
         parsed = json.loads(saved)
         if not isin or parsed.get("isin") == isin:
+            cache_event("issuer_facts", True)
             return parsed
+    cache_event("issuer_facts", False)
     if cached_only:
         return dict(source=issuer_url(listing), error="No cached issuer financials for the closing edition.")
     for attempt in range(2):

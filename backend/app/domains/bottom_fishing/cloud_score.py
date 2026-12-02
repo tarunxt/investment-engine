@@ -1,5 +1,6 @@
 """Run the scorecard with the same discoveries and closed candles as its screen."""
 import asyncio
+from copy import deepcopy
 from datetime import datetime
 
 import httpx
@@ -7,7 +8,7 @@ import httpx
 from . import market, score_inputs
 from .issuer import issuer_url
 from .strategy import FINANCIAL_FACTORS, fundamental_factors, clamp
-from .engine import paper_cycle, roll
+from .engine import paper_cycle, roll, size_entries
 from .discovery import Discovery, at_close, passed, proximity, undecided
 
 
@@ -17,6 +18,33 @@ def first_setup(pattern, bars, cutoff):
                 and bar["close"] >= pattern["low"] and at_close(pattern, bar["close"])):
             return dict(pattern, discovery=bar["close"], discovered=bar["end"], setup_method_version=2)
     return None
+
+
+def score_setup_shadow(levels, series, facts, settings, stamp, benchmark, coverage, calendar,
+                       native, *, observations=None, minimum=5, setups=None):
+    shadow = roll({}, stamp)
+    cutoff = stamp.isoformat()
+    shadow["setups"] = (setups if setups is not None else
+                         {key: setup for key, level in levels.items()
+                          if (setup := first_setup(level, series.get(key, []), cutoff))})
+    paper_cycle(shadow, score_inputs.scoring_settings(settings), stamp, levels, series, facts,
+                benchmark, coverage, calendar, preview=True)
+    score_inputs.record_inputs(shadow, settings, native, observations=observations, minimum=minimum)
+    return {"version": 2, "rows": shadow["rows"], "coverage": shadow["scorecard_inputs"]}
+
+
+def record_shadow_paper_preview(state, settings, stamp):
+    shadow = state.get("setup_shadow")
+    if not shadow:
+        return
+    from .actionables import summarize
+    rows = deepcopy(shadow["rows"])
+    # Sizing reads these frozen reservations and mutates only the copied rows in preview mode.
+    trial = {**state, "rows": rows}
+    size_entries(trial, settings, stamp, preview=True)
+    shadow["paper_preview"] = {**summarize(rows), "rows": [
+        {key: row[key] for key in ("symbol", "score", "reason", "qty") if key in row} for row in rows
+    ]}
 
 
 async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, *,
@@ -129,6 +157,19 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
             for key, item in reconstructed.items():
                 state["setups"].setdefault(key, item)
     selected = {k: levels[k] for k in qualified if k in levels}
+    from app.domains.scorecards.bottom_work import publish_progress
+
+    rejected = []
+    for key, row in rows.items():
+        # Keep only rows that are a verified rejection even with every possible price observation.
+        possible = {**row, "proximity": None}
+        if (key in allowed and row.get("identity_matches") is True and "low" in row
+                and key not in state["setups"] and key not in reconstructed
+                and not passed(possible, rules.minimum) and not undecided(possible, rules.minimum)):
+            rejected.append({"listing": key, "setup_state": "no_setup", "score": None,
+                             "reason_code": "no_qualifying_setup",
+                             "output": {"Reason": "No qualifying support setup"}})
+    await publish_progress(rejected)
     # A selected listing with a viable daily pattern still needs its closed candle
     # before the final discovery filter can decide. Keep it visible without qualifying it.
     awaiting_candle = {key for key in allowed if key in levels and key not in series and (key in qualified or undecided(rows[key], rules.minimum))}
@@ -147,10 +188,10 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
                     and not fundamental_factors(row["financials"], weights)[1]):
                 facts[key] = row["financials"]
 
-    async def get_facts(key):
+    async def get_facts(key, *, shadow_only=False):
         try:
             async with gate:
-                options = {"cached_only": True} if cached_financials else {}
+                options = {"cached_only": True} if cached_financials or shadow_only else {}
                 if isin := (levels.get(key) or state["setups"].get(key) or rows.get(key) or {}).get("isin"):
                     options["isin"] = isin
                 if facts_cutoff:
@@ -167,6 +208,14 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
             for key in candidates:
                 if key not in facts:
                     facts[key] = dict(source=issuer_url(key), error="Financial lookup exceeded the scorecard deadline")
+
+    if setup_version == 1 and settings.get("setup_shadow") and any(weights[k] for k in FINANCIAL_FACTORS):
+        shadow_only = sorted(key for key in reconstructed.keys() - candidates if key not in facts)
+        try:
+            async with asyncio.timeout(3):
+                await asyncio.gather(*(get_facts(key, shadow_only=True) for key in shadow_only))
+        except TimeoutError:
+            pass
 
     if candidates and market.BENCH not in series and market.BENCH in instruments:
         await get_bars(market.BENCH)
@@ -191,11 +240,10 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     score_inputs.record_inputs(state, settings, native, observations=observations, minimum=rules.minimum)
     incomplete = bool(state["scorecard_inputs"]["missing"])
     if setup_version == 1 and settings.get("setup_shadow"):
-        shadow = roll({}, stamp)
-        shadow["setups"] = reconstructed
-        paper_cycle(shadow, effective_settings, stamp, selected, series, facts, benchmark, coverage, calendar, preview=True)
-        score_inputs.record_inputs(shadow, settings, native, observations=observations, minimum=rules.minimum)
-        state["setup_shadow"] = {"version": 2, "rows": shadow["rows"], "coverage": shadow["scorecard_inputs"]}
+        state["setup_shadow"] = score_setup_shadow(
+            selected, series, facts, settings, stamp, benchmark, coverage, calendar, native,
+            observations=observations, minimum=rules.minimum, setups=reconstructed,
+        )
     state.update(discovery=rules.model_dump(), market_as_of=cutoff, original_results=report, sync=dict(at=cutoff, **coverage),
                  screen_query=dict(text=settings["screen_query"], latest_results=settings.get("latest_results", False)),
                  screen_status="partial" if screen_partial else "completed",

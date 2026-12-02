@@ -13,6 +13,7 @@ import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from ".
 import { BottomScoreResults } from "./BottomScoreResults";
 import { StageHeader } from "./StageHeader";
 import { date } from "./model";
+import { bottomResearchLink } from "./researchModel";
 
 const path = "/console/indmoney-us/bottom-fishing";
 const broker = "/console/indmoney-us";
@@ -29,12 +30,15 @@ type Screen = {id: number; sequence?: number | null; status: string; matches: nu
 type Portfolio = {id: number; captured_at: string; holdings_count: number};
 type Assessment = {scored: number; no_setup: number; assessed: number; missing: number};
 type PaperSummary = {entries: number; remaining_cash_usd: number; planned_risk_usd: number};
+type ShadowPaperSummary = PaperSummary & {version: number; compared_listings: number; entries_added: number;
+  entries_removed: number; uncompared_active_entries: number};
 type PaperDecision = {listing: string; score: number | null; decision: string; quantity: number;
   entry_usd: number | null; estimated_cost_usd: number; stop_usd: number | null; target_usd: number | null};
 type Run = {id: number; status: string; screen: Screen; portfolio?: Portfolio | null; input_count: number; assessment: Assessment;
   as_of?: string; requested_at?: string; finished_at?: string; paper_cash_usd: number; max_position_usd: number;
   paper_state?: PaperSummary; error?: string; version: number};
-type RunDetail = Run & {rows: CardResult["rows"]; candidates: {listing: string; name: string}[]; paper_rows: PaperDecision[]};
+type RunDetail = Run & {rows: CardResult["rows"]; candidates: {listing: string; name: string}[]; paper_rows: PaperDecision[];
+  shadow_paper_state?: ShadowPaperSummary; shadow_paper_rows?: PaperDecision[]};
 type Overview = {latest?: Run | null; screen?: Screen | null; portfolio?: Portfolio | null};
 type HistoryPage<T> = {items: T[]; next_before?: number | null};
 type ScreenDetail = {screen: Screen; og_attempt?: number | null; report?: {rows: {exchange: string; symbol: string; name: string; close?: number}[]}};
@@ -100,7 +104,10 @@ function Board({owner}: {owner: WorkflowOwner}) {
   return <section id="us-bottom-fishing" aria-label={title} className="mt-6 scroll-mt-16 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="text-lg font-semibold">{title}</h2><p className="text-sm text-slate-600">INDmoney US · {paperMode}</p></div>
-      <Link href={href("screen")} className={scorecardButton}>Open strategy</Link>
+      <div className="flex flex-wrap gap-2">
+        <Link href={bottomResearchLink("indmoney_us", "paper")} className={scorecardButton}>Validation and performance</Link>
+        <Link href={href("screen")} className={scorecardButton}>Open strategy</Link>
+      </div>
     </header>
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {associations.map(([label, url, description]) => <Link key={label} href={url} className="rounded-xl border border-indigo-100 bg-white p-3 hover:border-indigo-300">
@@ -258,6 +265,7 @@ function SavedRun({client, id, tab}: {client: Client; id: number; tab: string}) 
         <Link className={scorecardButton} href={href("score", value.id)}>Scorecard</Link>
         <Link className={scorecardButton} href={href("paper", value.id)}>Paper Basket</Link>
         <Link className={scorecardButton} href={href("portfolio", value.id)}>Portfolio snapshot</Link>
+        <Link className={scorecardButton} href={bottomResearchLink("indmoney_us", "paper", id)}>Validation and performance</Link>
       </nav>
     </section>
     {tab === "portfolio" ? <PortfolioPanel portfolio={value.portfolio}/>
@@ -268,16 +276,26 @@ function SavedRun({client, id, tab}: {client: Client; id: number; tab: string}) 
 }
 
 function PaperBasket({value}: {value: RunDetail}) {
+  const shadow = value.shadow_paper_state;
   return <section className={scorecardPanel + " space-y-4"}>
     <h2 className="text-lg font-semibold">Paper Basket</h2>
     <p>Cash {usd(value.paper_cash_usd)} · Position cap {usd(value.max_position_usd)} · Whole shares</p>
     {value.paper_state && <p>{value.paper_state.entries} paper entries · Remaining cash {usd(value.paper_state.remaining_cash_usd)} · Planned risk {usd(value.paper_state.planned_risk_usd)}</p>}
     <p className="text-sm text-slate-600">The preview uses the saved scorecard price, a net reward/risk minimum of 2 and paper risk limits of 0.5% per entry and 1.5% for the basket.</p>
-    <Table columns={["Listing", "Score /100", "Decision", "Shares", "Entry (USD)", "Est. spend (USD)", "Stop (USD)", "Target (USD)"]}
-      empty={active(value.status) ? "Paper decisions will appear after scoring." : "This paper run has no listings to size."}
-      rows={value.paper_rows.map(row => ({key: row.listing, cells: [row.listing, row.score?.toFixed(2) ?? "—", row.decision,
-        row.quantity, usd(row.entry_usd), usd(row.estimated_cost_usd), usd(row.stop_usd), usd(row.target_usd)]}))}/>
+    <PaperRows rows={value.paper_rows} empty={active(value.status) ? "Paper decisions will appear after scoring." : "This paper run has no listings to size."}/>
+    {shadow && <details className="space-y-2">
+      <summary className="cursor-pointer font-semibold">Shadow paper preview · {shadow.entries} entries</summary>
+      <p className="text-sm text-slate-600">Filing rules v{shadow.version} · {shadow.compared_listings} paired listings · {shadow.entries_added} entries added · {shadow.entries_removed} entries removed
+        {shadow.uncompared_active_entries > 0 && ` · ${shadow.uncompared_active_entries} active entries awaiting comparable evidence`}</p>
+      <PaperRows rows={value.shadow_paper_rows ?? []} empty="No shadow paper rows were saved."/>
+    </details>}
   </section>;
+}
+
+function PaperRows({rows, empty}: {rows: PaperDecision[]; empty: string}) {
+  return <Table columns={["Listing", "Score /100", "Decision", "Shares", "Entry (USD)", "Est. spend (USD)", "Stop (USD)", "Target (USD)"]}
+    empty={empty} rows={rows.map(row => ({key: row.listing, cells: [row.listing, row.score?.toFixed(2) ?? "—", row.decision,
+      row.quantity, usd(row.entry_usd), usd(row.estimated_cost_usd), usd(row.stop_usd), usd(row.target_usd)]}))}/>;
 }
 
 function RunHistory({client}: {client: Client}) {

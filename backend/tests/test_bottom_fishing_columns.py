@@ -50,6 +50,16 @@ def test_configured_formulas_and_unknowns_drive_threshold():
         Discovery(formulas={**rules.formulas,"liquidity":"Close > 0"})
 
 
+def test_bounce_trace_uses_winning_pair_even_if_spacing_list_skips_a_touch():
+    bars = [dict(low=100 if i in {0, 5, 9, 14} else 107, high=120 if i == 8 else 110,
+                 close=108, volume=250000, as_of=f"2026-10-{i+1:02}") for i in range(20)]
+    _, pattern = daily_pattern(bars, .05, "observed", True, Discovery())
+    assert pattern["touches"] == ["2026-10-01", "2026-10-06", "2026-10-15"]
+    assert pattern["bounce"] == 1
+    assert pattern["bounce_trace"] == dict(first_touch="2026-10-01", last_touch="2026-10-10",
+                                           peak_at="2026-10-09", peak_price=120)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("minimum,expected",[(5,0),(4,0),(3,1),(2,1)])
 async def test_minimum_qualifies_stage_three_with_missing_candle(monkeypatch,minimum,expected):

@@ -16,6 +16,7 @@ from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, us_tick
 from app.domains.dashboard.distribution_us import sec_directory, sec_download
 from app.domains.indmoney_us.alpaca_quotes import MIC
 from app.domains.zerodha.upstox_quote_guard import redis_client
+from . import bottom_metrics
 from .research import NEW_YORK, bar
 from .us_market_sessions import session_schedule
 
@@ -310,6 +311,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
     short_keys = bottom_price_cache_keys(shared_identities, short_schedule)
     cached, cached_short = await asyncio.gather(read_bottom_prices(cache_keys, schedule, cutoff),
                                                read_bottom_prices(short_keys, short_schedule, cutoff))
+    for key in cache_keys:
+        bottom_metrics.cache_event("us_bottom_daily", key in cached)
     archived = {}
     for key in keys:
         prior_rows = prior.get(key, [])
@@ -320,7 +323,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         if len({(row.get("basis"), row.get("feed")) for row in validated.values()}) <= 1:
             archived[key] = validated
     fetched = {}
-    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False,
+                                 event_hooks=bottom_metrics.http_hooks()) as client:
         gate = asyncio.Semaphore(8)
 
         async def load(key):
@@ -433,7 +437,8 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expe
     def status(value):
         return {"catalyst_status": value} if documents else {}
 
-    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False,
+                                 event_hooks=bottom_metrics.http_hooks()) as client:
         async with redis_client() as cache:
             try:
                 directory = await sec_directory(client, cache, datetime.now(NEW_YORK).date())

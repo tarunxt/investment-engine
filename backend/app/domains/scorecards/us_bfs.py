@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from time import perf_counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
@@ -21,7 +22,7 @@ from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotReposi
 from app.domains.runs.final_us_positions import resolve_listing
 from app.infrastructure.database.session import get_async_db
 
-from . import bottom_rows, bottom_us, screener_runs, storage
+from . import bottom_metrics, bottom_rows, bottom_us, screener_runs, storage
 from .us_bottom_screener import VENUE_SET
 from .universe import utc
 
@@ -47,10 +48,12 @@ def receipt(record, *, details=False):
         return None
     data = json.loads(record.details)
     fields = ("status", "requested_at", "finished_at", "as_of", "screen", "portfolio", "paper_cash_usd", "financial_evidence_version",
-              "max_position_usd", "input_count", "assessment", "paper_state", "version", "error")
+              "max_position_usd", "input_count", "assessment", "paper_state", "shadow_paper_state", "version", "error", "telemetry")
     result = {"id": record.id, **{key: data[key] for key in fields if key in data}}
     if details:
         result.update(rows=data["rows"], candidates=data["candidates"], paper_rows=data.get("paper_rows", []))
+        if "shadow_paper_rows" in data:
+            result["shadow_paper_rows"] = data["shadow_paper_rows"]
     return result
 
 
@@ -137,6 +140,36 @@ def paper_preview(rows, cash_usd, max_position_usd):
                           "target_usd": float(target) if target is not None else None})
     return decisions, {"entries": sum(row["quantity"] > 0 for row in decisions), "remaining_cash_usd": float(cash),
                        "planned_risk_usd": float(reserved_risk)}
+
+
+def shadow_paper_preview(rows, active, cash_usd, max_position_usd):
+    """Size the unelected method against the same cash and limits, with no provider calls."""
+    trial_rows = []
+    compared = set()
+    for row in rows:
+        shadow = (row.get("evidence") or {}).get("financial_shadow")
+        if not isinstance(shadow, dict) or shadow.get("version") != 2 or not isinstance(shadow.get("reason"), str):
+            if row.get("setup_state") == "no_setup":
+                trial_rows.append(row)
+            else:
+                trial_rows.append({**row, "score": None, "entry_state": "ineligible",
+                                   "output": {"Reason": "Shadow score evidence unavailable"}})
+            continue
+        compared.add(row["listing"])
+        score = bottom_metrics.number(shadow.get("score"))
+        score = score if score is not None and score <= 100 else None
+        trial_rows.append({**row, "score": score,
+                          "entry_state": "qualified" if score is not None and shadow.get("reason_code") == "qualified" else "ineligible",
+                          "output": {"Reason": shadow["reason"]}})
+    if not compared:
+        return {}
+    paper, summary = paper_preview(trial_rows, cash_usd, max_position_usd)
+    active_keys = {row["listing"] for row in active if row["quantity"] > 0}
+    shadow_keys = {row["listing"] for row in paper if row["quantity"] > 0}
+    return {"shadow_paper_rows": paper, "shadow_paper_state": {**summary, "version": 2,
+            "compared_listings": len(compared), "entries_added": len(shadow_keys - active_keys),
+            "entries_removed": len((active_keys & compared) - shadow_keys),
+            "uncompared_active_entries": len(active_keys - compared)}}
 
 
 def runs_query(owner=None):
@@ -231,6 +264,7 @@ async def saved_output(record_id: int, db=Depends(get_async_db), user=Depends(ge
 
 @router.post("/runs", status_code=202)
 async def launch(body: Launch, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    started = perf_counter()
     await store.lock(db, user.id)
     source, sequence = await owned_screen(db, user.id, body.screen_record)
     screen = screen_summary(source, sequence)
@@ -265,7 +299,8 @@ async def launch(body: Launch, request: Request, db=Depends(get_async_db), user=
     data = {"status": "queued", "version": VERSION, "requested_at": now().isoformat(), "as_of": screen["as_of"],
             "screen": screen, "portfolio": portfolio_receipt(snapshot), "candidates": listings, "rows": rows,
             "input_count": len(listings), "assessment": bottom_rows.counts(rows, len(listings)),
-            "paper_cash_usd": cash, "max_position_usd": cap, "financial_evidence_version": financial_version}
+            "paper_cash_usd": cash, "max_position_usd": cap, "financial_evidence_version": financial_version,
+            "first_table_ready_ms": bottom_metrics.elapsed_ms(started)}
     work = ActivityLog(user_id=user.id, resource_type=KIND, resource_id=source.id, action=QUEUED,
                        details=json.dumps(data, allow_nan=False))
     db.add(work)
@@ -287,7 +322,7 @@ async def claim(sessions):
             return None
         data = json.loads(row.details)
         data.update(status="running", token=uuid4().hex, claims=data.get("claims", 0) + 1,
-                    lease_until=(stamp + timedelta(minutes=5)).isoformat())
+                    lease_until=(stamp + timedelta(minutes=5)).isoformat(), worker_started_at=stamp.isoformat())
         row.action, row.details = RUNNING, json.dumps(data, allow_nan=False)
         job = row.id, row.user_id, data
         await db.commit()
@@ -301,7 +336,7 @@ async def calculate(owner, data):
     wanted = [stock for stock in data["candidates"] if stock["listing"] not in reusable and not stock.get("unresolved")]
     observations = []
     if wanted:
-        rows, close = await bottom_us.evaluate_shared(wanted, cutoff, owner=owner,
+        rows, close = await bottom_us.evaluate_shared(wanted, cutoff, owner=owner, financial_shadow=True,
                                                      financial_evidence_version=data["financial_evidence_version"])
         if close and datetime.fromisoformat(close) == cutoff:
             observations = rows
@@ -310,20 +345,24 @@ async def calculate(owner, data):
 
 
 async def finish(sessions, record_id, owner, data):
-    error = None
-    try:
-        if data["claims"] > 2:
-            raise TimeoutError("Worker interrupted twice")
-        async with asyncio.timeout(235):
-            rows = await calculate(owner, data)
-    except Exception as exc:
-        log.exception("US Bottom Fishing paper run %s failed", record_id)
-        error = f"US score evidence could not be prepared ({type(exc).__name__})."
-        reusable = [row for row in data["rows"] if row["setup_state"] in ("scored", "no_setup")]
-        rows = bottom_rows.reconcile(data["candidates"], previous=reusable, state="failed", reason=error, code="provider_failure")
-    counts = bottom_rows.counts(rows, data["input_count"])
-    paper, summary = paper_preview(rows, data["paper_cash_usd"], data["max_position_usd"])
-    result = {**data, "rows": rows, "paper_rows": paper, "paper_state": summary, "assessment": counts,
+    with bottom_metrics.capture() as meter:
+        error = None
+        try:
+            if data["claims"] > 2:
+                raise TimeoutError("Worker interrupted twice")
+            async with asyncio.timeout(235):
+                rows = await calculate(owner, data)
+        except Exception as exc:
+            log.exception("US Bottom Fishing paper run %s failed", record_id)
+            error = f"US score evidence could not be prepared ({type(exc).__name__})."
+            reusable = [row for row in data["rows"] if row["setup_state"] in ("scored", "no_setup")]
+            rows = bottom_rows.reconcile(data["candidates"], previous=reusable, state="failed", reason=error, code="provider_failure")
+        counts = bottom_rows.counts(rows, data["input_count"])
+        paper, summary = paper_preview(rows, data["paper_cash_usd"], data["max_position_usd"])
+        comparison = shadow_paper_preview(rows, paper, data["paper_cash_usd"], data["max_position_usd"])
+        telemetry = meter.finish(first_table_ready_ms=data.get("first_table_ready_ms"))
+    result = {**data, **comparison, "rows": rows, "paper_rows": paper, "paper_state": summary, "assessment": counts,
+              "telemetry": telemetry,
               "finished_at": now().isoformat(), "status": "failed" if error else "partial" if counts["missing"] else "completed"}
     if error:
         result["error"] = error

@@ -12,6 +12,7 @@ import httpx
 from app.domains.bottom_fishing.discovery import DEFAULTS, Discovery, at_close, daily_pattern
 from app.domains.bottom_fishing.strategy import WEIGHTS as SHARED_WEIGHTS, clamp, evaluate as score_setup
 from app.domains.dashboard.distribution_prices import chart_timezone
+from . import bottom_metrics
 from .research import NEW_YORK, bar
 
 BENCHMARK = "NYSEARCA:SPY"
@@ -135,7 +136,8 @@ def score_listing(listing, sessions, candles, benchmark):
     reason = ("Score below 70" if score < 70 else "Waiting for fresh breakout" if not fresh_breakout
               else "Confirmed breakout")
     evidence.update(support=low, range_high=pattern["high"], touches=pattern["touches"],
-                    bounce=pattern["bounce"], relative_return=relative, breakout=pattern["breakout"])
+                    bounce=pattern["bounce"], bounce_trace=pattern.get("bounce_trace"),
+                    relative_return=relative, breakout=pattern["breakout"])
     return row(listing, "scored", reason, score, points, evidence)
 
 
@@ -148,7 +150,8 @@ async def evaluate(stocks, cutoff):
     schedule = session_window(cutoff, LOOKBACK + 1)
     closes = {datetime.fromisoformat(at).date(): datetime.fromisoformat(at) for at in schedule.values()}
     sessions = list(closes)
-    async with httpx.AsyncClient(timeout=5, follow_redirects=False, headers={"User-Agent": "Mozilla/5.0"}) as client:
+    async with httpx.AsyncClient(timeout=5, follow_redirects=False, headers={"User-Agent": "Mozilla/5.0"},
+                                 event_hooks=bottom_metrics.http_hooks()) as client:
         benchmark = await history(client, BENCHMARK, cutoff, sessions, closes=closes)
         if len(sessions) != LOOKBACK + 1 or not all(benchmark.get(day) for day in sessions):
             return [row(key, "missing", "Missing recent verified SPY daily candles",
@@ -224,6 +227,7 @@ def shared_score(listing, schedule, candles, benchmark, facts=None, *, weights=N
     return row(listing, "scored" if "score" in scored else "missing", scored["reason"],
                scored.get("score"), scored.get("points"), {**evidence, "support": pattern["low"],
                "range_high": pattern["high"], "touches": pattern["touches"],
+               "bounce_trace": pattern.get("bounce_trace"),
                "breakout": pattern["breakout"], "benchmark_source": (benchmark.get(latest) or {}).get("url"),
                "benchmark_missing_sessions": missing_benchmark},
                reason_code="benchmark_unavailable" if missing_benchmark else scored.get("reason_code"), shared=True)
@@ -248,6 +252,7 @@ def expected_issuer_ids(stocks):
 async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial_evidence_version=1,
                           financial_shadow=False, previous=None):
     from . import us_market
+    from .bottom_work import publish_progress
     from .financials_us import BOTTOM_FINANCIAL_EVIDENCE_VERSION, bottom_facts
     from app.domains.bottom_fishing.strategy import FINANCIAL_FACTORS
 
@@ -263,10 +268,11 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
     schedule, history = await us_market.histories(history_keys, cutoff, LOOKBACK + 1, owner=owner, **history_options)
     benchmark = history.get(BENCHMARK, {})
 
-    def score(key, issuer=None, *, evidence_version=financial_evidence_version):
+    def score(key, issuer=None, *, evidence_version=financial_evidence_version, comparability_trial=False):
         facts = None
         if issuer is not None:
-            facts = bottom_facts(issuer, cutoff, evidence_version=evidence_version)
+            facts = bottom_facts(issuer, cutoff, evidence_version=evidence_version,
+                                 **({"comparability_trial": True} if comparability_trial else {}))
             if issuer.get("issue"):
                 facts["error"] = issuer["issue"]
         return shared_score(key, schedule, history.get(key, {}), benchmark, facts, weights=weights)
@@ -279,6 +285,8 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
             log.exception("US Bottom Fishing market evidence failed for listing %s", key)
             initial.append(row(key, "missing", "US daily evidence could not be evaluated",
                                reason_code="market_evidence_error", shared=True))
+
+    await publish_progress([item for item in initial if item["setup_state"] == "no_setup"])
 
     needs_financials = any(weights[key] > 0 for key in FINANCIAL_FACTORS)
     eligible = [r["listing"] for r in initial if needs_financials and r["setup_state"] == "missing" and r.get("points")]
@@ -304,12 +312,16 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
             else:
                 if financial_shadow and financial_evidence_version != BOTTOM_FINANCIAL_EVIDENCE_VERSION:
                     try:
-                        trial = score(key, issuer, evidence_version=BOTTOM_FINANCIAL_EVIDENCE_VERSION)
+                        trial = score(key, issuer, evidence_version=BOTTOM_FINANCIAL_EVIDENCE_VERSION,
+                                      comparability_trial=True)
                         financials = trial["evidence"]["financials"]
                         observed["evidence"]["financial_shadow"] = {
                             "version": BOTTOM_FINANCIAL_EVIDENCE_VERSION, "score": trial["score"],
                             "reason_code": trial["reason_code"], "reason": trial["output"]["Reason"],
                             "accessions": financials.get("accessions", {}), "stale_factors": financials.get("stale_factors", []),
+                            "reporting_basis": financials.get("reporting_basis", {}),
+                            "derived_quarters": financials.get("derived_quarters", {}),
+                            **({"basis_issue": financials["basis_issue"]} if "basis_issue" in financials else {}),
                         }
                     except Exception:
                         log.exception("US Bottom Fishing financial shadow failed for listing %s", key)
@@ -319,4 +331,5 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
                 rows.append(observed)
                 continue
         rows.append(before)
+    await publish_progress(rows)
     return rows, next(reversed(schedule.values()), None)

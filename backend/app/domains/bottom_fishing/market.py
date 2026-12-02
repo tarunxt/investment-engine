@@ -5,13 +5,15 @@ import io
 import json
 import math
 import os
+from hashlib import sha256
 
 import httpx
 from datetime import datetime, timedelta
 from urllib.parse import quote
-from redis.exceptions import LockNotOwnedError
+from redis.exceptions import LockNotOwnedError, RedisError
 
 from app.domains.scorecards.research import INDIA, download
+from app.domains.scorecards.bottom_metrics import cache_event
 from app.domains.scorecards.technical_sources import archive_url, extract_archive, session_calendar, nse_actions, action_ledger, HOLIDAYS
 from app.domains.zerodha.upstox_history import BASE as UPSTOX_HISTORY_URL, daily_history
 from app.domains.zerodha.upstox_quotes import technical_instruments
@@ -87,6 +89,7 @@ async def issuer_actions(client, cache, isins, start, end):
 async def calendar(client, cache, stamp):
     key = "bottom:calendar:" + str(stamp.year)
     raw = await cache.get(key)
+    cache_event("exchange_calendar", bool(raw))
     if raw:
         return json.loads(raw)
     response = await client.get(HOLIDAYS)
@@ -104,6 +107,7 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
     async def constituents(size):
         cache_key = f"bottom:universe:v1:{day}" if size==500 else f"bottom:index:{size}:{day}"
         raw = await cache.get(cache_key)
+        cache_event("index_constituents", bool(raw))
         if raw:
             return json.loads(raw)
         data = await archive_download(client,INDEX.replace("500",str(size)),INDEX_FALLBACK.replace("500",str(size)))
@@ -141,6 +145,7 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
                                        and row.get("isin") in (None, "", current))
         if row["identity_matches"]:
             keys[k] = current
+            row["isin"] = current
         else:
             row["evidence_reason"] = "identity_mismatch" if current else "unverified_identity"
     holidays = await calendar(client, cache, stamp)
@@ -151,6 +156,7 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
     async def session(day, close):
         key = "bottom:archive:v1:" + day
         payload = await cache.get(key)
+        cache_event("exchange_archive", bool(payload))
         url = archive_url("NSE", day)
         if payload is None:
             async with gate:
@@ -165,6 +171,7 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
     start = datetime.fromisoformat(next(iter(sessions)))
     actions_key = f"bottom:actions:{start.date()}:{day}"
     raw = await cache.get(actions_key)
+    cache_event("corporate_actions", bool(raw))
     action_coverage = {}
     try:
         if raw is None:
@@ -188,6 +195,8 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
                                    issuer_coverage_incomplete=len(actions) < len(wanted))
     levels = {}
     covered = 0
+    prepared = {}
+    rules_key = sha256(rules.model_dump_json().encode()).hexdigest()
     for k,isin in keys.items():
         bars = [d[k].copy() for d in days if k in d and d[k]["isin"]==isin]
         if k == BENCH and k not in rows:
@@ -207,8 +216,9 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
                 b[f] /= factor
             b["volume"] = b["volume"]*factor if b["volume"] is not None else None
         covered += int(k in (rows if comparison is not None else members))
-        member = membership(k)
-        flags, pattern = daily_pattern(bars, master[k]["tick"], isin, member, rules)
+        prepared[k] = (bars, master[k]["tick"], isin, membership(k))
+    patterns = await prepared_patterns(cache, rules, rules_key, prepared)
+    for k, (flags, pattern) in patterns.items():
         if k in rows:
             rows[k].update(flags)
         if pattern and (k in members or k in rows or comparison is None and k != BENCH):
@@ -218,6 +228,44 @@ async def daily(client, cache, stamp, comparison=None, discovery=None):
     return levels, benchmark and benchmark["close"], dict(
         universe=len(members) if comparison is None else len(rows), covered=covered,
         identity_mismatches=mismatches, **action_coverage)
+
+
+async def prepared_patterns(cache, rules, rules_key, prepared):
+    """Share verified features across routes only when the adjusted window is identical."""
+    keys = dict.fromkeys(prepared)
+    for listing, inputs in prepared.items():
+        normalized = json.dumps([listing, rules_key, inputs], sort_keys=True, separators=(",", ":"))
+        keys[listing] = "bottom:features:v1:" + sha256(normalized.encode()).hexdigest()
+    if not keys:
+        return {}
+    try:
+        saved = await cache.mget(list(keys.values()))
+        values = dict(zip(keys, saved, strict=True))
+        can_write = True
+    except (AttributeError, RedisError, TypeError, ValueError):
+        values, can_write = {}, False
+    out, missing = {}, {}
+    for listing, inputs in prepared.items():
+        try:
+            cached = json.loads(values[listing]) if values.get(listing) else None
+        except (ValueError, TypeError):
+            cached = None
+        valid = (isinstance(cached, list) and len(cached) == 2 and isinstance(cached[0], dict)
+                 and (cached[1] is None or isinstance(cached[1], dict) and cached[1].get("isin") == inputs[2]))
+        cache_event("verified_setup_features", valid)
+        if valid:
+            out[listing] = cached
+        else:
+            out[listing] = missing[keys[listing]] = daily_pattern(*inputs, rules)
+    if missing and can_write:
+        try:
+            async with cache.pipeline(transaction=False) as pipe:
+                for key, value in missing.items():
+                    pipe.set(key, json.dumps(value, allow_nan=False), ex=7 * 86400)
+                await pipe.execute()
+        except (AttributeError, RedisError, TypeError, ValueError):
+            pass
+    return out
 
 
 async def previous_session_close(client, cache, guard, instrument, session):
@@ -266,6 +314,7 @@ async def candles(client, key, stamp, guard):
         return cutoff in bars and (stamp.time().hour == 9 and stamp.time().minute == 20 or previous in bars)
 
     bars = await saved_bars()
+    cache_event("closed_five_minute_window", has_window(bars))
     if has_window(bars):
         return through_cutoff(bars)
     lock = cache.lock(cache_key + ":lock", timeout=20, blocking_timeout=2)

@@ -246,6 +246,33 @@ async def pairwise_trials(portfolio:Portfolio,db:AsyncSession=Depends(get_async_
     return await saved_trials(db,user.id,portfolio)
 
 
+@router.get("/{portfolio}/bottom-validation")
+async def bottom_validation_report(
+    portfolio: Portfolio, as_of: date | None = None, start: date | None = None,
+    top: int = Query(5, ge=1, le=30), cost_bps: float = Query(10, ge=0, le=100),
+    scope: Literal["og", "paper"] = "og",
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .bottom_validation import evaluate
+    from app.domains.bottom_fishing.market import INDIA
+    from .research import NEW_YORK
+    today = datetime.now(INDIA if portfolio == "india" else NEW_YORK).date()
+    cutoff = as_of or today
+    if cutoff > today or start is not None and start > cutoff:
+        raise HTTPException(422, "Choose a historical date window ending on or before today.")
+    return await evaluate(db, user.id, portfolio, cutoff, start=start, top=top, cost_bps=cost_bps, scope=scope)
+
+
+@router.get("/{portfolio}/bottom-performance")
+async def bottom_performance_report(
+    portfolio: Portfolio, scope: Literal["og", "paper"] = "og",
+    days: int = Query(90, ge=1, le=365), limit: int = Query(250, ge=5, le=500),
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .bottom_metrics import report
+    return await report(db, user.id, portfolio, scope=scope, days=days, limit=limit)
+
+
 @router.get("/india/technical-validation")
 async def technical_validation(db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     from .technical_validation import evaluate
