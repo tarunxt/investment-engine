@@ -74,7 +74,7 @@ async function until(check) {
   assert.ok(check(), "expected asynchronous checkpoint was reached");
 }
 
-function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing, startScreens, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
+function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing, startScreens, analysisOnly = false, formulaScore = 0, intercept, read, email, reserve, quoteRead, providerDirectory, startTechnical, scoreResult, waitForStageRun, snapshot = holdingsSnapshot, selection = ["swing", "rebalance", "technical", "actionables"] } = {}) {
   const durable = new Map();
   const auditWrites = [];
   const emails = [];
@@ -115,7 +115,7 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
       emails.push(payload);
       return email?.(payload);
     },
-    getProviders: async () => [{ provider: "existing", model: "chosen" }],
+    getProviders: providerDirectory ?? (async () => [{ provider: "existing", model: "chosen" }]),
     indmoneyUsPortfolioOverview: async () => ({ latest: snapshot }),
     indmoneyUsThreatsLatest: async () => ({ analysis: { snapshot_id: snapshot?.id, captured_at: snapshot?.captured_at } }),
     zerodhaPortfolioOverview: async () => ({ latest: { captured_at: "2026-10-29T09:17:00Z" } }),
@@ -130,8 +130,11 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
   const scorecards = {
     publish: async body=>{publications.push(body);return {id:17};},
     read: async id=>({id,attempts:[],finals:[],manifest:{stocks:[{listing:"NSE:TEST"}]}}),
-    start: async (revision,card,body)=>{modelCalls.push({revision,card,...body});return {id:modelCalls.length,run_id:modelCalls.length};},
-    result: async id=>({id,status:"completed",scored:1,rows:[{listing:"NSE:TEST",score:50}]}),
+    start: async (revision,card,body)=>{
+      modelCalls.push({revision,card,...body});
+      return card === "technical" && startTechnical ? startTechnical(body) : {id:modelCalls.length,run_id:modelCalls.length};
+    },
+    result: scoreResult ?? (async id=>({id,status:"completed",scored:1,rows:[{listing:"NSE:TEST",score:50}]})),
     savedPolicy: async ()=>null,
     finalize: async (id, sequence, attempts, policy, _recoveries, pending) => {
       finals.push({id, sequence, attempts, policy, pending});
@@ -175,10 +178,10 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     analysisOnlyRuns: { zerodha: analysisOnly, indmoneyUs: analysisOnly }, setAnalysisOnlyRuns: () => {}, setActiveAutoRebalanceMetadata: () => {}, setSpecificMode: () => {}, setSelectedStages: () => {}, setSelectedInputs: () => {}, setLastAutoRebalanceCosts: () => {},
     buildZerodhaPopupFeatures: () => "", ensureZerodhaConnectedForSync: async () => {},
     onDashboardRefresh: async () => {},
-    waitForRunWithStageHandling: async (_, stage, id) => ({
+    waitForRunWithStageHandling: waitForStageRun ?? (async (_, stage, id) => ({
       id, status: "completed",
       run_jobs: stage === "swing" ? [{ job_id: id, job: { id, status: "completed", response: "Saved Swing output" } }] : [],
-    }),
+    })),
     screenerApi: () => "/screeners", retryWorkflowRead: (read) => read(),
     swingPrompts, getSwingTradeDefaultExportSheetName: () => "existing sheet",
     getLatestMatchingRebalanceRuns: runs => runs,
@@ -674,6 +677,63 @@ test("a selective Zerodha run uses the reviewed Stage 2 revision without replaci
   await h.runWorkflow("zerodha");
   assert.deepEqual(h.publications, []);
   assert.equal(h.modelCalls.find(call => call.card === "technical").revision, 17);
+});
+
+test("Technical evidence remains available before an India legacy model finishes", async () => {
+  const pendingModel = deferred();
+  const h = harness({selection:["technical","actionables"],
+    startTechnical: () => ({id:73,run_id:27,scoring_version:3,evidence_id:72}),
+    waitForStageRun: () => pendingModel.promise,
+    scoreResult: async id => ({id,status:"completed",scored:1,stage4_method:"legacy",
+      rows:[{listing:"NSE:TEST",score:65,technical_v3:{},legacy_score:id===72 ? null : 0}],
+      technical_counts:{expected:1,complete:1,provisional:0,insufficient:0,stage4_scored:id===72 ? 0 : 1}}),
+  });
+  const running=h.runWorkflow("zerodha");
+  await until(()=>h.view.states.zerodha.technical.published?.output_id === 72);
+  assert.equal(h.modelCalls[0].technical_mode,"auto");
+  assert.equal(h.finals.length,0,"A displayed v3 score does not stand in for the legacy score");
+  pendingModel.resolve({id:27,status:"completed",run_jobs:[]});
+  await running;
+  assert.equal(h.finals.at(-1)?.attempts.technical,73,"A genuine zero legacy score is usable");
+});
+
+for (const portfolio of ["zerodha", "indmoneyUs"]) {
+  test(`${portfolio} Technical runs evidence-only when model configuration is unavailable`, async () => {
+    const h=harness({selection:["technical"],
+      providerDirectory:async()=>{throw Error("Model directory unavailable");},
+      startTechnical:()=>({id:72,run_id:null,scoring_version:3}),
+      scoreResult:async id=>({id,status:"completed",scored:1,stage4_method:"v3",
+        rows:[{listing:"TEST:LISTING",score:0}],
+        technical_counts:{expected:1,complete:1,provisional:0,insufficient:0,stage4_scored:1}}),
+    });
+    await h.runWorkflow(portfolio);
+    assert.equal(h.modelCalls.length,1);
+    assert.deepEqual(h.modelCalls[0].targets,[]);
+    assert.equal(h.modelCalls[0].technical_mode,"auto");
+    assert.equal(h.view.states[portfolio].technical.published?.output_id,72);
+  });
+}
+
+test("a terminal US Technical recovery still polls for the newly saved evidence", async () => {
+  const watcher=compile(extract("  const technicalRecoveryActive =", "  useEffect(() => {\n    if (!runningPortfolios.zerodha"));
+  let tick;
+  let loaded=0;
+  let cleanup;
+  const bindings={
+    states:{zerodha:{technical:{},pairwise:{}},indmoneyUs:{technical:{published:{technical_recovery:{state:"scheduled"}}}}},
+    latestIndiaWorkflow:{status:"completed"},latestUsWorkflow:{status:"completed"},surface:{market:"indmoneyUs"},
+    activeExecution:status=>status==="running",
+    useEffect:fn=>{cleanup=fn();},
+    loadLatestIdleStageInfo:async()=>{loaded+=1;},
+    document:{visibilityState:"visible"},
+    window:{setInterval:fn=>{tick=fn;return 1;},clearInterval:()=>{tick=undefined;}},
+  };
+  new Function(...Object.keys(bindings),watcher)(...Object.values(bindings));
+  assert.equal(typeof tick,"function");
+  tick();
+  assert.equal(loaded,1);
+  cleanup();
+  assert.equal(tick,undefined);
 });
 
 test("subsequent runs publish the exact retained holdings snapshot",async()=>{

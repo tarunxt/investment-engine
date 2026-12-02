@@ -299,9 +299,9 @@ function Evidence({
   const attempts=source.data?.attempts.filter(a=>a.card===card)??[];
   const matching=attempts.filter(a=>runId?a.run_id===runId:a.id===published?.output_id);
   const attempt=matching.find(a=>a.id===published?.output_id)??matching[0];
-  const attemptId = attempt?.id;
+  const attemptId = attempt?.id ?? (card === "technical" && execution === null ? published?.output_id : undefined);
   const readResult = useCallback(() => api.result(attemptId!), [api, attemptId, refresh]);
-  const scores = useRead(readResult, !!attempt && (tab === "flow" || tab === "output"));
+  const scores = useRead(readResult, !!attemptId && (tab === "flow" || tab === "output"));
   const readOutput = useCallback(() => client.getRun(runId!), [client, runId, refresh]);
   const output = useRead(readOutput, !!runId && tab === "output");
   const watchingRecovery=card==="technical" && ["scheduled","recovering"].includes(published?.technical_recovery?.state??(scores.data?.recovery && "state" in scores.data.recovery ? scores.data.recovery.state : ""));
@@ -375,14 +375,14 @@ function Evidence({
         )}
         <span>{formatCompactStageTime(start)}</span>
         {revision && <span>Stage 2 #{revision}</span>}
-        {attempt && <span>Output #{attempt.id}</span>}
+        {attemptId && <span>Output #{attemptId}</span>}
         {tools?.onManage && revision && (
-          <button className={button} onClick={() => tools.onManage?.(card, revision, attempt?.id)}>
+          <button className={button} onClick={() => tools.onManage?.(card, revision, attemptId)}>
             Scorecard controls
           </button>
         )}
       </div>
-      {published && <p className="text-sm">Available output #{published.output_id} · {published.technical_counts ? published.technical_counts.complete + published.technical_counts.provisional : published.covered}/{published.technical_counts?.expected ?? published.expected} {card==="pairwise"?"pairs judged":"stocks scored"} · Stage 4 {published.used_output_id ? `used output #${published.used_output_id} in final #${published.final_id}` : "has no saved reference"}</p>}
+      {published && <p className="text-sm">Available output #{published.output_id} · {published.technical_counts ? published.technical_counts.complete + published.technical_counts.provisional : published.covered}/{published.technical_counts?.expected ?? published.expected} {card==="pairwise"?"pairs judged":"stocks scored"}{published.technical_counts?.stage4_scored != null && ` · ${published.technical_counts.stage4_scored}/${published.technical_counts.source_rows ?? published.technical_counts.expected} ready for Stage 4`} · Stage 4 {published.used_output_id ? `used output #${published.used_output_id} in final #${published.final_id}` : "has no saved reference"}</p>}
       {run && ["failed","partial","cancelled","canceled"].includes(run.status) && jobs.some(j=>j.error_message) && <details className={panel}><summary>Execution #{run.id} diagnostics</summary>{jobs.filter(j=>j.error_message).map(j=><p key={j.id}>Job #{j.id} · {j.error_message}</p>)}</details>}
       {stage.error_message && (!run || (stage.run_id===run.id && !jobs.length)) && (
         <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
@@ -509,14 +509,14 @@ function Evidence({
             </>
           )}
           {card==="pairwise" && scores.data && <PairwiseCoverage result={scores.data}/>}
-          {attempt && card!=="pairwise" && (
+          {attemptId && card!=="pairwise" && (
             <details className={panel} open={card==="technical"||market==="zerodha"||sharedUsThreats?true:undefined}>
               <summary className="cursor-pointer font-semibold">
-                Saved stock scores · Output #{attempt.id}
+                Saved stock scores · Output #{attemptId}
               </summary>
               <Feedback query={scores} />
               {scores.data?.rebalance_audit && card==="rebalance" ? <RebalanceStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)}/> : scores.data && card==="technical" ? (
-                <TechnicalStockScores key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} />
+                <TechnicalStockScores key={scores.data.id} result={scores.data} market={market === "zerodha" ? "india" : "us"} onRecover={id=>api.recover(id)} />
               ) : scores.data && card==="threats" && (market==="zerodha" || sharedUsThreats) ? (
                 <ThreatStockScores onRefresh={id=>api.repairThreats(id)} key={scores.data.id} result={scores.data} onRecover={id=>api.recover(id)} onRetry={revision && threatTarget ? async id=>{
                   const key=retryKeys.current.get(id)??crypto.randomUUID();
@@ -537,7 +537,7 @@ function Evidence({
             </details>
           )}
           {sharedUsThreats && output.data && <details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
-          {card==="technical"&&market==="zerodha"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={api.technicalExecutions}/>}
+          {card==="technical"&&<TechnicalValidation key={sequence} read={api.technicalValidation} executions={market==="zerodha"?api.technicalExecutions:undefined}/>}
           {card==="technical"&&output.data&&<details className={panel}><summary>Original model output</summary>{renderOutput(output.data,card)}</details>}
         </section>
       )}

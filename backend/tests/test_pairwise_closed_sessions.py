@@ -13,7 +13,7 @@ def test_repair_uses_completed_sessions_and_keeps_verified_prices_without_volume
     source = "https://example.org/history"
     bars = [bar(datetime.fromisoformat(day).date(), INDIA, [100, 110, 90, 105, None],
                 source, cutoff, optional_volume=True) for day in calendar]
-    manifest = {"as_of": cutoff.isoformat(), "stocks": [{"listing": listing}]}
+    manifest = {"market": "india", "as_of": cutoff.isoformat(), "stocks": [{"listing": listing}]}
     history = {"calendars": {"NSE": {**calendar, "2026-11-25": "2026-11-25T15:30:00+05:30"}},
                "listings": {listing: bars},
                "technical": {listing: {"sources": {"stock": {"action_url": source}}}}}

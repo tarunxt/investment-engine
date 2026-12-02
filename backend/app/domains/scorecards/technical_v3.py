@@ -1,5 +1,6 @@
 """Frozen twenty-session directional evidence. All weights are fractions of the full card."""
 import math
+from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import mean, median
@@ -41,28 +42,39 @@ def normalise(records, sessions, actions, cutoff):
     allowed = set(sessions)
     end = datetime.fromisoformat(cutoff)
     for item in records:
-        if item.get("kind") != "daily_bar":
+        if not isinstance(item, Mapping) or item.get("kind") != "daily_bar":
             continue
-        day = item["as_of"][:10]
+        raw = item.get("as_of")
+        day = raw[:10] if isinstance(raw, str) else None
         if day not in allowed:
             continue
         try:
-            stamp = datetime.fromisoformat(item["as_of"])
+            stamp = datetime.fromisoformat(raw)
             if stamp.tzinfo is None or stamp > end:
                 continue
             op, hi, lo, cl = (float(item[k]) for k in ("open","high","low","close"))
             if not all(map(math.isfinite,(op,hi,lo,cl))) or not 0 < lo <= min(op,cl) <= max(op,cl) <= hi:
                 raise ValueError("Invalid OHLC")
-            vol = item.get("volume")
-            if vol is not None and (not math.isfinite(float(vol)) or float(vol)<0):
+            try:
+                vol = float(item.get("volume"))
+            except (TypeError, ValueError, OverflowError):
+                vol = None
+            if vol is not None and (not math.isfinite(vol) or vol < 0):
                 vol = None
             ratio = 1.
             for action in actions:
                 if day < action["date"] <= sessions[-1]:
-                    if not action.get("multiplier") or item.get("basis") == "unverified-provider":
+                    multiplier = float(action.get("multiplier") or 0)
+                    if not math.isfinite(multiplier) or multiplier <= 0 or item.get("basis") == "unverified-provider":
                         raise ValueError("Corporate action price basis unresolved")
-                    ratio *= action["multiplier"]
-            bar = (op/ratio, hi/ratio, lo/ratio, cl/ratio, None if vol is None else float(vol)*ratio)
+                    ratio *= multiplier
+            if not math.isfinite(ratio) or ratio <= 0:
+                raise ValueError("Corporate action price basis unresolved")
+            adjusted = (op/ratio, hi/ratio, lo/ratio, cl/ratio)
+            if not all(math.isfinite(value) and value > 0 for value in adjusted):
+                raise ValueError("Corporate action price basis unresolved")
+            volume = None if vol is None else vol * ratio
+            bar = (*adjusted, volume if volume is None or math.isfinite(volume) else None)
             if day in prices and prices[day] != bar:
                 raise ValueError("Conflicting daily observations")
             prices[day] = bar

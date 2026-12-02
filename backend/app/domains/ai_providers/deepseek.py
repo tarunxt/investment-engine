@@ -13,6 +13,7 @@ from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
 from app.domains.api_usage.recorder import record_provider_usage_call
 from app.domains.ai_providers.deepseek_billing import reported_cost_usd, tariff_rates
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
@@ -312,7 +313,8 @@ class DeepSeekProvider(BaseAIProvider):
                 "Return the exact output format requested by the user."
             )
         # SYSTEM_MESSAGE["content"] = _SYSTEM_MESSAGE["content"].replace("{{current_date}}", current_date).replace("{{model}}", model)
-        output_kind = _determine_output_kind(prompt)
+        record_limit = technical_record_output_limit(prompt)
+        output_kind = "plain" if record_limit else _determine_output_kind(prompt)
 
         messages: list[dict] = [
             SYSTEM_MESSAGE,
@@ -325,6 +327,8 @@ class DeepSeekProvider(BaseAIProvider):
             kwargs["tool_choice"] = "auto"
         else:
             kwargs["tool_choice"] = "none"
+        if record_limit:
+            kwargs.update(max_tokens=record_limit, extra_body={"thinking": {"type": "disabled"}})
 
         total_tokens_in = 0
         total_tokens_out = 0
@@ -335,7 +339,7 @@ class DeepSeekProvider(BaseAIProvider):
         web_sources: list[str] = []
 
         logger.info("DeepSeek generation started")
-        for round_num in range(_MAX_TOOL_ROUNDS):
+        for round_num in range(1 if record_limit else _MAX_TOOL_ROUNDS):
             response = metered_call(
                 self.client.chat.completions.create, provider=self.provider_name, meter_model=model,
                 phase="request" if round_num == 0 else "tool_round", tariff_rates=tariff_rates(model),
@@ -422,7 +426,7 @@ class DeepSeekProvider(BaseAIProvider):
 
         # If tool loop did not produce final content, force a final assistant turn
         # without tools so we don't silently return empty output.
-        if not content:
+        if not content and not record_limit:
             # DeepSeek can occasionally return HTTP 200 with an empty choice/content,
             # especially after a tool round. Treat that as a transient provider
             # response and make bounded no-tool recovery attempts before handing the

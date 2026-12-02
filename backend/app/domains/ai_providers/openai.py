@@ -16,6 +16,7 @@ from app.domains.ai_providers.base import (
 )
 from app.domains.ai_providers.tools import web_search as web_search_tool
 from app.domains.ai_providers.tools.public_queries import admitted_query
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 from app.domains.ai_providers.web_metadata import (
     extract_web_search_sources,
     merge_web_metadata,
@@ -82,11 +83,13 @@ class OpenAIProvider(BaseAIProvider):
         model: str,
     ) -> AIProviderResponse:
 
+        record_limit = technical_record_output_limit(prompt)
         response = metered_call(
             self.client.responses.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
             model=model,
             input=prompt,
+            **({"max_output_tokens": record_limit} if record_limit else {}),
         )
 
         usage = getattr(response, "usage", None)
@@ -98,7 +101,7 @@ class OpenAIProvider(BaseAIProvider):
 
         needs_table = self._requires_table_output(prompt)
         needs_stock_recommendation_table = self._requires_stock_recommendation_output(prompt)
-        if needs_table and not self._looks_like_markdown_table(content):
+        if not record_limit and needs_table and not self._looks_like_markdown_table(content):
             minimum_rows = 5 if needs_stock_recommendation_table else 1
             rewrite = metered_call(
                 self.client.responses.create, provider=self.provider_name, meter_model=model,

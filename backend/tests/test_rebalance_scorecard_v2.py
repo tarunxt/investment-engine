@@ -343,7 +343,7 @@ async def test_rebalance_close_fallback_matches_instrument_and_frozen_session(mo
     history = {"calendars":{"NSE":{day:close}}, "listings":{key:[]}}
     master = {key:{"isin": "INE123456789"}}
     monkeypatch.setattr(closing, "download", AsyncMock(side_effect=httpx.ReadTimeout("unavailable")))
-    monkeypatch.setattr(closing, "configured_for", lambda *args: True)
+    monkeypatch.setattr(closing, "equity_analysis_configured_for", lambda *args: True)
     monkeypatch.setattr(closing.QuoteGuard, "admit", AsyncMock(return_value=True))
     monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "fixture")
     candle = {"ts": int(datetime.fromisoformat(close).timestamp()*1000), "open":10, "high":12,

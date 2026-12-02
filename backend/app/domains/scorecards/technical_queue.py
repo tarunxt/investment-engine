@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 LIMIT = 6
 LEASE = 150
 WAIT, WORK = "tech_wait", "tech_work"
+PORTFOLIOS = ("india", "indmoney_us")
 
 
 def now():
@@ -29,8 +30,12 @@ def remaining(result, previous, timestamp, attempted=(), immediate=False):
         prior=previous.get(key,{})
         count=prior.get("attempts",0)+int(key in attempted)
         reason=row.get("reason") or "Incomplete Technical evidence"
-        provider=(row.get("technical_v3") or {}).get("provider_status",{})
-        wait=max(30*2**min(count,5), int(provider.get("retry_after") or 0))
+        provider = (row.get("technical_v3") or {}).get("provider_status") or {}
+        try:
+            retry_after = int(provider.get("retry_after") or 0)
+        except (TypeError, ValueError, OverflowError):
+            retry_after = 0
+        wait = max(30 * 2**min(count, 5), retry_after)
         if "Decision-session candle missing" in reason:
             # Final daily files can arrive hours after close. Preserve bounded retries.
             wait = max(wait, min(4 * 3600, 300 * 2**min(count, 6)))
@@ -70,7 +75,7 @@ async def work_for(db, original):
                                 revision_id=original.data["revision_id"])
 
 
-async def enqueue(db, original, result, *, immediate=False, portfolio="india"):
+async def enqueue(db, original, result, *, immediate=False, portfolio="india", start_delay=0):
     if result.get("scoring_version")!=3 or all(r["coverage"]=="Complete" for r in result["rows"]):
         return None
     root=original.data.get("technical_root",original.id)
@@ -79,7 +84,13 @@ async def enqueue(db, original, result, *, immediate=False, portfolio="india"):
     if work:
         return work
     work=await storage.append(db,original.row.workflow_id,"technical_work",str(root),{},revision_id=original.data["revision_id"])
-    state = {"root":root,"latest":original.id,"pending":remaining(result,{},now(),immediate=immediate),"lease":None}
+    stamp = now()
+    state = {"root":root,"latest":original.id,"pending":remaining(result,{},stamp,immediate=immediate),"lease":None}
+    if start_delay:
+        state["startup"] = True
+        earliest = (stamp + timedelta(seconds=start_delay)).isoformat()
+        for listing in state["pending"].values():
+            listing["due"] = max(listing["due"], earliest)
     if portfolio != "india":
         state["portfolio"] = portfolio
     save(work,state)
@@ -90,6 +101,17 @@ async def locked(db, job_id):
     row=await db.scalar(select(Stage).where(Stage.id==job_id,storage.of_kind("technical_work"))
                         .execution_options(populate_existing=True).with_for_update())
     return storage.Document(row) if row else None
+
+
+async def refresh_start(db, original, result, *, portfolio):
+    """Replace the interrupted-start backup with the collected listing gaps."""
+    work = await work_for(db, original)
+    if not work:
+        return await enqueue(db, original, result, portfolio=portfolio)
+    work = await locked(db, work.id)
+    if work.data.get("startup") and not work.data.get("lease") and work.data["latest"] == original.id:
+        save(work, {**work.data, "startup": False, "pending": remaining(result, {}, now())})
+    return work
 
 
 async def process(db, job_id, owner, username, *, manual=False):
@@ -148,31 +170,50 @@ async def process(db, job_id, owner, username, *, manual=False):
         await db.rollback()
         current_source=await storage.lookup(db,owner,portfolio,"attempt",latest)
         return current_source.result_json
+    interrupted = (state.get("startup") and result["id"] == state["root"]
+                   and result["status"] == "processing")
     state.update(lease=None, latest=result["id"],pending=remaining(result,pending,now(),due))
     save(work,state)
     current={**result,"recovery":summary(work)}
+    exhausted = interrupted and work.row.status == "exhausted"
     await db.commit()
+    if exhausted:
+        source = await storage.lookup(db, owner, portfolio, "attempt", result["id"], lock=True)
+        if source and source.row.status == "processing":
+            source.row.status = "unassessed"
+            current["status"] = "unassessed"
+            source.row.summary_json = {**source.data, "result": {**result, "status": "unassessed"}}
+            await db.commit()
+        else:
+            await db.rollback()
     return current
 
 
-async def run_due(sessions):
+async def run_due(sessions, portfolio=None):
     # Only explicit Technical work items are eligible. An expired lease is replayed after a restart.
     async with sessions() as db:
-        query=(select(Stage.id,Workflow.user_id,User.username).select_from(Stage)
-               .join(Workflow,Workflow.id==Stage.workflow_id).join(User,User.id==Workflow.user_id)
-               .where(storage.of_kind("technical_work"),Workflow.portfolio.in_(("india", "indmoney_us")),Stage.status.in_((WAIT,WORK)),
-                      Stage.summary_json["next"].as_string()<=now().isoformat())
-               .order_by(Stage.summary_json["next"].as_string(),Stage.id).limit(1))
-        item=(await db.execute(query)).first()
+        query = (select(Stage.id, Workflow.user_id, User.username).select_from(Stage)
+                 .join(Workflow, Workflow.id == Stage.workflow_id).join(User, User.id == Workflow.user_id)
+                 .where(storage.of_kind("technical_work"), Workflow.portfolio.in_(PORTFOLIOS),
+                        Stage.status.in_((WAIT, WORK)), Stage.summary_json["next"].as_string() <= now().isoformat())
+                 .order_by(Stage.summary_json["next"].as_string(), Stage.id).limit(1)
+                 .with_for_update(of=Stage, skip_locked=True))
+        if portfolio is not None:
+            query = query.where(Workflow.portfolio == portfolio)
+        item = (await db.execute(query)).first()
         if item:
-            await process(db,*item)
+            await process(db, *item)
         return bool(item)
 
 
-async def serve(sessions):
+async def serve_market(sessions, portfolio):
     while True:
         await asyncio.sleep(5)
         try:
-            await run_due(sessions)
+            await run_due(sessions, portfolio)
         except Exception:
-            log.exception("Technical market evidence queue check failed")
+            log.exception("Technical market evidence queue check failed for %s", portfolio)
+
+
+async def serve(sessions):
+    await asyncio.gather(*(serve_market(sessions, portfolio) for portfolio in PORTFOLIOS))

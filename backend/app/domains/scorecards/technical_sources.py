@@ -15,7 +15,7 @@ from statistics import mean
 import httpx
 from redis.exceptions import RedisError
 
-from .rebalance_identity import SIEMENS_ALIAS, SIEMENS_IDENTITY, SWING_IDENTITIES, documented_alias
+from .rebalance_identity import SIEMENS_ALIAS, SIEMENS_IDENTITY, SIEMENS_SHORT_ALIAS, SWING_IDENTITIES, documented_alias
 from .research import INDIA, bar, download, supplement_indian_bars
 from .technical_v3 import BENCHMARK, calculate, normalise
 from .universe import digest
@@ -29,11 +29,13 @@ ERRORS = (httpx.HTTPError, ValueError, OSError, KeyError, TypeError, EOFError, R
 # Published 2026 Indian cash-equity calendar, including the Budget and Muhurat sessions.
 CLOSED_2026 = set("01-15 01-26 03-03 03-26 03-31 04-03 04-14 05-01 05-28 06-26 09-14 10-02 10-20 11-10 11-24 12-25".split())
 SPECIAL_2026 = {"02-01":time(15,30), "11-08":time(15,35)}
+CALENDAR_HISTORY_TTL = 86400 * 800
 
 
 def session_calendar(cutoff, venue, holidays, sessions=60):
     local=cutoff.astimezone(INDIA)
-    by_date={v["date"]:v for v in holidays if isinstance(v,dict) and v.get("date")}
+    by_date={v["date"]:v for v in holidays if isinstance(v,dict)
+             and isinstance(v.get("date"), str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v["date"])}
     years={d[:4] for d in by_date}
     schedule={}
     for offset in range(max(105, sessions * 2),-1,-1):
@@ -47,11 +49,19 @@ def session_calendar(cutoff, venue, holidays, sessions=60):
         if day.year==2026 and md in SPECIAL_2026:
             close=SPECIAL_2026[md]
         event=by_date.get(day.isoformat(),{})
-        if venue in event.get("closed_exchanges",[]):
+        closed = event.get("closed_exchanges")
+        if isinstance(closed, (tuple, list)) and venue in closed:
             close=None
-        for item in event.get("open_exchanges",[]):
-            if item.get("exchange")==venue and item.get("end_time"):
-                close=datetime.fromtimestamp(item["end_time"]/1000,INDIA).time()
+        opened = event.get("open_exchanges")
+        for item in opened if isinstance(opened, (tuple, list)) else ():
+            if not isinstance(item, dict) or item.get("exchange") != venue:
+                continue
+            try:
+                ends_at = datetime.fromtimestamp(float(item["end_time"]) / 1000, INDIA)
+            except (ValueError, KeyError, OSError, TypeError, OverflowError):
+                continue
+            if ends_at.date() == day:
+                close = ends_at.time()
         if close:
             end=datetime.combine(day,close,INDIA)
             if end<=local:
@@ -91,6 +101,23 @@ def eligible_vintage(row,cutoff):
         return observed.tzinfo is not None and observed<=cutoff
     except (ValueError, TypeError):
         return False
+
+
+def dated_bars(rows):
+    """Discard malformed cached records before indexing them by session."""
+    if not isinstance(rows, (list, tuple)):
+        return []
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("kind") != "daily_bar" or not row.get("url"):
+            continue
+        try:
+            stamp = datetime.fromisoformat(row["as_of"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if stamp.tzinfo is not None:
+            result.append(row)
+    return result
 
 
 def archive_url(venue, day):
@@ -199,6 +226,8 @@ def resolve_history_instruments(stocks, master, previous):
         if verified and (not known or known == {master[verified]["isin"]}):
             aliases[key] = verified
             continue
+        if key == SIEMENS_SHORT_ALIAS:
+            continue
         # Swing descriptive tickers require corroboration from the frozen issuer or ISIN.
         canonical = {
             "NSE:ICICIBC": ("NSE:ICICIBANK", "INE090A01021", "icicibank"),
@@ -237,7 +266,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
     keys=set(requested if requested is not None else ids)|{BENCHMARK}
     venues={k.split(":")[0] for k in keys}
     previous=previous or {}
-    records={k:list(previous.get("listings",{}).get(k,[])) for k in keys}
+    records={k:dated_bars(previous.get("listings",{}).get(k,[])) for k in keys}
     notices=[]
     provider_status={k:v for k,v in previous.get("provider_status",{}).items() if k not in keys} if pair_repair else {}
     per_key={k:[] for k in keys}
@@ -269,17 +298,34 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 pass
     async with httpx.AsyncClient(timeout=5,headers={"User-Agent":"Cred-X market research (https://cred-x.in)"}) as client:
         async def calendar():
+            cutoff_day = cutoff.astimezone(INDIA).date()
+            first_day = cutoff_day - timedelta(days=max(105, sessions * 2))
+            current_year = receipt.astimezone(INDIA).year
+            years = range(first_day.year, cutoff_day.year + 1)
+            archived = await asyncio.gather(*(cached(f"calendar-year:v1:{year}") for year in years))
+            period = {year: rows for year, rows in zip(years, archived) if isinstance(rows, list)}
             try:
-                saved=await cached("holidays:"+str(receipt.year))
-                if saved is None:
-                    response=await client.get(HOLIDAYS,headers=auth)
-                    response.raise_for_status()
-                    saved=response.json()["data"]
-                    if not isinstance(saved,list):
-                        raise ValueError("Malformed trading calendar")
-                    await cache("holidays:"+str(receipt.year),saved,21600)
+                if current_year in years:
+                    saved=await cached(f"holidays:{current_year}")
+                    if saved is None:
+                        response=await client.get(HOLIDAYS,headers=auth)
+                        response.raise_for_status()
+                        saved=response.json()["data"]
+                        if not isinstance(saved,list):
+                            raise ValueError("Malformed trading calendar")
+                        await cache(f"holidays:{current_year}", saved, 21600)
+                    # The provider's undated endpoint covers its current year.
+                    # Keep known calendars for later year-spanning runs and replays.
+                    if isinstance(saved, list):
+                        current = [row for row in saved if isinstance(row,dict)
+                                   and str(row.get("date", "")).startswith(f"{current_year}-")]
+                        if current:
+                            if current != period.get(current_year):
+                                await cache(f"calendar-year:v1:{current_year}", current, CALENDAR_HISTORY_TTL)
+                            period[current_year] = current
             except ERRORS:
-                saved=[]
+                pass
+            saved = [event for rows in period.values() for event in rows]
             for venue in venues:
                 calendars[venue]=session_calendar(cutoff,venue,saved,sessions)
         async def instruments():
@@ -290,6 +336,10 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 notices.append("Instrument master unavailable")
         await asyncio.gather(calendar(),instruments())
         aliases={} if pair_repair else resolve_aliases(ids,master,manifest["stocks"])
+        frozen_isins = {
+            aliases.get(stock["listing"], stock["listing"]): stock["isin"]
+            for stock in manifest["stocks"] if stock.get("isin")
+        }
         # For identity-only repairs, reuse the verified same-revision evidence.
         # An unresolved alias cannot benefit from another candle download.
         if requested and not pair_repair and previous.get("technical"):
@@ -324,14 +374,14 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
         original_keys=keys.copy()
         keys={aliases.get(k,k) for k in keys}
         for key in keys:
-            records.setdefault(key,list(previous.get("listings",{}).get(key,[])))
+            records.setdefault(key, dated_bars(previous.get("listings",{}).get(key,[])))
             per_key.setdefault(key,[])
         for key,evidence in previous.get("prior_bars",{}).items():
             if key not in keys or master.get(key,{}).get("isin")!=evidence["instrument"]:
                 continue
             known={r["as_of"][:10] for r in records[key]}
             schedule=calendars.get(key.partition(":")[0],{})
-            records[key].extend(r for r in evidence["bars"] if r.get("kind")=="daily_bar" and r["as_of"][:10] in schedule
+            records[key].extend(r for r in dated_bars(evidence["bars"]) if r["as_of"][:10] in schedule
                                 and r["as_of"][:10] not in known and eligible_vintage(r,availability_cutoff))
             stock=evidence["stock"]
             if (evidence.get("as_of") and datetime.fromisoformat(evidence["as_of"]).astimezone(INDIA).date()==cutoff.astimezone(INDIA).date()
@@ -352,6 +402,37 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                     action_urls[isin] = source["action_url"]
         archive_status = {}
         semaphore=asyncio.Semaphore(8)
+
+        async def archive_bytes(file_key, url):
+            saved = await cached(file_key)
+            if not saved and redis is not None:
+                try:
+                    acquired = await redis.set("tech3:fetch:" + file_key, "1", nx=True, ex=25)
+                except RedisError:
+                    acquired = True
+                if not acquired:
+                    # Allow an overlapping run to reuse the winning fetch without requesting the venue again.
+                    for _ in range(5):
+                        await asyncio.sleep(.15)
+                        saved = await cached(file_key)
+                        if saved:
+                            break
+                    if not saved:
+                        return None
+            if saved:
+                return (base64.b64decode(saved["zip"], validate=True), saved["received_at"],
+                        saved.get("published_at"), True)
+            async with client.stream("GET", url) as response:
+                response.raise_for_status()
+                modified = response.headers.get("last-modified")
+                chunks = bytearray()
+                async for chunk in response.aiter_bytes():
+                    chunks.extend(chunk)
+                    if len(chunks) > 6_000_000:
+                        raise ValueError("Oversized archive")
+            return (bytes(chunks), datetime.now(timezone.utc).isoformat(),
+                    parsedate_to_datetime(modified).isoformat() if modified else None, False)
+
         async def history(venue,day,close):
             subset={k:master.get(k,{}).get("isin") for k in keys if k.startswith(venue+":")}
             subset={k:v for k,v in subset.items() if not any(r.get("basis")=="venue-raw" and r.get("isin")==v and r["as_of"][:10]==day for r in records[k])}
@@ -368,7 +449,14 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
             if redis is not None and fields:
                 try:
                     values=await redis.hmget(ck,list(fields.values()))
-                    found={k:json.loads(v) for k,v in zip(fields,values) if v}
+                    for key, blob in zip(fields, values):
+                        if blob:
+                            try:
+                                found_rows = dated_bars(json.loads(blob))
+                            except (ValueError, TypeError):
+                                continue
+                            if found_rows:
+                                found[key] = found_rows
                 except (RedisError,ValueError):
                     pass
             subset={k:v for k,v in subset.items() if k not in found}
@@ -379,55 +467,34 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 url=archive_url(venue,day)
                 async with semaphore:
                     try:
-                        saved=await cached(file_key)
-                        if saved:
-                            compressed=base64.b64decode(saved["zip"],validate=True)
-                            stamp=saved["received_at"]
-                            published=saved.get("published_at")
+                        archive = await archive_bytes(file_key, url)
+                        if archive is None:
+                            if day == max(calendars[venue]):
+                                archive_status[venue] = "Archive fetch already requested"
                         else:
-                            # Only one worker downloads this public venue/session file at a time.
-                            # The short lease also bounds repeat requests after an exchange error.
-                            if redis is not None:
-                                try:
-                                    acquired = await redis.set("tech3:fetch:"+file_key, "1", nx=True, ex=25)
-                                except RedisError:
-                                    acquired = True
-                                if not acquired:
-                                    if day == max(calendars[venue]):
-                                        archive_status[venue] = "Archive fetch already requested"
-                                    return
-                            async with client.stream("GET",url) as response:
-                                response.raise_for_status()
-                                modified=response.headers.get("last-modified")
-                                chunks=bytearray()
-                                async for chunk in response.aiter_bytes():
-                                    chunks.extend(chunk)
-                                    if len(chunks)>6_000_000:
-                                        raise ValueError("Oversized archive")
-                            compressed=bytes(chunks)
-                            stamp=datetime.now(timezone.utc).isoformat()
-                            published=parsedate_to_datetime(modified).isoformat() if modified else None
-                        if day == max(calendars[venue]):
-                            archive_status[venue] = "Cached daily file" if saved else "Daily file received"
-                        downloaded=await asyncio.to_thread(extract_archive,compressed,venue,day,close,subset,url)
-                        if not saved:
-                            await cache(file_key,{"zip":base64.b64encode(compressed).decode("ascii"),"received_at":stamp,
-                                            "published_at":published},86400*7)
-                        for rows in downloaded.values():
-                            for item in rows:
-                                item.update(received_at=stamp,published_at=published)
-                        found.update(downloaded)
-                        if downloaded and redis is not None:
-                            async with redis.pipeline(transaction=True) as pipe:
-                                pipe.hset(ck,mapping={fields[k]:json.dumps(rows) for k,rows in downloaded.items()})
-                                pipe.expire(ck,86400*(400 if sessions>60 else 7))
-                                await pipe.execute()
+                            compressed, stamp, published, was_cached = archive
+                            downloaded = await asyncio.to_thread(extract_archive, compressed, venue, day, close, subset, url)
+                            if day == max(calendars[venue]):
+                                archive_status[venue] = "Cached daily file" if was_cached else "Daily file received"
+                            if not was_cached:
+                                await cache(file_key, {"zip":base64.b64encode(compressed).decode("ascii"),
+                                                       "received_at":stamp, "published_at":published}, 86400*7)
+                            for rows in downloaded.values():
+                                for item in rows:
+                                    item.update(received_at=stamp, published_at=published)
+                            found.update(downloaded)
+                            if downloaded and redis is not None:
+                                async with redis.pipeline(transaction=True) as pipe:
+                                    pipe.hset(ck, mapping={fields[k]:json.dumps(rows) for k, rows in downloaded.items()})
+                                    pipe.expire(ck, 86400*(400 if sessions>60 else 7))
+                                    await pipe.execute()
                     except ERRORS as exc:
                         if day == max(calendars[venue]):
                             archive_status[venue] = (f"Exchange HTTP {exc.response.status_code}"
                                 if isinstance(exc,httpx.HTTPStatusError) else type(exc).__name__)
             for key,rows in found.items():
-                rows=[r for r in rows if not r.get("published_at") or datetime.fromisoformat(r["published_at"])<=availability_cutoff]
+                rows=[r for r in dated_bars(rows) if not r.get("published_at")
+                      or eligible_vintage(r, availability_cutoff)]
                 by_day={r["as_of"][:10] for r in rows}
                 records[key]=[r for r in records[key] if r["as_of"][:10] not in by_day]+rows
         start_day=cutoff.astimezone(INDIA).date()-timedelta(days=max(105, sessions * 2))
@@ -504,7 +571,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 saved=await cached(broker_key(k)) or []
                 existing={r["as_of"][:10] for r in records[k]}
                 schedule=calendars[k.partition(":")[0]]
-                records[k].extend(r for r in saved if r["as_of"][:10] in schedule
+                records[k].extend(r for r in dated_bars(saved) if r["as_of"][:10] in schedule
                                   and r["as_of"][:10] not in existing and eligible_vintage(r,availability_cutoff))
             await asyncio.gather(*(reuse(k) for k in keys))
             known = {k: {r["as_of"][:10] for r in records[k]} for k in keys}
@@ -534,6 +601,8 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
         isin=meta.get("isin")
         if not isin:
             per_key[k].append("Exact venue instrument unavailable")
+        elif k in frozen_isins and isin != frozen_isins[k]:
+            per_key[k].append("Instrument identity changed since the frozen assignment")
         if not isin or isin not in actions:
             per_key[k].append("Corporate-action history unavailable for this instrument")
         wrong=any(r.get("isin") and r["isin"]!=isin for r in records[k])
@@ -588,10 +657,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
         row["observed_at"]=datetime.now(timezone.utc).isoformat()
         # A later history download without a pre-cutoff vintage remains a reconstruction.
         stock_bars=records[k]
-        latest_source=all(
-            (r.get("published_at") and datetime.fromisoformat(r["published_at"])<=cutoff)
-            or (r.get("received_at") and datetime.fromisoformat(r["received_at"])<=cutoff)
-            for r in stock_bars+records[BENCHMARK])
+        latest_source=all(eligible_vintage(r, cutoff) for r in stock_bars+records[BENCHMARK])
         row["vintage"]="prospective" if abs((receipt-cutoff).total_seconds())<=300 and latest_source else "later reconstruction"
         row["input_hash"]=digest([k,manifest["as_of"],dates,sources[k]["instrument"],sources[k]["history_hash"],sources[k]["actions"],
                                   sources[BENCHMARK]["history_hash"],sources[BENCHMARK]["actions"],row["factors"],row["reason"]])

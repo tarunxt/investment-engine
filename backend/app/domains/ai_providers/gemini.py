@@ -17,6 +17,7 @@ from app.domains.ai_providers.base import (
 from app.domains.ai_providers.web_metadata import (
     dedupe_strings,
 )
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 
 MODEL_PRICING_PER_1M_TOKENS = {
     "gemini-2.5-flash": {
@@ -198,10 +199,11 @@ class GeminiProvider(BaseAIProvider):
         # Native grounding chooses queries inside the provider and cannot enforce
         # our public-field projection. Keep it disabled; original analysis input
         # remains unchanged. Re-enable only through a separately mediated route.
+        record_limit = technical_record_output_limit(prompt)
         config = types.GenerateContentConfig(
             thinking_config=_thinking_config_for_model(model),
-            temperature=0.7,
-            max_output_tokens=MAX_OUTPUT_TOKENS,
+            temperature=0.0 if record_limit else 0.7,
+            max_output_tokens=record_limit or MAX_OUTPUT_TOKENS,
             tools=None,
         )
 

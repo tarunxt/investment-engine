@@ -9,6 +9,7 @@ from app.domains.runs.spend_guard import budget_active
 from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
 from app.domains.ai_providers.base import AIProviderResponse, BaseAIProvider
+from app.domains.ai_providers.scorecard_output_limits import technical_record_output_limit
 
 MODEL_PRICING_PER_1M_TOKENS = {
     "claude-opus-4-7": {"input": 15.00, "output": 75.00},
@@ -44,18 +45,19 @@ class AnthropicProvider(BaseAIProvider):
         )
 
     def generate(self, *, prompt: str, model: str) -> AIProviderResponse:
+        record_limit = technical_record_output_limit(prompt)
         response = metered_call(
             self.client.messages.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
             model=model,
-            max_tokens=8096,
+            max_tokens=record_limit or 8096,
             messages=[
                 {"role": "user", "content": prompt},
             ],
         )
 
         raw = next((b.text for b in response.content if isinstance(b, TextBlock)), "")
-        content = "{" + raw  # restore the prefill character Anthropic strips from the reply
+        content = raw if record_limit else "{" + raw  # preserve the existing prefill convention
 
         usage = response.usage
         tokens_in = getattr(usage, "input_tokens", 0) or 0
