@@ -16,7 +16,10 @@ QUOTE_URL = "https://api.upstox.com/v3/market-quote/ohlc"
 async def recover_closes(client, cache, manifest, username, history, master, *, refresh, optional_volume=False):
     if not refresh:
         return
+    from .rebalance_evidence import daily_bars_before
+
     cutoff = datetime.fromisoformat(manifest["as_of"])
+    recovery_as_of = datetime.now(timezone.utc)
     missing = defaultdict(dict)
     dates = {}
     for stock in manifest["stocks"]:
@@ -29,9 +32,8 @@ async def recover_closes(client, cache, manifest, username, history, master, *, 
         close = calendar[day]
         isin = master.get(key, {}).get("isin")
         rows = history["listings"].setdefault(key, [])
-        if isin and datetime.fromisoformat(close) <= cutoff and not any(
-            row.get("kind") == "daily_bar" and row["as_of"][:10] == day for row in rows
-        ):
+        observed, _ = daily_bars_before(rows, cutoff, {day: close}, recovery_as_of)
+        if isin and datetime.fromisoformat(close) <= cutoff and day not in observed:
             missing[venue][key] = isin
             dates[venue] = (day, close)
 

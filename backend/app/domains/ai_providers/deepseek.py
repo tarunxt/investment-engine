@@ -18,6 +18,7 @@ from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
     ProviderCallError,
+    is_rebalance_records_prompt,
 )
 from app.domains.ai_providers.tools import web_search as web_search_tool
 from app.domains.ai_providers.tools.public_queries import admitted_query
@@ -51,6 +52,9 @@ _MAX_TOOL_ROUNDS = 8
 _MAX_DSML_RECOVERY_SEARCHES = 4
 _MAX_EMPTY_FINAL_RECOVERY_ATTEMPTS = 2
 _DISABLE_TOOL_MARKER = "[STAGE2_SHARED_EVIDENCE_ONLY]"
+_REBALANCE_MAX_COMPLETION_TOKENS = 8192
+# DeepSeek counts generated reasoning against the same cap as final output.
+_REBALANCE_MAX_THINKING_TOKENS = 2 * _REBALANCE_MAX_COMPLETION_TOKENS
 
 
 def _looks_like_tool_trace(text: str) -> bool:
@@ -294,6 +298,47 @@ class DeepSeekProvider(BaseAIProvider):
             ).strip() or tool_trace
         return recovered, token_usage, search_queries, search_sources, cost
 
+    def _generate_scorecard_records(self, *, prompt: str, model: str, technical_limit: int | None) -> AIProviderResponse:
+        # The scorecard worker validates individual NDJSON records, preserves
+        # complete prefixes after truncation, and owns its bounded row repair.
+        # Provider-side rewriting or automatic transport retries would spend
+        # outside that retry budget and can overwrite valid lines.
+        client = self.client.with_options(max_retries=0)
+        non_thinking = technical_limit is not None or (
+            settings.rebalance_deepseek_non_thinking and model == "deepseek-v4-flash"
+        )
+        options = {"extra_body": {"thinking": {"type": "disabled"}}} if non_thinking else {}
+        limit = technical_limit or (_REBALANCE_MAX_COMPLETION_TOKENS if non_thinking else _REBALANCE_MAX_THINKING_TOKENS)
+        response = metered_call(
+            client.chat.completions.create,
+            provider=self.provider_name,
+            meter_model=model,
+            tariff_rates=tariff_rates(model),
+            instrumentation_scope="sdk_call_retries_disabled",
+            model=model,
+            messages=[
+                {"role": "system", "content": "Use only supplied evidence. Return newline-delimited JSON records."},
+                {"role": "user", "content": prompt},
+            ],
+            tool_choice="none",
+            max_tokens=limit,
+            **options,
+        )
+        token_usage = self._token_usage_from_response_usage(getattr(response, "usage", None))
+        cost = self._record_response_usage(response, model, token_usage)
+        choice = response.choices[0] if response.choices else None
+        return AIProviderResponse(
+            content=(choice.message.content or "").strip() if choice else "",
+            tokens_in=token_usage["tokens_in"],
+            tokens_out=token_usage["tokens_out"],
+            cost=cost,
+            provider=self.provider_name,
+            model=model,
+            finish_reason=getattr(choice, "finish_reason", None),
+            provider_model=getattr(response, "model", None),
+            request_id=getattr(response, "_request_id", None),
+        )
+
     def generate(self, *, prompt: str, model: str) -> AIProviderResponse:
         if model not in self.supported_models:
             raise ProviderCallError(
@@ -305,6 +350,10 @@ class DeepSeekProvider(BaseAIProvider):
                 retryable=False,
             )
 
+        technical_limit = technical_record_output_limit(prompt)
+        if technical_limit or is_rebalance_records_prompt(prompt):
+            return self._generate_scorecard_records(prompt=prompt, model=model, technical_limit=technical_limit)
+
         SYSTEM_MESSAGE = _SYSTEM_MESSAGE.copy()
         if _DISABLE_TOOL_MARKER in (prompt or ""):
             SYSTEM_MESSAGE["content"] = (
@@ -313,8 +362,7 @@ class DeepSeekProvider(BaseAIProvider):
                 "Return the exact output format requested by the user."
             )
         # SYSTEM_MESSAGE["content"] = _SYSTEM_MESSAGE["content"].replace("{{current_date}}", current_date).replace("{{model}}", model)
-        record_limit = technical_record_output_limit(prompt)
-        output_kind = "plain" if record_limit else _determine_output_kind(prompt)
+        output_kind = _determine_output_kind(prompt)
 
         messages: list[dict] = [
             SYSTEM_MESSAGE,
@@ -327,8 +375,6 @@ class DeepSeekProvider(BaseAIProvider):
             kwargs["tool_choice"] = "auto"
         else:
             kwargs["tool_choice"] = "none"
-        if record_limit:
-            kwargs.update(max_tokens=record_limit, extra_body={"thinking": {"type": "disabled"}})
 
         total_tokens_in = 0
         total_tokens_out = 0
@@ -339,7 +385,7 @@ class DeepSeekProvider(BaseAIProvider):
         web_sources: list[str] = []
 
         logger.info("DeepSeek generation started")
-        for round_num in range(1 if record_limit else _MAX_TOOL_ROUNDS):
+        for round_num in range(_MAX_TOOL_ROUNDS):
             response = metered_call(
                 self.client.chat.completions.create, provider=self.provider_name, meter_model=model,
                 phase="request" if round_num == 0 else "tool_round", tariff_rates=tariff_rates(model),
@@ -426,7 +472,7 @@ class DeepSeekProvider(BaseAIProvider):
 
         # If tool loop did not produce final content, force a final assistant turn
         # without tools so we don't silently return empty output.
-        if not content and not record_limit:
+        if not content:
             # DeepSeek can occasionally return HTTP 200 with an empty choice/content,
             # especially after a tool round. Treat that as a transient provider
             # response and make bounded no-tool recovery attempts before handing the

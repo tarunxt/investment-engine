@@ -22,6 +22,7 @@ class DeepSeekProviderTests(unittest.TestCase):
     @patch("app.domains.ai_providers.deepseek.OpenAI")
     def test_typed_technical_commentary_never_recalls_the_provider_for_empty_output(self, openai_cls_mock):
         client = openai_cls_mock.return_value
+        client.with_options.return_value = client
         client.chat.completions.create.return_value = SimpleNamespace(usage=None, choices=[])
         prompt = (
             "[INDEPENDENT_SCORECARD:us:technical:12]\n[TECHNICAL_V3]\n"
@@ -31,6 +32,7 @@ class DeepSeekProviderTests(unittest.TestCase):
         result = DeepSeekProvider().generate(prompt=prompt, model="deepseek-v4-flash")
 
         self.assertEqual(result.content, "")
+        client.with_options.assert_called_once_with(max_retries=0)
         client.chat.completions.create.assert_called_once()
         options = client.chat.completions.create.call_args.kwargs
         self.assertEqual(options["max_tokens"], 1024)

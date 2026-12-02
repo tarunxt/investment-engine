@@ -2,7 +2,7 @@
 
 
 def technical_record_output_limit(prompt: str) -> int | None:
-    prefix = prompt.split("\n", 4)
+    prefix = (prompt or "").split("\n", 4)
     if (
         len(prefix) >= 4
         and prefix[0].startswith("[INDEPENDENT_SCORECARD:")
