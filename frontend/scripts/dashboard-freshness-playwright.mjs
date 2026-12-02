@@ -25,7 +25,18 @@ const fixture = await readFile(
 const mocks = {
   "@/hooks/useAuth": 'export const useAuth = () => ({user:{id:9001, role:"admin"}})',
   "@/hooks/useRebalanceCostQuote": 'export const fetchReferenceQuote = async () => ({rate:82,date:"2026-01-01",source:"Test reference"})',
-  "@/services/api": 'export class APIError extends Error{};export const apiService = {get:u=>window.readDashboard(u),put:async(u,p)=>{window.savedPrefs[p.field]=p.value;return {saved:true}}, zerodhaPortfolioOverview:()=>window.readSource("zerodha"), indmoneyUsPortfolioOverview:()=>window.readSource("indmoney")}',
+  "@/services/api": `export class APIError extends Error {}
+    export const apiService = {
+      get: url => window.readDashboard(url),
+      put: async (url, preference) => {
+        window.savedPrefs[preference.field] = preference.value;
+        return {saved:true};
+      },
+      zerodhaPortfolioOverview: () => window.readSource("zerodha"),
+      indmoneyUsPortfolioOverview: () => window.readSource("indmoney"),
+      getAutoRebalanceHistory: async () => ({items:[]}),
+      indmoneyVerifiedListings: async () => ({listings:[],reason:null}),
+    };`,
   "next/dynamic":
     'import React, {lazy,Suspense} from "react"; export default (load,options) => { const C=lazy(()=>load().then(component=>({default:component.default || component}))); return props=><Suspense fallback={options?.loading ? React.createElement(options.loading):null}><C {...props}/></Suspense> }',
   "next/link":

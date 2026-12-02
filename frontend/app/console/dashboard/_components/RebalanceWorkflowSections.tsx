@@ -3219,11 +3219,11 @@ function ScopedZerodhaBasketPreviewDialog({
                 )}
                 {error ? (
                   <div className={cn("mb-5 rounded-2xl border p-4 text-sm",
-                    usBasket && (/^Viewing the last|waiting for eligible/.test(error))
+                    usBasket && (/^Viewing the last|waiting for eligible|without an eligible saved basket/.test(error))
                       ? "border-amber-200 bg-amber-50 text-amber-900"
                       : "border-red-200 bg-red-50 text-red-700")}>
                     {error}
-                    {usBasket && !scoreRevision && viewPreviousBasket && error.includes("waiting for eligible") &&
+                    {usBasket && !scoreRevision && viewPreviousBasket && /waiting for eligible|without an eligible saved basket/.test(error) &&
                       <button className="ml-2 underline" onClick={viewPreviousBasket}>View last published basket</button>}
                   </div>
                 ) : null}
@@ -5246,7 +5246,9 @@ export function RebalanceWorkflowSections({
       if (!final) {
         setIndmoneyBasketDetailsData({ portfolioSnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(sequence && !previous
-          ? `Workflow #${sequence} is waiting for eligible saved scorecards. Open Stock Flow or view the last published basket.`
+          ? latestUsWorkflow?.sequence === sequence && !activeExecution(latestUsWorkflow.status)
+            ? `Workflow #${sequence} ended (${latestUsWorkflow.status}) without an eligible saved basket. Open Stock Flow or view the last published basket.`
+            : `Workflow #${sequence} is waiting for eligible saved scorecards. Open Stock Flow or view the last published basket.`
           : "There is no published IndMoney workflow final yet.");
         return;
       }
@@ -5287,7 +5289,7 @@ export function RebalanceWorkflowSections({
     } finally {
       if (generation === indmoneyPreparation.current) setIndmoneyBasketLoading(false);
     }
-  }, [apiService, scoreMatrixFormulaConfig, usBoard]);
+  }, [apiService, scoreMatrixFormulaConfig, usBoard, latestUsWorkflow]);
 
   const updateZerodhaBasketBuyThresholdDraft = useCallback((value: string) => {
     setZerodhaBasketBuyThresholdDraft(value);
@@ -5687,9 +5689,9 @@ ${zerodhaExecutionMode === "direct_market"
       setLatestIndiaWorkflow(latestIndia);
       setIndiaHistoryReady(true);
     }
+    const latestUs = historyByPortfolio.indmoneyUs.reduce<AutoRebalanceHistoryItemResponse | null>(
+      (latest, item) => !latest || item.sequence > latest.sequence ? item : latest, null);
     if (indmoneyHistoryResult.status === "fulfilled") {
-      const latestUs = historyByPortfolio.indmoneyUs.reduce<AutoRebalanceHistoryItemResponse | null>(
-        (latest, item) => !latest || item.sequence > latest.sequence ? item : latest, null);
       setLatestUsWorkflow(latestUs);
       setUsHistoryReady(true);
     }
@@ -5714,15 +5716,16 @@ ${zerodhaExecutionMode === "direct_market"
       ["zerodha", "indmoneyUs"] as WorkflowPortfolio[]
     ).reduce(
       (acc, portfolio) => {
-        if (portfolio === "zerodha" && latestIndia) {
-          acc.zerodha = {} as Record<WorkflowStageKey, Partial<StageInfo>>;
+        const latest = portfolio === "zerodha" ? latestIndia : latestUs;
+        if (latest) {
+          acc[portfolio] = {} as Record<WorkflowStageKey, Partial<StageInfo>>;
           for (const stage of STAGE_ORDER) {
-            const row = latestIndia.stages.find(entry => entry.stage === stage);
-            const info: Partial<StageInfo> = row ? summarizeAutoRebalanceHistoryStage(latestIndia, stage, usdInrRate)
-              : { workflowSequence: latestIndia.sequence, runStatus: "not started" };
+            const row = latest.stages.find(entry => entry.stage === stage);
+            const info: Partial<StageInfo> = row ? summarizeAutoRebalanceHistoryStage(latest, stage, usdInrRate)
+              : { workflowSequence: latest.sequence, runStatus: portfolio === "zerodha" ? "not started" : "no saved stage record" };
             if (row?.status === "interrupted" && !row.run_id && !row.job_id && !row.provider_count) info.runStatus = "interrupted before launch";
             if (row?.run_id && stage === "swing") {
-              const run = runs.find(run => run.id === row.run_id && run.auto_rebalance_sequence === latestIndia.sequence && run.auto_rebalance_portfolio === "india");
+              const run = runs.find(run => run.id === row.run_id && run.auto_rebalance_sequence === latest.sequence && run.auto_rebalance_portfolio === latest.portfolio);
               if (run && run.run_jobs?.length) {
                 const counts = swingRecommendationCounts(run);
                 if (counts.recommendedStocks != null) Object.assign(info, counts);
@@ -5730,13 +5733,17 @@ ${zerodhaExecutionMode === "direct_market"
               }
             }
             if (row && stage === "sync") {
-              const captured = zerodhaOverview?.latest;
-              const time = parseTimestampMs(captured?.captured_at);
-              const swingStart = latestIndia.stages.find(entry => entry.stage === "swing")?.started_at;
-              info.portfolioStockCount = info.portfolioStockCount
-                ?? (captured && time >= parseTimestampMs(latestIndia.created_at) && time <= parseTimestampMs(swingStart ?? row.completed_at) ? captured.holdings_count : null);
+              if (portfolio === "zerodha") {
+                const captured = zerodhaOverview?.latest;
+                const time = parseTimestampMs(captured?.captured_at);
+                const swingStart = latest.stages.find(entry => entry.stage === "swing")?.started_at;
+                info.portfolioStockCount ??= captured && time >= parseTimestampMs(latest.created_at) && time <= parseTimestampMs(swingStart ?? row.completed_at) ? captured.holdings_count : null;
+              } else if (row.status === "completed" && row.completed_at) {
+                const matches = indmoneyOverview?.history.filter(snapshot => snapshot.captured_at === row.completed_at);
+                if (matches?.length === 1) info.portfolioStockCount ??= matches[0].holdings_count;
+              }
             }
-            acc.zerodha[stage] = info;
+            acc[portfolio][stage] = info;
           }
           return acc;
         }
@@ -5933,12 +5940,14 @@ ${zerodhaExecutionMode === "direct_market"
             }
             return;
           }
-          if (portfolio === "zerodha") {
-            if (latestIndia && (existing.workflowSequence ?? 0) <= latestIndia.sequence) {
+          const latest = portfolio === "zerodha" ? latestIndia : latestUs;
+          if (latest) {
+            if ((existing.workflowSequence ?? 0) <= latest.sequence) {
               next[portfolio][stage] = { ...incoming, state: "idle" };
             }
             return;
           }
+          if (portfolio === "zerodha") return;
           if (existing.state === "running" || existing.state === "queued") return;
           const existingAt = parseTimestampMs(existing.completedAt ?? existing.endedAt);
           const incomingAt = parseTimestampMs(incoming.completedAt);
@@ -8609,6 +8618,10 @@ ${zerodhaExecutionMode === "direct_market"
   }, [surface?.target, surface?.market, surface?.scorecards?.sequence, surface?.scorecards?.card, closeOutputDialog]);
 
   const publishedActionables = stockFlowPortfolio ? states[stockFlowPortfolio].actionables : null;
+  const stockFlowSequence = surface?.scorecards?.sequence ?? (stockFlowPortfolio
+    ? activeAutoRebalanceMetadata[stockFlowPortfolio]?.auto_rebalance_sequence ??
+      (stockFlowPortfolio === "zerodha" ? latestIndiaWorkflow?.sequence : latestUsWorkflow?.sequence)
+    : undefined);
   const zerodhaSection = sections[0];
   const indmoneySection = sections[1];
 
@@ -8645,8 +8658,9 @@ ${zerodhaExecutionMode === "direct_market"
 
       <RebalanceStockFlowDialog
         portfolio={stockFlowPortfolio}
+        workflowSequence={stockFlowSequence}
         publishedFlow={stockFlowPortfolio && publishedActionables?.finalSummary?.id && publishedActionables.workflowSequence &&
-          (!surface?.scorecards?.sequence || surface.scorecards.sequence === publishedActionables.workflowSequence)
+          stockFlowSequence === publishedActionables.workflowSequence
           ? <PublishedStockFlow key={stockFlowPortfolio+":"+publishedActionables.finalSummary.id} client={apiService}
             portfolio={stockFlowPortfolio === "zerodha" ? "india" : "indmoney_us"}
             sequence={publishedActionables.workflowSequence} finalId={publishedActionables.finalSummary.id}/> : undefined}

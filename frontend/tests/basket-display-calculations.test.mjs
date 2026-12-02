@@ -152,7 +152,7 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
     "SelectedIndmoneyBasketIds","IndmoneyBasketDetailsData","IndmoneyBasketOpen","IndmoneyBasketLoading","IndmoneyBasketError"];
   const prepare = callback("openIndmoneyBasketPreview", {
     useCallback: fn=>fn, indmoneyPreparation:{current:0}, activeUsBasketSequence:{current:0}, scoreMatrixFormulaConfig:{},
-    usBoard:null,
+    usBoard:null, latestUsWorkflow:{sequence:43,status:"failed"}, activeExecution:status=>status === "processing",
     scorecardApi:()=>({usBasket:seq=>new Promise(resolve=>pending.set(seq,resolve))}),
     fetchRebalanceStockFlowSource:async()=>({portfolioSnapshot:{id:99},verifiedUsListings:[]}),
     apiService:{
@@ -176,6 +176,11 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
   assert.equal(state.IndmoneyBasketDetailsData.portfolioSnapshot.id,16);
   assert.equal(state.IndmoneyAllocationUniverse[0].stock.key,"NASDAQ:ONE");
   assert.equal(state.IndmoneyBasketLoading,false);
+  const failed = prepare(43);
+  pending.get(43)(null);
+  await failed;
+  assert.match(state.IndmoneyBasketError, /Workflow #43 ended \(failed\) without an eligible saved basket/);
+  assert.deepEqual(state.IndmoneyAllocationUniverse, []);
 });
 
 test("US workflow history and fractional sizing use saved scores and shares held", () => {
