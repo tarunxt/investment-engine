@@ -358,13 +358,13 @@ async def query_matches(client, cache, owner, settings, stamp, calendar, prior=N
             except (httpx.HTTPError, ValueError, KeyError):
                 pass
             matched = evaluate(root, values)
-        if (can_fetch and matched is None and "price" in values and k in history_flags and
+        if (matched is None and "price" in values and k in history_flags and
                 not (fields & {"macd", "previous_macd"}) <= values.keys()):
             unavailable_key = f"bottom:cloud:history-missing:{instruments[k]}:{last_session}"
             cached_history, recently_missing = history_flags[k]
             if history := durable_history.get(instruments[k]):
                 values.update(macd(history, values["price"]))
-            elif not recently_missing and (cached_history or history_requests < 30):
+            elif can_fetch and not recently_missing and (cached_history or history_requests < 30):
                 history_requests += int(not cached_history)
                 try:
                     history = await daily_closes(client,cache,guard,instruments[k],stamp,last_session,calendar)
