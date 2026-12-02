@@ -1,8 +1,11 @@
 """Read-only Pairwise qualification. Live Stage 4 remains pinned to its saved method."""
+from asyncio import TaskGroup
 from math import ceil, isfinite
 from statistics import median
 
 from fastapi import HTTPException
+
+from app.infrastructure.database.session import AsyncSessionLocal
 
 VERSION = "pairwise-rollout-v1"
 CANDIDATE = "selective"
@@ -113,9 +116,16 @@ async def saved_rollout(db, owner, portfolio):
     from .pair_metrics import saved_metrics
     from .pair_trial import ranking_validation
 
-    ranking = await ranking_validation(db, owner, portfolio)
-    metrics = await saved_metrics(db, owner, portfolio)
-    return qualification(portfolio, ranking, metrics)
+    async def read_metrics():
+        # AsyncSession cannot run overlapping queries. The independent read
+        # uses its own connection and TaskGroup cancels it if ranking fails.
+        async with AsyncSessionLocal() as metrics_db:
+            return await saved_metrics(metrics_db, owner, portfolio)
+
+    async with TaskGroup() as reads:
+        ranking = reads.create_task(ranking_validation(db, owner, portfolio))
+        metrics = reads.create_task(read_metrics())
+    return qualification(portfolio, ranking.result(), metrics.result())
 
 
 async def saved_candidate(db, owner, portfolio, final_id, method):
