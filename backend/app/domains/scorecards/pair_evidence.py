@@ -45,7 +45,9 @@ def reconcile(manifest, history, prior):
             if day not in series or day in faults:
                 if len(tail) < 6:
                     from .technical_sources import archive_url
-                    source = by_day.get(day, {}).get("url") or (archive_url(venue, day) if manifest["market"] == "india" else "US price provider")
+                    source = by_day.get(day, {}).get("url")
+                    if not source:
+                        source = archive_url(venue, day) if venue in ("NSE", "BSE") else "US price provider"
                     reason = faults.get(day, "No valid closed-session bar")
                     gaps[key] = f"{day} · {reason} · {source}"
                 break

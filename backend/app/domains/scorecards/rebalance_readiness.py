@@ -1,5 +1,6 @@
 """Frozen source readiness independent of model execution and trade decisions."""
 import asyncio
+from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
 
@@ -36,10 +37,25 @@ def supported_listings(research):
 
 def merge_sources(previous, current):
     """Retain dated evidence on intermittent upstream failures without mixing reference IDs."""
+    from .rebalance_evidence import aware_timestamp
+
+    cutoff = aware_timestamp(current.get("as_of"))
+    old_cutoff = aware_timestamp(previous.get("as_of"))
+    if cutoff is None or (old_cutoff is not None and old_cutoff != cutoff):
+        return current
     for key, old in previous.get("packets",{}).items():
         if key not in current["packets"]:
             continue
         packet=current["packets"][key]
+        if old.get("verified_listing", key) != packet.get("verified_listing", key) or old.get("market") != packet.get("market"):
+            continue
+        old_instrument, instrument = old.get("instrument_id"), packet.get("instrument_id")
+        if old_instrument and instrument and old_instrument != instrument:
+            continue
+        same_close = (bool(instrument) and old_instrument == instrument and bool(packet.get("last_session"))
+                      and old.get("last_session") == packet["last_session"]
+                      and (packet.get("price") is None or old.get("price") == packet["price"]))
+        blocked_history = set(packet.get("blocked_history_factors", ()))
         for factor, ids in old["allowed"].items():
             if not ids or packet["allowed"].get(factor):
                 continue
@@ -48,6 +64,19 @@ def merge_sources(previous, current):
                 if ref not in old["refs"]:
                     continue
                 doc=old["refs"][ref]
+                kind = doc.get("kind")
+                stamp = aware_timestamp(doc.get("as_of"))
+                if stamp is None or stamp > cutoff:
+                    continue
+                if kind == "history" and (not same_close or stamp.date().isoformat() != packet["last_session"]
+                                          or factor in blocked_history or ref in blocked_history):
+                    continue
+                if kind == "results" and stamp < cutoff - timedelta(days=185):
+                    continue
+                if doc.get("comparison_source"):
+                    compared = aware_timestamp(doc["comparison_source"].get("as_of"))
+                    if compared is None or compared > cutoff:
+                        continue
                 new_id=ref if packet["refs"].get(ref,doc)==doc else "saved-"+digest(doc)[:16]
                 packet["refs"][new_id]=doc
                 saved.append(new_id)
@@ -56,8 +85,10 @@ def merge_sources(previous, current):
                 packet.get("source_gaps",{}).pop(factor,None)
                 if factor.startswith("technical-") and "history_sessions" in packet:
                     packet["history_sessions"][factor]=packet["refs"][saved[0]].get("sessions",0)
-        if packet.get("price") is None:
-            packet["price"]=old.get("price")
+                packet.setdefault("carried_sources", {})[factor] = saved
+        if same_close and packet.get("price") is None:
+            packet["price"] = next((doc["close"] for doc in packet["refs"].values()
+                                    if doc.get("kind") == "history" and doc.get("close") is not None), None)
     return current
 
 

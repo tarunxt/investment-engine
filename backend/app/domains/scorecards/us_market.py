@@ -23,8 +23,29 @@ BENCHMARK = "NYSEARCA:SPY"
 AGENT = "Cred-X Market Research (https://cred-x.in)"
 ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, etree.LxmlError, RedisError)
 FILINGS = {"10-Q", "10-K", "8-K", "20-F", "40-F", "6-K", "DEF 14A", "S-3", "F-3"}
-log = logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 BOTTOM_PRICE_CACHE_TTL = 7 * 24 * 60 * 60
+
+
+async def source_results(tasks, timeout):
+    if not tasks:
+        return {}
+    try:
+        await asyncio.wait(tasks.values(), timeout=timeout)
+    finally:
+        for task in tasks.values():
+            if not task.done():
+                task.cancel()
+        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    observations = {}
+    for key, result in zip(tasks, results):
+        if isinstance(result, asyncio.CancelledError):
+            continue
+        if isinstance(result, Exception):
+            logger.warning("US market evidence unavailable for %s", key, exc_info=result)
+        else:
+            observations[key] = result
+    return observations
 
 
 def sessions(cutoff, count):
@@ -271,23 +292,9 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, botto
             last = next(reversed(schedule), None)
             return max((archived, fresh), key=lambda rows: (last in rows, len(rows)))
 
-        async def load_listing(key):
-            try:
-                return await load(key)
-            except Exception:
-                log.exception("US history failed for listing %s", key)
-                return {}
-
-        tasks = {key: asyncio.create_task(load_listing(key)) for key in keys}
-        if tasks:
-            try:
-                await asyncio.wait(tasks.values(), timeout=38)
-            finally:
-                for task in tasks.values():
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks.values(), return_exceptions=True)
-        observed = {key: task.result() if not task.cancelled() else {} for key, task in tasks.items()}
+        tasks = {key: asyncio.create_task(load(key)) for key in keys}
+        available = await source_results(tasks, timeout=38)
+        observed = {key: available.get(key, {}) for key in keys}
         pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
         if owner is not None and pending and schedule:
             from .us_technical import alpaca_history
@@ -298,7 +305,7 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, botto
             except (TimeoutError, *ERRORS):
                 fallback = {}
             except Exception:
-                log.exception("US fallback price feed unavailable")
+                logger.exception("US fallback price feed unavailable")
                 fallback = {}
             latest = next(reversed(schedule))
             for key, raw in fallback.items():
@@ -407,25 +414,12 @@ async def issuer_packets(listings, cutoff, *, documents=False, facts=False, expe
                             result["issue"] = "SEC company facts unavailable"
                     return result
 
-            async def load_issuer(cik):
-                try:
-                    return await load(cik)
-                except Exception:
-                    log.exception("US issuer evidence failed for CIK %s", cik)
-                    return {"cik": cik, "documents": [], "issue": "SEC issuer evidence unavailable"}
-
-            tasks = {cik: asyncio.create_task(load_issuer(cik)) for cik in set(keys.values()) if cik}
-            if tasks:
-                try:
-                    await asyncio.wait(tasks.values(), timeout=35)
-                finally:
-                    for task in tasks.values():
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*tasks.values(), return_exceptions=True)
+            tasks = {cik: asyncio.create_task(load(cik)) for cik in set(keys.values()) if cik}
+            available = await source_results(tasks, timeout=35)
             return {
                 key: ({"issue": "Frozen US listing identity differs from the SEC issuer"}
-                      if key in mismatches else tasks[cik].result() if cik and not tasks[cik].cancelled()
-                      else {"issue": "SEC issuer evidence timed out" if cik else "SEC issuer identity unavailable"})
+                      if key in mismatches else available.get(cik, {
+                          "issue": "SEC issuer evidence unavailable" if cik else "SEC issuer identity unavailable"
+                      }))
                 for key, cik in keys.items()
             }

@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.domains.ai_providers.base import (
     AIProviderResponse,
     BaseAIProvider,
+    is_rebalance_records_prompt,
 )
 from app.domains.ai_providers.tools import web_search as web_search_tool
 from app.domains.ai_providers.tools.public_queries import admitted_query
@@ -82,11 +83,18 @@ class OpenAIProvider(BaseAIProvider):
         model: str,
     ) -> AIProviderResponse:
 
+        scorecard_records = is_rebalance_records_prompt(prompt)
+        client = self.client.with_options(max_retries=0) if scorecard_records else self.client
+        scorecard_options = {
+            "max_output_tokens": 16384,
+            "instrumentation_scope": "sdk_call_retries_disabled",
+        } if scorecard_records else {}
         response = metered_call(
-            self.client.responses.create, provider=self.provider_name, meter_model=model,
+            client.responses.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
             model=model,
             input=prompt,
+            **scorecard_options,
         )
 
         usage = getattr(response, "usage", None)
@@ -96,9 +104,8 @@ class OpenAIProvider(BaseAIProvider):
 
         content = (response.output_text or "").strip()
 
-        needs_table = self._requires_table_output(prompt)
-        needs_stock_recommendation_table = self._requires_stock_recommendation_output(prompt)
-        if needs_table and not self._looks_like_markdown_table(content):
+        if not scorecard_records and self._requires_table_output(prompt) and not self._looks_like_markdown_table(content):
+            needs_stock_recommendation_table = self._requires_stock_recommendation_output(prompt)
             minimum_rows = 5 if needs_stock_recommendation_table else 1
             rewrite = metered_call(
                 self.client.responses.create, provider=self.provider_name, meter_model=model,
@@ -134,6 +141,12 @@ class OpenAIProvider(BaseAIProvider):
             web_search_used=False,
             web_search_queries=[],
             web_sources=[],
+            finish_reason=(
+                getattr(getattr(response, "incomplete_details", None), "reason", None)
+                or getattr(response, "status", None)
+            ) if scorecard_records else None,
+            provider_model=getattr(response, "model", None) if scorecard_records else None,
+            request_id=getattr(response, "_request_id", None) if scorecard_records else None,
         )
 
     def _generate_with_tools(

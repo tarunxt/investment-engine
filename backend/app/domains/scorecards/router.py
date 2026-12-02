@@ -19,7 +19,7 @@ from app.infrastructure.locks.redis_lock import RedisLock
 from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
-from . import board, custom, technical_queue, us_technical
+from . import board, custom, rebalance_progress, technical_queue, us_technical
 from .market_policy import shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_work, threat_coverage
 from .storage import Stage
@@ -292,12 +292,13 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
     record=await storage.append(db, w.id, "revision", body.request_key, {"digest": digest(m), "manifest": m})
     out={"id":record.id,"manifest":m,"digest":record.digest}
     await db.commit()
-    if portfolio=="india" and m["stocks"]:
+    if (portfolio == "india" or shared_us("rebalance")) and m["stocks"]:
         from .tasks import warm_rebalance_sources
         from app.core.recovery import recovery_mode
         if not recovery_mode():
             try:
-                await asyncio.to_thread(warm_rebalance_sources.delay,user.id,record.id)
+                args = (user.id, record.id) if portfolio == "india" else (user.id, record.id, portfolio)
+                await asyncio.to_thread(warm_rebalance_sources.delay, *args)
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception("Rebalance prefetch unavailable for revision %s",record.id)
@@ -472,6 +473,8 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         if bool(existing.data["settings"].get("check_pair_order"))!=body.check_pair_order or existing.row.workflow_id!=w.id or any(existing.data["settings"].get(k, "full" if k=="pair_mode" else None)!=v for k,v in config.items() if k not in ("packet_id", "shared_scorecard")):
             raise HTTPException(409,"Attempt key already names different inputs")
         return {"id":existing.id,"run_id":existing.row.run_id,**({"scoring_version":3} if technical_v3 else {})}
+    if rebalance_v2:
+        config["rebalance_protocol"] = 2
     if pair_v3 and not managed and not body.evidence_only:
         active = await db.scalar(select(Stage.id).where(storage.of_kind("pair_work",rev.id),
             Stage.workflow_id==w.id,Stage.status.in_(("queued","processing")),
@@ -630,16 +633,22 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
         identity = retry_identity
     attempt=await storage.append(db,w.id,"attempt",identity,{"card":card,"settings":config},revision_id=rev.id)
     shared_metadata = {"shared_method_version": 1, "as_of": rev.manifest["as_of"]} if config.get("shared_scorecard") else {}
-    if rebalance_v2 and not assignments:
+    async def save_rebalance_evidence(message=None):
         from .rebalance_output import project as project_records
         from .rebalance_readiness import annotate
         empty=project_records(rev.manifest,[])
+        notices = list(research.get("notices", []))
+        if message:
+            notices.append(message)
+            empty["unassessed_trace"] = {row["listing"]: [message] for row in empty["rows"]}
         result=annotate({**empty,**shared_metadata,"id":attempt.id,"card":card,"revision_id":rev.id,"status":"unassessed",
-            "jobs":0,"completed":0,"scored":0,"source_hashes":{},"research_notices":research["notices"]},research, score_supported_factors=body.score_supported_factors)
-        attempt.row.summary_json={**attempt.data,"result":result,"data_recovery":True}
+            "jobs":0,"completed":0,"scored":0,"source_hashes":{},"research_notices":notices},research, score_supported_factors=body.score_supported_factors)
+        attempt.row.summary_json={**attempt.data,"settings":{**config,"assignments":[]},"result":result,"data_recovery":True}
         attempt.row.status="unassessed"
         await db.commit()
         return {"id":attempt.id,"run_id":None}
+    if rebalance_v2 and not assignments:
+        return await save_rebalance_evidence()
     if pair_v3 and not assignments:
         data=pair_plan.project_plan(rev.manifest,research,body.pair_mode,{"errors":[]},
                                     parent.result_json if parent else None,previous)
@@ -716,6 +725,8 @@ async def start_scorecard(portfolio,revision_id,card,body,db,user,*,managed=Fals
             user_id=UserId(user.id),allow_parallel=True,auto_rebalance_portfolio=portfolio,auto_rebalance_sequence=w.sequence,
             auto_rebalance_label=f"{w.label} ({card.title()} Scan)"))
     except AppException as exc:
+        if rebalance_v2 and exc.code == "VALIDATION_ERROR" and exc.message == "A selected scorecard model is temporarily unavailable":
+            return await save_rebalance_evidence(exc.message)
         if technical_v3 and exc.code=="VALIDATION_ERROR" and exc.message=="A selected scorecard model is temporarily unavailable":
             return await save_technical_evidence(exc.message)
         if technical_us and exc.code == "VALIDATION_ERROR" and exc.message == "A selected scorecard model is temporarily unavailable":
@@ -762,6 +773,7 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     if a.data.get("card") == "bottom":
         from . import bottom
         return await bottom.read_result(db, user.id, portfolio, a)
+    db.expire(a.row)
     a=await owned(db,user.id,portfolio,"attempt",attempt_id,lock=True)
     from .rebalance_audit import replay
     if a.result_json:
@@ -793,6 +805,17 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     jobs=await observations(db,a,user.id,portfolio)
     done=sum(j.status in ("partial","completed","failed","cancelled") for j,*_ in jobs)
     base={"id":a.id,"revision_id":a.data["revision_id"],"card":a.data["card"],"jobs":len(jobs),"completed":done}
+    if a.data["card"] == "rebalance" and (
+        a.data["settings"].get("rebalance_protocol") == 2 or
+        (jobs and (jobs[-1][-1] or {}).get("version") == 4)
+    ):
+        rev = await owned(db, user.id, portfolio, "revision", a.data["revision_id"], card="rebalance")
+        out = await rebalance_progress.project(db, a, rev, jobs, base, owner=user.id, portfolio=portfolio)
+        if out["status"] != "processing":
+            a.row.summary_json = {**a.data, "result": out}
+            a.row.status = out["status"]
+            await db.commit()
+        return replay(out)
     if done!=len(jobs):
         if a.data["card"] == "technical" and (jobs[-1][-1] or {}).get("technical"):
             from .technical_output import saved_rows
@@ -832,7 +855,7 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     if a.data["settings"].get("repair_fields"):
         from .rebalance_recovery import combine
         parent=await owned(db,user.id,portfolio,"attempt",a.data["settings"]["parent"])
-        result=combine(parent.result_json,result,a.data["settings"]["repair_fields"])
+        result=combine(parent.result_json,result,a.data["settings"]["repair_fields"], market=rev.manifest["market"])
     research = jobs[-1][-1] if jobs else None
     if a.data["card"] == "technical" and portfolio == "indmoney_us" and (research or {}).get("us_technical_version"):
         result = us_technical.output(rev.manifest, research, result)
@@ -1161,7 +1184,13 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     if body.include_recoveries:
         from .final_recovery import recovered_outputs
         selected=await recovered_outputs(db,w.id,rev.id,selected)
+    pending = set(body.pending_cards)
     if cfg.get("redistribute_unavailable"):
+        if "rebalance" in pending and cfg["weights"].get("rebalance", 0) > 0:
+            ready = await rebalance_progress.terminal_output(db, w.id, rev.id)
+            if ready:
+                selected["rebalance"] = ready
+                pending.remove("rebalance")
         available = available_card_weights(cfg, {card: doc.result_json for card, doc in selected.items()})
         selected = {card: doc for card, doc in selected.items() if available.get(card, 0) > 0}
     attempts={card:doc.id for card,doc in selected.items()}
@@ -1169,7 +1198,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     run_ids={card:doc.row.run_id for card,doc in selected.items()}
     if not outputs:
         raise HTTPException(422,"Select at least one saved output")
-    pending = sorted(set(body.pending_cards))
+    pending = sorted(pending)
     rows=calculate_final(rev.manifest,outputs,cfg)
     if body.compare_with is not None:
         return {"comparison":compare_formula(rows,outputs,body.compare_with)}
