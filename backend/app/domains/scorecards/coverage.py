@@ -186,12 +186,23 @@ async def available(db, owner, portfolio, sequence):
         if work:
             from .technical_queue import summary as work_summary
             technical["technical_recovery"]=work_summary(work)
-    pair=cards.get("pairwise")
-    if pair and (portfolio=="india" or pair.get("pair_counts")):
-        from .pair_work import progress
-        workflow_id = await db.scalar(select(Stage.workflow_id).where(Stage.id==rev))
-        active = await progress(db,rev,workflow_id)
-        if active:
+    pair = cards.get("pairwise")
+    workflow_id = await db.scalar(select(Workflow.id).where(
+        Workflow.user_id == owner, Workflow.portfolio == portfolio, Workflow.sequence == sequence,
+    ))
+    from .pair_work import progress
+    active = await progress(db, rev, workflow_id)
+    if active:
+        preview = (await db.execute(scoped(Stage.id, Stage.run_id, data["preview"]["pair_counts"])
+            .where(storage.of_kind("attempt", rev), Stage.id == active["output"], Stage.status == "processing"))).first()
+        if preview and preview[2]:
+            output, run_id, counts = preview
+            pair = cards["pairwise"] = {
+                "output_id": output, "run_id": run_id, "covered": counts["judged"], "expected": counts["expected"],
+                "pair_counts": counts, "preview": True, "used_output_id": (final[1] or {}).get("pairwise") if final else None,
+                "final_id": final[0] if final else None,
+            }
+        if pair:
             pair["recovery"] = active
     if pair and portfolio=="india" and not pair.get("pair_counts"):
         from .pair_evidence import attempt_packet

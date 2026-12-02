@@ -2,25 +2,19 @@
 
 import { useState } from "react";
 import type { CardResult, StockInput } from "@/lib/independentScorecards";
+import { pairwiseIsActive, pairwiseTableRows } from "@/lib/pairwisePresentation";
 import { Grid } from "./ScorecardResultGrid";
 
-export function PairwiseStockScores({ result, stocks = [] }: { result: CardResult; stocks?: StockInput[] }) {
+export function PairwiseStockScores({ result, stocks = [], unresolved, loading = false }: {
+  result?: CardResult | null;
+  stocks?: StockInput[];
+  unresolved?: Record<string, unknown>[];
+  loading?: boolean;
+}) {
   const [showDetails, setShowDetails] = useState(false);
-  const byListing = new Map(result.rows.map(row => [row.listing, row]));
-  const listings = [...new Set([...stocks.map(stock => stock.listing), ...byListing.keys()])];
-  const rows = listings.map(listing => {
-    const row = byListing.get(listing);
-    return {
-      Listing: listing,
-      "Pairwise score /100": row?.score,
-      Status: row?.score != null ? row.coverage : row?.expected === 0 ? "No assigned opponents" : "Awaiting judgments",
-      Wins: row?.wins,
-      Ties: row?.ties,
-      Losses: row?.losses,
-      Judged: row?.valid,
-      Assigned: row?.expected,
-    };
-  });
+  const rows = pairwiseTableRows(result, stocks, loading || pairwiseIsActive(result));
+  const sourceGaps = unresolved ?? result?.intake?.unresolved ?? [];
+  const aliases = Object.entries(result?.intake?.listing_aliases ?? {});
 
   return <section aria-label="Pairwise results" className="space-y-3">
     <div className="flex gap-2" role="group" aria-label="Pairwise score views">
@@ -31,9 +25,16 @@ export function PairwiseStockScores({ result, stocks = [] }: { result: CardResul
           onClick={() => setShowDetails(details)}>{label}</button>;
       })}
     </div>
-    {showDetails ? <Grid rows={result.rows}/> : <>
-      <p>{rows.length} listings · {rows.filter(row => row["Pairwise score /100"] != null).length} scored</p>
-      <Grid rows={rows}/>
+    {showDetails ? (result?.rows.length ? <Grid rows={result.rows}/> : <p>No comparison details are available yet.</p>) : <>
+      <p role="status">{rows.length} listings · {rows.filter(row => row["Pairwise score /100"] != null).length} scored
+        {sourceGaps.length ? ` · ${sourceGaps.length} unresolved source records` : ""}</p>
+      {rows.length > 0 && <Grid rows={rows}/>}
     </>}
+    {aliases.length > 0 && <details><summary>Verified listing aliases</summary>
+      <Grid rows={aliases.map(([listing, aliases]) => ({ Listing: listing, Aliases: aliases }))}/>
+    </details>}
+    {sourceGaps.length > 0 && <details><summary>Unresolved Stage 2 inputs</summary>
+      <Grid rows={sourceGaps}/>
+    </details>}
   </section>;
 }

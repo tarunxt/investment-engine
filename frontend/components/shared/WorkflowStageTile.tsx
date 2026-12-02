@@ -2,6 +2,7 @@
 
 import { stageDiagnostic, diagnosticColors } from "@/lib/stageDiagnostic";
 import { technicalReason } from "@/lib/technicalReason";
+import { activePairRecovery } from "@/lib/pairwisePresentation";
 
 import { useState, useCallback, type SVGProps } from "react";
 import { FileSpreadsheet, LoaderCircle } from "lucide-react";
@@ -310,14 +311,19 @@ export function getStageOutcome(info: StageInfo) {
     return technical.expected > 0 && technical.complete === technical.expected ? "completed" : technical.complete || technical.provisional ? "partial" : "unassessed";
   }
   const pair = info.published?.pair_counts;
-  if (pair && info.published?.run_id==null && !info.activeRunId && info.published?.recovery?.phase!=="judging") {
-    return pair.judged===pair.expected && pair.expected>0 && !pair.errors ? "completed" : pair.judged ? "partial" : "unassessed";
+  if (pair) {
+    const recovery = info.published?.recovery;
+    if (info.published?.preview || (activePairRecovery(recovery) && recovery?.phase === "judging")) {
+      return info.state === "queued" ? "queued" : "running";
+    }
+    if (pair.expected > 0 && pair.judged === pair.expected) return "completed";
+    if (pair.judged > 0) return "partial";
+    return "unassessed";
   }
   if (info.published && info.published.run_id == null && !info.activeRunId && (info.threatCounts || info.published.counts)) {
     if (info.threatCounts) return info.threatCounts.status==="completed" ? "completed" : info.threatCounts.scored ? "partial" : "unassessed";
     return info.published.counts!.complete===info.published.expected && info.published.expected>0 ? "completed" : info.published.covered ? "partial" : "unassessed";
   }
-  if (info.published?.recovery?.phase==="judging") return "running";
   if (info.state === "running" || info.state === "queued") return info.state;
   if (info.state === "idle" && ["processing", "running"].includes(status)) return "running";
   if (info.threatCounts && info.state!=="failed") {
@@ -335,7 +341,6 @@ export function getStageOutcome(info: StageInfo) {
       return !c.assessed ? "unassessed" : c.complete===info.published.expected ? "completed" : "partial";
     }
     if (!info.published.covered) return "unassessed";
-    if (info.published.pair_counts?.errors) return "partial";
     return info.published.covered === info.published.expected ? "completed" : "partial";
   }
   if (info.state === "failed" || ["failed", "verification failed", "error", "canceled", "cancelled", "interrupted", "killed", "start failed", "auth expired"].includes(status)) return "failed";
@@ -489,7 +494,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       {label:"Ready to judge",value:`${Math.max(0,pairs.eligible-pairs.judged)} pairs · ${pairs.one_missing+pairs.both_missing} blocked`},
       ...(info.published?.recovery ? [
         {label:"Recovery",value:info.published.recovery.phase,detail:info.published.recovery.error ?? undefined},
-        ...(info.published.recovery.next_at ? [{label:"Next check",value:formatCompactStageTime(new Date(info.published.recovery.next_at*1000).toISOString())}] : []),
+        ...(info.published.recovery.next_at && activePairRecovery(info.published.recovery) ? [{label:"Next check",value:formatCompactStageTime(new Date(info.published.recovery.next_at*1000).toISOString())}] : []),
         ...(Object.keys(info.published.recovery.listings).length ? [{label:"Missing inputs",value:`${Object.keys(info.published.recovery.listings).length} listings`,detail:Object.entries(info.published.recovery.listings).map(([k,v])=>`${k} · ${v.reason} · ${v.attempts} attempts`).join("\n")}] : [])
       ] : []),
       {label:"Results recorded",value:`${pairs.returned}/${pairs.expected} · ${pairs.jobs} model job${pairs.jobs===1?"":"s"}`},

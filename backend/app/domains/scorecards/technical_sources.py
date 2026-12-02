@@ -32,11 +32,43 @@ SPECIAL_2026 = {"02-01":time(15,30), "11-08":time(15,35)}
 CALENDAR_HISTORY_TTL = 86400 * 800
 
 
+def verified_calendar_events(events):
+    """Retain dated NSE/BSE session overrides from the published provider calendar."""
+    result = {}
+    for event in events if isinstance(events, list) else ():
+        if not isinstance(event, dict):
+            continue
+        day = event.get("date")
+        try:
+            if date.fromisoformat(day).isoformat() != day:
+                continue
+        except (TypeError, ValueError):
+            continue
+        reported_closed, reported_open = event.get("closed_exchanges"), event.get("open_exchanges")
+        closed = ([venue for venue in reported_closed if venue in ("NSE", "BSE")]
+                  if isinstance(reported_closed, (tuple, list)) else [])
+        opened = []
+        for entry in reported_open if isinstance(reported_open, (tuple, list)) else ():
+            if not isinstance(entry, dict) or entry.get("exchange") not in ("NSE", "BSE"):
+                continue
+            try:
+                end_time = float(entry["end_time"])
+                close = datetime.fromtimestamp(end_time / 1000, INDIA)
+            except (KeyError, TypeError, OSError, OverflowError, ValueError):
+                continue
+            if close.date().isoformat() == day:
+                opened.append({"exchange": entry["exchange"], "end_time": int(end_time)})
+        if closed or opened:
+            result[day] = {"date": day, "closed_exchanges": closed, "open_exchanges": opened}
+    return result
+
+
 def session_calendar(cutoff, venue, holidays, sessions=60):
     local=cutoff.astimezone(INDIA)
-    by_date={v["date"]:v for v in holidays if isinstance(v,dict)
-             and isinstance(v.get("date"), str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v["date"])}
-    years={d[:4] for d in by_date}
+    by_date = verified_calendar_events(holidays)
+    years = {day[:4] for day, entry in by_date.items()
+             if venue in entry.get("closed_exchanges", []) or
+             any(session.get("exchange") == venue for session in entry.get("open_exchanges", []))}
     schedule={}
     for offset in range(max(105, sessions * 2),-1,-1):
         day=local.date()-timedelta(days=offset)
@@ -273,6 +305,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
     actions={}
     action_urls={}
     calendars=dict(previous.get("calendars",{})) if pair_repair else {}
+    calendar_events = {}
     master={}
     sources={}
     eligible_token=equity_analysis_configured_for(manifest["owner_id"], username)
@@ -303,31 +336,36 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
             current_year = receipt.astimezone(INDIA).year
             years = range(first_day.year, cutoff_day.year + 1)
             archived = await asyncio.gather(*(cached(f"calendar-year:v1:{year}") for year in years))
-            period = {year: rows for year, rows in zip(years, archived) if isinstance(rows, list)}
+            period = {year: verified_calendar_events(rows) for year, rows in zip(years, archived)}
             try:
                 if current_year in years:
-                    saved=await cached(f"holidays:{current_year}")
+                    freshness_key = f"holidays:{current_year}"
+                    saved = await cached(freshness_key)
                     if saved is None:
-                        response=await client.get(HOLIDAYS,headers=auth)
+                        response = await client.get(HOLIDAYS, headers=auth)
                         response.raise_for_status()
-                        saved=response.json()["data"]
-                        if not isinstance(saved,list):
+                        saved = response.json()["data"]
+                        if not isinstance(saved, list):
                             raise ValueError("Malformed trading calendar")
-                        await cache(f"holidays:{current_year}", saved, 21600)
-                    # The provider's undated endpoint covers its current year.
-                    # Keep known calendars for later year-spanning runs and replays.
-                    if isinstance(saved, list):
-                        current = [row for row in saved if isinstance(row,dict)
-                                   and str(row.get("date", "")).startswith(f"{current_year}-")]
-                        if current:
-                            if current != period.get(current_year):
-                                await cache(f"calendar-year:v1:{current_year}", current, CALENDAR_HISTORY_TTL)
-                            period[current_year] = current
+                        await cache(freshness_key, saved, 21600)
+                    # Archive only years actually present in the published calendar.
+                    observed = verified_calendar_events(saved)
+                    for year in (*years, current_year + 1):
+                        dates = {day: row for day, row in observed.items() if day.startswith(f"{year}-")}
+                        if dates and dates != period.get(year):
+                            await cache(f"calendar-year:v1:{year}", list(dates.values()), CALENDAR_HISTORY_TTL)
+                            period[year] = dates
             except ERRORS:
                 pass
-            saved = [event for rows in period.values() for event in rows]
+            if pair_repair:
+                calendar_events.update(verified_calendar_events(previous.get("calendar_events")))
+            for dated_events in period.values():
+                calendar_events.update(dated_events)
             for venue in venues:
-                calendars[venue]=session_calendar(cutoff,venue,saved,sessions)
+                dates = session_calendar(cutoff, venue, list(calendar_events.values()), sessions)
+                calendars[venue] = dates
+                if not dates:
+                    notices.append(f"Verified {venue} exchange calendar unavailable at {cutoff.isoformat()}")
         async def instruments():
             nonlocal master
             try:
@@ -678,4 +716,5 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
               "evidence_seconds": round((scoring_started-receipt).total_seconds(), 2),
               "score_seconds": round((finished-scoring_started).total_seconds(), 3)}
     return {"version":3,"timing":timing,"technical":ledgers,"notices":sorted(set(notices)),"calendars":calendars,"provider_status":provider_status,
-            "listings":{**previous.get("listings",{}),**records},"benchmark":records[BENCHMARK]}
+            "listings":{**previous.get("listings",{}),**records},"benchmark":records[BENCHMARK],
+            "calendar_events": list(calendar_events.values())}

@@ -255,6 +255,8 @@ def methodology(card, portfolio="india"):
     from .technical_output import COLUMNS, prompt as technical_prompt
     from .prompts import HEADERS, build_prompt
     from types import SimpleNamespace
+
+    pairwise_columns = ("Listing", "Assigned pairs", "Judged pairs", "Wins", "Ties", "Losses", "Pairwise score /100", "Coverage")
     rev = SimpleNamespace(id="{revision}", digest="{revision_hash}", manifest={
         "market":portfolio, "as_of":"{cutoff_time}", "stocks":[], "evidence":[]})
     if portfolio == "indmoney_us":
@@ -290,6 +292,7 @@ def methodology(card, portfolio="india"):
             if card == "pairwise" and shared_us(card):
                 from .us_market import BENCHMARK
                 research = {"version": 2, "packets": {}, "benchmark_listing": BENCHMARK}
+                columns = pairwise_columns
             prompt = build_prompt(rev, card, [], [("A","B")] if research.get("version")==2 else [], research)
         prompt = prompt.rsplit("\n", 1)[0]
         prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith("["))
@@ -315,7 +318,7 @@ def methodology(card, portfolio="india"):
     else:
         prompt = build_prompt(rev, card, [], [("A","B")], {"version":2,"packets":{}})
         inputs = "Assigned listing pairs, frozen evidence for each side, benchmark-relative features and dated catalysts."
-        columns = ("Listing", "Assigned pairs", "Judged pairs", "Wins", "Ties", "Losses", "Pairwise score /100", "Coverage")
+        columns = pairwise_columns
     # The final line is the per-run JSON evidence packet. Retain the shared instructions.
     prompt = "\n".join(line for line in prompt.rsplit("\n", 1)[0].splitlines() if not line.startswith("["))
     return {"id": card, "name": INTRO[card][0], "summary": INTRO[card][1], "inputs": inputs,

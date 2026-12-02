@@ -74,12 +74,20 @@ def features(records, cutoff, benchmark=(), *, optional_volume=False):
             out["relative_20_pct"] = 100*(close/closes[0]-index[-1]["close"]/index[-21]["close"])
     if len(bars) >= 50:
         out["distance_sma50_pct"] = 100*(close/mean(r["close"] for r in bars[-50:])-1)
-    # An explicitly experimental score. Scale by recent daily volatility over each horizon.
-    vol = out["volatility_20_pct"]
-    horizons = (("return_5_pct",5), ("relative_20_pct",20), ("distance_sma50_pct",50))
-    if vol and all(out[k] is not None for k,_ in horizons):
-        out["shadow_score"] = 50+50*mean(math.tanh(out[k]/(vol*math.sqrt(days))) for k,days in horizons)
+    out["shadow_score"] = risk_adjusted_shadow_score(out)
     return out
+
+
+def risk_adjusted_shadow_score(metrics):
+    """Offline reference score scaled by recent daily volatility and horizon."""
+    volatility = metrics.get("volatility_20_pct")
+    horizons = (("return_5_pct", 5), ("relative_20_pct", 20), ("distance_sma50_pct", 50))
+    values = [(metrics.get(key), days) for key, days in horizons]
+    if type(volatility) not in (float, int) or not math.isfinite(volatility) or volatility <= 0:
+        return None
+    if not all(type(value) in (float, int) and math.isfinite(value) for value, _ in values):
+        return None
+    return 50 + 50 * mean(math.tanh(value / (volatility * math.sqrt(days))) for value, days in values)
 
 
 def setup_state(rows, signal):
