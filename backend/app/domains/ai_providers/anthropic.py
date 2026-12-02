@@ -8,7 +8,7 @@ from anthropic.types import TextBlock
 from app.domains.runs.spend_guard import budget_active
 from app.domains.api_usage.metering import metered_call
 from app.core.config import settings
-from app.domains.ai_providers.base import AIProviderResponse, BaseAIProvider
+from app.domains.ai_providers.base import AIProviderResponse, BaseAIProvider, is_rebalance_records_prompt
 
 MODEL_PRICING_PER_1M_TOKENS = {
     "claude-opus-4-7": {"input": 15.00, "output": 75.00},
@@ -44,18 +44,24 @@ class AnthropicProvider(BaseAIProvider):
         )
 
     def generate(self, *, prompt: str, model: str) -> AIProviderResponse:
+        scorecard_records = is_rebalance_records_prompt(prompt)
+        client = self.client.with_options(max_retries=0) if scorecard_records else self.client
+        meter_options = {"instrumentation_scope": "sdk_call_retries_disabled"} if scorecard_records else {}
         response = metered_call(
-            self.client.messages.create, provider=self.provider_name, meter_model=model,
+            client.messages.create, provider=self.provider_name, meter_model=model,
             phase="request", tariff_rates=MODEL_PRICING_PER_1M_TOKENS.get(model),
             model=model,
             max_tokens=8096,
             messages=[
                 {"role": "user", "content": prompt},
             ],
+            **meter_options,
         )
 
-        raw = next((b.text for b in response.content if isinstance(b, TextBlock)), "")
-        content = "{" + raw  # restore the prefill character Anthropic strips from the reply
+        text_blocks = (block.text for block in response.content if isinstance(block, TextBlock))
+        # Legacy callers expect the historical prefill. NDJSON starts with its
+        # own brace, and prefixing another one discards the first listing.
+        content = "\n".join(text_blocks) if scorecard_records else "{" + next(text_blocks, "")
 
         usage = response.usage
         tokens_in = getattr(usage, "input_tokens", 0) or 0
@@ -72,6 +78,9 @@ class AnthropicProvider(BaseAIProvider):
             ),
             provider=self.provider_name,
             model=model,
+            finish_reason=getattr(response, "stop_reason", None) if scorecard_records else None,
+            provider_model=getattr(response, "model", None) if scorecard_records else None,
+            request_id=getattr(response, "_request_id", None) if scorecard_records else None,
         )
 
     @staticmethod

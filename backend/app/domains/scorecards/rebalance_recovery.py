@@ -1,5 +1,6 @@
 """Fill gaps in one frozen output using a new, independently addressable child output."""
-from .rebalance_output import FACTORS, R_WEIGHTS, favorable, weighted
+from app.domains.runs.final_score_math import ACTION_HEADER, normalize_action
+from .rebalance_output import BUY, FACTORS, PLAN_FIELDS, R_WEIGHTS, favorable, quantity, weighted
 
 
 def gaps(result):
@@ -9,7 +10,7 @@ def gaps(result):
         fields=[f for f in FACTORS if terms.get(f) is None]
         if terms.get("action") is None:
             fields.extend(["action", "cruxx", "delta", "entry", "stop", "target"])
-        invalid=set(f for slot in row.get("trade_gaps",{}).values() for f in slot)
+        invalid = {f for slot in row.get("trade_gaps", {}).values() for f in slot} if not row.get("sizing_rows") else set()
         if row.get("action") in ("Buy New","Add more") and invalid.intersection({"delta","price","entry","stop","target"}):
             fields.extend(["action","cruxx","delta","entry","stop","target"])
         if row.get("action") in ("Trim","Sell All") and invalid:
@@ -24,8 +25,13 @@ def with_evidence(requests,packets):
     for k,fields in requests.items():
         p=packets.get(k,{})
         allowed=p.get("allowed",{})
-        actionable=[f for f in fields if allowed.get(f) or f=="action" and allowed.get("cruxx") or
-                    f in ("delta","entry","stop","target") and p.get("price") and p.get("units") is not None]
+        known_units = p.get("units") is not None
+        actionable = [f for f in fields if (
+            allowed.get(f)
+            or f == "action" and allowed.get("cruxx") and known_units
+            or f == "delta" and known_units and (p.get("price") or p.get("settled"))
+            or f in ("entry", "stop", "target") and known_units and p.get("price")
+        )]
         if actionable:
             eligible[k]=actionable
     return eligible
@@ -64,7 +70,20 @@ async def exclude_exhausted(db, original, eligible, packets, owner, portfolio):
     return remaining
 
 
-def combine(parent, child, requested):
+def _valid_sizing_row(view, action, market):
+    if normalize_action(view.get(ACTION_HEADER)) != action:
+        return False
+    change = quantity(view.get("Units Change"), market)
+    if change is None:
+        return False
+    if action in BUY:
+        return change > 0
+    if action in ("Trim", "Sell All"):
+        return change < 0
+    return action == "Hold" and change == 0
+
+
+def combine(parent, child, requested, *, market="india"):
     rows=[]
     repairs={r["listing"]:r for r in child["rows"]}
     for original in parent["rows"]:
@@ -73,7 +92,7 @@ def combine(parent, child, requested):
         if not fields:
             rows.append(original)
             continue
-        repair=repairs[key]
+        repair=repairs.get(key, {})
         terms=dict(original.get("signed_terms",{}))
         action=original.get("action")
         for f in fields:
@@ -85,9 +104,9 @@ def combine(parent, child, requested):
         row={**original,"score":favorable(signed),"available_weight":weight,"action":action,"signed_terms":terms,
              "terms":{k:favorable(terms.get(k)) for k in R_WEIGHTS},
              "coverage":"Complete" if weight==sum(R_WEIGHTS.values()) else "Partial" if weight else "Unassessed"}
-        if "delta" in fields and action:
-            from app.domains.runs.final_score_math import ACTION_HEADER, normalize_action
-            accepted=[r for r in repair["raw_rows"] if normalize_action(r.get(ACTION_HEADER))==action and type(r.get("Units Change")) is int]
+        if set(fields).intersection(PLAN_FIELDS) and action:
+            accepted = [r for r in repair.get("sizing_rows", repair.get("raw_rows", []))
+                        if _valid_sizing_row(r, action, market)]
             if accepted:
                 row["sizing_rows"]=accepted
                 row["trade_gaps"]={}
@@ -96,7 +115,7 @@ def combine(parent, child, requested):
                     row["model_count"]=repair.get("model_count",0)
             elif original.get("action") is None:
                 row["trade_gaps"]=repair.get("trade_gaps") or {"repair":["Action plan unavailable"]}
-        if any(row.get("trade_gaps",{}).values()) and row["coverage"]=="Complete":
+        if not row.get("sizing_rows") and any(row.get("trade_gaps",{}).values()) and row["coverage"]=="Complete":
             row["coverage"]="Partial"
         rows.append(row)
     return {**child,"rows":rows,"repaired_from":parent["id"],"requested_fields":requested,
