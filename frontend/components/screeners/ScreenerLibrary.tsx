@@ -6,7 +6,7 @@ import { useState, useSyncExternalStore } from "react";
 import { Check, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerHref, bulkScreenerId, nativeScreen, screenerApi, screenerHref, strategies, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerHref, bulkScreenerId, nativeScreen, screenerApi, screenerHref, strategies, upstoxScreenerName, upstoxScreenerRoute, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { UsBottomFishingStage } from "./UsBottomFishingStage";
 import { ScreenerResults } from "./ScreenerResults";
@@ -15,6 +15,7 @@ import { BulkScreenerStage } from "./BulkScreenerStage";
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50";
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
 const field = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2";
+const exploreCard = "flex flex-col items-start gap-3 rounded-xl border border-slate-200 bg-white p-5";
 type Draft = Required<Pick<Screener, "name" | "summary" | "query" | "latest_results">>;
 type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number; record?: number; view?: string };
 
@@ -85,11 +86,17 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-900">{notice}</p>}
     {!library && !error && <p role="status">Loading your screeners…</p>}
     {library && screen === "explore" && <div className="grid gap-4 sm:grid-cols-2">{library.screeners.map(item =>
-      <article key={item.id} className="flex flex-col items-start gap-3 rounded-xl border border-slate-200 bg-white p-5">
+      <article key={item.id} className={exploreCard}>
         <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={screenerHref(strategy, item.id, market)}>{item.name}</Link></h2>
         <p className="flex-1 text-sm leading-6 text-slate-600">{item.summary}</p>
         {item.id === bulkScreenerId ? <Link className={button} href={bulkScreenerHref(market, strategy)}>Open Screener 2</Link> : assign(item)}
-      </article>)}</div>}
+      </article>)}
+      {market === "india" && <article className={exploreCard}>
+        <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={upstoxScreenerRoute}>{upstoxScreenerName}</Link></h2>
+        <p className="flex-1 text-sm leading-6 text-slate-600">Run your saved Bottom Fishing query on demand using Upstox data.</p>
+        <Link className={button} href={upstoxScreenerRoute}>Open Upstox screener</Link>
+      </article>}
+    </div>}
     {library && screen === "create" && <CreateForm fields={library.fields} boardName={boardName} busy={busy} onSave={definition => void save({ definition })}/>}
     {card && <section className="space-y-4 rounded-xl border bg-white p-5">
       <p className="text-slate-700">{card.summary}</p>

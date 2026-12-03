@@ -3,15 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
+import { upstoxScreenerName, upstoxScreenerRoute } from "@/lib/screenerLibrary";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { apiService } from "@/services/api";
 import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from "../ScorecardPresentation";
 import { apiPath, date, num, pending, route } from "./model";
 import { StageHeader } from "./StageHeader";
-
-export const upstoxScreenerName = "Bottom Fishing (Upstox)";
-export const upstoxScreenerRoute = `${route}/upstox`;
 
 type Coverage = {
   universe: number;

@@ -2,6 +2,7 @@
 import Link from "next/link";
 import {useEffect,useState,useSyncExternalStore} from "react";
 import {useAuth} from "@/hooks/useAuth";
+import {upstoxScreenerName, upstoxScreenerRoute} from "@/lib/screenerLibrary";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
 import {apiPath,date,stageOutput,latestOutput,route,stages,titles,type Output,type Stage} from "./model";
 import {useBottomFishing} from "./useBottomFishing";
@@ -12,7 +13,6 @@ import {ManageColumns} from "./ManageColumns";
 import {Inputs} from "./Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./StageOutput";
 import {bottomResearchLink} from "./researchModel";
-import {upstoxScreenerName, upstoxScreenerRoute} from "./UpstoxScreen";
 
 type Props={stage?:Stage;view?:string;record?:number};
 export function StagePage(props:Props) {
