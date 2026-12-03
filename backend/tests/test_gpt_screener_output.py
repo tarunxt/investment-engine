@@ -1,14 +1,16 @@
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import httpx
 import pytest
-from fastapi import HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response
 from sqlalchemy import Column, Integer, JSON, MetaData, Table, insert
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # Register the application table mappings.
-from app.domains.bottom_fishing import gpt_output as api
+from app.domains.bottom_fishing import gpt_output as api, us_gpt_output as us_api
+from app.domains.bottom_fishing.closing_inputs import save_session
 
 
 @pytest.mark.asyncio
@@ -89,5 +91,82 @@ async def test_hourly_archive_waits_for_matching_candle_and_keeps_results_privat
             with pytest.raises(HTTPException) as other_user:
                 await api.get_run(key, Response(), db, SimpleNamespace(id=2, email="another@example.test"))
             assert other_user.value.status_code == 404
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_us_archive_serves_only_pinned_us_closing_editions(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 16, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(us_api, "datetime", Clock)
+    day = date(2026, 12, 2)
+    closes = dict(us_api.session_schedule(day + timedelta(days=1)))
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine)
+    owner = SimpleNamespace(id=1, email=api.OWNER_EMAIL)
+    app = FastAPI()
+    app.include_router(us_api.router)
+
+    async def database():
+        async with sessions() as db:
+            yield db
+
+    app.dependency_overrides[us_api.get_async_db] = database
+    app.dependency_overrides[us_api.get_current_user] = lambda: owner
+
+    async def save(session, *, rows, rejected, unresolved, minute, kind=us_api.EDITION_KIND):
+        close = closes[session]
+        finished = close + timedelta(minutes=minute)
+        output = {
+            "status": "partial" if unresolved else "completed", "market_as_of": close.isoformat(),
+            "finished_at": finished.isoformat(), "report": {
+                "rows": rows, "query_coverage": {"matched": len(rows), "rejected": rejected,
+                "unresolved": unresolved, "accounted": 100, "universe": 100},
+            },
+        }
+        async with sessions.begin() as db:
+            return await save_session(db, session, kind, output, finished)
+
+    stock = {"exchange": "NYSE", "symbol": "PM", "name": "Philip Morris",
+             "close": 185.55, "drawdown_percent": 14.25, "day_change_percent": 2.5, "prior_average": 184.97}
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(us_api.BottomFishingSessionInput.__table__.create)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            path = us_api.router.prefix
+            previous = day - timedelta(days=1)
+            await save(previous, rows=[], rejected=100, unresolved=0, minute=15)
+            india = await save(day, rows=[stock], rejected=99, unresolved=0, minute=15, kind="india-edition-v1")
+            future_day = day + timedelta(days=1)
+            future = await save(future_day, rows=[stock], rejected=99, unresolved=0, minute=15)
+            pending = (await client.get(path)).json()
+            assert [(entry["id"], entry["status"]) for entry in pending] == [
+                (day.isoformat(), "unavailable"), (previous.isoformat(), "complete"),
+            ]
+            assert pending[1]["matches"] == 0
+            assert (await client.get(f"{path}/{day}", params={"revision": india})).status_code == 404
+            assert (await client.get(f"{path}/{future_day}", params={"revision": future})).status_code == 404
+
+            first = await save(day, rows=[stock], rejected=84, unresolved=15, minute=15)
+            latest = await save(day, rows=[stock], rejected=90, unresolved=9, minute=20)
+            response = await client.get(path)
+            assert response.headers["Cache-Control"] == "private, no-store"
+            history = response.json()
+            assert len(history) == 2 and history[0]["revision"] == latest
+            assert history[0]["status"] == "partial" and history[0]["awaiting_evidence"] == 9
+            assert history[0]["market_as_of"] == "2026-12-02T16:00:00-05:00"
+            detail = await client.get(f"{path}/{day}", params={"revision": first})
+            assert detail.json()["header"]["revision"] == first
+            assert detail.json()["rows"] == [{"company": "Philip Morris", "exchange": "NYSE", "symbol": "PM",
+                                               "price": 185.55, "drawdown": 14.25, "day_change": 2.5,
+                                               "prior_average": 184.97}]
+            assert (await client.get(f"{path}/{day}", params={"revision": "0" * 64})).status_code == 404
+            owner.email = "another@example.test"
+            assert (await client.get(path)).status_code == 404
+            assert (await client.get(f"{path}/{day}", params={"revision": first})).status_code == 404
     finally:
         await engine.dispose()

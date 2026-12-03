@@ -66,7 +66,7 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       <div aria-hidden="true" className="h-12" />
       <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers}>{children}</div>
       <div id={othersHash.slice(1)} className="scroll-mt-16" hidden={!showOthers}>
-        {showOthers && <GptScreenerOutput key={userId} />}
+        {showOthers && <GptScreenerOutput key={`${market}:${userId}`} market={market === 'zerodha' ? 'india' : 'us'} />}
       </div>
       <div hidden={!showWorkflow}>
         <PortfolioWorkflowSlot market={market} />
