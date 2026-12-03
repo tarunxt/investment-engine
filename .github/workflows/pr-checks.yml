@@ -69,6 +69,9 @@ jobs:
           backend/tests/test_bulk_screen_workflow.py
           backend/tests/test_bottom_fishing_bulk_india.py
           backend/tests/test_bulk_bottom_fishing_us.py
+          backend/tests/test_private_screener2.py
+          backend/tests/test_bottom_fishing_private_india.py
+          backend/tests/test_private_bfs_us.py
           backend/tests/test_us_bottom_fishing_strategy.py
           backend/tests/test_us_bottom_evidence_coverage.py
           backend/tests/test_us_equity_archive_readiness.py

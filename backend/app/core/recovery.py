@@ -206,6 +206,10 @@ def recovery_http_allowed(method, path):
     # Presentation and model preferences cannot execute a run.
     if method == "PUT" and path in {"/auth/profile/workflow-models", "/auth/profile/sidebar-visibility/settings"}:
         return True
+    if method == "PUT" and path in {"/runs/scorecards/india/screeners/bottom-bulk/watchlist",
+                                        "/runs/scorecards/indmoney_us/screeners/bottom-bulk/watchlist"}:
+        # An analysis-only watchlist scoped to the authenticated equity data owner.
+        return True
     if method == "POST" and path in {"/zerodha/callback", "/zerodha/portfolio/sync"}:
         return True
     if method in {"GET", "HEAD"}:
@@ -228,7 +232,7 @@ def recovery_http_allowed(method, path):
             return True
         if path in {"/runs/scorecards/india/screeners/bottom-bulk/run",
                     "/runs/scorecards/indmoney_us/screeners/bottom-bulk/run"}:
-            # Save an account-owned analysis receipt from an existing verified edition.
+            # Save or request an account-owned, analysis-only close.
             return True
         if path in {"/runs/scorecards/india/board", "/runs/scorecards/india/board/refresh", "/runs/scorecards/india/board/profiles"} or re.fullmatch(r"/runs/scorecards/india/revisions/[1-9][0-9]*/custom/bottom/start", path):
             return True

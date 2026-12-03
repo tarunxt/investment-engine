@@ -10,6 +10,13 @@ export type BulkMarket = "india" | "us";
 export type BulkStatus = "awaiting_data" | "queued" | "running" | "completed" | "partial" | "unavailable" | "failed";
 type BulkSelection = { sequence?: number; record?: number };
 type BulkRow = { exchange: string; symbol: string; name: string; close?: number | null; qualified?: boolean };
+export type PrivateWatchlist = {
+  symbols: string[];
+  max_symbols: number;
+  can_run: boolean;
+  ready_at?: string;
+  available_symbols?: string[];
+};
 
 export type BulkHistoryItem = {
   id: number;
@@ -19,6 +26,7 @@ export type BulkHistoryItem = {
   finished_at?: string;
   total?: number | null;
   unknown?: number | null;
+  private?: true;
 };
 
 export type BulkResult = {
@@ -31,9 +39,10 @@ export type BulkResult = {
   error?: string | null;
   report?: ClosingStatus & { rows?: BulkRow[]; total?: number; source?: string };
   inputs?: { query?: string; latest_results?: boolean; discovery?: string; rule_version?: string; source?: string };
+  private?: PrivateWatchlist;
 };
 
-export function bulkEndpoint(market: BulkMarket, action: "history" | "result" | "run") {
+export function bulkEndpoint(market: BulkMarket, action: "history" | "result" | "run" | "watchlist") {
   return `${screenerApi(market)}/${bulkScreenerId}/${action}`;
 }
 
@@ -62,6 +71,10 @@ export function bulkMatchCount(result?: BulkResult) {
     : undefined;
 }
 
+export function bulkCanRun(result?: BulkResult) {
+  return result?.private?.can_run ?? result?.can_run ?? false;
+}
+
 export function useBulkScreener(client: BulkClient, market: BulkMarket, { record, sequence }: BulkSelection = {}) {
   const params = new URLSearchParams();
   if (record != null) params.set("record", String(record));
@@ -70,6 +83,7 @@ export function useBulkScreener(client: BulkClient, market: BulkMarket, { record
   const [revision, setRevision] = useState(0);
   const [saved, setSaved] = useState<{ endpoint: string; result?: BulkResult; error?: string }>({ endpoint });
   const [launching, setLaunching] = useState(false);
+  const [savingWatchlist, setSavingWatchlist] = useState(false);
 
   const result = saved.endpoint === endpoint ? saved.result : undefined;
   const error = saved.endpoint === endpoint ? saved.error : undefined;
@@ -84,7 +98,9 @@ export function useBulkScreener(client: BulkClient, market: BulkMarket, { record
         if (!active) return;
         setSaved({ endpoint, result: data ?? undefined });
         if (bulkBusy(data?.status)) timer = setTimeout(read, 3000);
-        else if (record == null && sequence == null && data?.enabled && !data.can_run) {
+        else if (record == null && sequence == null && (data?.private
+          ? data.private.symbols.length > 0 && data.status === "awaiting_data"
+          : data?.enabled && !data.can_run)) {
           timer = setTimeout(read, 30_000);
         }
       } catch (reason) {
@@ -101,8 +117,8 @@ export function useBulkScreener(client: BulkClient, market: BulkMarket, { record
   }, [client, endpoint, record, revision, sequence]);
 
   async function run(requestEvaluation = false) {
-    const allowed = result?.can_run || (requestEvaluation && market === "india" && result?.enabled);
-    if (launching || !allowed || record != null || sequence != null) return;
+    const allowed = bulkCanRun(result) || (!result?.private && requestEvaluation && market === "india" && result?.enabled);
+    if (launching || savingWatchlist || !allowed || record != null || sequence != null) return;
     setLaunching(true);
     try {
       const data = await client.post<BulkResult>(bulkEndpoint(market, "run"), {});
@@ -116,5 +132,19 @@ export function useBulkScreener(client: BulkClient, market: BulkMarket, { record
     }
   }
 
-  return { result, error, launching, refresh, run };
+  async function saveWatchlist(symbols: string[]) {
+    if (!result?.private || record != null || sequence != null) {
+      throw new Error("Watchlist editing is available only for your current private screen.");
+    }
+    setSavingWatchlist(true);
+    try {
+      const data = await client.put<BulkResult>(bulkEndpoint(market, "watchlist"), { symbols });
+      setSaved({ endpoint, result: data });
+      refresh();
+    } finally {
+      setSavingWatchlist(false);
+    }
+  }
+
+  return { result, error, launching, refresh, run, saveWatchlist, savingWatchlist };
 }

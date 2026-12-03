@@ -1,21 +1,32 @@
 """Owned receipts and current status for the separate bulk screener."""
 
 import json
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.infrastructure.database.session import get_async_db
-from . import bulk_screen, store
+from . import bulk_screen, private_screen, store
 
 
 router = APIRouter(prefix="/runs/scorecards/{portfolio}/screeners/bottom-bulk", tags=["equity-screeners"])
 Portfolio = Literal["india", "indmoney_us"]
 FINISHED = "screeners.run.finished"
+
+
+class PrivateWatchlist(BaseModel):
+    symbols: list[Annotated[str, Field(min_length=1, max_length=40)]] = Field(
+        min_length=1, max_length=private_screen.MAX_SYMBOLS,
+    )
+
+
+def private_headers(response):
+    response.headers["Cache-Control"] = "private, no-store"
 
 
 def market_for(portfolio):
@@ -41,8 +52,18 @@ def saved_result(row):
 
 
 @router.get("/result")
-async def result(portfolio: Portfolio, sequence: int | None = Query(None, gt=0),
+async def result(portfolio: Portfolio, response: Response, sequence: int | None = Query(None, gt=0),
                  record: int | None = Query(None, gt=0), db=Depends(get_async_db), user=Depends(get_current_user)):
+    market = market_for(portfolio)
+    if sequence is None and private_screen.eligible(user):
+        if record is None:
+            private_headers(response)
+            return await private_screen.current(db, user.id, market, private_screen.now_utc())
+        row = await db.scalar(private_screen.records(user.id, market, private_screen.JOB)
+                              .where(ActivityLog.id == record))
+        if row:
+            private_headers(response)
+            return private_screen.view(row, market, json.loads(row.details))
     if record is not None or sequence is not None:
         query = result_query(user.id, portfolio, workflow_only=sequence is not None)
         if record is not None:
@@ -55,15 +76,25 @@ async def result(portfolio: Portfolio, sequence: int | None = Query(None, gt=0),
         if record is not None:
             raise HTTPException(404, "Unknown Bottom Fishing Screener 2 receipt.")
         return {"status": "awaiting_data", "error": "This workflow has no Bulk-data screener run."}
-    market = market_for(portfolio)
     now = bulk_screen.now_utc()
     request = await bulk_screen.freeze(db, user.id, market, now)
     return await bulk_screen.current(db, market, request, now)
 
 
 @router.post("/run", status_code=202)
-async def run(portfolio: Portfolio, db=Depends(get_async_db), user=Depends(get_current_user)):
+async def run(portfolio: Portfolio, request: Request, response: Response,
+              db=Depends(get_async_db), user=Depends(get_current_user)):
     market = market_for(portfolio)
+    if private_screen.eligible(user):
+        now = private_screen.now_utc()
+        inputs, row = await private_screen.enqueue(db, user.id, market, now)
+        output = await private_screen.current(db, user.id, market, now, inputs=inputs, row=row)
+        await db.commit()
+        if row is not None:
+            if wake := getattr(request.app.state, "private_bfs_wake", None):
+                wake.set()
+        private_headers(response)
+        return output
     await store.lock(db, user.id)
     now = bulk_screen.now_utc()
     request = await bulk_screen.freeze(db, user.id, market, now)
@@ -91,8 +122,26 @@ async def run(portfolio: Portfolio, db=Depends(get_async_db), user=Depends(get_c
 
 
 @router.get("/history")
-async def history(portfolio: Portfolio, before: int | None = Query(None, gt=0),
+async def history(portfolio: Portfolio, response: Response, before: int | None = Query(None, gt=0),
                   db=Depends(get_async_db), user=Depends(get_current_user)):
+    if private_screen.eligible(user):
+        market = market_for(portfolio)
+        fields = private_screen.data_column(db)
+        query = private_screen.records(user.id, market, private_screen.JOB).where(
+            fields["status"].as_string().in_(("completed", "partial")),
+        )
+        if before is not None:
+            query = query.where(ActivityLog.id < before)
+        rows = (await db.scalars(query.order_by(ActivityLog.id.desc()).limit(21))).all()
+        items = []
+        for row in rows[:20]:
+            data = json.loads(row.details)
+            report = data["report"]
+            items.append(dict(id=row.id, private=True, status=data["status"], market_as_of=data["market_as_of"],
+                              finished_at=data["finished_at"], total=report["total"],
+                              unknown=report.get("query_coverage", {}).get("unresolved")))
+        private_headers(response)
+        return {"items": items, "next_before": items[-1]["id"] if len(rows) == 21 else None}
     query = result_query(user.id, portfolio).where(ActivityLog.action == FINISHED)
     if before is not None:
         query = query.where(ActivityLog.id < before)
@@ -106,3 +155,21 @@ async def history(portfolio: Portfolio, before: int | None = Query(None, gt=0),
                      unknown=(report.get("query_coverage") or {}).get("unresolved"))
         items.append(value)
     return {"items": items, "next_before": items[-1]["id"] if len(rows) == 21 else None}
+
+
+@router.put("/watchlist")
+async def watchlist(portfolio: Portfolio, body: PrivateWatchlist, request: Request, response: Response,
+                    db=Depends(get_async_db), user=Depends(get_current_user)):
+    if not private_screen.eligible(user):
+        raise HTTPException(404, "Unknown screener watchlist.")
+    market = market_for(portfolio)
+    try:
+        await private_screen.update_watchlist(db, user.id, market, body.symbols)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    output = await private_screen.current(db, user.id, market, private_screen.now_utc())
+    await db.commit()
+    if wake := getattr(request.app.state, "private_bfs_wake", None):
+        wake.set()
+    private_headers(response)
+    return output
