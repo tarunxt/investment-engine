@@ -1,8 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@/hooks/useAuth";
-import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
 import { upstoxScreenerName, upstoxScreenerRoute } from "@/lib/screenerLibrary";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
@@ -53,7 +53,7 @@ type UpstoxScreenerResult = {
   };
 };
 
-function useUpstoxScreener(owner: WorkflowOwner) {
+function useUpstoxScreener(owner: WorkflowOwner, record?: number) {
   const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
   const [result, setResult] = useState<UpstoxScreenerResult>();
   const [error, setError] = useState("");
@@ -65,7 +65,7 @@ function useUpstoxScreener(owner: WorkflowOwner) {
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     try {
-      const data = await client.get<UpstoxScreenerResult>(apiPath() + "/screen/upstox");
+      const data = await client.get<UpstoxScreenerResult>(apiPath() + "/screen/upstox" + (record ? `?record=${record}` : ""));
       if (request === sequence.current) {
         setResult(data);
         setError("");
@@ -73,7 +73,7 @@ function useUpstoxScreener(owner: WorkflowOwner) {
     } catch (reason) {
       if (request === sequence.current) setError(String(reason));
     }
-  }, [client]);
+  }, [client, record]);
 
   useEffect(() => {
     const timer = setTimeout(() => void refresh(), 0);
@@ -138,30 +138,18 @@ function RunStatus({ result }: { result?: UpstoxScreenerResult }) {
   </div>;
 }
 
-export function UpstoxScreenerTile({ owner }: { owner: WorkflowOwner }) {
-  const model = useUpstoxScreener(owner);
-  const report = model.result?.report;
-  return <article className="mt-2 min-w-0 space-y-2 rounded-lg border border-indigo-200 bg-white p-3">
-    <WorkflowTileHeader title={upstoxScreenerName} openStage={{ href: upstoxScreenerRoute }} actions={[]}/>
-    <RunStatus result={model.result}/>
-    {report && <p className="text-xs text-slate-600">{model.result?.codes?.length ? "Comparison · " : ""}{num(report.matched)} matches · {num(report.unresolved)} awaiting data</p>}
-    <RunMessages model={model}/>
-    <RunControl model={model}/>
-  </article>;
-}
-
-export function UpstoxScreen() {
+export function UpstoxScreen({ record }: { record?: number } = {}) {
   const { user } = useAuth();
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
   return <div className={scorecardPage}>
     <StageHeader heading={upstoxScreenerName} workflow={{ label: "Zerodha workflow", href: "/console/zerodha#bfs-screeners" }}
       home={{ label: "Zerodha India", href: "/console/zerodha" }} parent={{ label: "Bottom Fishing", href: route }}/>
-    {owner && owner.id === user?.id ? <Results key={owner.generation} owner={owner}/> : <p role="status">Loading account…</p>}
+    {owner && owner.id === user?.id ? <Results key={`${owner.generation}-${record ?? "latest"}`} owner={owner} record={record}/> : <p role="status">Loading account…</p>}
   </div>;
 }
 
-function Results({ owner }: { owner: WorkflowOwner }) {
-  const model = useUpstoxScreener(owner);
+function Results({ owner, record }: { owner: WorkflowOwner; record?: number }) {
+  const model = useUpstoxScreener(owner, record);
   const [comparisonInput, setComparisonInput] = useState("");
   const { result } = model;
   const report = result?.report;
@@ -179,11 +167,11 @@ function Results({ owner }: { owner: WorkflowOwner }) {
   return <section className={`${scorecardPanel} space-y-4`} aria-label="Upstox screener results">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <RunStatus result={result}/>
-      <RunControl model={model}/>
+      {record ? <Link href={upstoxScreenerRoute} className={scorecardButton}>Open standalone screener</Link> : <RunControl model={model}/>}
     </div>
     <RunMessages model={model}/>
     {result?.status === "idle" && <p className="text-sm text-slate-600">Runs the saved Bottom Fishing query using Upstox market and company data.</p>}
-    {result?.enabled && <details className="space-y-2 text-sm">
+    {!record && result?.enabled && <details className="space-y-2 text-sm">
       <summary className="cursor-pointer font-semibold">Compare stock lists</summary>
       <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (codes.length && !invalidCodes) void model.run(codes); }}>
         <label className="block" htmlFor="upstox-comparison">Stock symbols or BSE codes</label>

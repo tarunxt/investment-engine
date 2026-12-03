@@ -11,7 +11,7 @@ from sqlalchemy import JSON, cast, or_, select, type_coerce
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog, User
-from app.domains.bottom_fishing import closing_edition, market, store
+from app.domains.bottom_fishing import closing_edition, market, store, upstox_runs
 from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.bottom_fishing.cloud_screen import query_matches
 from app.domains.bottom_fishing.review import candle_cutoff
@@ -21,7 +21,7 @@ from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import configured_for, equity_analysis_configured_for
 from app.infrastructure.database.session import get_async_db
 from .universe import utc
-from .screener_library import CustomId, read_library, read_us_library, router, us_router
+from .screener_library import CustomId, RunnableScreener, UPSTOX_SCREENER, read_library, read_us_library, router, us_router
 
 log = logging.getLogger(__name__)
 PENDING, RUNNING, FINISHED = ("screeners.run." + name for name in ("pending", "running", "finished"))
@@ -104,7 +104,9 @@ def public_run(record):
 
 
 @router.get("/{key}/result")
-async def result(key: CustomId, db=Depends(get_async_db), user=Depends(get_current_user)):
+async def result(key: RunnableScreener, db=Depends(get_async_db), user=Depends(get_current_user)):
+    if key == UPSTOX_SCREENER and not upstox_runs.owner_access(user):
+        raise HTTPException(404, "This screener is unavailable.")
     return public_run(await latest_run(db, user.id, key))
 
 
@@ -174,27 +176,35 @@ async def queue_us_bottom(request: Request, db=Depends(get_async_db), user=Depen
 
 @router.post("/{key}/run", status_code=202)
 async def request_run(key: CustomId, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
-    return await queue_custom(key,request,db,user)
+    return await queue_library_run(key, request, db, user)
 
 
 @router.post("/bfs/{key}/run", status_code=202)
-async def run_bfs_tile(key: CustomId, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
-    return await queue_custom(key,request,db,user,require_bfs_tile=True)
+async def run_bfs_tile(key: RunnableScreener, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await queue_library_run(key, request, db, user, require_bfs_tile=True)
 
 
-async def queue_custom(key, request, db, user, *, require_bfs_tile=False):
-    if not configured_for(user.id, user.username):
+async def queue_library_run(key, request, db, user, *, require_bfs_tile=False):
+    upstox = key == UPSTOX_SCREENER
+    if upstox and not upstox_runs.owner_access(user):
+        raise HTTPException(404, "This screener is unavailable.")
+    if not (upstox_runs.enabled(user) if upstox else configured_for(user.id, user.username)):
         raise HTTPException(409, "Market data is unavailable for this account.")
     await store.lock(db, user.id)
     _, library = await read_library(db, user.id)
     if require_bfs_tile and key not in library["assigned"]["bfs"]:
         raise HTTPException(409, "This screener is no longer on the Bottom Fishing board.")
-    definition = next((item for item in library["custom"] if item["id"] == key), None)
-    if not definition:
-        raise HTTPException(404, "This screener is unavailable.")
     work = await latest_run(db, user.id, key)
     if not work or work.action == FINISHED:
-        data = dict(status="queued", query=definition["query"], latest_results=definition["latest_results"])
+        if upstox:
+            _, settings = await store.read_settings(db, user.id)
+            data = dict(upstox=True, query=settings["screen_query"], latest_results=settings["latest_results"])
+        else:
+            definition = next((item for item in library["custom"] if item["id"] == key), None)
+            if not definition:
+                raise HTTPException(404, "This screener is unavailable.")
+            data = dict(query=definition["query"], latest_results=definition["latest_results"])
+        data["status"] = "queued"
         work = ActivityLog(user_id=user.id, action=PENDING, resource_type=key, details=json.dumps(data))
         db.add(work)
     response = public_run(work)
@@ -286,6 +296,19 @@ async def execute_us(sessions, *, read_only=False):
         return await discover(client, cache, now, sessions=sessions)
 
 
+async def execute_upstox(sessions, owner, data, record_id):
+    async with sessions() as db:
+        user = await db.get(User, owner)
+    if not upstox_runs.enabled(user):
+        return dict(status="failed", error="The owner's Upstox connection is unavailable.")
+    output = await upstox_runs.scan_output(sessions, owner, data, record_id)
+    output["query"] = data["query"]
+    if report := output.get("report"):
+        output["market_as_of"] = output["as_of"]
+        report.update(total=report["matched"], unknown=report["unresolved"])
+    return output
+
+
 async def execute(sessions, record_id, owner, data):
     us = data.get("market") == "us"
     bulk = data.get("bulk") is True
@@ -298,6 +321,8 @@ async def execute(sessions, record_id, owner, data):
                 from app.domains.bottom_fishing.bulk_screen import workflow_output
 
                 output = await workflow_output(sessions, owner, data["market"], data)
+            elif data.get("upstox"):
+                output = await execute_upstox(sessions, owner, data, record_id)
             else:
                 output = await (execute_us(sessions, read_only=optional_bottom) if us else execute_india(sessions, owner, data))
         if bulk and not bulk_candidates_ready(output["status"], output.get("report") or {}):

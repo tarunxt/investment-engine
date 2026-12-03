@@ -8,7 +8,7 @@ import {ClosingProgress} from "@/components/scorecards/bottomFishing/ClosingProg
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerId, nativeScreeners, screenerHref, screenerApi, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerId, nativeScreeners, screenerHref, screenerApi, upstoxScreenerId, upstoxScreenerRoute, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
@@ -72,6 +72,15 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       : workflowActive ? "Waiting for screener launch" : card.summary);
     const tone = info ? getStageLedgerTone(info) : "bg-slate-50";
     const border = info ? stageTileBorder(info, "border border-slate-200") : "border border-slate-200";
+    if (id === upstoxScreenerId) {
+      const results = output ? `${upstoxScreenerRoute}?record=${output.id}` : upstoxScreenerRoute;
+      return <article key={id} className={`mt-2 rounded-lg p-3 ${border} ${tone}`}>
+        <WorkflowTileHeader tileId={"screen/" + id} title={card.name} status={info && <StageStatusIcon info={info}/>}
+          openStage={{href:results}} actions={[{label:"Run screener on its own",href:upstoxScreenerRoute}]}/>
+        {output && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output.market_as_of} runAt={output.last_run_at} count={output.count}/></dl>}
+        {detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
+      </article>;
+    }
     if (market === "us") {
       const stage = screenerHref(strategy, id, market);
       const results = sequence && (output || workflowActive) ? stage + "?sequence=" + sequence : stage;
@@ -105,7 +114,8 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       {id!=="bottom" && detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
     </article>;
   })}
-    {library?.screeners.some(item => item.id === bulkScreenerId) && <BulkScreenerTile client={client} market={market} strategy={strategy}
+    {library && (market === "india" ? library.assigned[strategy].includes(bulkScreenerId)
+      : library.screeners.some(item => item.id === bulkScreenerId)) && <BulkScreenerTile client={client} market={market} strategy={strategy}
       assigned={library.assigned[strategy].includes(bulkScreenerId)} sequence={sequence ?? undefined} workflow={outputs[bulkScreenerId]}/>}
   </>;
 }

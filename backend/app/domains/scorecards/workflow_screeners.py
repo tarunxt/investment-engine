@@ -15,7 +15,7 @@ from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.runs.run_identity import guard_workflow_dispatch
 from app.infrastructure.database.session import get_async_db
-from .screener_library import BULK_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
+from .screener_library import BULK_SCREENER, UPSTOX_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import BULK_PENDING, PENDING, WORKFLOW_ACTIONS, bulk_candidates_ready, screen_diagnostic
 
 BATCH = "screeners.workflow.v1"
@@ -114,6 +114,9 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 _, settings = await store.read_settings(db, user.id)
                 data = dict(bottom_settings=settings, query=settings["screen_query"], defer_bottom=True,
                             latest_results=settings["latest_results"])
+            elif screen == UPSTOX_SCREENER:
+                _, settings = await store.read_settings(db, user.id)
+                data = dict(upstox=True, query=settings["screen_query"], latest_results=settings["latest_results"])
             else:
                 item = custom[screen]
                 data = dict(query=item["query"], latest_results=item["latest_results"])

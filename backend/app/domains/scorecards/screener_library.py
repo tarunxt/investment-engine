@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.bottom_fishing import store
+from app.domains.bottom_fishing.upstox_runs import owner_access as upstox_owner_access
 from app.domains.bottom_fishing.query import FIELDS, compile_query
 from app.infrastructure.database.session import get_async_db
 
@@ -16,14 +17,18 @@ ACTION = "india.screener_library.v1"
 US_ACTION = "indmoney_us.screener_library.v1"
 BULK_SCREENER = "bottom-bulk"
 BULK_NAME = "Bottom Fishing Screener 2"
+UPSTOX_SCREENER = "bottom-upstox"
 BUILTINS = [
     dict(id="swing", name="Swing Scan", summary="Find Indian swing-trade contenders using the configured research models and prompts."),
     dict(id="bottom", name="Bottom Fishing Screen", summary="Screen NSE and BSE equities with your saved query and inspect the bottom-fishing discovery filters."),
     dict(id=BULK_SCREENER, name=BULK_NAME, summary="Screen NSE and BSE equities using approved bulk closing evidence."),
+    dict(id=UPSTOX_SCREENER, name="Bottom Fishing (Upstox)",
+         summary="Run your saved Bottom Fishing query on demand using Upstox data."),
 ]
 Strategy = Literal["og", "bfs"]
 CustomId = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
-ScreenerId = Literal["swing", "bottom", "bottom-bulk"] | CustomId
+RunnableScreener = Literal["bottom-upstox"] | CustomId
+ScreenerId = Literal["swing", "bottom", "bottom-bulk"] | RunnableScreener
 
 
 class Definition(BaseModel):
@@ -104,13 +109,21 @@ async def read_library(db, owner):
     return version, data
 
 
-def present(version, data):
-    return dict(version=version, assigned=data["assigned"], screeners=BUILTINS + data["custom"], fields=list(FIELDS))
+def visible_cards(data, user):
+    upstox = upstox_owner_access(user)
+    return [card for card in BUILTINS if card["id"] != UPSTOX_SCREENER or upstox] + data["custom"]
+
+
+def present(version, data, user):
+    cards = visible_cards(data, user)
+    visible = {card["id"] for card in cards}
+    assigned = {strategy: [key for key in ids if key in visible] for strategy, ids in data["assigned"].items()}
+    return dict(version=version, assigned=assigned, screeners=cards, fields=list(FIELDS))
 
 
 @router.get("")
 async def library(db=Depends(get_async_db), user=Depends(get_current_user)):
-    return present(*await read_library(db, user.id))
+    return present(*await read_library(db, user.id), user)
 
 
 @router.post("")
@@ -119,7 +132,7 @@ async def add(body: AddScreener, db=Depends(get_async_db), user=Depends(get_curr
     version, data = await read_library(db, user.id)
     if body.version != version:
         raise HTTPException(409, "Your screener library changed. Reload it and try again.")
-    cards = BUILTINS + data["custom"]
+    cards = visible_cards(data, user)
     if body.definition:
         if any(card["name"].casefold() == body.definition.name.casefold() for card in cards):
             raise HTTPException(422, "A screener with that name already exists.")
@@ -131,10 +144,10 @@ async def add(body: AddScreener, db=Depends(get_async_db), user=Depends(get_curr
             raise HTTPException(404, "This screener is unavailable.")
     assigned = data["assigned"][body.strategy]
     if key in assigned:
-        return present(version, data)
+        return present(version, data, user)
     assigned.append(key)
     record = store.append(db, user.id, ACTION, data)
     await db.flush()
-    result = present(record.id, data)
+    result = present(record.id, data, user)
     await db.commit()
     return result

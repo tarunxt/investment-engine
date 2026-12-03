@@ -67,9 +67,11 @@ const mocks = {
     let selected;
     const inputState=()=>({version:selected===undefined?0:1,groups:[{id:"bottom",name:"Bottom Fishing Screen",runs:[{id:45,at:cutoff,status:"completed",count:1}],pinned_older:[],latest:[45],selected:selected??[45],automatic:selected===undefined}]});
     const upstox={enabled:true,status:"idle",query:"Current price > 10"};
+    const screeners={assigned:{og:["swing"],bfs:["bottom","bottom-upstox"]},screeners:[
+      {id:"bottom-upstox",name:"Bottom Fishing (Upstox)",summary:"Upstox data"}]};
     export const apiService={
       zerodhaStatus:async()=>({connected:true}),zerodhaLoginUrl:async()=>({configured:true,login_url:"https://kite.zerodha.com/connect/login?api_key=offline-fixture"}),
-      get:async path=>path.endsWith("/screen/upstox")?upstox:path.endsWith("/board")?{version:1,enabled:["bottom"],weights:{bottom:100},custom:[],catalog:[],investor_presets:{"Moderately aggressive / 3–6 months":{bottom:100}}}:path.endsWith("/screeners")?{assigned:{og:["swing"],bfs:["bottom"]},screeners:[]}:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
+      get:async path=>path.endsWith("/screen/upstox")?upstox:path.endsWith("/board")?{version:1,enabled:["bottom"],weights:{bottom:100},custom:[],catalog:[],investor_presets:{"Moderately aggressive / 3–6 months":{bottom:100}}}:path.endsWith("/screeners")?screeners:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
       post:async (path,v)=>{
         if(path.endsWith("/screen/upstox")) {
           window.upstoxSubmits=(window.upstoxSubmits??0)+1;
@@ -232,7 +234,8 @@ try {
   console.log("PASS all four BFS title links open their menu destination by keyboard or status-icon click");
   const run=page.getByRole("button",{name:"Run Bottom fishing",exact:true});
   const boxes = page.getByRole("checkbox",{name:/^Include .* in next run$/});
-  assert.equal(await boxes.count(),4);
+  await page.getByRole("checkbox",{name:"Include Bottom Fishing (Upstox) in next run",exact:true}).waitFor();
+  assert.equal(await boxes.count(),5);
   for (const checkbox of await boxes.all()) { assert.equal(await checkbox.isChecked(),true); await checkbox.uncheck(); }
   assert.equal(await run.isDisabled(),true);
   await boxes.nth(1).check();

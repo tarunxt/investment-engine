@@ -6,7 +6,7 @@ import { useState, useSyncExternalStore } from "react";
 import { Check, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerHref, bulkScreenerId, nativeScreen, screenerApi, screenerHref, strategies, upstoxScreenerName, upstoxScreenerRoute, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerHref, bulkScreenerId, nativeScreen, screenerApi, screenerHref, strategies, upstoxScreenerId, upstoxScreenerRoute, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { UsBottomFishingStage } from "./UsBottomFishingStage";
 import { ScreenerResults } from "./ScreenerResults";
@@ -89,13 +89,12 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
       <article key={item.id} className={exploreCard}>
         <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={screenerHref(strategy, item.id, market)}>{item.name}</Link></h2>
         <p className="flex-1 text-sm leading-6 text-slate-600">{item.summary}</p>
-        {item.id === bulkScreenerId ? <Link className={button} href={bulkScreenerHref(market, strategy)}>Open Screener 2</Link> : assign(item)}
+        <div className="flex flex-wrap items-center gap-3">
+          {item.id === bulkScreenerId && <Link className={button} href={bulkScreenerHref(market, strategy)}>Open Screener 2</Link>}
+          {item.id === upstoxScreenerId && <Link className={button} href={upstoxScreenerRoute}>Open Upstox screener</Link>}
+          {(item.id !== bulkScreenerId || market === "india") && assign(item)}
+        </div>
       </article>)}
-      {market === "india" && <article className={exploreCard}>
-        <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={upstoxScreenerRoute}>{upstoxScreenerName}</Link></h2>
-        <p className="flex-1 text-sm leading-6 text-slate-600">Run your saved Bottom Fishing query on demand using Upstox data.</p>
-        <Link className={button} href={upstoxScreenerRoute}>Open Upstox screener</Link>
-      </article>}
     </div>}
     {library && screen === "create" && <CreateForm fields={library.fields} boardName={boardName} busy={busy} onSave={definition => void save({ definition })}/>}
     {card && <section className="space-y-4 rounded-xl border bg-white p-5">
