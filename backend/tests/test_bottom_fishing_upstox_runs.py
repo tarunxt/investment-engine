@@ -47,9 +47,11 @@ async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(au
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.post(f"{endpoint}/orders")).status_code == 503
         assert (await client.get(endpoint)).json()["status"] == "idle"
-        first = await client.post(endpoint)
+        assert (await client.post(endpoint, json={"codes": ["not a code"]})).status_code == 422
+        first = await client.post(endpoint, json={"codes": ["test", "543363"]})
         saved = first.json()
         assert first.status_code == 202 and saved["status"] == "queued"
+        assert saved["codes"] == ["TEST", "543363"]
         assert app.state.upstox_screen_wake.is_set()
         assert (await client.post(endpoint)).json()["id"] == saved["id"]
         scan.assert_not_awaited()
@@ -70,6 +72,7 @@ async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(au
                 await worker
         scan.assert_awaited_once()
         assert scan.call_args.kwargs["query_text"] == store.DEFAULT_SCREEN_QUERY
+        assert scan.call_args.kwargs["codes"] == ["TEST", "543363"]
         done = await client.get(endpoint)
         assert done.headers["cache-control"] == "private, no-store"
         assert done.json()["status"] == "partial" and done.json()["report"] == report
@@ -77,6 +80,7 @@ async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(au
 
         second = (await client.post(endpoint)).json()
         assert second["id"] > saved["id"] and second["status"] == "queued"
+        assert "codes" not in second
         actor.id, actor.email = 8, "other@example.test"
         assert (await client.get(endpoint)).json()["status"] == "unavailable"
         assert (await client.post(endpoint)).json()["status"] == "unavailable"

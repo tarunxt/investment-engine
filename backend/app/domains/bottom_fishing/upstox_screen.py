@@ -1,10 +1,12 @@
 """Run the saved Bottom Fishing query against the owner's Upstox data."""
 
+import ast
 import asyncio
 import hashlib
 import json
 import logging
 import math
+import re
 from bisect import bisect_right
 from collections import Counter
 from datetime import date, datetime, time, timedelta
@@ -138,7 +140,7 @@ async def cached_values(cache, keys, default):
     return found
 
 
-async def warm_missing(client, cache, guard, token, rows, query, scope, issues):
+async def warm_missing(client, cache, guard, token, rows, query, scope, issues, *, comparison=False):
     fund_keys = {listing: f"{scope}:facts:{row['instrument'].partition('|')[2]}" for listing, row in rows.items()
                  if row["values"] and missing_fields(query, row['values'], row['quarter']) & FUNDAMENTALS}
     history_keys = {listing: f"{scope}:macd:{row['instrument']}:{row['prior']}" for listing, row in rows.items()
@@ -167,6 +169,9 @@ async def warm_missing(client, cache, guard, token, rows, query, scope, issues):
     if not pending:
         return 0, 0
     cursor_key = f"{scope}:cursor"
+    if comparison:
+        digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+        cursor_key += f":comparison:{digest}"
     offset = bisect_right(pending, await cache.get(cursor_key) or "")
     batch = (pending[offset:] + pending[:offset])[:COLD_LISTING_LIMIT]
     evidence_guard = EvidenceGuard(guard)
@@ -255,12 +260,64 @@ def build_report(query, rows, days, captured, issues, attempted, waiting):
             "evidence_gaps": dict(gaps), "cold_listings_attempted": attempted, "cold_listings_waiting": waiting}
 
 
-async def run_scan(sessions, client, cache, *, owner, token, query_text, latest_results, now):
+def comparison_listings(master, eligible, codes):
+    wanted = set(codes)
+    matches = {code: set() for code in codes}
+    for key, stock in master.items():
+        venue, symbol = key.split(":", 1)
+        if venue not in MARKETS:
+            continue
+        aliases = {key, symbol}
+        if venue == "BSE" and (exchange_code := stock.get("exchange_token")):
+            aliases.update({exchange_code, f"BSE:{exchange_code}"})
+        for alias in aliases & wanted:
+            matches[alias].add(stock["isin"])
+    canonical = {master[key]["isin"]: key for key in eligible}
+    return {code: canonical.get(next(iter(isins))) if len(isins) == 1 else None for code, isins in matches.items()}
+
+
+def rejected_filters(query, values, quarter):
+    if evaluate(query, values) is False:
+        if isinstance(query, ast.BoolOp):
+            return [reason for child in query.values for reason in rejected_filters(child, values, None)]
+        expression = re.sub(r"\b_([a-z0-9_]+)\b", lambda field: LABELS[field[1]], ast.unparse(query))
+        return [f"{expression} (values {evaluate(query.left, values):.10g}, "
+                f"{evaluate(query.comparators[0], values):.10g})"]
+    if quarter and (reported := values.get("quarter")) and reported != quarter:
+        return [f"Latest reported quarter {reported} differs from {quarter}"]
+    return []
+
+
+def comparison_rows(query, rows, comparison):
+    decisions = []
+    for code, key in comparison.items():
+        if key is None:
+            decisions.append(dict(code=code, status="unmapped", reasons=["No unique eligible Upstox listing"]))
+            continue
+        row = rows[key]
+        values, quarter = row["values"], row["quarter"]
+        answer = decision(query, values, quarter) if values else None
+        status = {True: "matched", False: "rejected", None: "unresolved"}[answer]
+        reasons = []
+        if not values:
+            reasons = ["Current-session quote"]
+        elif answer is False:
+            reasons = rejected_filters(query, values, quarter)
+        elif answer is None:
+            reasons = sorted(LABELS[field] for field in missing_fields(query, values, quarter)) or ["Query expression"]
+        decisions.append(dict(code=code, listing=key, name=row["name"], status=status, reasons=reasons))
+    return decisions
+
+
+async def run_scan(sessions, client, cache, *, owner, token, query_text, latest_results, now, codes=()):
     query = compile_query(query_text)
     master, events = await asyncio.gather(technical_instruments(client), market.calendar(client, cache, now, sessions=sessions))
     eligible = listings(master)
     if not eligible:
         raise ValueError("Upstox returned no eligible NSE or BSE equity listings.")
+    comparison = comparison_listings(master, eligible, codes) if codes else {}
+    if comparison:
+        eligible = sorted(set(comparison.values()) - {None})
 
     days = {venue: market_days(now, events, venue) for venue in MARKETS}
     if not any(day for day, _ in days.values()):
@@ -284,17 +341,21 @@ async def run_scan(sessions, client, cache, *, owner, token, query_text, latest_
     # Keep the evidence and resume cursor isolated to the credential and its owner.
     private_hash = hashlib.sha256(f"{owner}:{token}".encode()).hexdigest()
     scope = f"bottom:upstox-screen:v1:{private_hash}"
-    attempted, waiting = await warm_missing(client, cache, guard, token, rows, query, scope, issues)
-    return build_report(query, rows, days, captured, issues, attempted, waiting)
+    attempted, waiting = await warm_missing(client, cache, guard, token, rows, query, scope, issues,
+                                           comparison=bool(comparison))
+    result = build_report(query, rows, days, captured, issues, attempted, waiting)
+    if comparison:
+        result["comparison"] = comparison_rows(query, rows, comparison)
+    return result
 
 
-async def scan(sessions, *, owner, query_text, latest_results=False):
+async def scan(sessions, *, owner, query_text, latest_results=False, codes=()):
     token = upstox_data.owner_token(owner)
     if not token:
         raise ValueError("Connect your own Upstox Analytics Token to run this screener.")
     async with redis_client() as cache, httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
         result = await run_scan(sessions, client, cache, owner=owner, token=token, query_text=query_text,
-                                latest_results=latest_results, now=datetime.now(INDIA))
+                                latest_results=latest_results, now=datetime.now(INDIA), codes=codes)
     if result["warnings"]:
         log.info("Private Upstox scan reported %s unresolved listings and %s warnings",
                  result["unresolved"], len(result["warnings"]))

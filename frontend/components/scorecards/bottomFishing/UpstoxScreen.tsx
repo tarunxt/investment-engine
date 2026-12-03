@@ -20,6 +20,8 @@ type Coverage = {
   unresolved: number;
 };
 
+const comparisonLabels = { matched: "Passed", rejected: "Failed", unresolved: "Awaiting data", unmapped: "Unmapped" };
+
 type UpstoxScreenerResult = {
   enabled: boolean;
   status: "idle" | "queued" | "running" | "completed" | "partial" | "unavailable" | "failed";
@@ -27,11 +29,19 @@ type UpstoxScreenerResult = {
   id?: number;
   as_of?: string;
   query?: string;
+  codes?: string[];
   report?: Coverage & {
     evidence_gaps?: Record<string, number>;
     warnings?: string[];
     market_sessions?: Record<string, string | null>;
     markets?: Record<string, Coverage>;
+    comparison?: {
+      code: string;
+      listing?: string;
+      name?: string;
+      status: keyof typeof comparisonLabels;
+      reasons: string[];
+    }[];
     rows: {
       symbol: string;
       exchange: string;
@@ -83,14 +93,14 @@ function useUpstoxScreener(owner: WorkflowOwner) {
     return () => { stopped = true; clearTimeout(timer); };
   }, [active, refresh]);
 
-  async function run() {
+  async function run(codes?: string[]) {
     if (!result?.enabled || active || submitting.current) return;
     const request = ++sequence.current;
     submitting.current = true;
     setStarting(true);
     setError("");
     try {
-      const data = await client.post<UpstoxScreenerResult>(apiPath() + "/screen/upstox", {});
+      const data = await client.post<UpstoxScreenerResult>(apiPath() + "/screen/upstox", codes ? { codes } : {});
       if (request === sequence.current) setResult(data);
     } catch (reason) {
       if (request === sequence.current) setError(String(reason));
@@ -136,7 +146,7 @@ export function UpstoxScreenerTile({ owner }: { owner: WorkflowOwner }) {
   return <article className="mt-2 min-w-0 space-y-2 rounded-lg border border-indigo-200 bg-white p-3">
     <WorkflowTileHeader title={upstoxScreenerName} openStage={{ href: upstoxScreenerRoute }} actions={[]}/>
     <RunStatus result={model.result}/>
-    {report && <p className="text-xs text-slate-600">{num(report.matched)} matches · {num(report.unresolved)} awaiting data</p>}
+    {report && <p className="text-xs text-slate-600">{model.result?.codes?.length ? "Comparison · " : ""}{num(report.matched)} matches · {num(report.unresolved)} awaiting data</p>}
     <RunMessages model={model}/>
     <RunControl model={model}/>
   </article>;
@@ -154,8 +164,11 @@ export function UpstoxScreen() {
 
 function Results({ owner }: { owner: WorkflowOwner }) {
   const model = useUpstoxScreener(owner);
+  const [comparisonInput, setComparisonInput] = useState("");
   const { result } = model;
   const report = result?.report;
+  const codes = [...new Set(comparisonInput.trim().toUpperCase().split(/[\s,]+/).filter(Boolean))];
+  const invalidCodes = codes.length > 50 || codes.some(code => !/^(?:NSE:|BSE:)?[A-Z0-9&._-]{1,64}$/.test(code));
   const gaps = Object.entries(report?.evidence_gaps ?? {}).sort((a, b) => b[1] - a[1]);
   const sessions = Object.entries(report?.market_sessions ?? {});
   const markets = Object.entries(report?.markets ?? {});
@@ -172,6 +185,19 @@ function Results({ owner }: { owner: WorkflowOwner }) {
     </div>
     <RunMessages model={model}/>
     {result?.status === "idle" && <p className="text-sm text-slate-600">Runs the saved Bottom Fishing query using Upstox market and company data.</p>}
+    {result?.enabled && <details className="space-y-2 text-sm">
+      <summary className="cursor-pointer font-semibold">Compare stock lists</summary>
+      <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (codes.length && !invalidCodes) void model.run(codes); }}>
+        <label className="block" htmlFor="upstox-comparison">Stock symbols or BSE codes</label>
+        <textarea id="upstox-comparison" className="w-full rounded border border-slate-300 p-2" rows={3} maxLength={3500}
+          value={comparisonInput} onChange={event => setComparisonInput(event.target.value)}
+          aria-describedby="upstox-comparison-help"/>
+        <p id="upstox-comparison-help" className={invalidCodes ? "text-rose-800" : "text-slate-600"}>
+          Enter up to 50 codes separated by commas or spaces.
+        </p>
+        <button type="submit" className={scorecardButton} disabled={!codes.length || invalidCodes || model.active || model.starting}>Compare stocks</button>
+      </form>
+    </details>}
     {result?.query && <details className="text-sm">
       <summary className="cursor-pointer font-semibold">Saved query</summary>
       <pre className="mt-2 whitespace-pre-wrap break-words text-slate-700">{result.query}</pre>
@@ -204,11 +230,16 @@ function Results({ owner }: { owner: WorkflowOwner }) {
         <summary className="cursor-pointer font-semibold">Missing data by field</summary>
         <ul className="mt-2 list-disc space-y-1 pl-5">{gaps.map(([field, count]) => <li key={field}>{field} · {num(count)}</li>)}</ul>
       </details>}
-      <Table columns={["Company", "Symbol", "Price (₹)", "Quote time (IST)", "Day return (%)", "ROCE (%)", "MACD"]}
+      {report.comparison ? <section aria-label="Stock comparison results" className="space-y-2">
+        <h2 className="font-semibold">{num(report.comparison.length)} stocks compared</h2>
+        <Table columns={["Source code", "Upstox listing", "Company", "Outcome", "Failed filters or missing data"]}
+          rows={report.comparison.map(row => ({ key: row.code, cells: [row.code, row.listing ?? "—", row.name ?? "—",
+            comparisonLabels[row.status], row.reasons.join(" · ") || "—"] }))} empty="No comparison rows recorded."/>
+      </section> : <Table columns={["Company", "Symbol", "Price (₹)", "Quote time (IST)", "Day return (%)", "ROCE (%)", "MACD"]}
         rows={report.rows.map(row => {
           const symbol = `${row.exchange}:${row.symbol}`;
           return { key: symbol, cells: [row.name, symbol, num(row.price), date(row.price_at), num(row.day_return), num(row.roce), num(row.macd)] };
-        })} empty={report.unresolved ? "No matches confirmed so far." : "No listings matched this query."}/>
+        })} empty={report.unresolved ? "No matches confirmed so far." : "No listings matched this query."}/>}
     </>}
   </section>;
 }

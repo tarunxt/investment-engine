@@ -73,6 +73,16 @@ const mocks = {
       post:async (path,v)=>{
         if(path.endsWith("/screen/upstox")) {
           window.upstoxSubmits=(window.upstoxSubmits??0)+1;
+          if(v.codes){
+            window.comparisonCodes=v.codes;
+            Object.assign(upstox,{status:"partial",id:55,codes:v.codes,as_of:cutoff,report:{
+              universe:2,matched:0,rejected:1,unresolved:1,rows:[],comparison:[
+                {code:"LOW",listing:"NSE:LOW",name:"Low price listing",status:"rejected",reasons:["Current price > 10 (values 8, 10)"]},
+                {code:"543363",listing:"BSE:PREVEST",name:"Prevest",status:"unresolved",reasons:["Current-session quote"]}
+              ]
+            }});
+            return {...upstox,status:"queued",report:undefined};
+          }
           Object.assign(upstox,{status:"partial",id:54,as_of:cutoff,report:{
             universe:3,matched:1,rejected:1,unresolved:1,evidence_gaps:{"Operating cash flow":1},
             warnings:["One listing awaits financial data."],market_sessions:{NSE:"2026-11-26",BSE:"2026-11-26"},
@@ -130,6 +140,13 @@ try {
   assert.match(await page.getByText("Awaiting data",{exact:true}).evaluate(label=>label.nextElementSibling.textContent),/^1$/);
   assert.deepEqual(await page.evaluate(()=>[window.upstoxSubmits,window.submits??0]),[1,0]);
   console.log("PASS independent Upstox run, polling and partial coverage");
+  await page.getByText("Compare stock lists",{exact:true}).click();
+  await page.getByLabel("Stock symbols or BSE codes",{exact:true}).fill("low, 543363");
+  await page.getByRole("button",{name:"Compare stocks",exact:true}).click();
+  const comparison = page.getByRole("region",{name:"Stock comparison results"});
+  await comparison.getByRole("row",{name:/LOW NSE:LOW Low price listing Failed Current price > 10/}).waitFor();
+  await comparison.getByRole("row",{name:/543363 BSE:PREVEST Prevest Awaiting data Current-session quote/}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.comparisonCodes),["LOW","543363"]);
   async function assertTileError(title, expected, excluded) {
     const card = tile(title);
     await card.getByText("Error",{exact:true}).waitFor();

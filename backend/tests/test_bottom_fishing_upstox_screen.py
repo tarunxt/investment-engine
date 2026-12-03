@@ -59,9 +59,9 @@ def providers(monkeypatch):
     return facts, history, prices
 
 
-async def scan(cache, query, *, owner=123, latest_results=False):
+async def scan(cache, query, *, owner=123, latest_results=False, codes=()):
     return await screen.run_scan(None, None, cache, owner=owner, token="test-token", query_text=query,
-                                 latest_results=latest_results, now=NOW)
+                                 latest_results=latest_results, now=NOW, codes=codes)
 
 
 @pytest.mark.asyncio
@@ -139,6 +139,24 @@ async def test_quote_cooldown_reports_pending_instead_of_rejecting_market(provid
     assert result["evidence_gaps"] == {"Current-session quote": 4}
     assert result["warnings"] == ["Upstox limited requests. Some evidence is pending."]
     facts.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_targeted_comparison_preserves_decisive_filters_and_bse_identity(providers):
+    facts, _, _ = providers
+    facts.return_value = {"roce": 15}
+    screen.technical_instruments.return_value["BSE:TWO"]["exchange_token"] = "543363"
+    result = await scan(Cache(), "(Current price > 100 AND Return on capital employed > 10) OR Current price > 120",
+                        codes=["THREE", "543363", "FOUR", "UNKNOWN"])
+    assert list(upstox_data.quotes.await_args.args[-1]) == [BSE, STALE, REJECTED]
+    assert (result["universe"], result["matched"], result["rejected"], result["unresolved"]) == (3, 1, 1, 1)
+    assert result["comparison"] == [
+        dict(code="THREE", listing="NSE:THREE", name="Three", status="rejected",
+             reasons=["Current price > 100 (values 50, 100)", "Current price > 120 (values 50, 120)"]),
+        dict(code="543363", listing="BSE:TWO", name="Two", status="matched", reasons=[]),
+        dict(code="FOUR", listing="NSE:FOUR", name="Four", status="unresolved", reasons=["Current-session quote"]),
+        dict(code="UNKNOWN", status="unmapped", reasons=["No unique eligible Upstox listing"]),
+    ]
 
 
 def test_preopen_uses_prior_session_and_rejects_future_trades():

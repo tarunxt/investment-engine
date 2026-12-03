@@ -50,11 +50,11 @@ def public(row):
     if not row:
         return {"enabled": True, "status": "idle"}
     data = json.loads(row.details)
-    fields = ("status", "error", "as_of", "query", "requested_at", "finished_at", "report")
+    fields = ("status", "error", "as_of", "query", "requested_at", "finished_at", "report", "codes")
     return {"enabled": True, "id": row.id, **{key: data[key] for key in fields if key in data}}
 
 
-async def enqueue(db, owner):
+async def enqueue(db, owner, *, codes=()):
     await store.lock(db, owner)
     row = await latest(db, owner)
     if row and json.loads(row.details)["status"] in ACTIVE:
@@ -62,7 +62,7 @@ async def enqueue(db, owner):
     _, settings = await store.read_settings(db, owner)
     row = store.append(db, owner, JOB, {
         "status": "queued", "requested_at": now(), "query": settings["screen_query"],
-        "latest_results": settings["latest_results"],
+        "latest_results": settings["latest_results"], **({"codes": list(codes)} if codes else {}),
     })
     await db.flush()
     return row
@@ -113,9 +113,11 @@ async def execute(sessions, owner, run_id, lease):
 
     try:
         async with asyncio.timeout(RUN_TIMEOUT):
-            report = await scan(sessions, owner=owner, query_text=data["query"], latest_results=data["latest_results"])
+            report = await scan(sessions, owner=owner, query_text=data["query"], latest_results=data["latest_results"],
+                                codes=data.get("codes", ()))
+        pending = report["unresolved"] or any(row["status"] == "unmapped" for row in report.get("comparison", ()))
         output = {"report": report, "as_of": report["as_of"],
-                  "status": "partial" if report["unresolved"] else "completed"}
+                  "status": "partial" if pending else "completed"}
     except TimeoutError:
         output = {"status": "failed", "error": "Upstox evidence collection timed out. Run the scan again."}
         log.warning("Upstox scan %s reached its time limit", run_id)
