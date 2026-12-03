@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from app.core.recovery import RecoveryMiddleware
 from app.domains.auth.models import User
 from app.domains.bottom_fishing import store, tasks, upstox_routes, upstox_runs, upstox_screen
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
@@ -15,9 +16,11 @@ from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
 @pytest.mark.anyio
 async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(audit_db, monkeypatch):
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     monkeypatch.setattr(upstox_runs, "OWNER_EMAIL", "owner@example.test")
     monkeypatch.setattr(upstox_runs.private_india, "configured_for", lambda owner: owner == 7)
     app = FastAPI()
+    app.add_middleware(RecoveryMiddleware)
     app.include_router(upstox_routes.router)
     app.state.upstox_screen_wake = asyncio.Event()
     actor = SimpleNamespace(id=7, email="owner@example.test", is_active=True)
@@ -37,6 +40,7 @@ async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(au
     endpoint = upstox_routes.router.prefix
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(f"{endpoint}/orders")).status_code == 503
         assert (await client.get(endpoint)).json()["status"] == "idle"
         first = await client.post(endpoint)
         saved = first.json()

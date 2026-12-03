@@ -254,6 +254,9 @@ def recovery_http_allowed(method, path):
             return True
         if re.fullmatch(r"/runs/scorecards/india/revisions/[1-9][0-9]*/refresh-screeners", path):
             return True
+        if path == "/runs/scorecards/india/bottom-fishing/screen/upstox":
+            # Owner-scoped market data analysis using the read-only Upstox connection.
+            return True
         if path in {
             "/runs/scorecards/india/bottom-fishing/inputs", "/runs/scorecards/india/bottom-fishing/run",
             "/runs/scorecards/india/bottom-fishing/screen/closing-export",
