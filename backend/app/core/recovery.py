@@ -19,11 +19,12 @@ TECHNICAL_OUTCOMES_TASK = "app.domains.scorecards.tasks.backfill_technical_outco
 INDIA_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_india_bottom_scorecard"
 US_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_us_bottom_scorecard"
 PAPER_TASK = "app.domains.bottom_fishing.tasks.advance_paper"
+UPSTOX_SCREEN_TASK = "app.domains.bottom_fishing.tasks.run_upstox_screen"
 DISTRIBUTION_TASK = "app.domains.dashboard.tasks.collect_distribution_evidence"
 BENCHMARK_TASK = "app.domains.dashboard.tasks.collect_benchmark_history"
 RECOVERY_TASKS = frozenset({
     ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK,
-    US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
+    US_BOTTOM_SCORECARD_TASK, PAPER_TASK, UPSTOX_SCREEN_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
 })
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 

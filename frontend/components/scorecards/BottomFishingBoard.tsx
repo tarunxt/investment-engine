@@ -25,6 +25,7 @@ import {CloudResults,StageOutput,StockFlow} from "./bottomFishing/StageOutput";
 import {Basket} from "./bottomFishing/Basket";
 import {StrategyRiskHorizon} from "./StrategyRiskHorizon";
 import {formatCompactStageTime} from "@/lib/datetime";
+import {UpstoxScreenerTile} from "./bottomFishing/UpstoxScreen";
 
 type Section = "Live results"|"Inputs"|"Weights"|"Saved output"|"Stock Flow";
 type Selection = {stage:Stage;section:Section};
@@ -162,7 +163,7 @@ function Board({owner}:{owner:WorkflowOwner}){
           {stage==="actionables" && !active && manual?.status!=="failed" && <ActionablesResult state={state}/>}
           {expanded[stage]&&<p className="mt-2 text-xs">{details[i]}</p>}
         </article>
-        {stage==="screen" && <ScreenerLane strategy="bfs" extraStatus={extraStatus}/>}
+        {stage==="screen" && <><UpstoxScreenerTile owner={owner}/><ScreenerLane strategy="bfs" extraStatus={extraStatus}/></>}
         {stage==="actionables" && <WorkflowBasketButton ready={!!state.at&&!active&&state.status!=="failed"} onClick={()=>setBasket(true)}>View Final Basket</WorkflowBasketButton>}
       </section>;
     })}</div>

@@ -66,20 +66,33 @@ const mocks = {
     }
     let selected;
     const inputState=()=>({version:selected===undefined?0:1,groups:[{id:"bottom",name:"Bottom Fishing Screen",runs:[{id:45,at:cutoff,status:"completed",count:1}],pinned_older:[],latest:[45],selected:selected??[45],automatic:selected===undefined}]});
+    const upstox={enabled:true,status:"idle",query:"Current price > 10"};
     export const apiService={
       zerodhaStatus:async()=>({connected:true}),zerodhaLoginUrl:async()=>({configured:true,login_url:"https://kite.zerodha.com/connect/login?api_key=offline-fixture"}),
-      get:async path=>path.endsWith("/board")?{version:1,enabled:["bottom"],weights:{bottom:100},custom:[],catalog:[],investor_presets:{"Moderately aggressive / 3–6 months":{bottom:100}}}:path.endsWith("/screeners")?{assigned:{og:["swing"],bfs:["bottom"]},screeners:[]}:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
-      post:async (path,v)=>{if(path.endsWith("/screen/closing-export")){window.closingExport=v;return {total:v.total};}if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;window.runStages=v.stages;data.manual={id:46,status:"queued"};return data.manual;}
+      get:async path=>path.endsWith("/screen/upstox")?upstox:path.endsWith("/board")?{version:1,enabled:["bottom"],weights:{bottom:100},custom:[],catalog:[],investor_presets:{"Moderately aggressive / 3–6 months":{bottom:100}}}:path.endsWith("/screeners")?{assigned:{og:["swing"],bfs:["bottom"]},screeners:[]}:path.endsWith("/columns")?catalog:path.includes("/screeners/inputs/")?inputState():path.split("?")[0].endsWith("/history")?{items:[{id:45,mode:"Manual review",scored:1,entries:1,candidates:1,status:"completed"}]}:path.endsWith("/history/45")?data.review:path.endsWith("/history/46")?data.live:data,
+      post:async (path,v)=>{
+        if(path.endsWith("/screen/upstox")) {
+          window.upstoxSubmits=(window.upstoxSubmits??0)+1;
+          Object.assign(upstox,{status:"partial",id:54,as_of:cutoff,report:{
+            universe:3,matched:1,rejected:1,unresolved:1,evidence_gaps:{"Operating cash flow":1},
+            warnings:["One listing awaits financial data."],market_sessions:{NSE:"2026-11-26",BSE:"2026-11-26"},
+            markets:{NSE:{universe:2,matched:1,rejected:1,unresolved:0},BSE:{universe:1,matched:0,rejected:0,unresolved:1}},
+            rows:[{symbol:"TEST",exchange:"NSE",name:"Upstox test listing",price:100,price_at:cutoff}]
+          }});
+          return {...upstox,status:"queued",report:undefined};
+        }
+        if(path.endsWith("/screen/closing-export")){window.closingExport=v;return {total:v.total};}if(path.endsWith("/columns")){sessionStorage.setItem("bfsColumns",JSON.stringify(v.names));return v;}if(v.discovery){window.savedRules=v.discovery;data.live.state.original_results.minimum=v.discovery.minimum;}if(path.includes("/screeners/inputs/")){selected=v.selected.bottom;return inputState();}if(path.endsWith("/run")){window.submits=(window.submits??0)+1;window.runVersion=v.version;window.runStages=v.stages;data.manual={id:46,status:"queued"};return data.manual;}
         data.settings=v;data.version++;return {...data};}
     };`,
 };
 const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
  import React from "react";import {createRoot} from "react-dom/client";
  import {StagePage} from "@/components/scorecards/bottomFishing/StagePage";
+ import {UpstoxScreen} from "@/components/scorecards/bottomFishing/UpstoxScreen";
  import {BottomFishingBoard} from "@/components/scorecards/BottomFishingBoard";
  import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
  setWorkflowOwner(7);
- createRoot(document.getElementById("root")).render(location.pathname.includes("bottom-fishing")?<StagePage stage={location.pathname.split("/").at(-1)} view={new URLSearchParams(location.search).get("view")} record={Number(new URLSearchParams(location.search).get("record"))}/>:<BottomFishingBoard/>);
+ createRoot(document.getElementById("root")).render(location.pathname.endsWith("/upstox")?<UpstoxScreen/>:location.pathname.includes("bottom-fishing")?<StagePage stage={location.pathname.split("/").at(-1)} view={new URLSearchParams(location.search).get("view")} record={Number(new URLSearchParams(location.search).get("record"))}/>:<BottomFishingBoard/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -102,6 +115,21 @@ try {
   await page.getByText("Closing verification overdue",{exact:true}).waitFor();
   await page.getByText("3 of 3 listings accounted for · 1 unresolved",{exact:true}).waitFor();
   await page.getByText(/Last verified 2026-11-26 .* Review only/).waitFor();
+  await page.getByRole("link",{name:"Bottom Fishing (Upstox)",exact:true}).click();
+  await page.getByRole("heading",{name:"Bottom Fishing (Upstox)",exact:true}).waitFor();
+  const upstoxRun = page.getByRole("button",{name:"Run Bottom Fishing (Upstox)",exact:true});
+  await upstoxRun.click();
+  await page.getByRole("status").getByText("queued",{exact:true}).waitFor();
+  assert.equal(await upstoxRun.isDisabled(),true);
+  await page.getByRole("status").getByText("partial",{exact:true}).waitFor();
+  await page.getByRole("row").filter({hasText:"Upstox test listing"}).waitFor();
+  await page.getByText("One listing awaits financial data.",{exact:true}).waitFor();
+  assert.equal(await page.getByText("BSE market session",{exact:true}).evaluate(label=>label.nextElementSibling.textContent),"2026-11-26");
+  await page.getByText("Coverage by exchange",{exact:true}).click();
+  await page.getByRole("row",{name:"BSE 1 0 0 1",exact:true}).waitFor();
+  assert.match(await page.getByText("Awaiting data",{exact:true}).evaluate(label=>label.nextElementSibling.textContent),/^1$/);
+  assert.deepEqual(await page.evaluate(()=>[window.upstoxSubmits,window.submits??0]),[1,0]);
+  console.log("PASS independent Upstox run, polling and partial coverage");
   async function assertTileError(title, expected, excluded) {
     const card = tile(title);
     await card.getByText("Error",{exact:true}).waitFor();
@@ -158,7 +186,8 @@ try {
   await profile.getByRole("group",{name:"Risk appetite"}).waitFor();
   await profile.getByText(/Bottom Fishing uses its own factor weights/).waitFor();
   await profile.getByRole("button",{name:"Done"}).click();
-  assert.equal(await page.locator("article").count(),4);
+  assert.equal(await page.locator("article").count(),5);
+  assert.equal(await page.getByRole("link",{name:"Bottom Fishing (Upstox)",exact:true}).getAttribute("href"),"/console/zerodha/bottom-fishing/upstox");
   for (const [title,expected] of Object.entries({
     "Sync Kite portfolio":"15:30:00","Bottom Fishing Screen":"06:40:21",
     "Bottom Fishing Scorecard":"06:50:32","Bottom Fishing Actionables":"07:00:43",
@@ -184,7 +213,7 @@ try {
     await page.goBack();
   }
   console.log("PASS all four BFS title links open their menu destination by keyboard or status-icon click");
-  const run=page.getByRole("button",{name:"Run Bottom fishing"});
+  const run=page.getByRole("button",{name:"Run Bottom fishing",exact:true});
   const boxes = page.getByRole("checkbox",{name:/^Include .* in next run$/});
   assert.equal(await boxes.count(),4);
   for (const checkbox of await boxes.all()) { assert.equal(await checkbox.isChecked(),true); await checkbox.uncheck(); }
