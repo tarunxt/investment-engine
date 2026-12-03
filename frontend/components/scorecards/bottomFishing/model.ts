@@ -3,8 +3,10 @@ import type {BoardMarket} from "@/lib/scorecardBoard";
 
 export const apiPath = () => URLs.runs.list() + "/scorecards/india/bottom-fishing";
 export const route = "/console/zerodha/bottom-fishing";
+export const usApiPath = (suffix = "") => URLs.runs.list() + "/scorecards/indmoney_us/bottom-fishing" + suffix;
+export const usRoute = "/console/indmoney-us/bottom-fishing";
 export const scoreAttemptPath = (market:BoardMarket, attempt:number) =>
-  (market === "india" ? route : "/console/indmoney-us/bottom-fishing") + "/attempts/" + attempt;
+  (market === "india" ? route : usRoute) + "/attempts/" + attempt;
 export const stages = ["sync", "screen", "score", "actionables"] as const;
 export type Stage = typeof stages[number];
 export const titles = {sync:"Sync Kite portfolio", screen:"Bottom Fishing Screen", score:"Bottom Fishing Scorecard", actionables:"Bottom Fishing Actionables"};

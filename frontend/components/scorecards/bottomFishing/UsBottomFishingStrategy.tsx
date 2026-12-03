@@ -6,7 +6,6 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, typ
 import { useAuth } from "@/hooks/useAuth";
 import { BulkScreenerTile } from "@/components/screeners/BulkScreenerTile";
 import { type CardResult, SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
-import { URLs } from "@/lib/urls";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { apiService } from "@/services/api";
@@ -14,10 +13,9 @@ import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from ".
 import { BottomScoreResults } from "./BottomScoreResults";
 import { ClosingProgress } from "./ClosingProgress";
 import { StageHeader } from "./StageHeader";
-import { date, type ClosingStatus } from "./model";
+import { date, usApiPath as apiPath, usRoute as path, type ClosingStatus } from "./model";
 import { bottomResearchLink } from "./researchModel";
 
-const path = "/console/indmoney-us/bottom-fishing";
 const broker = "/console/indmoney-us";
 const title = "Bottom Fishing Strategy";
 const tabs = [["portfolio", "Portfolio snapshot"], ["screen", "Screener"], ["score", "Scorecard"],
@@ -54,10 +52,6 @@ function href(view: string, record?: number, screen?: number) {
   if (record != null) params.set("record", String(record));
   if (screen != null) params.set("screen", String(screen));
   return `${path}?${params}`;
-}
-
-function apiPath(suffix = "") {
-  return URLs.runs.list() + "/scorecards/indmoney_us/bottom-fishing" + suffix;
 }
 
 function useOwner() {
