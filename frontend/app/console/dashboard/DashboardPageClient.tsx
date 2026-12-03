@@ -556,7 +556,7 @@ function Board({
               </SortableDataTable>
             </div>
             <p className="mt-3 text-sm text-slate-600">
-              Refresh Board reloads balances after the broker snapshot steps.{needsFx && " It also checks the USD/INR rate."}
+              Refresh Portfolios reloads balances after the broker snapshot steps.{needsFx && " It also checks the USD/INR rate."}
               {sources.includes("bullpen") &&
                 " Bullpen requests a fresh wallet read."}{" "}
               Each amount shows its capture time.

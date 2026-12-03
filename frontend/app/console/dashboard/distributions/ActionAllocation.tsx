@@ -51,7 +51,7 @@ export default function ActionAllocation(props: Props) {
         ]);
         if (!final || !overview.latest) throw new Error("Saved order basket unavailable.");
         if (!Array.isArray(final.rows)) throw new Error("Saved order basket data is incomplete.");
-        if (parseApiTimestamp(overview.latest.captured_at)?.getTime() !== parseApiTimestamp(snapshotAt)?.getTime()) throw new Error("Broker snapshot changed. Refresh Board to reload.");
+        if (parseApiTimestamp(overview.latest.captured_at)?.getTime() !== parseApiTimestamp(snapshotAt)?.getTime()) throw new Error("Broker snapshot changed. Select Refresh Portfolios to reload.");
         return {final: routeIndiaFinal(final, overview.latest.holdings)!, snapshot: overview.latest, listings: []};
       }
 

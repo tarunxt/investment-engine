@@ -83,7 +83,7 @@ export function BenchmarkComparison({ market, state, visible }: {
               : config.benchmarks.some(index => session?.benchmarks[index] == null) && <p>Some benchmark prices are unavailable for this snapshot.</p>}
           </div>
         </>
-      ) : <p role="status" className="text-sm text-slate-600">{state?.failed ? "Comparison unavailable. Use Refresh Board to retry." : "Loading session comparison…"}</p>}
+      ) : <p role="status" className="text-sm text-slate-600">{state?.failed ? "Comparison unavailable. Use Refresh Portfolios to retry." : "Loading session comparison…"}</p>}
     </section>
   );
 }

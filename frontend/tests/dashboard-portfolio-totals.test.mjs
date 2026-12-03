@@ -62,7 +62,7 @@ test("dashboard consolidates the portfolio board in Overview and keeps Market Re
   const source = readFileSync(new URL("../app/console/dashboard/DashboardPageClient.tsx", import.meta.url), "utf8");
   assert.equal((source.match(/<h1/g) ?? []).length, 1);
   assert.doesNotMatch(source, /PortfolioCommandChart|ThreatMarketCard|StockFlowSlot|RebalanceWorkflowSections/);
-  for (const label of ["Broker balances and snapshot freshness", "Today's Market Review", "Refresh Board reloads"]) assert.ok(source.includes(label));
+  for (const label of ["Broker balances and snapshot freshness", "Today's Market Review", "Refresh Portfolios reloads"]) assert.ok(source.includes(label));
 });
 
 test("USD portfolio history is converted to portfolio-plus-cash INR totals", () => {

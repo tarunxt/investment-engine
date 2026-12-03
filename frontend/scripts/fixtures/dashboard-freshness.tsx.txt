@@ -14,6 +14,25 @@ const ids = ["india-portfolio", "us-portfolio"];
 if (scenario === "enabled") ids.push("bullpen-ai-review");
 window.reads = [];
 window.fail = scenario === "cached";
+window.kiteConnected = scenario === "kite-connected";
+window.kiteEvents = [];
+window.kitePopups = [];
+const openWindow = window.open.bind(window);
+window.open = (...args) => {
+  if (args[0] !== "about:blank") return openWindow(...args);
+  window.kiteEvents.push(navigator.userActivation.isActive ? "open on click" : "open without activation");
+  if (scenario === "kite-blocked") return null;
+  const popup = openWindow(...args);
+  if (popup) window.kitePopups.push(popup);
+  return popup;
+};
+window.queueKiteSync = async () => {
+  await new Promise(resolve => setTimeout(resolve, 100));
+  window.kiteEvents.push("sync");
+  if (!window.kiteConnected) return false;
+  india.captured_at = new Date().toISOString();
+  return true;
+};
 if (window.fail) localStorage.setItem("investment-engine:dashboard-overview-cache:v5:user:9001:zerodha", JSON.stringify({
   portfolio: {value:india.kite_holdings.market_value,at:older},
   cash: {value:india.available_margin,at:older},
