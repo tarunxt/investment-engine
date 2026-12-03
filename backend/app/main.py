@@ -157,6 +157,9 @@ async def lifespan(app: FastAPI):
     us_closing_scheduler = asyncio.create_task(serve_us_closing(AsyncSessionLocal))
     from app.domains.bottom_fishing.bulk_screen import serve as serve_bulk_closing
     bulk_closing_scheduler = asyncio.create_task(serve_bulk_closing(AsyncSessionLocal))
+    from app.domains.bottom_fishing.private_screen import serve as serve_private_bfs
+    app.state.private_bfs_wake = asyncio.Event()
+    private_bfs_scheduler = asyncio.create_task(serve_private_bfs(AsyncSessionLocal, app.state.private_bfs_wake))
     from app.domains.scorecards.us_bfs import serve as serve_us_bfs
     app.state.us_bfs_wake = asyncio.Event()
     us_bfs_worker = asyncio.create_task(serve_us_bfs(AsyncSessionLocal, app.state.us_bfs_wake))
@@ -179,6 +182,9 @@ async def lifespan(app: FastAPI):
         bulk_closing_scheduler.cancel()
         with suppress(asyncio.CancelledError):
             await bulk_closing_scheduler
+        private_bfs_scheduler.cancel()
+        with suppress(asyncio.CancelledError):
+            await private_bfs_scheduler
         review_worker.cancel()
         with suppress(asyncio.CancelledError):
             await review_worker

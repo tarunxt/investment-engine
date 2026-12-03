@@ -19,6 +19,18 @@ const mocks = {
     const read=path=>JSON.parse(sessionStorage[market(path)+"board"]||JSON.stringify(market(path)==="us"?initialUs:initial));
     function bulkResult(path) {
       const country=market(path);
+      if (sessionStorage[country+"privateBulk"]) {
+        const symbols=JSON.parse(sessionStorage[country+"privateSymbols"]||"[]");
+        const saved=sessionStorage[country+"privateRun"];
+        const close="2026-12-02T21:00:00Z";
+        const info={symbols,max_symbols:20,can_run:symbols.length>0,ready_at:"2026-12-02T21:20:00Z"};
+        if (!saved) return {status:"awaiting_data",can_run:info.can_run,market_as_of:close,private:info};
+        const [exchange,symbol]=symbols[0].split(":");
+        return {status:"completed",id:71,market_as_of:close,private:info,
+          report:{edition:{id:"private-2026-12-02",revision:1,ready:true},total:1,
+            query_coverage:{universe:symbols.length,accounted:symbols.length,matched:1,rejected:symbols.length-1,unresolved:0},
+            rows:[{exchange,symbol,name:"Private Watchlist Company",close:110}]}};
+      }
       if (sessionStorage[country+"bulkPending"] && !sessionStorage[country+"bulkReady"]) {
         return {status:"awaiting_data",enabled:true,can_run:false,market_as_of:"2026-12-02T10:00:00Z",error:"Bulk evidence pending for this query."};
       }
@@ -41,7 +53,8 @@ const mocks = {
         automatic:!(id in prefs),selected:prefs[id]??[15],latest:[15],pinned_older:[],
         runs:[15,14,13,12,11].map(n=>({id:n,at:"2026-11-26T10:00:00Z",status:"completed",count:2}))}))};
     }
-    export const apiService={get:async path=>path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"bulkRun"]?
+    export const apiService={get:async path=>path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"privateBulk"]?
+      (sessionStorage[market(path)+"privateRun"]?[{id:71,status:"completed",total:1,unknown:0,private:true}]:[]):sessionStorage[market(path)+"bulkRun"]?
       [{id:61,status:"completed",total:1,unknown:0,market_as_of:"2026-12-02T21:00:00Z"}]:[]}:
       path.includes("/bottom-bulk/result")?bulkResult(path):path.includes("/bottom/history")?{items:[
       {id:123,sequence:42,finished_at:"2026-11-30T21:30:00Z",status:"completed",total:1,unknown:0},
@@ -50,6 +63,10 @@ const mocks = {
       post:async(path,body)=>{
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
         if(path.includes("/bottom-bulk/run")) {
+          if (sessionStorage[market(path)+"privateBulk"]) {
+            if (bulkResult(path).private.can_run) sessionStorage[market(path)+"privateRun"]="1";
+            return bulkResult(path);
+          }
           if (bulkResult(path).can_run) sessionStorage[market(path)+"bulkRun"]="1";
           return bulkResult(path);
         }
@@ -57,6 +74,10 @@ const mocks = {
         const board=read(path);if(body.version!==board.version)throw Error("stale update");
         if(body.definition)board.screeners.push({id:key,...body.definition});
         board.assigned[body.strategy].push(body.existing||key);board.version++;sessionStorage[market(path)+"board"]=JSON.stringify(board);return board;
+      }, put:async(path,body)=>{
+        if(!path.includes("/bottom-bulk/watchlist")||!sessionStorage[market(path)+"privateBulk"])throw Error("Unavailable watchlist");
+        sessionStorage[market(path)+"privateSymbols"]=JSON.stringify(body.symbols);
+        return bulkResult(path);
       }};`,
 };
 const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
@@ -243,6 +264,39 @@ try {
     await page.getByRole("heading",{name:"Saved screen #61",exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"Run Screener 2"}).count(),0);
   }
+  for (const {country, board, symbol, second} of [
+    {country:"india",board:"/console/zerodha",symbol:"NSE:INFY",second:"BSE:500325"},
+    {country:"us",board:"/console/indmoney-us/test-standalone",symbol:"NASDAQ:AAPL",second:"NYSE:JPM"},
+  ]) {
+    await page.evaluate(country=>{sessionStorage[country+"privateBulk"]="1";},country);
+    await page.goto(origin+board);
+    const lane = country === "india" ? page.getByRole("region",{name:"OG"}) : page.getByRole("region",{name:"Bottom Fishing Strategy"});
+    const bulk = lane.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Screener 2",exact:true})});
+    await bulk.getByText(/Private watchlist · 0 listings/).waitFor();
+    assert.equal(await bulk.getByRole("button",{name:"Run Screener 2"}).isDisabled(),true);
+    await bulk.getByRole("link",{name:"Bottom Fishing Screener 2",exact:true}).click();
+    await page.getByRole("heading",{name:"Private watchlist",exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Add Screener",exact:true}).count(),0);
+    await page.getByText("Edit watchlist",{exact:true}).click();
+    const symbols=page.getByLabel("Watchlist symbols");
+    await symbols.fill(Array.from({length:21},(_,i)=>"NSE:"+i).join(","));
+    await page.getByRole("button",{name:"Save watchlist"}).click();
+    await page.getByText("Enter between 1 and 20 distinct symbols.").waitFor();
+    await symbols.fill(`${symbol.toLowerCase()}, ${second}\n${symbol}`);
+    await page.getByRole("button",{name:"Save watchlist"}).click();
+    await page.getByText("Private watchlist saved.").waitFor();
+    assert.equal(await symbols.inputValue(),`${symbol}, ${second}`);
+    await page.getByRole("button",{name:"Run Screener 2"}).click();
+    await page.getByRole("cell",{name:symbol,exact:true}).waitFor();
+    await page.getByText("1 matched · 1 rejected · 0 unresolved").waitFor();
+    await page.getByRole("link",{name:"History",exact:true}).click();
+    await page.getByRole("cell",{name:"Private watchlist",exact:true}).waitFor();
+    await page.getByRole("link",{name:"#71",exact:true}).click();
+    await page.getByRole("heading",{name:"Saved screen #71",exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Save watchlist"}).count(),0);
+    await page.evaluate(country=>{delete sessionStorage[country+"privateBulk"];},country);
+  }
+  console.log("PASS owner-private India and US watchlist editing, verified results and receipt labels.");
   console.log("PASS separate India and US bulk tiles, readiness, runs, inputs and immutable history receipts.");
   console.log("PASS IndMoney US assignment, standalone run, and saved workflow results.");
   console.log("PASS independent per-card choices across five screener runs and reload.");
