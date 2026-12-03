@@ -5,7 +5,6 @@ import os
 from datetime import datetime, time
 from uuid import uuid4
 
-from app.core.recovery import UPSTOX_SCREEN_TASK
 from app.domains.zerodha.upstox_quote_guard import redis_client, RELEASE
 from app.infrastructure.messaging.celery_app import celery
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
@@ -13,19 +12,6 @@ from .worker import INDIA, owners, run, monitor
 
 log = logging.getLogger(__name__)
 TASK = "app.domains.bottom_fishing.tasks.advance_paper"
-
-
-@celery.task(name=UPSTOX_SCREEN_TASK, soft_time_limit=240, time_limit=245, acks_late=True, ignore_result=True)
-def run_upstox_screen(owner: int, run_id: int, lease: str):
-    from .upstox_runs import execute
-
-    async def finish():
-        try:
-            await execute(AsyncSessionLocal, owner, run_id, lease)
-        finally:
-            await async_engine.dispose()
-
-    asyncio.run(finish())
 
 
 class PaperWorkerBusy(RuntimeError):

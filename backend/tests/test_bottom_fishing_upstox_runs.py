@@ -10,7 +10,7 @@ from fastapi import FastAPI
 
 from app.core.recovery import RecoveryMiddleware
 from app.domains.auth.models import User
-from app.domains.bottom_fishing import store, tasks, upstox_routes, upstox_runs, upstox_screen
+from app.domains.bottom_fishing import store, upstox_routes, upstox_runs, upstox_screen
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
 
@@ -33,10 +33,15 @@ async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(au
     app.dependency_overrides[upstox_routes.get_async_db] = db
     report = {"as_of": "2026-12-03T10:00:00+00:00", "universe": 3, "matched": 0, "rejected": 2,
               "unresolved": 1, "evidence_gaps": {"ROCE": 1}, "rows": []}
-    scan = AsyncMock(return_value=report)
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def scan_with_pause(*args, **kwargs):
+        started.set()
+        await resume.wait()
+        return report
+
+    scan = AsyncMock(side_effect=scan_with_pause)
     monkeypatch.setattr(upstox_screen, "scan", scan)
-    deliveries = []
-    monkeypatch.setattr(tasks.run_upstox_screen, "apply_async", lambda args, **kwargs: deliveries.append(args))
     endpoint = upstox_routes.router.prefix
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -49,13 +54,20 @@ async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(au
         assert (await client.post(endpoint)).json()["id"] == saved["id"]
         scan.assert_not_awaited()
 
-        await upstox_runs.dispatch(audit_db.sessions, 7, saved["id"])
-        await upstox_runs.dispatch(audit_db.sessions, 7, saved["id"])
-        assert len(deliveries) == 1
-        await upstox_runs.execute(audit_db.sessions, 7, saved["id"], "stale")
-        scan.assert_not_awaited()
-        await upstox_runs.execute(audit_db.sessions, *deliveries[0])
-        await upstox_runs.execute(audit_db.sessions, *deliveries[0])
+        worker = asyncio.create_task(upstox_runs.serve(audit_db.sessions, app.state.upstox_screen_wake))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            assert (await client.get(endpoint)).json()["status"] == "running"
+            await upstox_runs.dispatch(audit_db.sessions, 7, saved["id"])
+            await upstox_runs.execute(audit_db.sessions, 7, saved["id"], "stale")
+            resume.set()
+            async with asyncio.timeout(3):
+                while (await client.get(endpoint)).json()["status"] == "running":
+                    await asyncio.sleep(0.01)
+        finally:
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
         scan.assert_awaited_once()
         assert scan.call_args.kwargs["query_text"] == store.DEFAULT_SCREEN_QUERY
         done = await client.get(endpoint)
