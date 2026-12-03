@@ -20,6 +20,12 @@ export type Library = {
   fields: string[];
 };
 export const nativeScreeners = { og: "swing", bfs: "bottom" };
+export const bulkScreenerId = "bottom-bulk";
+export const bulkScreenerName = "Bottom Fishing Screener 2";
+export function screenerRecordId(value?: string | string[]) {
+  const id = typeof value === "string" && /^[1-9]\d*$/.test(value) ? Number(value) : undefined;
+  return Number.isSafeInteger(id) ? id : undefined;
+}
 export const screenerApi = (market: "india" | "us" = "india") =>
   URLs.runs.list() + "/scorecards/" + (market === "us" ? "indmoney_us" : "india") + "/screeners";
 export function screenerHref(strategy: Strategy, screen = "", market: "india" | "us" = "india") {
@@ -29,6 +35,18 @@ export function nativeScreen(id: string, market: "india" | "us" = "india") {
   if (id === "swing") return market === "us" ? URLs.routes.console.indmoneyUsSwingTrade() : URLs.routes.console.zerodhaSwingTrade();
   if (id === "bottom" && market === "india") return "/console/zerodha/bottom-fishing/screen";
   return null;
+}
+
+export function bulkScreenerHref(market: "india" | "us", strategy: Strategy, options: {
+  view?: "inputs" | "history"; sequence?: number; record?: number;
+} = {}) {
+  const url = screenerHref(strategy, bulkScreenerId, market);
+  const params = new URLSearchParams(url.split("?")[1]);
+  if (market === "us" && strategy === "bfs") params.set("strategy", strategy);
+  if (options.view) params.set("view", options.view);
+  if (options.sequence != null) params.set("sequence", String(options.sequence));
+  if (options.record != null) params.set("record", String(options.record));
+  return url.split("?")[0] + (params.size ? "?" + params.toString() : "");
 }
 
 export type WorkflowScreens = Record<string, ClosingStatus&{id: number; status: string; market_as_of?:string; last_run_at?:string; count: number | null; error: string | null}>;

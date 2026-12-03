@@ -12,6 +12,7 @@ from sqlalchemy import JSON, cast, or_, select, type_coerce
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog, User
 from app.domains.bottom_fishing import closing_edition, market, store
+from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.bottom_fishing.cloud_screen import query_matches
 from app.domains.bottom_fishing.review import candle_cutoff
 from app.domains.bottom_fishing.worker import INDIA
@@ -24,6 +25,9 @@ from .screener_library import CustomId, read_library, read_us_library, router, u
 
 log = logging.getLogger(__name__)
 PENDING, RUNNING, FINISHED = ("screeners.run." + name for name in ("pending", "running", "finished"))
+BULK_PENDING, BULK_RUNNING = ("screeners.bulk." + name for name in ("pending", "running"))
+ACTIVE_ACTIONS = (PENDING, RUNNING, BULK_PENDING, BULK_RUNNING)
+WORKFLOW_ACTIONS = (*ACTIVE_ACTIONS, FINISHED)
 PUBLIC_QUERY_FIELDS = ("rows", "total", "universe_size", "unknown", "complete", "source", "missing_counts",
                        "discovery_undecided", "error",
                        "closing_edition", "external_matches_only", "edition", "last_verified", "query_coverage",
@@ -37,7 +41,6 @@ async def latest_run(db, owner, key):
 
 
 async def save_or_queue_us_screen(db, owner):
-    from app.domains.bottom_fishing.actionables import screen_review_only
     from .us_bottom_screener import read_current
 
     work = await latest_run(db, owner, "us-bottom")
@@ -62,7 +65,7 @@ async def save_or_queue_us_screen(db, owner):
 async def cancel_workflow_runs(db, owner, workflow_id, reason, now):
     rows = await db.scalars(select(ActivityLog).where(
         ActivityLog.user_id == owner, ActivityLog.resource_id == workflow_id,
-        ActivityLog.action.in_((PENDING, RUNNING)),
+        ActivityLog.action.in_(ACTIVE_ACTIONS),
     ).order_by(ActivityLog.id).with_for_update())
     for row in rows:
         row.action = FINISHED
@@ -85,6 +88,12 @@ def screen_diagnostic(data):
     if report.get("discovery_undecided"):
         reasons.append(f"Discovery evidence incomplete for {report['discovery_undecided']} listings.")
     return " ".join(reasons) or "The saved partial screener result omitted its input coverage and provider error."
+
+
+def bulk_candidates_ready(status, report):
+    return (status == "completed" and report.get("complete") is True
+            and report.get("edition", {}).get("ready") is True
+            and not report.get("stale") and not report.get("review_only") and not screen_review_only(report))
 
 
 def public_run(record):
@@ -200,16 +209,19 @@ async def claim(sessions):
         payload = (type_coerce(ActivityLog.details, JSON) if db.bind.dialect.name == "sqlite"
                    else cast(ActivityLog.details, JSON))
         row = await db.scalar(select(ActivityLog).where(or_(
-            ActivityLog.action == PENDING,
-            (ActivityLog.action == RUNNING) &
+            ActivityLog.action.in_((PENDING, BULK_PENDING)),
+            ActivityLog.action.in_((RUNNING, BULK_RUNNING)) &
             (payload["lease_until"].as_string() <= now.isoformat())
         )).order_by(ActivityLog.id).limit(1).with_for_update(skip_locked=True))
         if row is None:
             return None
         data = json.loads(row.details)
+        bulk = row.action in (BULK_PENDING, BULK_RUNNING)
+        if bulk:
+            data["bulk"] = True
         data.update(status="running", token=uuid4().hex, attempts=data.get("attempts", 0) + 1,
                     lease_until=(now + timedelta(minutes=5)).isoformat())
-        row.action, row.details = RUNNING, json.dumps(data)
+        row.action, row.details = BULK_RUNNING if bulk else RUNNING, json.dumps(data)
         job = (row.id, row.user_id, data)
         await db.commit()
         return job
@@ -276,12 +288,21 @@ async def execute_us(sessions, *, read_only=False):
 
 async def execute(sessions, record_id, owner, data):
     us = data.get("market") == "us"
-    optional_bottom = bool(data.get("defer_bottom") and (us or data.get("bottom_settings")))
+    bulk = data.get("bulk") is True
+    optional_bottom = bool(data.get("defer_bottom") and (bulk or us or data.get("bottom_settings")))
     try:
         if data["attempts"] > 2:
             raise ValueError("The scan was interrupted twice. Run it again.")
         async with asyncio.timeout(60 if optional_bottom else 240):
-            output = await (execute_us(sessions, read_only=optional_bottom) if us else execute_india(sessions, owner, data))
+            if bulk:
+                from app.domains.bottom_fishing.bulk_screen import workflow_output
+
+                output = await workflow_output(sessions, owner, data["market"], data)
+            else:
+                output = await (execute_us(sessions, read_only=optional_bottom) if us else execute_india(sessions, owner, data))
+        if bulk and not bulk_candidates_ready(output["status"], output.get("report") or {}):
+            output["status"] = "partial"
+            output["report"] = {**(output.get("report") or {}), "rows": [], "deferred": True, "complete": False}
         if output["status"] == "partial":
             output["error"] = screen_diagnostic(output)
     except Exception as exc:
@@ -295,7 +316,8 @@ async def execute(sessions, record_id, owner, data):
     async with sessions() as db:
         output["finished_at"] = datetime.now(timezone.utc).isoformat()
         row = await db.get(ActivityLog, record_id, with_for_update=True)
-        if row and row.action == RUNNING and json.loads(row.details)["token"] == data["token"]:
+        running = BULK_RUNNING if bulk else RUNNING
+        if row and row.action == running and json.loads(row.details)["token"] == data["token"]:
             row.action, row.details = FINISHED, json.dumps(output, allow_nan=False)
             await db.commit()
 

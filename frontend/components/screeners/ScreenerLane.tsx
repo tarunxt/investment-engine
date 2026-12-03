@@ -8,11 +8,12 @@ import {ClosingProgress} from "@/components/scorecards/bottomFishing/ClosingProg
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { nativeScreeners, screenerHref, screenerApi, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerId, nativeScreeners, screenerHref, screenerApi, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
+import { BulkScreenerTile } from "./BulkScreenerTile";
 
 type LaneProps = {
   strategy: Strategy;
@@ -59,7 +60,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     return () => { active = false; clearTimeout(timer); };
   }, [client, library, market, sequence, strategy, workflowActive, waitingState]);
   if (error) return <p role="alert" className="my-2 text-xs text-rose-800">Couldn’t load added screeners. <button className="underline" onClick={reload}>Retry</button></p>;
-  return library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy]).map(id => {
+  return <>{library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy] && id !== bulkScreenerId).map(id => {
     const card = library.screeners.find(item => item.id === id);
     if (!card) return null;
     const output = outputs[id];
@@ -103,7 +104,10 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       {id==="bottom" && (readFailed || output?.error) && <p role="alert" className="text-xs">{readFailed?"Couldn’t refresh screener status.":output?.error}</p>}
       {id!=="bottom" && detail && <p className="mt-1 text-xs text-slate-600">{detail}</p>}
     </article>;
-  });
+  })}
+    {library?.screeners.some(item => item.id === bulkScreenerId) && <BulkScreenerTile client={client} market={market} strategy={strategy}
+      assigned={library.assigned[strategy].includes(bulkScreenerId)} sequence={sequence ?? undefined} workflow={outputs[bulkScreenerId]}/>}
+  </>;
 }
 
 export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india", groupLabel }: LaneProps & {market?: "india" | "us"; groupLabel?: string}) {

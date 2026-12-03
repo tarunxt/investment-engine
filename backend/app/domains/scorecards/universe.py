@@ -29,7 +29,7 @@ def finite(value):
     return value if type(value) in (float, int) and math.isfinite(value) and value >= 0 else None
 
 
-async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us_screener_ref=None):
+async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
     model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
@@ -59,10 +59,24 @@ async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us
             raise HTTPException(422, f"Conflicting listing identity for {venue}:{symbol}")
         if not existing:
             registry.append(match)
-    if us_screener_rows:
-        listed = {row["instrument"] for row in registry}
-        registry.extend(row["identity"] for row in us_screener_rows if row["identity"]["instrument"] not in listed)
     listings, evidence, unresolved = {}, [], []
+    verified_candidates = []
+    registered = {row["instrument"] for row in registry}
+    screener_identities = {}
+    for reference, matches in us_screeners:
+        for candidate in matches:
+            identity = candidate["identity"]
+            instrument = identity["instrument"]
+            if screener_identities.setdefault(instrument, identity) != identity:
+                unresolved.append({"exchange": candidate["exchange"], "symbol": candidate["symbol"],
+                                   "origin": "contender", "screener_run": reference,
+                                   "reason": "Selected screener runs disagree on listing identity"})
+                continue
+            if instrument not in registered:
+                registry.append(identity)
+                registered.add(instrument)
+            verified_candidates.append((reference, candidate))
+
     def listing(venue, ticker, name, origin, *, job_id=None, screener_run=None):
         venue, ticker = str(venue or "").strip().upper(), str(ticker or "").strip().upper()
         identity = f"{venue}:{ticker}"
@@ -121,12 +135,14 @@ async def publish_manifest(db, owner, workflow, body, *, us_screener_rows=(), us
             original = dict(zip(block.headers, block.rows[observation.source.row-1]))
             evidence.append({"original_headers":list(block.headers),"original_row":original,"listing": row["listing"], "run_id": run.id, "job_id": job.id, "model": job.model,
                              "source_time": utc(job.updated_at).isoformat(), "row": {k: str(v) if v is not None else None for k,v in raw.items()}})
-    for match in us_screener_rows:
-        row = listing(match["exchange"], match["symbol"], match["name"], "bottom", screener_run=us_screener_ref)
+    for reference, match in verified_candidates:
+        row = listing(match["exchange"], match["symbol"], match["name"], reference.split(":", 1)[0], screener_run=reference)
         if row:
             if row["origin"] == "holding":
                 row["origin"] = "both"
-            row["screener_runs"] = [us_screener_ref]
+            references = row.setdefault("screener_runs", [])
+            if reference not in references:
+                references.append(reference)
     aliases = {}
     if india:
         from .rebalance_identity import publication_aliases

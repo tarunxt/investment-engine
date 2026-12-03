@@ -17,6 +17,7 @@ import {tileError} from "./bottomFishing/tileError";
 import {Button} from "@/components/ui/button";
 import {useAuth} from "@/hooks/useAuth";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
+import {bulkScreenerId} from "@/lib/screenerLibrary";
 import {date,stageLastRun,stageOutput,latestOutput,route,stages,titles,type Manual,type Stage} from "./bottomFishing/model";
 import {useBottomFishing} from "./bottomFishing/useBottomFishing";
 import {Inputs} from "./bottomFishing/Inputs";
@@ -56,7 +57,7 @@ function Board({owner}:{owner:WorkflowOwner}){
   const submitting=useRef(false);
   const checked=(id:string)=>!excluded.includes(id);
   const native=stages.filter(checked);
-  const extras=(library?.assigned.bfs ?? []).filter(id=>id!=="bottom" && checked("screen/"+id));
+  const extras=(library?.assigned.bfs ?? []).filter(id=>id!=="bottom" && id!==bulkScreenerId && checked("screen/"+id));
   const busy=active||sending||starting;
   async function runSelected(){
     if (busy || submitting.current || !library || (!native.length && !extras.length)) return;

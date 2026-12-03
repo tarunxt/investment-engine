@@ -6,10 +6,11 @@ import { useState, useSyncExternalStore } from "react";
 import { Check, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { nativeScreen, screenerApi, screenerHref, strategies, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerHref, bulkScreenerId, nativeScreen, screenerApi, screenerHref, strategies, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { UsBottomFishingStage } from "./UsBottomFishingStage";
 import { ScreenerResults } from "./ScreenerResults";
+import { BulkScreenerStage } from "./BulkScreenerStage";
 
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50";
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
@@ -32,7 +33,8 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
   const [notice, setNotice] = useState("");
   const card = library?.screeners.find(item => item.id === screen);
   const boardName = market === "us" ? "IndMoney US" : strategies[strategy];
-  const back = market === "us" ? "/console/indmoney-us#us-screeners" : "/console/zerodha#" + (strategy === "bfs" ? "bfs-screeners" : "og-screeners");
+  const back = market === "us" ? "/console/indmoney-us#" + (strategy === "bfs" ? "us-bottom-fishing" : "us-screeners")
+    : "/console/zerodha#" + (strategy === "bfs" ? "bfs-screeners" : "og-screeners");
   async function save(change: { existing: string } | { definition: Draft }) {
     if (!library || busy) return;
     setBusy(true);
@@ -48,11 +50,17 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
       if ((reason as {status?: number})?.status === 409) reload();
     } finally { setBusy(false); }
   }
-  function assign(item: Screener) {
+  function assign(item: Screener, canAssign = true) {
     return library?.assigned[strategy].includes(item.id)
       ? <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-800"><Check size={16}/>Added to {boardName}</span>
-      : <button type="button" disabled={busy} className={button} onClick={() => void save({ existing: item.id })}><Plus size={15}/>Add Screener</button>;
+      : <button type="button" disabled={busy || !canAssign} className={button}
+        onClick={() => void save({ existing: item.id })}><Plus size={15}/>Add Screener</button>;
   }
+
+  if (screen === bulkScreenerId) return <BulkScreenerStage client={client} market={market} strategy={strategy} view={view}
+    sequence={sequence} record={record} back={back} boardName={boardName}
+    assignment={(strategy === "og" || market === "india") && card ? canAssign => assign(card, canAssign) : undefined}
+    problem={error || problem} notice={notice}/>;
 
   if (market === "us" && screen === "bottom") return <UsBottomFishingStage client={client} card={card}
     sequence={sequence} record={record} view={view} ownerId={owner.id} assigned={library?.assigned.og.includes("bottom") ?? false}
@@ -79,7 +87,8 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     {library && screen === "explore" && <div className="grid gap-4 sm:grid-cols-2">{library.screeners.map(item =>
       <article key={item.id} className="flex flex-col items-start gap-3 rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={screenerHref(strategy, item.id, market)}>{item.name}</Link></h2>
-        <p className="flex-1 text-sm leading-6 text-slate-600">{item.summary}</p>{assign(item)}
+        <p className="flex-1 text-sm leading-6 text-slate-600">{item.summary}</p>
+        {item.id === bulkScreenerId ? <Link className={button} href={bulkScreenerHref(market, strategy)}>Open Screener 2</Link> : assign(item)}
       </article>)}</div>}
     {library && screen === "create" && <CreateForm fields={library.fields} boardName={boardName} busy={busy} onSave={definition => void save({ definition })}/>}
     {card && <section className="space-y-4 rounded-xl border bg-white p-5">

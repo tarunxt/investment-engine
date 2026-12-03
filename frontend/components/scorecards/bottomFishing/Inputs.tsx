@@ -1,5 +1,6 @@
 "use client";
 import {ScorecardInputs} from "@/components/screeners/ScorecardInputs";
+import {bulkScreenerId, bulkScreenerName} from "@/lib/screenerLibrary";
 import {useState} from "react";
 import {QueryEditor} from "./QueryEditor";
 import {labels, type Stage, type Snapshot} from "./model";
@@ -16,7 +17,7 @@ export function Inputs({stage,weights=false,data,save,readOnly=false,run,active}
   if(stage==="score" && !weights && readOnly && data.state.scorecard_inputs) {
     const frozen=data.state.scorecard_inputs;
     return <ul className="space-y-2 text-sm">{Object.entries(frozen.runs).map(([source,ids])=><li key={source}>
-      <strong>{source==="bottom"?"Bottom Fishing Screen":source==="swing"?"Swing Scan":source}</strong>
+      <strong>{source==="bottom"?"Bottom Fishing Screen":source==="swing"?"Swing Scan":source===bulkScreenerId?bulkScreenerName:source}</strong>
       {" · "}{source==="bottom" && frozen.current_bottom?"This run":ids.length?ids.map(n=>"#"+n).join(", "):"No runs selected"}
     </li>)}</ul>;
   }

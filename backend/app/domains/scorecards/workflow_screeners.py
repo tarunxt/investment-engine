@@ -1,5 +1,6 @@
 """Freeze and enqueue the non-model screeners installed for one workflow."""
 import json
+from datetime import datetime, timezone
 
 from .universe import utc
 from pydantic import BaseModel
@@ -14,8 +15,8 @@ from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.runs.run_identity import guard_workflow_dispatch
 from app.infrastructure.database.session import get_async_db
-from .screener_library import ScreenerId, read_library, read_us_library, router, us_router
-from .screener_runs import FINISHED, PENDING, RUNNING, screen_diagnostic
+from .screener_library import BULK_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
+from .screener_runs import BULK_PENDING, PENDING, WORKFLOW_ACTIONS, bulk_candidates_ready, screen_diagnostic
 
 BATCH = "screeners.workflow.v1"
 
@@ -35,18 +36,22 @@ async def workflow_id(db, owner, sequence, portfolio="india"):
 
 async def outputs(db, owner, key):
     records = (await db.scalars(select(ActivityLog).where(ActivityLog.user_id == owner,
-        ActivityLog.resource_id == key, ActivityLog.action.in_((PENDING, RUNNING, FINISHED)))
+        ActivityLog.resource_id == key, ActivityLog.action.in_(WORKFLOW_ACTIONS))
         .order_by(ActivityLog.id))).all()
     result = {}
     for record in records:
         data = json.loads(record.details)
         report = data.get("report") or {}
+        bulk = record.resource_type == BULK_SCREENER
+        review_only = report.get("stale") or screen_review_only(report)
+        if bulk and data["status"] in ("completed", "partial"):
+            review_only = not bulk_candidates_ready(data["status"], report)
         result[record.resource_type] = dict(id=record.id, status=data["status"],
-            count=0 if report.get("stale") or screen_review_only(report) else report.get("total"),
+            count=0 if review_only else report.get("total"),
             error=screen_diagnostic(data),
             market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
             utc(record.created_at).isoformat())
-        if record.resource_type == "bottom" and not report.get("stale"):
+        if record.resource_type in ("bottom", BULK_SCREENER) and not report.get("stale"):
             result[record.resource_type].update({
                 field: report[field] for field in ("edition", "last_verified", "query_coverage", "discovery_coverage",
                                                    "publication_service_level")
@@ -92,8 +97,18 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         assigned = set(library["assigned"]["og"]) - {"swing"}
         if selected is not None and not selected <= assigned:
             raise HTTPException(409, "Screener selection changed. Refresh the board.")
-        for screen in sorted(assigned if selected is None else selected):
-            if portfolio == "indmoney_us":
+        chosen = sorted(assigned - {BULK_SCREENER} if selected is None else selected)
+        for screen in chosen:
+            action = PENDING
+            if screen == BULK_SCREENER:
+                from app.domains.bottom_fishing.bulk_screen import freeze, remember
+
+                market = "us" if portfolio == "indmoney_us" else "india"
+                frozen = await freeze(db, user.id, market, datetime.now(timezone.utc))
+                await remember(db, user.id, market, frozen)
+                data = dict(frozen, market=market, bulk=True, defer_bottom=True)
+                action = BULK_PENDING
+            elif portfolio == "indmoney_us":
                 data = dict(market="us", defer_bottom=True)
             elif screen == "bottom":
                 _, settings = await store.read_settings(db, user.id)
@@ -102,9 +117,9 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             else:
                 item = custom[screen]
                 data = dict(query=item["query"], latest_results=item["latest_results"])
-            db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=screen, action=PENDING,
+            db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=screen, action=action,
                                details=json.dumps(dict(status="queued", **data))))
-        db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details=json.dumps({"screen_ids": sorted(assigned if selected is None else selected)})))
+        db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details=json.dumps({"screen_ids": chosen})))
         await db.flush()
     response = await outputs(db, user.id, key)
     if marker and selected is not None and selected != set(response):

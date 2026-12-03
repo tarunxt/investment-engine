@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { apiService } from "@/services/api";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
-import { screenerApi, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerId, screenerApi, type Strategy } from "@/lib/screenerLibrary";
 
 type Run = {id:number; at:string; status:string; count?:number; review_only?:boolean};
 type Group = {id:string; name:string; automatic:boolean; latest:number[]; selected:number[]; runs:Run[]; pinned_older:Run[]};
@@ -36,17 +36,19 @@ function Editor({strategy,card,owner}:{strategy:Strategy;card:string;owner:Workf
   }
   return <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
     <h2 className="text-lg font-semibold">Stage 2 screener inputs</h2>
-    <p className="text-sm text-slate-600">Each screener supplies its latest usable run by default. Choose specific runs to pin them for this scorecard’s next run.</p>
+    <p className="text-sm text-slate-600">Choose specific runs to pin them for this scorecard’s next run.</p>
     {error && <p role="alert" className="text-rose-800">{error} <button className="underline" onClick={()=>setRetry(n=>n+1)}>Reload inputs</button></p>}
     {!data && !error && <p role="status">Loading screener runs…</p>}
     {data?.groups.map(g=>{
       const pinned=choices[g.id];
       const runs=[...g.runs,...g.pinned_older];
-      const selected=pinned??g.latest;
+      const bulk=g.id===bulkScreenerId;
+      const selected=pinned??(bulk?[]:g.latest);
       return <fieldset key={g.id} disabled={busy} className="space-y-2 rounded-lg border p-3">
         <legend className="px-1 font-semibold">{g.name}</legend>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={pinned===undefined}
-          onChange={e=>change(g.id,e.target.checked?undefined:selected)}/>Use latest usable run automatically</label>
+        {bulk ? <p className="text-sm text-slate-600">Select a verified Screener 2 receipt to include it.</p>
+          : <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={pinned===undefined}
+            onChange={e=>change(g.id,e.target.checked?undefined:selected)}/>Use latest usable run automatically</label>}
         {!runs.length && <p className="text-sm text-slate-600">No runs available.</p>}
         {runs.map(r=><label key={r.id} className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={selected.includes(r.id)} disabled={(r.review_only && !selected.includes(r.id))||!["completed","partial"].includes(r.status)||(!selected.includes(r.id)&&selected.length>=5)}

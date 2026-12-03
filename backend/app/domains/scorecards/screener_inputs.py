@@ -13,12 +13,12 @@ from app.domains.bottom_fishing import store
 from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_contracts.normalize import normalize_output
-from app.domains.runs.models import Run, RunJob
+from app.domains.runs.models import AutoRebalanceWorkflow, Run, RunJob
 from app.domains.runs.run_identity import analysis_run_identity
 from app.infrastructure.database.session import get_async_db
 from .board import CARDS, read_board
-from .screener_library import BUILTINS, CustomId, ScreenerId, Strategy, read_library, router
-from .screener_runs import FINISHED
+from .screener_library import BUILTINS, BULK_SCREENER, CustomId, ScreenerId, Strategy, read_library, router
+from .screener_runs import FINISHED, WORKFLOW_ACTIONS, bulk_candidates_ready
 from .universe import utc
 
 Card = Literal["bottom", "technical", "rebalance", "threats", "pairwise"] | CustomId
@@ -45,11 +45,14 @@ async def check_card(db, owner, strategy, card):
     raise HTTPException(404, "This scorecard is unavailable on the selected board.")
 
 
-def listing(row):
+def listing(row, *, retain_isin=False):
     symbol = str(row.get("symbol") or "").strip().upper()
     exchange = str(row.get("exchange") or "NSE").strip().upper()
     if exchange in ("NSE", "BSE") and SYMBOL.fullmatch(symbol):
-        return dict(symbol=symbol, exchange=exchange, name=row.get("name") or symbol)
+        result = dict(symbol=symbol, exchange=exchange, name=row.get("name") or symbol)
+        if retain_isin and re.fullmatch(r"IN[A-Z0-9]{10}", row.get("isin") or ""):
+            result["isin"] = row["isin"]
+        return result
 
 
 async def swing_runs(db, owner, ids=None, usable=False):
@@ -82,6 +85,13 @@ async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False)
     if source == "bottom":
         query = query.where(or_(ActivityLog.action.in_((store.LIVE, store.REVIEW, store.CYCLE, store.STAGE_OUTPUT + "screen")),
                                 (ActivityLog.action == FINISHED) & (ActivityLog.resource_type == "bottom")))
+    elif source == BULK_SCREENER:
+        india_workflows = select(AutoRebalanceWorkflow.id).where(
+            AutoRebalanceWorkflow.user_id == owner, AutoRebalanceWorkflow.portfolio == "india")
+        query = query.where(ActivityLog.action.in_(WORKFLOW_ACTIONS), or_(
+            (ActivityLog.resource_type == "india-bottom-bulk") & ActivityLog.resource_id.is_(None),
+            (ActivityLog.resource_type == BULK_SCREENER) & ActivityLog.resource_id.in_(india_workflows),
+        ))
     else:
         query = query.where(ActivityLog.resource_type == source, ActivityLog.action.in_(("screeners.run.pending", "screeners.run.running", FINISHED)))
     if ids is not None:
@@ -98,6 +108,8 @@ async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False)
             state = data.get("state", data)
             report = state.get("original_results") or data.get("report") or {}
             review_only = source == "bottom" and screen_review_only(report)
+            if source == BULK_SCREENER:
+                review_only = not bulk_candidates_ready(data["status"], report)
             if source == "bottom" and record.action != FINISHED:
                 report = state.get("original_results")
                 if record.action == store.CYCLE and not any(s.get("at") == state.get("at") for s in state.get("scans", [])):
@@ -119,9 +131,13 @@ async def log_runs(db, owner, source, ids=None, *, contents=False, usable=False)
             if contents:
                 if review_only:
                     rows = []
-                elif source == "bottom" and report.get("edition", {}).get("ready"):
+                elif source in ("bottom", BULK_SCREENER) and report.get("edition", {}).get("ready"):
                     rows = [row for row in rows if row.get("qualified") is True]
-                item["rows"] = [stock for row in rows if (stock := listing(row))]
+                if source == BULK_SCREENER:
+                    item["provenance"] = {field: value for field, value in (
+                        ("edition", report.get("edition")), ("source", report.get("source")),
+                        ("market_as_of", data.get("market_as_of"))) if value is not None}
+                item["rows"] = [stock for row in rows if (stock := listing(row, retain_isin=source == BULK_SCREENER))]
             result.append(item)
             if ids is None and len(result) == 5:
                 break
@@ -147,10 +163,10 @@ async def groups(db, owner, strategy, card):
         automatic = [r["id"] for r in recent if r["status"] in USABLE and not r.get("review_only")][:1]
         if recent and not automatic:
             automatic = [r["id"] for r in (await history(db, owner, key, usable=True))[:1]]
-        selected = automatic if pinned is None else pinned
+        selected = ([] if key == BULK_SCREENER else automatic) if pinned is None else pinned
         older = set(selected) - {r["id"] for r in recent}
         result.append(dict(id=key, name=names[key], runs=recent, pinned_older=await history(db, owner, key, older) if older else [],
-                           automatic=pinned is None, selected=selected, latest=automatic))
+                           automatic=pinned is None and key != BULK_SCREENER, selected=selected, latest=automatic))
     return dict(version=version, groups=result)
 
 
@@ -201,7 +217,8 @@ async def source_outputs(db, owner, source, ids):
         return {}
     if source == "swing":
         return await swing_output(db, owner, ids)
-    return {r["id"]: dict(rows=r["rows"], jobs=[]) for r in await log_runs(db, owner, source, ids, contents=True) if r["status"] in USABLE}
+    return {r["id"]: dict(rows=r["rows"], jobs=[], **r.get("provenance", {}))
+            for r in await log_runs(db, owner, source, ids, contents=True) if r["status"] in USABLE}
 
 
 async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_outputs=None):
@@ -214,10 +231,11 @@ async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_
         defaults = []
         if workflow_outputs is not None:
             defaults = [workflow_outputs[source]]
-        elif any(source not in prefs for prefs in saved.values()) and not (live_bottom and source == "bottom"):
+        elif source != BULK_SCREENER and any(source not in prefs for prefs in saved.values()) and not (live_bottom and source == "bottom"):
             defaults = [r["id"] for r in await history(db, owner, source, usable=True) if r["status"] in USABLE][:1]
         for card in cards:
-            choices[card][source] = saved[card].get(source, defaults)
+            choices[card][source] = (defaults if source == BULK_SCREENER and workflow_outputs is not None
+                                     else saved[card].get(source, defaults))
         ids = {key for card in cards for key in choices[card][source]}
         outputs[source] = await source_outputs(db, owner, source, ids)
     return choices, outputs, saved
