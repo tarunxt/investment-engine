@@ -100,10 +100,12 @@ async def calendar(client, cache, stamp):
     return events
 
 
-async def daily(client, cache, stamp, comparison=None, discovery=None, *, durable=False):
+async def daily(client, cache, stamp, comparison=None, discovery=None, *, durable=False, closing_inputs=None):
     """Cache each session archive across users, only read ordinary NSE shares with matching ISIN."""
     rules = Discovery.model_validate(discovery or {})
-    master = await technical_instruments(client)
+    replay = closing_inputs.replay if closing_inputs else {}
+    master = (await closing_inputs.universe(lambda: technical_instruments(client)) if closing_inputs
+              else await technical_instruments(client))
     day = stamp.date().isoformat()
     async def constituents(size):
         cache_key = f"bottom:universe:v1:{day}" if size==500 else f"bottom:index:{size}:{day}"
@@ -119,12 +121,17 @@ async def daily(client, cache, stamp, comparison=None, discovery=None, *, durabl
         await cache.set(cache_key,json.dumps(found),ex=86400)
         return found
 
-    members = await constituents(500)
+    async def closing_constituents(size):
+        if closing_inputs:
+            return await closing_inputs.discovery_input(f"close-members:{size}", lambda: constituents(size))
+        return await constituents(size)
+
+    members = await closing_constituents(500)
     universes = {500:members}
     for size in rules.indices():
         if size!=500:
             try:
-                universes[size]=await constituents(size)
+                universes[size]=await closing_constituents(size)
             except (httpx.HTTPError, ValueError, KeyError):
                 universes[size]=None
     def membership(key):
@@ -149,20 +156,34 @@ async def daily(client, cache, stamp, comparison=None, discovery=None, *, durabl
             row["isin"] = current
         else:
             row["evidence_reason"] = "identity_mismatch" if current else "unverified_identity"
-    holidays = await calendar(client, cache, stamp)
-    sessions = session_calendar(stamp.replace(hour=0, minute=0), "NSE", holidays, rules.lookback)
+    async def history_calendar():
+        holidays = await calendar(client, cache, stamp)
+        return session_calendar(stamp.replace(hour=0, minute=0), "NSE", holidays, rules.lookback)
+
+    sessions = (await closing_inputs.discovery_input(f"close-calendar:{rules.lookback}", history_calendar)
+                if closing_inputs else await history_calendar())
     if len(sessions) != rules.lookback:
         raise ValueError("Incomplete exchange calendar")
     gate = asyncio.Semaphore(4)
     durable_days = {}
-    if durable:
-        archived = await market_archive.read_cached(market_archive.read_bars, "india", keys, sessions, datetime.now(INDIA))
+    if replay:
+        async with closing_inputs.sessions() as db:
+            archived = await market_archive.read_bars(
+                db, "india", keys, sessions, datetime.fromisoformat(replay["finished_at"]),
+            )
+    elif durable:
+        archived = await market_archive.read_cached(
+            market_archive.read_bars, "india", keys, sessions, datetime.now(INDIA),
+        )
+    else:
+        archived = {}
+    if archived:
         for name, history in archived.items():
             for day, item in history.items():
                 durable_days.setdefault(day, {})[name] = item
     async def session(day, close):
         available = durable_days.get(day, {})
-        if available and keys.keys() <= available.keys():
+        if replay or available and keys.keys() <= available.keys():
             return available
         key = "bottom:archive:v1:" + day
         payload = await cache.get(key)
@@ -180,18 +201,25 @@ async def daily(client, cache, stamp, comparison=None, discovery=None, *, durabl
     days = await asyncio.gather(*(session(d,c) for d,c in sessions.items()))
     start = datetime.fromisoformat(next(iter(sessions)))
     actions_key = f"bottom:actions:{start.date()}:{day}"
-    raw = await cache.get(actions_key)
-    cache_event("corporate_actions", bool(raw))
-    action_coverage = {}
-    try:
+    async def official_actions():
+        raw = await cache.get(actions_key)
+        cache_event("corporate_actions", bool(raw))
         if raw is None:
             url = ("https://www.nseindia.com/api/corporates-corporateActions?index=equities"
                f"&from_date={start:%d-%m-%Y}&to_date={stamp:%d-%m-%Y}")
             raw = (await download(client, url)).decode()
             nse_actions(json.loads(raw), keys.values())
             await cache.set(actions_key, raw, ex=6*3600)
-        actions = nse_actions(json.loads(raw), keys.values())
+        return json.loads(raw)
+
+    action_coverage = {}
+    try:
+        events = (await closing_inputs.discovery_input(f"close-actions:{start.date()}", official_actions)
+                  if closing_inputs else await official_actions())
+        actions = nse_actions(events, keys.values())
     except (httpx.HTTPError, ValueError):
+        if replay:
+            raise
         if rows:
             wanted = [keys[k] for k in rows if k in keys]
             actions = await issuer_actions(client, cache, wanted, start.date().isoformat(), day)
@@ -299,7 +327,7 @@ async def previous_session_close(client, cache, guard, instrument, session):
     return close
 
 
-async def candles(client, key, stamp, guard):
+async def candles(client, key, stamp, guard, *, replay_at=None):
     stamp = stamp.astimezone(INDIA)
     day, cutoff = stamp.date().isoformat(), stamp.isoformat()
     cache = guard.redis
@@ -317,6 +345,12 @@ async def candles(client, key, stamp, guard):
     def through_cutoff(bars):
         return [bars[end] for end in sorted(bars) if end <= cutoff]
 
+    def observed_by_cutoff(bar):
+        try:
+            return datetime.fromisoformat(bar["received_at"]) <= replay_at
+        except (KeyError, ValueError, TypeError):
+            return False
+
     # A later bar in the cache does not repair a missing historical cutoff.
     previous = (stamp - timedelta(minutes=5)).isoformat()
 
@@ -324,6 +358,9 @@ async def candles(client, key, stamp, guard):
         return cutoff in bars and (stamp.time().hour == 9 and stamp.time().minute == 20 or previous in bars)
 
     bars = await saved_bars()
+    if replay_at:
+        bars = {end: bar for end, bar in bars.items() if observed_by_cutoff(bar)}
+        return through_cutoff(bars) if has_window(bars) else []
     cache_event("closed_five_minute_window", has_window(bars))
     if has_window(bars):
         return through_cutoff(bars)
@@ -358,7 +395,10 @@ async def candles(client, key, stamp, guard):
                 continue
             end = start.astimezone(INDIA) + timedelta(minutes=5)
             if end.date() == stamp.date() and end <= observed and 0 < lo <= min(op, cl) <= max(op, cl) <= hi and vol > 0:
-                bars[end.isoformat()] = dict(end=end.isoformat(), open=op, high=hi, low=lo, close=cl)
+                bar = dict(end=end.isoformat(), open=op, high=hi, low=lo, close=cl)
+                existing = bars.get(bar["end"], {})
+                if not existing.get("received_at") or any(existing.get(field) != value for field, value in bar.items()):
+                    bars[bar["end"]] = {**bar, "received_at": observed.isoformat()}
         if bars:
             await cache.set(cache_key, json.dumps(bars), ex=7 * 86400)
         return through_cutoff(bars)

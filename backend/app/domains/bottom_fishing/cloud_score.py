@@ -48,9 +48,11 @@ def record_shadow_paper_preview(state, settings, stamp):
 
 
 async def finish_screen(client, cache, guard, instruments, settings, stamp, calendar, report, previous, *,
-                        screen_only=False, cached_financials=False):
+                        screen_only=False, cached_financials=False, closing_inputs=None):
     rules = Discovery.model_validate(settings.get("discovery", {}))
     cutoff = stamp.isoformat()
+    replay = closing_inputs.replay if closing_inputs else {}
+    replay_at = datetime.fromisoformat(replay["finished_at"]) if replay else None
     observations = {row["exchange"] + ":" + row["symbol"]: row for row in report["rows"]}
     native = set(observations)
     plan = settings.get("score_inputs")
@@ -83,6 +85,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         try:
             async with asyncio.timeout(65):
                 options = {"durable": True} if report.get("manifest_revision") else {}
+                if closing_inputs:
+                    options["closing_inputs"] = closing_inputs
                 levels, benchmark, coverage = await market.daily(
                     client, cache, stamp, list(rows.values()), discovery=rules.model_dump(), **options,
                 )
@@ -101,7 +105,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
             return
         try:
             async with gate:
-                bars = await market.candles(client, instruments[key], stamp, guard)
+                options = {"replay_at": replay_at} if replay else {}
+                bars = await market.candles(client, instruments[key], stamp, guard, **options)
         except (httpx.HTTPError, KeyError, ValueError):
             return
         if bars and bars[-1]["end"] == cutoff:
@@ -115,7 +120,7 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
     if rows and market.BENCH in instruments:
         # Reserve benchmark evidence before the fan-out to individual listings.
         await get_bars(market.BENCH)
-        if benchmark is None and prior:
+        if benchmark is None and prior and not replay:
             try:
                 benchmark = await market.previous_session_close(client, cache, guard, instruments[market.BENCH], prior)
             except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:

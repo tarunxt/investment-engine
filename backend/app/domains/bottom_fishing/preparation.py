@@ -9,10 +9,11 @@ import os
 import httpx
 from sqlalchemy import select
 
+from app.domains.scorecards.filing_archive import consolidated_filing_signals
 from app.domains.scorecards.technical_sources import session_calendar
 from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
 from app.domains.zerodha.upstox_quotes import technical_instruments
-from . import closing_edition, issuer_bulk, market, store
+from . import archive_calendar, closing_edition, issuer_bulk, market, store
 from .closing_inputs import ClosingInputs, ISSUER_FIELDS, observation
 from .evidence_models import BottomFishingSessionInput
 from .issuer import COOLDOWN, IssuerRateLimited, issuer
@@ -33,33 +34,49 @@ def rotated(items, now, width, step_seconds):
 async def warm_issuers(client, cache, inputs, master, universe, fields, now):
     if await cache.exists(COOLDOWN):
         return
-    saved = await inputs.issuers((master[k]["isin"] for k in universe), now)
+    listings_by_isin = {master[listing]["isin"]: listing for listing in universe}
+    saved = await inputs.issuers(listings_by_isin, now)
+    signals = await consolidated_filing_signals(cache, now)
+    priority = {}
     missing = []
-    for key in universe:
-        found = saved.get(master[key]["isin"], {})
-        observed = found.get("observed_at")
-        if not fields <= found.get("values", {}).keys() or not observed or now - observed > timedelta(days=1):
-            missing.append(key)
+    for isin, listing in listings_by_isin.items():
+        found = saved.get(isin, {})
+        observed = found.get("statement_observed_at")
+        filed = signals.get(isin)
+        if filed and (not observed or observed < filed):
+            priority[listing] = filed
+        elif not fields <= found.get("values", {}).keys() or not observed or now - observed > timedelta(days=1):
+            missing.append(listing)
+    # Reserve capacity for incomplete coverage even during busy filing periods.
+    urgent = rotated(list(priority), now, 8, 60)
+    batch = urgent + rotated(missing, now, 16 - len(urgent), 60)
     records = []
     try:
         async with asyncio.timeout(22):
-            for listing in rotated(missing, now, 16, 60):
+            for listing in batch:
                 instrument = master[listing]
                 marker = f"bottom:issuer-prep:v1:{instrument['isin']}"
+                filed = priority.get(listing)
+                if filed:
+                    marker += f":filing:{filed.isoformat()}"
                 if not await cache.set(marker, "1", nx=True, ex=1800):
                     continue
                 try:
                     key = listing if listing.startswith("NSE:") else "BSE:" + instrument["exchange_token"]
-                    values, metadata = await issuer(client, cache, key, isin=instrument["isin"])
+                    values, metadata = await issuer(client, cache, key, isin=instrument["isin"], observed_since=filed)
+                    known = datetime.fromisoformat(metadata["observed"])
+                    if known.tzinfo is None or (filed and known < filed):
+                        continue
+                    # Live market ratios do not belong to a pre-close statement observation.
+                    statements = {name: values[name] for name in ISSUER_FIELDS & values.keys()}
+                    record = observation(instrument["isin"], statements, known, None,
+                                         metadata.get("source") or "screener.in")
                 except IssuerRateLimited:
+                    await cache.delete(marker)
                     break
-                except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError):
+                except (httpx.HTTPError, AttributeError, ValueError, TypeError, KeyError, IndexError):
                     continue
-                known = datetime.fromisoformat(metadata["observed"]) if metadata.get("observed") else None
-                # Pre-close HTML contains live market ratios. Only issuer-statement
-                # fields can be carried forward from this preparation pass.
-                if known and (record := observation(instrument["isin"], values, known, None,
-                                                    metadata.get("source") or "screener.in")):
+                if record:
                     records.append(record)
     except TimeoutError:
         pass
@@ -92,23 +109,76 @@ async def warm_histories(client, cache, inputs, master, universe, owner, now):
     await inputs.save_histories(records, previous)
 
 
-async def warm_archive(client, cache, inputs, master, now):
+async def warm_archive(client, cache, inputs, master, now, *, calendars=None):
+    from sqlalchemy import func
+    from app.domains.scorecards.market_archive import utc_stamp
+    from .archive_readiness import ATTEMPT_KIND, verified_bars
+    from .closing_inputs import save_session
+
+    venues = ("NSE", "BSE")
+    schedules = calendars if calendars is not None else dict.fromkeys(venues, inputs.calendar)
+    completed = {}
+    for venue in venues:
+        eligible = [(day, close) for day, stamp in sorted(schedules[venue].items())
+                    if archive_calendar.available_at(close := datetime.fromisoformat(stamp)) <= now]
+        completed[venue] = dict(eligible[-BAR_HISTORY_SESSIONS:])
+    days = [close.date() for closes in completed.values() for close in closes.values()]
+    if not days:
+        return
     model = BottomFishingSessionInput
+    ranked = select(
+        model.session, model.kind, model.revision, model.observed_at,
+        model.payload["bar_rows"].label("bar_rows"), model.payload["status"].as_string().label("status"),
+        model.payload["receipt_revision"].as_string().label("receipt_revision"),
+        func.row_number().over(partition_by=(model.session, model.kind),
+                               order_by=(model.observed_at.desc(), model.revision)).label("rank"),
+    ).where(
+        model.kind.in_(tuple(f"{prefix}{venue}" for prefix in ("close:", ATTEMPT_KIND) for venue in venues)),
+        model.session.between(min(days), max(days)),
+    ).subquery()
     async with inputs.sessions() as db:
-        seen = set((await db.execute(select(model.session, model.kind).where(
-            model.kind.in_(("close:NSE", "close:BSE")),
-            model.session >= now.date() - timedelta(days=700),
-        ))).all())
-    for venue in ("NSE", "BSE"):
+        current = {(row.kind, row.session): row for row in await db.execute(select(ranked).where(ranked.c.rank == 1))}
+    for venue in venues:
         identity = {key: row["isin"] for key, row in master.items() if key.startswith(venue + ":")}
-        schedule = inputs.calendar
-        for day, stamp in reversed(schedule.items()):
-            session = datetime.fromisoformat(stamp)
-            if session + timedelta(minutes=15) > now or (session.date(), f"close:{venue}") in seen:
+        schedule = completed[venue]
+        if not identity or not schedule:
+            continue
+        newest = max(schedule)
+        venue_inputs = inputs if calendars is None else ClosingInputs(inputs.sessions, inputs.stamp, schedules[venue])
+        kind = f"{ATTEMPT_KIND}{venue}"
+        pending = []
+        for day, close in schedule.items():
+            receipt = current.get((f"close:{venue}", close.date()))
+            attempt = current.get((kind, close.date()))
+            if receipt and (type(receipt.bar_rows) is int and receipt.bar_rows > 0 or
+                            attempt and attempt.status == "bars_verified" and attempt.receipt_revision == receipt.revision):
                 continue
+            last_attempt = utc_stamp(attempt.observed_at).timestamp() if attempt else float("-inf")
+            pending.append((day != newest or receipt is not None, last_attempt, -close.timestamp(), day, receipt))
+        # Keep the newest unsaved close first. Other dates get one pass before retries.
+        for _, _, _, day, receipt in sorted(pending):
             if not await cache.set(f"bottom:archive-prep:v1:{venue}:{day}", "1", nx=True, ex=1800):
                 continue
-            await inputs.venue(client, venue, identity, day=session.date())
+            close = schedule[day]
+
+            async def has_verified_bar():
+                query = verified_bars(venue, {day: close.isoformat()}, utc_stamp(datetime.now(market.INDIA)))
+                async with inputs.sessions() as db:
+                    return await db.scalar(query.limit(1)) is not None
+
+            status = "archive_unavailable"
+            if receipt and await has_verified_bar():
+                status = "bars_verified"
+            else:
+                archive = await venue_inputs.venue(client, venue, identity, day=close.date(), force=receipt is not None)
+                if archive:
+                    status = "bars_verified" if receipt and await has_verified_bar() else "archive_received"
+            observed = datetime.now(market.INDIA)
+            async with inputs.sessions.begin() as db:
+                await save_session(db, close.date(), kind, {
+                    "venue": venue, "session": day, "status": status, "observed_at": observed.isoformat(),
+                    "receipt_revision": receipt.revision if receipt else None,
+                }, observed)
             break
 
 
@@ -133,7 +203,14 @@ async def tick(sessions, now):
         inputs = ClosingInputs(sessions, upcoming, calendar)
         master = await technical_instruments(client)
         universe = sorted(listings(master))
-        tasks = [warm_archive(client, cache, inputs, master, now), issuer_bulk.ingest(sessions, calendar, now)]
+
+        async def prepare_archive():
+            events = await archive_calendar.events(sessions, now, holidays)
+            schedules = {venue: session_calendar(now, venue, events, BAR_HISTORY_SESSIONS + 1)
+                         for venue in ("NSE", "BSE")}
+            await warm_archive(client, cache, inputs, master, now, calendars=schedules)
+
+        tasks = [prepare_archive(), issuer_bulk.ingest(sessions, calendar, now)]
         issuer_fields = fields & ISSUER_FIELDS
         if settings.get("latest_results"):
             issuer_fields.add("quarter")

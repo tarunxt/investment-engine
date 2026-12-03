@@ -16,6 +16,8 @@ from .research import download
 INDEX = "https://www.nseindia.com/api/corporates-financial-results"
 LINK = re.compile(r"https://(?:nsearchives|archives)\.nseindia\.(?:com|in)/corporate/[A-Za-z0-9_./%+()-]+\.xml", re.I)
 PREFIX = "rebalance:issuer-statements:v1:"
+LATEST_CONSOLIDATED_RESULTS = "rebalance:issuer-statements:consolidated:v1"
+SIGNAL_RETENTION = timedelta(days=7)
 # Reviewed issuer release. Use the end of publication day for date-only releases.
 REVIEWED = {"INE090A01021": [{
     "kind":"results", "scope":"standalone", "as_of":"2026-10-17T23:59:59.999999+05:30",
@@ -35,6 +37,25 @@ async def lookup(cache, isin, cutoff):
         except (RedisError, ValueError, OSError):
             pass
     return docs
+
+
+async def consolidated_filing_signals(cache, cutoff):
+    rows = await cache.zrevrangebyscore(LATEST_CONSOLIDATED_RESULTS, cutoff.timestamp(),
+        (cutoff - SIGNAL_RETENTION).timestamp(), withscores=True)
+    return {isin: datetime.fromtimestamp(stamp, timezone.utc) for isin, stamp in rows}
+
+
+async def save_filing(cache, isin, doc, stamp, cutoff):
+    async with cache.pipeline(transaction=True) as pipe:
+        key = PREFIX + isin
+        pipe.zadd(key, {json.dumps(doc, sort_keys=True): stamp.timestamp()})
+        pipe.zremrangebyscore(key, "-inf", (cutoff - timedelta(days=370)).timestamp())
+        pipe.expire(key, 371 * 86400)
+        if doc["scope"] == "consolidated" and cutoff - SIGNAL_RETENTION <= stamp <= cutoff:
+            pipe.zadd(LATEST_CONSOLIDATED_RESULTS, {isin: stamp.timestamp()}, gt=True)
+            pipe.zremrangebyscore(LATEST_CONSOLIDATED_RESULTS, "-inf", (cutoff - SIGNAL_RETENTION).timestamp())
+            pipe.expire(LATEST_CONSOLIDATED_RESULTS, 8 * 86400)
+        await pipe.execute()
 
 
 async def icici_release(client, observed):
@@ -112,12 +133,7 @@ async def refresh(stocks):
                     return 0
                 if not doc["facts"]:
                     return 0
-                async with cache.pipeline(transaction=True) as pipe:
-                    key = PREFIX + isin
-                    pipe.zadd(key,{json.dumps(doc,sort_keys=True):stamp.timestamp()})
-                    pipe.zremrangebyscore(key, "-inf", (cutoff-timedelta(days=370)).timestamp())
-                    pipe.expire(key, 371*86400)
-                    await pipe.execute()
+                await save_filing(cache, isin, doc, stamp, cutoff)
                 return 1
         return sum(await asyncio.gather(*(save(isin,url,stamp) for isin,docs in candidates.items()
             for url,stamp in sorted(docs.items(),key=lambda item:item[1],reverse=True)[:3])))

@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 PENDING, RUNNING, FINISHED = ("screeners.run." + name for name in ("pending", "running", "finished"))
 PUBLIC_QUERY_FIELDS = ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error",
                        "closing_edition", "external_matches_only", "edition", "last_verified", "query_coverage",
-                       "discovery_coverage", "reason_counts", "deferred")
+                       "discovery_coverage", "reason_counts", "publication_service_level", "deferred")
 
 
 async def latest_run(db, owner, key):

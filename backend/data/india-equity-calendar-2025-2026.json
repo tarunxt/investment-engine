@@ -1,0 +1,529 @@
+[
+  {
+    "date": "2025-01-26",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-02-01",
+    "closed_exchanges": [],
+    "open_exchanges": [
+      {
+        "exchange": "NSE",
+        "end_time": 1738404000000
+      },
+      {
+        "exchange": "BSE",
+        "end_time": 1738404000000
+      }
+    ],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65729.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241223-12",
+      "https://www.bseindices.com/Downloads/MediaRelease/Special_Trading_Session_for_BSE_Indices_20252001.pdf"
+    ]
+  },
+  {
+    "date": "2025-02-26",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-03-14",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-03-31",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-04-06",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-04-10",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-04-14",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-04-18",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-05-01",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-06-07",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-07-06",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-08-15",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-08-27",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-10-02",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-10-21",
+    "closed_exchanges": [],
+    "open_exchanges": [
+      {
+        "exchange": "NSE",
+        "end_time": 1761038100000
+      },
+      {
+        "exchange": "BSE",
+        "end_time": 1761038100000
+      }
+    ],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR70319.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20250922-21",
+      "https://zerodha.com/marketintel/bulletin/429602/muhurat-trading-session-on-account-of-diwali-october-2025"
+    ]
+  },
+  {
+    "date": "2025-10-22",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-11-05",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2025-12-25",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR65587.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=8a7fec3a-95bc-4bd2-82de-76e2a84e2915&id=20250429-51#page=38"
+    ]
+  },
+  {
+    "date": "2026-01-15",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://archives.nseindia.com/content/circulars/CMTR72260.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20260112-8",
+      "https://noticeblue.com/circulars/0233ff82-a4c0-4f87-af83-a9dced4e030f"
+    ]
+  },
+  {
+    "date": "2026-01-26",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-02-01",
+    "closed_exchanges": [],
+    "open_exchanges": [
+      {
+        "exchange": "NSE",
+        "end_time": 1769940000000
+      },
+      {
+        "exchange": "BSE",
+        "end_time": 1769940000000
+      }
+    ],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR72349.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20260116-33",
+      "https://www.angelone.in/announcements/market/live-trading-session-on-01-feb-26-on-account-of-the-union-budget"
+    ]
+  },
+  {
+    "date": "2026-02-15",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-03-03",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-03-21",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-03-26",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-03-31",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-04-03",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-04-14",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-05-01",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-05-28",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-06-26",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-08-15",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-09-14",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-10-02",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-10-20",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-11-08",
+    "closed_exchanges": [],
+    "open_exchanges": [
+      {
+        "exchange": "NSE",
+        "end_time": 1794132300000
+      },
+      {
+        "exchange": "BSE",
+        "end_time": 1794132300000
+      }
+    ],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR76941.pdf",
+      "https://www.bseindia.com/downloads/UploadDocs/Notices/20261019-9/20261019-9.pdf",
+      "https://zerodha.com/marketintel/bulletin/461711/muhurat-trading-session-on-account-of-diwali-november-2026/"
+    ]
+  },
+  {
+    "date": "2026-11-10",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-11-24",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  },
+  {
+    "date": "2026-12-25",
+    "closed_exchanges": [
+      "NSE",
+      "BSE"
+    ],
+    "open_exchanges": [],
+    "sources": [
+      "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf",
+      "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20251212-8",
+      "https://www.steelcitynettrade.com/Circulars/BSE-Trading%20Holidays%20for%20the%20Calendar%20Year%202026%20for%20Equity%20and%20Equity%20Derivatives%20Segments.pdf"
+    ]
+  }
+]

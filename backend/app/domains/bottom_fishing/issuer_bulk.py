@@ -7,14 +7,17 @@ from typing import Annotated, Literal
 import os
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from .closing_inputs import ISSUER_FIELDS, SESSION_FIELDS, get_session, issuer_values, save_session
+from .archive_calendar import official_close
+from .closing_inputs import ISSUER_FIELDS, ISSUER_MAX_AGE, SESSION_FIELDS, get_session, issuer_values, save_session
 from .evidence_models import BottomFishingSessionInput
 
 SOURCE_KIND = "issuer-bulk"
 MAX_FEED_BYTES = 8_000_000
 MIN_PARITY_SESSIONS = 10
+PARITY_VERSION = 3
+PROVENANCE_VERSION = 1
 
 
 class SourceRow(BaseModel):
@@ -59,56 +62,76 @@ async def ingest(sessions, calendar, now):
         return
     snapshot = await asyncio.to_thread(load_file, filename)
     close = calendar.get(snapshot.session.isoformat())
-    if not close or datetime.fromisoformat(close) > now:
+    cutoff = official_close(datetime.fromisoformat(close)) if close else None
+    if not cutoff or not cutoff.tzinfo or cutoff.date() != snapshot.session or cutoff > now:
         raise ValueError("Bulk issuer snapshot needs a completed exchange session")
-    cutoff = datetime.fromisoformat(close)
+    earliest_statement = cutoff - ISSUER_MAX_AGE
     rows = {}
+    observed_at = {}
     for row in snapshot.rows:
-        if row.observed_at > now or row.observed_at.astimezone(now.tzinfo).date() > snapshot.session:
+        observed = row.observed_at.astimezone(cutoff.tzinfo)
+        if observed > now or observed.date() > snapshot.session:
             raise ValueError("Bulk issuer evidence is later than its declared session")
-        allowed = ISSUER_FIELDS | SESSION_FIELDS if row.observed_at >= cutoff else ISSUER_FIELDS
+        allowed = ISSUER_FIELDS if observed >= earliest_statement else frozenset()
+        if observed >= cutoff:
+            allowed |= SESSION_FIELDS
         rows[row.isin] = {k: v for k, v in row.values.items() if k in allowed}
-    payload = dict(source=snapshot.source, rows=rows)
+        observed_at[row.isin] = observed.isoformat()
+    payload = dict(source=snapshot.source, rows=rows, observed_at=observed_at,
+                   session_close=cutoff.isoformat(), provenance_version=PROVENANCE_VERSION)
     async with sessions.begin() as db:
         await save_session(db, snapshot.session, SOURCE_KIND, payload, now)
 
 
-async def read(sessions, day):
+async def read(sessions, day, *, revision=None):
     async with sessions() as db:
-        saved = await get_session(db, day, SOURCE_KIND)
-        return (saved.revision, saved.payload) if saved else (None, {})
+        saved = await get_session(db, day, SOURCE_KIND, revision=revision)
+    if saved and saved.payload.get("provenance_version") == PROVENANCE_VERSION:
+        return saved.revision, saved.payload
+    return None, {}
 
 
 def parity_key(query_hash):
     return "issuer-parity:" + query_hash[:10]
 
 
-async def ready(sessions, day, query_hash, source):
+async def ready(sessions, day, query_hash, source, *, calendar):
     if os.getenv("BOTTOM_FISHING_ISSUER_BULK_ACTIVE") != "1":
         return False
+    deadline = day.isoformat()
+    session_dates = sorted(
+        (session for session, close in calendar.items() if close and session < deadline), reverse=True,
+    )
+    required_dates = [date.fromisoformat(session) for session in session_dates[:MIN_PARITY_SESSIONS]]
+    if len(required_dates) != MIN_PARITY_SESSIONS:
+        return False
+
     row = BottomFishingSessionInput
+    latest = select(row.payload, func.row_number().over(
+        partition_by=row.session, order_by=(row.observed_at.desc(), row.revision),
+    ).label("rank")).where(row.kind == parity_key(query_hash), row.session.in_(required_dates)).subquery()
     async with sessions() as db:
-        history = await db.scalars(select(row).where(
-            row.kind == parity_key(query_hash), row.session < day,
-        ).order_by(row.session.desc(), row.observed_at.desc()).limit(4 * MIN_PARITY_SESSIONS))
-        recent = {}
-        for record in history:
-            recent.setdefault(record.session, record.payload)
-    comparisons = list(recent.values())[:MIN_PARITY_SESSIONS]
+        comparisons = (await db.scalars(select(latest.c.payload).where(latest.c.rank == 1))).all()
     return len(comparisons) == MIN_PARITY_SESSIONS and all(
-        item["source"] == source and item["query"] == query_hash and item["compared"] > 0
+        item["source"] == source and item["query"] == query_hash
+        and item.get("parity_version") == PARITY_VERSION
+        and item["compared"] > item.get("independent", 0)
         and item["different"] == item["unresolved"] == 0 for item in comparisons
     )
 
 
-def comparable(query_decision, candidate_decision, issuer_fields, current, candidate):
+def comparable(query_decision, candidate_decision, issuer_fields, current, candidate, *, independent_decision=None):
+    if independent_decision is False and query_decision is False and candidate_decision is False:
+        return "independent"
     if query_decision is None or candidate_decision is None or not issuer_fields <= current.keys() & candidate.keys():
         return "unknown"
     return "same" if query_decision == candidate_decision else "different"
 
 
 def shadow_summary(decisions, manifest_size, revision):
-    same = sum(item == "same" for item in decisions.values())
+    independent = sum(item == "independent" for item in decisions.values())
+    matching = independent + sum(item == "same" for item in decisions.values())
     different = sum(item == "different" for item in decisions.values())
-    return dict(source_revision=revision, compared=same + different, matching=same,
-                different=different, unresolved=manifest_size - same - different)
+    compared = matching + different
+    return dict(source_revision=revision, parity_version=PARITY_VERSION, compared=compared, matching=matching,
+                independent=independent, different=different, unresolved=manifest_size - compared)

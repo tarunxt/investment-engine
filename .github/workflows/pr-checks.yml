@@ -56,6 +56,11 @@ jobs:
           backend/tests/test_bottom_fishing_durable_close.py
           backend/tests/test_bottom_fishing_closing_edition.py
           backend/tests/test_bottom_fishing_coverage_resume.py
+          backend/tests/test_bottom_fishing_archive_corrections.py
+          backend/tests/test_bottom_fishing_archive_readiness.py
+          backend/tests/test_bottom_fishing_issuer_parity.py
+          backend/tests/test_bottom_fishing_preparation.py
+          backend/tests/test_bottom_fishing_service_level.py
           backend/tests/test_stage2_screener_library.py
           backend/tests/test_technical_incumbent_cache.py
           backend/tests/test_technical_legacy_shadow.py

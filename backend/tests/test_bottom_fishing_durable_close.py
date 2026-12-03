@@ -79,19 +79,34 @@ async def test_last_verified_receipt_never_enters_current_candidates(audit_db):
 
 
 @pytest.mark.anyio
-async def test_bulk_activation_requires_ten_matching_sessions(audit_db, monkeypatch):
+async def test_bulk_activation_requires_ten_consecutive_matching_sessions(audit_db, monkeypatch):
     source = "fixture-provider"
     query = "a" * 64
     monkeypatch.setenv("BOTTOM_FISHING_ISSUER_BULK_ACTIVE", "1")
+    preceding = [STAMP - timedelta(days=offset) for offset in range(1, 21)]
+    trading = [when for when in preceding if when.weekday() < 5][:11]
+    calendar = {when.date().isoformat(): when.isoformat() for when in [STAMP, *trading]}
+    missing = trading[4]
+    complete = dict(source=source, query=query, compared=50, different=0, unresolved=0,
+                    parity_version=issuer_bulk.PARITY_VERSION)
     async with audit_db.sessions.begin() as db:
-        for offset in range(1, 10):
-            when = STAMP - timedelta(days=offset)
+        for when in trading:
+            if when == missing:
+                continue
             await save_session(db, when.date(), issuer_bulk.parity_key(query),
-                               dict(source=source, query=query, compared=50, different=0, unresolved=0), when)
-    assert not await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, source)
-    when = STAMP - timedelta(days=10)
+                               complete, when)
+    assert not await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, source, calendar=calendar)
     async with audit_db.sessions.begin() as db:
-        await save_session(db, when.date(), issuer_bulk.parity_key(query),
-                           dict(source=source, query=query, compared=50, different=0, unresolved=0), when)
-    assert await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, source)
-    assert not await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, "another-source")
+        await save_session(db, missing.date(), issuer_bulk.parity_key(query), complete, missing)
+    assert await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, source, calendar=calendar)
+    assert not await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, "another-source", calendar=calendar)
+
+    async with audit_db.sessions.begin() as db:
+        await save_session(db, missing.date(), issuer_bulk.parity_key(query), {**complete, "independent": 50},
+                           missing + timedelta(minutes=5))
+    assert not await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, source, calendar=calendar)
+
+    async with audit_db.sessions.begin() as db:
+        await save_session(db, missing.date(), issuer_bulk.parity_key(query), {**complete, "parity_version": 2},
+                           missing + timedelta(minutes=10))
+    assert not await issuer_bulk.ready(audit_db.sessions, STAMP.date(), query, source, calendar=calendar)

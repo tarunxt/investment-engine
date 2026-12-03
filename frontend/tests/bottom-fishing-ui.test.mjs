@@ -32,6 +32,15 @@ const mocks = {
     if (location.search.includes("partial-scores")) {
       Object.assign(data.live.state,{screen_status:"completed",score_status:"partial",rows:state.rows});
     }
+    if (location.search.includes("corrected-close")) {
+      Object.assign(data.live.state.original_results,{
+        closing_edition:true, complete:false, unknown:1,
+        edition:{id:"2026-11-26-fixture",revision:2,ready:false,replaying:true,next_retry_at:"2026-11-26T17:10:00+05:30"},
+        query_coverage:{universe:3,matched:1,rejected:1,unresolved:1,accounted:3},
+        publication_service_level:{target_at:"2026-11-26T16:15:00+05:30",deadline_at:"2026-11-26T17:00:00+05:30",phase:"deadline_missed"},
+        last_verified:{market_as_of:cutoff,total:1,qualified:1}
+      });
+    }
     if (location.search.includes("failed-sync")) {
       data.manual={id:51,status:"failed",stage:"sync",finished_at:"2026-11-28T01:00:00Z",error:"Connect Kite and retry."};
       Object.assign(state,{status:"completed",error:"Previous review failed."});
@@ -88,6 +97,11 @@ try {
   page.on("pageerror",error=>console.error(error.message));
   const root="http://127.0.0.1:"+server.address().port;
   const tile = title => page.getByRole("article").filter({has:page.getByRole("heading",{name:new RegExp(title)})});
+  await page.goto(root+"/console/zerodha/bottom-fishing/screen?corrected-close");
+  await page.getByText(/Rechecking corrected exchange data/).waitFor();
+  await page.getByText("Closing verification overdue",{exact:true}).waitFor();
+  await page.getByText("3 of 3 listings accounted for · 1 unresolved",{exact:true}).waitFor();
+  await page.getByText(/Last verified 2026-11-26 .* Review only/).waitFor();
   async function assertTileError(title, expected, excluded) {
     const card = tile(title);
     await card.getByText("Error",{exact:true}).waitFor();
