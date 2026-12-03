@@ -6,6 +6,9 @@ import { AuthContext } from '@/hooks/useAuth';
 import { BottomFishingBoard } from '@/components/scorecards/BottomFishingBoard';
 import { UsBottomFishingBoard } from '@/components/scorecards/bottomFishing/UsBottomFishingStrategy';
 import { PortfolioWorkflowSlot, type WorkflowMarket } from './WorkflowSurfaceSlots';
+import { GptScreenerOutput } from './GptScreenerOutput';
+
+const othersHash = '#gpt-screener-output';
 
 function subscribe(onChange: () => void) {
   window.addEventListener('storage', onChange);
@@ -24,42 +27,47 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
   const userId = useContext(AuthContext)?.user?.id;
   const preferenceKey = userId ? `credx:broker-tab:${userId}:${market}` : null;
   const hash = useSyncExternalStore(subscribe, () => window.location.hash, () => '');
-  const rememberedWorkflow = useSyncExternalStore(subscribe, () => {
+  const rememberedTab = useSyncExternalStore(subscribe, () => {
     try {
-      return preferenceKey !== null && window.localStorage.getItem(preferenceKey) === 'rebalance';
+      return preferenceKey && window.localStorage.getItem(preferenceKey);
     } catch {
-      return false;
+      return null;
     }
-  }, () => false);
+  }, () => null);
   const workflowAnchor = hash === workflowHash || (market === 'zerodha' && ['#og-screeners', '#bfs-screeners'].includes(hash)) ||
     (market === 'indmoneyUs' && ['#us-screeners', '#us-bottom-fishing'].includes(hash));
-  const showWorkflow = hash ? workflowAnchor : rememberedWorkflow;
+  const showWorkflow = hash ? workflowAnchor : rememberedTab === 'rebalance';
+  const showOthers = hash ? hash === othersHash : rememberedTab === 'others';
 
   useEffect(() => {
     if (!hash || !preferenceKey) return;
     try {
-      window.localStorage.setItem(preferenceKey, workflowAnchor ? 'rebalance' : 'portfolio');
+      window.localStorage.setItem(preferenceKey, showWorkflow ? 'rebalance' : showOthers ? 'others' : 'portfolio');
     } catch {
       // Fragment navigation still works when browser storage is unavailable.
     }
-  }, [hash, preferenceKey, workflowAnchor]);
+  }, [hash, preferenceKey, showWorkflow, showOthers]);
   const tabs = [
     { label: 'Rebalance', href: workflowHash, current: showWorkflow },
-    { label: `My ${broker} Portfolio`, href: '#broker-portfolio', current: !showWorkflow },
+    { label: `My ${broker} Portfolio`, href: '#broker-portfolio', current: !showWorkflow && !showOthers },
+    { label: 'Others', href: othersHash, current: showOthers },
   ];
 
   return (
     <>
-      <nav aria-label={`${broker} views`} className="fixed inset-x-0 top-0 z-[9] flex h-14 items-stretch border-b border-gray-200 bg-background pl-16 pr-4 lg:left-[var(--console-sidebar-width)] lg:px-6">
+      <nav aria-label={`${broker} views`} className="fixed inset-x-0 top-0 z-[9] flex h-14 items-stretch overflow-x-auto border-b border-gray-200 bg-background pl-16 pr-4 lg:left-[var(--console-sidebar-width)] lg:px-6">
         {tabs.map(({ label, href, current }) => (
           <a key={href} href={href} aria-current={current ? 'page' : undefined}
-            className={`inline-flex items-center border-b-[3px] px-3 py-3 text-sm font-medium focus-visible:outline-offset-2 ${current ? 'border-emerald-600 text-gray-950' : 'border-transparent text-gray-600 hover:text-gray-950'}`}>
+            className={`inline-flex items-center border-b-[3px] px-3 py-3 text-sm font-medium whitespace-nowrap focus-visible:outline-offset-2 ${current ? 'border-emerald-600 text-gray-950' : 'border-transparent text-gray-600 hover:text-gray-950'}`}>
             {label}
           </a>
         ))}
       </nav>
       <div aria-hidden="true" className="h-12" />
-      <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow}>{children}</div>
+      <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers}>{children}</div>
+      <div id={othersHash.slice(1)} className="scroll-mt-16" hidden={!showOthers}>
+        {showOthers && <GptScreenerOutput key={userId} />}
+      </div>
       <div hidden={!showWorkflow}>
         <PortfolioWorkflowSlot market={market} />
         {portfolioStrategies[market === "zerodha" ? "india" : "us"].includes("bfs") && showWorkflow &&
