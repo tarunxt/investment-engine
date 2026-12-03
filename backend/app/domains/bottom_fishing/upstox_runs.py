@@ -1,4 +1,4 @@
-"""Account-owned on-demand screener receipts and bounded delivery to Celery."""
+"""Account-owned screener receipts and bounded market-data work."""
 
 import asyncio
 import json
@@ -16,7 +16,7 @@ from . import private_india, store
 
 JOB = "bottom_fishing.upstox_run.v1"
 ACTIVE = {"queued", "running"}
-PUBLISH_LEASE = 45
+CLAIM_LEASE = 45
 RUN_TIMEOUT = 220
 MAX_DISPATCHES = 3
 log = logging.getLogger(__name__)
@@ -69,8 +69,6 @@ async def enqueue(db, owner):
 
 
 async def dispatch(sessions, owner, run_id):
-    from .tasks import run_upstox_screen
-
     async with sessions() as db:
         row = await locked(db, owner, run_id)
         if row is None:
@@ -86,15 +84,11 @@ async def dispatch(sessions, owner, run_id):
             await db.commit()
             return
         lease = uuid4().hex
-        data.update(status="queued", lease=lease, lease_until=current + PUBLISH_LEASE, dispatches=count + 1)
+        data.update(status="queued", lease=lease, lease_until=current + CLAIM_LEASE, dispatches=count + 1)
         save(row, data)
         await db.commit()
 
-    try:
-        await asyncio.to_thread(run_upstox_screen.apply_async, (owner, run_id, lease),
-                                expires=PUBLISH_LEASE, retry=False)
-    except Exception:
-        log.exception("Upstox scan delivery deferred for run %s", run_id)
+    await execute(sessions, owner, run_id, lease)
 
 
 async def execute(sessions, owner, run_id, lease):
@@ -142,13 +136,13 @@ async def execute(sessions, owner, run_id, lease):
 
 
 async def serve(sessions, wake):
-    """Deliver persisted jobs even if the requesting browser or API worker closes."""
+    """Resume persisted scans in the service that owns the Upstox connection."""
     while True:
         wake.clear()
         try:
             async with sessions() as db:
                 owner = await db.scalar(select(User.id).where(User.email == OWNER_EMAIL, User.is_active.is_(True)))
-                row = await latest(db, owner) if owner is not None else None
+                row = await latest(db, owner) if owner is not None and private_india.configured_for(owner) else None
                 run_id = row.id if row is not None and json.loads(row.details)["status"] in ACTIVE else None
             if run_id is not None:
                 await dispatch(sessions, owner, run_id)
