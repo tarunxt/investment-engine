@@ -1,0 +1,146 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState, type ReactNode } from "react";
+import { scorecardButton, scorecardPanel, scorecardTab, Table } from "@/components/scorecards/ScorecardPresentation";
+import { ClosingProgress } from "@/components/scorecards/bottomFishing/ClosingProgress";
+import { date } from "@/components/scorecards/bottomFishing/model";
+import { bulkScreenerHref, bulkScreenerName, type Strategy } from "@/lib/screenerLibrary";
+import { ScreenMetrics } from "./ScreenMetrics";
+import {
+  bulkBusy, bulkEndpoint, bulkMatchCount, bulkStatusLabel, useBulkScreener,
+  type BulkClient, type BulkHistoryItem, type BulkMarket,
+} from "./useBulkScreener";
+
+const tabs = [[undefined, "Results"], ["inputs", "Inputs"], ["history", "History"]] as const;
+type HistoryPage = { items: BulkHistoryItem[]; next_before?: number | null };
+
+export function BulkScreenerStage({ client, market, strategy, view, record, sequence, back, boardName, assignment,
+  problem, notice }: {
+  client: BulkClient; market: BulkMarket; strategy: Strategy; view?: string; record?: number; sequence?: number;
+  back: string; boardName: string; assignment?: (canAssign: boolean) => ReactNode; problem: string; notice: string;
+}) {
+  const tab = view === "inputs" || view === "history" ? view : undefined;
+  const selected = record != null ? { record } : { sequence };
+  return <main className="mx-auto min-w-0 max-w-5xl space-y-5 p-4 text-slate-900 sm:p-7">
+    <Link href={back} className="text-sm font-medium text-indigo-700 hover:underline">Back to {boardName} · Stage 2</Link>
+    <header>
+      <h1 className="text-3xl font-semibold tracking-tight">{bulkScreenerName}</h1>
+      <p className="mt-1 text-sm text-slate-600">{market === "india" ? "India · NSE and BSE" : "US · INDmoney"} · Bulk-data screener</p>
+    </header>
+    <nav className="flex flex-wrap gap-2 border-b pb-3" aria-label="Screener 2">
+      {tabs.map(([key, label]) => <Link key={label} className={scorecardTab(tab === key)}
+        href={bulkScreenerHref(market, strategy, key === "history" ? { view: key } : { ...selected, view: key })}
+        aria-current={tab === key ? "page" : undefined}>{label}</Link>)}
+    </nav>
+    {problem && <p role="alert" className="text-sm text-rose-900">{problem}</p>}
+    {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
+    {tab === "history" ? <BulkHistory client={client} market={market} strategy={strategy}/>
+      : <BulkDetails client={client} market={market} strategy={strategy} view={tab}
+        record={record} sequence={sequence} assignment={assignment}/>}
+  </main>;
+}
+
+function BulkDetails({ client, market, strategy, view, record, sequence, assignment }: {
+  client: BulkClient; market: BulkMarket; strategy: Strategy; view?: "inputs"; record?: number; sequence?: number;
+  assignment?: (canAssign: boolean) => ReactNode;
+}) {
+  const { result, error, launching, refresh, run } = useBulkScreener(client, market, { record, sequence });
+  const [requested, setRequested] = useState<string>();
+  const saved = record != null || sequence != null;
+  const requestKey = result?.market_as_of;
+  const verifiedMatches = bulkMatchCount(result);
+  const isVerified = verifiedMatches !== undefined;
+  const rows = isVerified ? result?.report?.rows ?? [] : [];
+  const currency = market === "india" ? "₹" : "$";
+
+  return <section className={scorecardPanel + " space-y-4"}>
+    <div className="flex flex-wrap items-center gap-3">
+      <h2 className="text-lg font-semibold">{view === "inputs" ? "Screening inputs"
+        : record != null ? `Saved screen #${record}` : sequence != null ? `OG Strategy #${sequence}` : "Closing results"}</h2>
+      {result && <span role="status" className={"rounded-full px-3 py-1 text-xs font-semibold "
+        + (isVerified ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-950")}>
+        {bulkStatusLabel(result.status)}</span>}
+    </div>
+    {error && <p role="alert" className="break-words text-sm text-rose-900">{error} <button
+      type="button" className="underline" onClick={refresh}>Retry</button></p>}
+    {!error && !result && <p role="status" className="text-sm text-slate-600">Loading bulk screener status…</p>}
+    {result?.error && <p className="break-words text-sm text-amber-950">{result.error}</p>}
+    {view === "inputs" ? <>
+      <p className="text-sm text-slate-700">{market === "india"
+        ? "Uses validated NSE and BSE closing prices, corporate actions and timely issuer observations."
+        : "Uses 21 verified sessions of raw and adjusted closing prices for the frozen top 100 eligible US listings."}</p>
+      {(result?.inputs?.source ?? result?.report?.source) && <p className="text-sm">
+        Source · {result?.inputs?.source ?? result?.report?.source}</p>}
+      {result?.inputs?.rule_version && <p className="text-sm">Rule version · {result.inputs.rule_version}</p>}
+      {result?.inputs?.query && <div><h3 className="font-semibold">Screening query</h3>
+        <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-3 text-sm">{result.inputs.query}</pre>
+      </div>}
+      {result?.inputs?.latest_results && <p className="text-sm">Requires results for the latest completed quarter.</p>}
+      {result?.inputs?.discovery && <p className="whitespace-pre-wrap break-words text-sm">{result.inputs.discovery}</p>}
+    </> : <>
+      {!saved && <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className={scorecardButton} onClick={() => void run()}
+          disabled={!result?.can_run || launching || bulkBusy(result.status)}>{launching ? "Starting Screener 2…" : "Run Screener 2"}</button>
+        {market === "india" && result?.enabled && !result.can_run && requestKey && (requested === requestKey
+          ? <span role="status" className="text-sm text-slate-700">Evaluation requested for this session.</span>
+          : <button type="button" className={scorecardButton} disabled={launching || bulkBusy(result.status)} onClick={async () => {
+            if (await run(true)) setRequested(requestKey);
+          }}>Request evaluation</button>)}
+        {assignment?.(result?.enabled === true && result.can_run === true)}
+        {result?.id != null && <Link className={scorecardButton} href={bulkScreenerHref(market, strategy, { record: result.id })}>
+          View receipt #{result.id}</Link>}
+      </div>}
+      {result?.market_as_of && <dl className="max-w-sm space-y-1 text-sm">
+        <ScreenMetrics marketAt={result.market_as_of} runAt={result.finished_at} count={verifiedMatches}/>
+      </dl>}
+      {result?.report && <ClosingProgress report={result.report}/>}
+      {isVerified && <Table columns={["Listing", "Company", `Close (${currency})`, ...(market === "india" ? ["Discovery"] : [])]}
+        empty="This verified edition has no matches."
+        rows={rows.map(row => ({ key: `${row.exchange}:${row.symbol}`, cells: [
+          `${row.exchange}:${row.symbol}`, row.name, row.close == null ? "—" : row.close.toFixed(2),
+          ...(market === "india" ? [row.qualified === true ? "Qualified" : row.qualified === false ? "Rejected" : "—"] : []),
+        ] }))}/>}
+    </>}
+  </section>;
+}
+
+function BulkHistory({ client, market, strategy }: { client: BulkClient; market: BulkMarket; strategy: Strategy }) {
+  const [cursors, setCursors] = useState<number[]>([]);
+  const [revision, setRevision] = useState(0);
+  const before = cursors.at(-1);
+  const endpoint = bulkEndpoint(market, "history") + (before == null ? "" : `?before=${before}`);
+  const [saved, setSaved] = useState<{ endpoint: string; page?: HistoryPage; error?: string }>();
+  const current = saved?.endpoint === endpoint ? saved : undefined;
+  const next = current?.page?.next_before;
+  useEffect(() => {
+    let active = true;
+    client.get<HistoryPage>(endpoint).then(page => {
+      if (active) setSaved({ endpoint, page });
+    }).catch(reason => {
+      if (active) setSaved({ endpoint, error: String(reason) });
+    });
+    return () => { active = false; };
+  }, [client, endpoint, revision]);
+
+  return <section className={scorecardPanel + " space-y-4"}>
+    <h2 className="text-lg font-semibold">Screen receipts</h2>
+    {current?.error && <p role="alert" className="text-sm text-rose-900">{current.error} <button
+      type="button" className="underline" onClick={() => setRevision(value => value + 1)}>Retry</button></p>}
+    {!current && <p role="status" className="text-sm text-slate-600">Loading screen history…</p>}
+    {current?.page && <>
+      <Table columns={["Receipt", "Source", "Market data (IST)", "Status", "Matches", "Unresolved"]}
+        empty="No Screener 2 receipts saved yet."
+        rows={current.page.items.map(item => ({ key: item.id, cells: [
+          <Link key="receipt" className="text-indigo-800 underline" href={bulkScreenerHref(market, strategy, { record: item.id })}>#{item.id}</Link>,
+          item.sequence == null ? "Standalone" : `OG Strategy #${item.sequence}`, date(item.market_as_of),
+          bulkStatusLabel(item.status), item.status === "completed" ? item.total ?? "—" : "—", item.unknown ?? "—",
+        ] }))}/>
+      <div className="flex gap-2">
+        {before != null && <button type="button" className={scorecardButton} onClick={() => setCursors(values => values.slice(0, -1))}>Newer</button>}
+        {next != null && <button type="button" className={scorecardButton}
+          onClick={() => setCursors(values => [...values, next])}>Older</button>}
+      </div>
+    </>}
+  </section>;
+}

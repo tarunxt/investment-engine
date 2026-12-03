@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "@/hooks/useAuth";
+import { BulkScreenerTile } from "@/components/screeners/BulkScreenerTile";
 import { type CardResult, SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
 import { URLs } from "@/lib/urls";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
@@ -123,6 +124,7 @@ function Board({owner}: {owner: WorkflowOwner}) {
           : value?.closing && <ClosingProgress report={value.closing.report} compact/>}
       </Link>)}
     </div>
+    <BulkScreenerTile client={client} market="us" strategy="bfs"/>
   </section>;
 }
 

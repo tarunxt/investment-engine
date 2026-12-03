@@ -170,7 +170,7 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
         if "score_details" in scored:
             sources = {s.split(":", 1)[0] for s in stock.get("screener_runs", [])}
             is_us = manifest.get("market") == "us"
-            reversal_entry = (action == "Buy New" and sources == {"bottom"} and not stock.get("sources")
+            reversal_entry = (action == "Buy New" and bool(sources) and sources <= {"bottom", "bottom-bulk"} and not stock.get("sources")
                               and (not is_us or "bottom" in tables))
             qualified = "Confirmed breakout" if is_us and attempts.get("bottom", {}).get("bottom_version") != 2 else "Qualified"
             bottom = tables.get("bottom", {}).get(key, {})

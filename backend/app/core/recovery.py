@@ -226,6 +226,10 @@ def recovery_http_allowed(method, path):
         if re.fullmatch(r"/runs/scorecards/indmoney_us/screeners(?:/bottom/run|/workflow/[1-9][0-9]*)?", path):
             # Account-owned screener settings and public market-data analysis.
             return True
+        if path in {"/runs/scorecards/india/screeners/bottom-bulk/run",
+                    "/runs/scorecards/indmoney_us/screeners/bottom-bulk/run"}:
+            # Save an account-owned analysis receipt from an existing verified edition.
+            return True
         if path in {"/runs/scorecards/india/board", "/runs/scorecards/india/board/refresh", "/runs/scorecards/india/board/profiles"} or re.fullmatch(r"/runs/scorecards/india/revisions/[1-9][0-9]*/custom/bottom/start", path):
             return True
         # These authenticated routes save scorecard settings and analysis results only.

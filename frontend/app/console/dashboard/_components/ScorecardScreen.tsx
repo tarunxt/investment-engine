@@ -36,6 +36,7 @@ import {
 } from "@/lib/scorecardNavigation";
 import { formatRebalanceCost } from "@/lib/rebalanceCost";
 import { historicalStageInfo } from "@/lib/portfolioStageHistory";
+import { bulkScreenerId, bulkScreenerName } from "@/lib/screenerLibrary";
 import { URLs } from "@/lib/urls";
 import type { apiService } from "@/services/api";
 import type {
@@ -458,7 +459,7 @@ function Evidence({
                 Snapshot #{manifest.snapshot_id} · {formatApiTimestamp(manifest.snapshot_at)} · Swing jobs{" "}
                 {manifest.swing_job_ids.map((id) => "#" + id).join(", ") || "—"}
               </p>
-              {manifest.screener_inputs?.[card] && <p className="mb-3 text-sm">Frozen screener runs · {Object.entries(manifest.screener_inputs[card]).map(([key,ids])=>(key==="swing"?"Swing Scan":key==="bottom"?"Bottom Fishing Screen":key)+" "+(ids.map(id=>"#"+id).join(", ")||"(none)")).join(" · ")}</p>}
+              {manifest.screener_inputs?.[card] && <p className="mb-3 text-sm">Frozen screener runs · {Object.entries(manifest.screener_inputs[card]).map(([key,ids])=>(key==="swing"?"Swing Scan":key==="bottom"?"Bottom Fishing Screen":key===bulkScreenerId?bulkScreenerName:key)+" "+(ids.map(id=>"#"+id).join(", ")||"(none)")).join(" · ")}</p>}
               <Table
                 columns={["Listing", "Company", "Source", "Held units"]}
                 rows={manifest.stocks.map((s) => ({

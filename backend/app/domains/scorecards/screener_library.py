@@ -14,13 +14,16 @@ router = APIRouter(prefix="/runs/scorecards/india/screeners", tags=["equity-scre
 us_router = APIRouter(prefix="/runs/scorecards/indmoney_us/screeners", tags=["equity-screeners"])
 ACTION = "india.screener_library.v1"
 US_ACTION = "indmoney_us.screener_library.v1"
+BULK_SCREENER = "bottom-bulk"
+BULK_NAME = "Bottom Fishing Screener 2"
 BUILTINS = [
     dict(id="swing", name="Swing Scan", summary="Find Indian swing-trade contenders using the configured research models and prompts."),
     dict(id="bottom", name="Bottom Fishing Screen", summary="Screen NSE and BSE equities with your saved query and inspect the bottom-fishing discovery filters."),
+    dict(id=BULK_SCREENER, name=BULK_NAME, summary="Screen NSE and BSE equities using approved bulk closing evidence."),
 ]
 Strategy = Literal["og", "bfs"]
 CustomId = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
-ScreenerId = Literal["swing", "bottom"] | CustomId
+ScreenerId = Literal["swing", "bottom", "bottom-bulk"] | CustomId
 
 
 class Definition(BaseModel):
@@ -55,7 +58,7 @@ class AddUsScreener(BaseModel):
     model_config = ConfigDict(extra="forbid")
     strategy: Literal["og"]
     version: int = Field(ge=0)
-    existing: Literal["swing", "bottom"]
+    existing: Literal["swing", "bottom", "bottom-bulk"]
 
 
 async def read_us_library(db, owner):
@@ -68,6 +71,7 @@ def present_us(version, data):
     screeners = [
         dict(id="swing", name="Swing Scan", summary="Find US swing-trade contenders with the configured research models and prompts."),
         dict(id="bottom", name="Bottom Fishing Screener", summary=SUMMARY, methodology=METHOD),
+        dict(id=BULK_SCREENER, name=BULK_NAME, summary="Screen eligible US equities using approved bulk closing evidence."),
     ]
     return dict(version=version, assigned=data["assigned"], screeners=screeners, fields=[])
 

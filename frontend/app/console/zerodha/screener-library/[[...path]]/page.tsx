@@ -1,12 +1,14 @@
 import { notFound } from "next/navigation";
 import { ScreenerLibrary } from "@/components/screeners/ScreenerLibrary";
+import { screenerRecordId } from "@/lib/screenerLibrary";
 
 export default async function Page({ params, searchParams }: {
   params: Promise<{ path?: string[] }>;
-  searchParams: Promise<{ strategy?: string }>;
+  searchParams: Promise<{ strategy?: string; sequence?: string | string[]; record?: string | string[]; view?: string | string[] }>;
 }) {
-  const [{ path = [] }, { strategy = "og" }] = await Promise.all([params, searchParams]);
+  const [{ path = [] }, { strategy = "og", sequence, record, view }] = await Promise.all([params, searchParams]);
   if (strategy !== "og" && strategy !== "bfs") notFound();
-  if (path.length > 1 || (path[0] && !/^(create|swing|bottom|custom-[a-f0-9]{32})$/.test(path[0]))) notFound();
-  return <ScreenerLibrary screen={path[0] ?? "explore"} strategy={strategy}/>;
+  if (path.length > 1 || (path[0] && !/^(create|swing|bottom|bottom-bulk|custom-[a-f0-9]{32})$/.test(path[0]))) notFound();
+  return <ScreenerLibrary screen={path[0] ?? "explore"} strategy={strategy}
+    sequence={screenerRecordId(sequence)} record={screenerRecordId(record)} view={typeof view === "string" ? view : undefined}/>;
 }

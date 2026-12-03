@@ -1,0 +1,43 @@
+"use client";
+
+import { ClosingProgress } from "@/components/scorecards/bottomFishing/ClosingProgress";
+import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
+import { bulkScreenerHref, bulkScreenerId, bulkScreenerName, type Strategy, type WorkflowScreens } from "@/lib/screenerLibrary";
+import { ScreenMetrics } from "./ScreenMetrics";
+import { bulkBusy, bulkMatchCount, bulkStatusLabel, useBulkScreener, type BulkClient, type BulkMarket } from "./useBulkScreener";
+
+export function BulkScreenerTile({ market, strategy, client, assigned, sequence, workflow }: {
+  market: BulkMarket; strategy: Strategy; client: BulkClient; assigned?: boolean;
+  sequence?: number; workflow?: WorkflowScreens[string];
+}) {
+  const { result, error, launching, refresh, run } = useBulkScreener(client, market);
+  const selection = workflow && sequence != null ? { sequence } : {};
+  const link = bulkScreenerHref(market, strategy, selection);
+  const report = workflow ?? result?.report;
+  const canRun = result?.can_run === true && !bulkBusy(result.status) && !launching;
+  const status = workflow?.status ?? result?.status;
+  const message = workflow ? workflow.error : result?.error;
+  const metrics = workflow ? { marketAt: workflow.market_as_of, runAt: workflow.last_run_at,
+    count: workflow.status === "completed" ? workflow.count : undefined }
+    : { marketAt: result?.market_as_of, runAt: result?.finished_at, count: bulkMatchCount(result) };
+  return <article className="mt-2 min-w-0 rounded-lg border border-indigo-200 bg-white p-3">
+    <WorkflowTileHeader tileId={strategy === "og" && assigned ? "screen/" + bulkScreenerId : undefined}
+      title={bulkScreenerName} openStage={{ href: link }} actions={[
+        { label: "Inputs", href: bulkScreenerHref(market, strategy, { ...selection, view: "inputs" }) },
+        { label: "Results", href: link },
+        { label: "History", href: bulkScreenerHref(market, strategy, { view: "history" }) },
+      ]}/>
+    <p className="mt-1 break-words text-xs text-slate-700">
+      Bulk-data screener · {status ? bulkStatusLabel(status) : error ? "Status unavailable" : "Loading status…"}
+    </p>
+    {metrics.marketAt && <dl className="mt-2 text-xs"><ScreenMetrics {...metrics}/></dl>}
+    {report && <ClosingProgress report={report} compact/>}
+    {message && <p className="mt-1 break-words text-xs text-amber-900">{message}</p>}
+    {error && <p role="alert" className="mt-1 text-xs text-rose-900">Couldn’t refresh the bulk screener. <button
+      type="button" onClick={refresh} className="underline">Retry</button></p>}
+    <button type="button" disabled={!canRun} onClick={() => void run()}
+      className="mt-2 min-h-9 rounded-md border border-indigo-200 bg-white px-3 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50">
+      {launching ? "Starting Screener 2…" : "Run Screener 2"}
+    </button>
+  </article>;
+}

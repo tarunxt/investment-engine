@@ -10,12 +10,26 @@ const mocks = {
   "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)});',
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
   "@/services/api": `const key="custom-"+"a".repeat(32);
+    const bulkCard={id:"bottom-bulk",name:"Bottom Fishing Screener 2",summary:"Verified bulk closing data"};
     const initial={version:0, fields:["Current price"], assigned:{og:["swing"],bfs:["bottom"]},
-      screeners:[{id:"swing",name:"Swing Scan",summary:"Research"},{id:"bottom",name:"Bottom Fishing Screen",summary:"Query"}]};
+      screeners:[{id:"swing",name:"Swing Scan",summary:"Research"},{id:"bottom",name:"Bottom Fishing Screen",summary:"Query"},bulkCard]};
     const initialUs={version:0, fields:[], assigned:{og:["swing"],bfs:[]},
-      screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"}]};
+      screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"},bulkCard]};
     const market=path=>path.includes("/indmoney_us/")?"us":"india";
     const read=path=>JSON.parse(sessionStorage[market(path)+"board"]||JSON.stringify(market(path)==="us"?initialUs:initial));
+    function bulkResult(path) {
+      const country=market(path);
+      if (sessionStorage[country+"bulkPending"] && !sessionStorage[country+"bulkReady"]) {
+        return {status:"awaiting_data",enabled:true,can_run:false,market_as_of:"2026-12-02T10:00:00Z",error:"Bulk evidence pending for this query."};
+      }
+      if (!sessionStorage[country+"bulkReady"]) return {status:"awaiting_data",enabled:false,can_run:false,error:"Bulk data qualification pending."};
+      const exchange=country==="us"?"NASDAQ":"NSE";
+      return {status:"completed",enabled:true,can_run:true,id:sessionStorage[country+"bulkRun"]?61:undefined,
+        market_as_of:"2026-12-02T21:00:00Z",inputs:{rule_version:"bulk-v1",query:country==="india"?"Current price > 100":undefined},
+        report:{edition:{id:country+"-2026-12-02",revision:1,ready:true},total:1,
+          query_coverage:{universe:100,accounted:100,unresolved:0},
+          rows:[{exchange,symbol:"BULKTEST",name:"Bulk Test Company",close:110,qualified:true}]}};
+    }
     const usReport={status:"completed",report:{total:1,unknown:0,universe_size:100,
       rows:[{symbol:"USONE",exchange:"NASDAQ",name:"US Company",close:20,drawdown_percent:18.1}]}};
     usReport.report.assessments=[{...usReport.report.rows[0],outcome:"matched",price_source:"Nasdaq",
@@ -27,12 +41,18 @@ const mocks = {
         automatic:!(id in prefs),selected:prefs[id]??[15],latest:[15],pinned_older:[],
         runs:[15,14,13,12,11].map(n=>({id:n,at:"2026-11-26T10:00:00Z",status:"completed",count:2}))}))};
     }
-    export const apiService={get:async path=>path.includes("/bottom/history")?{items:[
+    export const apiService={get:async path=>path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"bulkRun"]?
+      [{id:61,status:"completed",total:1,unknown:0,market_as_of:"2026-12-02T21:00:00Z"}]:[]}:
+      path.includes("/bottom-bulk/result")?bulkResult(path):path.includes("/bottom/history")?{items:[
       {id:123,sequence:42,finished_at:"2026-11-30T21:30:00Z",status:"completed",total:1,unknown:0},
       {id:110,sequence:null,finished_at:"2026-11-29T21:30:00Z",status:"partial",total:1,unknown:1}]}:
       path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
+        if(path.includes("/bottom-bulk/run")) {
+          if (bulkResult(path).can_run) sessionStorage[market(path)+"bulkRun"]="1";
+          return bulkResult(path);
+        }
         if(path.endsWith("/run")) {sessionStorage[market(path)+"result"]=JSON.stringify(market(path)==="us"?usReport:{status:"partial",report:{total:1,unknown:2,universe_size:10,rows:[{symbol:"ONE",exchange:"NSE",name:"One Company"}]}});return {status:"queued"};}
         const board=read(path);if(body.version!==board.version)throw Error("stale update");
         if(body.definition)board.screeners.push({id:key,...body.definition});
@@ -46,6 +66,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {ScreenerLane} from "@/components/screeners/ScreenerLane";
  import {WorkflowStageLedger} from "@/components/shared/WorkflowStageLedger";
  import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
+ import {UsBottomFishingBoard} from "@/components/scorecards/bottomFishing/UsBottomFishingStrategy";
  import {useState} from "react";
  function RunBoard({us=false}) {
    const [sync,setSync]=useState(!us);
@@ -63,7 +84,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  const query=new URLSearchParams(location.search);
  const strategy=query.get("strategy")||"og";
  if(market==="us")window.screenStatus="completed";
- createRoot(document.querySelector("main")).render(location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.startsWith(route)
+ createRoot(document.querySelector("main")).render(location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
  `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
@@ -112,7 +133,7 @@ try {
   assert.deepEqual(await lane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
   const swingTile=lane.getByRole("region",{name:"AI based Screeners"}).getByRole("article").filter({hasText:"Swing Scan"});
   const rules=lane.getByRole("region",{name:"Rule based Screeners"});
-  const bottom=rules.getByRole("article").filter({hasText:"Bottom Fishing Screen"});
+  const bottom=rules.getByRole("article").filter({has:page.getByRole("button",{name:"Bottom Fishing Screen actions",exact:true})});
   const custom=rules.getByRole("article").filter({hasText:"Liquid stocks"});
   assert.equal(await rules.getByRole("button",{name:"Merge contenders actions"}).count(),0);
   await lane.getByRole("button",{name:"Merge contenders actions"}).waitFor();
@@ -155,7 +176,7 @@ try {
   assert.equal(await group.getByRole("checkbox",{name:/Run #14/}).isChecked(),false);
   assert.equal(await group.getByRole("checkbox",{name:/Run #15/}).isChecked(),true);
   await page.goto(origin+"/console/indmoney-us/screener-library");
-  const usScreener=page.getByRole("article").filter({hasText:"Bottom Fishing Screener"});
+  const usScreener=page.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Screener",exact:true})});
   await usScreener.getByRole("button",{name:"Add Screener"}).click();
   await usScreener.getByText("Added to IndMoney US").waitFor();
   await usScreener.getByRole("link",{name:"Bottom Fishing Screener"}).click();
@@ -170,7 +191,9 @@ try {
   const usRules=usLane.getByRole("region",{name:"Rule based Screeners"});
   await usRules.getByText("completed · 4 matches").waitFor();
   await usRules.getByRole("button",{name:"Strategy Risk & Horizon",exact:true}).waitFor();
-  await usRules.getByRole("link",{name:"Bottom Fishing Screener"}).click();
+  await usRules.getByRole("article").filter({
+    has:page.getByRole("button",{name:"Bottom Fishing Screener actions",exact:true}),
+  }).getByRole("link",{name:/Bottom Fishing Screener/}).click();
   assert.match(page.url(),/bottom\?sequence=42$/);
   await page.getByRole("cell",{name:"US Company"}).waitFor();
   assert.equal(await page.getByRole("button",{name:"Run screener"}).count(),0);
@@ -187,6 +210,40 @@ try {
   await page.getByRole("link",{name:/#110$/}).click();
   await page.getByText("Saved run #110",{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"Run screener"}).count(),0);
+  for (const {country, board, exchange, legacy} of [
+    {country:"india",board:"/console/zerodha",exchange:"NSE",legacy:"Bottom Fishing Screen"},
+    {country:"us",board:"/console/indmoney-us/test-standalone",exchange:"NASDAQ",legacy:"Bottom Fishing Screener"},
+  ]) {
+    await page.goto(origin + board);
+    const lane = country === "india" ? page.getByRole("region",{name:"OG"}) : page.getByRole("region",{name:"Bottom Fishing Strategy"});
+    await lane.getByRole("heading",{name:legacy,exact:true}).waitFor();
+    const bulk = lane.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Screener 2",exact:true})});
+    await bulk.getByText(/Awaiting verified data/).waitFor();
+    assert.equal(await bulk.getByRole("button",{name:"Run Screener 2"}).isDisabled(),true);
+    await bulk.getByRole("link",{name:"Bottom Fishing Screener 2",exact:true}).click();
+    await page.getByRole("heading",{name:"Bottom Fishing Screener 2",exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Run Screener 2"}).isDisabled(),true);
+    assert.equal(await page.getByText("This verified edition has no matches.").count(),0);
+    if (country === "india") {
+      await page.evaluate(()=>{sessionStorage.indiabulkPending="1";});
+      await page.reload();
+      await page.getByRole("button",{name:"Request evaluation"}).click();
+      await page.getByText("Evaluation requested for this session.").waitFor();
+      assert.equal(await page.getByRole("link",{name:"View receipt #61"}).count(),0);
+    }
+    await page.evaluate(country=>{sessionStorage[country+"bulkReady"]="1";},country);
+    await page.reload();
+    await page.getByRole("cell",{name:exchange+":BULKTEST"}).waitFor();
+    await page.getByRole("button",{name:"Run Screener 2"}).click();
+    await page.getByRole("link",{name:"View receipt #61"}).waitFor();
+    await page.getByRole("link",{name:"Inputs",exact:true}).click();
+    await page.getByText("Rule version · bulk-v1").waitFor();
+    await page.getByRole("link",{name:"History",exact:true}).click();
+    await page.getByRole("link",{name:"#61",exact:true}).click();
+    await page.getByRole("heading",{name:"Saved screen #61",exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Run Screener 2"}).count(),0);
+  }
+  console.log("PASS separate India and US bulk tiles, readiness, runs, inputs and immutable history receipts.");
   console.log("PASS IndMoney US assignment, standalone run, and saved workflow results.");
   console.log("PASS independent per-card choices across five screener runs and reload.");
   console.log("PASS both board entry points, built-ins, cross-assignment, custom creation, results and reload.");

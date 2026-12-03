@@ -3,6 +3,7 @@ from app.domains.bottom_fishing.actionables import screen_review_only
 
 from . import board
 from .screener_inputs import selections, swing_runs
+from .screener_library import BULK_SCREENER
 from .universe import publish_manifest
 
 
@@ -42,7 +43,7 @@ async def publish_with_screeners(db, owner, workflow, body):
     for screener, runs in outputs.items():
         for run_id, output in runs.items():
             key = f"{screener}:{run_id}"
-            refs[key] = {"jobs": output["jobs"]}
+            refs[key] = {name: value for name, value in output.items() if name != "rows"}
             for row in output["rows"]:
                 symbol = row["exchange"] + ":" + row["symbol"]
                 symbol = manifest.get("listing_aliases", {}).get(symbol, symbol)
@@ -51,6 +52,12 @@ async def publish_with_screeners(db, owner, workflow, body):
                         name=row["name"], origin="contender", units=0, settled=0, average_cost=None, price=None,
                         value=0, weight=0, sector=None, sources=[], currency="INR", position_status="absent")
                 stock = stocks[symbol]
+                if row.get("isin"):
+                    if stock.get("isin") and stock["isin"] != row["isin"]:
+                        manifest["unresolved"].append({"exchange": row["exchange"], "symbol": row["symbol"],
+                            "origin": "contender", "screener_run": key, "reason": "Conflicting listing ISIN"})
+                        continue
+                    stock["isin"] = row["isin"]
                 if stock["origin"] == "holding":
                     stock["origin"] = "both"
                 sources = stock.setdefault("screener_runs", [])
@@ -72,38 +79,47 @@ async def publish_us_with_screeners(db, owner, workflow, body):
     from fastapi import HTTPException
     from sqlalchemy import select
     from app.domains.auth.models import ActivityLog
-    from .screener_runs import FINISHED, PENDING, RUNNING
+    from .screener_runs import WORKFLOW_ACTIONS, bulk_candidates_ready
     from .workflow_screeners import BATCH
 
     records = await db.scalars(select(ActivityLog).where(
         ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id,
-        ActivityLog.action.in_((BATCH, PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id))
+        ActivityLog.action.in_((BATCH, *WORKFLOW_ACTIONS))).order_by(ActivityLog.id))
     batch = None
-    result = None
+    results = {}
     for record in records:
         if record.action == BATCH:
             batch = json.loads(record.details)["screen_ids"]
-        elif record.resource_type == "bottom":
-            result = (record.id, json.loads(record.details))
+        elif record.resource_type in ("bottom", BULK_SCREENER):
+            results[record.resource_type] = (record.id, json.loads(record.details))
     if batch is None:
         raise HTTPException(409, "IndMoney US Stage 2 screener selection has not been recorded.")
-    rows, refs, states = [], {}, {}
-    if "bottom" in batch:
+    screeners, refs, states = [], {}, {}
+    for source in ("bottom", BULK_SCREENER):
+        if source not in batch:
+            continue
+        result = results.get(source)
         if result is None or result[1]["status"] in ("queued", "running"):
             raise HTTPException(409, "IndMoney US Stage 2 is waiting for Bottom Fishing results.")
         run_id, output = result
-        states["bottom"] = {"id": run_id, "status": output["status"], "error": output.get("error")}
+        key = f"{source}:{run_id}"
+        states[source] = {"id": run_id, "status": output["status"], "error": output.get("error")}
         if output["status"] in ("completed", "partial"):
             report = output["report"]
             review_only = report.get("stale") or screen_review_only(report)
+            if source == BULK_SCREENER:
+                review_only = not bulk_candidates_ready(output["status"], report)
             rows = [] if review_only else report.get("rows", [])
-            refs[f"bottom:{run_id}"] = {"jobs": [], "market_as_of": output.get("market_as_of"),
-                                      "total": len(rows), "source": report.get("source", "Cred-X US closing screen"),
-                                      **({"stale": True} if report.get("stale") else {}),
-                                      **({"review_only": True} if review_only else {})}
-        elif not body.swing_job_ids:
+            screeners.append((key, rows))
+            default_source = "Cred-X US bulk closing screen" if source == BULK_SCREENER else "Cred-X US closing screen"
+            refs[key] = {"jobs": [], "market_as_of": output.get("market_as_of"),
+                         "total": len(rows), "source": report.get("source", default_source),
+                         **({"stale": True} if report.get("stale") else {}),
+                         **({"review_only": True} if review_only else {}),
+                         **({"edition": report["edition"]} if source == BULK_SCREENER and "edition" in report else {})}
+        elif source == "bottom" and not body.swing_job_ids:
             raise HTTPException(409, output.get("error") or "Bottom Fishing did not return usable results.")
-    manifest = await publish_manifest(db, owner, workflow, body, us_screener_rows=rows, us_screener_ref=next(iter(refs), None))
+    manifest = await publish_manifest(db, owner, workflow, body, us_screeners=screeners)
     manifest.update(workflow_screen_batch=True, workflow_swing_id=body.workflow_swing_id,
                     workflow_screener_runs=states, screener_runs=refs)
     return manifest
