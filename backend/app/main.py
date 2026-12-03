@@ -160,6 +160,9 @@ async def lifespan(app: FastAPI):
     from app.domains.bottom_fishing.private_screen import serve as serve_private_bfs
     app.state.private_bfs_wake = asyncio.Event()
     private_bfs_scheduler = asyncio.create_task(serve_private_bfs(AsyncSessionLocal, app.state.private_bfs_wake))
+    from app.domains.bottom_fishing.upstox_runs import serve as serve_upstox_screen
+    app.state.upstox_screen_wake = asyncio.Event()
+    upstox_screen_worker = asyncio.create_task(serve_upstox_screen(AsyncSessionLocal, app.state.upstox_screen_wake))
     from app.domains.scorecards.us_bfs import serve as serve_us_bfs
     app.state.us_bfs_wake = asyncio.Event()
     us_bfs_worker = asyncio.create_task(serve_us_bfs(AsyncSessionLocal, app.state.us_bfs_wake))
@@ -170,6 +173,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        upstox_screen_worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await upstox_screen_worker
         us_bfs_worker.cancel()
         with suppress(asyncio.CancelledError):
             await us_bfs_worker
@@ -393,6 +399,8 @@ app.include_router(us_screener_router)
 app.include_router(scorecards_router)
 from app.domains.bottom_fishing.store import router as bottom_fishing_router
 app.include_router(bottom_fishing_router)
+from app.domains.bottom_fishing.upstox_routes import router as upstox_screener_router
+app.include_router(upstox_screener_router)
 from app.domains.bottom_fishing.gpt_output import router as gpt_screener_output_router
 app.include_router(gpt_screener_output_router)
 from app.domains.bottom_fishing.us_gpt_output import router as us_gpt_screener_output_router

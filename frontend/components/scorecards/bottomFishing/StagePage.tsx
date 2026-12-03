@@ -12,6 +12,7 @@ import {ManageColumns} from "./ManageColumns";
 import {Inputs} from "./Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./StageOutput";
 import {bottomResearchLink} from "./researchModel";
+import {upstoxScreenerName, upstoxScreenerRoute} from "./UpstoxScreen";
 
 type Props={stage?:Stage;view?:string;record?:number};
 export function StagePage(props:Props) {
@@ -47,6 +48,7 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
       home={{label:"Zerodha India",href:"/console/zerodha"}} parent={stage?{label:"Bottom Fishing",href:route}:undefined}
       tabs={stage?tabs:undefined} currentView={currentView} tabHref={tabHref}/>
     {!stage && <nav aria-label="Bottom Fishing stages" className="flex flex-wrap gap-2">{stages.map((id,i)=><Link className={scorecardTab(false)} key={id} href={route+"/"+id}>{i+1} · {titles[id]}</Link>)}</nav>}
+    {(!stage || (stage==="screen" && !record)) && <Link className={scorecardTab(false)} href={upstoxScreenerRoute}>{upstoxScreenerName}</Link>}
     {(!stage || stage === "score") && <Link className={scorecardTab(false)} href={bottomResearchLink("india", "paper", record)}>Validation and performance</Link>}
     {(model.error||issue)&&<p className="rounded-xl bg-rose-50 p-4 text-rose-900" role="alert">{issue||model.error}</p>}
     {currentView==="columns"?<ManageColumns model={model}/> : stage&&(currentView==="history"||currentView==="scorecard-history") ? <History stage={stage} client={client} scorecards={currentView==="scorecard-history"}/> :

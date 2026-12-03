@@ -1,0 +1,90 @@
+import asyncio
+import json
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.domains.auth.models import User
+from app.domains.bottom_fishing import store, tasks, upstox_routes, upstox_runs, upstox_screen
+from test_auto_rebalance_audit_durability import anyio_backend, audit_db
+
+
+@pytest.mark.anyio
+async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(audit_db, monkeypatch):
+    monkeypatch.setattr(upstox_runs, "OWNER_EMAIL", "owner@example.test")
+    monkeypatch.setattr(upstox_runs.private_india, "configured_for", lambda owner: owner == 7)
+    app = FastAPI()
+    app.include_router(upstox_routes.router)
+    app.state.upstox_screen_wake = asyncio.Event()
+    actor = SimpleNamespace(id=7, email="owner@example.test", is_active=True)
+
+    async def db():
+        async with audit_db.sessions() as session:
+            yield session
+
+    app.dependency_overrides[upstox_routes.get_current_user] = lambda: actor
+    app.dependency_overrides[upstox_routes.get_async_db] = db
+    report = {"as_of": "2026-12-03T10:00:00+00:00", "universe": 3, "matched": 0, "rejected": 2,
+              "unresolved": 1, "evidence_gaps": {"ROCE": 1}, "rows": []}
+    scan = AsyncMock(return_value=report)
+    monkeypatch.setattr(upstox_screen, "scan", scan)
+    deliveries = []
+    monkeypatch.setattr(tasks.run_upstox_screen, "apply_async", lambda args, **kwargs: deliveries.append(args))
+    endpoint = upstox_routes.router.prefix
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(endpoint)).json()["status"] == "idle"
+        first = await client.post(endpoint)
+        saved = first.json()
+        assert first.status_code == 202 and saved["status"] == "queued"
+        assert app.state.upstox_screen_wake.is_set()
+        assert (await client.post(endpoint)).json()["id"] == saved["id"]
+        scan.assert_not_awaited()
+
+        await upstox_runs.dispatch(audit_db.sessions, 7, saved["id"])
+        await upstox_runs.dispatch(audit_db.sessions, 7, saved["id"])
+        assert len(deliveries) == 1
+        await upstox_runs.execute(audit_db.sessions, 7, saved["id"], "stale")
+        scan.assert_not_awaited()
+        await upstox_runs.execute(audit_db.sessions, *deliveries[0])
+        await upstox_runs.execute(audit_db.sessions, *deliveries[0])
+        scan.assert_awaited_once()
+        assert scan.call_args.kwargs["query_text"] == store.DEFAULT_SCREEN_QUERY
+        done = await client.get(endpoint)
+        assert done.headers["cache-control"] == "private, no-store"
+        assert done.json()["status"] == "partial" and done.json()["report"] == report
+        assert "lease" not in done.json()
+
+        second = (await client.post(endpoint)).json()
+        assert second["id"] > saved["id"] and second["status"] == "queued"
+        actor.id, actor.email = 8, "other@example.test"
+        assert (await client.get(endpoint)).json()["status"] == "unavailable"
+        assert (await client.post(endpoint)).json()["status"] == "unavailable"
+
+
+@pytest.mark.anyio
+async def test_worker_rechecks_owner_and_sweep_bounds_redelivery(audit_db, monkeypatch):
+    monkeypatch.setattr(upstox_runs, "OWNER_EMAIL", "owner@example.test")
+    monkeypatch.setattr(upstox_runs.private_india, "configured_for", lambda owner: owner == 7)
+    scan = AsyncMock(side_effect=AssertionError("Do not call provider for a disabled owner"))
+    monkeypatch.setattr(upstox_screen, "scan", scan)
+    async with audit_db.sessions.begin() as db:
+        user = await db.get(User, 7)
+        user.is_active = False
+        row = store.append(db, 7, upstox_runs.JOB, {"status": "queued", "lease": "current",
+                                                 "lease_until": time.time() + 20})
+        await db.flush()
+        run_id = row.id
+    await upstox_runs.execute(audit_db.sessions, 7, run_id, "current")
+    async with audit_db.sessions.begin() as db:
+        row = await upstox_runs.locked(db, 7, run_id)
+        assert json.loads(row.details)["status"] == "unavailable"
+        upstox_runs.save(row, {"status": "running", "lease_until": 0, "dispatches": upstox_runs.MAX_DISPATCHES})
+    await upstox_runs.dispatch(audit_db.sessions, 7, run_id)
+    async with audit_db.sessions() as db:
+        assert upstox_runs.public(await upstox_runs.latest(db, 7))["status"] == "failed"
+    scan.assert_not_awaited()
