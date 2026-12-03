@@ -25,7 +25,9 @@ const fixture = await readFile(
 const mocks = {
   "@/hooks/useAuth": 'export const useAuth = () => ({user:{id:9001, role:"admin"}})',
   "@/hooks/useRebalanceCostQuote": 'export const fetchReferenceQuote = async () => ({rate:82,date:"2026-01-01",source:"Test reference"})',
-  "@/services/api": `export class APIError extends Error {}
+  "@/services/api": `export class APIError extends Error {
+      constructor(status, message) { super(message); this.status = status; }
+    }
     export const apiService = {
       get: url => window.readDashboard(url),
       put: async (url, preference) => {
@@ -33,6 +35,14 @@ const mocks = {
         return {saved:true};
       },
       zerodhaPortfolioOverview: () => window.readSource("zerodha"),
+      zerodhaSyncPortfolio: async () => {
+        if (!await window.queueKiteSync()) throw new APIError(401, "Kite session expired");
+        return {queued:true};
+      },
+      zerodhaLoginUrl: async () => {
+        window.kiteEvents.push("login URL");
+        return {configured:true,login_url:"/kite-login"};
+      },
       indmoneyUsPortfolioOverview: () => window.readSource("indmoney"),
       getAutoRebalanceHistory: async () => ({items:[]}),
       indmoneyVerifiedListings: async () => ({listings:[],reason:null}),
@@ -81,6 +91,11 @@ const css = await postcss([tailwind({ base: root })]).process(
 );
 await writeFile(path.join(out, "fixture.css"), css.css);
 const server = createServer(async (req, res) => {
+  if (req.url === "/kite-login") {
+    res.setHeader("Content-Type", "text/html");
+    res.end(`<title>Kite sign-in fixture</title><button onclick='opener.kiteConnected = true; opener.postMessage({type:"zerodha_connected"}, location.origin)'>Complete Kite sign-in</button>`);
+    return;
+  }
   if (req.url === "/fixture.js" || req.url === "/fixture.css") {
     res.setHeader(
       "Content-Type",
@@ -99,6 +114,7 @@ const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
   headless: true,
   args: ["--no-sandbox"],
+  ignoreDefaultArgs: ["--disable-popup-blocking"],
 });
 const results = [];
 try {
@@ -184,7 +200,7 @@ try {
         assert.ok(!(await overview.innerText()).includes("1,28,000"));
         await page.getByRole("button",{name:"Show investment numbers"}).click();
         await page.evaluate(() => { window.fail = true; });
-        await page.getByRole("button",{name:"Refresh Board"}).click();
+        await page.getByRole("button",{name:"Refresh Portfolios"}).click();
         await page.getByRole("status").filter({hasText:"Fixture source offline"}).waitFor();
         assert.ok((await overview.innerText()).includes("₹1.28L"));
       }
@@ -206,6 +222,48 @@ try {
       assert.equal(await page.getByRole("button",{name:"Tables",exact:true}).getAttribute("aria-pressed"),"true");
     }
     assert.deepEqual(errors, []);
+    results.push({state,passed:true});
+    await page.close();
+  }
+  for (const state of ["kite-connected", "kite-expired", "kite-cancelled", "kite-blocked"]) {
+    const page = await browser.newPage();
+    await page.goto(`${origin}/?state=${state}`);
+    const refresh = page.getByRole("button", { name: "Refresh Portfolios", exact: true });
+    const indmoney = page.getByRole("dialog", { name: "Sync INDmoney US Portfolio" });
+    const events = ["open on click", "sync"];
+    if (state === "kite-connected" || state === "kite-blocked") {
+      await refresh.click();
+    } else {
+      const openLogin = async () => {
+        const [popup] = await Promise.all([page.waitForEvent("popup"), refresh.click()]);
+        await popup.waitForURL(`${origin}/kite-login`);
+        events.push("login URL");
+        assert.equal(await indmoney.count(), 0);
+        assert.ok(await refresh.isDisabled());
+        return popup;
+      };
+      let popup = await openLogin();
+      if (state === "kite-cancelled") {
+        await popup.close();
+        await page.getByRole("status").filter({ hasText: "Kite sign-in window closed" }).waitFor();
+        events.push("open on click", "sync");
+        popup = await openLogin();
+      }
+      await popup.getByRole("button", { name: "Complete Kite sign-in" }).click();
+      events.push("sync");
+    }
+    if (state === "kite-blocked") {
+      await page.getByRole("status").filter({ hasText: "Allow pop-ups for Cred-X" }).waitFor();
+      assert.ok(await refresh.isEnabled());
+      assert.equal(await indmoney.count(), 0);
+    } else {
+      await indmoney.waitFor();
+      assert.ok(await page.evaluate(() => window.kitePopups.length > 0 && window.kitePopups.every(popup => popup.closed)));
+      await page.keyboard.press("Escape");
+      await page.getByRole("status").filter({ hasText: "INDmoney import skipped. Dashboard reloaded" }).waitFor();
+      assert.ok(await refresh.isEnabled());
+    }
+    assert.deepEqual(await page.evaluate(() => window.kiteEvents), events);
     results.push({state,passed:true});
     await page.close();
   }

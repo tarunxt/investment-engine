@@ -10,7 +10,8 @@ import dynamic from "next/dynamic";
 
 const IndMoneySnapshotDialog = dynamic(() => import("./IndMoneySnapshotDialog").then(module => module.IndMoneySnapshotDialog));
 
-type Step = "idle" | "kite" | "login" | "connecting" | "indmoney" | "saving" | "reload";
+type Step = "idle" | "kite" | "connecting" | "indmoney" | "saving" | "reload";
+const KITE_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function RefreshBoard({ india, us, disabled, reload }: {
   india: boolean; us: boolean; disabled: boolean; reload: () => Promise<void>;
@@ -20,11 +21,20 @@ export function RefreshBoard({ india, us, disabled, reload }: {
   const [importError, setImportError] = useState("");
   const active = useRef(false);
   const pending = useRef(false);
+  const kitePopup = useRef<Window | null>(null);
   const stopLogin = useRef<(() => void) | null>(null);
+  const closeKitePopup = useCallback(() => {
+    kitePopup.current?.close();
+    kitePopup.current = null;
+  }, []);
   useEffect(() => {
     active.current = true;
-    return () => { active.current = false; stopLogin.current?.(); };
-  }, []);
+    return () => {
+      active.current = false;
+      stopLogin.current?.();
+      closeKitePopup();
+    };
+  }, [closeKitePopup]);
   const loadSnapshot = useCallback(() => apiService.indmoneyUsPortfolioOverview(), []);
 
   async function finish(result: string) {
@@ -35,7 +45,7 @@ export function RefreshBoard({ india, us, disabled, reload }: {
       await reload();
       if (active.current) setMessage(result);
     } catch {
-      if (active.current) setMessage("Could not reload dashboard figures. Refresh Board to retry.");
+      if (active.current) setMessage("Could not reload dashboard figures. Select Refresh Portfolios to retry.");
     } finally {
       pending.current = false;
       if (active.current) setStep("idle");
@@ -57,7 +67,18 @@ export function RefreshBoard({ india, us, disabled, reload }: {
     try {
       const before = (await apiService.zerodhaPortfolioOverview()).latest?.captured_at;
       if (!active.current) return;
-      await apiService.zerodhaSyncPortfolio();
+      try {
+        await apiService.zerodhaSyncPortfolio();
+      } catch (error) {
+        if (!(error instanceof APIError && error.status === 401)) throw error;
+        if (!active.current) return;
+        await reconnect();
+        if (!active.current) return;
+        setStep("kite");
+        setMessage("Kite connected. Syncing holdings and cash…");
+        await apiService.zerodhaSyncPortfolio();
+      }
+      closeKitePopup();
       for (let attempt = 0; attempt < 30; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 2000));
         if (!active.current) return;
@@ -71,53 +92,58 @@ export function RefreshBoard({ india, us, disabled, reload }: {
       throw new Error("Kite accepted the sync. A newer snapshot has not arrived yet.");
     } catch (error) {
       if (!active.current) return;
-      if (error instanceof APIError && error.status === 401) {
-        setStep("login");
-        setMessage("Kite sign-in is required to capture your portfolio.");
-      } else {
-        pending.current = false;
-        setStep("idle");
-        setMessage(error instanceof Error ? error.message : "Kite sync failed. Refresh Board to retry.");
-      }
+      pending.current = false;
+      setStep("idle");
+      setMessage(error instanceof Error ? error.message : "Kite sync failed. Select Refresh Portfolios to retry.");
+    } finally {
+      closeKitePopup();
     }
   }
   async function reconnect() {
+    const popup = kitePopup.current;
+    if (!popup) throw new Error("Allow pop-ups for Cred-X, then select Refresh Portfolios again.");
+    if (popup.closed) throw new Error("Kite sign-in window closed. Select Refresh Portfolios to retry.");
     const release = acquireZerodhaLogin();
-    if (!release) { setMessage("Complete the other Kite sign-in, then retry."); return; }
-    const popup = window.open("about:blank", "_blank", "popup,width=560,height=760");
-    if (!popup) { release(); setMessage("Allow pop-ups for Cred-X, then reconnect Kite."); return; }
+    if (!release) throw new Error("Complete the other Kite sign-in, then select Refresh Portfolios again.");
     setStep("connecting");
     setMessage("Complete sign-in in the Kite window.");
-    const cleanup = () => {
-      window.removeEventListener("message", receive);
-      window.clearInterval(timer);
-      stopLogin.current = null;
-      release();
-      popup.close();
-    };
-    function retry(reason: string) {
-      cleanup();
-      if (active.current) { setStep("login"); setMessage(reason); }
-    }
-    function receive(event: MessageEvent) {
-      if (event.origin !== window.location.origin || event.source !== popup) return;
-      if (event.data?.type === "zerodha_connected") {
-        cleanup();
-        if (active.current) void syncKite();
-      } else if (event.data?.type === "zerodha_error") {
-        retry("Kite sign-in failed. Reconnect to retry.");
-      }
-    }
-    window.addEventListener("message", receive);
-    const timer = window.setInterval(() => { if (popup.closed) retry("Kite sign-in closed. Reconnect to retry."); }, 500);
-    stopLogin.current = cleanup;
     try {
       const login = await apiService.zerodhaLoginUrl();
-      if (stopLogin.current !== cleanup) return;
-      if (!login.configured || !login.login_url) throw new Error("Kite connection is not configured.");
-      popup.location.replace(login.login_url);
-    } catch (error) {
-      if (stopLogin.current === cleanup) retry(error instanceof Error ? error.message : "Could not open Kite.");
+      if (!active.current) return;
+      const loginUrl = login.login_url;
+      if (!login.configured || !loginUrl) throw new Error("Kite connection is not configured.");
+      await new Promise<void>((resolve, reject) => {
+        function settle(error?: Error) {
+          window.removeEventListener("message", receive);
+          window.clearInterval(closedCheck);
+          window.clearTimeout(timeout);
+          stopLogin.current = null;
+          if (error) reject(error); else resolve();
+        }
+        function receive(event: MessageEvent) {
+          if (event.origin !== window.location.origin || event.source !== popup) return;
+          if (event.data?.type === "zerodha_connected") settle();
+          else if (event.data?.type === "zerodha_error") {
+            settle(new Error("Kite sign-in failed. Select Refresh Portfolios to retry."));
+          }
+        }
+        const closedCheck = window.setInterval(() => {
+          if (popup.closed) settle(new Error("Kite sign-in window closed. Select Refresh Portfolios to retry."));
+        }, 500);
+        const timeout = window.setTimeout(() => {
+          settle(new Error("Kite sign-in timed out. Select Refresh Portfolios to retry."));
+        }, KITE_LOGIN_TIMEOUT_MS);
+        window.addEventListener("message", receive);
+        stopLogin.current = () => settle(new Error("Kite sign-in cancelled."));
+        try {
+          popup.location.replace(loginUrl);
+        } catch {
+          settle(new Error("Could not open Kite sign-in. Select Refresh Portfolios to retry."));
+        }
+      });
+    } finally {
+      release();
+      closeKitePopup();
     }
   }
   const saving = useRef(false);
@@ -136,18 +162,24 @@ export function RefreshBoard({ india, us, disabled, reload }: {
       }
     } finally { saving.current = false; }
   }
-  const busy = step !== "idle" && step !== "login";
+  const busy = step !== "idle";
   return <div className="ml-auto text-right">
     <Button type="button" disabled={disabled || busy}
       className="bg-[#21665e] text-white hover:bg-[#194e49]"
       onClick={() => {
-        if (step === "login") { void reconnect(); return; }
         if (pending.current) return;
         pending.current = true;
-        if (india) void syncKite(); else afterKite();
+        if (!india) { afterKite(); return; }
+        // Reserve the window during the click so the browser allows it after the async sync check.
+        kitePopup.current = window.open("about:blank", "_blank", "popup,width=560,height=760");
+        if (kitePopup.current) {
+          kitePopup.current.document.title = "Kite portfolio refresh";
+          kitePopup.current.document.body.textContent = "Checking your Kite session…";
+        }
+        void syncKite();
       }}>
       <RefreshCw className={busy ? "size-4 animate-spin" : "size-4"} />
-      {step === "login" ? "Reconnect Kite" : "Refresh Board"}
+      Refresh Portfolios
     </Button>
     {message && <p role="status" className="mt-1 text-xs text-slate-600">{message}</p>}
     <div className="text-left">
