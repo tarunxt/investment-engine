@@ -387,6 +387,8 @@ app.include_router(us_screener_router)
 app.include_router(scorecards_router)
 from app.domains.bottom_fishing.store import router as bottom_fishing_router
 app.include_router(bottom_fishing_router)
+from app.domains.bottom_fishing.gpt_output import router as gpt_screener_output_router
+app.include_router(gpt_screener_output_router)
 from app.domains.scorecards.us_bfs import router as us_bfs_router
 app.include_router(us_bfs_router)
 app.include_router(runs_router)
