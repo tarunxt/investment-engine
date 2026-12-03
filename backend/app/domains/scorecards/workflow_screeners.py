@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
+from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.runs.run_identity import guard_workflow_dispatch
 from app.infrastructure.database.session import get_async_db
@@ -41,12 +42,14 @@ async def outputs(db, owner, key):
         data = json.loads(record.details)
         report = data.get("report") or {}
         result[record.resource_type] = dict(id=record.id, status=data["status"],
-            count=0 if report.get("stale") else report.get("total"), error=screen_diagnostic(data),
+            count=0 if report.get("stale") or screen_review_only(report) else report.get("total"),
+            error=screen_diagnostic(data),
             market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
             utc(record.created_at).isoformat())
         if record.resource_type == "bottom" and not report.get("stale"):
             result[record.resource_type].update({
-                field: report[field] for field in ("edition", "last_verified", "query_coverage", "discovery_coverage")
+                field: report[field] for field in ("edition", "last_verified", "query_coverage", "discovery_coverage",
+                                                   "publication_service_level")
                 if field in report
             })
             if fallback := result[record.resource_type].get("last_verified"):
@@ -91,7 +94,7 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             raise HTTPException(409, "Screener selection changed. Refresh the board.")
         for screen in sorted(assigned if selected is None else selected):
             if portfolio == "indmoney_us":
-                data = dict(market="us")
+                data = dict(market="us", defer_bottom=True)
             elif screen == "bottom":
                 _, settings = await store.read_settings(db, user.id)
                 data = dict(bottom_settings=settings, query=settings["screen_query"], defer_bottom=True,

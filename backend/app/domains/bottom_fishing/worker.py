@@ -200,7 +200,7 @@ async def _run_once(sessions, owner, stamp, *, expected_version=None):
                 headers={"User-Agent":"Cred-X market research (https://cred-x.in)"}) as client:
             guard = QuoteGuard(cache,os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner,"bottom-paper",[])
             phase = "exchange calendar"
-            holidays = await market.calendar(client,cache,stamp)
+            holidays = await market.calendar(client, cache, stamp, sessions=sessions)
             calendar = session_calendar(stamp.replace(hour=23,minute=59),"NSE",holidays,60)
             if stamp.date().isoformat() not in calendar:
                 return

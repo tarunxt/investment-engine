@@ -17,6 +17,15 @@ def reviewed_events():
     return verified_calendar_events(json.loads(path.read_text(encoding="utf-8")))
 
 
+def has_year(events, year):
+    return any(day[:4] == str(year) for day in verified_calendar_events(events))
+
+
+def reviewed_for_year(year):
+    events = list(reviewed_events().values())
+    return events if has_year(events, year) else None
+
+
 async def events(sessions, through, current):
     calendar = dict(reviewed_events())
     if through.year >= 2027:

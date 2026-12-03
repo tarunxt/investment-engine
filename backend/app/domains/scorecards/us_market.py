@@ -420,7 +420,9 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             same = reconciled(saved, fresh)
             if durable and key in exact and fresh and (not public or public.keys() <= fresh.keys() or reconciled(public, fresh)):
                 persisted[key] = fresh
-            if recheck_basis and not (same or len(fresh) == len(schedule)):
+            if recheck_basis and not same:
+                # A complete revised window can tie the saved window's quality.
+                # The open-session basis check supersedes that stale vintage.
                 return fresh
             if same:
                 return {**fresh, **saved}

@@ -24,11 +24,15 @@ VENUE_SET = {"NASDAQ", "NYSE", "NYSEAMERICAN"}
 SUMMARY = "Find potential reversals among the 100 largest eligible US equities by market cap using completed daily closes."
 METHOD = "Looks for a close at least 12% below its prior 20-session high and within 12% of its prior 20-session low, with a gain on the latest session and a close back above its prior five-session average. The previous close must be at or below its own prior five-session average. Minimum closing price $5."
 SOURCE = "Nasdaq and SEC listing directories · Nasdaq or Yahoo Finance daily closes"
+REQUEST_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+}
 log = logging.getLogger(__name__)
 PUBLIC_ERRORS = (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, OSError, OverflowError, etree.LxmlError)
 
 
-def eligible_listings(directory, issuers, today):
+def eligible_listings(directory, issuers, today, *, earliest=None):
     rows = []
     for group in directory.values():
         # If a provider-normalized ticker is ambiguous, never pick a share class by guesswork.
@@ -36,9 +40,10 @@ def eligible_listings(directory, issuers, today):
             continue
         row = group[0]
         venue, symbol = row["venue"], row["symbol"]
+        as_of = date.fromisoformat(row["as_of"])
         if (venue not in VENUE_SET or not re.fullmatch(r"[A-Z0-9.-]{1,24}", symbol)
                 or not common_equity(row)
-                or not 0 <= (today - date.fromisoformat(row["as_of"])).days <= 7
+                or not 0 <= (today - as_of).days <= 7 or (earliest is not None and as_of < earliest)
                 or not (cik := issuers.get(f"{venue}:{us_ticker(symbol)}"))):
             continue
         rows.append({**row, "identity": {
@@ -54,11 +59,21 @@ def daily_closes(result, venue, ticker, end):
             or meta.get("exchangeName") not in VENUES[venue]
             or meta.get("instrumentType") != "EQUITY"):
         return {}
+    if any(datetime.fromtimestamp(event["date"], NEW_YORK).date() > end
+           for event in result.get("events", {}).get("splits", {}).values()):
+        # A later split can rewrite adjusted prices in an earlier window.
+        return {}
     dates = result["timestamp"]
     raw = result["indicators"]["quote"][0]["close"]
     adjusted = result["indicators"]["adjclose"][0]["adjclose"]
-    return {day: (close, comparable) for stamp, close, comparable in zip(dates, raw, adjusted, strict=True)
-            if (day := datetime.fromtimestamp(stamp, NEW_YORK).date()) <= end and day.weekday() < 5}
+    prices = {}
+    for stamp, close, comparable in zip(dates, raw, adjusted, strict=True):
+        day = datetime.fromtimestamp(stamp, NEW_YORK).date()
+        if day <= end and day.weekday() < 5:
+            if day in prices:
+                return {}
+            prices[day] = (close, comparable)
+    return prices
 
 
 def nasdaq_closes(data, ticker, end):
@@ -68,6 +83,8 @@ def nasdaq_closes(data, ticker, end):
     for row in data["tradesTable"]["rows"]:
         day = datetime.strptime(row["date"], "%m/%d/%Y").date()
         if day <= end and day.weekday() < 5:
+            if day in result:
+                return {}
             result[day] = number(row["close"].replace("$", ""))
     prices = [result[day] for day in sorted(result)[-(SESSIONS + FALLBACK_SESSIONS):]]
     # Require a corporate-action-adjusted feed for large discontinuities.
@@ -92,6 +109,8 @@ def yahoo_history(data, url, end):
                 continue  # Non-price rows include corporate action notices.
             day = datetime.strptime(cells[0], "%b %d, %Y").date()
             if day <= end and day.weekday() < 5:
+                if day in result:
+                    return {}
                 result[day] = (number(cells[4]), number(cells[5]))
             if len(result) >= 50:
                 break
@@ -148,7 +167,7 @@ async def fetch_closes(client, venue, symbol, sessions, *, prior_sessions=()):
         for host in ("query1", "query2"):
             try:
                 prices = await fetch(f"https://{host}.finance.yahoo.com/v8/finance/chart/{yahoo}", chart,
-                                     params={"range": "3mo", "interval": "1d"})
+                                     params={"range": "3mo", "interval": "1d", "events": "splits"})
                 if usable_days(prices, sessions) == len(sessions) or host == "query2":
                     return prices
             except PUBLIC_ERRORS:
@@ -202,7 +221,11 @@ def evaluate(prices, sessions):
     }
 
 
-async def discover(client, cache, now):
+async def discover(client, cache, now, *, sessions=None):
+    if sessions is not None:
+        from . import us_bottom_edition
+
+        return await us_bottom_edition.discover(client, cache, sessions, now)
     calendar_days, close = completed_sessions(now, SESSIONS + FALLBACK_SESSIONS)
     prior_sessions, sessions = calendar_days[:-1], calendar_days[-SESSIONS:]
     today = now.astimezone(NEW_YORK).date()
@@ -222,13 +245,36 @@ async def discover(client, cache, now):
         return result
 
 
-async def scan(client, cache, today, sessions, close, *, previous=None, prior_sessions=()):
+async def read_current(db, now):
+    from . import us_bottom_edition
+
+    return await us_bottom_edition.read_current(db, now)
+
+
+async def serve(sessions):
+    from . import us_bottom_edition
+
+    await us_bottom_edition.serve(sessions)
+
+
+async def current_universe(client, cache, today, *, earliest=None):
     directory, issuers = await asyncio.gather(us_directory(client, cache, today), sec_directory(client, cache, today))
     if not directory or not issuers:
         raise ValueError("The Nasdaq or SEC US listing directory is unavailable.")
-    candidates = eligible_listings(directory, issuers, today)
+    candidates = eligible_listings(directory, issuers, today, earliest=earliest)
     if not candidates:
         raise ValueError("No current US equities could be verified against both listing directories.")
+    oldest = earliest or today - timedelta(days=7)
+    venues = {row["venue"] for group in directory.values() for row in group
+              if oldest <= date.fromisoformat(row["as_of"]) <= today}
+    return candidates, VENUE_SET - venues
+
+
+async def scan(client, cache, today, sessions, close, *, previous=None, prior_sessions=(), manifest=None):
+    if manifest is None:
+        candidates, absent = await current_universe(client, cache, today)
+    else:
+        candidates, absent = manifest["candidates"], manifest.get("missing_venues", ())
     gate = asyncio.Semaphore(12)
     windows = prior_windows(prior_sessions)
     schedule = dict(session_schedule(today)) if windows else {}
@@ -243,8 +289,7 @@ async def scan(client, cache, today, sessions, close, *, previous=None, prior_se
         return row["identity"]["instrument"]
 
     previous = previous or {}
-    recovered = {listing(row): row for row in previous.get("report", {}).get("assessments", [])
-                 if row["outcome"] != "unassessed"}
+    recovered = {listing(row): row for row in previous.get("report", {}).get("assessments", [])}
     assessed, fallback = {}, {}
     prior_saved_day = next((day for day, stamp in prior_closes.items()
                             if previous.get("market_as_of") == stamp.isoformat()), None)
@@ -254,7 +299,7 @@ async def scan(client, cache, today, sessions, close, *, previous=None, prior_se
             continue
         if previous.get("market_as_of") == close.isoformat():
             assessed[listing(row)] = saved
-        elif prior_saved_day:
+        elif prior_saved_day and saved["outcome"] != "unassessed":
             fallback.setdefault(prior_saved_day, {})[listing(row)] = saved
 
     async def run_pending():
@@ -315,9 +360,6 @@ async def scan(client, cache, today, sessions, close, *, previous=None, prior_se
     unknown = sum(row["outcome"] == "unassessed" for row in assessments)
     matches = sorted((row for row in assessments if row["outcome"] == "matched"),
                      key=lambda row: (-row["drawdown_percent"], row["exchange"], row["symbol"]))
-    covered_venues = {row["venue"] for group in directory.values() for row in group
-                      if 0 <= (today - date.fromisoformat(row["as_of"])).days <= 7}
-    absent = VENUE_SET - covered_venues
     issues = []
     if absent:
         issues.append("Listing directory unavailable for " + ", ".join(sorted(absent)) + ".")
@@ -333,6 +375,9 @@ async def scan(client, cache, today, sessions, close, *, previous=None, prior_se
         "report": {"rows": matches, "assessments": assessments, "total": len(matches),
                    "universe_size": len(candidates), "unknown": unknown, "source": SOURCE,
                    "summary": SUMMARY, "methodology": METHOD,
+                   "query_coverage": {"universe": len(candidates), "matched": len(matches),
+                                      "rejected": len(assessments) - len(matches) - unknown,
+                                      "unresolved": unknown, "accounted": len(assessments)},
                    **({"stale": True, "expected_session": sessions[-1].isoformat()} if fallback_day is not None else {})},
         **({"error": " ".join(issues)} if issues else {}),
     }

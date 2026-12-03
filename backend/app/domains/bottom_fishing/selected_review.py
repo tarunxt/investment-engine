@@ -50,7 +50,7 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
         await begin("screen" if "screen" in stages else "score")
         async with redis_client() as cache, httpx.AsyncClient(
                 timeout=12, follow_redirects=False, event_hooks=bottom_metrics.http_hooks()) as client:
-            stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
+            stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now, sessions=sessions))
             market_at = stamp.isoformat()
             previous = roll(deepcopy(portfolio), stamp)
             if "screen" in stages:

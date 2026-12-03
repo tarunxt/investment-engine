@@ -1,4 +1,6 @@
 """Freeze all selected screener outputs in one publication and project each scorecard's inputs."""
+from app.domains.bottom_fishing.actionables import screen_review_only
+
 from . import board
 from .screener_inputs import selections, swing_runs
 from .universe import publish_manifest
@@ -93,10 +95,12 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         states["bottom"] = {"id": run_id, "status": output["status"], "error": output.get("error")}
         if output["status"] in ("completed", "partial"):
             report = output["report"]
-            rows = [] if report.get("stale") else report["rows"]
-            refs[f"bottom:{run_id}"] = {"jobs": [], "market_as_of": output["market_as_of"],
-                                      "total": len(rows), "source": report["source"],
-                                      **({"stale": True} if report.get("stale") else {})}
+            review_only = report.get("stale") or screen_review_only(report)
+            rows = [] if review_only else report.get("rows", [])
+            refs[f"bottom:{run_id}"] = {"jobs": [], "market_as_of": output.get("market_as_of"),
+                                      "total": len(rows), "source": report.get("source", "Cred-X US closing screen"),
+                                      **({"stale": True} if report.get("stale") else {}),
+                                      **({"review_only": True} if review_only else {})}
         elif not body.swing_job_ids:
             raise HTTPException(409, output.get("error") or "Bottom Fishing did not return usable results.")
     manifest = await publish_manifest(db, owner, workflow, body, us_screener_rows=rows, us_screener_ref=next(iter(refs), None))

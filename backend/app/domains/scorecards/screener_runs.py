@@ -24,7 +24,8 @@ from .screener_library import CustomId, read_library, read_us_library, router, u
 
 log = logging.getLogger(__name__)
 PENDING, RUNNING, FINISHED = ("screeners.run." + name for name in ("pending", "running", "finished"))
-PUBLIC_QUERY_FIELDS = ("rows", "total", "universe_size", "unknown", "missing_counts", "discovery_undecided", "error",
+PUBLIC_QUERY_FIELDS = ("rows", "total", "universe_size", "unknown", "complete", "source", "missing_counts",
+                       "discovery_undecided", "error",
                        "closing_edition", "external_matches_only", "edition", "last_verified", "query_coverage",
                        "discovery_coverage", "reason_counts", "publication_service_level", "deferred")
 
@@ -33,6 +34,29 @@ async def latest_run(db, owner, key):
     return await db.scalar(select(ActivityLog).where(
         ActivityLog.user_id == owner, ActivityLog.resource_type == key, ActivityLog.resource_id.is_(None),
         ActivityLog.action.in_((PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id.desc()).limit(1))
+
+
+async def save_or_queue_us_screen(db, owner):
+    from app.domains.bottom_fishing.actionables import screen_review_only
+    from .us_bottom_screener import read_current
+
+    work = await latest_run(db, owner, "us-bottom")
+    if work and work.action != FINISHED:
+        return work
+    now = datetime.now(timezone.utc)
+    closing = await read_current(db, now)
+    if closing["status"] == "completed" and not screen_review_only(closing["report"]):
+        edition = closing["report"]["edition"]
+        prior = (public_run(work) or {}).get("report", {}).get("edition", {})
+        if (prior.get("id"), prior.get("revision")) == (edition["id"], edition["revision"]):
+            return work
+        action, details = FINISHED, {**closing, "finished_at": now.isoformat()}
+    else:
+        action, details = PENDING, {"status": "queued", "market": "us"}
+    work = ActivityLog(user_id=owner, action=action, resource_type="us-bottom", details=json.dumps(details, allow_nan=False))
+    db.add(work)
+    await db.flush()
+    return work
 
 
 async def cancel_workflow_runs(db, owner, workflow_id, reason, now):
@@ -131,14 +155,11 @@ async def queue_us_bottom(request: Request, db=Depends(get_async_db), user=Depen
     _, library = await read_us_library(db, user.id)
     if "bottom" not in library["assigned"]["og"]:
         raise HTTPException(409, "Add Bottom Fishing to your IndMoney US board before running it.")
-    work = await latest_run(db, user.id, "us-bottom")
-    if not work or work.action == FINISHED:
-        work = ActivityLog(user_id=user.id, action=PENDING, resource_type="us-bottom",
-                           details=json.dumps({"status": "queued", "market": "us"}))
-        db.add(work)
+    work = await save_or_queue_us_screen(db, user.id)
     response = public_run(work)
     await db.commit()
-    request.app.state.screener_wake.set()
+    if response["status"] in ("queued", "running"):
+        request.app.state.screener_wake.set()
     return response
 
 
@@ -215,7 +236,7 @@ async def execute_india(sessions, owner, data):
                         report={k: report[k] for k in PUBLIC_QUERY_FIELDS if k in report})
     async with redis_client() as cache, httpx.AsyncClient(timeout=8) as client:
         now = datetime.now(INDIA)
-        stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now))
+        stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now, sessions=sessions))
         settings = dict(screen_query=data["query"], latest_results=data["latest_results"])
         if bottom_settings is not None:
             from app.domains.bottom_fishing.cloud_screen import scan
@@ -242,23 +263,25 @@ async def execute_india(sessions, owner, data):
                 **progress)
 
 
-async def execute_us():
-    from .us_bottom_screener import discover
+async def execute_us(sessions, *, read_only=False):
+    from .us_bottom_screener import REQUEST_HEADERS, discover, read_current
 
-    async with redis_client() as cache, httpx.AsyncClient(timeout=8, headers={
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
-        "Accept": "application/json",
-    }) as client:
-        return await discover(client, cache, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    if read_only:
+        async with sessions() as db:
+            return await read_current(db, now)
+    async with redis_client() as cache, httpx.AsyncClient(timeout=8, headers=REQUEST_HEADERS) as client:
+        return await discover(client, cache, now, sessions=sessions)
 
 
 async def execute(sessions, record_id, owner, data):
-    optional_bottom = bool(data.get("defer_bottom") and data.get("bottom_settings") and data.get("market") != "us")
+    us = data.get("market") == "us"
+    optional_bottom = bool(data.get("defer_bottom") and (us or data.get("bottom_settings")))
     try:
         if data["attempts"] > 2:
             raise ValueError("The scan was interrupted twice. Run it again.")
         async with asyncio.timeout(60 if optional_bottom else 240):
-            output = await (execute_us() if data.get("market") == "us" else execute_india(sessions, owner, data))
+            output = await (execute_us(sessions, read_only=optional_bottom) if us else execute_india(sessions, owner, data))
         if output["status"] == "partial":
             output["error"] = screen_diagnostic(output)
     except Exception as exc:

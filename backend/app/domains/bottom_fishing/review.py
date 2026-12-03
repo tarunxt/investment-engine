@@ -264,7 +264,7 @@ async def review_claimed(sessions, owner, username, request_id, job, portfolio, 
         async with asyncio.timeout(525), redis_client() as cache, httpx.AsyncClient(
                 timeout=12, follow_redirects=False, event_hooks=bottom_metrics.http_hooks(),
                 headers={"User-Agent":"Cred-X market research (https://cred-x.in)"}) as client:
-            holidays = await market.calendar(client,cache,now)
+            holidays = await market.calendar(client, cache, now, sessions=sessions)
             stamp, calendar = candle_cutoff(now,holidays)
             state = roll(portfolio, stamp)
             # Preserve the paper portfolio and same-session setups, but never

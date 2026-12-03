@@ -17,6 +17,7 @@ from sqlalchemy import JSON, cast, or_, select, type_coerce
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
+from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.bottom_fishing.strategy import COST
 from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
 from app.domains.runs.final_us_positions import resolve_listing
@@ -65,7 +66,14 @@ def screen_summary(record, sequence=None):
     return {"id": record.id, "sequence": sequence, "status": value["status"], "as_of": value.get("market_as_of"),
             "finished_at": value.get("finished_at") or utc(record.created_at).isoformat(),
             "matches": len(report.get("rows", [])), "unknown": report.get("unknown"), "stale": bool(report.get("stale")),
+            "review_only": bool(report.get("stale") or screen_review_only(report)),
             "error": value.get("error"), "source": report.get("source")}
+
+
+def screen_report(report):
+    fields = ("rows", "edition", "last_verified", "query_coverage", "publication_service_level", "closing_edition",
+              "complete", "error", "source")
+    return {"rows": [], **{key: report[key] for key in fields if key in report}}
 
 
 def screen_query(owner):
@@ -179,10 +187,15 @@ def runs_query(owner=None):
 
 @router.get("")
 async def overview(db=Depends(get_async_db), user=Depends(get_current_user)):
+    from .us_bottom_screener import read_current
+
     run = await db.scalar(runs_query(user.id).order_by(ActivityLog.id.desc()).limit(1))
     screen = await screener_runs.latest_run(db, user.id, "us-bottom")
     snapshot = await IndMoneyUsPortfolioSnapshotRepository(db).get_latest_by_user(user.id)
-    return {"latest": receipt(run), "screen": screen_summary(screen), "portfolio": portfolio_receipt(snapshot)}
+    closing = await read_current(db, now())
+    return {"latest": receipt(run), "screen": screen_summary(screen), "portfolio": portfolio_receipt(snapshot),
+            "closing": {"as_of": closing["market_as_of"], "status": closing["status"],
+                        "report": screen_report(closing["report"])}}
 
 
 def portfolio_receipt(snapshot):
@@ -213,7 +226,7 @@ async def screen_output(record_id: int, db=Depends(get_async_db), user=Depends(g
     run = screener_runs.public_run(record)
     report = run.get("report") or {}
     related = await og_score_attempt(db, user.id, record, sequence) if sequence is not None else None
-    return {"screen": screen_summary(record, sequence), "report": {"rows": report.get("rows", [])}, "og_attempt": related}
+    return {"screen": screen_summary(record, sequence), "report": screen_report(report), "og_attempt": related}
 
 
 async def og_score_attempt(db, owner, screen, sequence):
@@ -232,15 +245,11 @@ async def og_score_attempt(db, owner, screen, sequence):
 @router.post("/screens", status_code=202)
 async def start_screen(request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
     await store.lock(db, user.id)
-    work = await screener_runs.latest_run(db, user.id, "us-bottom")
-    if not work or work.action == screener_runs.FINISHED:
-        work = ActivityLog(user_id=user.id, action=screener_runs.PENDING, resource_type="us-bottom",
-                           details=json.dumps({"status": "queued", "market": "us"}))
-        db.add(work)
-        await db.flush()
+    work = await screener_runs.save_or_queue_us_screen(db, user.id)
     output = screen_summary(work)
     await db.commit()
-    request.app.state.screener_wake.set()
+    if output["status"] in ("queued", "running"):
+        request.app.state.screener_wake.set()
     return output
 
 
@@ -268,7 +277,7 @@ async def launch(body: Launch, request: Request, db=Depends(get_async_db), user=
     await store.lock(db, user.id)
     source, sequence = await owned_screen(db, user.id, body.screen_record)
     screen = screen_summary(source, sequence)
-    if screen["status"] not in {"completed", "partial"} or screen["stale"] or not screen["as_of"]:
+    if screen["status"] not in {"completed", "partial"} or screen["review_only"] or not screen["as_of"]:
         raise HTTPException(409, "Choose a saved screen with verified matches from its stated market session.")
     try:
         cutoff = datetime.fromisoformat(screen["as_of"])

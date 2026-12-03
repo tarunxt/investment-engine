@@ -61,11 +61,13 @@ async def save_session(db, session, kind, payload, observed_at, revision=None):
 
 async def recent_calendar(db, day):
     row = BottomFishingSessionInput
-    saved = await db.scalar(select(row).where(
-        row.kind == "calendar", row.session.between(day - timedelta(days=2), day),
-    ).order_by(row.session.desc(), row.observed_at.desc()).limit(1))
-    if saved and saved.session.year == day.year:
-        return saved.payload["events"]
+    payloads = await db.scalars(select(row.payload).where(
+        row.kind == "calendar", row.session.between(day.replace(month=1, day=1), day),
+    ).order_by(row.session.desc(), row.observed_at.desc()))
+    for payload in payloads:
+        events = payload.get("events") if isinstance(payload, dict) else None
+        if archive_calendar.has_year(events, day.year):
+            return events
     return None
 
 

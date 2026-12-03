@@ -18,6 +18,7 @@ from app.domains.scorecards.bottom_metrics import cache_event
 from app.domains.scorecards.technical_sources import archive_url, extract_archive, session_calendar, nse_actions, action_ledger, HOLIDAYS
 from app.domains.zerodha.upstox_history import BASE as UPSTOX_HISTORY_URL, daily_history
 from app.domains.zerodha.upstox_quotes import technical_instruments
+from . import archive_calendar
 from .issuer import facts, financials  # preserve published market-data entry points
 from .discovery import DEFAULTS, Discovery, daily_pattern
 from .strategy import finite
@@ -87,15 +88,37 @@ async def issuer_actions(client, cache, isins, start, end):
     return dict(await asyncio.gather(*(ledger(isin) for isin in set(isins))))
 
 
-async def calendar(client, cache, stamp):
-    key = "bottom:calendar:" + str(stamp.year)
+async def calendar(client, cache, stamp, *, sessions=None):
+    local = stamp.astimezone(INDIA)
+    key = "bottom:calendar:" + str(local.year)
     raw = await cache.get(key)
-    cache_event("exchange_calendar", bool(raw))
-    if raw:
-        return json.loads(raw)
-    response = await client.get(HOLIDAYS)
-    response.raise_for_status()
-    events = response.json()["data"]
+    try:
+        cached = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        cached = None
+    hit = archive_calendar.has_year(cached, local.year)
+    cache_event("exchange_calendar", hit)
+    if hit:
+        return cached
+    try:
+        response = await client.get(HOLIDAYS)
+        response.raise_for_status()
+        events = response.json()["data"]
+        if not archive_calendar.has_year(events, local.year):
+            raise ValueError(f"No verified India exchange calendar for {local.year}")
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, TimeoutError):
+        from .closing_inputs import recent_calendar
+
+        retained = None
+        if sessions is not None:
+            async with sessions() as db:
+                retained = await recent_calendar(db, local.date())
+        events = retained or archive_calendar.reviewed_for_year(local.year)
+        if events is None:
+            raise
+        # Recover with known exchange dates while letting the provider retry soon.
+        await cache.set(key, json.dumps(events), ex=300)
+        return events
     await cache.set(key, json.dumps(events), ex=86400)
     return events
 
