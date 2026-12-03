@@ -141,19 +141,31 @@ def verified_facts_key(listing, isin):
     return f"bottom:verified-financials:v3:{isin}" if isin else "bottom:verified-financials:v2:" + listing
 
 
-async def issuer(client, cache, listing, *, isin=None):
-    key = "bottom:query-issuer:v5:" + listing + (f"|{isin}" if isin else "")
+async def cached_observation(cache, key, observed_since):
     raw = await cache.get(key)
-    if raw:
-        return json.loads(raw)
+    if not raw:
+        return None
+    saved = json.loads(raw)
+    if observed_since is None:
+        return saved
+    try:
+        observed = datetime.fromisoformat(saved[1]["observed"])
+    except (TypeError, ValueError, KeyError, IndexError):
+        return None
+    return saved if observed.tzinfo is not None and observed >= observed_since else None
+
+
+async def issuer(client, cache, listing, *, isin=None, observed_since=None):
+    key = "bottom:query-issuer:v5:" + listing + (f"|{isin}" if isin else "")
+    if (saved := await cached_observation(cache, key, observed_since)) is not None:
+        return saved
     if not isin:
         return await fetch_issuer(client, cache, listing, key, isin)
     lock = cache.lock(f"bottom:issuer:fetch:{isin}", timeout=90, blocking_timeout=3)
     acquired = await lock.acquire()
     try:
-        raw = await cache.get(key)
-        if raw:
-            return json.loads(raw)
+        if (saved := await cached_observation(cache, key, observed_since)) is not None:
+            return saved
         if not acquired:
             raise httpx.ReadTimeout("Issuer evidence is being prepared in another run")
         return await fetch_issuer(client, cache, listing, key, isin)

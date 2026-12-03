@@ -23,7 +23,11 @@ export type ScreenMatch = {column_status?:Record<string,"ready"|"retry"|"loading
   rebound?:boolean; proximity?:boolean; close?:number};
 export type Actionables = {status:"completed"|"partial"; evaluated:number; sized:number; blocked:{symbol:string; reason:string}[]} | {status:"failed"};
 export type ClosingStatus = {
-  edition?: {id:string; revision:number; ready:boolean; published_at?:string; next_retry_at?:string|null};
+  edition?: {id:string; revision:number; ready:boolean; published_at?:string; next_retry_at?:string|null; replaying?:boolean};
+  publication_service_level?: {
+    target_at:string; deadline_at:string; first_verified_at?:string|null;
+    phase:"collecting"|"retrying"|"deadline_missed"|"verified"|"on_time"|"recovered"|"late";
+  };
   last_verified?: {market_as_of:string; edition_id?:string; total:number; qualified:number; rows?:Pick<ScreenMatch,"symbol"|"exchange"|"name"|"qualified">[]};
   query_coverage?: {universe:number; matched:number; rejected:number; unresolved:number; accounted:number};
   discovery_coverage?: {qualified:number; rejected:number; unresolved:number};

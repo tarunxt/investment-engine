@@ -17,15 +17,16 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.auth.sidebar_visibility import OWNER_EMAIL
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import equity_analysis_configured_for
-from . import issuer_bulk, market, store
+from . import archive_calendar, close_service_level, issuer_bulk, market, store
 from .cloud_score import finish_screen
-from .closing_inputs import ClosingInputs, recent_calendar, save_session
+from .closing_inputs import ClosingInputs, archive_revisions, get_session, recent_calendar, save_session
 from .discovery import Discovery, INDEX_SIZES
 from .query import compile_query
 
 DELAY = timedelta(minutes=15)
 RETRY_DELAY = timedelta(minutes=5)
 SCAN_LEASE = timedelta(minutes=15)
+ARCHIVE_RECHECK_SESSIONS = 2
 PREFIX = "bottom.close.v1:"
 log = logging.getLogger(__name__)
 
@@ -66,7 +67,11 @@ def state_for(settings, stamp, edition=None):
             state = {**deepcopy(variant), "screen_query": spec}
             report = state.get("original_results") or {}
             if edition.get("edition_id"):
-                report["edition"] = describe(edition, state.get("screen_status") == "completed")
+                ready = state.get("screen_status") == "completed"
+                report["edition"] = describe(edition, ready)
+                report["publication_service_level"] = close_service_level.describe(
+                    edition, stamp, datetime.now(market.INDIA), signature=discovery_key(settings), ready=ready,
+                )
             if edition.get("last_verified") and state.get("screen_status") != "completed":
                 report["last_verified"] = edition["last_verified"]
             return state
@@ -79,6 +84,9 @@ def state_for(settings, stamp, edition=None):
                       "The shared closing screen for this query is not available yet.")
     if edition.get("edition_id"):
         report["edition"] = describe(edition, False)
+        report["publication_service_level"] = close_service_level.describe(
+            edition, stamp, datetime.now(market.INDIA), signature=discovery_key(settings), ready=False,
+        )
     if edition.get("last_verified"):
         report["last_verified"] = edition["last_verified"]
     return dict(original_results=report, market_as_of=stamp.isoformat(), screen_query=spec,
@@ -92,12 +100,25 @@ async def read(db, settings, stamp):
     if owner is None:
         return None
     _, edition = await store.latest(db, owner, ledger_key(stamp, settings), {})
+    if edition and durable_enabled():
+        current = await archive_revisions(db, stamp.date())
+        if await archive_changed(db, stamp, edition, current):
+            return dict(status="pending_correction", edition_id=edition.get("edition_id")
+                        or f"{stamp.date()}-{query_key(settings)[:12]}",
+                        revision=int(edition.get("revision", 0)) + 1,
+                        supersedes_revision=edition.get("revision", 0), archive_revisions=current,
+                        error="The exchange revised closing data. The closing screen is being recalculated.")
     return edition or None
 
 
 def describe(edition, ready):
+    corrected = "supersedes_revision" in edition
+    correction_id = (f'{edition["edition_id"]}-{fingerprint(edition["archive_revisions"])[:12]}'
+                     if corrected else None)
     return dict(id=edition["edition_id"], revision=edition.get("revision", 1), ready=ready,
-                published_at=edition.get("finished_at"), next_retry_at=edition.get("next_retry_at") if not ready else None)
+                published_at=edition.get("finished_at"), next_retry_at=edition.get("next_retry_at") if not ready else None,
+                supersedes_revision=edition.get("supersedes_revision"),
+                replaying=corrected and not ready, correction_id=correction_id)
 
 
 def verification_key(settings, signature):
@@ -108,7 +129,7 @@ def previous_view(saved, signature, session):
     view = saved["variants"][signature]
     rows = view.get("original_results", {}).get("rows", [])
     return dict(market_as_of=view.get("market_as_of") or session,
-                edition_id=saved.get("edition_id"), total=len(rows),
+                edition_id=saved.get("edition_id"), revision=saved.get("revision"), total=len(rows),
                 qualified=sum(row.get("qualified") is True for row in rows),
                 rows=[{k: row[k] for k in ("symbol", "exchange", "name", "qualified") if k in row} for row in rows])
 
@@ -123,23 +144,24 @@ async def read_with_review(db, settings, stamp):
         return edition
     day = stamp.date().isoformat()
     _, verified = await store.latest(db, owner, verification_key(settings, signature), {})
-    if verified and verified["market_as_of"][:10] < day:
+    previous_day = verified.get("market_as_of", "")[:10]
+    correcting = "supersedes_revision" in (edition or {})
+    if verified and (previous_day == day if correcting else previous_day < day):
         return {**(edition or {}), "last_verified": verified}
     start = ledger_key(stamp - timedelta(days=31), settings)
     end = ledger_key(stamp, settings)
+    upper = ActivityLog.action <= end if correcting else ActivityLog.action < end
     history = await db.execute(select(ActivityLog.action, ActivityLog.details).where(
-        ActivityLog.user_id == owner, ActivityLog.action >= start, ActivityLog.action < end,
+        ActivityLog.user_id == owner, ActivityLog.action >= start, upper,
         ActivityLog.action.like(f"{PREFIX}%:{query_key(settings)}"),
-    ).order_by(ActivityLog.action.desc()).limit(32))
+    ).order_by(ActivityLog.action.desc(), ActivityLog.id.desc()).limit(32))
     for action, raw in history:
         previous_session = action.removeprefix(PREFIX).split(":", 1)[0]
-        if previous_session >= day:
-            continue
         saved = json.loads(raw)
         if not complete(saved, [signature]):
             continue
         return {**(edition or {}), "last_verified": previous_view(saved, signature, previous_session)}
-    return edition
+    return {**(edition or {}), "last_verified": verified} if verified and previous_day < day else edition
 
 
 async def closed_market_stamp(db=None):
@@ -191,20 +213,54 @@ def complete(edition, signatures):
     )
 
 
-async def claim(db, owner, key, now, signatures):
+async def archive_changed(db, stamp, edition, current):
+    if "archive_revisions" in edition:
+        return current != edition["archive_revisions"]
+    if not (finished := edition.get("finished_at")):
+        return False
+    # Legacy editions recorded only venues used by the query.
+    original = await archive_revisions(db, stamp.date(), before=datetime.fromisoformat(finished))
+    original.update(edition.get("report", {}).get("market_revisions", {}))
+    return current != original
+
+
+async def claim(db, owner, key, now, signatures, stamp, *, correction_only=False):
     await store.lock(db, owner)
     row_id, prior = await store.latest(db, owner, key, {})
-    if complete(prior, signatures):
-        return None, True
+    versions = await archive_revisions(db, stamp.date()) if durable_enabled() else {}
+    corrected = durable_enabled() and await archive_changed(db, stamp, prior, versions)
+    if not corrected:
+        if complete(prior, signatures) or correction_only and "supersedes_revision" not in prior:
+            return None, True
     started = prior.get("started_at")
     if started and now < datetime.fromisoformat(started) + SCAN_LEASE:
         return None, False
     finished = prior.get("finished_at")
-    if finished and now < datetime.fromisoformat(finished) + RETRY_DELAY:
+    if not corrected and finished and now < datetime.fromisoformat(finished) + RETRY_DELAY:
         return None, False
 
+    if corrected:
+        # The existing row remains an immutable audit record. No old matching,
+        # rejection or discovery decisions carry over to new exchange evidence.
+        row_id = None
+        revision = int(prior.get("revision", 0))
+        replay = prior.get("replay") or {}
+        report = prior.get("report", {})
+        if not replay and report.get("complete") and finished:
+            replay = dict(finished_at=finished, issuer_as_of=report.get("issuer_evidence_as_of") or finished,
+                          bulk=report.get("bulk_issuer_shadow", {}))
+        prior = {"revision": revision, "supersedes_revision": revision, "archive_revisions": versions,
+                 "error": "The exchange revised closing data. The closing screen is being recalculated.",
+                 "replay": replay}
     token = uuid4().hex
     running = {"status": "running", **prior, "started_at": now.isoformat(), "token": token}
+    if durable_enabled():
+        settings = next(iter(signatures.values()))
+        running["edition_id"] = f"{stamp.date()}-{query_key(settings)[:12]}"
+        running["settings_by_discovery"] = {
+            signature: {field: filters[field] for field in store.SCREEN_FIELDS if field in filters}
+            for signature, filters in signatures.items()
+        }
     if row_id:
         row = await db.get(ActivityLog, row_id)
         row.details = json.dumps(running, allow_nan=False)
@@ -213,23 +269,25 @@ async def claim(db, owner, key, now, signatures):
         await db.flush()
         row_id = row.id
     await db.commit()
-    return (row_id, token, prior), False
+    return (row_id, token, prior, versions), False
 
 
-async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_discovery, now):
+async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_discovery, now, *, correction_only=False):
     from .cloud_screen import query_context, query_matches
     from .display_worker import overlay
 
     settings = next(iter(settings_by_discovery.values()))
     key = ledger_key(stamp, settings)
     async with sessions() as db:
-        claimed, settled = await claim(db, owner, key, now, settings_by_discovery)
+        claimed, settled = await claim(db, owner, key, now, settings_by_discovery, stamp,
+                                       correction_only=correction_only)
         if not claimed:
             return settled
-    row_id, token, prior = claimed
+    row_id, token, prior, versions = claimed
     saved = prior.get("report", {})
     variants = {}
-    inputs = ClosingInputs(sessions, stamp, calendar) if durable_enabled() else None
+    inputs = (ClosingInputs(sessions, stamp, calendar, archive_versions=versions, replay=prior.get("replay"))
+              if durable_enabled() else None)
     context = {"closing_inputs": inputs} if inputs else {}
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SCAN_LEASE.total_seconds() - 20
@@ -274,9 +332,10 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
                 for row in variant["rows"]:
                     if row["exchange"] == "BSE":
                         row["universe"] = bse_member
+                options = {"closing_inputs": inputs} if inputs and inputs.manifest_revision else {}
                 async with asyncio.timeout(min(120, remaining)):
                     screen = await finish_screen(client, cache, guard, instruments, filters, stamp, calendar,
-                                                 variant, {}, screen_only=True)
+                                                 variant, {}, screen_only=True, **options)
                 screen.pop("screen_query", None)
                 variants[signature] = screen
             except Exception:
@@ -292,9 +351,19 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
     if inputs:
         output["edition_id"] = f"{stamp.date()}-{query_key(settings)[:12]}"
         output["revision"] = int(prior.get("revision", 0)) + 1
+        output["archive_revisions"] = {**versions, **inputs.market_revisions}
+        output["settings_by_discovery"] = {
+            signature: {field: filters[field] for field in store.SCREEN_FIELDS if field in filters}
+            for signature, filters in settings_by_discovery.items()
+        }
+        if "supersedes_revision" in prior:
+            output["supersedes_revision"] = prior["supersedes_revision"]
+        if replay := prior.get("replay"):
+            output["replay"] = replay
+        close_service_level.record(output, prior, stamp, finished, settings_by_discovery, complete)
         if not complete(output, settings_by_discovery):
             output["next_retry_at"] = (finished + RETRY_DELAY).isoformat()
-            if finished >= stamp + timedelta(minutes=45) and (not prior.get("delay_alerted")
+            if finished >= archive_calendar.official_close(stamp) + close_service_level.TARGET and (not prior.get("delay_alerted")
                     or output.get("report", {}).get("unknown") != prior.get("report", {}).get("unknown")):
                 counts = output.get("report", {}).get("query_coverage", {})
                 log.warning("Bottom Fishing close delayed edition=%s revision=%d coverage=%s",
@@ -304,6 +373,11 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
                 output["delay_alerted"] = True
     async with sessions() as db:
         await store.lock(db, owner)
+        latest = await db.scalar(select(ActivityLog.id).where(
+            ActivityLog.user_id == owner, ActivityLog.action == key,
+        ).order_by(ActivityLog.id.desc()).limit(1))
+        if row_id != latest:
+            return False
         row = await db.get(ActivityLog, row_id)
         if json.loads(row.details).get("token") != token:
             return False
@@ -320,12 +394,79 @@ async def publish(sessions, client, cache, owner, stamp, calendar, settings_by_d
                     if preceding.get("market_as_of", "") <= verified["market_as_of"]:
                         store.append(db, owner, verification, verified)
         await db.commit()
-    return complete(output, settings_by_discovery)
+    if not complete(output, settings_by_discovery):
+        return False
+    if inputs:
+        async with sessions() as db:
+            return output["archive_revisions"] == await archive_revisions(db, stamp.date())
+    return True
+
+
+async def reconcile_session(sessions, client, cache, stamp, calendar, now, *, correction_only=False):
+    from .worker import owners
+
+    durable = durable_enabled()
+    async with sessions() as db:
+        manifest = await get_session(db, stamp.date(), "universe", first=True) if durable else None
+    if correction_only and not manifest:
+        return
+    if manifest:
+        calendar = manifest.payload["calendar"]
+        stamp = datetime.fromisoformat(calendar[stamp.date().isoformat()])
+        if now < archive_calendar.available_at(stamp):
+            return
+        inputs = ClosingInputs(sessions, stamp, calendar)
+        master = manifest.payload["instruments"]
+        await asyncio.gather(*(inputs.revalidate(client, cache, venue, {
+            key: row["isin"] for key, row in master.items() if key.startswith(venue + ":")
+        }) for venue in ("NSE", "BSE")))
+    async with sessions() as db:
+        versions = await archive_revisions(db, stamp.date()) if durable else {}
+    completed = f"bottom:closing-edition-schedule:v3:{stamp.date()}:{fingerprint(versions)}"
+    if await cache.exists(completed):
+        return
+    groups = {}
+    eligible = await owners(sessions)
+    freeze_at = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+    async with sessions() as db:
+        owner = await publisher(db)
+        if owner is None:
+            return
+        for user in await db.scalars(select(User).where(User.id.in_(eligible | {owner}))):
+            if not equity_analysis_configured_for(user.id, user.username):
+                continue
+            _, settings = await store.read_settings(db, user.id, before=freeze_at)
+            settings = {name: settings[name] for name in store.SCREEN_FIELDS}
+            groups.setdefault(query_key(settings), {})[discovery_key(settings)] = settings
+        if durable:
+            prefix = f"{PREFIX}{stamp.date()}:"
+            records = await db.execute(select(ActivityLog.action, ActivityLog.details).where(
+                ActivityLog.user_id == owner, ActivityLog.action.startswith(prefix),
+            ).order_by(ActivityLog.id.desc()))
+            saved_groups = {}
+            for action, raw in records:
+                query = action.removeprefix(prefix)
+                if query not in saved_groups:
+                    saved_groups[query] = json.loads(raw)
+            for query, saved in saved_groups.items():
+                if frozen := saved.get("settings_by_discovery"):
+                    groups[query] = frozen
+            if correction_only:
+                groups = {query: group for query, group in groups.items() if query in saved_groups
+                          and ("supersedes_revision" in saved_groups[query]
+                               or await archive_changed(db, stamp, saved_groups[query], versions))}
+    results = []
+    for group in groups.values():
+        args = (sessions, client, cache, owner, stamp, calendar, group, now)
+        results.append(await publish(*args, correction_only=True) if correction_only else await publish(*args))
+    if all(results):
+        # A first evaluation may have downloaded archives that were absent
+        # when the worker started. The next tick observes their exact versions.
+        await cache.set(completed, "1", ex=3 * 86400)
 
 
 async def tick(sessions, now):
     from .review import candle_cutoff
-    from .worker import owners
 
     async with redis_client() as cache, httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
         holidays = await market.calendar(client, cache, now)
@@ -335,28 +476,15 @@ async def tick(sessions, now):
             async with sessions.begin() as db:
                 await save_session(db, now.date(), "calendar", {"events": holidays}, now)
             await cache.set(calendar_key, "1", ex=3600)
-        closing = at_close(stamp, calendar)
-        if not closing or now < stamp + DELAY:
-            return
-        completed = f"bottom:closing-edition-schedule:v2:{stamp.date().isoformat()}"
-        if await cache.exists(completed):
-            return
-        groups = {}
-        eligible = await owners(sessions)
-        freeze_at = stamp.astimezone(timezone.utc).replace(tzinfo=None)
-        async with sessions() as db:
-            owner = await publisher(db)
-            if owner is None:
-                return
-            for user in await db.scalars(select(User).where(User.id.in_(eligible | {owner}))):
-                if not equity_analysis_configured_for(user.id, user.username):
-                    continue
-                _, settings = await store.read_settings(db, user.id, before=freeze_at)
-                settings = {name: settings[name] for name in store.SCREEN_FIELDS}
-                groups.setdefault(query_key(settings), {})[discovery_key(settings)] = settings
-        results = [await publish(sessions, client, cache, owner, stamp, calendar, group, now) for group in groups.values()]
-        if all(results):
-            await cache.set(completed, "1", ex=3 * 86400)
+        closing = at_close(stamp, calendar) and now >= archive_calendar.available_at(stamp)
+        if closing:
+            await reconcile_session(sessions, client, cache, stamp, calendar, now)
+        if durable_enabled():
+            recent = sorted((datetime.fromisoformat(close) for close in calendar.values()
+                             if archive_calendar.available_at(datetime.fromisoformat(close)) <= now), reverse=True)
+            for target in recent[:ARCHIVE_RECHECK_SESSIONS]:
+                if not closing or target != stamp:
+                    await reconcile_session(sessions, client, cache, target, calendar, now, correction_only=True)
 
 
 async def serve(sessions):

@@ -1,7 +1,9 @@
 """Account-owned settings and immutable paper-cycle snapshots in the existing audit ledger."""
 import csv
 import json
+import logging
 from datetime import datetime
+from time import perf_counter
 from zoneinfo import ZoneInfo
 from typing import Literal
 
@@ -26,6 +28,7 @@ DEFAULT_SCREEN_QUERY = "Current price > 0"
 CYCLE = "bottom_fishing.paper.v1"
 LIVE = "bottom_fishing.cloud_screen.v1"
 router = APIRouter(prefix="/runs/scorecards/india/bottom-fishing", tags=["scorecards"])
+log = logging.getLogger(__name__)
 
 
 class Settings(BaseModel):
@@ -81,6 +84,17 @@ async def latest(db, owner, action, default, *, before=None):
         query = query.where(ActivityLog.created_at <= before)
     row = (await db.execute(query.order_by(ActivityLog.id.desc()).limit(1))).first()
     return (row.id,json.loads(row.details)) if row else (0,default)
+
+
+async def latest_dashboard_receipts(db, owner, actions):
+    # Rank IDs only so older, potentially large receipts need not be decoded or transferred.
+    ranked = select(ActivityLog.id, func.row_number().over(
+        partition_by=ActivityLog.action, order_by=ActivityLog.id.desc(),
+    ).label("position")).where(ActivityLog.user_id == owner, ActivityLog.action.in_(actions)).subquery()
+    records = await db.execute(select(ActivityLog.action, ActivityLog.id, ActivityLog.details).join(
+        ranked, (ActivityLog.id == ranked.c.id) & (ranked.c.position == 1),
+    ))
+    return {action: (record_id, json.loads(raw)) for action, record_id, raw in records}
 
 
 async def read_settings(db, owner, *, before=None):
@@ -147,20 +161,25 @@ async def restore_review_details(db, owner, review):
 
 async def snapshot(db, owner, *, include_review=True):
     version, settings = await read_settings(db, owner)
-    _, state = await latest(db,owner,CYCLE,{})
-    manual_id, manual = await latest(db,owner,MANUAL,{})
-    review_id, review = await latest(db,owner,REVIEW,None) if include_review else (0,None)
+    stage_actions = {stage: STAGE_OUTPUT + stage for stage in STAGES}
+    actions = [CYCLE, MANUAL, columns.PREF]
+    if include_review:
+        actions.extend([REVIEW, LIVE, *stage_actions.values()])
+    receipts = await latest_dashboard_receipts(db, owner, actions)
+    _, state = receipts.get(CYCLE, (0, {}))
+    manual_id, manual = receipts.get(MANUAL, (0, {}))
+    review_id, review = receipts.get(REVIEW, (0, None))
     stage_outputs = {}
     if include_review:
-        for stage in STAGES:
-            key, saved = await latest(db, owner, STAGE_OUTPUT + stage, None)
+        for stage, action in stage_actions.items():
+            key, saved = receipts.get(action, (0, None))
             if saved and key > review_id:
                 stage_outputs[stage] = saved
     await restore_review_details(db, owner, review)
-    column_version, names = await latest(db,owner,columns.PREF,columns.DEFAULT)
+    column_version, names = receipts.get(columns.PREF, (0, columns.DEFAULT))
     live = None
     if include_review:
-        _, saved_live = await latest(db,owner,LIVE,{})
+        _, saved_live = receipts.get(LIVE, (0, {}))
         if saved_live.get("version") == version:
             live = saved_live
         from redis.exceptions import RedisError
@@ -185,8 +204,7 @@ async def snapshot(db, owner, *, include_review=True):
                         async with redis_client() as cache:
                             await overlay(cache, report, stamp)
                     except (RedisError, OSError):
-                        import logging
-                        logging.getLogger(__name__).exception("Screen display cache unavailable")
+                        log.exception("Screen display cache unavailable")
     session = ((stage_outputs.get("screen") or live or review or {}).get("state",{}).get("market_as_of") or "")[:10]
     _, imported = await latest(db,owner,columns.IMPORT+session,{}) if session else (0,{})
     return dict(stage_outputs=stage_outputs, columns=dict(version=column_version,names=names,session=session,imported=imported), live=live, review=review, version=version, settings=settings,
@@ -237,7 +255,13 @@ async def request_run(request: Request, db=Depends(get_async_db), user=Depends(g
 
 @router.get("")
 async def read(db=Depends(get_async_db), user=Depends(get_current_user)):
-    return await snapshot(db,user.id)
+    started = perf_counter()
+    result = await snapshot(db, user.id)
+    screen = result["stage_outputs"].get("screen", {}).get("state", {}).get("original_results", {})
+    if screen.get("edition"):
+        log.info("Bottom Fishing warm snapshot duration_ms=%.1f ready=%s", (perf_counter() - started) * 1000,
+                 screen["edition"]["ready"])
+    return result
 
 
 async def closing_input(db, owner, settings, stamp, calendar):
