@@ -489,7 +489,7 @@ async def refresh(sessions,owner):
         fingerprint = inputs["fingerprint"] if inputs else ""
     now = datetime.now(INDIA)
     async with redis_client() as cache, httpx.AsyncClient(timeout=8,follow_redirects=False) as client:
-        stamp, calendar = candle_cutoff(now,await market.calendar(client,cache,now))
+        stamp, calendar = candle_cutoff(now, await market.calendar(client, cache, now, sessions=sessions))
         slot = f"bottom:cloud:scored:v4:{owner}:{version}:{fingerprint}:{stamp.isoformat()}"
         lease = f"bottom:cloud:lock:{owner}"
         token = uuid4().hex

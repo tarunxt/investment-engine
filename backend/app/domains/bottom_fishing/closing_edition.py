@@ -174,13 +174,19 @@ async def closed_market_stamp(db=None):
     except (RedisError, OSError, RuntimeError, ValueError, TimeoutError):
         raw = None
     try:
-        events = json.loads(raw) if isinstance(raw, (str, bytes)) else None
-        if events is None and db is not None and durable_enabled():
-            events = await recent_calendar(db, now.date())
-        if events is not None:
-            stamp, calendar = candle_cutoff(now, events)
-            if at_close(stamp, calendar):
-                return stamp
+        cached = json.loads(raw) if isinstance(raw, (str, bytes)) else None
+    except (TypeError, ValueError):
+        cached = None
+    events = cached if archive_calendar.has_year(cached, now.year) else None
+    if events is None and db is not None and durable_enabled():
+        events = await recent_calendar(db, now.date())
+    events = events or archive_calendar.reviewed_for_year(now.year)
+    if events is None:
+        return None
+    try:
+        stamp, calendar = candle_cutoff(now, events)
+        if at_close(stamp, calendar):
+            return stamp
     except (TypeError, ValueError, KeyError):
         log.warning("Stored Bottom Fishing session calendar could not be read", exc_info=True)
     return None
@@ -469,7 +475,7 @@ async def tick(sessions, now):
     from .review import candle_cutoff
 
     async with redis_client() as cache, httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
-        holidays = await market.calendar(client, cache, now)
+        holidays = await market.calendar(client, cache, now, sessions=sessions)
         stamp, calendar = candle_cutoff(now, holidays)
         calendar_key = f"bottom:calendar:durable:{now.date()}"
         if durable_enabled() and not await cache.exists(calendar_key):

@@ -251,7 +251,7 @@ def expected_issuer_ids(stocks):
 
 async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial_evidence_version=1,
                           financial_shadow=False, previous=None):
-    from . import us_market
+    from . import market_archive, us_market
     from .bottom_work import publish_progress
     from .financials_us import BOTTOM_FINANCIAL_EVIDENCE_VERSION, bottom_facts
     from app.domains.bottom_fishing.strategy import FINANCIAL_FACTORS
@@ -264,6 +264,8 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
     identities = {stock["listing"]: stock["identity"] for stock in stocks if stock.get("identity")}
     if identities:
         history_options["bottom_identities"] = identities
+        if any(market_archive.identity_matches("us", listing, identity) for listing, identity in identities.items()):
+            history_options["archive_stats"] = {}
     history_keys = [*keys, BENCHMARK] if weights["strength"] and BENCHMARK not in keys else keys
     schedule, history = await us_market.histories(history_keys, cutoff, LOOKBACK + 1, owner=owner, **history_options)
     benchmark = history.get(BENCHMARK, {})

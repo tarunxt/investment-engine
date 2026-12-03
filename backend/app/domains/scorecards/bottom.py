@@ -104,11 +104,13 @@ async def start(db, user, revision_id, launch, background, portfolio="india"):
 
 
 async def evaluate(owner, stocks, cutoff, settings):
+    from app.infrastructure.database.session import AsyncSessionLocal
+
     if cutoff.date() < datetime.now(market.INDIA).date():
         settings = {**settings, "facts_cutoff": cutoff.isoformat()}
     async with redis_client() as cache, httpx.AsyncClient(
             timeout=8, follow_redirects=False, event_hooks=bottom_metrics.http_hooks()) as client:
-        stamp, calendar = candle_cutoff(cutoff, await market.calendar(client, cache, cutoff))
+        stamp, calendar = candle_cutoff(cutoff, await market.calendar(client, cache, cutoff, sessions=AsyncSessionLocal))
         master = await technical_instruments(client)
         comparisons = [{"symbol": stock["listing"][4:], "exchange": "NSE",
                         **({"isin": stock["isin"]} if stock.get("isin") else {})}

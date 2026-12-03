@@ -7,7 +7,7 @@ import pytest
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 
-from app.domains.scorecards import bottom_us, financials_us, us_market, us_technical
+from app.domains.scorecards import bottom_us, financials_us, market_archive, us_market, us_technical
 from test_us_bottom_scorecard import LISTING, OTHER, sessions_and_prices
 
 CUTOFF = datetime.fromisoformat("2026-11-27T18:00:00+00:00")
@@ -138,6 +138,41 @@ async def test_us_bad_candles_never_remove_other_rows(monkeypatch):
     assert list(rows[0]["output"]) == list(rows[2]["output"])
     assert history.call_args.args[0] == keys
     issuer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_us_bottom_scorecard_uses_exact_archive_and_recovers_when_storage_is_down(monkeypatch, price_cache):
+    attempted = []
+
+    @asynccontextmanager
+    async def unavailable(operation):
+        attempted.append(operation)
+        raise OSError("archive unavailable")
+        yield  # pragma: no cover - the context fails to open
+
+    class UnavailableArchive:
+        def __call__(self):
+            return unavailable("read")
+
+        def begin(self):
+            return unavailable("write")
+
+    async def fetch(_client, listing, _cutoff, schedule, *, telemetry):
+        assert listing == LISTING and telemetry["exact_listings"] == 1
+        return daily_window(listing, schedule, feed="yahoo-venue-chart")
+
+    monkeypatch.setattr(market_archive, "AsyncSessionLocal", UnavailableArchive())
+    download = AsyncMock(side_effect=fetch)
+    monkeypatch.setattr(us_market, "history", download)
+    weights = {key: 100 if key == "bounce" else 0 for key in bottom_us.SHARED_WEIGHTS}
+
+    rows, close = await bottom_us.evaluate_shared([{"listing": LISTING, "identity": IDENTITY}], CUTOFF, weights=weights)
+
+    assert attempted == ["read", "write"]
+    download.assert_awaited_once()
+    assert close == CUTOFF.astimezone(us_market.NEW_YORK).isoformat()
+    assert rows[0]["evidence"]["score_close"] == 11
+    assert rows[0]["evidence"]["listing_feed"] == "yahoo-venue-chart"
 
 
 def test_missing_spy_keeps_partial_factors_and_exact_sessions():

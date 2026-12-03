@@ -173,18 +173,22 @@ async def test_latest_complete_prior_session_is_available_for_review_during_outa
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("stale", [False, True])
-async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(audit_db, monkeypatch, stale):
+@pytest.mark.parametrize("case", ["verified", "stale", "incomplete_closing_edition"])
+async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(audit_db, monkeypatch, case):
+    stale = case == "stale"
+    incomplete = case == "incomplete_closing_edition"
     wake = asyncio.Event()
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=wake)))
     monkeypatch.setattr(screener_runs, "configured_for", lambda *_: pytest.fail("US job called the India provider"))
-    monkeypatch.setattr(screener_runs, "execute_us", AsyncMock(return_value={
-        "status": "partial" if stale else "completed", "market_as_of": STAMP.isoformat(),
+    execute_us = AsyncMock(return_value={
+        "status": "partial" if stale or incomplete else "completed", "market_as_of": STAMP.isoformat(),
         "report": {"stale": stale, "universe_size": 2, "total": 2, "unknown": 0, "source": "fixture",
+                   **({"closing_edition": True, "complete": False, "edition": {"ready": False}} if incomplete else {}),
                    "rows": [{"exchange": "NASDAQ", "symbol": symbol, "name": symbol,
                              "identity": {"instrument": f"NASDAQ:{symbol}", "symbol": symbol, "security_id": symbol,
                                           "listing_mic": "XNAS", "share_class": symbol}} for symbol in ("REV", "NEW")]},
-    }))
+    })
+    monkeypatch.setattr(screener_runs, "execute_us", execute_us)
     async with audit_db.engine.begin() as conn:
         await conn.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create)
     async with audit_db.sessions() as db:
@@ -211,6 +215,7 @@ async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(a
 
     job = await screener_runs.claim(audit_db.sessions)
     await screener_runs.execute(audit_db.sessions, *job)
+    execute_us.assert_awaited_once_with(audit_db.sessions, read_only=True)
     async with audit_db.sessions() as db:
         assert await screener_runs.us_result(None, db, OWNER) is None
         assert (await screener_runs.us_result(42, db, OWNER))["report"]["total"] == 2
@@ -222,10 +227,10 @@ async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(a
         published = await router.publish("indmoney_us", body, db, OWNER)
         assert await router.publish("indmoney_us", body, db, OWNER) == published
         manifest = published["manifest"]
-        if stale:
+        if stale or incomplete:
             assert (await workflow_screeners.read_us_runs(42, db, OWNER))["bottom"]["count"] == 0
             assert [(row["listing"], row["origin"]) for row in manifest["stocks"]] == [("NASDAQ:REV", "holding")]
-            assert manifest["screener_runs"][f"bottom:{job[0]}"]["stale"] is True
+            assert manifest["screener_runs"][f"bottom:{job[0]}"]["review_only"] is True
             return
         fresh, held = manifest["stocks"]
         assert (held["origin"], held["units"], fresh["origin"], fresh["units"]) == ("both", 0.75, "contender", 0)

@@ -15,6 +15,21 @@ const mocks = {
     const portfolio={id:9,holdings_count:5,captured_at:"2026-11-25T18:00:00Z"};
     const screen={id:12,sequence:88,status:"partial",matches:2,unknown:1,stale:false,as_of};
     const stale={...screen,id:13,stale:true};
+    const held={...screen,id:14,review_only:true,matches:1,unknown:2};
+    const verified={...screen,id:15,status:"completed",matches:0,unknown:0};
+    const screenRows=[{exchange:"NASDAQ",symbol:"ONE",name:"One",close:20},{exchange:"NASDAQ",symbol:"TWO",name:"Two",close:55}];
+    const closeReport={
+      rows:screenRows.slice(0,1),
+      edition:{id:"us-2026-11-25",revision:2,ready:false},
+      query_coverage:{universe:3,matched:1,rejected:0,unresolved:2,accounted:3},
+      publication_service_level:{target_at:"2026-11-25T16:45:00-05:00",deadline_at:"2026-11-25T17:30:00-05:00",phase:"deadline_missed"},
+      last_verified:{market_as_of:"2026-11-24T16:00:00-05:00",total:1,qualified:1,
+        rows:[{exchange:"NASDAQ",symbol:"EARLIER",name:"Earlier company"}]},
+    };
+    const verifiedReport={...closeReport,edition:{...closeReport.edition,ready:true},
+      query_coverage:{universe:3,matched:0,rejected:3,unresolved:0,accounted:3},
+      publication_service_level:{...closeReport.publication_service_level,phase:"on_time",first_verified_at:"2026-11-25T16:20:00-05:00"},
+      last_verified:undefined,rows:[]};
     const paper_state={entries:1,remaining_cash_usd:919.84,planned_risk_usd:1.1184};
     const assessment={scored:1,no_setup:0,assessed:1,missing:1};
     const rows=[{listing:"NASDAQ:ONE",name:"One",score:82,setup_state:"scored",coverage:"Complete",output:{Reason:"Qualified"}},
@@ -25,10 +40,15 @@ const mocks = {
     export const apiService = {
       async get(url) {
         const path = url.split("/bottom-fishing")[1];
-        if (!path) return {latest,portfolio,screen};
-        if (path === "/screens") return {items:[screen,stale]};
+        const mode = new URLSearchParams(location.search).get("close");
+        const closing = mode && {as_of,status:mode==="verified"?"completed":"partial",
+          report:mode==="verified"?verifiedReport:closeReport};
+        if (!path) return {latest,portfolio,screen,closing};
+        if (path === "/screens") return {items:[screen,stale,held]};
+        if (path === "/screens/14") return {screen:held,report:closeReport};
+        if (path === "/screens/15") return {screen:verified,report:verifiedReport};
         if (["/screens/12","/screens/13"].includes(path)) return {screen:path.endsWith("13")?stale:screen,
-          og_attempt:50,report:{rows:[{exchange:"NASDAQ",symbol:"ONE",name:"One",close:20},{exchange:"NASDAQ",symbol:"TWO",name:"Two",close:55}]}};
+          og_attempt:50,report:{rows:screenRows}};
         if (path === "/runs") return {items:[latest]};
         if (path === "/runs/21") return {...latest,rows,paper_rows};
         throw new Error("Unexpected API read: "+path);
@@ -36,7 +56,7 @@ const mocks = {
       async post(url, body) {
         sessionStorage.setItem("lastBfsPost", JSON.stringify({url: url.split("/bottom-fishing")[1], body}));
         if (url.endsWith("/runs")) return latest;
-        if (url.endsWith("/screens")) return screen;
+        if (url.endsWith("/screens")) return new URLSearchParams(location.search).get("close")==="verified"?verified:screen;
         throw new Error("Unexpected API write");
       },
     };`,
@@ -99,7 +119,25 @@ try {
   assert.equal(await page.getByRole("button", {name:/order|submit|broker/i}).count(),0);
   await page.getByRole("link", {name:"History",exact:true}).click();
   assert.match(await page.getByRole("link", {name:"#21",exact:true}).getAttribute("href"), /view=score&record=21$/);
-  console.log("PASS INDmoney US Bottom Fishing standalone screening, exact score and CSV, paper-only basket and history");
+
+  const screenPage = root + "/console/indmoney-us/bottom-fishing?view=screen";
+  await page.goto(screenPage + "&close=pending");
+  await page.getByText("Closing verification overdue", {exact:true}).waitFor();
+  await page.getByText("3 of 3 listings accounted for · 2 unresolved").waitFor();
+  await page.getByText(/Last verified 2026-11-24 .* Review only/).waitFor();
+  await page.getByText("View the last verified matches", {exact:true}).click();
+  await page.getByText("Earlier company", {exact:false}).waitFor();
+  await page.getByRole("link", {name:"Screen #14",exact:true}).click();
+  await page.getByRole("heading", {name:"Saved screen #14"}).waitFor();
+  assert.equal(await page.getByRole("button", {name:"Score and preview paper basket"}).count(),0);
+
+  await page.goto(screenPage + "&close=verified");
+  await page.getByText("Verified closing edition · us-2026-11-25").waitFor();
+  await page.getByText("3 of 3 listings accounted for · 0 unresolved").waitFor();
+  await page.getByRole("button", {name:"Save verified US close"}).click();
+  await page.getByRole("heading", {name:"Saved screen #15",exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("lastBfsPost"))), {url:"/screens",body:{}});
+  console.log("PASS INDmoney US closing recovery, warm output and paper run safeguards");
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

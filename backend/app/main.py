@@ -153,6 +153,8 @@ async def lifespan(app: FastAPI):
     from app.domains.scorecards.screener_runs import serve as serve_screeners
     app.state.screener_wake = asyncio.Event()
     screener_worker = asyncio.create_task(serve_screeners(AsyncSessionLocal, app.state.screener_wake))
+    from app.domains.scorecards.us_bottom_screener import serve as serve_us_closing
+    us_closing_scheduler = asyncio.create_task(serve_us_closing(AsyncSessionLocal))
     from app.domains.scorecards.us_bfs import serve as serve_us_bfs
     app.state.us_bfs_wake = asyncio.Event()
     us_bfs_worker = asyncio.create_task(serve_us_bfs(AsyncSessionLocal, app.state.us_bfs_wake))
@@ -169,6 +171,9 @@ async def lifespan(app: FastAPI):
         screener_worker.cancel()
         with suppress(asyncio.CancelledError):
             await screener_worker
+        us_closing_scheduler.cancel()
+        with suppress(asyncio.CancelledError):
+            await us_closing_scheduler
         review_worker.cancel()
         with suppress(asyncio.CancelledError):
             await review_worker

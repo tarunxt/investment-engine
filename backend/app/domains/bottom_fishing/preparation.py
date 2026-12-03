@@ -194,7 +194,7 @@ async def tick(sessions, now):
                 return
             _, settings = await store.read_settings(db, owner)
         fields = {node.id[1:] for node in ast.walk(compile_query(settings["screen_query"])) if isinstance(node, ast.Name)}
-        holidays = await market.calendar(client, cache, now)
+        holidays = await market.calendar(client, cache, now, sessions=sessions)
         calendar = session_calendar(now + timedelta(days=8), "NSE", holidays, BAR_HISTORY_SESSIONS)
         upcoming = next((datetime.fromisoformat(close) for close in calendar.values()
                          if datetime.fromisoformat(close) > now), None)

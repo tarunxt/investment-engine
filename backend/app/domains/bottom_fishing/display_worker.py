@@ -187,7 +187,7 @@ async def fill(sessions, owner):
         guard = QuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-cloud", [])
         from .review import candle_cutoff
         try:
-            _, calendar = candle_cutoff(stamp, await market.calendar(client, cache, stamp))
+            _, calendar = candle_cutoff(stamp, await market.calendar(client, cache, stamp, sessions=sessions))
         except (httpx.HTTPError, ValueError, KeyError, TimeoutError):
             log.warning("Display history calendar unavailable", exc_info=True)
             calendar = {}

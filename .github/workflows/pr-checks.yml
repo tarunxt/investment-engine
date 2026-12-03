@@ -61,6 +61,13 @@ jobs:
           backend/tests/test_bottom_fishing_issuer_parity.py
           backend/tests/test_bottom_fishing_preparation.py
           backend/tests/test_bottom_fishing_service_level.py
+          backend/tests/test_bottom_fishing_calendar_outage.py
+          backend/tests/test_bottom_fishing_market_contract.py
+          backend/tests/test_indmoney_us_bottom_screener.py
+          backend/tests/test_us_bottom_closing_editions.py
+          backend/tests/test_us_bottom_fishing_strategy.py
+          backend/tests/test_us_bottom_evidence_coverage.py
+          backend/tests/test_us_equity_archive_readiness.py
           backend/tests/test_stage2_screener_library.py
           backend/tests/test_technical_incumbent_cache.py
           backend/tests/test_technical_legacy_shadow.py
@@ -689,6 +696,7 @@ jobs:
           node scripts/dashboard-freshness-playwright.mjs
           node scripts/data-error-20261102-02-offline.mjs
           node scripts/rebalance-market-readiness-offline.mjs
+          node --test --test-concurrency=1 tests/bottom-fishing-ui.test.mjs tests/us-bottom-fishing-strategy.test.mjs
           STATE_BOTS_EVIDENCE_DIR="$RUNNER_TEMP/stage-one-evidence" node tests/state-bots-source-correction.browser.mjs
 
       - name: Verify saved-output states and keyboard behavior offline

@@ -11,8 +11,9 @@ import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { apiService } from "@/services/api";
 import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from "../ScorecardPresentation";
 import { BottomScoreResults } from "./BottomScoreResults";
+import { ClosingProgress } from "./ClosingProgress";
 import { StageHeader } from "./StageHeader";
-import { date } from "./model";
+import { date, type ClosingStatus } from "./model";
 import { bottomResearchLink } from "./researchModel";
 
 const path = "/console/indmoney-us/bottom-fishing";
@@ -23,10 +24,13 @@ const tabs = [["portfolio", "Portfolio snapshot"], ["screen", "Screener"], ["sco
 const active = (status?: string) => status === "queued" || status === "running";
 const amount = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"});
 const usd = (value?: number | null) => value == null ? "—" : amount.format(value);
-const isUsable = (screen: Screen) => !screen.stale && (screen.status === "completed" || screen.status === "partial" && screen.matches > 0);
+const isUsable = (screen: Screen) => !(screen.review_only || screen.stale)
+  && (screen.status === "completed" || screen.status === "partial" && screen.matches > 0);
 
 type Screen = {id: number; sequence?: number | null; status: string; matches: number; unknown?: number | null;
-  as_of?: string; finished_at?: string; source?: string; stale: boolean; error?: string};
+  as_of?: string; finished_at?: string; source?: string; stale: boolean; review_only?: boolean; error?: string};
+type ScreenReport = ClosingStatus & {rows: {exchange: string; symbol: string; name: string; close?: number}[]};
+type Closing = {as_of: string; status: string; report: ScreenReport};
 type Portfolio = {id: number; captured_at: string; holdings_count: number};
 type Assessment = {scored: number; no_setup: number; assessed: number; missing: number};
 type PaperSummary = {entries: number; remaining_cash_usd: number; planned_risk_usd: number};
@@ -39,9 +43,9 @@ type Run = {id: number; status: string; screen: Screen; portfolio?: Portfolio | 
   paper_state?: PaperSummary; error?: string; version: number};
 type RunDetail = Run & {rows: CardResult["rows"]; candidates: {listing: string; name: string}[]; paper_rows: PaperDecision[];
   shadow_paper_state?: ShadowPaperSummary; shadow_paper_rows?: PaperDecision[]};
-type Overview = {latest?: Run | null; screen?: Screen | null; portfolio?: Portfolio | null};
+type Overview = {latest?: Run | null; screen?: Screen | null; portfolio?: Portfolio | null; closing?: Closing | null};
 type HistoryPage<T> = {items: T[]; next_before?: number | null};
-type ScreenDetail = {screen: Screen; og_attempt?: number | null; report?: {rows: {exchange: string; symbol: string; name: string; close?: number}[]}};
+type ScreenDetail = {screen: Screen; og_attempt?: number | null; report?: ScreenReport};
 type Client = typeof apiService;
 
 function href(view: string, record?: number, screen?: number) {
@@ -61,7 +65,7 @@ function useOwner() {
   return owner?.id === user?.id ? owner : null;
 }
 
-function useSaved<T>(client: Client, suffix: string, again: number | string, shouldPoll?: (value: T) => boolean) {
+function useSaved<T>(client: Client, suffix: string, again: number | string, pollDelay?: (value: T) => number | undefined) {
   const [state, setState] = useState<{value?: T; error?: string}>({});
   useEffect(() => {
     let live = true;
@@ -71,19 +75,21 @@ function useSaved<T>(client: Client, suffix: string, again: number | string, sho
         const value = await client.get<T>(apiPath(suffix), SCORECARD_READ_OPTIONS);
         if (!live) return;
         setState({value});
-        if (shouldPoll?.(value)) timer = setTimeout(load, 4000);
+        const delay = pollDelay?.(value);
+        if (delay !== undefined) timer = setTimeout(load, delay);
       } catch (error) {
         if (live) setState(previous => ({...previous, error: String(error)}));
       }
     }
     void load();
     return () => {live = false; clearTimeout(timer);};
-  }, [client, suffix, again, shouldPoll]);
+  }, [client, suffix, again, pollDelay]);
   return state;
 }
 
-const pollOverview = (value: Overview) => active(value.screen?.status) || active(value.latest?.status);
-const pollRun = (value: RunDetail) => active(value.status);
+const pollOverview = (value: Overview) => active(value.screen?.status) || active(value.latest?.status) ? 4000 : undefined;
+const pollClosing = (value: Overview) => pollOverview(value) ?? (value.closing?.report.edition?.ready === false ? 30_000 : undefined);
+const pollRun = (value: RunDetail) => active(value.status) ? 4000 : undefined;
 const paperMode = "Paper preview";
 
 export function UsBottomFishingBoard() {
@@ -95,9 +101,10 @@ function Board({owner}: {owner: WorkflowOwner}) {
   const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
   const {value} = useSaved<Overview>(client, "", 0, pollOverview);
   const result = value?.latest;
-  const associations = [
+  const associations: [label: string, url: string, description: string | null][] = [
     ["Portfolio snapshot", href("portfolio", result?.id), value?.portfolio ? `${value.portfolio.holdings_count} holdings` : "View saved snapshot"],
-    ["Bottom Fishing Screener", href("screen"), value?.screen ? `${value.screen.matches} verified matches` : "Run the US screener"],
+    ["Bottom Fishing Screener", href("screen"), value?.closing ? null
+      : value?.screen ? `${value.screen.matches} matches${value.screen.review_only || value.screen.stale ? " · Review only" : ""}` : "Run the US screener"],
     ["Bottom Fishing Scorecard", href("score", result?.id), result ? `${result.assessment.scored} scored · ${result.input_count} inputs` : "Score the selected screen"],
     ["Paper Basket", href("paper", result?.id), result?.paper_state ? `${result.paper_state.entries} paper entries` : "View paper decisions"],
   ];
@@ -111,7 +118,9 @@ function Board({owner}: {owner: WorkflowOwner}) {
     </header>
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {associations.map(([label, url, description]) => <Link key={label} href={url} className="rounded-xl border border-indigo-100 bg-white p-3 hover:border-indigo-300">
-        <h3 className="text-sm font-semibold">{label}</h3><p className="mt-1 text-xs text-slate-600">{description}</p>
+        <h3 className="text-sm font-semibold">{label}</h3>
+        {description ? <p className="mt-1 text-xs text-slate-600">{description}</p>
+          : value?.closing && <ClosingProgress report={value.closing.report} compact/>}
       </Link>)}
     </div>
   </section>;
@@ -128,7 +137,7 @@ function Page({owner, tab, record, screenId}: {owner: WorkflowOwner; tab: string
   const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
   const [refresh, setRefresh] = useState(0);
   const reload = () => setRefresh(value => value + 1);
-  const {value, error} = useSaved<Overview>(client, "", refresh, pollOverview);
+  const {value, error} = useSaved<Overview>(client, "", refresh, tab === "screen" && !screenId ? pollClosing : pollOverview);
   const attempt = record ?? value?.latest?.id;
   return <div className={scorecardPage}>
     <StageHeader heading={`${title} · US`}
@@ -139,7 +148,7 @@ function Page({owner, tab, record, screenId}: {owner: WorkflowOwner; tab: string
     {error && <ErrorText error={error} retry={reload}/>}
     {tab === "screen" && (screenId
       ? <SavedScreen key={screenId} client={client} screenId={screenId}/>
-      : <ScreenInput client={client} current={value?.screen} reload={reload}/>)}
+      : <ScreenInput client={client} current={value?.screen} closing={value?.closing} reload={reload}/>)}
     {tab === "history" && <RunHistory client={client}/>}
     {tab === "portfolio" && record == null && <PortfolioPanel portfolio={value?.portfolio}/>}
     {["portfolio", "score", "paper"].includes(tab) && (tab !== "portfolio" || record != null) && (attempt
@@ -152,7 +161,10 @@ function ErrorText({error, retry}: {error: string; retry?: () => void}) {
   return <p role="alert" className="text-rose-800">{error} {retry && <button type="button" className="underline" onClick={retry}>Retry</button>}</p>;
 }
 
-function ScreenInput({client, current, reload}: {client: Client; current?: Screen | null; reload: () => void}) {
+function ScreenInput({client, current, closing, reload}: {
+  client: Client; current?: Screen | null; closing?: Closing | null; reload: () => void;
+}) {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState("");
   const [before, setBefore] = useState<number>();
@@ -163,7 +175,10 @@ function ScreenInput({client, current, reload}: {client: Client; current?: Scree
     setBusy(true);
     setIssue("");
     try {
-      await client.post<Screen>(apiPath("/screens"), {});
+      const saved = await client.post<Screen>(apiPath("/screens"), {});
+      if (closing?.report.edition?.ready && saved.status === "completed" && isUsable(saved)) {
+        router.push(href("screen", undefined, saved.id));
+      }
       reload();
     } catch (error) {setIssue(String(error));}
     finally {setBusy(false);}
@@ -172,18 +187,27 @@ function ScreenInput({client, current, reload}: {client: Client; current?: Scree
     <h2 className="text-lg font-semibold">Bottom Fishing Screener</h2>
     <div className="flex flex-wrap items-center gap-3">
       <button type="button" className={scorecardButton} disabled={busy || active(current?.status)} onClick={() => void scan()}>
-        {busy ? "Starting screen…" : "Run US screener"}
+        {busy ? "Starting screen…" : closing?.report.edition?.ready ? "Save verified US close" : "Run US screener"}
       </button>
-      {current && <><Status value={current.status}/><span>{current.matches} verified matches</span></>}
+      {current && (!closing || active(current.status)) && <><Status value={current.status}/>
+        <span>{current.matches} matches{current.review_only || current.stale ? " · Review only" : ""}</span></>}
     </div>
     {issue && <ErrorText error={issue}/>}
     {current?.error && <p className="text-amber-950">{current.error}</p>}
+    {closing && <div className="space-y-3 rounded-xl border border-slate-200 p-3">
+      <h3 className="font-semibold">US close</h3>
+      <p className="text-sm text-slate-600">Market data {date(closing.as_of)} IST</p>
+      <ClosingProgress report={closing.report}/>
+      <p className="text-sm">{closing.report.rows.length} matches
+        {closing.report.edition?.ready === false && " · Review only"}</p>
+      <ScreenRows rows={closing.report.rows}/>
+    </div>}
     {error && <ErrorText error={error} retry={() => setLocalRevision(value => value + 1)}/>}
     {value && <>
-      <p className="text-sm text-slate-600">Select a saved screen to score its confirmed matches. Screens from OG Strategy are available as inputs.</p>
       <Table columns={["Screen receipt", "Source", "Market data (IST)", "Status", "Matches", "Unassessed"]} empty="No US Bottom Fishing screens saved yet."
         rows={value.items.map(screen => ({key: screen.id, cells: [<Link key="screen" className="underline" href={href("screen", undefined, screen.id)}>Screen #{screen.id}</Link>,
-          screen.sequence ? `OG Strategy #${screen.sequence}` : "US screener", date(screen.as_of), screen.stale ? "Earlier market session" : screen.status,
+          screen.sequence ? `OG Strategy #${screen.sequence}` : "US screener", date(screen.as_of),
+          screen.stale ? "Earlier market session · Review only" : screen.review_only ? "Review only" : screen.status,
           screen.matches, screen.unknown ?? "—"]}))}/>
       <HistoryNav before={before} next={value.next_before} change={setBefore}/>
     </>}
@@ -199,16 +223,22 @@ function SavedScreen({client, screenId}: {client: Client; screenId: number}) {
     <h2 className="text-lg font-semibold">Saved screen #{screen.id}</h2>
     <div className="flex flex-wrap items-center gap-3"><Status value={screen.status}/><span>Market data {date(screen.as_of)} IST</span>
       {screen.sequence && <span>OG Strategy run #{screen.sequence}</span>}</div>
+    {value.report && <ClosingProgress report={value.report}/>}
     {screen.error && <p className="text-amber-950">{screen.error}</p>}
+    {(screen.review_only || screen.stale) && <p className="text-sm font-semibold text-amber-800">Review only</p>}
     {isUsable(screen) ? <LaunchForm client={client} screen={screen}/> : <p>Choose an assessed screen from its stated session to start a paper run.</p>}
-    <Table columns={["Listing", "Company", "Close (USD)"]} empty="This screen has no confirmed matches."
-      rows={(value.report?.rows ?? []).map(row => ({key: `${row.exchange}:${row.symbol}`,
-        cells: [`${row.exchange}:${row.symbol}`, row.name, usd(row.close)]}))}/>
+    <ScreenRows rows={value.report?.rows ?? []}/>
     <div className="flex flex-wrap gap-2">
       <Link href={href("screen")} className={scorecardButton}>Saved screens</Link>
       {value.og_attempt && <Link className={scorecardButton} href={`${path}/attempts/${value.og_attempt}`}>OG scorecard attempt #{value.og_attempt}</Link>}
     </div>
   </section>;
+}
+
+function ScreenRows({rows}: {rows: ScreenReport["rows"]}) {
+  return <Table columns={["Listing", "Company", "Close (USD)"]} empty="This screen has no confirmed matches."
+    rows={rows.map(row => ({key: `${row.exchange}:${row.symbol}`,
+      cells: [`${row.exchange}:${row.symbol}`, row.name, usd(row.close)]}))}/>;
 }
 
 function LaunchForm({client, screen}: {client: Client; screen: Screen}) {

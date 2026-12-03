@@ -161,6 +161,37 @@ async def test_us_warm_history_replays_and_only_refreshes_gaps_with_split_safe_o
 
 
 @pytest.mark.asyncio
+async def test_us_recheck_returns_complete_revised_window_without_changing_old_vintage(db_factory, monkeypatch):
+    schedule = {day: f"{day}T16:00:00-05:00" for day in ("2026-11-30", "2026-12-01")}
+    old_receipt = STAMP("2026-12-01T16:20:00-05:00")
+    cutoff = STAMP("2026-12-02T10:00:00-05:00")
+    prior = {day: us_candle(US, close, old_receipt.isoformat()) for day, close in schedule.items()}
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "us", {US: US_IDENTITY}, {US: prior})
+
+    monkeypatch.setattr(us_market, "sessions", lambda *_: schedule)
+    monkeypatch.setattr(us_market, "read_bottom_prices", AsyncMock(return_value={}))
+    monkeypatch.setattr(us_market, "save_bottom_prices", AsyncMock())
+    monkeypatch.setattr(us_market, "captured_history", lambda rows, _identity: rows)
+    loads = []
+
+    async def history(_client, listing, _cutoff, requested, **_options):
+        loads.append(tuple(requested))
+        return {day: us_candle(listing, close, cutoff.isoformat(), open=51, high=52, low=50) | {"close": 51}
+                for day, close in requested.items()}
+
+    monkeypatch.setattr(us_market, "history", history)
+    stats = {}
+    _, result = await us_market.histories({US}, cutoff, 2, identities={US: US_IDENTITY}, archive_stats=stats)
+    assert loads == [("2026-12-01",), tuple(schedule)]
+    assert {value["close"] for value in result[US].values()} == {51}
+    assert stats["bars_written"] == 2
+    async with db_factory() as db:
+        older = await market_archive.read_bars(db, "us", {US: US_IDENTITY}, schedule, old_receipt)
+    assert {value["close"] for value in older[US].values()} == {102}
+
+
+@pytest.mark.asyncio
 async def test_india_technical_warm_replay_needs_no_exchange_file_or_actions_download(db_factory, monkeypatch):
     bse = "BSE:1451"
     benchmark_isin = "INF204KB14I2"
