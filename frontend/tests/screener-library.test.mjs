@@ -132,6 +132,10 @@ try {
   await page.getByRole("link",{name:"Back to Bottom Fishing · Stage 2"}).click();
   await page.getByRole("region",{name:"BFS"}).getByRole("link",{name:/Swing Scan/}).waitFor();
   await page.getByRole("region",{name:"OG"}).getByRole("link",{name:"Add Screener"}).click();
+  const upstoxCard = page.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing (Upstox)",exact:true})});
+  await upstoxCard.getByRole("link",{name:"Open Upstox screener",exact:true}).click();
+  await page.waitForURL("**/console/zerodha/bottom-fishing/upstox");
+  await page.goBack();
   await page.getByRole("link",{name:"Create New Screener"}).click();
   await page.getByLabel("Screener name").fill("Liquid stocks");
   await page.getByLabel("Short description").fill("Price threshold");
@@ -197,6 +201,8 @@ try {
   assert.equal(await group.getByRole("checkbox",{name:/Run #14/}).isChecked(),false);
   assert.equal(await group.getByRole("checkbox",{name:/Run #15/}).isChecked(),true);
   await page.goto(origin+"/console/indmoney-us/screener-library");
+  await page.getByRole("heading",{name:"Swing Scan",exact:true}).waitFor();
+  assert.equal(await page.getByRole("heading",{name:"Bottom Fishing (Upstox)",exact:true}).count(),0);
   const usScreener=page.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Screener",exact:true})});
   await usScreener.getByRole("button",{name:"Add Screener"}).click();
   await usScreener.getByText("Added to IndMoney US").waitFor();

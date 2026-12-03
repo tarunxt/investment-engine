@@ -22,6 +22,8 @@ export type Library = {
 export const nativeScreeners = { og: "swing", bfs: "bottom" };
 export const bulkScreenerId = "bottom-bulk";
 export const bulkScreenerName = "Bottom Fishing Screener 2";
+export const upstoxScreenerName = "Bottom Fishing (Upstox)";
+export const upstoxScreenerRoute = "/console/zerodha/bottom-fishing/upstox";
 export function screenerRecordId(value?: string | string[]) {
   const id = typeof value === "string" && /^[1-9]\d*$/.test(value) ? Number(value) : undefined;
   return Number.isSafeInteger(id) ? id : undefined;
