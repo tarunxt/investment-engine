@@ -105,7 +105,7 @@ function BulkDetails({ client, market, strategy, view, record, sequence, assignm
           : <button type="button" className={scorecardButton} disabled={launching || bulkBusy(result.status)} onClick={async () => {
             if (await run(true)) setRequested(requestKey);
           }}>Request evaluation</button>)}
-        {!privateWatchlist && assignment?.(result?.enabled === true && result.can_run === true)}
+        {(market === "india" || !privateWatchlist) && assignment?.(market === "india" || (result?.enabled === true && result.can_run === true))}
         {result?.id != null && <Link className={scorecardButton} href={bulkScreenerHref(market, strategy, { record: result.id })}>
           View receipt #{result.id}</Link>}
       </div>}

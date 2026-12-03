@@ -26,8 +26,12 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def owner_access(user):
+    return bool(getattr(user, "email", None) == OWNER_EMAIL and user.is_active)
+
+
 def enabled(user):
-    return bool(user and user.is_active and user.email == OWNER_EMAIL and private_india.configured_for(user.id))
+    return owner_access(user) and private_india.configured_for(user.id)
 
 
 def owned(owner):
@@ -91,9 +95,25 @@ async def dispatch(sessions, owner, run_id):
     await execute(sessions, owner, run_id, lease)
 
 
-async def execute(sessions, owner, run_id, lease):
+async def scan_output(sessions, owner, data, run_id):
     from .upstox_screen import scan
 
+    try:
+        async with asyncio.timeout(RUN_TIMEOUT):
+            report = await scan(sessions, owner=owner, query_text=data["query"], latest_results=data["latest_results"],
+                                codes=data.get("codes", ()))
+        pending = report["unresolved"] or any(row["status"] == "unmapped" for row in report.get("comparison", ()))
+        return {"report": report, "as_of": report["as_of"], "status": "partial" if pending else "completed"}
+    except TimeoutError:
+        log.warning("Upstox scan %s reached its time limit", run_id)
+        return {"status": "failed", "error": "Upstox evidence collection timed out. Run the scan again."}
+    except Exception:
+        # Provider exceptions can include request metadata.
+        log.error("Upstox scan %s failed", run_id)
+        return {"status": "failed", "error": "Upstox could not complete the scan. Check the data connection and retry."}
+
+
+async def execute(sessions, owner, run_id, lease):
     async with sessions() as db:
         row = await locked(db, owner, run_id)
         if row is None:
@@ -111,20 +131,7 @@ async def execute(sessions, owner, run_id, lease):
         save(row, data)
         await db.commit()
 
-    try:
-        async with asyncio.timeout(RUN_TIMEOUT):
-            report = await scan(sessions, owner=owner, query_text=data["query"], latest_results=data["latest_results"],
-                                codes=data.get("codes", ()))
-        pending = report["unresolved"] or any(row["status"] == "unmapped" for row in report.get("comparison", ()))
-        output = {"report": report, "as_of": report["as_of"],
-                  "status": "partial" if pending else "completed"}
-    except TimeoutError:
-        output = {"status": "failed", "error": "Upstox evidence collection timed out. Run the scan again."}
-        log.warning("Upstox scan %s reached its time limit", run_id)
-    except Exception:
-        output = {"status": "failed", "error": "Upstox could not complete the scan. Check the data connection and retry."}
-        # Provider exception details can include request metadata. Persist and log only a safe summary.
-        log.error("Upstox scan %s failed", run_id)
+    output = await scan_output(sessions, owner, data, run_id)
 
     async with sessions() as db:
         row = await locked(db, owner, run_id)

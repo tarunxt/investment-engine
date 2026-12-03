@@ -11,8 +11,9 @@ const mocks = {
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
   "@/services/api": `const key="custom-"+"a".repeat(32);
     const bulkCard={id:"bottom-bulk",name:"Bottom Fishing Screener 2",summary:"Verified bulk closing data"};
+    const upstoxCard={id:"bottom-upstox",name:"Bottom Fishing (Upstox)",summary:"Upstox data"};
     const initial={version:0, fields:["Current price"], assigned:{og:["swing"],bfs:["bottom"]},
-      screeners:[{id:"swing",name:"Swing Scan",summary:"Research"},{id:"bottom",name:"Bottom Fishing Screen",summary:"Query"},bulkCard]};
+      screeners:[{id:"swing",name:"Swing Scan",summary:"Research"},{id:"bottom",name:"Bottom Fishing Screen",summary:"Query"},bulkCard,upstoxCard]};
     const initialUs={version:0, fields:[], assigned:{og:["swing"],bfs:[]},
       screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"},bulkCard]};
     const market=path=>path.includes("/indmoney_us/")?"us":"india";
@@ -136,6 +137,28 @@ try {
   await upstoxCard.getByRole("link",{name:"Open Upstox screener",exact:true}).click();
   await page.waitForURL("**/console/zerodha/bottom-fishing/upstox");
   await page.goBack();
+  await upstoxCard.getByRole("button",{name:"Add Screener",exact:true}).click();
+  await upstoxCard.getByText("Added to OG Strategy",{exact:true}).waitFor();
+  const bulkCard = page.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Screener 2",exact:true})});
+  await bulkCard.getByRole("button",{name:"Add Screener",exact:true}).click();
+  await bulkCard.getByText("Added to OG Strategy",{exact:true}).waitFor();
+  await page.getByRole("link",{name:"Back to OG Strategy · Stage 2"}).click();
+  const og = page.getByRole("region",{name:"OG"});
+  const bfs = page.getByRole("region",{name:"BFS"});
+  await og.getByRole("link",{name:"Bottom Fishing (Upstox)",exact:true}).waitFor();
+  await og.getByRole("link",{name:"Bottom Fishing Screener 2",exact:true}).waitFor();
+  assert.equal(await bfs.getByRole("link",{name:"Bottom Fishing (Upstox)",exact:true}).count(),0);
+  await bfs.getByRole("link",{name:"Add Screener",exact:true}).click();
+  await upstoxCard.getByRole("button",{name:"Add Screener",exact:true}).click();
+  await upstoxCard.getByText("Added to Bottom Fishing",{exact:true}).waitFor();
+  await bulkCard.getByRole("link",{name:"Open Screener 2",exact:true}).click();
+  assert.equal(await page.getByRole("button",{name:"Run Screener 2"}).isDisabled(),true);
+  await page.getByRole("button",{name:"Add Screener",exact:true}).click();
+  await page.getByText("Added to Bottom Fishing",{exact:true}).waitFor();
+  await page.getByRole("link",{name:"Back to Bottom Fishing · Stage 2"}).click();
+  await bfs.getByRole("link",{name:"Bottom Fishing (Upstox)",exact:true}).waitFor();
+  await bfs.getByRole("link",{name:"Bottom Fishing Screener 2",exact:true}).waitFor();
+  await og.getByRole("link",{name:"Add Screener",exact:true}).click();
   await page.getByRole("link",{name:"Create New Screener"}).click();
   await page.getByLabel("Screener name").fill("Liquid stocks");
   await page.getByLabel("Short description").fill("Price threshold");

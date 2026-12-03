@@ -23,7 +23,7 @@ export function BulkScreenerTile({ market, strategy, client, assigned, sequence,
     count: workflow.status === "completed" ? workflow.count : undefined }
     : { marketAt: result?.market_as_of, runAt: result?.finished_at, count: bulkMatchCount(result) };
   return <article className="mt-2 min-w-0 rounded-lg border border-indigo-200 bg-white p-3">
-    <WorkflowTileHeader tileId={strategy === "og" && assigned && !result?.private ? "screen/" + bulkScreenerId : undefined}
+    <WorkflowTileHeader tileId={strategy === "og" && assigned && (market === "india" || !result?.private) ? "screen/" + bulkScreenerId : undefined}
       title={bulkScreenerName} openStage={{ href: link }} actions={[
         { label: "Inputs", href: bulkScreenerHref(market, strategy, { ...selection, view: "inputs" }) },
         { label: "Results", href: link },

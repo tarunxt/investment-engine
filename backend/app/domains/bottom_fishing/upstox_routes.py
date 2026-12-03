@@ -2,10 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints, field_validator
+from sqlalchemy import or_, select
 
 from app.domains.auth.dependencies import get_current_user
+from app.domains.auth.models import ActivityLog
+from app.domains.scorecards.screener_library import UPSTOX_SCREENER
+from app.domains.scorecards.screener_runs import WORKFLOW_ACTIONS
 from app.infrastructure.database.session import get_async_db
 
 from . import upstox_runs
@@ -32,11 +36,20 @@ def unavailable():
 
 
 @router.get("")
-async def current(response: Response, db=Depends(get_async_db), user=Depends(get_current_user)):
+async def current(response: Response, db=Depends(get_async_db), user=Depends(get_current_user), record: int | None = None):
     response.headers["Cache-Control"] = "private, no-store"
     if not upstox_runs.enabled(user):
         return unavailable()
-    return upstox_runs.public(await upstox_runs.latest(db, user.id))
+    query = select(ActivityLog).where(ActivityLog.user_id == user.id, or_(
+        ActivityLog.action == upstox_runs.JOB,
+        (ActivityLog.resource_type == UPSTOX_SCREENER) & ActivityLog.action.in_(WORKFLOW_ACTIONS),
+    ))
+    if record is not None:
+        query = query.where(ActivityLog.id == record)
+    row = await db.scalar(query.order_by(ActivityLog.id.desc()).limit(1))
+    if record is not None and row is None:
+        raise HTTPException(404, "Unknown Upstox screener run.")
+    return upstox_runs.public(row)
 
 
 @router.post("", status_code=202)

@@ -67,6 +67,56 @@ async def test_two_boards_share_definitions_but_keep_assignments_and_owners_sepa
 
 
 @pytest.mark.anyio
+async def test_upstox_assignment_runs_through_both_india_boards(audit_db, monkeypatch):
+    from fastapi import Response
+
+    from app.domains.auth.models import User
+    from app.domains.bottom_fishing import store, upstox_routes, upstox_runs, upstox_screen
+    from app.domains.scorecards import screener_inputs, workflow_screeners
+
+    key = library.UPSTOX_SCREENER
+    monkeypatch.setattr(upstox_runs, "OWNER_EMAIL", "owner@example.test")
+    monkeypatch.setattr(upstox_runs.private_india, "configured_for", lambda owner: owner == 7)
+    scan = AsyncMock(return_value={"as_of": "2026-12-03T10:00:00Z", "matched": 1, "unresolved": 1,
+                                   "rows": [{"symbol": "EXAMPLE", "exchange": "NSE", "name": "Example"}]})
+    monkeypatch.setattr(upstox_screen, "scan", scan)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    query = "Current price > 55"
+    async with audit_db.sessions() as db:
+        owner = await db.get(User, OWNER.id)
+        other = await db.get(User, OTHER.id)
+        assert key in {item["id"] for item in (await library.library(db, owner))["screeners"]}
+        assert key not in {item["id"] for item in (await library.library(db, other))["screeners"]}
+        with pytest.raises(HTTPException, match="unavailable"):
+            await library.add(library.AddScreener(strategy="og", version=0, existing=key), db, other)
+        store.append(db, owner.id, store.CONFIG, store.Settings(screen_query=query).model_dump())
+        board = await library.add(library.AddScreener(strategy="og", version=0, existing=key), db, owner)
+        with pytest.raises(HTTPException, match="no longer on the Bottom Fishing board"):
+            await runs.run_bfs_tile(key, request, db, owner)
+        board = await library.add(library.AddScreener(strategy="bfs", version=board["version"], existing=key), db, owner)
+        assert await library.add(library.AddScreener(strategy="bfs", version=board["version"], existing=key), db, owner) == board
+        batch = await workflow_screeners.start_runs(42, request, db, owner, workflow_screeners.ScreenSelection(screen_ids=[key]))
+        assert batch[key]["status"] == "queued"
+
+        job = await runs.claim(audit_db.sessions)
+        assert job[0] == batch[key]["id"]
+        await runs.execute(audit_db.sessions, *job)
+        receipt = await upstox_routes.current(Response(), db, owner, record=job[0])
+        assert (receipt["status"], receipt["query"]) == ("partial", query)
+        assert (await workflow_screeners.read_runs(42, db, owner))[key]["count"] == 1
+        inputs = await screener_inputs.source_outputs(db, owner.id, key, [job[0]])
+        assert inputs[job[0]]["rows"][0]["symbol"] == "EXAMPLE"
+        assert (await upstox_routes.current(Response(), db, other, record=job[0]))["status"] == "unavailable"
+
+        assert (await runs.run_bfs_tile(key, request, db, owner))["status"] == "queued"
+        bfs_job = await runs.claim(audit_db.sessions)
+        await runs.execute(audit_db.sessions, *bfs_job)
+        assert (await runs.result(key, db, owner))["report"]["matched"] == 1
+        assert (await upstox_routes.current(Response(), db, owner))["id"] == bfs_job[0]
+        assert [call.kwargs["query_text"] for call in scan.await_args_list] == [query, query]
+
+
+@pytest.mark.anyio
 async def test_bottom_defaults_reach_inputs_manual_and_workflow_without_copying_account_settings(audit_db, monkeypatch):
     from app.domains.auth.models import User
     from app.domains.bottom_fishing import store
