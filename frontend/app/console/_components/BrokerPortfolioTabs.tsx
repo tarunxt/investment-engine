@@ -7,8 +7,11 @@ import { BottomFishingBoard } from '@/components/scorecards/BottomFishingBoard';
 import { UsBottomFishingBoard } from '@/components/scorecards/bottomFishing/UsBottomFishingStrategy';
 import { PortfolioWorkflowSlot, type WorkflowMarket } from './WorkflowSurfaceSlots';
 import { GptScreenerOutput } from './GptScreenerOutput';
+import { GptCsvScreenerOutput } from './GptCsvScreenerOutput';
+import { scorecardTab } from '@/components/scorecards/ScorecardPresentation';
 
 const othersHash = '#gpt-screener-output';
+const csvOutputHash = '#gpt-screener-output-2';
 
 function subscribe(onChange: () => void) {
   window.addEventListener('storage', onChange);
@@ -37,16 +40,17 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
   const workflowAnchor = hash === workflowHash || (market === 'zerodha' && ['#og-screeners', '#bfs-screeners'].includes(hash)) ||
     (market === 'indmoneyUs' && ['#us-screeners', '#us-bottom-fishing'].includes(hash));
   const showWorkflow = hash ? workflowAnchor : rememberedTab === 'rebalance';
-  const showOthers = hash ? hash === othersHash : rememberedTab === 'others';
+  const showCsvOutput = hash ? hash === csvOutputHash : rememberedTab === 'others-csv';
+  const showOthers = showCsvOutput || (hash ? hash === othersHash : rememberedTab === 'others');
 
   useEffect(() => {
     if (!hash || !preferenceKey) return;
     try {
-      window.localStorage.setItem(preferenceKey, showWorkflow ? 'rebalance' : showOthers ? 'others' : 'portfolio');
+      window.localStorage.setItem(preferenceKey, showWorkflow ? 'rebalance' : showCsvOutput ? 'others-csv' : showOthers ? 'others' : 'portfolio');
     } catch {
       // Fragment navigation still works when browser storage is unavailable.
     }
-  }, [hash, preferenceKey, showWorkflow, showOthers]);
+  }, [hash, preferenceKey, showWorkflow, showOthers, showCsvOutput]);
   const tabs = [
     { label: 'Rebalance', href: workflowHash, current: showWorkflow },
     { label: `My ${broker} Portfolio`, href: '#broker-portfolio', current: !showWorkflow && !showOthers },
@@ -65,8 +69,21 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       </nav>
       <div aria-hidden="true" className="h-12" />
       <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers}>{children}</div>
-      <div id={othersHash.slice(1)} className="scroll-mt-16" hidden={!showOthers}>
-        {showOthers && <GptScreenerOutput key={`${market}:${userId}`} market={market === 'zerodha' ? 'india' : 'us'} />}
+      <div className="min-w-0 space-y-3" hidden={!showOthers}>
+        {showOthers && <nav aria-label="Screener outputs" className="flex flex-wrap gap-2">
+          <a href={othersHash} aria-current={!showCsvOutput ? 'page' : undefined} className={scorecardTab(!showCsvOutput)}>
+            GPT inject Screener output
+          </a>
+          <a href={csvOutputHash} aria-current={showCsvOutput ? 'page' : undefined} className={scorecardTab(showCsvOutput)}>
+            GPT inject Screener output 2
+          </a>
+        </nav>}
+        <div id={othersHash.slice(1)} className="scroll-mt-16" hidden={showCsvOutput}>
+          {showOthers && !showCsvOutput && <GptScreenerOutput key={`${market}:${userId}`} market={market === 'zerodha' ? 'india' : 'us'} />}
+        </div>
+        <div id={csvOutputHash.slice(1)} className="scroll-mt-16" hidden={!showCsvOutput}>
+          {showCsvOutput && userId && <GptCsvScreenerOutput key={`${market}:${userId}`} market={market === 'zerodha' ? 'india' : 'us'} />}
+        </div>
       </div>
       <div hidden={!showWorkflow}>
         <PortfolioWorkflowSlot market={market} />

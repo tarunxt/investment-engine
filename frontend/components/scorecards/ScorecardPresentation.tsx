@@ -44,8 +44,8 @@ export function Table({
       <SortableDataTable className="w-full border-collapse text-left text-sm">
         <thead className="bg-slate-100 text-xs uppercase tracking-wide text-slate-600">
           <tr>
-            {columns.map((c) => (
-              <th key={c} scope="col" className="whitespace-nowrap px-4 py-3">
+            {columns.map((c, index) => (
+              <th key={index} scope="col" className="whitespace-nowrap px-4 py-3">
                 {headerContent?.[c] ?? c}
               </th>
             ))}
@@ -57,7 +57,7 @@ export function Table({
             return (
             <tr key={row.key} className="even:bg-slate-50/60">
               {row.cells.map((cell, i) => (
-                <td key={columns[i]} className="px-4 py-3 align-top">
+                <td key={i} className="px-4 py-3 align-top">
                   {typeof cell === "string" ? stockTableCell(columns[i], cell, identity) : cell}
                 </td>
               ))}

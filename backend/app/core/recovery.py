@@ -224,7 +224,7 @@ def recovery_http_allowed(method, path):
         ))
     if method == "POST":
         if re.fullmatch(
-            r"/runs/scorecards/(?:india|indmoney_us)/(?:csv-screeners/(?:og|bfs)/(?:upload|mapping|run|clear|reuse)|screeners/assignment/remove-csv)",
+            r"/runs/scorecards/(?:india|indmoney_us)/(?:csv-screeners/(?:og|bfs)/(?:upload|mapping|run|clear|reuse)|screeners/assignment/remove-csv|gpt-output-2)",
             path,
         ):
             # Account-owned imports and screener membership only.
