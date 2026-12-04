@@ -51,7 +51,7 @@ export function CsvFactorWeightsEditor({ client }: { client: Pick<typeof apiServ
     }
   }
 
-  return <section id="inputs" className="space-y-3 rounded-xl border bg-white p-5">
+  return <section className="space-y-3 rounded-xl border bg-white p-5">
     <h2 className="font-semibold">Inputs and factor weights</h2>
     <p className="text-sm text-slate-600">Source is the CSV Screener’s frozen 33-input file.</p>
     <Link className="text-sm font-medium text-indigo-700 underline" href={portfolioCsvHref("india")}>

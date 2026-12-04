@@ -1,6 +1,7 @@
 """Save account preferences and publish a deterministic attempt on a frozen revision."""
 
 import asyncio
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated
 
@@ -79,10 +80,12 @@ async def start(db, user, revision_id, body):
         raise HTTPException(404, "CSV Scorecard is not installed on this board.")
 
     preferences = await settings(db, owner)
+    started = datetime.now(timezone.utc)
     try:
         rows = await asyncio.to_thread(csv_scorecard.calculate, revision.manifest, preferences["weights"])
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    finished = datetime.now(timezone.utc)
     scored = sum(row["score"] is not None for row in rows)
     status = "completed" if scored and scored == len(rows) else "partial" if scored else "unassessed"
     attempt = await storage.append(db, parent.id, "attempt", identity, {"card": card, "settings": {
@@ -90,10 +93,13 @@ async def start(db, user, revision_id, body):
     }}, revision_id=revision_id)
     result = {"id": attempt.id, "revision_id": revision_id, "card": card, "name": csv_scorecard.NAME,
               "status": status, "rows": rows, "jobs": 0, "completed": 0, "scored": scored,
-              "weights": preferences["weights"], "method": csv_scorecard.VERSION}
+              "weights": preferences["weights"], "method": csv_scorecard.VERSION,
+              "attempt_elapsed_seconds": (finished - started).total_seconds()}
     if not scored:
         result["error"] = "The selected CSV has no verified, scorable listings."
     attempt.row.summary_json = {**attempt.data, "result": result}
+    attempt.row.started_at = started
+    attempt.row.completed_at = finished
     attempt.row.status = status
     await db.commit()
     return {"id": result["id"], "run_id": None}

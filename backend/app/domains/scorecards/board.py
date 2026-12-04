@@ -12,7 +12,9 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.schemas import RunModelTarget
 from . import csv_scorecard, storage
-from .investor_profiles import CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile, remaining_weights
+from .investor_profiles import (
+    CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile, presets_for, profile_weights, remaining_weights,
+)
 from .prompts import CARDS
 
 ACTION = "scorecards.board_saved"
@@ -94,6 +96,10 @@ async def read_board(db, owner, portfolio="india"):
         saved = {"version": entry.id, **json.loads(entry.details)}
         if portfolio == "indmoney_us" and "bottom" not in saved["enabled"]:
             saved["removed"] = sorted(set(saved.get("removed", ())) | {"bottom"})
+        profile = saved.get("investor_profile")
+        if csv_scorecard.CARD in saved["enabled"] and profile in PRESETS:
+            weights = profile_weights(profile, saved["enabled"], removed=saved.get("removed", ()))
+            saved["weights"] = {**dict.fromkeys(saved["enabled"], 0), **weights}
         return saved
     defaults = {
         "version": 0, "enabled": [*CARDS, "bottom"], "custom": [],
@@ -116,12 +122,12 @@ class ProfilePackage(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     name: Label
     version: int = Field(ge=0)
-    weights: dict[str, Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]]
+    weights: dict[CardId, Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]] = Field(max_length=64)
 
     @model_validator(mode="after")
     def check_package(self):
-        if not self.name.isprintable() or set(self.weights) != set(PROFILE_CARDS) or sum(self.weights.values()) != 100:
-            raise ValueError("Enter a single-line name and five weights totalling 100%.")
+        if not self.name.isprintable() or sum(self.weights.values()) != 100:
+            raise ValueError("Enter a single-line name and scorecard weights totalling 100%.")
         return self
 
 
@@ -134,7 +140,10 @@ async def save_package(db, owner, package):
     key = CUSTOM_PREFIX + package.name
     if key.casefold() in {name.casefold() for name in packages}:
         raise HTTPException(409, "A package with that name already exists.")
-    packages[key] = {k: float(package.weights[k]) for k in PROFILE_CARDS}
+    enabled = current["enabled"]
+    if set(package.weights) - (set(enabled) | (set(PROFILE_CARDS) - set(current.get("removed", ())))):
+        raise HTTPException(422, "Use the scorecards available on your board.")
+    packages[key] = {k: float(w) for k, w in package.weights.items()}
     data = {k: v for k, v in current.items() if k != "version"}
     data["saved_profiles"] = packages
     entry = ActivityLog(user_id=owner, action=ACTION, resource_type="india", details=json.dumps(data))
@@ -151,7 +160,7 @@ class PackageEdit(BaseModel):
     original: Label | None = None
 
 
-def edit_packages(packages, edit, profile, weights, removed=()):
+def edit_packages(packages, edit, profile, weights, profile_cards):
     packages = dict(packages)
     if edit.operation != "create":
         original = CUSTOM_PREFIX + (edit.original or "")
@@ -166,7 +175,6 @@ def edit_packages(packages, edit, profile, weights, removed=()):
             raise HTTPException(422, "Enter a single-line profile name of up to 80 characters.")
         if any(key.casefold() == profile.casefold() for key in packages):
             raise HTTPException(409, "A profile with that name already exists.")
-        profile_cards = [k for k in PROFILE_CARDS if k not in removed]
         if sum(weights.get(k, 0) for k in profile_cards) != 100:
             raise HTTPException(422, "The profile weights must total 100%.")
         packages[profile] = {k: float(weights.get(k, 0)) for k in profile_cards}
@@ -184,7 +192,7 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
     if package_edit:
         board["saved_profiles"] = edit_packages(
             board.get("saved_profiles", {}), package_edit, change.investor_profile, change.weights,
-            removed if portfolio == "indmoney_us" else (),
+            tuple(dict.fromkeys((*enabled, *(k for k in PROFILE_CARDS if k not in removed)))),
         )
     if change.remove:
         if change.remove not in enabled:
@@ -192,10 +200,10 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
         enabled.remove(change.remove)
         removed.add(change.remove)
         profile = board.get("investor_profile")
-        base = PRESETS.get(profile) or board.get("saved_profiles", {}).get(profile, {})
+        base = profile_weights(profile, enabled, board.get("saved_profiles"), removed) or {}
         if profile and any(k in enabled for k in base):
             change.investor_profile = profile
-            change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed)}
+            change.weights = {**dict.fromkeys(enabled, 0), **base}
         else:
             change.weights = remaining_weights({k: board["weights"].get(k, 0) for k in enabled}, ())
 
@@ -216,10 +224,10 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
             }
         if not change.weights:
             profile = board.get("investor_profile")
-            base = PRESETS.get(profile) or board.get("saved_profiles", {}).get(profile)
+            base = profile_weights(profile, enabled, board.get("saved_profiles"), removed)
             if base:
                 change.investor_profile = profile
-                change.weights = {**dict.fromkeys(enabled, 0), **remaining_weights(base, removed)}
+                change.weights = {**dict.fromkeys(enabled, 0), **base}
             elif adding_us_bottom:
                 change.weights = us_bottom_weights(board["weights"])
             else:
@@ -228,7 +236,7 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
             custom.append(change.definition.model_dump())
     if change.investor_profile:
         try:
-            check_profile(change.investor_profile, change.weights, board.get("saved_profiles"), removed)
+            check_profile(change.investor_profile, change.weights, board.get("saved_profiles"), removed, enabled=enabled)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         enabled.extend(k for k in PROFILE_CARDS if k not in enabled and k not in removed)
@@ -399,7 +407,9 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
             latest[key] = entry
 
     removed = set(board.get("removed", []))
-    presets = {key: remaining_weights(w, removed) for key,w in PRESETS.items()} if removed else PRESETS
+    presets = presets_for(board["enabled"])
+    if removed:
+        presets = {key: remaining_weights(w, removed) for key, w in presets.items()}
     packages = {key: remaining_weights(w, removed) for key,w in board.get("saved_profiles", {}).items()} if removed else board.get("saved_profiles", {})
     from .market_policy import shared_us
     capabilities = {"shared_cards": [card for card in INTRO if shared_us(card)]} if portfolio == "indmoney_us" else {}

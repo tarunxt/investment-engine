@@ -22,6 +22,23 @@ PRESETS = {f"{risk} / {horizon}": dict(zip(CARDS, mix, strict=True))
            for risk, mixes in MIXES.items() for horizon, mix in zip(HORIZONS, mixes, strict=True)}
 
 
+# The reversal signal has the most influence at short holding horizons.
+CSV_ALLOCATIONS = {
+    "Very aggressive": (15, 15, 10, 5, 3, 2),
+    "Moderately aggressive": (12, 10, 7, 4, 2, 1),
+    "Lower aggression": (8, 6, 4, 2, 1, 1),
+}
+CSV_PRESETS = {}
+for risk, shares in CSV_ALLOCATIONS.items():
+    for horizon, share in zip(HORIZONS, shares, strict=True):
+        name = f"{risk} / {horizon}"
+        base = PRESETS[name]
+        bottom_share = min(share // 3, base["bottom"] - 1)
+        CSV_PRESETS[name] = {
+            **base, "technical": base["technical"] - share + bottom_share,
+            "bottom": base["bottom"] - bottom_share, CSV_CARD: share,
+        }
+
 CUSTOM_PREFIX = "Custom / "
 
 
@@ -39,14 +56,28 @@ def remaining_weights(weights, removed):
     return {k: v / 100 for k, v in points.items()}
 
 
-def check_profile(name, weights, packages=None, removed=()):
-    expected = PRESETS.get(name) or (packages or {}).get(name)
-    if expected and removed:
-        expected = remaining_weights(expected, removed)
-    if not expected or any(float(weights.get(k, 0)) != v for k, v in expected.items()) or any(
-        weight and key not in expected for key, weight in weights.items()
-    ):
-        raise ValueError("The selected investor profile must match its five scorecard weights.")
+def presets_for(enabled):
+    return CSV_PRESETS if CSV_CARD in enabled else PRESETS
+
+
+def profile_weights(name, enabled, packages=None, removed=()):
+    expected = presets_for(enabled).get(name) or (packages or {}).get(name)
+    return remaining_weights(expected, removed) if expected and removed else expected
+
+
+def check_profile(name, weights, packages=None, removed=(), *, enabled=CARDS, allow_legacy=False):
+    expected = profile_weights(name, enabled, packages, removed)
+
+    def matches(profile):
+        return profile and all(float(weights.get(k, 0)) == v for k, v in profile.items()) and all(
+            not weight or key in profile for key, weight in weights.items()
+        )
+
+    if matches(expected):
+        return
+    if allow_legacy and CSV_CARD in enabled and name in PRESETS and matches(profile_weights(name, CARDS, removed=removed)):
+        return
+    raise ValueError("The selected investor profile must match its scorecard weights.")
 
 
 def pair_evidence(row):

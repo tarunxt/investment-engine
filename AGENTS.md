@@ -535,6 +535,12 @@ Release safety rules:
 
 ---
 
+# Scorecard details
+
+Use the shared `ScorecardDetailTabs` navigation for every Stage 3 scorecard detail, including new catalogue entries, rule-based scorecards, custom scorecards, and saved attempts. Keep this tab order: Inputs, Models, Prompts, Saved output, Duration, Stock Flow, History, then the signed-in account's display name (fall back to username or Account).
+
+Use the authenticated account and market to load attempt history. Keep saved run evidence tied to its original input revision and keep current preferences editable under Inputs. On rules-based cards, show their rules under Prompts and disclose model usage under Models. When a run did not capture evidence for a section, show an explicit empty state.
+
 # AWS Guidance
 
 - Prefer the AWS MCP Server for AWS interactions — it provides sandboxed

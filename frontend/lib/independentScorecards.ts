@@ -83,6 +83,11 @@ export type TechnicalIndependentOutcomes = {
 };
 export type AvailableOutput = {used_listings?:number;preview?:boolean;leading_factor?:string;affected?:number;phase_seconds?:Partial<Record<'sources'|'model'|'retry',number>>;readiness?:Pick<RebalanceReadiness,"ready"|"provisional"|"awaiting">;recovery?:PairRecovery;threat_counts?:ThreatCounts;threat_diagnostics?:ThreatDiagnostics;technical_counts?:TechnicalCounts;technical_recovery?:TechnicalRecovery;counts?:RebalanceCounts;actions?:Record<string,number>;threat_returned?:number;threat_complete?:number;threat_status?:string;output_id:number;run_id:number|null;pair_counts?:PairCounts;covered:number;expected:number;used_output_id:number|null;final_id:number|null};
 export type WorkflowCoverage = {revision_id:number|null;listing_count?:number;final_summary?:FinalCounts;cards:Partial<Record<"rebalance"|"technical"|"pairwise"|"threats",AvailableOutput>>};
+export type ScorecardAttempt = {
+  id: number; sequence: number; status: string; revision_id: number | null;
+  created_at: string; started_at: string | null; completed_at: string | null;
+  targets: ProviderModelTarget[];
+};
 export type CardRef = {terminal?:boolean;id:number;card:string;run_id:number|null};
 export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
 export type CardRow = RebalanceRuleProjection & {listing:string;score:number|null;coverage:string;terms?:Record<string,number|null>;
@@ -93,7 +98,7 @@ export type TechnicalLegacyShadow = {status:string;version:string;limit:number;c
   top_listings_compared?:number;top_listings_in_common?:number;action_changed?:number;became_eligible?:number;lost_eligibility?:number;
   quantity_changed?:number;basket_rank_changed?:number;unavailable?:Record<string,number>;
 }>};
-export type CardResult = {rebalance_policy?:RebalancePolicy; repaired_from?:number; rubric_shadow_version?:string; source_recovered_shadow?:boolean; model_routing?:RebalanceModelRouting; model_routing_runs?:(RebalanceModelRouting & {job_id:number})[]; threat_metrics?:ThreatMetrics;threat_replay?:ThreatReplay;fact_method_version?:number;unresolved_inputs?:ThreatUnresolvedInput[];batch_diagnostics?:Record<string,unknown>[];pair_diagnostics?:Record<string,unknown>[];intake?:{
+export type CardResult = {card?:string; weights?:Record<string,number>; method?:string; rebalance_policy?:RebalancePolicy; repaired_from?:number; rubric_shadow_version?:string; source_recovered_shadow?:boolean; model_routing?:RebalanceModelRouting; model_routing_runs?:(RebalanceModelRouting & {job_id:number})[]; threat_metrics?:ThreatMetrics;threat_replay?:ThreatReplay;fact_method_version?:number;unresolved_inputs?:ThreatUnresolvedInput[];batch_diagnostics?:Record<string,unknown>[];pair_diagnostics?:Record<string,unknown>[];intake?:{
   canonical_listings:number;unresolved_count:number;unresolved:Record<string,unknown>[];listing_aliases:Record<string,unknown>;
 };scoring_version?:number;error?:string;native_output?:import("@/components/scorecards/bottomFishing/model").Output;unassessed_trace?:Record<string,string[]>;threat_target?:ProviderModelTarget|null;threat_diagnostics?:ThreatDiagnostics;rebalance_readiness?:RebalanceReadiness;evidence_only?:boolean;recovered_from?:number;rebalance_audit?:RebalanceAudit;rebalance_version?:number;threat_version?:number;threat_counts?:ThreatCounts;id:number;run_id?:number|null;attempt_cost_inr?:number|null;attempt_elapsed_seconds?:number;pair_counts?:PairCounts;evidence_readiness?:Record<string,unknown>[];observed_at?:string;as_of?:string;revision_id?:number;stage4_method?:string;technical_counts?:TechnicalCounts;technical_bullish?:number;us_technical_version?:number;recovery?:TechnicalRecovery|PairRecovery;status:string;research_notices?:string[];rows:CardRow[];jobs:number;completed:number;balanced_schedule?:Record<string,unknown>|null;cost_per_judgment_usd?:number|null;order_checks?:Record<string,unknown>[];recovered_pairs?:Record<string,unknown>[];model_tables?:{job_id:number;slot:number;model:string;rows:Record<string,unknown>[]}[];scored?:number;errors?:{job_id:number;reason:string}[];input_count?:number;assessment?:{expected?:number;returned?:number;scored:number;no_setup:number;assessed:number;missing:number;pending?:number;unresolved?:number;unsupported?:number;failed?:number;cancelled?:number}};
 export type ProfileFactor = {raw:number|null; used:number|null; assigned:number; effective:number; evidence:number; points:number; reason:string};
@@ -166,6 +171,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     repairThreats:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-threat-evidence",{},{timeoutMs:110_000}),
     repairPairs:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-pair-evidence",{},{timeoutMs:110_000}),
     recover:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/recover",{},{timeoutMs:190_000}),
+    history:(card:string)=>client.get<ScorecardAttempt[]>(base+"/card-history/"+encodeURIComponent(card),SCORECARD_READ_OPTIONS),
     result:(id:number)=>client.get<CardResult>(base+"/attempts/"+id,{timeoutMs:22_000}),
     rebalanceShadow:(id:number)=>client.get<CardResult>(base+"/attempts/"+id+"/rebalance-shadow?view=compact",SCORECARD_READ_OPTIONS),
     final:(id:number)=>client.get<CardFinal>(base+"/finals/"+id,SCORECARD_READ_OPTIONS),

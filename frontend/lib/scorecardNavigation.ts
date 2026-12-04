@@ -68,3 +68,13 @@ export function inputRevision(prompt: string | undefined, card: CardKey, market:
     ? Number(match[3])
     : null;
 }
+
+export function readScorecardTab(value: string | string[] | null | undefined, fallback: ScorecardTab = "output"): ScorecardTab {
+  return typeof value === "string" && Object.hasOwn(scorecardTabs, value) ? value as ScorecardTab : fallback;
+}
+
+export function scorecardDetailHref(path: string, tab: ScorecardTab, attempt?: number) {
+  const query = new URLSearchParams({ tab });
+  if (attempt) query.set("attempt", String(attempt));
+  return path + "?" + query;
+}

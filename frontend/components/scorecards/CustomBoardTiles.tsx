@@ -4,6 +4,7 @@ import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 import { useEffect, useState, type ReactNode } from "react";
 import { additionalBoardCards, boardApi, csvScorecardId, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
+import { scorecardDetailHref } from "@/lib/scorecardNavigation";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
 import type { apiService } from "@/services/api";
 import { StageOutput } from "./bottomFishing/StageOutput";
@@ -60,7 +61,8 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
     const icon = <StageStatusIcon info={info} card={d.id} final={info.state === "completed" ? finalSummary : undefined}/>;
     const tile = <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
       {bottom ? <OgBottomScorecardHeader client={client} last={last} status={icon} onStockFlow={onStockFlow} market={market}/> :
-        <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} openStage={{href:stageHref}} actions={[{label:"Inputs",href:stageHref+"#inputs"}]}/>}
+        <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} openStage={{href:stageHref}} actions={[{label:"Inputs",href:scorecardDetailHref(stageHref,"inputs")},
+          ...(last ? [{label:"View attempt",href:scorecardDetailHref(stageHref,"output",last.id)}] : [])]}/>}
       {d.id === "bottom" && market === "indmoney_us" && <StrategyRiskHorizon market={market} strategy="Bottom Fishing" compact />}
       {d.id === "bottom" ? info.state !== "queued" && (last || info.error && info.state === "failed") && <dl className="mt-2 text-xs">{[
         ["Last Scan", last?.started_at ? new Date(last.started_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hour12:false}) + " IST" : "—"],

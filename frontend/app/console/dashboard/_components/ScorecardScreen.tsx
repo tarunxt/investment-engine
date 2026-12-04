@@ -1,8 +1,9 @@
 "use client";
 
+import { ScorecardDetailTabs } from "@/components/scorecards/ScorecardDetailTabs";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
 import { tradingViewText } from "@/components/shared/TradingViewSymbolLink";
-import {Status, Table, scorecardButton as button, scorecardPanel as panel, scorecardHeader, scorecardPage, scorecardBreadcrumbs, scorecardTab} from "@/components/scorecards/ScorecardPresentation";
+import {Status, Table, scorecardButton as button, scorecardPanel as panel, scorecardHeader, scorecardPage, scorecardBreadcrumbs} from "@/components/scorecards/ScorecardPresentation";
 import { RebalanceSourceCheck, RebalanceStockScores } from "./RebalanceStockScores";
 import { TechnicalValidation } from "./TechnicalValidation";
 import { PairwiseStockScores } from "./PairwiseStockScores";
@@ -27,6 +28,7 @@ import { activeExecution } from "@/components/scorecards/SavedWorkflowControls";
 import {
   cardNames,
   inputRevision,
+  readScorecardTab,
   scorecardHref,
   scorecardTabs,
   stageExecutions,
@@ -152,7 +154,7 @@ function TechnicalCoverage({ item, market }: { item: AutoRebalanceHistoryItemRes
   );
 }
 
-function Catalogue({ market, card, client }: Pick<Base, "market" | "client"> & { card?: CardKey }) {
+function Catalogue({ market, card, client, tab }: Pick<Base, "market" | "client"> & { card?: CardKey; tab?: ScorecardTab }) {
   const { rate } = useRebalanceCostQuote();
   const [page, setPage] = useState(0);
   const size = 25;
@@ -163,7 +165,7 @@ function Catalogue({ market, card, client }: Pick<Base, "market" | "client"> & {
   const result = useRead(read);
   const items = result.data?.items ?? [];
   const link = (c: CardKey, r: AutoRebalanceHistoryItemResponse) => (
-    <Link href={scorecardHref(market, c, r.sequence)} className="font-semibold text-indigo-700 underline">
+    <Link href={scorecardHref(market, c, r.sequence, tab === "history" ? undefined : tab)} className="font-semibold text-indigo-700 underline">
       Run #{r.sequence}
     </Link>
   );
@@ -741,8 +743,7 @@ export function ScorecardScreen({
   const query = useSearchParams();
   const router = useRouter();
   const { card, sequence } = screen;
-  const tabValue = query.get("tab") ?? "output";
-  const tab = Object.hasOwn(scorecardTabs, tabValue) ? (tabValue as ScorecardTab) : "output";
+  const tab = readScorecardTab(query.get("tab"), sequence ? "output" : "history");
   const execution = query.has("execution") ? Number(query.get("execution")) : null;
   const here = card ? title(card) + (sequence ? " Run #" + sequence : "") : "Scorecards";
   const href = (next: ScorecardTab, id = execution) => scorecardHref(market, card, sequence, next, id);
@@ -791,23 +792,10 @@ export function ScorecardScreen({
         </Link>
         <h1 className="mt-1 text-2xl font-semibold">{here}</h1>
       </header>
+      {card && <ScorecardDetailTabs current={tab} account={account} href={next => href(next)}/>}
       {market==="zerodha" && card && tab==="inputs" && <ScorecardInputs strategy="og" card={card}/>}
-      {market==="zerodha" && card && !sequence && tab!=="inputs" && <Link className={button} href={href("inputs")}>Inputs</Link>}
       {card && sequence ? (
         <>
-          <nav aria-label="Scorecard sections" className="flex flex-wrap gap-2">
-            {(Object.keys(scorecardTabs) as ScorecardTab[]).map((k) => (
-              <Link
-                key={k}
-                scroll={false}
-                href={href(k)}
-                aria-current={tab === k ? "page" : undefined}
-                className={scorecardTab(tab === k)}
-              >
-                {k === "account" ? account : scorecardTabs[k]}
-              </Link>
-            ))}
-          </nav>
           <Evidence
             market={market}
             card={card}
@@ -822,8 +810,11 @@ export function ScorecardScreen({
             onExecution={(id) => router.push(href(tab, id), { scroll: false })}
           />
         </>
+      ) : card && tab === "account" ? (
+        <section className={panel}><h2 className="text-lg font-semibold">{account}</h2>
+          <p>{brokerName(market)}</p></section>
       ) : (
-        <Catalogue market={market} card={card} client={client} />
+        <Catalogue market={market} card={card} client={client} tab={tab}/>
       )}
     </main>
   );

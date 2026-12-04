@@ -1,0 +1,120 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState, type ReactNode } from "react";
+import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
+import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
+import { csvScorecardId, sourceLabels, type BoardMarket, type Definition, type Method } from "@/lib/scorecardBoard";
+import { readScorecardTab, scorecardDetailHref } from "@/lib/scorecardNavigation";
+import type { apiService } from "@/services/api";
+import { ScorecardAttemptHistory, formatScorecardTime, useScorecardHistory } from "./ScorecardAttemptHistory";
+import { ScorecardDetailTabs } from "./ScorecardDetailTabs";
+import { scorecardPanel, Status } from "./ScorecardPresentation";
+import { BottomScoreResults } from "./bottomFishing/BottomScoreResults";
+
+export function ScorecardMethodDetail({ method, definition, market, account, client, path, section, attempt, inputs }: {
+  method: Method;
+  definition?: Definition;
+  market: BoardMarket;
+  account: string;
+  client: typeof apiService;
+  path: string;
+  section?: string;
+  attempt?: number;
+  inputs?: ReactNode;
+}) {
+  const tab = readScorecardTab(section, "inputs");
+  const history = useScorecardHistory(client, market, method.id);
+  const run = attempt ? history.runs?.find(row => row.id === attempt) : history.runs?.[0];
+  const runId = run?.id;
+  const [result, setResult] = useState<CardResult>();
+  const [error, setError] = useState("");
+  const showResult = ["output", "flow", "duration", "models"].includes(tab);
+  useEffect(() => {
+    let active = true;
+    setResult(undefined);
+    setError("");
+    if (showResult && runId) {
+      scorecardApi(client, market).result(runId).then(data => { if (active) setResult(data); })
+        .catch(reason => { if (active) setError(String(reason)); });
+    }
+    return () => { active = false; };
+  }, [client, market, runId, showResult]);
+
+  const saved = result?.id === runId ? result : undefined;
+  const rules = method.id === "bottom" || method.id === csvScorecardId;
+  const back = market === "india" ? "/console/zerodha" : "/console/indmoney-us";
+  const attemptsHref = (id: number) => method.id === "bottom"
+    ? back + "/bottom-fishing/attempts/" + id
+    : scorecardDetailHref(path, "output", id);
+  const empty = history.error ? <p role="alert">{history.error} <button className="underline" onClick={history.reload}>Retry</button></p>
+    : !history.runs ? <p role="status">Loading scorecard history…</p>
+    : attempt && !run ? <p>That attempt is unavailable for this scorecard.</p>
+    : !run ? <p>No saved attempts yet.</p>
+    : error ? <p role="alert">{error}</p> : <p role="status">Loading attempt #{run.id}…</p>;
+
+  return <>
+    <ScorecardDetailTabs current={tab} account={account} href={next => scorecardDetailHref(path, next, attempt)}/>
+    {tab === "history" ? <ScorecardAttemptHistory history={history} href={attemptsHref}/>
+      : <section id={tab} className={scorecardPanel + " space-y-4"}>
+        {tab === "inputs" && <>
+          <h2 className="text-lg font-semibold">Inputs</h2>
+          {definition?.sources.map(source => <p key={source} className="text-sm">{sourceLabels[source]}</p>)}
+          <p className="whitespace-pre-wrap">{method.inputs}</p>
+          {inputs}
+        </>}
+        {tab === "models" && <>
+          <h2 className="text-lg font-semibold">Models</h2>
+          {rules ? <p>Rules-based scorecard · 0 model calls</p>
+            : run?.targets.length ? <ul className="list-disc pl-5">{run.targets.map((target, index) =>
+              <li key={index}>{target.provider} · {target.model}</li>)}</ul>
+            : definition ? <p>Configured model · {definition.target.provider} · {definition.target.model}</p>
+            : saved?.model_tables?.length ? <ul className="list-disc pl-5">{saved.model_tables.map(table =>
+              <li key={table.job_id}>{table.model}</li>)}</ul>
+            : <p>Model details are available on the workflow’s scorecard run when recorded.</p>}
+        </>}
+        {tab === "prompts" && <>
+          <h2 className="text-lg font-semibold">{rules ? "Scoring rules" : "Prompt template"}</h2>
+          <pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre>
+        </>}
+        {tab === "output" && <>
+          <h2 className="text-lg font-semibold">Saved output</h2>
+          {saved ? <>
+            <p className="flex flex-wrap items-center gap-3">Attempt #{saved.id} <Status value={saved.status}/></p>
+            {saved.error && <p role="alert">{saved.error}</p>}
+            {method.id === "bottom" ? <BottomScoreResults result={saved} market={market}/>
+              : saved.rows.length ? <Grid rows={saved.rows.map(row => Object.keys(row.output ?? {}).length
+                ? row.output as Record<string, unknown> : { Listing: row.listing, "Score /100": row.score, Coverage: row.coverage })}/>
+              : <p>No listings were recorded for this attempt.</p>}
+          </> : <>{empty}<p className="text-sm text-slate-600">Output columns include {method.columns.join(", ")}.</p></>}
+        </>}
+        {tab === "duration" && <>
+          <h2 className="text-lg font-semibold">Duration</h2>
+          {run ? <>
+            <p>Attempt #{run.id}</p>
+            {run.started_at && <p>Started {formatScorecardTime(run.started_at)}</p>}
+            {run.completed_at && <p>Finished {formatScorecardTime(run.completed_at)}</p>}
+            {saved?.attempt_elapsed_seconds != null
+              ? <p>Elapsed {saved.attempt_elapsed_seconds.toLocaleString("en-IN", { maximumFractionDigits: 2 })} seconds</p>
+              : !run.started_at && !run.completed_at && <p>Timing was unavailable for this attempt.</p>}
+          </> : empty}
+        </>}
+        {tab === "flow" && <>
+          <h2 className="text-lg font-semibold">Stock Flow</h2>
+          {method.id === "bottom" && saved ? <BottomScoreResults result={saved} market={market} view="flow"/>
+            : saved ? <>
+              {saved.revision_id && <p>Stage 2 input revision #{saved.revision_id}</p>}
+              {method.id === csvScorecardId && <p>Source · CSV Screener</p>}
+              <p>{saved.rows.length} listings returned · {saved.scored ?? saved.rows.filter(row => row.score != null).length} scored</p>
+              {saved.rows.length > 0 && <Grid rows={saved.rows.map(row => ({ Listing: row.listing,
+                "Score /100": row.score, Coverage: row.coverage, ...(row.reason ? { Reason: row.reason } : {}) }))}/>}
+            </> : empty}
+        </>}
+        {tab === "account" && <>
+          <h2 className="text-lg font-semibold">{account}</h2>
+          <p>{market === "india" ? "Zerodha India" : "IndMoney US"}</p>
+          <Link href={back} className="text-indigo-700 underline">View your portfolio</Link>
+        </>}
+      </section>}
+  </>;
+}
