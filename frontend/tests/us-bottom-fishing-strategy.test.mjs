@@ -39,6 +39,10 @@ const mocks = {
     const latest={id:21,screen,portfolio,status:"partial",as_of,input_count:2,assessment,paper_state,paper_cash_usd:1000,max_position_usd:100};
     export const apiService = {
       async get(url) {
+        if (url.endsWith("/screeners")) return {version:0,assigned:{og:["swing","bottom","csv"],bfs:["csv"]},fields:[],
+          screeners:[{id:"csv",name:"CSV Screener",summary:"External equity candidates"}]};
+        if (url.includes("/csv-screeners/")) return {version:0,active:null,output:null,fields:[],
+          market:{currency:"USD",sources:["Finviz"],timezone:"America/New_York",benchmarks:["S&P 500"]}};
         const path = url.split("/bottom-fishing")[1];
         const mode = new URLSearchParams(location.search).get("close");
         const closing = mode && {as_of,status:mode==="verified"?"completed":"partial",

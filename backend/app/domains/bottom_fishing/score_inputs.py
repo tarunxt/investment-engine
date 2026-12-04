@@ -25,18 +25,25 @@ async def plan(db, owner, settings):
     current = "bottom" not in prefs and (bool(version) or "bottom" in settings.get("inputs", ["bottom"]))
     if current and not prefs and len(choices) == 1 and "bottom" in settings.get("inputs", ["bottom"]):
         return None
-    sources, identities = {}, {}
+    sources, identities, csv_stocks, csv_refs = {}, {}, {}, {}
     for source, ids in choices.items():
         for run_id in ids:
-            for row in outputs[source].get(run_id, {}).get("rows", []):
+            output = outputs[source].get(run_id, {})
+            reference = f"{source}:{run_id}"
+            if "csv" in output:
+                csv_refs[reference] = {"csv": output["csv"]}
+            for row in output.get("rows", []):
                 key = row["exchange"] + ":" + row["symbol"]
                 refs = sources.setdefault(key, [])
                 if source not in refs:
                     refs.append(source)
                 if row.get("isin"):
                     identities.setdefault(key, set()).add(row["isin"])
+                if "csv" in row:
+                    csv_stocks.setdefault(key, {"listing": key, "csv_inputs": {}})["csv_inputs"][reference] = row["csv"]
     return dict(current=current, runs=choices, sources=sources,
                 identities={key: sorted(values) for key, values in identities.items()},
+                **({"csv_stocks": csv_stocks, "csv_refs": csv_refs} if csv_stocks else {}),
                 fingerprint=digest([current, choices]))
 
 

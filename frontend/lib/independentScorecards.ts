@@ -18,7 +18,9 @@ export function migratedPolicy(config: ScoreMatrixFormulaConfig): CardPolicy {
     factors:{...(rw && Object.values(rebalance).some((w,i)=>w!==[3,3,2,1,3,1,4][i])?{rebalance}:{}),...(tw && (technical.candles!==5||technical.premarket!==0)?{technical}:{})},actions:config.actionScores};
 }
 export type VerifiedListing = {symbol:string;venue:string;security_id:string;share_class:string;source_url:string};
-export type StockInput = {listing:string;name:string;origin:string;units:number|null};
+type ImportedCsvRow = {line:number;as_of:string|null;reported_listing:string|null;values:(number|string|null)[];units:(string|null)[]};
+type ImportedCsvRun = {filename:string;source:string;uploaded_at:string;columns:{name:string;field:string}[]};
+export type StockInput = {listing:string;name:string;origin:string;units:number|null;csv_inputs?:Record<string,ImportedCsvRow>};
 export type SourceRevision = {id:number;sequence:number;created_at:string};
 export type RebalanceReadiness = {leading_factor?:string;affected?:number;ready:number;provisional:number;awaiting:number;repairable?:number;rows:{
   listing:string;verified_listing:string;state:"ready"|"provisional"|"awaiting";sessions:Record<string,number>;missing:Record<string,string>}[]};
@@ -82,7 +84,7 @@ export type TechnicalIndependentOutcomes = {
 export type AvailableOutput = {used_listings?:number;preview?:boolean;leading_factor?:string;affected?:number;phase_seconds?:Partial<Record<'sources'|'model'|'retry',number>>;readiness?:Pick<RebalanceReadiness,"ready"|"provisional"|"awaiting">;recovery?:PairRecovery;threat_counts?:ThreatCounts;threat_diagnostics?:ThreatDiagnostics;technical_counts?:TechnicalCounts;technical_recovery?:TechnicalRecovery;counts?:RebalanceCounts;actions?:Record<string,number>;threat_returned?:number;threat_complete?:number;threat_status?:string;output_id:number;run_id:number|null;pair_counts?:PairCounts;covered:number;expected:number;used_output_id:number|null;final_id:number|null};
 export type WorkflowCoverage = {revision_id:number|null;listing_count?:number;final_summary?:FinalCounts;cards:Partial<Record<"rebalance"|"technical"|"pairwise"|"threats",AvailableOutput>>};
 export type CardRef = {terminal?:boolean;id:number;card:string;run_id:number|null};
-export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];screener_inputs?:Record<string,Record<string,number[]>>;sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
+export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
 export type CardRow = RebalanceRuleProjection & {listing:string;score:number|null;coverage:string;terms?:Record<string,number|null>;
   rubric_shadow?:RebalanceShadowRow; [field:string]:unknown};
 export type TechnicalLegacyShadow = {status:string;version:string;limit:number;compared_baskets:number;grade_comparisons?:number;coverage_only_comparisons?:number;baskets:Array<{
@@ -159,7 +161,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     list:()=>client.get<SourceRevision[]>(base+"/revisions",SCORECARD_READ_OPTIONS),
     read:(id:number,card?:string)=>client.get<SourceDetail>(base+"/revisions/"+id+(card?"?card="+encodeURIComponent(card):""),SCORECARD_READ_OPTIONS),
     refreshScreeners:(id:number)=>client.post<{id:number}>(base+"/revisions/"+id+"/refresh-screeners",{}),
-    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;verified_listings?:VerifiedListing[];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:market==="india"},{timeoutMs:65_000}),
+    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;verified_listings?:VerifiedListing[];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:true},{timeoutMs:65_000}),
     start:(revision:number,card:CardKey,data:{sequence:number;request_key:string;targets:ProviderModelTarget[];retry_attempt_id?:number;check_pair_order?:boolean;pair_mode?:"full"|"balanced";estimated_budget_inr?:number;evidence_only?:boolean;technical_mode?:"auto"|"commentary";score_supported_factors?:boolean;rebalance_mode?:RebalancePolicy["mode"];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number;run_id:number|null;scoring_version?:number;evidence_id?:number}>(base+"/revisions/"+revision+"/"+card+"/start",data,{timeoutMs:card==="rebalance"?190_000:65_000}),
     repairThreats:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-threat-evidence",{},{timeoutMs:110_000}),
     repairPairs:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-pair-evidence",{},{timeoutMs:110_000}),

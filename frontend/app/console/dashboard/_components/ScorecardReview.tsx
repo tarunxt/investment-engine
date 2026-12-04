@@ -13,6 +13,7 @@ import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalAc
 import { apiService } from "@/services/api";
 import { boardApi, boardEvent, cardLabel, type Board } from "@/lib/scorecardBoard";
 import { scorecardApi, cards, isCard, type BasketFinal, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
+import { CsvScorecardInputs } from "@/components/scorecards/CsvScorecardInputs";
 import { getCompatibleTargets, usesSingleScorecardJob, resolveStageModelKeys, type StageModelPreferences } from "@/lib/workflowStageModels";
 import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
 import type { ProviderModelTarget, RunListItem } from "@/types/api";
@@ -220,7 +221,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     <nav className="my-3 flex flex-wrap gap-2">{(["source",...cards,"actionables"] as const).map(c=><button className={button} aria-pressed={c===stage} key={c} onClick={()=>{setStage(c);setError("");}}>{titles[c]}</button>)}</nav>
     <label>Stage 2 revision <select className={input} value={id} onChange={e=>sourceChanged(Number(e.target.value))}><option value={0}>Select a publication</option>{revs.map(r=><option key={r.id} value={r.id}>#{r.id} · Run {r.sequence} · {r.created_at}</option>)}</select></label> {id>0&&revisionId!==id&&<button className={button} onClick={()=>onRevision(id)}>Use this revision for the workflow</button>}
     {error&&<p role="alert" className="my-2 text-red-700">{error}</p>}
-    {stage==="source"&&<section className="space-y-3 py-3"><details open={!id}><summary>Publish holdings and selected Swing jobs</summary>
+    {detail && (stage === "source" || card) && <CsvScorecardInputs key={detail.id} manifest={detail.manifest}/>}
+    {stage==="source"&&<section className="space-y-3 py-3"><details open={!id}><summary>Publish holdings and selected screener inputs</summary>
       <div className="my-2 max-h-48 overflow-auto">{swings.flatMap(r=>r.run_jobs.filter(j=>["completed","partial"].includes(j.job?.status??"")).map(j=><label className="block" key={j.job_id}><input type="checkbox" checked={jobs.includes(j.job_id)} onChange={e=>setJobs(old=>e.target.checked?[...old,j.job_id]:old.filter(n=>n!==j.job_id))}/> Run {r.id} · Job {j.job_id} · {j.job?.model}</label>))}</div>
       <button disabled={busy} className={button} onClick={()=>void perform(publish)}>Publish Stage 2 revision</button></details>
       {detail&&<><p>{detail.manifest.stocks.length} listings · Decision time {detail.manifest.as_of}</p><Grid rows={detail.manifest.stocks}/>{detail.manifest.unresolved.length>0&&<><h3>Unresolved listings</h3><Grid rows={detail.manifest.unresolved}/>{broker==="indmoney_us"&&<fieldset className="flex flex-wrap items-end gap-2"><legend>Confirm a listing from a broker or exchange record</legend>

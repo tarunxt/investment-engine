@@ -23,7 +23,7 @@ from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotReposi
 from app.domains.runs.final_us_positions import resolve_listing
 from app.infrastructure.database.session import get_async_db
 
-from . import bottom_metrics, bottom_rows, bottom_us, screener_runs, storage
+from . import bottom_metrics, bottom_rows, bottom_us, csv_evidence, csv_imports, screener_runs, storage
 from .us_bottom_screener import VENUE_SET
 from .universe import utc
 
@@ -35,7 +35,7 @@ VERSION = 1
 
 
 class Launch(BaseModel):
-    screen_record: int = Field(gt=0)
+    screen_record: int | None = Field(default=None, gt=0)
     paper_cash_usd: Decimal = Field(default=Decimal("1000"), gt=0, le=1_000_000, decimal_places=2)
     max_position_usd: Decimal = Field(default=Decimal("100"), gt=0, le=100_000, decimal_places=2)
 
@@ -49,7 +49,7 @@ def receipt(record, *, details=False):
         return None
     data = json.loads(record.details)
     fields = ("status", "requested_at", "finished_at", "as_of", "screen", "portfolio", "paper_cash_usd", "financial_evidence_version",
-              "max_position_usd", "input_count", "assessment", "paper_state", "shadow_paper_state", "version", "error", "telemetry")
+              "max_position_usd", "input_count", "assessment", "paper_state", "shadow_paper_state", "version", "error", "telemetry", "csv_import")
     result = {"id": record.id, **{key: data[key] for key in fields if key in data}}
     if details:
         result.update(rows=data["rows"], candidates=data["candidates"], paper_rows=data.get("paper_rows", []))
@@ -275,27 +275,55 @@ async def saved_output(record_id: int, db=Depends(get_async_db), user=Depends(ge
 async def launch(body: Launch, request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
     started = perf_counter()
     await store.lock(db, user.id)
-    source, sequence = await owned_screen(db, user.id, body.screen_record)
-    screen = screen_summary(source, sequence)
-    if screen["status"] not in {"completed", "partial"} or screen["review_only"] or not screen["as_of"]:
-        raise HTTPException(409, "Choose a saved screen with verified matches from its stated market session.")
-    try:
-        cutoff = datetime.fromisoformat(screen["as_of"])
-    except ValueError as exc:
-        raise HTTPException(409, "The saved screen has an invalid market cutoff.") from exc
-    if cutoff.tzinfo is None or cutoff > now():
-        raise HTTPException(409, "The saved screen has an invalid market cutoff.")
-    listings = candidates(screener_runs.public_run(source).get("report") or {})
+    csv = await csv_imports.current(db, user.id, "us", "bfs")
+    screen_id = body.screen_record
+    csv_fields = {}
+    if screen_id is not None:
+        source, sequence = await owned_screen(db, user.id, screen_id)
+        screen = screen_summary(source, sequence)
+        if screen["status"] not in {"completed", "partial"} or screen["review_only"] or not screen["as_of"]:
+            raise HTTPException(409, "Choose a saved screen with verified matches from its stated market session.")
+        try:
+            cutoff = datetime.fromisoformat(screen["as_of"])
+        except ValueError as exc:
+            raise HTTPException(409, "The saved screen has an invalid market cutoff.") from exc
+        if cutoff.tzinfo is None or cutoff > now():
+            raise HTTPException(409, "The saved screen has an invalid market cutoff.")
+        listings = candidates(screener_runs.public_run(source).get("report") or {})
+    elif csv:
+        from .us_market_sessions import completed_sessions
+
+        _, cutoff = completed_sessions(now(), 1)
+        screen = {"id": csv["id"], "type": "csv", "status": "completed", "as_of": cutoff.isoformat(),
+                  "matches": csv["valid"], "source": csv["source"], "stale": False}
+        listings = []
+    else:
+        raise HTTPException(409, "Choose a saved screen or run a CSV import on the US Bottom Fishing board first.")
+    if csv:
+        reference = f"csv:{csv['id']}"
+        output = await csv_imports.output(db, user.id, "us", "bfs", csv["id"])
+        by_key = {row["listing"]: row for row in listings}
+        for row in output["rows"]:
+            venue, symbol = row["exchange"], row["symbol"]
+            _, identity, _ = resolve_listing((venue, symbol), [row["identity"]])
+            key = f"{venue}:{symbol}"
+            stock = by_key.setdefault(key, {"listing": key, "name": row["name"], "origin": "CSV Screener", "identity": identity})
+            if stock.get("identity") == identity:
+                csv_evidence.attach(stock, reference, row)
+        listings = list(by_key.values())
+        csv_fields = {"csv_import": csv, "csv_refs": {reference: {"csv": output["csv"]}}}
     if not listings and screen["status"] == "partial":
         raise HTTPException(409, "The partial screener has no verified matches to score.")
     cash, cap = float(body.paper_cash_usd), float(body.max_position_usd)
     financial_version = 2 if os.getenv("CREDX_BOTTOM_US_FINANCIAL_V2") == "1" else 1
     previous = []
-    records = await db.scalars(runs_query(user.id).where(ActivityLog.resource_id == source.id)
+    records = await db.scalars(runs_query(user.id).where(ActivityLog.resource_id == screen_id)
                                .order_by(ActivityLog.id.desc()).limit(20))
     for prior in records:
         data = json.loads(prior.details)
         if (data.get("version"), data.get("financial_evidence_version")) != (VERSION, financial_version):
+            continue
+        if (data.get("csv_import") or {}).get("id") != (csv or {}).get("id") or data["as_of"] != screen["as_of"]:
             continue
         if (data["paper_cash_usd"], data["max_position_usd"]) == (cash, cap) and (
                 prior.action != FINISHED or data["status"] == "completed"):
@@ -309,8 +337,8 @@ async def launch(body: Launch, request: Request, db=Depends(get_async_db), user=
             "screen": screen, "portfolio": portfolio_receipt(snapshot), "candidates": listings, "rows": rows,
             "input_count": len(listings), "assessment": bottom_rows.counts(rows, len(listings)),
             "paper_cash_usd": cash, "max_position_usd": cap, "financial_evidence_version": financial_version,
-            "first_table_ready_ms": bottom_metrics.elapsed_ms(started)}
-    work = ActivityLog(user_id=user.id, resource_type=KIND, resource_id=source.id, action=QUEUED,
+            "first_table_ready_ms": bottom_metrics.elapsed_ms(started), **csv_fields}
+    work = ActivityLog(user_id=user.id, resource_type=KIND, resource_id=screen_id, action=QUEUED,
                        details=json.dumps(data, allow_nan=False))
     db.add(work)
     await db.flush()
@@ -346,7 +374,8 @@ async def calculate(owner, data):
     observations = []
     if wanted:
         rows, close = await bottom_us.evaluate_shared(wanted, cutoff, owner=owner, financial_shadow=True,
-                                                     financial_evidence_version=data["financial_evidence_version"])
+                                                     financial_evidence_version=data["financial_evidence_version"],
+                                                     **({"csv_refs": data["csv_refs"]} if "csv_refs" in data else {}))
         if close and datetime.fromisoformat(close) == cutoff:
             observations = rows
     return bottom_rows.reconcile(data["candidates"], observations, previous=saved,

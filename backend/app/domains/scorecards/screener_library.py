@@ -10,6 +10,7 @@ from app.domains.bottom_fishing import store
 from app.domains.bottom_fishing.upstox_runs import owner_access as upstox_owner_access
 from app.domains.bottom_fishing.query import FIELDS, compile_query
 from app.infrastructure.database.session import get_async_db
+from .csv_import_format import CSV_NAME, CSV_SCREENER
 
 router = APIRouter(prefix="/runs/scorecards/india/screeners", tags=["equity-screeners"])
 us_router = APIRouter(prefix="/runs/scorecards/indmoney_us/screeners", tags=["equity-screeners"])
@@ -18,17 +19,20 @@ US_ACTION = "indmoney_us.screener_library.v1"
 BULK_SCREENER = "bottom-bulk"
 BULK_NAME = "Bottom Fishing Screener 2"
 UPSTOX_SCREENER = "bottom-upstox"
+CSV_CARD = dict(id=CSV_SCREENER, name=CSV_NAME)
 BUILTINS = [
     dict(id="swing", name="Swing Scan", summary="Find Indian swing-trade contenders using the configured research models and prompts."),
     dict(id="bottom", name="Bottom Fishing Screen", summary="Screen NSE and BSE equities with your saved query and inspect the bottom-fishing discovery filters."),
     dict(id=BULK_SCREENER, name=BULK_NAME, summary="Screen NSE and BSE equities using approved bulk closing evidence."),
     dict(id=UPSTOX_SCREENER, name="Bottom Fishing (Upstox)",
          summary="Run your saved Bottom Fishing query on demand using Upstox data."),
+    dict(**CSV_CARD, summary="Import NSE and BSE candidates and their parameters from Screener.in, Chartink or another CSV export."),
 ]
 Strategy = Literal["og", "bfs"]
+STRATEGIES = ("og", "bfs")
 CustomId = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
 RunnableScreener = Literal["bottom-upstox"] | CustomId
-ScreenerId = Literal["swing", "bottom", "bottom-bulk"] | RunnableScreener
+ScreenerId = Literal["swing", "bottom", "bottom-bulk", "csv"] | RunnableScreener
 
 
 class Definition(BaseModel):
@@ -61,13 +65,41 @@ class AddScreener(BaseModel):
 
 class AddUsScreener(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    strategy: Literal["og"]
+    strategy: Strategy
     version: int = Field(ge=0)
-    existing: Literal["swing", "bottom", "bottom-bulk"]
+    existing: Literal["swing", "bottom", "bottom-bulk", "csv"]
+
+    @model_validator(mode="after")
+    def available_for_strategy(self):
+        if self.strategy != "og" and self.existing != CSV_SCREENER:
+            raise ValueError("This screener is unavailable in the selected US strategy.")
+        return self
+
+
+class RemoveCsv(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    strategy: Strategy
+    version: int = Field(ge=0)
+
+
+def csv_defaults(data):
+    assigned = data["assigned"]
+    removed = set(data.get("csv_removed", []))
+    for strategy in dict.fromkeys((*STRATEGIES, *assigned)):
+        ids = assigned.setdefault(strategy, [])
+        if strategy not in removed and CSV_SCREENER not in ids:
+            ids.append(CSV_SCREENER)
+    return data
+
+
+def readd_csv(data, strategy, key):
+    if key == CSV_SCREENER and strategy in data.get("csv_removed", []):
+        data["csv_removed"].remove(strategy)
 
 
 async def read_us_library(db, owner):
-    return await store.latest(db, owner, US_ACTION, {"assigned": {"og": ["swing", "bottom"], "bfs": []}})
+    version, data = await store.latest(db, owner, US_ACTION, {"assigned": {"og": ["swing", "bottom"], "bfs": []}})
+    return version, csv_defaults(data)
 
 
 def present_us(version, data):
@@ -77,6 +109,7 @@ def present_us(version, data):
         dict(id="swing", name="Swing Scan", summary="Find US swing-trade contenders with the configured research models and prompts."),
         dict(id="bottom", name="Bottom Fishing Screener", summary=SUMMARY, methodology=METHOD),
         dict(id=BULK_SCREENER, name=BULK_NAME, summary="Screen eligible US equities using approved bulk closing evidence."),
+        dict(**CSV_CARD, summary="Import US equity tickers and their parameters from Finviz, TradingView or another CSV export."),
     ]
     return dict(version=version, assigned=data["assigned"], screeners=screeners, fields=[])
 
@@ -92,9 +125,10 @@ async def add_us(body: AddUsScreener, db=Depends(get_async_db), user=Depends(get
     version, data = await read_us_library(db, user.id)
     if version != body.version:
         raise HTTPException(409, "Your screener library changed. Reload it and try again.")
-    if body.existing in data["assigned"]["og"]:
+    if body.existing in data["assigned"][body.strategy]:
         return present_us(version, data)
-    data["assigned"]["og"].append(body.existing)
+    data["assigned"][body.strategy].append(body.existing)
+    readd_csv(data, body.strategy, body.existing)
     record = store.append(db, user.id, US_ACTION, data)
     await db.flush()
     result = present_us(record.id, data)
@@ -106,7 +140,7 @@ async def read_library(db, owner):
     version, data = await store.latest(db, owner, ACTION, {
         "assigned": {"og": ["swing", "bottom"], "bfs": ["bottom"]}, "custom": [],
     })
-    return version, data
+    return version, csv_defaults(data)
 
 
 def visible_cards(data, user):
@@ -146,8 +180,35 @@ async def add(body: AddScreener, db=Depends(get_async_db), user=Depends(get_curr
     if key in assigned:
         return present(version, data, user)
     assigned.append(key)
+    readd_csv(data, body.strategy, key)
     record = store.append(db, user.id, ACTION, data)
     await db.flush()
     result = present(record.id, data, user)
     await db.commit()
     return result
+
+
+async def remove_csv(db, user, body, *, us=False):
+    await store.lock(db, user.id)
+    version, data = await (read_us_library if us else read_library)(db, user.id)
+    if body.version != version:
+        raise HTTPException(409, "Your screener library changed. Reload it and try again.")
+    ids = data["assigned"][body.strategy]
+    if CSV_SCREENER in ids:
+        ids.remove(CSV_SCREENER)
+        data.setdefault("csv_removed", []).append(body.strategy)
+        record = store.append(db, user.id, US_ACTION if us else ACTION, data)
+        await db.flush()
+        version = record.id
+        await db.commit()
+    return present_us(version, data) if us else present(version, data, user)
+
+
+@router.post("/assignment/remove-csv")
+async def remove_india_csv(body: RemoveCsv, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await remove_csv(db, user, body)
+
+
+@us_router.post("/assignment/remove-csv")
+async def remove_us_csv(body: RemoveCsv, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await remove_csv(db, user, body, us=True)

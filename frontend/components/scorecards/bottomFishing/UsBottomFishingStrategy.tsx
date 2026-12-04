@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "@/hooks/useAuth";
-import { BulkScreenerTile } from "@/components/screeners/BulkScreenerTile";
+import { ScreenerLane } from "@/components/screeners/ScreenerLane";
+import { csvHref, type CsvSummary } from "@/components/screeners/csvScreener";
+import { useCsvScreener } from "@/components/screeners/CsvScreenerTile";
 import { type CardResult, SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
@@ -26,7 +28,7 @@ const usd = (value?: number | null) => value == null ? "—" : amount.format(val
 const isUsable = (screen: Screen) => !(screen.review_only || screen.stale)
   && (screen.status === "completed" || screen.status === "partial" && screen.matches > 0);
 
-type Screen = {id: number; sequence?: number | null; status: string; matches: number; unknown?: number | null;
+type Screen = {id: number; type?: "csv"; sequence?: number | null; status: string; matches: number; unknown?: number | null;
   as_of?: string; finished_at?: string; source?: string; stale: boolean; review_only?: boolean; error?: string};
 type ScreenReport = ClosingStatus & {rows: {exchange: string; symbol: string; name: string; close?: number}[]};
 type Closing = {as_of: string; status: string; report: ScreenReport};
@@ -39,7 +41,7 @@ type PaperDecision = {listing: string; score: number | null; decision: string; q
   entry_usd: number | null; estimated_cost_usd: number; stop_usd: number | null; target_usd: number | null};
 type Run = {id: number; status: string; screen: Screen; portfolio?: Portfolio | null; input_count: number; assessment: Assessment;
   as_of?: string; requested_at?: string; finished_at?: string; paper_cash_usd: number; max_position_usd: number;
-  paper_state?: PaperSummary; error?: string; version: number};
+  paper_state?: PaperSummary; error?: string; version: number; csv_import?: CsvSummary};
 type RunDetail = Run & {rows: CardResult["rows"]; candidates: {listing: string; name: string}[]; paper_rows: PaperDecision[];
   shadow_paper_state?: ShadowPaperSummary; shadow_paper_rows?: PaperDecision[]};
 type Overview = {latest?: Run | null; screen?: Screen | null; portfolio?: Portfolio | null; closing?: Closing | null};
@@ -118,7 +120,7 @@ function Board({owner}: {owner: WorkflowOwner}) {
           : value?.closing && <ClosingProgress report={value.closing.report} compact/>}
       </Link>)}
     </div>
-    <BulkScreenerTile client={client} market="us" strategy="bfs"/>
+    <ScreenerLane market="us" strategy="bfs"/>
   </section>;
 }
 
@@ -161,6 +163,7 @@ function ScreenInput({client, current, closing, reload}: {
   client: Client; current?: Screen | null; closing?: Closing | null; reload: () => void;
 }) {
   const router = useRouter();
+  const { value: csv } = useCsvScreener(client, { market: "us", strategy: "bfs" });
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState("");
   const [before, setBefore] = useState<number>();
@@ -181,6 +184,11 @@ function ScreenInput({client, current, closing, reload}: {
   }
   return <section className={scorecardPanel + " space-y-4"}>
     <h2 className="text-lg font-semibold">Bottom Fishing Screener</h2>
+    {csv?.output && <details className="space-y-2">
+      <summary className="cursor-pointer font-medium">Score {csv.output.valid} CSV stocks</summary>
+      <p className="text-sm text-slate-600">{csv.output.filename}</p>
+      <LaunchForm client={client}/>
+    </details>}
     <div className="flex flex-wrap items-center gap-3">
       <button type="button" className={scorecardButton} disabled={busy || active(current?.status)} onClick={() => void scan()}>
         {busy ? "Starting screen…" : closing?.report.edition?.ready ? "Save verified US close" : "Run US screener"}
@@ -237,7 +245,7 @@ function ScreenRows({rows}: {rows: ScreenReport["rows"]}) {
       cells: [`${row.exchange}:${row.symbol}`, row.name, usd(row.close)]}))}/>;
 }
 
-function LaunchForm({client, screen}: {client: Client; screen: Screen}) {
+function LaunchForm({client, screen}: {client: Client; screen?: Screen}) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState("");
@@ -247,7 +255,7 @@ function LaunchForm({client, screen}: {client: Client; screen: Screen}) {
     setIssue("");
     setBusy(true);
     try {
-      const run = await client.post<Run>(apiPath("/runs"), {screen_record: screen.id,
+      const run = await client.post<Run>(apiPath("/runs"), {screen_record: screen?.id,
         paper_cash_usd: values.get("paperCash"), max_position_usd: values.get("maxPosition")});
       router.push(href("score", run.id));
     } catch (error) {setIssue(String(error));}
@@ -279,7 +287,10 @@ function SavedRun({client, id, tab}: {client: Client; id: number; tab: string}) 
   const {value, error} = useSaved<RunDetail>(client, "/runs/" + id, refresh, pollRun);
   if (!value) return error ? <ErrorText error={error} retry={() => setRefresh(value => value + 1)}/> : <p role="status">Loading saved paper run…</p>;
   const context = <div className="flex flex-wrap items-center gap-3">
-    <Status value={value.status}/><span>Paper run #{id}</span><Link className="underline" href={href("screen", undefined, value.screen.id)}>Screen #{value.screen.id}</Link>
+    <Status value={value.status}/><span>Paper run #{id}</span>
+    {value.screen.type !== "csv" && <Link className="underline" href={href("screen", undefined, value.screen.id)}>Screen #{value.screen.id}</Link>}
+    {value.csv_import && <Link className="underline" href={csvHref({ market: "us", strategy: "bfs" }, "output", value.csv_import.id)}>
+      CSV Screener · {value.csv_import.filename}</Link>}
     <span>Market data {date(value.as_of)} IST</span>
   </div>;
   return <div className="space-y-4">

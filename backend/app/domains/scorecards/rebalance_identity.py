@@ -147,6 +147,9 @@ async def merge_dual_venues(manifest):
         merged = {**nse, "isin": group["isin"], "venue_listings": group["listings"]}
         for field in ("sources", "screener_runs"):
             merged[field] = sorted({v for row in rows for v in row.get(field, [])})
+        imported = {ref: receipt for row in [*rows, nse] for ref, receipt in row.get("csv_inputs", {}).items()}
+        if imported:
+            merged["csv_inputs"] = imported
         if held:
             for field in ("units", "settled", "value", "weight"):
                 values = [r.get(field) for r in held]

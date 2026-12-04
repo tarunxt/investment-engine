@@ -1,0 +1,6 @@
+No.,Ticker,Company,Sector,Market Cap,P/E,Price,Change,Relative Volume,Data Date
+1,AAPL,Apple Inc.,Technology,3.25T,31.3,$218.40,-0.45%,1.08,2026-12-03
+2,GOOG,Alphabet Inc. Class C,Communication Services,2.45T,27.2,$154.14,0.8%,1.02,2026-12-03
+3,GOOGL,Alphabet Inc. Class A,Communication Services,2450B,27.5,$154.45,0.76%,1.05,2026-12-03
+4,AAPL,Apple Inc.,Technology,3250B,31.3,$218.40,-0.45%,1.08,2026-12-03
+5,NOT-A-SECURITY,Unverified Test Listing,Technology,94M,N/A,$15.00,--,NA,2026-12-03

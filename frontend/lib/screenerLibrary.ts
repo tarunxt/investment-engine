@@ -22,6 +22,7 @@ export type Library = {
 export const nativeScreeners = { og: "swing", bfs: "bottom" };
 export const bulkScreenerId = "bottom-bulk";
 export const bulkScreenerName = "Bottom Fishing Screener 2";
+export const csvScreenerId = "csv";
 export const upstoxScreenerId = "bottom-upstox";
 export const upstoxScreenerName = "Bottom Fishing (Upstox)";
 export const upstoxScreenerRoute = "/console/zerodha/bottom-fishing/upstox";
@@ -32,7 +33,8 @@ export function screenerRecordId(value?: string | string[]) {
 export const screenerApi = (market: "india" | "us" = "india") =>
   URLs.runs.list() + "/scorecards/" + (market === "us" ? "indmoney_us" : "india") + "/screeners";
 export function screenerHref(strategy: Strategy, screen = "", market: "india" | "us" = "india") {
-  return (market === "us" ? usScreenerPath : screenerPath) + (screen ? "/" + encodeURIComponent(screen) : "") + (market === "us" ? "" : "?strategy=" + strategy);
+  return (market === "us" ? usScreenerPath : screenerPath) + (screen ? "/" + encodeURIComponent(screen) : "")
+    + (market === "us" && strategy === "og" ? "" : "?strategy=" + strategy);
 }
 export function nativeScreen(id: string, market: "india" | "us" = "india") {
   if (id === "swing") return market === "us" ? URLs.routes.console.indmoneyUsSwingTrade() : URLs.routes.console.zerodhaSwingTrade();

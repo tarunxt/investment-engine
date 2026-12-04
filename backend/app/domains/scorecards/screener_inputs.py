@@ -17,7 +17,7 @@ from app.domains.runs.models import AutoRebalanceWorkflow, Run, RunJob
 from app.domains.runs.run_identity import analysis_run_identity
 from app.infrastructure.database.session import get_async_db
 from .board import CARDS, read_board
-from .screener_library import BUILTINS, BULK_SCREENER, CustomId, ScreenerId, Strategy, read_library, router
+from .screener_library import BUILTINS, BULK_SCREENER, CSV_SCREENER, CustomId, ScreenerId, Strategy, read_library, router
 from .screener_runs import FINISHED, WORKFLOW_ACTIONS, bulk_candidates_ready
 from .universe import utc
 
@@ -158,6 +158,17 @@ async def groups(db, owner, strategy, card):
     names = {item["id"]: item["name"] for item in BUILTINS + lib["custom"]}
     result = []
     for key in lib["assigned"][strategy]:
+        if key == CSV_SCREENER:
+            from .csv_imports import current
+
+            csv = await current(db, owner, "india", strategy)
+            if csv:
+                receipt = dict(id=csv["id"], at=csv["run_at"], status="completed", count=csv["valid"])
+                latest = [receipt["id"]]
+                selected = [] if saved.get(key) == [] else latest
+                result.append(dict(id=key, name=names[key], runs=[receipt], pinned_older=[],
+                                   automatic=saved.get(key) not in ([], latest), selected=selected, latest=latest))
+            continue
         recent = await history(db, owner, key)
         pinned = saved.get(key)
         automatic = [r["id"] for r in recent if r["status"] in USABLE and not r.get("review_only")][:1]
@@ -221,13 +232,29 @@ async def source_outputs(db, owner, source, ids):
             for r in await log_runs(db, owner, source, ids, contents=True) if r["status"] in USABLE}
 
 
-async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_outputs=None):
+async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_outputs=None, csv_allowed=True):
     _, library = await read_library(db, owner)
     assigned = list(workflow_outputs) if workflow_outputs is not None else library["assigned"][strategy]
     saved = {card:(await store.latest(db, owner, preference_key(strategy, card), {}))[1] for card in cards}
     choices = {card:{} for card in cards}
     outputs = {}
     for source in assigned:
+        if source == CSV_SCREENER:
+            if csv_allowed:
+                from .csv_imports import current, output
+
+                if workflow_outputs is None:
+                    receipt = await current(db, owner, "india", strategy)
+                    csv_id = receipt["id"] if receipt else None
+                else:
+                    csv_id = workflow_outputs[source]
+                if csv_id:
+                    for card in cards:
+                        if workflow_outputs is not None or saved[card].get(source, [csv_id]):
+                            choices[card][source] = [csv_id]
+                    if any(source in choice for choice in choices.values()):
+                        outputs[source] = {csv_id: await output(db, owner, "india", strategy, csv_id)}
+            continue
         defaults = []
         if workflow_outputs is not None:
             defaults = [workflow_outputs[source]]

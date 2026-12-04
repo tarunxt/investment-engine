@@ -83,7 +83,7 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
         assert (await client.post(root, json=change)).status_code == 401
         app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
         assert (await client.post(root, json=change)).status_code == 200
-        assert (await client.get(root)).json()["assigned"]["og"] == ["swing", "bottom"]
+        assert (await client.get(root)).json()["assigned"]["og"] == ["swing", "csv", "bottom"]
         assert (await client.post(root, json=change)).status_code == 409
         started = await client.post(workflow_url)
         assert started.status_code == 202 and started.json()["bottom"]["status"] == "queued"
@@ -105,7 +105,7 @@ async def test_recovery_saves_screener_membership_and_card_inputs(recovery, audi
             assert (await client.post(path)).json()["code"] == "RECOVERY_CONTAINMENT"
         app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
         assert (await client.post(workflow_url)).status_code == 404
-        assert (await client.get(root)).json()["assigned"]["og"] == ["swing", "bottom"]
+        assert (await client.get(root)).json()["assigned"]["og"] == ["swing", "bottom", "csv"]
 
 
 @pytest.mark.anyio

@@ -15,7 +15,7 @@ from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.runs.run_identity import guard_workflow_dispatch
 from app.infrastructure.database.session import get_async_db
-from .screener_library import BULK_SCREENER, UPSTOX_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
+from .screener_library import BULK_SCREENER, CSV_SCREENER, UPSTOX_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import BULK_PENDING, PENDING, WORKFLOW_ACTIONS, bulk_candidates_ready, screen_diagnostic
 
 BATCH = "screeners.workflow.v1"
@@ -36,11 +36,17 @@ async def workflow_id(db, owner, sequence, portfolio="india"):
 
 async def outputs(db, owner, key):
     records = (await db.scalars(select(ActivityLog).where(ActivityLog.user_id == owner,
-        ActivityLog.resource_id == key, ActivityLog.action.in_(WORKFLOW_ACTIONS))
+        ActivityLog.resource_id == key, ActivityLog.action.in_((BATCH, *WORKFLOW_ACTIONS)))
         .order_by(ActivityLog.id))).all()
     result = {}
     for record in records:
         data = json.loads(record.details)
+        if record.action == BATCH:
+            if csv := data.get("csv_import"):
+                result[CSV_SCREENER] = dict(id=csv["id"], status="partial" if csv["unmatched"] else "completed",
+                                            count=csv["valid"], error=None, market_as_of=csv["data_as_of"],
+                                            last_run_at=utc(record.created_at).isoformat())
+            continue
         report = data.get("report") or {}
         bulk = record.resource_type == BULK_SCREENER
         review_only = report.get("stale") or screen_review_only(report)
@@ -98,7 +104,15 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         if selected is not None and not selected <= assigned:
             raise HTTPException(409, "Screener selection changed. Refresh the board.")
         chosen = sorted(assigned - {BULK_SCREENER} if selected is None else selected)
+        batch = {"screen_ids": chosen}
+        if CSV_SCREENER in chosen:
+            from .csv_imports import current
+
+            market = "us" if portfolio == "indmoney_us" else "india"
+            batch["csv_import"] = await current(db, user.id, market, "og", preview=True)
         for screen in chosen:
+            if screen == CSV_SCREENER:
+                continue
             action = PENDING
             if screen == BULK_SCREENER:
                 from app.domains.bottom_fishing.bulk_screen import freeze, remember
@@ -122,10 +136,10 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 data = dict(query=item["query"], latest_results=item["latest_results"])
             db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=screen, action=action,
                                details=json.dumps(dict(status="queued", **data))))
-        db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details=json.dumps({"screen_ids": chosen})))
+        db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details=json.dumps(batch)))
         await db.flush()
     response = await outputs(db, user.id, key)
-    if marker and selected is not None and selected != set(response):
+    if marker and selected is not None and selected != set(json.loads(marker.details).get("screen_ids", response)):
         raise HTTPException(409, "This workflow already has a different screener selection.")
     await db.commit()
     request.app.state.screener_wake.set()

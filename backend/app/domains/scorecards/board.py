@@ -19,7 +19,7 @@ ACTION = "scorecards.board_saved"
 DEFAULT_PROFILE = "Moderately aggressive / 3–6 months"
 CustomKey = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
 CardId = Literal["rebalance", "technical", "threats", "pairwise", "bottom"] | CustomKey
-Source = Literal["listings", "positions", "swing"]
+Source = Literal["listings", "positions", "swing", "csv"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 BASE_COLUMNS = ["Listing", "Score /100"]
@@ -46,7 +46,7 @@ class Definition(BaseModel):
     id: CustomKey
     name: Label
     summary: Annotated[str, StringConstraints(min_length=1, max_length=320)]
-    sources: list[Source] = Field(min_length=1, max_length=3)
+    sources: list[Source] = Field(min_length=1, max_length=4)
     inputs: Text
     prompt: Text
     columns: list[Label] = Field(min_length=2, max_length=16)

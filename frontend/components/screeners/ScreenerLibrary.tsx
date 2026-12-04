@@ -6,11 +6,12 @@ import { useState, useSyncExternalStore } from "react";
 import { Check, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerHref, bulkScreenerId, nativeScreen, screenerApi, screenerHref, strategies, upstoxScreenerId, upstoxScreenerRoute, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerHref, bulkScreenerId, csvScreenerId, nativeScreen, screenerApi, screenerHref, strategies, upstoxScreenerId, upstoxScreenerRoute, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { UsBottomFishingStage } from "./UsBottomFishingStage";
 import { ScreenerResults } from "./ScreenerResults";
 import { BulkScreenerStage } from "./BulkScreenerStage";
+import { CsvScreenerStage } from "./CsvScreenerStage";
 
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50";
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
@@ -33,7 +34,7 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
   const card = library?.screeners.find(item => item.id === screen);
-  const boardName = market === "us" ? "IndMoney US" : strategies[strategy];
+  const boardName = market === "us" ? strategy === "bfs" ? "US Bottom Fishing" : "IndMoney US" : strategies[strategy];
   const back = market === "us" ? "/console/indmoney-us#" + (strategy === "bfs" ? "us-bottom-fishing" : "us-screeners")
     : "/console/zerodha#" + (strategy === "bfs" ? "bfs-screeners" : "og-screeners");
   async function save(change: { existing: string } | { definition: Draft }) {
@@ -58,6 +59,28 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
         onClick={() => void save({ existing: item.id })}><Plus size={15}/>Add Screener</button>;
   }
 
+  async function removeCsv() {
+    if (!library || busy) return;
+    setBusy(true);
+    setProblem("");
+    setNotice("");
+    try {
+      const updated = await client.post<Library>(screenerApi(market) + "/assignment/remove-csv", { version: library.version, strategy });
+      setLibrary(updated);
+      window.dispatchEvent(new Event("screener-library-changed"));
+      setNotice("CSV Screener removed from " + boardName + ".");
+    } catch (reason) {
+      setProblem(String(reason));
+      if ((reason as {status?: number})?.status === 409) reload();
+    } finally { setBusy(false); }
+  }
+
+  if (screen === csvScreenerId) return <CsvScreenerStage key={`${market}/${strategy}`} client={client} scope={{ market, strategy }}
+    back={back} boardName={boardName} assigned={library?.assigned[strategy].includes(csvScreenerId) ?? false}
+    assignment={<>{card && assign(card)}{(error || problem) && <p role="alert" className="text-sm text-rose-800">{error || problem}</p>}
+      {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}</>}
+    onRemove={() => void removeCsv()} view={view} record={record}/>;
+
   if (screen === bulkScreenerId) return <BulkScreenerStage client={client} market={market} strategy={strategy} view={view}
     sequence={sequence} record={record} back={back} boardName={boardName}
     assignment={(strategy === "og" || market === "india") && card ? canAssign => assign(card, canAssign) : undefined}
@@ -71,8 +94,8 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     <Link href={back} className="text-sm font-medium text-indigo-700 hover:underline">Back to {boardName} · Stage 2</Link>
     <div className="flex flex-wrap items-end justify-between gap-4">
       <h1 className="text-3xl font-semibold tracking-tight">{card?.name ?? "Add Screener"}</h1>
-      {market === "india" && <label className="text-sm font-medium">Stage 2 board
-        <select className={field} value={strategy} disabled={busy} onChange={e => router.push(screenerHref(e.target.value as Strategy, screen === "explore" ? "" : screen))}>
+      {(market === "india" || screen === "explore") && <label className="text-sm font-medium">Stage 2 board
+        <select className={field} value={strategy} disabled={busy} onChange={e => router.push(screenerHref(e.target.value as Strategy, screen === "explore" ? "" : screen, market))}>
           {Object.entries(strategies).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>}
@@ -85,7 +108,8 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     {(error || problem) && <p role="alert" className="text-sm text-rose-800">{error || problem} {error && <button onClick={reload} className="underline">Retry</button>}</p>}
     {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-900">{notice}</p>}
     {!library && !error && <p role="status">Loading your screeners…</p>}
-    {library && screen === "explore" && <div className="grid gap-4 sm:grid-cols-2">{library.screeners.map(item =>
+    {library && screen === "explore" && <div className="grid gap-4 sm:grid-cols-2">{library.screeners.filter(item =>
+      market === "india" || strategy === "og" || item.id === csvScreenerId || item.id === bulkScreenerId).map(item =>
       <article key={item.id} className={exploreCard}>
         <h2 className="text-lg font-semibold"><Link className="hover:text-indigo-700 hover:underline" href={screenerHref(strategy, item.id, market)}>{item.name}</Link></h2>
         <p className="flex-1 text-sm leading-6 text-slate-600">{item.summary}</p>

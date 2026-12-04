@@ -185,6 +185,8 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
         created_at = attempt.row.created_at
         first_table_ready_ms = attempt.data.get("first_table_ready_ms")
         stocks = bottom_rows.inputs(revision.manifest)
+        csv_stocks = {stock["listing"]: stock for stock in stocks if stock.get("csv_inputs")}
+        csv_refs = {key: ref for key, ref in revision.manifest.get("screener_runs", {}).items() if "csv" in ref}
         complete = {row["listing"] for row in prior_rows if row.get("setup_state") in bottom_rows.TERMINAL}
         needed = [s for s in stocks if not s.get("unresolved") and s["listing"] not in complete]
         attempt.row.summary_json = {**attempt.data, "running_lease": lease,
@@ -217,7 +219,8 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
     if settings.get("shared_scorecard"):
         fields.update(bottom_version=2, shared_method_version=1)
     with bottom_metrics.capture() as telemetry, bottom_work.checkpointing(checkpoint):
-        observed, as_of, failure = await evaluate_attempt(owner, portfolio, needed, cutoff, settings, previous, fields)
+        observed, as_of, failure = await evaluate_attempt(owner, portfolio, needed, cutoff, settings, previous, fields,
+                                                          **({"csv_facts": {"csv_stocks": csv_stocks, "csv_refs": csv_refs}} if csv_refs else {}))
     fields["telemetry"] = telemetry.finish(first_table_ready_ms=first_table_ready_ms)
     if queue_ms is not None:
         fields["telemetry"]["queue_ms"] = queue_ms
@@ -239,12 +242,13 @@ async def execute(owner, attempt_id, revision_id, lease, portfolio="india"):
         await save_result(db, owner, portfolio, attempt_id, revision_id, lease, status, rows, fields)
 
 
-async def evaluate_attempt(owner, portfolio, needed, cutoff, settings, previous, fields):
+async def evaluate_attempt(owner, portfolio, needed, cutoff, settings, previous, fields, *, csv_facts=None):
     try:
         async with asyncio.timeout(240):
             observed, as_of = [], previous.get("as_of")
             if portfolio == "india" and needed:
-                state = await evaluate(owner, needed, cutoff.astimezone(market.INDIA), settings)
+                effective = {**settings, "csv_facts": csv_facts} if csv_facts else settings
+                state = await evaluate(owner, needed, cutoff.astimezone(market.INDIA), effective)
                 observed, as_of = score_rows(needed, state), state["market_as_of"]
                 old_native = (previous.get("native_output") or {}).get("state", {}).get("rows", ())
                 native = {row["symbol"]: row for row in old_native}
@@ -257,7 +261,8 @@ async def evaluate_attempt(owner, portfolio, needed, cutoff, settings, previous,
                 if settings.get("shared_scorecard"):
                     observed, as_of = await bottom_us.evaluate_shared(needed, cutoff, owner=owner,
                         weights=settings.get("weights"), financial_evidence_version=settings.get("financial_evidence_version", 1),
-                        financial_shadow=settings.get("financial_shadow", False))
+                        financial_shadow=settings.get("financial_shadow", False),
+                        **({"csv_refs": csv_facts["csv_refs"]} if csv_facts else {}))
                 else:
                     observed, as_of = await bottom_us.evaluate(needed, cutoff)
         await bottom_work.publish_progress(observed)
