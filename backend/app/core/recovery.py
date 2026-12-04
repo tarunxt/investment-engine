@@ -224,10 +224,11 @@ def recovery_http_allowed(method, path):
         ))
     if method == "POST":
         if re.fullmatch(
-            r"/runs/scorecards/(?:india|indmoney_us)/(?:csv-screeners/(?:og|bfs)/(?:upload|mapping|run|clear|reuse)|screeners/assignment/remove-csv|gpt-output-2|workflow-selection)",
+            r"/runs/scorecards/(?:india|indmoney_us)/(?:csv-screeners/(?:og|bfs)/(?:upload|mapping|run|clear|reuse)"
+            r"|screeners/assignment/remove-csv|gpt-output-2|screener-parameters|workflow-selection)",
             path,
         ):
-            # Account-owned imports and screener membership only.
+            # Account-owned imports, saved parameter revisions and screener membership.
             return True
         if re.fullmatch(r"/runs/auto-rebalance-history/(?:india|indmoney_us)/[1-9][0-9]*/cancel", path):
             # Stop the authenticated owner's analysis workflow and its jobs.
