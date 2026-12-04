@@ -1,6 +1,7 @@
 from statistics import mean
 from math import isclose
 from . import investor_profiles as profiles
+from .csv_scorecard import CARD as CSV_CARD
 from . import rebalance_sizing
 from .prompts import CARDS, CATEGORIES
 from .rebalance_rules import FACTOR_WEIGHTS, RULES_VERSION
@@ -110,6 +111,8 @@ def score_listing(key, market, tables, attempts, config, *, pairwise_replay=None
         contributions = {k: d["points"] if d["effective"] else None for k, d in details.items()}
         complete = all(config["weights"].get(k, 0) > 0 and coverage.get(k) == "Complete"
                        and (k != "rebalance" or data[k].get("coverage") == "Complete") and details[k]["evidence"] == 1 for k in profiles.CORE)
+        if set(k for k, w in config["weights"].items() if w > 0) == {CSV_CARD}:
+            complete = coverage.get(CSV_CARD) == "Complete"
         profile_details = {"score_details": details, "formula_version": profiles.VERSION,
                            "investor_profile": config.get("investor_profile")}
     return {"scores": scores, "coverage": coverage, "contributions": contributions, "final": final,

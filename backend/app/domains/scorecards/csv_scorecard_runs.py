@@ -1,0 +1,99 @@
+"""Save account preferences and publish a deterministic attempt on a frozen revision."""
+
+import asyncio
+from decimal import Decimal
+from typing import Annotated
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
+
+from app.domains.bottom_fishing import store
+from . import board, csv_scorecard, storage
+
+PREFERENCE = "scorecards.csv_scorecard_weights.v1"
+
+
+class FactorWeights(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    version: int = Field(ge=0)
+    weights: dict[str, Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]] = Field(max_length=13)
+
+    @model_validator(mode="after")
+    def valid_weights(self):
+        if set(self.weights) != set(csv_scorecard.DEFAULTS) or sum(self.weights.values()) != 100:
+            raise ValueError("Enter all 13 factor weights totalling exactly 100%.")
+        return self
+
+
+async def settings(db, owner):
+    version, weights = await store.latest(db, owner, PREFERENCE, csv_scorecard.DEFAULTS)
+    return {"version": version, "weights": weights, "defaults": csv_scorecard.DEFAULTS,
+            "factors": [{"id": key, "label": name} for key, name, _ in csv_scorecard.FACTORS]}
+
+
+async def save_settings(db, owner, body):
+    await store.lock(db, owner)
+    if csv_scorecard.CARD not in (await board.read_board(db, owner))["enabled"]:
+        raise HTTPException(404, "Add CSV Scorecard to your Stage 3 board first.")
+    saved = await settings(db, owner)
+    if saved["version"] != body.version:
+        raise HTTPException(409, "These factor weights changed. Reload before saving.")
+    weights = {key: float(value) for key, value in body.weights.items()}
+    if saved["weights"] != weights:
+        store.append(db, owner, PREFERENCE, weights)
+        await db.flush()
+        saved = await settings(db, owner)
+    await db.commit()
+    return saved
+
+
+async def saved_output_id(db, workflow_id, revision_id):
+    stage = storage.Stage
+    data = stage.summary_json
+    return await db.scalar(select(stage.id).where(
+        stage.workflow_id == workflow_id, storage.of_kind("attempt", revision_id),
+        data["card"].as_string() == csv_scorecard.CARD,
+        stage.status.in_(("completed", "partial")), data["result"]["scored"].as_integer() > 0,
+    ).order_by(stage.id.desc()).limit(1))
+
+
+async def start(db, user, revision_id, body):
+    from .router import workflow
+
+    owner = user.id
+    card = csv_scorecard.CARD
+    parent = await workflow(db, owner, "india", body.sequence)
+    revision = await storage.lookup(db, owner, "india", "revision", revision_id,
+                                    sequence=body.sequence, card=card)
+    if not revision:
+        raise HTTPException(404, "The Stage 2 revision is unavailable for this workflow.")
+    identity = f"{card}/workflow-{body.sequence}"
+    saved = await storage.by_key(db, "attempt", identity, workflow_id=parent.id, revision_id=revision_id)
+    if saved:
+        return {"id": saved.id, "run_id": None}
+    configured = await board.read_board(db, owner)
+    if configured["version"] != body.board_version:
+        raise HTTPException(409, "The scorecard board changed during this run. Start a new workflow.")
+    if card not in configured["enabled"]:
+        raise HTTPException(404, "CSV Scorecard is not installed on this board.")
+
+    preferences = await settings(db, owner)
+    try:
+        rows = await asyncio.to_thread(csv_scorecard.calculate, revision.manifest, preferences["weights"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    scored = sum(row["score"] is not None for row in rows)
+    status = "completed" if scored and scored == len(rows) else "partial" if scored else "unassessed"
+    attempt = await storage.append(db, parent.id, "attempt", identity, {"card": card, "settings": {
+        "weights": preferences["weights"], "version": preferences["version"], "method": csv_scorecard.VERSION,
+    }}, revision_id=revision_id)
+    result = {"id": attempt.id, "revision_id": revision_id, "card": card, "name": csv_scorecard.NAME,
+              "status": status, "rows": rows, "jobs": 0, "completed": 0, "scored": scored,
+              "weights": preferences["weights"], "method": csv_scorecard.VERSION}
+    if not scored:
+        result["error"] = "The selected CSV has no verified, scorable listings."
+    attempt.row.summary_json = {**attempt.data, "result": result}
+    attempt.row.status = status
+    await db.commit()
+    return {"id": result["id"], "run_id": None}

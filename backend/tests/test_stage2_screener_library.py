@@ -577,6 +577,100 @@ def test_csv_financial_reuse_requires_exact_units_dates_basis_and_periods():
     assert csv_evidence.compatible(row, refs, cutoff, "market_cap", "USD") is None
 
 
+@pytest.mark.anyio
+async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(audit_db, monkeypatch):
+    import csv
+    from datetime import timezone
+    import io
+
+    from fastapi import BackgroundTasks, Response
+    from app.domains.scorecards import board, csv_imports, csv_scorecard, csv_scorecard_runs, final, gpt_csv_output
+    from app.domains.scorecards import router, storage, workflow_screeners
+    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, INPUTS
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    monkeypatch.setattr(gpt_csv_output, "directory_for", AsyncMock(return_value=(csv_directory("india"), [])))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    stamp = datetime(2026, 12, 3, 23, tzinfo=timezone.utc)
+    raw = io.StringIO(newline="")
+    writer = csv.writer(raw)
+    writer.writerow(CSV_HEADERS)
+    values = {"current price": "100", "rsi": "40", "pledged percentage": "0"}
+    writer.writerow(["Reliance", "RELIANCE", "", stamp.isoformat(),
+                     *(values.get(key, "10") for key, _, _ in INPUTS)])
+    payload = csv_upload("screener-in-india-33-input-fixture.csv", raw.getvalue())
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(ZerodhaPortfolioSnapshot.__table__.create)
+    async with audit_db.sessions() as db:
+        snapshot = ZerodhaPortfolioSnapshot(user_id=OWNER.id, captured_at=stamp, snapshot_date=stamp.date(),
+                                           holdings_count=0, holdings=[])
+        db.add(snapshot)
+        await db.commit()
+        snapshot_id = snapshot.id
+        initial = await board.read_board(db, OWNER.id)
+        assert csv_scorecard.CARD not in initial["enabled"]
+        installed = await board.save_board(db, OWNER.id,
+            board.BoardChange(version=initial["version"], add=csv_scorecard.CARD, weights={}))
+        assert installed["weights"][csv_scorecard.CARD] == 0
+        assert csv_scorecard.CARD not in (await board.read_board(db, OTHER.id))["enabled"]
+
+        weights = {key: 100 if key == "rsi" else 0 for key in csv_scorecard.DEFAULTS}
+        prefs = await csv_scorecard_runs.save_settings(db, OWNER.id, csv_scorecard_runs.FactorWeights(version=0, weights=weights))
+        assert prefs["weights"] == weights
+        with pytest.raises(ValidationError, match="13 factor weights"):
+            csv_scorecard_runs.FactorWeights(version=0, weights={"rsi": 100})
+        assert (await csv_scorecard_runs.settings(db, OTHER.id))["weights"] == csv_scorecard.DEFAULTS
+
+        upload = await gpt_csv_output.publish("india", payload, Response(), db, OWNER)
+        assert upload["parameters"] == 33
+        assert upload == await gpt_csv_output.publish("india", payload, Response(), db, OWNER)
+        selection = workflow_screeners.ScreenSelection(screen_ids=["csv"])
+        batch = await workflow_screeners.start_workflow_runs(42, request, db, OWNER, selection, "india")
+        await gpt_csv_output.publish("india", csv_upload("replacement.csv", "Ticker\nHAL\n"), Response(), db, OWNER)
+        assert (await csv_imports.read("india", "og", db, OWNER))["output"]["portfolio_upload_id"] == upload["id"]
+        assert batch["csv"]["status"] == "completed"
+        source = await router.publish("india", router.Publication(
+            sequence=42, request_key="csv-33-input-test", captured_at=stamp, snapshot_id=snapshot_id,
+            swing_job_ids=[], use_screeners=True, strategy="og", workflow_screen_batch=True), db, OWNER)
+        manifest = source["manifest"]
+        assert manifest["screener_inputs"][csv_scorecard.CARD] == {"csv": [batch["csv"]["id"]]}
+        assert manifest["screener_runs"][f"csv:{batch['csv']['id']}"]["csv"]["parameters"] == 33
+        # A holding with no pinned CSV row is never scored by this card.
+        unrelated = {**manifest["stocks"][0], "listing": "NSE:HAL", "origin": "holding", "screener_runs": [],
+                     "csv_inputs": {}}
+        source_with_other = {**manifest, "stocks": [*manifest["stocks"], unrelated]}
+        assert [r["listing"] for r in csv_scorecard.calculate(source_with_other, weights)] == ["NSE:RELIANCE"]
+
+        workflow = await router.workflow(db, OWNER.id, "india", 42)
+        previous_policy = final.policy({**dict.fromkeys(board.CARDS, 0), "technical": 100}, {})
+        previous_policy["redistribute_unavailable"] = True
+        await storage.append(db, workflow.id, "final", "previous-workflow-result", {
+            "result": {"sequence": 42, "revision_id": source["id"], "attempts": {}, "policy": previous_policy},
+        }, revision_id=source["id"])
+        await db.commit()
+        allocations = {key: 100 if key == csv_scorecard.CARD else 0 for key in installed["enabled"]}
+        saved = await router.refresh_weights(router.RefreshWeights(version=installed["version"], weights=allocations),
+                                             db, OWNER, "india")
+        assert saved["final"] is None and saved["board"]["weights"] == allocations
+
+        from app.domains.scorecards.custom import Launch
+        body = Launch(sequence=42, board_version=saved["board"]["version"])
+        attempt = await router.start_custom(BackgroundTasks(), source["id"], csv_scorecard.CARD, body, db, OWNER)
+        assert attempt == await router.start_custom(BackgroundTasks(), source["id"], csv_scorecard.CARD, body, db, OWNER)
+        assert attempt["run_id"] is None
+        result = await router.attempt_result("india", attempt["id"], db, OWNER)
+        assert [(r["listing"], r["score"]) for r in result["rows"]] == [("NSE:RELIANCE", 100)]
+        refreshed = await router.refresh_weights(router.RefreshWeights(version=saved["board"]["version"], weights=allocations),
+                                                 db, OWNER, "india")
+        assert refreshed["final"]["attempts"] == {csv_scorecard.CARD: attempt["id"]}
+        config = final.policy({**dict.fromkeys(board.CARDS, 0), csv_scorecard.CARD: 100}, {},
+                              custom_cards={csv_scorecard.CARD})
+        config.update(formula_version="coverage-adjusted-v1", redistribute_unavailable=True)
+        outputs = final.calculate_final(source_with_other, {csv_scorecard.CARD: result}, config)
+        assert outputs[0]["status"] == "Complete" and outputs[0]["final"] == 100
+        assert outputs[1]["status"] == "Unassessed" and outputs[1]["final"] is None
+
+
 def test_partial_screener_diagnostics_use_the_saved_run_receipt():
     legacy = {"status": "partial", "report": {"total": 0, "unknown": 412}}
     assert runs.screen_diagnostic(legacy) == "412 listings have missing query inputs."

@@ -1,6 +1,7 @@
 """OGS investor presets and evidence-adjusted listing scores."""
 from .scoring import R_WEIGHTS
 from .rebalance_rules import RULES_VERSION
+from .csv_scorecard import CARD as CSV_CARD
 
 VERSION = "coverage-adjusted-v1"
 CORE = ("rebalance", "technical", "threats")
@@ -101,6 +102,13 @@ def adjusted_score(weights, scores, coverage, data, factors, *, redistribute_mis
         for k in CORE:
             assigned[k] += weights.get("bottom", 0) * weights[k] / core_weight
         assigned["bottom"] = 0
+    if assigned.get(CSV_CARD, 0) and scores.get(CSV_CARD) is None:
+        usable = sum(weight for card, weight in assigned.items() if scores.get(card) is not None)
+        if usable:
+            for card, weight in assigned.items():
+                if scores.get(card) is not None:
+                    assigned[card] += assigned[CSV_CARD] * weight / usable
+            assigned[CSV_CARD] = 0
     if redistribute_missing:
         usable = {k for k, weight in assigned.items() if weight > 0 and scores.get(k) is not None}
         total = sum(assigned[k] for k in usable)

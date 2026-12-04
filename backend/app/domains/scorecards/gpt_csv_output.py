@@ -4,13 +4,15 @@ import asyncio
 import base64
 import json
 from datetime import datetime, timezone
+from hashlib import sha256
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
-from app.domains.scorecards.csv_import_format import columns_for, infer_source, read_csv
+from app.domains.scorecards import csv_scorecard_schema
+from app.domains.scorecards.csv_import_format import columns_for, infer_source, read_csv, timestamp
 from app.domains.scorecards.csv_import_identity import ListingIndex, directory_for
 from app.domains.scorecards.csv_imports import CsvFile, Portfolio, add, decode_upload, kind, market_for, records
 from app.infrastructure.database.session import get_async_db
@@ -70,6 +72,15 @@ async def publish(portfolio: Portfolio, body: CsvFile, response: Response,
         headers, rows, _ = await asyncio.to_thread(read_csv, raw)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    as_of = digest = None
+    if market == "india" and filename.startswith(csv_scorecard_schema.EDITION_PREFIX):
+        if tuple(headers) != csv_scorecard_schema.CSV_HEADERS or any(len(cells) != len(headers) for _, cells in rows):
+            raise HTTPException(422, "The Screener.in edition needs all 33 input columns and its four metadata columns.")
+        dates = {timestamp(cells[3], market) for _, cells in rows}
+        if len(dates) != 1 or None in dates or next(iter(dates)) > datetime.now(timezone.utc):
+            raise HTTPException(422, "Use one valid capture timestamp at or before now for the entire CSV.")
+        as_of, = dates
+        digest = sha256(raw).hexdigest()
 
     columns = columns_for(headers, market, {})
     labels = {column["field"]: column["index"] for column in columns if column["kind"] == "identity"}
@@ -88,6 +99,15 @@ async def publish(portfolio: Portfolio, body: CsvFile, response: Response,
 
     summary = {"filename": filename, "uploaded_at": datetime.now(timezone.utc).isoformat(),
                "source": infer_source(filename, headers, market), "records": len(rows)}
+    if as_of is not None:
+        await store.lock(db, owner)
+        latest = await latest_upload(db, owner, market)
+        if latest and latest.get("content_sha256") == digest:
+            await db.commit()
+            return latest
+        if latest and latest.get("data_as_of") and datetime.fromisoformat(latest["data_as_of"]) > as_of:
+            raise HTTPException(409, "A newer 33-input Screener.in snapshot is already published.")
+        summary.update(data_as_of=as_of.isoformat(), parameters=len(csv_scorecard_schema.INPUTS), content_sha256=digest)
     record = add(db, owner, market, SCOPE, "upload", summary)
     await db.flush()
     add(db, owner, market, SCOPE, "raw", {
