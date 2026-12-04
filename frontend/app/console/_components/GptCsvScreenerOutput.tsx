@@ -1,27 +1,18 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 
-import { csvDate, encodeCsv } from '@/components/screeners/csvScreener';
-import { Table, scorecardButton, scorecardPanel } from '@/components/scorecards/ScorecardPresentation';
-import { TradingViewSymbolLink } from '@/components/shared/TradingViewSymbolLink';
-import { URLs } from '@/lib/urls';
+import { csvDate, encodeCsv, portfolioCsvApi, portfolioCsvChanged, type PortfolioCsvDataset, type PortfolioCsvUpload } from '@/components/screeners/csvScreener';
+import { PortfolioCsvTable } from '@/components/screeners/PortfolioCsvTable';
+import { scorecardButton, scorecardPanel } from '@/components/scorecards/ScorecardPresentation';
 import { APIError, apiService } from '@/services/api';
 
-type Upload = { id: number; filename: string; uploaded_at: string; source: string; records: number };
-type Dataset = {
-  columns: string[];
-  name_column: number | null;
-  warnings: string[];
-  rows: { line: number; cells: string[]; listing: string | null }[];
-};
-
 export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
-  const endpoint = `${URLs.runs.list()}/scorecards/${market === 'india' ? 'india' : 'indmoney_us'}/gpt-output-2`;
+  const endpoint = portfolioCsvApi(market);
   const timezone = market === 'india' ? 'Asia/Kolkata' : 'America/New_York';
-  const [uploads, setUploads] = useState<Upload[] | null>(null);
+  const [uploads, setUploads] = useState<PortfolioCsvUpload[] | null>(null);
   const [selected, setSelected] = useState('');
   const upload = uploads?.find(item => String(item.id) === selected) ?? uploads?.[0];
   const uploadId = upload?.id;
-  const [snapshot, setSnapshot] = useState<{ id: number; data: Dataset }>();
+  const [snapshot, setSnapshot] = useState<{ id: number; data: PortfolioCsvDataset }>();
   const dataset = snapshot?.id === uploadId ? snapshot?.data : undefined;
   const [loadError, setLoadError] = useState(false);
   const [failedId, setFailedId] = useState<number>();
@@ -33,7 +24,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiService.get<Upload[]>(endpoint, { signal: controller.signal })
+    apiService.get<PortfolioCsvUpload[]>(endpoint, { signal: controller.signal })
       .then(items => {
         if (controller.signal.aborted) return;
         setUploads(items);
@@ -46,7 +37,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   useEffect(() => {
     if (!uploadId) return;
     const controller = new AbortController();
-    apiService.get<Dataset>(`${endpoint}/${uploadId}`, { signal: controller.signal })
+    apiService.get<PortfolioCsvDataset>(`${endpoint}/${uploadId}`, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
         setSnapshot({ id: uploadId, data });
@@ -62,10 +53,11 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
     setUploadError('');
     try {
       const content = await encodeCsv(file);
-      const result = await apiService.post<Upload>(endpoint, { filename: file.name, content }, { timeoutMs: 45_000 });
+      const result = await apiService.post<PortfolioCsvUpload>(endpoint, { filename: file.name, content }, { timeoutMs: 45_000 });
       setUploads(items => [result, ...(items ?? [])]);
       setSelected('');
       setPasteOpen(false);
+      window.dispatchEvent(new CustomEvent(portfolioCsvChanged, { detail: market }));
     } catch (error) {
       if (error instanceof APIError) {
         setUploadError(error.status === 422 ? error.message : 'Could not save this CSV. Refresh to check your saved uploads.');
@@ -148,18 +140,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
         <span className="font-medium">{upload.records.toLocaleString()} records</span>
       </div>}
       {upload && !dataset && !showError && <p role="status" className="text-sm text-slate-600">Loading CSV data…</p>}
-      {dataset && <>
-        {dataset.warnings.map((warning, index) => <p key={index} className="text-sm text-amber-900">{warning}</p>)}
-        <Table key={uploadId} columns={dataset.columns} rows={dataset.rows.map(row => ({
-          key: row.line,
-          cells: row.cells.map((value, index) => index === dataset.name_column ? (
-            <span key={index} data-sort-value={value}>{row.listing
-              ? <TradingViewSymbolLink symbol={row.listing} market={market}>{value || row.listing}</TradingViewSymbolLink>
-              : value}
-            </span>
-          ) : value),
-        }))} empty="No records in this CSV." />
-      </>}
+      {dataset && <PortfolioCsvTable key={uploadId} data={dataset} market={market} />}
     </section>
   );
 }

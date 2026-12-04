@@ -4,12 +4,20 @@ import type { apiService } from "@/services/api";
 
 export type CsvScope = { market: "india" | "us"; strategy: Strategy };
 export type CsvClient = Pick<typeof apiService, "get" | "post">;
+export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: string; source: string; records: number };
+export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "records"> & { portfolio_upload_id?: number };
+export type PortfolioCsvDataset = {
+  columns: string[]; name_column: number | null; warnings: string[];
+  rows: { line: number; cells: string[]; listing: string | null }[];
+};
 export type CsvSummary = {
   id: number; upload_id: number; filename: string; uploaded_at: string; run_at?: string; source: string;
   data_as_of: string | null; records: number; valid: number; duplicate: number; unmatched: number; parameters: number;
+  portfolio_upload_id?: number;
 };
 export type CsvState = {
   version: number; active: CsvSummary | null; output: CsvSummary | null; fields: string[];
+  portfolio_csv?: PortfolioCsvUpload | null;
   market: { currency: string; timezone: string; sources: string[]; benchmarks: string[] };
 };
 export type CsvColumn = {
@@ -26,9 +34,18 @@ export type CsvDetails = {
 export type CsvHistory = { items: { id: number; filename: string; uploaded_at: string }[]; next_before: number | null };
 
 export const MAX_CSV_BYTES = 640 * 1024;
+export const portfolioCsvChanged = "portfolio-csv-changed";
 
 export function csvApi({ market, strategy }: CsvScope) {
   return `${URLs.runs.list()}/scorecards/${market === "us" ? "indmoney_us" : "india"}/csv-screeners/${strategy}`;
+}
+
+export function portfolioCsvApi(market: CsvScope["market"]) {
+  return `${URLs.runs.list()}/scorecards/${market === "india" ? "india" : "indmoney_us"}/gpt-output-2`;
+}
+
+export function portfolioCsvHref(market: CsvScope["market"]) {
+  return `/console/${market === "india" ? "zerodha" : "indmoney-us"}#gpt-screener-output-2`;
 }
 
 export function csvHref({ market, strategy }: CsvScope, view?: string, record?: number) {

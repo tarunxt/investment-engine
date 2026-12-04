@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, typ
 import { useAuth } from "@/hooks/useAuth";
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import { csvHref, type CsvSummary } from "@/components/screeners/csvScreener";
+import { FrozenPortfolioCsv } from "@/components/screeners/PortfolioCsvTable";
 import { useCsvScreener } from "@/components/screeners/CsvScreenerTile";
 import { type CardResult, SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
@@ -163,7 +164,7 @@ function ScreenInput({client, current, closing, reload}: {
   client: Client; current?: Screen | null; closing?: Closing | null; reload: () => void;
 }) {
   const router = useRouter();
-  const { value: csv } = useCsvScreener(client, { market: "us", strategy: "bfs" });
+  const { value: csv, retry: reloadCsv } = useCsvScreener(client, { market: "us", strategy: "bfs" });
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState("");
   const [before, setBefore] = useState<number>();
@@ -175,6 +176,7 @@ function ScreenInput({client, current, closing, reload}: {
     setIssue("");
     try {
       const saved = await client.post<Screen>(apiPath("/screens"), {});
+      reloadCsv();
       if (closing?.report.edition?.ready && saved.status === "completed" && isUsable(saved)) {
         router.push(href("screen", undefined, saved.id));
       }
@@ -184,7 +186,7 @@ function ScreenInput({client, current, closing, reload}: {
   }
   return <section className={scorecardPanel + " space-y-4"}>
     <h2 className="text-lg font-semibold">Bottom Fishing Screener</h2>
-    {csv?.output && <details className="space-y-2">
+    {Boolean(csv?.output?.valid) && csv?.output && <details className="space-y-2">
       <summary className="cursor-pointer font-medium">Score {csv.output.valid} CSV stocks</summary>
       <p className="text-sm text-slate-600">{csv.output.filename}</p>
       <LaunchForm client={client}/>
@@ -308,6 +310,7 @@ function SavedRun({client, id, tab}: {client: Client; id: number; tab: string}) 
     {tab === "portfolio" ? <PortfolioPanel portfolio={value.portfolio}/>
       : tab === "paper" ? <PaperBasket value={value}/>
       : <section className={scorecardPanel + " space-y-3"}><h2 className="text-lg font-semibold">Bottom Fishing Scorecard</h2>
+        {value.csv_import && <FrozenPortfolioCsv source={value.csv_import} market="us" />}
         <BottomScoreResults market="indmoney_us" result={value}/></section>}
   </div>;
 }

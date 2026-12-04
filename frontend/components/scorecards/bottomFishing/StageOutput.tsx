@@ -11,6 +11,7 @@ import {defaultDiscovery,thresholdName,filterKeys} from "./DiscoveryEditor";
 import type {Model} from "./useBottomFishing";
 import {route} from "./model";
 import {TradingViewSymbolLink} from "@/components/shared/TradingViewSymbolLink";
+import {FrozenPortfolioCsv} from "@/components/screeners/PortfolioCsvTable";
 import {Table as ScorecardTable} from "../ScorecardPresentation";
 import type {ReactNode} from "react";
 import {date, num, type Output, type Stage} from "./model";
@@ -145,6 +146,8 @@ export function StageOutput({stage,output,model,chooser,liveScreen=false}:{stage
     const passed=report?.rows.filter(r=>filterKeys.filter(k=>r[k]===true).length>=minimum).length??0;
     return <>{state.scored_at && report && <p className="text-sm text-slate-700">{report.rows.length} query matches · {passed} qualified under <strong>{thresholdName(minimum)}</strong> · {(state.rows??[]).filter(r=>r.score!=null).length} scored.
       {state.scorecard_inputs && <> Stage 3 used the runs selected in Inputs.</>}</p>}
+      {state.scorecard_inputs?.csv_imports?.map(source => <FrozenPortfolioCsv key={source.portfolio_upload_id ?? source.filename}
+        source={source} market="india" />)}
       <BottomScoreResults result={nativeScoreResult(output)} view="calculations" empty={state.scored_at
         ? (output.settings?.inputs?.length===0 ? "Scorecard ran with the screen input disabled." : "Scorecard ran. No eligible listings among the confirmed results.")
         : "No scored listings recorded."}/></>;

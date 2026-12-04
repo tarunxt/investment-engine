@@ -245,7 +245,8 @@ async def og_score_attempt(db, owner, screen, sequence):
 @router.post("/screens", status_code=202)
 async def start_screen(request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
     await store.lock(db, user.id)
-    work = await screener_runs.save_or_queue_us_screen(db, user.id)
+    csv = await csv_imports.freeze_portfolio_csv(db, user.id, "us", "bfs")
+    work = await screener_runs.save_or_queue_us_screen(db, user.id, csv_import=csv)
     output = screen_summary(work)
     await db.commit()
     if output["status"] in ("queued", "running"):
@@ -280,6 +281,7 @@ async def launch(body: Launch, request: Request, db=Depends(get_async_db), user=
     csv_fields = {}
     if screen_id is not None:
         source, sequence = await owned_screen(db, user.id, screen_id)
+        csv = json.loads(source.details).get("csv_import", csv)
         screen = screen_summary(source, sequence)
         if screen["status"] not in {"completed", "partial"} or screen["review_only"] or not screen["as_of"]:
             raise HTTPException(409, "Choose a saved screen with verified matches from its stated market session.")
@@ -290,7 +292,7 @@ async def launch(body: Launch, request: Request, db=Depends(get_async_db), user=
         if cutoff.tzinfo is None or cutoff > now():
             raise HTTPException(409, "The saved screen has an invalid market cutoff.")
         listings = candidates(screener_runs.public_run(source).get("report") or {})
-    elif csv:
+    elif csv and csv["valid"]:
         from .us_market_sessions import completed_sessions
 
         _, cutoff = completed_sessions(now(), 1)

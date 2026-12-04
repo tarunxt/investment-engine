@@ -104,24 +104,29 @@ async def check_change(db, owner, market, strategy, version):
     return saved
 
 
-def show(market, version, saved):
+async def show(db, owner, market, version, saved):
+    from .gpt_csv_output import latest_upload
+
     identities, metrics = definitions(market)
-    return {"version": version, **saved, "market": MARKETS[market], "fields": [*identities, *metrics]}
+    return {"version": version, **saved, "market": MARKETS[market], "fields": [*identities, *metrics],
+            "portfolio_csv": await latest_upload(db, owner, market)}
 
 
-async def save_state(db, owner, market, strategy, active, output):
+async def save_state(db, owner, market, strategy, active, output, *, commit=True):
     data = {"active": active, "output": output}
     record = add(db, owner, market, strategy, "state", data)
     await db.flush()
-    result = show(market, record.id, data)
-    await db.commit()
+    result = await show(db, owner, market, record.id, data)
+    if commit:
+        await db.commit()
     return result
 
 
-def analyze(parsed, listings, warnings, market, mapping, source, stamp):
+def analyze(parsed, listings, warnings, market, mapping, source, stamp, *, resolutions=None):
     headers, body, parsing_warnings = parsed
     columns = columns_for(headers, market, mapping.columns)
-    index = ListingIndex(listings, market)
+    index = ListingIndex(listings, market) if resolutions is None else None
+    directory_unavailable = bool(warnings)
     identity_columns = {col["field"]: col["index"] for col in columns if col["kind"] == "identity"}
     parameter_columns = [col for col in columns if col["kind"] == "parameter"]
     warnings = [*parsing_warnings, *warnings]
@@ -131,16 +136,16 @@ def analyze(parsed, listings, warnings, market, mapping, source, stamp):
         warnings.append("Supply a data date to let Scorecards check the freshness of compatible parameters.")
     default_date = timestamp(mapping.as_of, market)
     result, winners = [], {}
-    for line, cells in body:
+    for position, (line, cells) in enumerate(body):
         raw = cells + [""] * (len(columns) - len(cells))
-        ids = {field: raw[position] for field, position in identity_columns.items()}
+        ids = {field: raw[index] for field, index in identity_columns.items()}
         date_text = ids.get("as_of", "").strip()
         row_date = timestamp(date_text, market) if date_text else default_date
         row_warning = ""
         if (date_text and not row_date) or (row_date and row_date > stamp):
             row_date = None
             row_warning = "Invalid or future data date."
-        security, reported, reason = index.resolve(ids)
+        security, reported, reason = index.resolve(ids) if index is not None else resolutions[position]
         normalized = [normalize(raw[col["index"]], col, market) for col in parameter_columns]
         sector = next((value for col, (value, _) in zip(parameter_columns, normalized)
                        if col["field"] == "sector" and isinstance(value, str)), None)
@@ -170,6 +175,7 @@ def analyze(parsed, listings, warnings, market, mapping, source, stamp):
             winners[listing] = (rank, row)
     counts = Counter(row["status"] for row in result)
     return {"columns": columns, "mapping": mapping.model_dump(mode="json"), "rows": result, "warnings": warnings,
+            "directory_unavailable": directory_unavailable,
             "summary": {"source": source, "data_as_of": default_date.isoformat() if default_date else None,
                         "records": len(result), "valid": counts["valid"], "duplicate": counts["duplicate"],
                         "unmatched": counts["unmatched"], "parameters": len(parameter_columns)}}
@@ -198,10 +204,48 @@ async def save_analysis(db, owner, market, strategy, upload_id, info, data):
     return {**data["summary"], "id": record.id}
 
 
+async def freeze_portfolio_csv(db, owner, market, strategy, saved=None):
+    """Pin the latest portfolio file in the caller's Stage 2 transaction."""
+    from .gpt_csv_output import archived_file, latest_upload
+
+    if not await assigned(db, owner, market, strategy):
+        return None
+    source = await latest_upload(db, owner, market)
+    if source is None:
+        return None
+    upload_id = source["id"]
+    previous = await db.scalar(records(owner, market, strategy, "analysis").where(ActivityLog.resource_id == upload_id)
+                               .order_by(ActivityLog.id.desc()).limit(1))
+    existing = json.loads(previous.details) if previous else None
+    if existing and not existing.get("directory_unavailable"):
+        active = {**existing["summary"], "id": previous.id}
+    else:
+        file = await archived_file(db, owner, market, upload_id)
+        raw = base64.b64decode(file["content"])
+        mapping = Mapping.model_validate(existing["mapping"]) if existing else Mapping()
+        resolutions = file.get("resolutions")
+        if resolutions is not None and not file.get("directory_warnings") and not existing:
+            parsed = await asyncio.to_thread(read_csv, raw)
+            data = await asyncio.to_thread(analyze, parsed, [], [], market, mapping, source["source"],
+                                           datetime.now(timezone.utc), resolutions=resolutions)
+        else:
+            # Older portfolio files predate saved listing identities.
+            data = await prepare(raw, owner, market, source["filename"], mapping)
+        info = {"filename": source["filename"], "uploaded_at": source["uploaded_at"], "portfolio_upload_id": upload_id}
+        active = await save_analysis(db, owner, market, strategy, upload_id, info, data)
+    if saved is None:
+        _, saved = await state(db, owner, market, strategy)
+    if saved["active"] == active and saved["output"] and saved["output"]["id"] == active["id"]:
+        return saved["output"]
+    receipt = {**active, "run_at": datetime.now(timezone.utc).isoformat()}
+    await save_state(db, owner, market, strategy, active, receipt, commit=False)
+    return receipt
+
+
 @router.get("/{strategy}")
 async def read(portfolio: Portfolio, strategy: Strategy, db=Depends(get_async_db), user=Depends(get_current_user)):
     market = market_for(portfolio)
-    return show(market, *await state(db, user.id, market, strategy))
+    return await show(db, user.id, market, *await state(db, user.id, market, strategy))
 
 
 @router.get("/{strategy}/history")
@@ -259,13 +303,19 @@ async def remap(portfolio: Portfolio, strategy: Strategy, body: Remap, db=Depend
     saved = await check_change(db, owner, market, strategy, body.version)
     if not (active := saved["active"]):
         raise HTTPException(409, "Upload a CSV before mapping columns.")
-    receipt = await db.scalar(records(owner, market, strategy, "raw").where(ActivityLog.resource_id == active["upload_id"]))
-    raw = base64.b64decode(json.loads(receipt.details)["content"])
+    if portfolio_upload_id := active.get("portfolio_upload_id"):
+        from .gpt_csv_output import archived_file
+
+        raw_file = await archived_file(db, owner, market, portfolio_upload_id)
+    else:
+        receipt = await db.scalar(records(owner, market, strategy, "raw").where(ActivityLog.resource_id == active["upload_id"]))
+        raw_file = json.loads(receipt.details)
+    raw = base64.b64decode(raw_file["content"])
     await db.rollback()
     data = await prepare(raw, owner, market, active["filename"], body.mapping)
     await store.lock(db, owner)
     await check_change(db, owner, market, strategy, body.version)
-    info = {key: active[key] for key in ("filename", "uploaded_at")}
+    info = {key: active[key] for key in ("filename", "uploaded_at", "portfolio_upload_id") if key in active}
     summary = await save_analysis(db, owner, market, strategy, active["upload_id"], info, data)
     return await save_state(db, owner, market, strategy, summary, None)
 
@@ -284,6 +334,10 @@ async def run(portfolio: Portfolio, strategy: Strategy, body: Change, db=Depends
     market, owner = market_for(portfolio), user.id
     await store.lock(db, owner)
     saved = await check_change(db, owner, market, strategy, body.version)
+    if await freeze_portfolio_csv(db, owner, market, strategy, saved):
+        result = await read(portfolio, strategy, db, user)
+        await db.commit()
+        return result
     active = saved["active"]
     if not active or not active["valid"]:
         raise HTTPException(422, "Upload a CSV with at least one verified stock before running the screener.")
@@ -304,7 +358,7 @@ async def current(db, owner, market, strategy, *, preview=False):
         return None
     _, saved = await state(db, owner, market, strategy)
     selected = saved["active" if preview else "output"]
-    return selected if selected and selected["valid"] else None
+    return selected if selected and (selected["valid"] or selected.get("portfolio_upload_id")) else None
 
 
 async def output(db, owner, market, strategy, analysis_id):

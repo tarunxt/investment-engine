@@ -239,6 +239,11 @@ async def request_run(request: Request, db=Depends(get_async_db), user=Depends(g
                 or len({r.symbol for r in capture.rows}) != capture.total):
             raise HTTPException(422, "The pasted results must match the saved query, quarter option and full result count.")
     if not active:
+        if "screen" in selected:
+            from app.domains.scorecards.csv_imports import freeze_portfolio_csv
+
+            if csv := await freeze_portfolio_csv(db, user.id, "india", "bfs"):
+                settings["csv_import"] = csv
         manual = dict(status="queued", stages=selected, last_run_at=manual.get("last_run_at", {}), requested_at=datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
                       version=version, settings=settings)
         if capture:

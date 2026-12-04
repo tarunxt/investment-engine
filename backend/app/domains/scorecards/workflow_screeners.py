@@ -106,10 +106,11 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         chosen = sorted(assigned - {BULK_SCREENER} if selected is None else selected)
         batch = {"screen_ids": chosen}
         if CSV_SCREENER in chosen:
-            from .csv_imports import current
+            from .csv_imports import current, freeze_portfolio_csv
 
             market = "us" if portfolio == "indmoney_us" else "india"
-            batch["csv_import"] = await current(db, user.id, market, "og", preview=True)
+            batch["csv_import"] = (await freeze_portfolio_csv(db, user.id, market, "og")
+                                   or await current(db, user.id, market, "og", preview=True))
         for screen in chosen:
             if screen == CSV_SCREENER:
                 continue

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
 import { csvScreenerId } from "@/lib/screenerLibrary";
-import { csvApi, csvDate, csvHref, encodeCsv, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
+import { csvApi, csvDate, csvHref, encodeCsv, portfolioCsvChanged, portfolioCsvHref, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
 
 export const csvButton = "inline-flex items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50";
 const eventName = "csv-screener-changed";
@@ -30,9 +30,16 @@ export function useCsvScreener(client: CsvClient, scope: CsvScope) {
     const refresh = (event: Event) => {
       if ((event as CustomEvent<string>).detail === path) setRevision(value => value + 1);
     };
+    const refreshPortfolio = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === scope.market) setRevision(value => value + 1);
+    };
     window.addEventListener(eventName, refresh);
-    return () => window.removeEventListener(eventName, refresh);
-  }, [path]);
+    window.addEventListener(portfolioCsvChanged, refreshPortfolio);
+    return () => {
+      window.removeEventListener(eventName, refresh);
+      window.removeEventListener(portfolioCsvChanged, refreshPortfolio);
+    };
+  }, [path, scope.market]);
 
   async function change(action: string, body: () => object | Promise<object>, message: string) {
     if (!value || requestInProgress.current) return false;
@@ -61,16 +68,22 @@ export function useCsvScreener(client: CsvClient, scope: CsvScope) {
 
 type Model = ReturnType<typeof useCsvScreener>;
 
-export function CsvScreenerControls({ scope, model, onRemove, assigned, workflowRecord }: {
-  scope: CsvScope; model: Model; onRemove?: () => void; assigned: boolean; workflowRecord?: number;
+export function CsvScreenerControls({ scope, model, onRemove, assigned, workflowRecord, tile = false }: {
+  scope: CsvScope; model: Model; onRemove?: () => void; assigned: boolean; workflowRecord?: number; tile?: boolean;
 }) {
   const { value, busy, issue, notice, retry, change } = model;
   const input = useRef<HTMLInputElement>(null);
   const active = value?.active;
+  const portfolio = value?.portfolio_csv;
   return <div className="mt-2 space-y-2">
     {!value && !issue && <p role="status" className="text-sm text-slate-600">Loading CSV imports…</p>}
-    {value && !active && <p className="text-sm text-slate-600">No CSV uploaded.</p>}
-    {active && value && <div className="text-sm">
+    {value && !active && !portfolio && <p className="text-sm text-slate-600">No CSV uploaded.</p>}
+    {value && (tile || portfolio) && <p className="text-xs text-slate-600">
+      <Link className="font-medium text-indigo-700 hover:underline" href={portfolioCsvHref(scope.market)}>GPT inject Screener output 2</Link>
+      {portfolio && active?.portfolio_upload_id !== portfolio.id &&
+        <> · {portfolio.filename} · {portfolio.records.toLocaleString()} records</>}
+    </p>}
+    {active && value && (!tile || !portfolio || active.portfolio_upload_id === portfolio.id) && <div className="text-sm">
       <p className="break-all font-medium text-slate-900">{active.filename}</p>
       <p className="text-xs text-slate-600">Uploaded {csvDate(active.uploaded_at, value.market.timezone)} · {active.source}</p>
       <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-700">
@@ -80,24 +93,24 @@ export function CsvScreenerControls({ scope, model, onRemove, assigned, workflow
       </dl>
     </div>}
     <div className="flex flex-wrap gap-2">
-      <input ref={input} type="file" accept=".csv,text/csv" aria-label={active ? "Replace CSV" : "Upload CSV"}
+      {!tile && <input ref={input} type="file" accept=".csv,text/csv" aria-label={active ? "Replace CSV" : "Upload CSV"}
         className="sr-only" tabIndex={-1} disabled={!value || busy || !assigned} onChange={event => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
           if (file) void change("upload", async () => ({ filename: file.name, content: await encodeCsv(file) }), "CSV imported. Review the matched stocks and column mapping.");
-        }}/>
-      {assigned && <button type="button" className={csvButton} disabled={!value || busy} onClick={() => input.current?.click()}>
+        }}/>}
+      {!tile && assigned && <button type="button" className={csvButton} disabled={!value || busy} onClick={() => input.current?.click()}>
         {active ? "Replace CSV" : "Upload CSV"}
       </button>}
       {active && <>
         <Link className={csvButton} href={csvHref(scope, "preview")}>Preview Imported Data</Link>
         <Link className={csvButton} href={csvHref(scope, "mapping")}>View Column Mapping</Link>
-        {assigned && <button type="button" className={csvButton} disabled={!active.valid || busy}
-          onClick={() => void change("run", () => ({}), "CSV output published for Stage 3.")}>Run Screener</button>}
       </>}
+      {assigned && (portfolio || active) && <button type="button" className={csvButton} disabled={!(portfolio || active?.valid) || busy}
+        onClick={() => void change("run", () => ({}), "CSV output published for Stage 3.")}>Run Screener</button>}
       {(workflowRecord || value?.output) && <Link className={csvButton} href={csvHref(scope, "output", workflowRecord)}>View Screener Output</Link>}
-      <Link className={csvButton} href={csvHref(scope, "history")}>Upload History</Link>
-      {active && assigned && <button type="button" className={csvButton} disabled={busy}
+      {!tile && <Link className={csvButton} href={csvHref(scope, "history")}>Upload History</Link>}
+      {active && assigned && (!tile || !portfolio) && <button type="button" className={csvButton} disabled={busy}
         onClick={() => void change("clear", () => ({}), "Current CSV cleared. Previous uploads are available in history.")}>Clear Imported Data</button>}
       {assigned && onRemove && <button type="button" className={csvButton} disabled={busy} onClick={onRemove}>Remove Screener</button>}
     </div>
@@ -107,13 +120,13 @@ export function CsvScreenerControls({ scope, model, onRemove, assigned, workflow
   </div>;
 }
 
-export function CsvScreenerTile({ scope, client, onRemove, workflowRecord }: {
-  scope: CsvScope; client: CsvClient; onRemove: () => void; workflowRecord?: number;
+export function CsvScreenerTile({ scope, client, workflowRecord }: {
+  scope: CsvScope; client: CsvClient; workflowRecord?: number;
 }) {
   const model = useCsvScreener(client, scope);
   return <article className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
     <WorkflowTileHeader tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
       title="CSV Screener" openStage={{ href: csvHref(scope) }} actions={[]}/>
-    <CsvScreenerControls scope={scope} model={model} onRemove={onRemove} assigned workflowRecord={workflowRecord}/>
+    <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={workflowRecord}/>
   </article>;
 }
