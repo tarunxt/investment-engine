@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {existsSync, readFileSync} from "node:fs";
-import {build} from "esbuild";
+import {build, transform} from "esbuild";
 import {chromium} from "playwright";
 
 const frontend = new URL("../",import.meta.url).pathname;
+const routePath = frontend+"app/console/zerodha/scorecards/library/[[...path]]/page.tsx";
+const route = await transform(readFileSync(routePath,"utf8"), {loader:"tsx",format:"cjs",jsxFactory:"element"});
+const routeModule = {exports:{}};
+const routeImports = {
+  "next/navigation": {notFound:()=>{throw new Error("404");}},
+  "@/components/scorecards/ScorecardLibrary": {ScorecardLibrary:()=>null},
+};
+new Function("require","module","element",route.code)(name=>routeImports[name],routeModule,(_,props)=>props);
+const openRoute = path => routeModule.exports.default({params:Promise.resolve({path})});
+assert.equal((await openRoute(["csv-scorecard"])).screen,"csv-scorecard");
+assert.equal((await openRoute(["technical"])).screen,"technical");
+await assert.rejects(openRoute(["unknown-scorecard"]),/404/);
+
 const mocks = {
   "next/link": 'import React from "react"; export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path)});',
