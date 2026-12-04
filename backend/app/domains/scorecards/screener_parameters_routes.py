@@ -1,0 +1,116 @@
+"""Read and publish run-scoped parameter CSVs through the authenticated console."""
+import asyncio
+from datetime import datetime, timezone
+from hashlib import sha256
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import Field
+from sqlalchemy import select
+
+from app.domains.auth.dependencies import get_current_user
+from app.infrastructure.database.session import get_async_db
+
+from . import screener_parameters as parameters, storage
+from .csv_import_format import MAX_ROWS, read_csv
+from .csv_imports import CsvFile, Portfolio, decode_upload
+from .router import workflow
+from .storage import Stage, Workflow
+from .universe import digest
+
+router = APIRouter(prefix="/runs/scorecards/{portfolio}/screener-parameters", tags=["screener-parameters"])
+Sequence = Annotated[int, Query(gt=0)]
+MAX_RUN_CSV_BYTES = 8 * 1024 * 1024
+
+
+class Capture(CsvFile):
+    base_revision_id: int = Field(gt=0)
+    content: str = Field(min_length=1, max_length=4 * ((MAX_RUN_CSV_BYTES + 2) // 3))
+
+
+async def base_revision(db, owner, portfolio, sequence=None):
+    query = select(Stage).join(Workflow).where(
+        storage.of_kind("revision"), Stage.summary_json["parameters_base_revision_id"].as_integer().is_(None),
+        Workflow.user_id == owner, Workflow.portfolio == portfolio)
+    if sequence is not None:
+        query = query.where(Workflow.sequence == sequence)
+    row = await db.scalar(query.order_by(Workflow.sequence.desc(), Stage.id.desc()).limit(1))
+    if row is None:
+        raise HTTPException(404, "No merged Stage 2 inputs are available for this run.")
+    return storage.Document(row)
+
+
+async def latest_for_source(db, original):
+    """Resolve the latest enrichment of this exact baseline before Stage 3 starts."""
+    if original.data.get("parameters_base_revision_id") is not None:
+        return original
+    row = await db.scalar(select(Stage).where(Stage.workflow_id == original.row.workflow_id,
+        storage.of_kind("revision"), Stage.summary_json["parameters_base_revision_id"].as_integer() == original.id)
+        .order_by(Stage.id.desc()).limit(1))
+    return storage.Document(row) if row else original
+
+
+def present(base, revision):
+    return {"sequence": base.manifest["sequence"], "base_revision_id": base.id, "revision_id": revision.id,
+            **parameters.dataset(revision.manifest)}
+
+
+@router.get("")
+async def read_run(portfolio: Portfolio, response: Response, sequence: Sequence | None = None,
+                   db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    base = await base_revision(db, user.id, portfolio, sequence)
+    return present(base, await latest_for_source(db, base))
+
+
+@router.get("/ready")
+async def readiness(portfolio: Portfolio, revision_id: Sequence, response: Response,
+                    db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    base = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
+    if not base:
+        raise HTTPException(404, "This Stage 2 revision is unavailable.")
+    selected = await latest_for_source(db, base)
+    parameters = selected.manifest.get("run_parameters", {})
+    return {"revision_id": selected.id, "uploaded": bool(parameters.get("csv"))}
+
+
+@router.post("", status_code=201)
+async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, response: Response,
+                      db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    filename, raw = decode_upload(body)
+    await workflow(db, user.id, portfolio, sequence)
+    base = await base_revision(db, user.id, portfolio, sequence)
+    if body.base_revision_id != base.id:
+        raise HTTPException(409, "The merged Stage 2 inputs changed. Reload this run before publishing.")
+    try:
+        headers, records, _ = await asyncio.to_thread(read_csv, raw, max_bytes=MAX_RUN_CSV_BYTES,
+                                                       max_rows=max(MAX_ROWS, len(base.manifest["stocks"])))
+        as_of, rows = await asyncio.to_thread(parameters.upload_rows, base.manifest, headers, records)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    content_hash = sha256(raw).hexdigest()
+    latest = await latest_for_source(db, base)
+    previous = latest.manifest.get("run_parameters", {}).get("csv")
+    if previous:
+        if previous["content_sha256"] == content_hash:
+            return present(base, latest)
+        if previous["data_as_of"] >= as_of:
+            raise HTTPException(409, "This run already has a CSV with the same or a later capture time.")
+
+    market = base.manifest["market"]
+    now = datetime.now(timezone.utc)
+    cutoff = max(datetime.fromisoformat(base.manifest["as_of"]), datetime.fromisoformat(as_of)).isoformat()
+    manifest = {**base.manifest, "as_of": cutoff, "run_parameters": {
+        "sources": parameters.selected_sources(base.manifest), "eligible": len(rows), "rows": rows,
+        "csv": {"filename": filename, "source": "Run parameters CSV", "records": len(rows),
+                "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash},
+    }}
+    revision = await storage.append(db, base.row.workflow_id, "revision", f"parameters-{base.id}-{content_hash}", {
+        "manifest": manifest, "digest": digest(manifest), "parameters_base_revision_id": base.id,
+    })
+    result = present(base, revision)
+    await db.commit()
+    return result

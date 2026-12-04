@@ -98,7 +98,26 @@ const mocks = {
     }
     const archivedCsv={columns:["Name","NSE Code","Custom Signal"],name_column:0,warnings:[],rows:[
       {line:2,cells:["Example","HAL","Watch"],listing:"NSE:HAL"},{line:3,cells:["Unmatched row","","Preserve this cell"],listing:null}]};
-    export const apiService={get:async path=>path.endsWith("/workflow-selection")?
+    function readParameters(path) {
+      const query = new URL(path, location.origin).searchParams;
+      if (query.get("sequence") !== "42") throw Error("Wrong run");
+      const us = market(path)==="us", venue = us ? "NASDAQ" : "NSE";
+      const saved = sessionStorage.getItem(market(path)+"-parameters");
+      const rows = [
+        ["Held example", "HELD", ["holdings", "csv"]],
+        ["CSV example", "CSV", ["csv"]],
+        ["Swing example", "SWING", ["swing"]],
+        ["Rule example", "RULE", ["bottom"]],
+      ].map(([name,symbol,sources],index)=>({line:index+2,listing:venue+":"+symbol,
+        holding:sources.includes("holdings"), sources, cells:[name,symbol,us?venue:"","2026-12-03T21:00:00Z","10"]}));
+      return {sequence:42,base_revision_id:70,revision_id:saved?71:70,
+        tabs:[{id:"holdings",name:"Current Portfolio"},{id:"csv",name:"CSV Screener"},
+              {id:"swing",name:"Swing Scan"},{id:"bottom",name:"Bottom Fishing"}],
+        columns:["Name",us?"Symbol":"NSE Code",us?"Exchange":"BSE Code","Data as of","Price"],
+        name_column:0, rows, warnings:[], blank_values:0, holdings_as_of:"2026-12-03T21:00:00Z",
+        upload:saved?{filename:saved,uploaded_at:"2026-12-03T21:30:00Z",records:4}:null};
+    }
+    export const apiService={get:async path=>path.includes("/screener-parameters")?readParameters(path):path.endsWith("/workflow-selection")?
       JSON.parse(localStorage[path] || '{"excluded":[]}') : path.endsWith("/gpt-output-2/holdings")?
       {columns:archivedCsv.columns,name_column:0,warnings:[],upload:null,holdings_as_of:"2026-12-03T09:30:00Z",rows:[
         {line:2,cells:["Active HAL","HAL","Held data"],listing:"NSE:HAL",holding:true},
@@ -116,6 +135,11 @@ const mocks = {
         ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T08:42:43Z",error:null}} : {}) }
       : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
+        if (path.includes("/screener-parameters")) {
+          if(body.base_revision_id!==70 || !atob(body.content).includes("HELD")) throw Error("Wrong CSV baseline");
+          sessionStorage.setItem(market(path)+"-parameters",body.filename);
+          return readParameters(path);
+        }
         if (path.endsWith("/workflow-selection")) {
           const saved = new Set(JSON.parse(localStorage[path] || '{"excluded":[]}').excluded);
           for (const tile of body.tiles) if (body.selected) saved.delete(tile); else saved.add(tile);
@@ -148,6 +172,7 @@ const mocks = {
 const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {createRoot} from "react-dom/client";
  import {GptCsvScreenerOutput} from "@/app/console/_components/GptCsvScreenerOutput";
+ import {RunScreenerParameters} from "@/components/screeners/RunScreenerParameters";
  import {ScreenerLibrary} from "@/components/screeners/ScreenerLibrary";
  import {ScorecardInputs} from "@/components/screeners/ScorecardInputs";
  import {ScreenerLane} from "@/components/screeners/ScreenerLane";
@@ -193,7 +218,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  const query=new URLSearchParams(location.search);
  const strategy=query.get("strategy")||"og";
  if(market==="us")window.screenStatus="completed";
- createRoot(document.querySelector("main")).render(location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
+ createRoot(document.querySelector("main")).render(location.pathname.endsWith("/screener-parameters")?<RunScreenerParameters market={market}/>:location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
    manifest={{stocks:[],screener_runs:{"csv:42":{csv:{portfolio_upload_id:72,filename:"frozen.csv",records:2}}}}}/>:location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
@@ -212,6 +237,23 @@ try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined),args:["--no-sandbox"]});
   const page=await browser.newPage();
   const originForSelection = "http://127.0.0.1:"+server.address().port;
+  for (const [start, broker] of [["/og-run", "zerodha"], ["/console/indmoney-us", "indmoney-us"]]) {
+    await page.goto(originForSelection+start);
+    await page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true}).click();
+    await page.waitForURL("**/console/"+broker+"/screener-parameters#run-42");
+    await page.getByRole("heading",{name:"Run #42"}).waitFor();
+    assert.deepEqual(await page.getByRole("group",{name:"CSV lists"}).getByRole("button").allTextContents(),
+      ["Current Portfolio (1)","CSV Screener (2)","Swing Scan (1)","Bottom Fishing (1)"]);
+    assert.equal(await page.getByRole("link",{name:"Held example",exact:true}).count(),1);
+    await page.getByRole("button",{name:"Swing Scan (1)",exact:true}).click();
+    await page.getByRole("link",{name:"Swing example",exact:true}).waitFor({state:"hidden"});
+    await page.getByRole("button",{name:"Paste CSV",exact:true}).click();
+    await page.getByLabel("CSV content").fill("Name,Symbol\nHeld example,HELD");
+    await page.getByRole("button",{name:"Save CSV",exact:true}).click();
+    await page.getByText(/Stage 3 input revision #71/).waitFor();
+    await page.reload();
+    await page.getByText(/Stage 3 input revision #71/).waitFor();
+  }
   await page.goto(originForSelection+"/console/zerodha/test-selection");
   const selectionGroup = label => page.getByRole("checkbox",{name:"Include all "+label+" in next run",exact:true});
   const member = label => page.getByRole("checkbox",{name:"Include "+label+" in next run",exact:true});

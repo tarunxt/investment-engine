@@ -90,7 +90,7 @@ export type ScorecardAttempt = {
   targets: ProviderModelTarget[];
 };
 export type CardRef = {terminal?:boolean;id:number;card:string;run_id:number|null};
-export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;portfolio_csv_holdings?:{snapshot_id:number;eligible:number;reference?:string;csv?:ImportedCsvRun;rows?:Record<string,ImportedCsvRow>};sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
+export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;portfolio_csv_holdings?:{snapshot_id:number;eligible:number;reference?:string;csv?:ImportedCsvRun;rows?:Record<string,ImportedCsvRow>};run_parameters?:{eligible:number;csv?:{filename:string}};sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
 export type CardRow = RebalanceRuleProjection & {listing:string;score:number|null;coverage:string;terms?:Record<string,number|null>;
   rubric_shadow?:RebalanceShadowRow; [field:string]:unknown};
 export type TechnicalLegacyShadow = {status:string;version:string;limit:number;compared_baskets:number;grade_comparisons?:number;coverage_only_comparisons?:number;baskets:Array<{
@@ -139,6 +139,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     prepareSwingSource:(sequence:number)=>client.post<{id:number;sequence:number;listings:number;snapshot_id:number;swing_job_ids:number[]}>(base+"/workflows/"+sequence+"/prepare-swing-source",{}),
     coverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/coverage",SCORECARD_READ_OPTIONS),
     technicalCoverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/technical-coverage",SCORECARD_READ_OPTIONS),
+    parameterReadiness:(revision:number)=>client.get<{revision_id:number;uploaded:boolean}>(base+"/screener-parameters/ready?revision_id="+revision),
     publishSavedActionables:(sequence:number)=>client.post<CardFinal>(base+"/workflows/"+sequence+"/publish-saved-actionables",{},{timeoutMs:65_000}),
     technicalExecutions:(rows:Record<string,unknown>[])=>client.post<Record<string,unknown>>(base+"/technical-execution-review",rows),
     pairTrials:()=>client.get<Record<string,unknown>[]>(base+"/pairwise-trials"),
@@ -165,9 +166,14 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     },
     prompt:(revision:number,card:CardKey)=>client.get<{prompt:string}>(base+"/revisions/"+revision+"/"+card+"/prompt"),
     list:()=>client.get<SourceRevision[]>(base+"/revisions",SCORECARD_READ_OPTIONS),
-    read:(id:number,card?:string)=>client.get<SourceDetail>(base+"/revisions/"+id+(card?"?card="+encodeURIComponent(card):""),SCORECARD_READ_OPTIONS),
+    read:(id:number,card?:string,latestParameters=false)=>{
+      const query = new URLSearchParams();
+      if (card) query.set("card", card);
+      if (latestParameters) query.set("latest_parameters", "true");
+      return client.get<SourceDetail>(base+"/revisions/"+id+(query.size?"?"+query:""),SCORECARD_READ_OPTIONS);
+    },
     refreshScreeners:(id:number)=>client.post<{id:number}>(base+"/revisions/"+id+"/refresh-screeners",{}),
-    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;verified_listings?:VerifiedListing[];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:true},{timeoutMs:65_000}),
+    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;include_run_parameters?:boolean;verified_listings?:VerifiedListing[];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:true},{timeoutMs:65_000}),
     start:(revision:number,card:CardKey,data:{sequence:number;request_key:string;targets:ProviderModelTarget[];retry_attempt_id?:number;check_pair_order?:boolean;pair_mode?:"full"|"balanced";estimated_budget_inr?:number;evidence_only?:boolean;technical_mode?:"auto"|"commentary";score_supported_factors?:boolean;rebalance_mode?:RebalancePolicy["mode"];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number;run_id:number|null;scoring_version?:number;evidence_id?:number}>(base+"/revisions/"+revision+"/"+card+"/start",data,{timeoutMs:card==="rebalance"?190_000:65_000}),
     repairThreats:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-threat-evidence",{},{timeoutMs:110_000}),
     repairPairs:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-pair-evidence",{},{timeoutMs:110_000}),

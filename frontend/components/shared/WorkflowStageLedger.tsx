@@ -12,6 +12,7 @@ import { StageErrorDetails } from "./StageErrorDetails";
 import { StageStatusIcon, stageTileBorder, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
 
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
+import { screenerParametersHref } from "@/components/screeners/csvScreener";
 import Link from "next/link";
 import { isCard, type CardKey } from "@/lib/independentScorecards";
 import { libraryPath, usLibraryPath, type Board } from "@/lib/scorecardBoard";
@@ -153,6 +154,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   if (board && view === "ledger") {
     const rebalance = stages.find(item => item.stage === "rebalance")?.info;
     const swing = stages.find(item => item.stage === "swing");
+    const parametersLink = market
+      ? { href: screenerParametersHref(market === "zerodha" ? "india" : "us", workflowSequence) } : undefined;
     const lanes = [
       { title: "Sync portfolio", keys: ["sync"] },
       { title: "Screeners", keys: ["swing"] },
@@ -228,12 +231,18 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
                 ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
             <div className="mt-4 rounded-lg border-t-2 border-indigo-300 bg-indigo-50 p-3 text-sm">
               <p className="mb-1 text-xs font-semibold text-indigo-700">Stage 2 output</p>
-              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], swing.info.sourceRevision != null ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
+              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], swing.info.sourceRevision != null ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
                 <p>{mergeSummary(swing.info, true, Boolean(expandedTiles.merge))}</p>
                 {expandedTiles.merge && <p className="text-xs">Swing listings · {swing.info.recommendedStocks ?? "Not available"}</p>}
               </div>
             </div>
+            {parametersLink && <article className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm">
+              <WorkflowTileHeader tileId="parameters" title="Get Technical and Fundamental parameters" openStage={parametersLink} actions={[]} />
+              <p className="mt-1 text-xs text-slate-600">
+                {swing.info.parametersPending ? "Stage 3 is waiting for this run’s CSV." : "Select to wait for the 33-input CSV before Stage 3."}
+              </p>
+            </article>}
           </>}
           {lane.title === "Scorecards" && market && <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>}
         </section>;

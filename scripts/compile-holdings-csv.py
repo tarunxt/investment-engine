@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a private Cred-X Current Portfolio edition from sourced observations."""
+"""Build a private Cred-X holdings or workflow parameters edition."""
 
 import argparse
 import csv
@@ -52,14 +52,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("--output-dir", type=Path, default=Path.cwd())
+    parser.add_argument("--run-number", type=int, help="Name the CSV for the frozen Stage 2 run.")
     args = parser.parse_args()
+    if args.run_number is not None and args.run_number < 1:
+        parser.error("The run number must be positive.")
     market, stamp, rows, blanks = compile_rows(json.loads(args.capture.read_text(encoding="utf-8")))
-    path = args.output_dir / f"current-portfolio-{market}-33-input-{stamp:%Y-%m-%d-%H%M%S}.csv"
+    prefix = "current-portfolio" if args.run_number is None else f"run-{args.run_number}-parameters"
+    path = args.output_dir / f"{prefix}-{market}-33-input-{stamp:%Y-%m-%d-%H%M%S}.csv"
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
         writer.writerow(headers_for(market))
         writer.writerows(rows)
-    print(f"{path} · {len(rows)} holdings · {blanks} unavailable values")
+    print(f"{path} · {len(rows)} {'holdings' if args.run_number is None else 'listings'} · {blanks} unavailable values")
 
 
 if __name__ == "__main__":

@@ -77,6 +77,7 @@ class VerifiedListing(Request):
 class Publication(Request):
     use_screeners: bool = False
     workflow_screen_batch: bool = False
+    include_run_parameters: bool = False
     workflow_swing_id: int | None = Field(default=None, gt=0)
     request_key: str = Field(min_length=1,max_length=80)
     sequence: int = Field(gt=0)
@@ -473,6 +474,10 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
             m = await merge_dual_venues(m)
     if body.strategy:
         m = {**m, "strategy": body.strategy}
+    if body.include_run_parameters:
+        from .screener_parameters import initialize
+
+        await initialize(db, user.id, w, m)
     record=await storage.append(db, w.id, "revision", body.request_key, {"digest": digest(m), "manifest": m})
     out={"id":record.id,"manifest":m,"digest":record.digest}
     await db.commit()
@@ -513,8 +518,14 @@ async def revisions(portfolio:Portfolio, db:AsyncSession=Depends(get_async_db),u
 
 
 @router.get("/{portfolio}/revisions/{revision_id}")
-async def detail(portfolio:Portfolio,revision_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user), card:board.CardId | None=None):
+async def detail(portfolio:Portfolio,revision_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),
+                 card:board.CardId | None=None, latest_parameters: bool = False):
     rev=await owned(db,user.id,portfolio,"revision",revision_id,card=card)
+    if latest_parameters:
+        from .screener_parameters_routes import latest_for_source
+
+        enriched = await latest_for_source(db, rev)
+        rev = storage.Document(enriched.row, card)
     attempts=(await db.execute(select(Stage.id,Stage.summary_json["card"].as_string(),Stage.run_id,Stage.status,
                                       Stage.summary_json["technical_evidence_id"].as_integer()).where(
         storage.of_kind("attempt",rev.id)).order_by(Stage.id.desc()))).all()

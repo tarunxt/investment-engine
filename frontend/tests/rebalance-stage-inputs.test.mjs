@@ -236,7 +236,8 @@ const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${dec
 
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
   sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false },
-  rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus, waitForCard, onStage4 } = {}) {
+  rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus, waitForCard, onStage4,
+  waitForParameters = false } = {}) {
   const created = [];
   const bottomStarts = [];
   const alerts = [];
@@ -248,6 +249,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const runReads = [];
   const consensusInputs = [];
   const screenerRequests = [];
+  const parameterReads = [];
   const generatedSwing = swingResult ?? run();
   const generatedRebalance = run(60, [601, 602], 'rebalance');
   generatedRebalance.status = rebalanceStatus;
@@ -285,7 +287,13 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const publications=[], results=[], stage4Updates=[], cards=["rebalance","technical","threats","pairwise"];
   const api={
     publish:async data=>{publications.push(data);await onPublish?.(data);return {id:77};},
-    read:async id=>({id,attempts:[],finals:[],manifest:{sequence:100,stocks:[{}]}}),
+    read:async id=>({id,attempts:[],finals:[],manifest:{sequence:100,stocks:[{}],
+      ...(waitForParameters ? {run_parameters:{eligible:1,...(id===78 ? {csv:{filename:"run.csv"}} : {})}} : {})}}),
+    parameterReadiness:async id=>{
+      assert.deepEqual(created.map(item=>item.stage), ["swing"]);
+      parameterReads.push(id);
+      return parameterReads.length===1 ? {revision_id:77,uploaded:false} : {revision_id:78,uploaded:true};
+    },
     start:async(id,card,body)=>{created.push({revision:id,stage:card,...body});if(failCard===card)throw Error("offline fixture failure");return {id:created.length,run_id:card==="technical"&&body.technical_mode==="auto" ? null : created.length};},
     result:async id=>{
       await waitForCard?.(created[id-1]?.stage);
@@ -313,6 +321,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     cardLabel:(_board,card)=>card,
     boardWeights:board=>board.weights, workflowControlKey:()=>"fixture", localStorage:{getItem:()=>null},customSelection:[],
     excludedExtras:{indmoneyUs:[...(stages.includes("swing")?[]:["merge"]),...(skipBottom?["card/bottom"]:[])]},
+    parameterWaitSelection:{indmoneyUs:waitForParameters},
     cards,isCard:key=>cards.includes(key),scorecardApi:()=>api,migratedPolicy:()=>({}),cardPolicies:{},sourceSelections:{indmoneyUs:revision},setSourceSelections:noop,isUsableStageJob,
     parseApiTimestamp: value => value ? new Date(value) : null, captureUsValuation: async () => ({schema:"us-valuation-v1"}),
     requireWorkflowOwner: () => ({ id: 7 }), actionablesActivityKey: () => "test", announceActionablesActivity: () => () => {},
@@ -345,7 +354,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     markRunning: noop, markCompleted: (_portfolio, stage) => { completed.push(stage); },
     completeSkippedStage: noop, onDashboardRefresh: async () => {}, recordAutoRebalanceStage: async () => {},
     reserveAutoRebalanceRunMetadata: async () => { reservations++; return { auto_rebalance_portfolio: 'indmoney_us', auto_rebalance_sequence: 100, auto_rebalance_label: 'IndMoney US Run #100' }; },
-    retryWorkflowRead: async (read) => read(),
+    retryWorkflowRead: async (read) => read(), sleep: async () => {},
     waitForThreatCompletion: async () => threat(99, 'generated').analysis,
     waitForRunWithStageHandling: async (_portfolio, stage) => stage === 'swing' ? generatedSwing : stage === 'rebalance' ? generatedRebalance : { id: 70, run_jobs: [] },
     summarizeThreat: () => ({}), summarizeRun: () => ({}), getRunProgress: () => ({}), swingRecommendationCounts: () => ({recommendedStocks:2,commonStocks:1}), countUniqueStocksFromRun: () => 2, listingsFromSwingRun: () => ['NASDAQ:AAPL'], workflowRanking: () => [],
@@ -362,8 +371,17 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests };
+  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads };
 }
+
+test("selected parameters gate Stage 3 until the enriched revision for the same run is ready", async () => {
+  const result = await executeWorkflow({waitForParameters:true, bottom:true});
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.parameterReads, [77, 77]);
+  assert.equal(result.publications[0].include_run_parameters, true);
+  assert.ok(result.created.slice(1).every(card => card.revision === 78));
+  assert.equal(result.bottomStarts[0].revision, 78);
+});
 
 test('invalid saved INDmoney snapshot fails sync before any paid stage is queued', async () => {
   const result = await executeWorkflow({ snapshot: { ...portfolioSnapshot, parse_status: 'unparsed', holdings: [] } });

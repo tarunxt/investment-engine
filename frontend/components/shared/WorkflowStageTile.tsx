@@ -69,6 +69,7 @@ export type StageInfo = StageCost & {
   finalSummary?: import("@/lib/independentScorecards").FinalCounts;
   rebalanceInputs?: number | null;
   sourceRevision?: number;
+  parametersPending?: boolean;
   sourceListingCount?: number;
   finalInputs?: Record<string, unknown>;
   published?: import("@/lib/independentScorecards").AvailableOutput;

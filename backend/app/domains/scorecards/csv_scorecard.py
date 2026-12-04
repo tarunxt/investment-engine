@@ -1,4 +1,4 @@
-"""Score frozen Fresh Scan and current holdings CSV evidence."""
+"""Score frozen 33-input evidence for the merged workflow universe."""
 
 from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP
@@ -9,7 +9,7 @@ from .csv_scorecard_schema import INPUTS, US_INPUTS
 
 CARD = "csv-scorecard"
 NAME = "CSV Scorecard"
-SUMMARY = "Ranks active holdings and CSV Screener listings using 13 weighted technical and fundamental factors."
+SUMMARY = "Ranks active holdings and selected screener listings using 13 weighted technical and fundamental factors."
 VERSION = "csv-reversal-v2"
 FACTORS = (
     ("pullback", "Pullback / proximity", 15), ("bounce", "Short-term bounce", 15),
@@ -252,6 +252,8 @@ def classification(score):
 
 
 def input_sources(manifest):
+    from .screener_parameters import REFERENCE
+
     inputs = US_INPUTS if manifest.get("market") == "us" else INPUTS
     portfolio_csv = manifest.get("portfolio_csv_holdings")
     references = {reference: info.get("csv") for reference, info in manifest.get("screener_runs", {}).items()
@@ -264,18 +266,25 @@ def input_sources(manifest):
             positions = column_positions([column["name"] for column in csv["columns"]], inputs)
             if len(positions) == len(inputs):
                 sources[reference] = positions
+    if "run_parameters" in manifest:
+        sources[REFERENCE] = {key: index for index, (key, _, _) in enumerate(inputs)}
     return sources
 
 
-def calculate(manifest, weights):
-    us = manifest.get("market") == "us"
-    inputs, currency = (US_INPUTS, "USD") if us else (INPUTS, "INR")
+def scoring_inputs(manifest, sources, currency):
+    from .screener_parameters import REFERENCE, roster
+
+    if (parameters := manifest.get("run_parameters")) is not None:
+        titles = {"holdings": "Current Portfolio", **parameters["sources"]}
+        for stock, groups in roster(manifest, parameters["sources"]):
+            row = parameters["rows"].get(stock["listing"])
+            title = "Run parameters CSV" if parameters.get("csv") else row.get("source") if row else None
+            yield stock, REFERENCE if row else None, row, " + ".join(titles[key] for key in groups), title
+        return
+
     portfolio_csv = manifest.get("portfolio_csv_holdings")
-    sources = input_sources(manifest)
     if not sources and not portfolio_csv:
         raise ValueError("Publish 33-input holdings data or run CSV Screener with a 33-input Fresh Scan from Output 2.")
-
-    ranked = []
     for stock in manifest["stocks"]:
         held = stock.get("origin") in ("holding", "both") and (stock.get("units") or 0) > 0
         fresh = next(((ref, row) for ref, row in stock.get("csv_inputs", {}).items()
@@ -288,16 +297,24 @@ def calculate(manifest, weights):
                 reference, row = held_reference, receipt
         if row is None and not (held and portfolio_csv):
             continue
+        universe = "Current Portfolio + Fresh Scan" if held and fresh[0] else "Current Portfolio" if held else "Fresh Scan"
+        title = ("Current Portfolio" if reference.startswith("holdings-csv:") else "Fresh Scan") if reference else None
+        yield stock, reference, row, universe, title
+
+
+def calculate(manifest, weights):
+    us = manifest.get("market") == "us"
+    inputs, currency = (US_INPUTS, "USD") if us else (INPUTS, "INR")
+    sources = input_sources(manifest)
+    ranked = []
+    for stock, reference, row, universe, title in scoring_inputs(manifest, sources, currency):
         values = imported_values(row, sources[reference], currency) if row else {}
         missing = [header for key, header, _ in inputs if values.get(key) is None]
         factors = score_factors(values, turnover_target=500_000 if us else 50_000_000) if len(missing) < len(inputs) else {}
         score = round_score(sum(factors[key] * weights[key] for key in weights) / 100) if factors else None
         output = {
             "Rank": None, "Listing": stock["listing"], "Company": stock["name"],
-            "Universe": "Current Portfolio + Fresh Scan" if held and fresh[0] else
-                        "Current Portfolio" if held else "Fresh Scan",
-            "Input source": ("Current Portfolio" if reference.startswith("holdings-csv:") else "Fresh Scan")
-                            if reference else "Awaiting 33-input data",
+            "Universe": universe, "Input source": title or "Awaiting 33-input data",
             "Score /100": score, "Classification": classification(score),
             "Blank inputs": len(missing), "Data as of": row["as_of"] if row else None,
             **{title: round_score(factors[key]) if key in factors else None for key, title, _ in FACTORS},
@@ -322,9 +339,14 @@ def explain(manifest, result, saved_row, requested_factor=None):
     positions = input_sources(manifest).get(reference)
     stock = next((stock for stock in manifest["stocks"] if stock["listing"] == listing), None)
     holdings = manifest.get("portfolio_csv_holdings") or {}
-    row = holdings.get("rows", {}).get(listing) if reference and reference == holdings.get("reference") else (
-        stock.get("csv_inputs", {}).get(reference) if stock else None
-    )
+    from .screener_parameters import REFERENCE
+
+    if reference == REFERENCE:
+        row = manifest["run_parameters"]["rows"].get(listing)
+    elif reference and reference == holdings.get("reference"):
+        row = holdings["rows"].get(listing)
+    else:
+        row = stock.get("csv_inputs", {}).get(reference) if stock else None
     weights = result.get("weights") or {}
     if not row or not positions or set(weights) != set(DEFAULTS):
         raise ValueError("The frozen inputs or saved weights for this score are unavailable.")
@@ -341,7 +363,7 @@ def explain(manifest, result, saved_row, requested_factor=None):
     return {
         "listing": listing, "company": saved_row["output"].get("Company") or listing,
         "attempt_id": result["id"], "score": saved_row["score"], "unrounded_score": total, "currency": currency,
-        "input_source": "Current Portfolio" if reference.startswith("holdings-csv:") else "Fresh Scan",
+        "input_source": saved_row["output"]["Input source"],
         "data_as_of": row.get("as_of"),
         "factors": [{"id": key, "label": label, "score": scores[key], "weight": weights[key],
                      "contribution": scores[key] * weights[key] / 100,
