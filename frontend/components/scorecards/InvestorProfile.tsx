@@ -1,5 +1,6 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
+import {Button} from "@/components/ui/button";
 import {cardLabel, type Board, type PackageEdit} from "@/lib/scorecardBoard";
 
 const defaultRisk = "Moderately aggressive";
@@ -17,7 +18,10 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply
   const name=board.investor_profile ?? (board.manual_weights ? "" : saved ?? defaultName);
   const weights=profiles[name] ?? board.weights;
   const [risk,horizon]=name.split(" / ");
-  const cards=Object.keys(Object.values(presets)[0] ?? {});
+  const owesBasketRefresh = finalId > 0 && Boolean(name && name !== saved);
+  const cards=Array.from(new Set([...Object.keys(Object.values(presets)[0] ?? {}), ...board.enabled]));
+  const risks = [...new Set(Object.keys(presets).map(id => id.split(" / ")[0]))];
+  const horizons = [...new Set(Object.keys(presets).map(id => id.split(" / ")[1]))];
   const [editor,setEditor]=useState<{original?:string;label:string;values:Record<string,string>}|null>(null);
   const [deleting,setDeleting]=useState<string|null>(null);
   const [error,setError]=useState("");
@@ -33,7 +37,7 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply
     try{
       await onApply({...Object.fromEntries(board.enabled.map(k=>[k,0])),...values},board.version,next,edit);
       setEditor(null);setDeleting(null);onPending?.(false);
-    }catch(reason){setError(String(reason));onPending?.(Boolean(editor || name && name!==saved));}
+    }catch(reason){setError(String(reason));onPending?.(Boolean(editor || owesBasketRefresh));}
     finally{inFlight.current=false;setBusy(false);}
   }
   useEffect(()=>{
@@ -48,18 +52,17 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply
     setEditor({original,label:original ?? "",values:Object.fromEntries(cards.map(k=>[k,String(values[k] ?? 0)]))});
     setDeleting(null);setError("");onPending?.(true);
   }
-  function cancel(){setEditor(null);setDeleting(null);setError("");onPending?.(Boolean(name && name!==saved));}
+  function cancel(){setEditor(null);setDeleting(null);setError("");onPending?.(owesBasketRefresh);}
   const options=(label:string,values:string[],selected:string,select:(v:string)=>void)=><fieldset className="mt-3">
     <legend className="text-xs font-semibold text-slate-600">{label}</legend>
     <div className="mt-1 flex flex-wrap gap-1">{values.map(value=><button key={value} type="button" aria-pressed={selected===value}
       disabled={busy || !cards.length || Boolean(editor || deleting)} onClick={()=>select(value)} className={"rounded-md border px-2 py-1 text-sm "+(selected===value?"border-teal-800 bg-teal-800 text-white":"border-slate-300 bg-white text-slate-800")}>{value}</button>)}</div></fieldset>;
-  const ids=Object.keys(presets);
   const activeCustom=name.startsWith(prefix) ? name.slice(prefix.length) : "";
   return <section aria-label={strategyRiskHorizonLabel} className="my-3 rounded-xl border border-slate-200 bg-white p-4">
     {showHeading && <h3 className="font-semibold">{strategyRiskHorizonLabel}</h3>}
     <div className="grid gap-4 md:grid-cols-2"><div>
-      {options("Risk appetite",[...new Set(ids.map(id=>id.split(" / ")[0]))],risk,v=>{if(v!==risk)void apply(v+" / "+(activeCustom || !horizon?defaultHorizon:horizon));})}
-      {options("Holding horizon",[...new Set(ids.map(id=>id.split(" / ")[1]))],activeCustom?"":horizon,v=>{if(v!==horizon || activeCustom)void apply((activeCustom || !risk?defaultRisk:risk)+" / "+v);})}
+      {options("Risk appetite",risks,risk,v=>{if(v!==risk)void apply(v+" / "+(activeCustom || !horizon?defaultHorizon:horizon));})}
+      {options("Holding horizon",horizons,activeCustom?"":horizon,v=>{if(v!==horizon || activeCustom)void apply((activeCustom || !risk?defaultRisk:risk)+" / "+v);})}
       {!autoApply && finalId > 0 && name && name!==saved && <button type="button" disabled={busy} className="mt-2 rounded border px-3 py-1 text-sm" onClick={()=>void apply(name)}>Apply profile to saved final</button>}
       <section aria-label="Custom strategy presets" className="mt-4 border-t border-violet-200 pt-3">
         <button type="button" disabled={busy || !cards.length} className="rounded-lg bg-violet-700 px-4 py-1.5 text-sm font-semibold text-white" onClick={()=>edit()}>Custom</button>
@@ -73,12 +76,27 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply
       </section>
     </div><div className="mt-2 border-slate-200 md:border-l md:pl-4">
       <table className="w-full text-sm"><thead><tr><th className="text-left">Scorecard</th><th className="text-right">Weight</th></tr></thead>
-      <tbody>{(editor ? cards : Array.from(new Set([...(name ? cards : []), ...board.enabled]))).map(id=><tr key={id}><td>{cardLabel(board,id)}</td><td className="text-right">{editor ? <input aria-label={cardLabel(board,id)+" weight (%)"} type="number" min="0" max="100" step="0.01" disabled={busy} value={editor.values[id]} onChange={e=>setEditor({...editor,values:{...editor.values,[id]:e.target.value}})} className="w-20 rounded border px-2 text-right"/> : (weights[id] ?? 0)+"%"}</td></tr>)}</tbody></table>
+      <tbody>{cards.map(id=><tr key={id}><td>{cardLabel(board,id)}</td><td className="text-right">{editor ? <input aria-label={cardLabel(board,id)+" weight (%)"} type="number" min="0" max="100" step="0.01" disabled={busy} value={editor.values[id]} onChange={e=>setEditor({...editor,values:{...editor.values,[id]:e.target.value}})} className="w-20 rounded border px-2 text-right"/> : (weights[id] ?? 0)+"%"}</td></tr>)}</tbody></table>
       <p className="text-right text-sm font-semibold">Total {editor?(Number.isFinite(total)?total:0):100}%</p></div></div>
     {editor && <div className="mt-3 flex flex-wrap items-center gap-2">
       <label>Package name <input className="rounded border px-2" value={editor.label} maxLength={80} disabled={busy} onChange={e=>setEditor({...editor,label:e.target.value})}/></label>
-      <button type="button" disabled={busy||!valid} onClick={()=>apply(prefix+editor.label.trim(),Object.fromEntries(cards.map(k=>[k,Number(editor.values[k])])),editor.original?{operation:"update",original:editor.original}:{operation:"create"})}>Save package</button>
-      <button type="button" disabled={busy} onClick={cancel}>Cancel</button></div>}
+      <Button size="sm" className="rounded-md normal-case tracking-normal" disabled={busy||!valid} onClick={()=>apply(prefix+editor.label.trim(),Object.fromEntries(cards.map(k=>[k,Number(editor.values[k])])),editor.original?{operation:"update",original:editor.original}:{operation:"create"})}>Save package</Button>
+      <Button size="sm" variant="outline" className="rounded-md normal-case tracking-normal" disabled={busy} onClick={cancel}>Cancel</Button></div>}
+    {risks.length > 0 && <details className="mt-4 border-t pt-3 text-sm">
+      <summary className="cursor-pointer font-medium text-indigo-800">View preset weight tables</summary>
+      {risks.map(riskName => <div key={riskName} className="mt-3 overflow-x-auto" tabIndex={0} aria-label={riskName + " preset weights"}>
+        <table className="w-full whitespace-nowrap text-left">
+          <caption className="mb-1 text-left font-semibold">{riskName}</caption>
+          <thead className="border-b"><tr><th scope="col" className="py-2 pr-3">Holding horizon</th>
+            {cards.map(id => <th key={id} scope="col" className="px-2 text-right">{cardLabel(board,id)}</th>)}
+          </tr></thead>
+          <tbody>{horizons.map(period => <tr key={period} className="border-b last:border-0">
+            <th scope="row" className="py-1.5 pr-3 font-normal">{period}</th>
+            {cards.map(id => <td key={id} className="px-2 text-right">{presets[riskName+" / "+period]?.[id] ?? 0}%</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>)}
+    </details>}
     {busy && <p role="status">Saving profile and updating basket…</p>}
     {error && <p role="alert" className="text-sm text-red-700">{error} {!editor && !deleting && Boolean(name && name!==saved) && <button onClick={()=>apply(name)}>Retry</button>}</p>}
   </section>;

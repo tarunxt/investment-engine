@@ -611,7 +611,7 @@ async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(au
         assert csv_scorecard.CARD not in initial["enabled"]
         installed = await board.save_board(db, OWNER.id,
             board.BoardChange(version=initial["version"], add=csv_scorecard.CARD, weights={}))
-        assert installed["weights"][csv_scorecard.CARD] == 0
+        assert installed["weights"][csv_scorecard.CARD] == 4
         assert csv_scorecard.CARD not in (await board.read_board(db, OTHER.id))["enabled"]
 
         weights = {key: 100 if key == "rsi" else 0 for key in csv_scorecard.DEFAULTS}
@@ -660,6 +660,11 @@ async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(au
         assert attempt["run_id"] is None
         result = await router.attempt_result("india", attempt["id"], db, OWNER)
         assert [(r["listing"], r["score"]) for r in result["rows"]] == [("NSE:RELIANCE", 100)]
+        assert result["attempt_elapsed_seconds"] >= 0
+        history = await router.card_history("india", csv_scorecard.CARD, db, OWNER)
+        assert history[0]["id"] == attempt["id"] and history[0]["revision_id"] == source["id"]
+        assert await router.card_history("india", csv_scorecard.CARD, db, OTHER) == []
+        assert await router.card_history("indmoney_us", csv_scorecard.CARD, db, OWNER) == []
         refreshed = await router.refresh_weights(router.RefreshWeights(version=saved["board"]["version"], weights=allocations),
                                                  db, OWNER, "india")
         assert refreshed["final"]["attempts"] == {csv_scorecard.CARD: attempt["id"]}

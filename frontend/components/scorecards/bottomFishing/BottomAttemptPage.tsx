@@ -1,33 +1,51 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
-import type { BoardMarket } from "@/lib/scorecardBoard";
+import { boardApi, type BoardMarket, type Method } from "@/lib/scorecardBoard";
+import { readScorecardTab, scorecardDetailHref } from "@/lib/scorecardNavigation";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { apiService } from "@/services/api";
-import { scorecardButton, scorecardPage, Status } from "../ScorecardPresentation";
+import { scorecardButton, scorecardPage, scorecardPanel, Status } from "../ScorecardPresentation";
 import { BottomScoreResults } from "./BottomScoreResults";
 import { date, titles } from "./model";
 import { bottomResearchLink } from "./researchModel";
 import { StageHeader } from "./StageHeader";
+import { ScorecardDetailTabs } from "../ScorecardDetailTabs";
+import { formatScorecardTime, ScorecardAttemptHistory, useScorecardHistory } from "../ScorecardAttemptHistory";
 
-export function BottomAttemptPage({attempt, market}:{attempt:number; market:BoardMarket}) {
+export function BottomAttemptPage({attempt, market, section}:{attempt:number; market:BoardMarket; section?:string}) {
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
   const {user} = useAuth();
   return owner && owner.id === user?.id
-    ? <Attempt key={`${owner.generation}/${market}/${attempt}`} attempt={attempt} market={market} owner={owner}/>
+    ? <Attempt key={`${owner.generation}/${market}/${attempt}`} attempt={attempt} market={market} owner={owner} section={section} account={user.full_name || user.username}/>
     : <p role="status">Loading account…</p>;
 }
 
-function Attempt({attempt, market, owner}:{attempt:number; market:BoardMarket; owner:WorkflowOwner}) {
+function Attempt({attempt, market, owner, section, account}:{
+  attempt:number; market:BoardMarket; owner:WorkflowOwner; section?:string; account:string;
+}) {
+  const tab = readScorecardTab(section);
+  const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
+  const history = useScorecardHistory(client, market, "bottom");
+  const [method, setMethod] = useState<Method>();
+  const [methodError, setMethodError] = useState("");
+  const needMethod = tab === "inputs" || tab === "prompts";
+  useEffect(() => {
+    if (!needMethod) return;
+    let active = true;
+    boardApi(client, market).method("bottom").then(data => { if (active) { setMethod(data); setMethodError(""); } })
+      .catch(reason => { if (active) setMethodError(String(reason)); });
+    return () => { active = false; };
+  }, [client, market, needMethod]);
   const [result, setResult] = useState<CardResult>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    const api = scorecardApi(workflowOwnedApi(apiService, owner), market);
+    const api = scorecardApi(client, market);
     let active = true;
     let refresh: ReturnType<typeof setTimeout> | undefined;
     async function load() {
@@ -44,13 +62,17 @@ function Attempt({attempt, market, owner}:{attempt:number; market:BoardMarket; o
     }
     void load();
     return () => { active = false; clearTimeout(refresh); };
-  }, [attempt, market, owner, retry]);
+  }, [attempt, market, client, retry]);
   const india = market === "india";
   const base = india ? "/console/zerodha" : "/console/indmoney-us";
+  const attemptPath = base + "/bottom-fishing/attempts/";
+  const entry = history.runs?.find(run => run.id === attempt);
+  const source = result?.native_output;
   return <div className={scorecardPage}>
     <StageHeader heading={titles.score + " · Attempt #" + attempt}
       workflow={{label:india ? "Zerodha workflow" : "IndMoney US workflow", href:base + (india ? "#india-workflow" : "/rebalance")}}
       home={{label:india ? "Zerodha India" : "IndMoney US", href:base}}/>
+    <ScorecardDetailTabs current={tab} account={account} href={next => scorecardDetailHref(attemptPath + attempt, next)}/>
     {error && <p role="alert">{error} <button type="button" className={scorecardButton} onClick={() => setRetry(n => n + 1)}>Retry</button></p>}
     <div className="flex flex-wrap items-center gap-3 text-sm">
       <Link className={scorecardButton} href={bottomResearchLink(market, "og", attempt)}>Validation and performance</Link>
@@ -58,7 +80,34 @@ function Attempt({attempt, market, owner}:{attempt:number; market:BoardMarket; o
         {result.as_of && <span>Evidence cutoff {date(result.as_of)} IST</span>}
         {result.recovered_from && <Link className="text-indigo-700 underline" href={`${base}/bottom-fishing/attempts/${result.recovered_from}`}>Recovered from attempt #{result.recovered_from}</Link>}</>}
     </div>
-    {result ? <BottomScoreResults result={result} market={market}/>
-      : !error && <p role="status">Loading saved scorecard attempt…</p>}
+    {tab === "history" && <ScorecardAttemptHistory history={history} href={id => attemptPath + id}/>}
+    {(tab === "output" || tab === "flow") && (result
+      ? <BottomScoreResults result={result} market={market} view={tab === "flow" ? "flow" : "scores"}/>
+      : !error && <p role="status">Loading saved scorecard attempt…</p>)}
+    {tab !== "history" && tab !== "output" && tab !== "flow" && <section className={scorecardPanel + " space-y-3"}>
+      {tab === "inputs" && <>
+        <h2 className="text-lg font-semibold">Inputs</h2>
+        {result?.input_count != null && <p>{result.input_count} listings in the saved input</p>}
+        {source?.settings?.weights && <dl className="grid grid-cols-2 gap-2 text-sm">{Object.entries(source.settings.weights).map(([factor, weight]) =>
+          <div key={factor}><dt>{factor.replaceAll("_", " ")}</dt><dd>{weight}%</dd></div>)}</dl>}
+        {method && <p className="whitespace-pre-wrap">{method.inputs}</p>}
+      </>}
+      {tab === "models" && <><h2 className="text-lg font-semibold">Models</h2><p>Rules-based scorecard · 0 model calls</p></>}
+      {tab === "prompts" && <>
+        <h2 className="text-lg font-semibold">Scoring rules</h2>
+        {method && <pre className="whitespace-pre-wrap rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre>}
+      </>}
+      {needMethod && !method && (methodError ? <p role="alert">{methodError}</p> : <p role="status">Loading scorecard methodology…</p>)}
+      {tab === "duration" && <>
+        <h2 className="text-lg font-semibold">Duration</h2>
+        {entry?.started_at && <p>Started {formatScorecardTime(entry.started_at)}</p>}
+        {entry?.completed_at && <p>Finished {formatScorecardTime(entry.completed_at)}</p>}
+        {result?.attempt_elapsed_seconds != null
+          ? <p>Elapsed {result.attempt_elapsed_seconds.toLocaleString("en-IN", { maximumFractionDigits: 2 })} seconds</p>
+          : result && !entry?.started_at && !entry?.completed_at && <p>Timing was unavailable for this attempt.</p>}
+      </>}
+      {tab === "account" && <><h2 className="text-lg font-semibold">{account}</h2>
+        <Link href={base} className="text-indigo-700 underline">View your portfolio</Link></>}
+    </section>}
   </div>;
 }

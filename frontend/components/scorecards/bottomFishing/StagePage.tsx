@@ -1,6 +1,8 @@
 "use client";
 import Link from "next/link";
 import {useEffect,useState,useSyncExternalStore} from "react";
+import {ScorecardDetailTabs} from "../ScorecardDetailTabs";
+import {readScorecardTab, type ScorecardTab} from "@/lib/scorecardNavigation";
 import {useAuth} from "@/hooks/useAuth";
 import {upstoxScreenerName, upstoxScreenerRoute} from "@/lib/screenerLibrary";
 import {captureWorkflowOwner,onWorkflowOwnerInvalidated,type WorkflowOwner} from "@/lib/workflowOwnerLifetime";
@@ -18,9 +20,9 @@ type Props={stage?:Stage;view?:string;record?:number};
 export function StagePage(props:Props) {
   const {user}=useAuth();
   const owner=useSyncExternalStore(onWorkflowOwnerInvalidated,captureWorkflowOwner,()=>null);
-  return owner&&owner.id===user?.id?<PageContent key={owner.generation} owner={owner} {...props}/>:<p>Loading account…</p>;
+  return owner&&owner.id===user?.id?<PageContent key={owner.generation} owner={owner} account={user.full_name || user.username} {...props}/>:<p>Loading account…</p>;
 }
-function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
+function PageContent({owner,stage,view,record,account}:{owner:WorkflowOwner;account:string}&Props) {
   const model=useBottomFishing(owner);
   const {data,client}=model;
   const [saved,setSaved]=useState<Output|null>(null);
@@ -33,9 +35,13 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
   const captured = output?.state.screen_query;
   const recordedSettings = output?.settings ?? (stage==="screen" && captured && data
     ? {...data.settings,screen_query:captured.text,latest_results:captured.latest_results} : undefined);
-  const tabs = [["inputs","Inputs"], ...(stage==="score" ? [["weights","Weights"]] : []), ["",stage==="screen"&&!record?"Live results":"Saved output"],
-    ["stock-flow","Stock Flow"], ["history","History"], ...(stage==="score" ? [["scorecard-history","Scorecard history"]] : [])];
-  const currentView = stage==="screen" && !record && view==="columns" ? "columns" : tabs.some(([id])=>id===view) ? view : "";
+  const tabs = [["inputs","Inputs"], ["",stage==="screen"&&!record?"Live results":"Saved output"],
+    ["stock-flow","Stock Flow"], ["history","History"]];
+  const scoreView = view === "weights" ? "inputs" : view === "stock-flow" ? "flow" :
+    view === "scorecard-history" ? "history" : readScorecardTab(view);
+  const currentView = stage === "score"
+    ? view === "weights" || view === "scorecard-history" ? view : scoreView === "flow" ? "stock-flow" : scoreView === "output" ? "" : scoreView
+    : stage==="screen" && !record && view==="columns" ? "columns" : tabs.some(([id])=>id===view) ? view ?? "" : "";
   const heading = stage ? titles[stage] + (record ? " · Saved run #"+record : "") : "Bottom Fishing";
   function tabHref(id:string) {
     const query = new URLSearchParams();
@@ -43,15 +49,34 @@ function PageContent({owner,stage,view,record}:{owner:WorkflowOwner}&Props) {
     if (record && !id.includes("history")) query.set("record", String(record));
     return route+"/"+stage+(query.size?"?"+query:"");
   }
+  const scoreHref = (id: ScorecardTab) => tabHref(id === "output" ? "" : id === "flow" ? "stock-flow" : id);
+  const detailOnly = stage === "score" && ["models", "prompts", "duration", "account"].includes(currentView);
   return <div className={scorecardPage}>
     <StageHeader heading={heading} workflow={{label:"Zerodha workflow",href:"/console/zerodha#india-workflow"}}
       home={{label:"Zerodha India",href:"/console/zerodha"}} parent={stage?{label:"Bottom Fishing",href:route}:undefined}
-      tabs={stage?tabs:undefined} currentView={currentView} tabHref={tabHref}/>
+      tabs={stage && stage!=="score"?tabs:undefined} currentView={currentView} tabHref={tabHref}/>
+    {stage === "score" && <ScorecardDetailTabs current={scoreView} account={account} href={scoreHref}/>}
+    {stage === "score" && scoreView === "inputs" && <div className="flex gap-2">
+      <Link className={scorecardTab(currentView === "inputs")} href={tabHref("inputs")}>Input sources</Link>
+      <Link className={scorecardTab(currentView === "weights")} href={tabHref("weights")}>Factor weights</Link>
+    </div>}
+    {stage === "score" && scoreView === "history" && <div className="flex gap-2">
+      <Link className={scorecardTab(currentView === "history")} href={tabHref("history")}>Paper runs</Link>
+      <Link className={scorecardTab(currentView === "scorecard-history")} href={tabHref("scorecard-history")}>Scorecard attempts</Link>
+    </div>}
     {!stage && <nav aria-label="Bottom Fishing stages" className="flex flex-wrap gap-2">{stages.map((id,i)=><Link className={scorecardTab(false)} key={id} href={route+"/"+id}>{i+1} · {titles[id]}</Link>)}</nav>}
     {(!stage || (stage==="screen" && !record)) && <Link className={scorecardTab(false)} href={upstoxScreenerRoute}>{upstoxScreenerName}</Link>}
     {(!stage || stage === "score") && <Link className={scorecardTab(false)} href={bottomResearchLink("india", "paper", record)}>Validation and performance</Link>}
     {(model.error||issue)&&<p className="rounded-xl bg-rose-50 p-4 text-rose-900" role="alert">{issue||model.error}</p>}
-    {currentView==="columns"?<ManageColumns model={model}/> : stage&&(currentView==="history"||currentView==="scorecard-history") ? <History stage={stage} client={client} scorecards={currentView==="scorecard-history"}/> :
+    {detailOnly ? <section className={scorecardPanel + " space-y-3"}>
+      {currentView === "models" && <><h2 className="font-semibold">Models</h2><p>Rules-based scorecard · 0 model calls</p></>}
+      {currentView === "prompts" && <><h2 className="font-semibold">Scoring rules</h2>
+        <Link className="text-indigo-700 underline" href="/console/zerodha/scorecards/library/bottom?tab=prompts">View Bottom Fishing scoring rules</Link></>}
+      {currentView === "duration" && <><h2 className="font-semibold">Duration</h2>
+        {output?.finished_at ? <p>Finished {date(output.finished_at)} IST</p> : <p>No saved finish time for this run.</p>}</>}
+      {currentView === "account" && <><h2 className="font-semibold">{account}</h2>
+        <Link href="/console/zerodha" className="text-indigo-700 underline">View your portfolio</Link></>}
+      </section> : currentView==="columns"?<ManageColumns model={model}/> : stage&&(currentView==="history"||currentView==="scorecard-history") ? <History stage={stage} client={client} scorecards={currentView==="scorecard-history"}/> :
       !data||!output ? (!issue&&<p role="status" className="text-sm text-indigo-700">Loading saved output…</p>) :
       (stage?[stage]:stages).map(id=>{
         const shown = record ? output : stageOutput(data,id);

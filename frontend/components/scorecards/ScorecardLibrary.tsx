@@ -1,5 +1,5 @@
 "use client";
-import { SortableDataTable } from "@/components/shared/SortableDataTable";
+import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Check, Plus, CircleMinus } from "lucide-react";
@@ -7,22 +7,25 @@ import { APIError, apiService } from "@/services/api";
 import { useAuth } from "@/hooks/useAuth";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { boardApi, boardEvent, notifyWeightRefresh, boardPath, libraryPath, usLibraryPath, sourceLabels, csvScorecardId, type Board, type BoardMarket, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
+import { boardApi, boardEvent, notifyWeightRefresh, boardPath, libraryPath, usLibraryPath, csvScorecardId, type Board, type BoardMarket, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
 import {CredxPopup} from "@/components/BasketMetricPopup";
 import {InvestorProfile} from "./InvestorProfile";
 import { WeightDialog } from "./WeightDialog";
 import { CreateScorecard } from "./CreateScorecard";
 import { CsvFactorWeightsEditor } from "./CsvFactorWeightsEditor";
+import { ScorecardMethodDetail } from "./ScorecardMethodDetail";
 
 const secondary="inline-flex min-h-9 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50";
-export function ScorecardLibrary({screen, market="india"}:{screen:string; market?:BoardMarket}) {
+export function ScorecardLibrary({screen, market="india", section, attempt}:{screen:string; market?:BoardMarket; section?:string; attempt?:number}) {
   const {user}=useAuth();
   const owner=useSyncExternalStore(onWorkflowOwnerInvalidated,captureWorkflowOwner,()=>null);
   if (!owner||owner.id!==user?.id) return <p role="status">Loading your scorecards…</p>;
-  return <Library key={owner.generation} screen={screen} owner={owner} market={market}/>;
+  return <Library key={owner.generation} screen={screen} owner={owner} market={market} section={section} attempt={attempt} account={user.full_name || user.username}/>;
 }
-function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market:BoardMarket}) {
+function Library({screen,owner,market,section,attempt,account}:{
+  screen:string; owner:WorkflowOwner; market:BoardMarket; section?:string; attempt?:number; account:string;
+}) {
   const client=useMemo(()=>workflowOwnedApi(apiService,owner),[owner]);
   const api=useMemo(()=>boardApi(client,market),[client,market]);
   const us = market === "indmoney_us";
@@ -103,17 +106,17 @@ function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market
     </>}
     {board&&screen==="create"&&<><h2 className="text-xl font-semibold">Create New Scorecard</h2><CreateScorecard client={client} onAssign={definition=>add(definition,definition)}/></>}
     {detail&&method&&board&&<><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-slate-600">{method.summary}</p>{action(method)}</div>
-      {!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) && <div id="inputs"><ScorecardInputs strategy="og" card={method.id}/></div>}
-      {!us && method.id===csvScorecardId && added(csvScorecardId) && <CsvFactorWeightsEditor client={client}/>}
-      <section className="space-y-6 rounded-xl border bg-white p-5">
-        <div id={us ? "inputs" : undefined}><h2 className="mb-2 font-semibold">Inputs</h2>{board.custom.find(c=>c.id===method.id)?.sources.map(s=><p key={s} className="text-sm">{sourceLabels[s]}</p>)}<p className="whitespace-pre-wrap">{method.inputs}</p></div>
-        <div><h2 className="mb-2 font-semibold">{method.id==="bottom" || method.id===csvScorecardId ? "Scoring rules" : "Prompt"}</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
-        <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><SortableDataTable className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></SortableDataTable></div></div>
-        {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
-      </section></>}
+      <ScorecardMethodDetail key={method.id} method={method} definition={board.custom.find(c=>c.id===method.id)}
+        market={market} account={account} client={client} path={path+"/"+method.id} section={section} attempt={attempt}
+        inputs={<>
+          {!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) &&
+            <ScorecardInputs strategy="og" card={method.id}/>}
+          {!us && method.id===csvScorecardId && added(csvScorecardId) && <CsvFactorWeightsEditor client={client}/>}
+        </>}/>
+    </>}
     {pending && !manual && board && <CredxPopup wide title="Edit weights" eyebrow={us ? "IndMoney US / Scorecards" : "OG Strategy / Scorecards"}
       onClose={()=>setPending(false)} footerNote="Strategy Risk & Horizon settings are shared with the order basket."
-      footer={<button type="button" disabled={profileBusy} onClick={()=>setPending(false)}>Done</button>}>
+      footer={<Button size="sm" className="rounded-md normal-case tracking-normal" disabled={profileBusy} onClick={()=>setPending(false)}>Done</Button>}>
       <InvestorProfile board={board} finalId={0} saved={board.investor_profile} onPending={setProfileBusy}
         onApply={async(weights,version,profile,edit)=>{
           const result=await api.refresh({version,weights,investor_profile:profile,package_edit:edit});

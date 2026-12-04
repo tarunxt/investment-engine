@@ -13,17 +13,18 @@ const routeImports = {
   "@/components/scorecards/ScorecardLibrary": {ScorecardLibrary:()=>null},
 };
 new Function("require","module","element",route.code)(name=>routeImports[name],routeModule,(_,props)=>props);
-const openRoute = path => routeModule.exports.default({params:Promise.resolve({path})});
+const openRoute = (path, query = {}) => routeModule.exports.default({params:Promise.resolve({path}),searchParams:Promise.resolve(query)});
 assert.equal((await openRoute(["csv-scorecard"])).screen,"csv-scorecard");
 assert.equal((await openRoute(["technical"])).screen,"technical");
+assert.equal((await openRoute(["csv-scorecard"],{tab:"output",attempt:"71"})).attempt,71);
 await assert.rejects(openRoute(["unknown-scorecard"]),/404/);
 
 const mocks = {
   "next/link": 'import React from "react"; export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path)});',
-  "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
+  "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7,full_name:"Tarun Singh"}});',
   "@/services/api": `export class APIError extends Error {}; export const apiService={
-    get:async path=> path.includes("/indmoney_us/") ? (
+    get:async path=> path.includes("/card-history/") ? [] : path.includes("/indmoney_us/") ? (
       path.endsWith("/methodology/bottom") ? {id:"bottom",name:"Bottom Fishing Scorecard",inputs:"Completed SPY sessions",summary:"US reversal setup",prompt:"Use verified US candles.",columns:["Listing","Score /100"]} :
       path.endsWith("/attempts/71") ? {id:71,input_count:2,rows:[
         {listing:"NASDAQ:TEST",score:85,output:{Listing:"NASDAQ:TEST","Score /100":85}},
@@ -104,7 +105,7 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
       <button onClick={()=>{setStatus({});setSequence(271);}}>Open saved run</button>
     </>;
   }
-  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<BottomTile/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen} market={us?"indmoney_us":"india"}/>);
+  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<BottomTile/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen} market={us?"indmoney_us":"india"} section={new URLSearchParams(location.search).get("tab")??undefined}/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -212,8 +213,14 @@ try {
   await page.getByRole("button",{name:"Done"}).click();
   await page.getByRole("link",{name:"Technical",exact:true}).click();
   await page.getByRole("heading",{name:"Inputs"}).waitFor();
-  await page.getByRole("heading",{name:"Prompt"}).waitFor();
-  await page.getByRole("columnheader",{name:"Score /100"}).waitFor();
+  const sections = page.getByRole("navigation",{name:"Scorecard sections"});
+  assert.deepEqual(await sections.getByRole("link").allTextContents(), [
+    "Inputs", "Models", "Prompts", "Saved output", "Duration", "Stock Flow", "History", "Tarun Singh",
+  ]);
+  await sections.getByRole("link",{name:"Prompts"}).click();
+  await page.getByRole("heading",{name:"Prompt template"}).waitFor();
+  await sections.getByRole("link",{name:"Saved output"}).click();
+  await page.getByText("Output columns include Listing, Score /100.").waitFor();
   await page.getByRole("link",{name:"Create New Scorecard"}).click();
   await page.getByLabel("Name",{exact:true}).fill("Liquidity check");
   await page.getByLabel("Model",{exact:true}).selectOption("0");
@@ -285,8 +292,9 @@ try {
   await page.getByRole("dialog",{name:"Edit weights"}).getByRole("button",{name:"Done"}).click();
   await usCard.getByText("10% weight").waitFor();
   await usCard.getByRole("link").click();
-  await page.getByRole("heading",{name:"Scoring rules"}).waitFor();
   await page.getByText("Completed SPY sessions").waitFor();
+  await sections.getByRole("link",{name:"Prompts"}).click();
+  await page.getByRole("heading",{name:"Scoring rules"}).waitFor();
   await page.goto(usRoot + "/test-bottom");
   await assertScorecardGroups();
   const profileButton=page.getByRole("region",{name:"Rule Based Scorecards"}).getByRole("button",{name:"Strategy Risk & Horizon",exact:true});

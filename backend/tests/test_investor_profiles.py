@@ -6,7 +6,7 @@ from app.domains.runs.workflow_final_history import entries
 from app.domains.scorecards import board, router, storage
 from app.domains.scorecards.bottom import score_rows
 from app.domains.scorecards.final import calculate_final, policy
-from app.domains.scorecards.investor_profiles import PRESETS, VERSION
+from app.domains.scorecards.investor_profiles import CSV_CARD, CSV_PRESETS, PRESETS, VERSION
 from test_auto_rebalance_audit_durability import audit_db, anyio_backend
 
 PROFILE = "Moderately aggressive / 1–3 months"
@@ -25,6 +25,8 @@ def result(**cards):
 def test_all_presets_and_sparse_evidence():
     assert len(PRESETS) == 18
     assert all(len(w) == 5 and min(w.values()) > 0 and sum(w.values()) == 100 for w in PRESETS.values())
+    assert CSV_PRESETS.keys() == PRESETS.keys()
+    assert all(len(w) == 6 and min(w.values()) > 0 and sum(w.values()) == 100 for w in CSV_PRESETS.values())
     row = result(pairwise=PAIR)
     assert row["final"] == pytest.approx(53 + 1/3)
     assert row["available_weight"] == 10 and row["status"] == "Provisional"
@@ -120,6 +122,34 @@ async def test_profile_edits_removals_and_last_card_are_account_owned(audit_db):
             updated = await change(None, {}, remove=card)
         assert updated["weights"] == {} and updated["enabled"] == []
         assert not (await board.read_board(db,8)).get("removed")
+
+
+@pytest.mark.anyio
+async def test_csv_weight_survives_package_edit_and_stays_optional(audit_db):
+    async with audit_db.sessions() as db:
+        owner = SimpleNamespace(id=7)
+        original = await board.read_board(db, owner.id)
+        legacy = await board.save_package(db, owner.id, board.ProfilePackage(
+            version=original["version"], name="Legacy", weights=WEIGHTS,
+        ))
+        installed = await board.save_board(db, owner.id, board.BoardChange(
+            version=legacy["version"], add=CSV_CARD, weights={},
+        ))
+        assert installed["weights"] == CSV_PRESETS[original["investor_profile"]]
+        assert CSV_CARD not in installed["saved_profiles"]["Custom / Legacy"]
+        weights = {**WEIGHTS, "technical": 15, CSV_CARD: 15}
+        changed = await router.refresh_weights(router.RefreshWeights(
+            version=installed["version"], investor_profile="Custom / Legacy", weights=weights,
+            package_edit={"operation": "update", "original": "Legacy"},
+        ), db, owner)
+        assert changed["board"]["saved_profiles"]["Custom / Legacy"] == weights
+        restored = await board.save_board(db, owner.id, board.BoardChange(
+            version=changed["board"]["version"], investor_profile=PROFILE, weights=CSV_PRESETS[PROFILE],
+        ))
+        without_csv = await board.save_board(db, owner.id, board.BoardChange(
+            version=restored["version"], remove=CSV_CARD, weights={},
+        ))
+        assert without_csv["weights"] == WEIGHTS
 
 
 @pytest.mark.anyio

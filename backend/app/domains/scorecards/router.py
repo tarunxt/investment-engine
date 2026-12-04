@@ -245,6 +245,21 @@ async def update_csv_factor_weights(body: csv_scorecard_runs.FactorWeights, db: 
     return await csv_scorecard_runs.save_settings(db, user.id, body)
 
 
+@router.get("/{portfolio}/card-history/{card}")
+async def card_history(portfolio: Portfolio, card: board.CardId, db: AsyncSession = Depends(get_async_db),
+                       user: User = Depends(get_current_user)):
+    records = (await db.execute(select(
+        Stage.id, Workflow.sequence, Stage.status, Stage.created_at, Stage.started_at, Stage.completed_at,
+        Stage.summary_json["revision_id"].as_integer(), Stage.summary_json["settings"]["targets"],
+    ).join(Workflow).where(
+        Workflow.user_id == user.id, Workflow.portfolio == portfolio, storage.of_kind("attempt"),
+        Stage.summary_json["card"].as_string() == card,
+    ).order_by(Stage.id.desc()).limit(50))).all()
+    return [{"id": i, "sequence": seq, "status": status, "created_at": created, "started_at": started,
+             "completed_at": completed, "revision_id": revision, "targets": targets or []}
+            for i, seq, status, created, started, completed, revision, targets in records]
+
+
 @router.get("/{portfolio}/methodology/{card}")
 async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom", "csv-scorecard"], user:User=Depends(get_current_user)):
     return board.methodology(card, portfolio)
@@ -1572,15 +1587,11 @@ class ProfilePreview(Request):
 @router.post("/{portfolio}/finals/{final_id}/profile-preview")
 async def profile_preview(final_id: int, body: ProfilePreview, db: AsyncSession = Depends(get_async_db),
                           user: User = Depends(get_current_user), portfolio:Portfolio="india"):
-    from .investor_profiles import PRESETS, VERSION
+    from .investor_profiles import profile_weights
     current = await board.read_board(db, user.id, portfolio)
-    weights = PRESETS.get(body.investor_profile)
-    if weights is None:
-        weights = current.get("saved_profiles", {}).get(body.investor_profile)
+    weights = profile_weights(body.investor_profile, current["enabled"], current.get("saved_profiles"), current.get("removed", ()))
     if weights is None:
         raise HTTPException(422, "Choose a listed investor profile")
-    if portfolio == "indmoney_us":
-        weights = board.remaining_weights(weights, current.get("removed", []))
     item = await owned(db, user.id, portfolio, "final", final_id)
     saved = item.result_json
     rev = await owned(db, user.id, portfolio, "revision", saved["revision_id"])
@@ -1698,7 +1709,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
             try:
                 current = await board.read_board(db, user.id, portfolio)
                 excluded = current.get("removed", [])
-                check_profile(body.investor_profile, body.weights, current.get("saved_profiles"), excluded)
+                check_profile(body.investor_profile, body.weights, current.get("saved_profiles"), excluded,
+                              enabled=current["enabled"], allow_legacy=not body.weights.get(CSV_CARD))
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         cfg.update(formula_version=VERSION, investor_profile=body.investor_profile)
