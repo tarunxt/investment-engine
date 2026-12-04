@@ -8,6 +8,7 @@ import { csvScorecardId, sourceLabels, type BoardMarket, type Definition, type M
 import { readScorecardTab, scorecardDetailHref } from "@/lib/scorecardNavigation";
 import type { apiService } from "@/services/api";
 import { ScorecardAttemptHistory, formatScorecardTime, useScorecardHistory } from "./ScorecardAttemptHistory";
+import { CsvSavedCalculationPopup, csvCalculationTrigger, type CsvCalculationSelection } from "./CsvCalculationPopup";
 import { CsvScorecardInputs } from "./CsvScorecardInputs";
 import { ScorecardDetailTabs } from "./ScorecardDetailTabs";
 import { scorecardPanel, Status } from "./ScorecardPresentation";
@@ -28,8 +29,10 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
   const history = useScorecardHistory(client, market, method.id);
   const run = attempt ? history.runs?.find(row => row.id === attempt) : history.runs?.[0];
   const runId = run?.id;
+  const [calculation, setCalculation] = useState<CsvCalculationSelection>();
   const [result, setResult] = useState<CardResult>();
   const [error, setError] = useState("");
+  useEffect(() => { setCalculation(undefined); }, [runId, tab]);
   const showResult = ["output", "flow", "duration", "models"].includes(tab);
   useEffect(() => {
     let active = true;
@@ -96,7 +99,18 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
             {saved.error && <p role="alert">{saved.error}</p>}
             {method.id === "bottom" ? <BottomScoreResults result={saved} market={market}/>
               : saved.rows.length ? <Grid rows={saved.rows.map(row => Object.keys(row.output ?? {}).length
-                ? row.output as Record<string, unknown> : { Listing: row.listing, "Score /100": row.score, Coverage: row.coverage })}/>
+                ? row.output as Record<string, unknown> : { Listing: row.listing, "Score /100": row.score, Coverage: row.coverage })}
+                renderCell={(column, row) => {
+                  const factor = method.calculated_columns?.[column];
+                  const listing = row.Listing;
+                  const value = row[column];
+                  if (!factor || typeof listing !== "string" || typeof value !== "number") return undefined;
+                  return <button type="button" className={csvCalculationTrigger} aria-haspopup="dialog"
+                    aria-label={"Calculate " + column + " for " + listing}
+                    onClick={() => setCalculation({ listing, column, factor: factor === "total" ? undefined : factor })}>
+                    {value.toFixed(2)}
+                  </button>;
+                }}/>
               : <p>No listings were recorded for this attempt.</p>}
           </> : <>{empty}<p className="text-sm text-slate-600">Output columns include {method.columns.join(", ")}.</p></>}
         </>}
@@ -128,5 +142,8 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
           <Link href={back} className="text-indigo-700 underline">View your portfolio</Link>
         </>}
       </section>}
+    {calculation && saved && tab === "output" && <CsvSavedCalculationPopup selection={calculation}
+      key={saved.id + "/" + calculation.listing + "/" + calculation.column}
+      attempt={saved.id} market={market} client={client} onClose={() => setCalculation(undefined)}/>}
   </>;
 }

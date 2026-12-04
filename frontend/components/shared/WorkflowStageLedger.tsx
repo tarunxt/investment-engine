@@ -219,7 +219,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
         });
         return <section key={lane.title} className="flex min-w-0 flex-col items-stretch rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="mb-3 font-semibold">{index + 1} · {lane.title === "Scorecards" && market ? <Link className="text-indigo-800 underline-offset-4 hover:underline" href={scorecardHref(market)}>Scorecards</Link> : lane.title}</h3>
-          {lane.title === "Screeners" && market ? <WorkflowTileGroup title="AI based Screeners">{tiles}</WorkflowTileGroup>
+          {lane.title === "Screeners" && market ? <WorkflowTileGroup title="AI based Screeners" ids={swing ? ["swing"] : []}>{tiles}</WorkflowTileGroup>
             : lane.title === "Scorecards" && renderScorecards ? renderScorecards(tiles) : tiles}
           {lane.title === "Screeners" && swing && <>
             {market && <ScreenerLane strategy="og" groupLabel="Rule based Screeners" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}

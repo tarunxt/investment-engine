@@ -1,3 +1,4 @@
+import type { CsvCalculationMethods } from "./csvScorecardCalculation";
 import { URLs } from "./urls";
 import type { apiService } from "@/services/api";
 import type { ProviderModelTarget } from "@/types/api";
@@ -19,7 +20,7 @@ export function notifyWeightRefresh(owner:number, version:number, sequence?:numb
 export const sourceLabels = {listings:"Listing identity and price", positions:"Holdings and position sizes", swing:"Stage 2 Swing evidence", csv:"Stage 2 CSV parameters"};
 export type SourceKey = keyof typeof sourceLabels;
 export type Intro = {id:string; name:string; summary:string};
-export type Method = Intro & {inputs:string; prompt:string; columns:string[]};
+export type Method = Intro & {inputs:string; prompt:string; columns:string[]; calculated_columns?:Record<string,string>};
 export type Definition = Method & {sources:SourceKey[]; target:ProviderModelTarget};
 export type Board = {shared_cards?:string[];removed?:string[]; manual_weights?:boolean;saved_profiles?:Record<string,Record<string,number>>; investor_presets?:Record<string,Record<string,number>>; investor_profile?:string|null; latest?:Record<string,{id:number;sequence:number;status:string;quality?:string;started_at?:string;duration_seconds?:number;error?:string;assessed?:number;expected?:number;returned?:number}>; version:number; enabled:string[]; weights:Record<string,number>; custom:Definition[]; catalog:Intro[]};
 export type PackageEdit = {operation:"create"|"update"|"delete"; original?:string};
@@ -29,6 +30,7 @@ export type CsvFactorWeights = {
   factors: {id: string; label: string}[];
   weights: Record<string, number>;
   defaults: Record<string, number>;
+  calculation: CsvCalculationMethods;
 };
 export function boardApi(client:Pick<typeof apiService,"get"|"post">, market:BoardMarket="india") {
   const base = URLs.runs.list()+"/scorecards/"+market;

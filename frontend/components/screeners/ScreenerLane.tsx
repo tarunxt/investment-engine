@@ -22,6 +22,7 @@ type LaneProps = {
   sequence?: number | null;
   active?: boolean;
   waitingState?: "idle" | "queued";
+  groupLabel?: string;
 };
 
 function screenInfo(status: string): StageInfo {
@@ -32,7 +33,7 @@ function screenInfo(status: string): StageInfo {
   return { state: "idle", runStatus: status };
 }
 
-function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState, market }: LaneProps & { owner: WorkflowOwner; market: "india" | "us" }) {
+function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState, market, groupLabel }: LaneProps & { owner: WorkflowOwner; market: "india" | "us" }) {
   const selection = useContext(TileRunSelection);
   const { library, client, error, reload } = useScreenerLibrary(owner, market);
   const [outputs, setOutputs] = useState<WorkflowScreens>({});
@@ -60,8 +61,9 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     void read();
     return () => { active = false; clearTimeout(timer); };
   }, [client, library, market, sequence, strategy, workflowActive, waitingState]);
-  if (error) return <p role="alert" className="my-2 text-xs text-rose-800">Couldn’t load added screeners. <button className="underline" onClick={reload}>Retry</button></p>;
-  return <>
+  const assigned = library?.assigned?.[strategy] ?? [];
+  const ids = assigned.filter(id => id !== nativeScreeners[strategy] && library?.screeners.some(card => card.id === id));
+  const content = error ? <p role="alert" className="my-2 text-xs text-rose-800">Couldn’t load added screeners. <button className="underline" onClick={reload}>Retry</button></p> : <>
     {library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy] && id !== bulkScreenerId).map(id => {
     const card = library.screeners.find(item => item.id === id);
     if (!card) return null;
@@ -122,6 +124,8 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       : library.screeners.some(item => item.id === bulkScreenerId)) && <BulkScreenerTile client={client} market={market} strategy={strategy}
       assigned={library.assigned[strategy].includes(bulkScreenerId)} sequence={sequence ?? undefined} workflow={outputs[bulkScreenerId]}/>}
   </>;
+  return groupLabel ? <WorkflowTileGroup title={groupLabel} ids={error ? [] : ids.map(id => "screen/" + id)}>{content}</WorkflowTileGroup>
+    : content;
 }
 
 export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india", groupLabel }: LaneProps & {market?: "india" | "us"; groupLabel?: string}) {
@@ -131,9 +135,9 @@ export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingS
   useEffect(() => {
     if (window.location.hash === "#" + id) anchor.current?.closest("section")?.scrollIntoView({block:"center"});
   }, [id]);
-  const tiles = owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState} market={market}/>;
+  const tiles = owner && <AssignedTiles key={`${owner.generation}-${sequence ?? "idle"}`} owner={owner} extraStatus={extraStatus} strategy={strategy} sequence={sequence} active={active} waitingState={waitingState} market={market} groupLabel={groupLabel}/>;
   return <>
-    {groupLabel ? <WorkflowTileGroup title={groupLabel}>{tiles}</WorkflowTileGroup> : tiles}
+    {tiles}
     <div ref={anchor} id={id} className={groupLabel ? "scroll-mt-20" : "mt-auto scroll-mt-20 pt-3"}>
       <Link href={screenerHref(strategy,"",market)} className="inline-flex rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50">Add Screener</Link>
     </div>

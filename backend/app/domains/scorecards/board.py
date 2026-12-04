@@ -264,7 +264,8 @@ def methodology(card, portfolio="india"):
     if card == csv_scorecard.CARD:
         return {"id": card, "name": csv_scorecard.NAME, "summary": csv_scorecard.SUMMARY,
                 "inputs": "The 33 equity parameters from the frozen CSV Screener output and the Stage 1 holdings CSV.",
-                "prompt": csv_scorecard.METHOD, "columns": list(csv_scorecard.COLUMNS)}
+                "prompt": csv_scorecard.METHOD, "columns": list(csv_scorecard.COLUMNS),
+                "calculated_columns": {"Score /100": "total", **{label: key for key, label, _ in csv_scorecard.FACTORS}}}
     from .rebalance_output import instructions
     from .technical_output import COLUMNS, prompt as technical_prompt
     from .prompts import HEADERS, build_prompt

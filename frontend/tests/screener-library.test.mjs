@@ -19,7 +19,11 @@ const mocks = {
     const initialUs={version:0, fields:[], assigned:{og:["swing","csv"],bfs:["csv"]},
       screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"},bulkCard,csvCard]};
     const market=path=>path.includes("/indmoney_us/")?"us":"india";
-    const read=path=>JSON.parse(sessionStorage[market(path)+"board"]||JSON.stringify(market(path)==="us"?initialUs:initial));
+    const read=path=>{
+      const data=JSON.parse(sessionStorage[market(path)+"board"]||JSON.stringify(market(path)==="us"?initialUs:initial));
+      if(location.pathname.endsWith("/test-selection")) data.assigned.og=[...new Set([...data.assigned.og,"bottom"])];
+      return data;
+    };
     function bulkResult(path) {
       const country=market(path);
       if (sessionStorage[country+"privateBulk"]) {
@@ -94,7 +98,8 @@ const mocks = {
     }
     const archivedCsv={columns:["Name","NSE Code","Custom Signal"],name_column:0,warnings:[],rows:[
       {line:2,cells:["Example","HAL","Watch"],listing:"NSE:HAL"},{line:3,cells:["Unmatched row","","Preserve this cell"],listing:null}]};
-    export const apiService={get:async path=>path.endsWith("/gpt-output-2/holdings")?
+    export const apiService={get:async path=>path.endsWith("/workflow-selection")?
+      JSON.parse(localStorage[path] || '{"excluded":[]}') : path.endsWith("/gpt-output-2/holdings")?
       {columns:archivedCsv.columns,name_column:0,warnings:[],upload:null,holdings_as_of:"2026-12-03T09:30:00Z",rows:[
         {line:2,cells:["Active HAL","HAL","Held data"],listing:"NSE:HAL",holding:true},
         {line:3,cells:["Active RELIANCE","RELIANCE","More held data"],listing:"NSE:RELIANCE",holding:true}]}:
@@ -111,6 +116,13 @@ const mocks = {
         ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T08:42:43Z",error:null}} : {}) }
       : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
+        if (path.endsWith("/workflow-selection")) {
+          const saved = new Set(JSON.parse(localStorage[path] || '{"excluded":[]}').excluded);
+          for (const tile of body.tiles) if (body.selected) saved.delete(tile); else saved.add(tile);
+          const result = {excluded:[...saved]};
+          localStorage[path] = JSON.stringify(result);
+          return result;
+        }
         if(path.includes("/csv-screeners/")) return csvWrite(path,body);
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
         if(path.includes("/bottom-bulk/run")) {
@@ -141,6 +153,10 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {ScreenerLane} from "@/components/screeners/ScreenerLane";
  import {CsvScorecardInputs} from "@/components/scorecards/CsvScorecardInputs";
  import {WorkflowStageLedger} from "@/components/shared/WorkflowStageLedger";
+ import {CustomBoardTiles} from "@/components/scorecards/CustomBoardTiles";
+ import {TileRunSelection} from "@/components/shared/TileRunSelection";
+ import {useWorkflowRunSelection} from "@/lib/useWorkflowRunSelection";
+ import {apiService} from "@/services/api";
  import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
  import {UsBottomFishingBoard} from "@/components/scorecards/bottomFishing/UsBottomFishingStrategy";
  import {useState} from "react";
@@ -152,6 +168,23 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
       {["sync","swing"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={0} info={{state:stage==="sync"?(sync?"running":"completed"):state}}/>)}
     </WorkflowStageLedger></>;
  }
+ function SelectionBoard({us}) {
+   const market = us ? "indmoney_us" : "india";
+   const settings = useWorkflowRunSelection(apiService, market, true);
+   const checked = id => !settings.excluded.includes(id);
+   const toggle = id => settings.select([id], !checked(id));
+   const board = {enabled:["technical","pairwise","bottom","csv-scorecard"],custom:[],
+     catalog:[{id:"bottom",name:"Bottom Fishing Scorecard"},{id:"csv-scorecard",name:"CSV Scorecard"}],
+     version:1,weights:{technical:40,pairwise:20,bottom:20,"csv-scorecard":20}};
+   return <TileRunSelection.Provider value={{checked,toggle,select:settings.select,disabled:!settings.ready}}>
+     {settings.saving && <p>Saving selection</p>}
+     <WorkflowStageLedger market={us?"indmoneyUs":"zerodha"} board enabled scorecardBoard={board} historyHref="/" onStockFlowClick={()=>{}}
+       renderScorecards={tiles=><CustomBoardTiles board={board} market={market} issue="" reload={()=>{}} client={apiService}
+         status={{}} active={false} selected={id=>checked("card/"+id)} onStockFlow={()=>{}}>{tiles}</CustomBoardTiles>}>
+       {["sync","swing","technical","pairwise","actionables"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={0} info={{state:"idle"}}/>)}
+     </WorkflowStageLedger>
+   </TileRunSelection.Provider>;
+ }
  import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
  setWorkflowOwner(7);
  const market=location.pathname.startsWith("/console/indmoney-us")?"us":"india";
@@ -160,7 +193,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  const query=new URLSearchParams(location.search);
  const strategy=query.get("strategy")||"og";
  if(market==="us")window.screenStatus="completed";
- createRoot(document.querySelector("main")).render(location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
+ createRoot(document.querySelector("main")).render(location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
    manifest={{stocks:[],screener_runs:{"csv:42":{csv:{portfolio_upload_id:72,filename:"frozen.csv",records:2}}}}}/>:location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
@@ -178,6 +211,33 @@ let browser;
 try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined),args:["--no-sandbox"]});
   const page=await browser.newPage();
+  const originForSelection = "http://127.0.0.1:"+server.address().port;
+  await page.goto(originForSelection+"/console/zerodha/test-selection");
+  const selectionGroup = label => page.getByRole("checkbox",{name:"Include all "+label+" in next run",exact:true});
+  const member = label => page.getByRole("checkbox",{name:"Include "+label+" in next run",exact:true});
+  await selectionGroup("AI based Screeners").uncheck();
+  assert.equal(await member("Swing Scan").isChecked(), false);
+  await selectionGroup("Rule based Screeners").uncheck();
+  assert.equal(await member("CSV Screener").isChecked(), false);
+  await member("CSV Screener").check();
+  assert.equal(await selectionGroup("Rule based Screeners").getAttribute("aria-checked"), "mixed");
+  await selectionGroup("AI based Scorecards").uncheck();
+  assert.equal(await member("Technical Scan").isChecked(), false);
+  await selectionGroup("Rule Based Scorecards").uncheck();
+  assert.equal(await member("CSV Scorecard").isChecked(), false);
+  assert.equal(await member("Bottom Fishing Scorecard").isChecked(), false);
+  await page.waitForFunction(()=>Object.entries(localStorage).some(([key,value])=>key.endsWith("/india/workflow-selection")
+    && JSON.parse(value).excluded.includes("card/csv-scorecard")));
+  await page.reload();
+  await member("CSV Scorecard").waitFor();
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll("input")).some(input=>input.getAttribute("aria-label")==="Include CSV Scorecard in next run"&&!input.disabled&&!input.checked));
+  assert.equal(await member("CSV Screener").isChecked(), true);
+  assert.equal(await selectionGroup("Rule based Screeners").getAttribute("aria-checked"), "mixed");
+  await page.goto(originForSelection+"/console/indmoney-us/test-selection");
+  await member("CSV Scorecard").waitFor();
+  assert.equal(await member("CSV Scorecard").isChecked(), true);
+  await selectionGroup("Rule Based Scorecards").uncheck();
+  assert.equal(await member("Bottom Fishing Scorecard").isChecked(), false);
   await page.goto("http://127.0.0.1:"+server.address().port+"/gpt-output-2");
   const freshTab = page.getByRole("button",{name:"Fresh Scan",exact:true});
   const heldTab = page.getByRole("button",{name:"Current Portfolio",exact:true});

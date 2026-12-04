@@ -6,11 +6,14 @@ import { portfolioCsvHref } from "@/components/screeners/csvScreener";
 import { boardApi, type BoardMarket, type CsvFactorWeights } from "@/lib/scorecardBoard";
 import type { apiService } from "@/services/api";
 
+import { CsvFactorMethodPopup, csvCalculationTrigger } from "./CsvCalculationPopup";
+
 const toStrings = (weights: Record<string, number>) =>
   Object.fromEntries(Object.entries(weights).map(([id, weight]) => [id, String(weight)]));
 
 export function CsvFactorWeightsEditor({ client, market = "india" }: { client: Pick<typeof apiService, "get" | "post">; market?: BoardMarket }) {
   const api = useMemo(() => boardApi(client, market), [client, market]);
+  const [factor, showFactor] = useState<{id: string; label: string}>();
   const [settings, setSettings] = useState<CsvFactorWeights>();
   const [values, setValues] = useState<Record<string, string>>({});
   const [status, setStatus] = useState("");
@@ -63,8 +66,9 @@ export function CsvFactorWeightsEditor({ client, market = "india" }: { client: P
     {!settings && !error && <p role="status" className="text-sm">Loading factor weights…</p>}
     {settings && <form className="space-y-3" onSubmit={save}>
       <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
-        {settings.factors.map(({id, label}) => <label key={id} className="flex items-center justify-between gap-2 text-sm">
-          <span>{label}</span>
+        {settings.factors.map(({id, label}) => <div key={id} className="flex items-center justify-between gap-2 text-sm">
+          <button type="button" aria-haspopup="dialog" className={csvCalculationTrigger + " text-left"}
+            onClick={() => showFactor({id, label})}>{label}</button>
           <span className="inline-flex items-center gap-1">
             <input className="w-20 rounded-md border border-slate-300 px-2 py-1 text-right" aria-label={label + " weight (%)"}
               inputMode="decimal" disabled={busy} value={values[id] ?? ""}
@@ -73,7 +77,7 @@ export function CsvFactorWeightsEditor({ client, market = "india" }: { client: P
                 setStatus("");
               }} /> %
           </span>
-        </label>)}
+        </div>)}
       </div>
       <div className="flex flex-wrap items-center gap-3 border-t pt-3 text-sm">
         <strong>Total {(Number.isFinite(points) ? points / 100 : 0).toFixed(2)}%</strong>
@@ -87,5 +91,8 @@ export function CsvFactorWeightsEditor({ client, market = "india" }: { client: P
       {!valid && <p className="text-sm text-slate-600">Enter weights from 0 to 100, with up to two decimal places, totalling 100%.</p>}
       {status && <p role="status" className="text-sm text-emerald-800">{status}</p>}
     </form>}
+    {factor && settings?.calculation?.factors[factor.id] && <CsvFactorMethodPopup label={factor.label}
+      components={settings.calculation.factors[factor.id]} fields={settings.calculation.fields}
+      currency={market === "india" ? "INR" : "USD"} onClose={() => showFactor(undefined)}/>}
   </section>;
 }

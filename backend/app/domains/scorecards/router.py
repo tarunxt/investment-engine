@@ -21,7 +21,7 @@ from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
 from . import board, custom, rebalance_policy, rebalance_progress
-from . import csv_scorecard_runs
+from . import csv_scorecard_runs, workflow_selection
 from .csv_scorecard import CARD as CSV_CARD
 from . import technical_attempt, technical_incumbent_cache, technical_queue, us_technical
 from .market_policy import compact_technical_legacy, shared_us, us_technical_for_final
@@ -232,6 +232,18 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
     response = {"board": await board.present(db, user.id, updated, portfolio=portfolio), "final": final}
     await db.commit()
     return response
+
+
+@router.get("/{portfolio}/workflow-selection")
+async def read_workflow_selection(portfolio: Portfolio, db: AsyncSession = Depends(get_async_db),
+                                  user: User = Depends(get_current_user)):
+    return await workflow_selection.read(db, user.id, portfolio)
+
+
+@router.post("/{portfolio}/workflow-selection")
+async def update_workflow_selection(portfolio: Portfolio, body: workflow_selection.EditSelection,
+                                    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+    return await workflow_selection.update(db, user.id, portfolio, body)
 
 
 @router.get("/{portfolio}/csv-scorecard/weights")
@@ -1298,6 +1310,28 @@ def saved_threat_result(attempt, portfolio):
         "threat_target": result.get("threat_target") or (targets[0] if targets else None),
         "threat_diagnostics": result.get("threat_diagnostics") or threat_coverage.diagnostics(result.get("rows", ())),
     }
+
+
+@router.get("/{portfolio}/attempts/{attempt_id}/csv-calculation")
+async def csv_attempt_calculation(portfolio: Portfolio, attempt_id: int, listing: Annotated[str, Query(max_length=100)],
+                                  factor: Annotated[str | None, Query(max_length=32)] = None,
+                                  db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+    from . import csv_scorecard
+
+    attempt = await owned(db, user.id, portfolio, "attempt", attempt_id)
+    result = attempt.result_json
+    if attempt.data.get("card") != CSV_CARD or not result:
+        raise HTTPException(404, "CSV scorecard output was not found.")
+    row = next((row for row in result["rows"] if row["listing"] == listing and row["score"] is not None), None)
+    if not row or factor is not None and factor not in csv_scorecard.DEFAULTS:
+        raise HTTPException(404, "The selected CSV score is unavailable.")
+    if result.get("method") not in ("screener-in-reversal-v1", csv_scorecard.VERSION):
+        raise HTTPException(422, "This saved scoring method does not have a calculation breakdown.")
+    revision = await owned(db, user.id, portfolio, "revision", result["revision_id"], card=CSV_CARD)
+    try:
+        return csv_scorecard.explain(revision.manifest, result, row, factor)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/{portfolio}/attempts/{attempt_id}")

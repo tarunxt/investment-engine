@@ -31,7 +31,8 @@ async def settings(db, owner, portfolio="india"):
     preference = PREFERENCE if portfolio == "india" else PREFERENCE + ".us"
     version, weights = await store.latest(db, owner, preference, csv_scorecard.DEFAULTS)
     return {"version": version, "weights": weights, "defaults": csv_scorecard.DEFAULTS,
-            "factors": [{"id": key, "label": name} for key, name, _ in csv_scorecard.FACTORS]}
+            "factors": [{"id": key, "label": name} for key, name, _ in csv_scorecard.FACTORS],
+            "calculation": csv_scorecard.calculation_methods(portfolio)}
 
 
 async def save_settings(db, owner, body, portfolio="india"):
