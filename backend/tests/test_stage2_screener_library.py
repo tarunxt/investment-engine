@@ -455,16 +455,22 @@ async def test_csv_remap_keeps_more_than_twenty_parameters_and_does_not_replace_
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
-async def test_csv_run_pins_input_before_replacement_and_exposes_it_to_scorecards(audit_db, monkeypatch, portfolio):
+@pytest.mark.parametrize("source", ["strategy", "portfolio", "legacy_portfolio"])
+async def test_csv_run_pins_input_before_replacement_and_exposes_it_to_scorecards(audit_db, monkeypatch, portfolio, source):
+    import json
     from datetime import timezone
+    from fastapi import Response
+    from app.domains.auth.models import ActivityLog
     from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
     from app.domains.runs.models import AutoRebalanceWorkflow
-    from app.domains.scorecards import csv_imports, screener_manifest, router, workflow_screeners
+    from app.domains.scorecards import csv_imports, gpt_csv_output, screener_manifest, router, workflow_screeners
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 
     india = portfolio == "india"
     market = csv_imports.market_for(portfolio)
-    monkeypatch.setattr(csv_imports, "directory_for", AsyncMock(return_value=(csv_directory(market), [])))
+    directory = AsyncMock(return_value=(csv_directory(market), []))
+    monkeypatch.setattr(csv_imports, "directory_for", directory)
+    monkeypatch.setattr(gpt_csv_output, "directory_for", AsyncMock(return_value=(csv_directory(market), [])))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
     snapshot_type = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
     async with audit_db.engine.begin() as conn:
@@ -478,10 +484,30 @@ async def test_csv_run_pins_input_before_replacement_and_exposes_it_to_scorecard
         await db.commit()
         snapshot_id = snap.id
         filename = "screener-in-fixture.csv" if india else "finviz-fixture.csv"
-        intake = await csv_imports.upload(portfolio, "og", csv_upload(filename), db, OWNER)
+        upload_id = None
+        if source == "strategy":
+            intake = await csv_imports.upload(portfolio, "og", csv_upload(filename), db, OWNER)
+        else:
+            upload = await gpt_csv_output.publish(portfolio, csv_upload(filename), Response(), db, OWNER)
+            upload_id = upload["id"]
+            if source == "legacy_portfolio":
+                query = csv_imports.records(OWNER.id, market, gpt_csv_output.SCOPE, "raw")
+                raw = await db.scalar(query.where(ActivityLog.resource_id == upload_id))
+                content = json.loads(raw.details)
+                raw.details = json.dumps({key: value for key, value in content.items()
+                                          if key not in ("resolutions", "directory_warnings")})
+                await db.commit()
+            assert (await csv_imports.read(portfolio, "og", db, OWNER))["portfolio_csv"] == upload
         selected = workflow_screeners.ScreenSelection(screen_ids=["csv"])
         response = await workflow_screeners.start_workflow_runs(42, request, db, OWNER, selected, portfolio)
+        intake = await csv_imports.read(portfolio, "og", db, OWNER)
         assert response["csv"]["status"] == "partial" and response["csv"]["id"] == intake["active"]["id"]
+        assert intake["active"].get("portfolio_upload_id") == upload_id
+        if upload_id:
+            assert directory.await_count == (1 if source == "legacy_portfolio" else 0)
+            replacement = await gpt_csv_output.publish(portfolio, csv_upload(filename).model_copy(update={"filename": "replacement.csv"}),
+                                                       Response(), db, OWNER)
+            assert replacement["id"] != upload_id
         await csv_imports.clear(portfolio, "og", csv_imports.Change(version=intake["version"]), db, OWNER)
         assert await workflow_screeners.start_workflow_runs(42, request, db, OWNER, selected, portfolio) == response
         body = router.Publication(sequence=42, request_key="csv-publication", captured_at=stamp, snapshot_id=snapshot_id,
@@ -495,6 +521,38 @@ async def test_csv_run_pins_input_before_replacement_and_exposes_it_to_scorecard
         assert all(set(row["csv_inputs"]) == refs for row in view["stocks"])
         assert all(row["screener_runs"] == list(refs) for row in view["stocks"])
         assert len(view["unresolved"]) == 1
+        if upload_id:
+            csv = view["screener_runs"][next(iter(refs))]["csv"]
+            assert csv["portfolio_upload_id"] == upload_id and csv["filename"] == filename
+            dataset = await gpt_csv_output.dataset(upload_id, portfolio, Response(), db, OWNER)
+            assert len(dataset["rows"]) == csv["records"] == intake["active"]["records"]
+            assert len(dataset["rows"]) > len(view["stocks"])
+            assert len(dataset["rows"][0]["cells"]) == len(dataset["columns"])
+            assert (await csv_imports.read(portfolio, "og", db, OTHER))["portfolio_csv"] is None
+
+
+@pytest.mark.anyio
+async def test_india_bottom_fishing_pins_portfolio_csv_at_screen_start(audit_db, monkeypatch):
+    from fastapi import Response
+
+    from app.domains.bottom_fishing import score_inputs, store
+    from app.domains.scorecards import gpt_csv_output
+    from app.domains.zerodha import upstox_quotes
+
+    monkeypatch.setattr(upstox_quotes, "equity_analysis_configured_for", lambda *args: True)
+    monkeypatch.setattr(gpt_csv_output, "directory_for", AsyncMock(return_value=(csv_directory("india"), [])))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(bottom_review_wake=asyncio.Event())))
+    async with audit_db.sessions() as db:
+        uploaded = await gpt_csv_output.publish("india", csv_upload("screener-in-fixture.csv"), Response(), db, OWNER)
+        await store.request_run(request, db, OWNER, store.RunInputs(stages=["screen", "score"]))
+        _, job = await store.latest(db, OWNER.id, store.MANUAL, {})
+        assert job["settings"]["csv_import"]["portfolio_upload_id"] == uploaded["id"]
+        await gpt_csv_output.publish("india", csv_upload("new.csv", "Ticker\nHAL\n"), Response(), db, OWNER)
+        plan = await score_inputs.plan(db, OWNER.id, job["settings"])
+        assert set(plan["csv_stocks"]) == {"NSE:RELIANCE", "NSE:HAL"}
+        scored = {"rows": []}
+        score_inputs.record_inputs(scored, {**job["settings"], "score_inputs": plan}, set())
+        assert scored["scorecard_inputs"]["csv_imports"][0]["portfolio_upload_id"] == uploaded["id"]
 
 
 def test_csv_financial_reuse_requires_exact_units_dates_basis_and_periods():

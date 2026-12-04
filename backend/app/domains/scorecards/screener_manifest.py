@@ -129,7 +129,8 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         reference, csv = await us_csv_inputs(db, owner, body.strategy or "og", csv_import)
         screeners.append((reference, csv["rows"]))
         refs[reference] = {"jobs": [], "csv": csv["csv"]}
-        states[CSV_SCREENER] = {"id": csv_import["id"], "status": "completed", "error": None}
+        states[CSV_SCREENER] = {"id": csv_import["id"],
+                                "status": "partial" if csv_import["unmatched"] else "completed", "error": None}
     manifest = await publish_manifest(db, owner, workflow, body, us_screeners=screeners)
     if csv_import:
         manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))

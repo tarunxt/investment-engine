@@ -40,7 +40,7 @@ async def latest_run(db, owner, key):
         ActivityLog.action.in_((PENDING, RUNNING, FINISHED))).order_by(ActivityLog.id.desc()).limit(1))
 
 
-async def save_or_queue_us_screen(db, owner):
+async def save_or_queue_us_screen(db, owner, *, csv_import=None):
     from .us_bottom_screener import read_current
 
     work = await latest_run(db, owner, "us-bottom")
@@ -51,11 +51,15 @@ async def save_or_queue_us_screen(db, owner):
     if closing["status"] == "completed" and not screen_review_only(closing["report"]):
         edition = closing["report"]["edition"]
         prior = (public_run(work) or {}).get("report", {}).get("edition", {})
-        if (prior.get("id"), prior.get("revision")) == (edition["id"], edition["revision"]):
+        prior_csv = json.loads(work.details).get("csv_import") if work and csv_import else None
+        same_csv = not csv_import or (prior_csv or {}).get("id") == csv_import["id"]
+        if same_csv and (prior.get("id"), prior.get("revision")) == (edition["id"], edition["revision"]):
             return work
         action, details = FINISHED, {**closing, "finished_at": now.isoformat()}
     else:
         action, details = PENDING, {"status": "queued", "market": "us"}
+    if csv_import:
+        details["csv_import"] = csv_import
     work = ActivityLog(user_id=owner, action=action, resource_type="us-bottom", details=json.dumps(details, allow_nan=False))
     db.add(work)
     await db.flush()
@@ -340,6 +344,8 @@ async def execute(sessions, record_id, owner, data):
             output = dict(status="failed", error=error + ("" if isinstance(exc, ValueError) else " Run it again."))
     async with sessions() as db:
         output["finished_at"] = datetime.now(timezone.utc).isoformat()
+        if "csv_import" in data:
+            output["csv_import"] = data["csv_import"]
         row = await db.get(ActivityLog, record_id, with_for_update=True)
         running = BULK_RUNNING if bulk else RUNNING
         if row and row.action == running and json.loads(row.details)["token"] == data["token"]:

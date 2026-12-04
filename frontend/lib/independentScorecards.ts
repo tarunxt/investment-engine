@@ -19,7 +19,7 @@ export function migratedPolicy(config: ScoreMatrixFormulaConfig): CardPolicy {
 }
 export type VerifiedListing = {symbol:string;venue:string;security_id:string;share_class:string;source_url:string};
 type ImportedCsvRow = {line:number;as_of:string|null;reported_listing:string|null;values:(number|string|null)[];units:(string|null)[]};
-type ImportedCsvRun = {filename:string;source:string;uploaded_at:string;columns:{name:string;field:string}[]};
+type ImportedCsvRun = {filename:string;source:string;uploaded_at:string;records:number;portfolio_upload_id?:number;columns:{name:string;field:string}[]};
 export type StockInput = {listing:string;name:string;origin:string;units:number|null;csv_inputs?:Record<string,ImportedCsvRow>};
 export type SourceRevision = {id:number;sequence:number;created_at:string};
 export type RebalanceReadiness = {leading_factor?:string;affected?:number;ready:number;provisional:number;awaiting:number;repairable?:number;rows:{

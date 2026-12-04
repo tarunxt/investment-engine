@@ -163,7 +163,8 @@ async def groups(db, owner, strategy, card):
 
             csv = await current(db, owner, "india", strategy)
             if csv:
-                receipt = dict(id=csv["id"], at=csv["run_at"], status="completed", count=csv["valid"])
+                receipt = dict(id=csv["id"], at=csv["run_at"], status="partial" if csv["unmatched"] else "completed",
+                               count=csv["valid"])
                 latest = [receipt["id"]]
                 selected = [] if saved.get(key) == [] else latest
                 result.append(dict(id=key, name=names[key], runs=[receipt], pinned_older=[],
@@ -232,9 +233,12 @@ async def source_outputs(db, owner, source, ids):
             for r in await log_runs(db, owner, source, ids, contents=True) if r["status"] in USABLE}
 
 
-async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_outputs=None, csv_allowed=True):
+async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_outputs=None, csv_allowed=True,
+                     frozen_csv_id=None):
     _, library = await read_library(db, owner)
     assigned = list(workflow_outputs) if workflow_outputs is not None else library["assigned"][strategy]
+    if frozen_csv_id is not None and CSV_SCREENER not in assigned:
+        assigned = [*assigned, CSV_SCREENER]
     saved = {card:(await store.latest(db, owner, preference_key(strategy, card), {}))[1] for card in cards}
     choices = {card:{} for card in cards}
     outputs = {}
@@ -243,14 +247,16 @@ async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_
             if csv_allowed:
                 from .csv_imports import current, output
 
-                if workflow_outputs is None:
+                if frozen_csv_id is not None:
+                    csv_id = frozen_csv_id
+                elif workflow_outputs is None:
                     receipt = await current(db, owner, "india", strategy)
                     csv_id = receipt["id"] if receipt else None
                 else:
                     csv_id = workflow_outputs[source]
                 if csv_id:
                     for card in cards:
-                        if workflow_outputs is not None or saved[card].get(source, [csv_id]):
+                        if workflow_outputs is not None or frozen_csv_id is not None or saved[card].get(source, [csv_id]):
                             choices[card][source] = [csv_id]
                     if any(source in choice for choice in choices.values()):
                         outputs[source] = {csv_id: await output(db, owner, "india", strategy, csv_id)}

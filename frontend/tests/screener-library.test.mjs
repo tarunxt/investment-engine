@@ -89,7 +89,10 @@ const mocks = {
       sessionStorage[csvKey(path)]=JSON.stringify(state);
       return state;
     }
-    export const apiService={get:async path=>path.includes("/csv-screeners/")?csvRead(path):path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"privateBulk"]?
+    const archivedCsv={columns:["Name","NSE Code","Custom Signal"],name_column:0,warnings:[],rows:[
+      {line:2,cells:["Example","HAL","Watch"],listing:"NSE:HAL"},{line:3,cells:["Unmatched row","","Preserve this cell"],listing:null}]};
+    export const apiService={get:async path=>path.endsWith("/gpt-output-2/72")?archivedCsv:
+      path.includes("/csv-screeners/")?csvRead(path):path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"privateBulk"]?
       (sessionStorage[market(path)+"privateRun"]?[{id:71,status:"completed",total:1,unknown:0,private:true}]:[]):sessionStorage[market(path)+"bulkRun"]?
       [{id:61,status:"completed",total:1,unknown:0,market_as_of:"2026-12-02T21:00:00Z"}]:[]}:
       path.includes("/bottom-bulk/result")?bulkResult(path):path.includes("/bottom/history")?{items:[
@@ -124,6 +127,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {ScreenerLibrary} from "@/components/screeners/ScreenerLibrary";
  import {ScorecardInputs} from "@/components/screeners/ScorecardInputs";
  import {ScreenerLane} from "@/components/screeners/ScreenerLane";
+ import {CsvScorecardInputs} from "@/components/scorecards/CsvScorecardInputs";
  import {WorkflowStageLedger} from "@/components/shared/WorkflowStageLedger";
  import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
  import {UsBottomFishingBoard} from "@/components/scorecards/bottomFishing/UsBottomFishingStrategy";
@@ -144,7 +148,8 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  const query=new URLSearchParams(location.search);
  const strategy=query.get("strategy")||"og";
  if(market==="us")window.screenStatus="completed";
- createRoot(document.querySelector("main")).render(location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
+ createRoot(document.querySelector("main")).render(location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
+   manifest={{stocks:[],screener_runs:{"csv:42":{csv:{portfolio_upload_id:72,filename:"frozen.csv",records:2}}}}}/>:location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
  `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
@@ -369,6 +374,19 @@ try {
   console.log("PASS independent per-card choices across five screener runs and reload.");
   console.log("PASS both board entry points, built-ins, cross-assignment, custom creation, results and reload.");
   const csvBoard = await browser.newPage();
+  for (const board of ["/console/zerodha", "/console/indmoney-us/test-standalone"]) {
+    await csvBoard.goto(origin + board);
+    const tile = csvBoard.getByRole("article").filter({has:csvBoard.getByRole("link",{name:"CSV Screener",exact:true})}).first();
+    await tile.getByRole("link",{name:"GPT inject Screener output 2",exact:true}).waitFor();
+    assert.equal(await tile.getByRole("button",{name:/^(Upload CSV|Replace CSV|Remove Screener)$/}).count(),0);
+    assert.equal(await tile.getByRole("link",{name:"Upload History",exact:true}).count(),0);
+  }
+  await csvBoard.goto(origin + "/csv-scorecard");
+  await csvBoard.getByText("Stage 2 CSV · frozen.csv · 2 records", {exact:true}).click();
+  await csvBoard.getByRole("cell",{name:"Preserve this cell",exact:true}).waitFor();
+  assert.equal(await csvBoard.getByRole("link",{name:"Example",exact:true}).getAttribute("href"),
+    "https://www.tradingview.com/chart/?symbol=NSE%3AHAL");
+  assert.equal(await csvBoard.getByRole("columnheader").count(),3);
   for (const { market, strategy, ticker } of [
     {market:"zerodha",strategy:"og",ticker:"HAL"}, {market:"indmoney-us",strategy:"bfs",ticker:"AAPL"},
   ]) {

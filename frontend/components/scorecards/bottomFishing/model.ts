@@ -1,5 +1,6 @@
 import {URLs} from "@/lib/urls";
 import type {BoardMarket} from "@/lib/scorecardBoard";
+import type {PortfolioCsvReference} from "@/components/screeners/csvScreener";
 
 export const apiPath = () => URLs.runs.list() + "/scorecards/india/bottom-fishing";
 export const route = "/console/zerodha/bottom-fishing";
@@ -35,7 +36,7 @@ export type ClosingStatus = {
   discovery_coverage?: {qualified:number; rejected:number; unresolved:number};
   external_matches_only?:boolean;
 };
-export type State = {actionables?:Actionables; scorecard_inputs?:{current_bottom:boolean;runs:Record<string,number[]>;candidate_count?:number;evaluated_count?:number;scored?:number;no_setup?:number;missing?:number;unsupported?:number};screen_status?:string; score_status?:string; scored_at?:string; original_results?:ClosingStatus&{closing_edition?:boolean;closing_export?:{session:string;total:number;excluded:string[];unresolved:string[]};missing_counts?:Record<string,number>;pending_sample?:Record<string,string[]>;pending_inputs?:Record<string,{missing:string[]}>;discovery_undecided?:number;column_names?:string[];minimum?:number;column_schema?:number;at:string; source?:string; unknown?:number; universe_size?:number; total?:number; complete:boolean; error?:string; rows:ScreenMatch[]}; kite_sync?:KiteSync; screen_query?:{text:string;latest_results:boolean}; sync?:Coverage; at?:string; market_as_of?:string; error?:string; status?:string; scans?:Coverage[]; rows?:Row[]; setups?:Record<string,Setup>;
+export type State = {actionables?:Actionables; scorecard_inputs?:{current_bottom:boolean;runs:Record<string,number[]>;candidate_count?:number;evaluated_count?:number;scored?:number;no_setup?:number;missing?:number;unsupported?:number;csv_imports?:PortfolioCsvReference[]};screen_status?:string; score_status?:string; scored_at?:string; original_results?:ClosingStatus&{closing_edition?:boolean;closing_export?:{session:string;total:number;excluded:string[];unresolved:string[]};missing_counts?:Record<string,number>;pending_sample?:Record<string,string[]>;pending_inputs?:Record<string,{missing:string[]}>;discovery_undecided?:number;column_names?:string[];minimum?:number;column_schema?:number;at:string; source?:string; unknown?:number; universe_size?:number; total?:number; complete:boolean; error?:string; rows:ScreenMatch[]}; kite_sync?:KiteSync; screen_query?:{text:string;latest_results:boolean}; sync?:Coverage; at?:string; market_as_of?:string; error?:string; status?:string; scans?:Coverage[]; rows?:Row[]; setups?:Record<string,Setup>;
   setup_shadow?:{version:number;paper_preview?:{evaluated:number;sized:number;rows:Pick<Row,"symbol"|"score"|"reason"|"qty">[]}};
   positions?:Record<string,{qty:number; entry:string; price:number; stop:number; target:number}>; realized?:number; closed?:{symbol:string; qty:number; reason:string; pnl:number; end:string}[]};
 export type Output = {version?:number; request_id?:number; finished_at?:string; mode:string; settings?:Settings; state:State};

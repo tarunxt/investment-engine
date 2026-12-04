@@ -17,7 +17,8 @@ def listing_keys(report):
 
 async def plan(db, owner, settings):
     from app.domains.scorecards.screener_inputs import selections
-    choices, outputs, prefs = await selections(db, owner, "bfs", ["bottom"], live_bottom=True)
+    choices, outputs, prefs = await selections(db, owner, "bfs", ["bottom"], live_bottom=True,
+                                               frozen_csv_id=(settings.get("csv_import") or {}).get("id"))
     choices, prefs = choices["bottom"], prefs["bottom"]
     from . import store
     from app.domains.scorecards.screener_inputs import preference_key
@@ -43,7 +44,7 @@ async def plan(db, owner, settings):
                     csv_stocks.setdefault(key, {"listing": key, "csv_inputs": {}})["csv_inputs"][reference] = row["csv"]
     return dict(current=current, runs=choices, sources=sources,
                 identities={key: sorted(values) for key, values in identities.items()},
-                **({"csv_stocks": csv_stocks, "csv_refs": csv_refs} if csv_stocks else {}),
+                **({"csv_stocks": csv_stocks, "csv_refs": csv_refs} if csv_refs else {}),
                 fingerprint=digest([current, choices]))
 
 
@@ -94,6 +95,8 @@ def record_inputs(state, settings, native, *, observations=None, minimum=5, fail
     state["scorecard_inputs"] = dict(current_bottom=current, runs=plan["runs"] if plan is not None else {},
         candidate_count=len(candidates), evaluated_count=counts["scored"] + counts["no_setup"],
         fingerprint=plan["fingerprint"] if plan is not None else None, **counts)
+    if plan and plan.get("csv_refs"):
+        state["scorecard_inputs"]["csv_imports"] = [ref["csv"] for ref in plan["csv_refs"].values()]
 
 
 def scoring_settings(settings):
