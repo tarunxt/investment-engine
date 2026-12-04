@@ -46,7 +46,7 @@ function mergeSummary(info: Stage["info"], kite: boolean, expanded: boolean) {
       ? `Revision #${info.sourceRevision} · ${info.sourceListingCount} merged listings`
       : `${info.sourceListingCount} unique listings`;
   }
-  if (info.recommendedStocks == null) return "Waiting for all assigned screeners";
+  if (info.recommendedStocks == null) return "Waiting for selected screeners";
   return kite ? `${info.recommendedStocks} Swing listings · Stage 2 inputs pending` : `${info.recommendedStocks} unique listings`;
 }
 
