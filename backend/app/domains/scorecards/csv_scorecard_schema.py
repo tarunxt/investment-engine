@@ -39,3 +39,16 @@ INPUTS = (
     ("pledged percentage", "Pledged Percentage (%)", "%"),
 )
 CSV_HEADERS = (*METADATA, *(header for _, header, _ in INPUTS))
+
+US_METADATA = ("Name", "Symbol", "Exchange", "Data as of")
+US_INPUTS = tuple(
+    (key, header.replace("(INR)", "(USD)").replace("(Rs. Cr.)", "(USD Million)")
+     if measure in {"price", "amount"} else
+     "Controlling Holder Pledged Percentage (%)" if key == "pledged percentage" else header, measure)
+    for key, header, measure in INPUTS
+)
+US_CSV_HEADERS = (*US_METADATA, *(header for _, header, _ in US_INPUTS))
+
+
+def headers_for(market):
+    return US_CSV_HEADERS if market == "us" else CSV_HEADERS

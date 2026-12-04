@@ -1,17 +1,16 @@
-"""The India CSV scorecard uses only the 33 fields of a frozen CSV Screener input."""
+"""Score frozen Fresh Scan and current holdings CSV evidence."""
 
 from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP
 from math import isfinite
 
 from .csv_import_format import label
-from .csv_scorecard_schema import INPUTS
-from .csv_scorecard_schema import INPUTS
+from .csv_scorecard_schema import INPUTS, US_INPUTS
 
 CARD = "csv-scorecard"
 NAME = "CSV Scorecard"
-SUMMARY = "Ranks India CSV Screener listings using 13 weighted technical and fundamental factors."
-VERSION = "screener-in-reversal-v1"
+SUMMARY = "Ranks active holdings and CSV Screener listings using 13 weighted technical and fundamental factors."
+VERSION = "csv-reversal-v2"
 FACTORS = (
     ("pullback", "Pullback / proximity", 15), ("bounce", "Short-term bounce", 15),
     ("rsi", "RSI setup", 10), ("macd", "MACD improvement", 15),
@@ -22,7 +21,7 @@ FACTORS = (
     ("pledging", "Promoter pledging", 1),
 )
 DEFAULTS = {key: weight for key, _, weight in FACTORS}
-COLUMNS = ("Rank", "Listing", "Company", "Score /100", "Classification", "Blank inputs", "Data as of",
+COLUMNS = ("Rank", "Listing", "Company", "Universe", "Input source", "Score /100", "Classification", "Blank inputs", "Data as of",
            *(title for _, title, _ in FACTORS))
 METHOD = """Scores use the Bottom Fishing workbook's 13 factors. A missing or undefined component receives 50 points. An entirely empty data row has no score. Results round to two decimals, and equal totals follow CSV row order.
 
@@ -30,7 +29,7 @@ Pullback: 60% proximity to the 52-week low (0–10% above), 40% drawdown (0–35
 Bounce: 55% daily return (−1% to +3%), 30% weekly return (−3% to +6%), 15% monthly correction (0% to −15%).
 RSI: full from 35 to 45, declining to zero at 20 and 65.
 MACD: 45% MACD change / price (0 to 0.5%), 35% histogram change / price (−0.3% to +0.3%), 20% signal position (cross 100, above 80, otherwise 25).
-Liquidity: 50% turnover (full at ₹5 cr), 35% daily volume / monthly average (0.5–1.5×), 15% weekly / monthly averages (0.7–1.3×).
+Liquidity: 50% turnover (full at ₹5 cr in India and $500,000 in the US), 35% daily volume / monthly average (0.5–1.5×), 15% weekly / monthly averages (0.7–1.3×).
 Moving averages: 60% price proximity to the 50 DMA (full within 3%, zero at 20%), 40% 50 DMA / 200 DMA (0.8–1×).
 Balance sheet: 60% D/E (full at 0×, zero at 1×), 40% interest coverage (1–6×). ROCE scores over 10–25%.
 Quarter: 45% sales YoY (0–20%), 30% profit YoY (0–35%), 25% net profit QoQ (−15% to +15%, with loss and zero-base rules).
@@ -39,15 +38,15 @@ Growth: 60% sales (0–20%) and 40% profit (0–30%) over three years.
 Valuation: equal comparisons of positive P/E with industry and 3-year historical P/E. Full points at a 30% discount and zero at a 30% premium. Pledging scores from full at zero to zero at 25%."""
 
 
-def column_positions(columns):
+def column_positions(columns, inputs=INPUTS):
     normalized = [label(column) for column in columns]
     counts = Counter(normalized)
-    return {key: normalized.index(name) for key, header, _ in INPUTS
+    return {key: normalized.index(name) for key, header, _ in inputs
             if counts[name := label(header)] == 1}
 
 
-def imported_values(row, positions):
-    accepted_units = {"price": {"INR", "number"}, "amount": {"INR", "number"}, "shares": {"shares", "number"},
+def imported_values(row, positions, currency="INR"):
+    accepted_units = {"price": {currency, "number"}, "amount": {currency, "number"}, "shares": {"shares", "number"},
                       "ratio": {"ratio", "number"}, "%": {"%"}, "number": {"number"}}
     values = {}
     for key, _, measure in INPUTS:
@@ -70,7 +69,7 @@ def linear(value, zero, full):
     return 50 if value is None else 100 * max(0, min(1, (value - zero) / (full - zero)))
 
 
-def score_factors(v):
+def score_factors(v, *, turnover_target=50_000_000):
     price, high, low = (v[key] for key in ("current price", "high price", "low price"))
     distance = difference(divide(price, low), 1)
     drawdown = difference(1, divide(price, high))
@@ -79,7 +78,7 @@ def score_factors(v):
     prior_hist = difference(v["macd previous day"], v["macd signal previous day"])
     signal = 50 if None in (hist, prior_hist) else (100 if prior_hist <= 0 else 80) if hist > 0 else 25
     monthly_volume = v["volume 1month average"]
-    turnover = price * monthly_volume / 10_000_000 if None not in (price, monthly_volume) else None
+    turnover = price * monthly_volume if None not in (price, monthly_volume) else None
     dma50, dma200 = v["dma 50"], v["dma 200"]
     dma_distance = difference(divide(price, dma50), 1)
     latest, prior = v["net profit latest quarter"], v["net profit preceding quarter"]
@@ -106,7 +105,7 @@ def score_factors(v):
         "rsi": 50 if rsi is None else 100 * max(0, min(1, (rsi - 20) / 15, (65 - rsi) / 20)),
         "macd": (.45 * linear(divide(difference(v["macd"], v["macd previous day"]), price), 0, .005)
                  + .35 * linear(divide(difference(hist, prior_hist), price), -.003, .003) + .20 * signal),
-        "volume": (.50 * linear(turnover, 0, 5) + .35 * linear(divide(v["volume"], monthly_volume), .5, 1.5)
+        "volume": (.50 * linear(turnover, 0, turnover_target) + .35 * linear(divide(v["volume"], monthly_volume), .5, 1.5)
                    + .15 * linear(divide(v["volume 1week average"], monthly_volume), .7, 1.3)),
         "moving_average": (.60 * linear(abs(dma_distance) if dma_distance is not None else None, .20, .03)
                            + .40 * linear(divide(dma50, dma200), .8, 1)),
@@ -134,34 +133,53 @@ def classification(score):
 
 
 def calculate(manifest, weights):
+    us = manifest.get("market") == "us"
+    inputs, currency = (US_INPUTS, "USD") if us else (INPUTS, "INR")
+    portfolio_csv = manifest.get("portfolio_csv_holdings")
+    references = {reference: info.get("csv") for reference, info in manifest.get("screener_runs", {}).items()
+                  if reference.startswith("csv:")}
+    if portfolio_csv and portfolio_csv.get("reference"):
+        references[portfolio_csv["reference"]] = portfolio_csv["csv"]
     sources = {}
-    for reference, info in manifest.get("screener_runs", {}).items():
-        csv = info.get("csv")
-        if not reference.startswith("csv:") or not csv or not csv.get("portfolio_upload_id"):
-            continue
-        positions = column_positions([column["name"] for column in csv["columns"]])
-        if len(positions) == len(INPUTS):
-            sources[reference] = positions
-    if not sources:
-        raise ValueError("Run CSV Screener with a complete 33-input CSV from GPT inject Screener output 2.")
+    for reference, csv in references.items():
+        if csv and csv.get("portfolio_upload_id"):
+            positions = column_positions([column["name"] for column in csv["columns"]], inputs)
+            if len(positions) == len(inputs):
+                sources[reference] = positions
+    if not sources and not portfolio_csv:
+        raise ValueError("Publish 33-input holdings data or run CSV Screener with a 33-input Fresh Scan from Output 2.")
 
     ranked = []
     for stock in manifest["stocks"]:
-        for reference, row in stock.get("csv_inputs", {}).items():
-            if reference not in sources:
-                continue
-            values = imported_values(row, sources[reference])
-            missing = [header for key, header, _ in INPUTS if values[key] is None]
-            factors = score_factors(values) if len(missing) < len(INPUTS) else {}
-            score = round_score(sum(factors[k] * weights[k] for k in weights) / 100) if factors else None
-            output = {"Rank": None, "Listing": stock["listing"], "Company": stock["name"], "Score /100": score,
-                      "Classification": classification(score), "Blank inputs": len(missing), "Data as of": row["as_of"],
-                      **{title: round_score(factors[key]) if key in factors else None for key, title, _ in FACTORS}}
-            ranked.append((row["line"], {"listing": stock["listing"], "score": score, "output": output,
-                                          "coverage": "Complete" if score is not None else "Unassessed",
-                                          "missing_inputs": missing, "csv_reference": reference}))
-            break  # A Stage 2 revision selects a single CSV edition for this card.
-    ranked.sort(key=lambda pair: (pair[1]["score"] is None, -(pair[1]["score"] or 0), pair[0]))
+        held = stock.get("origin") in ("holding", "both") and (stock.get("units") or 0) > 0
+        fresh = next(((ref, row) for ref, row in stock.get("csv_inputs", {}).items()
+                      if ref.startswith("csv:") and ref in sources), (None, None))
+        reference, row = fresh
+        if held and portfolio_csv and (receipt := portfolio_csv.get("rows", {}).get(stock["listing"])):
+            held_reference = portfolio_csv["reference"]
+            held_values = imported_values(receipt, sources[held_reference], currency)
+            if any(value is not None for value in held_values.values()):
+                reference, row = held_reference, receipt
+        if row is None and not (held and portfolio_csv):
+            continue
+        values = imported_values(row, sources[reference], currency) if row else {}
+        missing = [header for key, header, _ in inputs if values.get(key) is None]
+        factors = score_factors(values, turnover_target=500_000 if us else 50_000_000) if len(missing) < len(inputs) else {}
+        score = round_score(sum(factors[key] * weights[key] for key in weights) / 100) if factors else None
+        output = {
+            "Rank": None, "Listing": stock["listing"], "Company": stock["name"],
+            "Universe": "Current Portfolio + Fresh Scan" if held and fresh[0] else
+                        "Current Portfolio" if held else "Fresh Scan",
+            "Input source": ("Current Portfolio" if reference.startswith("holdings-csv:") else "Fresh Scan")
+                            if reference else "Awaiting 33-input data",
+            "Score /100": score, "Classification": classification(score),
+            "Blank inputs": len(missing), "Data as of": row["as_of"] if row else None,
+            **{title: round_score(factors[key]) if key in factors else None for key, title, _ in FACTORS},
+        }
+        ranked.append((row["line"] if row else 0, {"listing": stock["listing"], "score": score, "output": output,
+                       "coverage": "Complete" if score is not None else "Unassessed",
+                       "missing_inputs": missing, "csv_reference": reference}))
+    ranked.sort(key=lambda pair: (pair[1]["score"] is None, -(pair[1]["score"] or 0), pair[0], pair[1]["listing"]))
     rows = [row for _, row in ranked]
     for rank, row in enumerate(rows, 1):
         if row["score"] is not None:

@@ -111,7 +111,7 @@ function Library({screen,owner,market,section,attempt,account}:{
         inputs={<>
           {!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) &&
             <ScorecardInputs strategy="og" card={method.id}/>}
-          {!us && method.id===csvScorecardId && added(csvScorecardId) && <CsvFactorWeightsEditor client={client}/>}
+          {method.id===csvScorecardId && added(csvScorecardId) && <CsvFactorWeightsEditor client={client} market={market}/>}
         </>}/>
     </>}
     {pending && !manual && board && <CredxPopup wide title="Edit weights" eyebrow={us ? "IndMoney US / Scorecards" : "OG Strategy / Scorecards"}

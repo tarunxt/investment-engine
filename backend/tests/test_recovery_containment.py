@@ -564,7 +564,7 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/runs/scorecards/india/board/refresh", True),
     ("POST", "/runs/scorecards/india/revisions/7/custom/csv-scorecard/start", True),
     ("POST", "/runs/scorecards/india/csv-scorecard/weights", True),
-    ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/csv-scorecard/start", False),
+    ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/csv-scorecard/start", True),
     ("POST", "/runs/scorecards/india/revisions/7/custom/custom-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/start", False),
     ("POST", "/runs/scorecards/india/finals/271/profile-preview", True),
     ("POST", "/runs/scorecards/india/finals/271/place-orders", False),

@@ -7,6 +7,6 @@ export default async function Page({params, searchParams}: {
 }) {
   const [{path = []}, {tab, attempt}] = await Promise.all([params, searchParams]);
   const id = attempt && /^[1-9]\d*$/.test(attempt) ? Number(attempt) : undefined;
-  if (path.length > 1 || (path[0] && !/^(bottom|rebalance|technical|threats|pairwise)$/.test(path[0]))) notFound();
+  if (path.length > 1 || (path[0] && !/^(bottom|csv-scorecard|rebalance|technical|threats|pairwise)$/.test(path[0]))) notFound();
   return <ScorecardLibrary market="indmoney_us" screen={path[0] ?? "explore"} section={tab} attempt={Number.isSafeInteger(id) ? id : undefined}/>;
 }
