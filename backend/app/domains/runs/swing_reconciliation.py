@@ -1,4 +1,4 @@
-"""Repair stale Swing status from fenced, already-returned provider evidence."""
+"""Settle Swing jobs whose provider execution has lost or relinquished ownership."""
 from math import isfinite
 from time import time
 
@@ -13,19 +13,18 @@ from app.domains.runs.run_identity import analysis_run_identity
 from app.shared.types import JobStatus
 
 
-def returned_after_owner_expiry(job, now):
+def stopped_claim(job, now):
     claim = (job.runtime_metadata_json or {}).get(KEY) or {}
+    if job.status != JobStatus.PROCESSING or job.scheduled_at or claim.get("provider_started") is not True:
+        return None
+    if claim.get("state") == "reconciliation_needed":
+        # The worker already fenced this attempt. Its saved failure can be
+        # published without waiting for the lease to expire or replaying it.
+        return claim
     expiry = claim.get("expires_at")
-    return (
-        job.status == JobStatus.PROCESSING
-        and bool(job.response)
-        and claim.get("state") in {"owned", "reconciliation_needed"}
-        and claim.get("provider_started") is True
-        and (claim.get("pending_calls") == 0 or claim.get("state") == "reconciliation_needed")
-        and isinstance(expiry, (int, float))
-        and isfinite(expiry) and expiry <= now
-        and not job.scheduled_at
-    )
+    if claim.get("state") == "owned" and type(expiry) in (int, float) and isfinite(expiry) and expiry <= now:
+        return claim
+    return None
 
 
 async def reconcile_swing(db, run):
@@ -33,8 +32,9 @@ async def reconcile_swing(db, run):
             or analysis_run_identity(run).stage != "swing"):
         return
     stage = run.current_stage
-    jobs = [link.job for link in run.run_jobs if link.stage == stage]
-    if not jobs or not all(j.status in TERMINAL or returned_after_owner_expiry(j, time()) for j in jobs):
+    jobs = [link.job for link in run.run_jobs if link.stage == stage and link.job is not None]
+    now = time()
+    if not jobs or not (all(j.status in TERMINAL for j in jobs) or any(stopped_claim(j, now) for j in jobs)):
         return
 
     # Serialize competing pollers. Refresh the identity map after acquiring locks
@@ -47,32 +47,40 @@ async def reconcile_swing(db, run):
             .where(RunJob.run_id == run.id, RunJob.stage == stage)
             .order_by(Job.id).with_for_update(of=Job)
             .execution_options(populate_existing=True))).scalars().all()
-    if not jobs or not all(j.status in TERMINAL or returned_after_owner_expiry(j, time()) for j in jobs):
+    if not jobs:
         return
+    changed = False
+    now = time()
     for job in jobs:
-        if job.status in TERMINAL:
+        claim = stopped_claim(job, now)
+        if claim is None:
             continue
-        claim = job.runtime_metadata_json[KEY]
-        if claim.get("pending_calls") != 0:
-            # reconcile() has fenced this attempt: require_owner rejects further
-            # writes and admit refuses a replay. Preserve its uncertain billing
-            # and raw response, but never publish the response as usable.
+        metadata = job.runtime_metadata_json
+        if not job.response or claim.get("pending_calls") != 0:
+            diagnostic = (metadata.get("failure_diagnostics") or {}).get("exception_message")
             job.status = JobStatus.FAILED
-            job.error_message = "Worker ownership expired with an unconfirmed provider call. Saved response excluded; no replay."
-            job.runtime_metadata_json = {**job.runtime_metadata_json, "swing_reconciliation": job.error_message}
-            continue
-        token = configure_output_context(job, {"run_id": str(run.id)})
-        try:
-            validation = output_validation_metadata(job.response)
-        finally:
-            reset_output_context(token)
-        if validation and validation.get("safe_to_render"):
-            job.status = JobStatus.PARTIAL
-            job.error_message = "Recovered validated Swing output after worker ownership expired."
+            if diagnostic:
+                job.error_message = diagnostic
+            elif job.response:
+                job.error_message = "Swing Scan lost worker ownership with an unconfirmed provider call."
+            else:
+                job.error_message = "Swing Scan ended before the worker saved a provider response."
         else:
-            job.status = JobStatus.FAILED
-            job.error_message = "Saved Swing response failed contract validation after worker ownership expired."
-        job.runtime_metadata_json = {**job.runtime_metadata_json, "swing_reconciliation": job.error_message,
-                                     "deterministic_output": validation}
-    run.status = aggregate_stage_status(j.status for j in jobs)
-    await db.commit()
+            token = configure_output_context(job, {"run_id": str(run.id)})
+            try:
+                validation = output_validation_metadata(job.response)
+            finally:
+                reset_output_context(token)
+            if validation and validation.get("safe_to_render"):
+                job.status = JobStatus.PARTIAL
+                job.error_message = "Recovered validated Swing output after worker ownership ended."
+            else:
+                job.status = JobStatus.FAILED
+                job.error_message = "Saved Swing response failed contract validation after worker ownership ended."
+            metadata = {**metadata, "deterministic_output": validation}
+        job.runtime_metadata_json = {**metadata, "swing_reconciliation": job.error_message}
+        changed = True
+    status = aggregate_stage_status(j.status for j in jobs)
+    if changed or run.status != status:
+        run.status = status
+        await db.commit()

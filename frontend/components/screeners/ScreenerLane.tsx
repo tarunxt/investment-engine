@@ -66,11 +66,11 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     const card = library.screeners.find(item => item.id === id);
     if (!card) return null;
     const output = outputs[id];
-    if (id === csvScreenerId) return <CsvScreenerTile key={id} scope={{ market, strategy }} client={client}
-      workflowRecord={output?.id}/>;
     const skipped = workflowActive && selection && !selection.checked("screen/"+id);
     const info = skipped ? {state:"idle" as const} : extraStatus?.[id] ? screenInfo(extraStatus[id]) : waitingState ? { state: waitingState } : output ? { ...screenInfo(output.status), error:output.error }
       : workflowActive ? { state: "queued" as const } : null;
+    if (id === csvScreenerId) return <CsvScreenerTile key={id} scope={{ market, strategy }} client={client}
+      workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
     const detail = skipped ? "Skipped for this run" : extraStatus?.[id] ?? (waitingState ? null : readFailed ? "Couldn’t refresh screener status."
       : output ? [output.status, output.count != null ? output.count + " matches" : null, output.error].filter(Boolean).join(" · ")
       : workflowActive ? "Waiting for screener launch" : card.summary);

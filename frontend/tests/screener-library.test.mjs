@@ -56,9 +56,11 @@ const mocks = {
         runs:[15,14,13,12,11].map(n=>({id:n,at:"2026-11-26T10:00:00Z",status:"completed",count:2}))}))};
     }
     const csvKey=path=>market(path)+"-csv-"+path.split("/csv-screeners/")[1].split(/[/?]/)[0];
+    const hasWorkflowCsv=()=>location.pathname==="/og-run"&&!new URLSearchParams(location.search).has("without-csv");
     function csvState(path) {
       const country=market(path);
       return JSON.parse(sessionStorage[csvKey(path)] || JSON.stringify({version:0,active:null,output:null,fields:["symbol","market_cap"],
+        portfolio_csv:hasWorkflowCsv()?{id:72,filename:"workflow.csv",source:"Screener.in",records:37,uploaded_at:"2026-12-03T21:00:00Z"}:null,
         market:country==="us"?{currency:"USD",timezone:"America/New_York",sources:["Finviz"],benchmarks:["S&P 500"]}:
           {currency:"INR",timezone:"Asia/Kolkata",sources:["Screener.in"],benchmarks:["Nifty 50"]}}));
     }
@@ -98,7 +100,10 @@ const mocks = {
       path.includes("/bottom-bulk/result")?bulkResult(path):path.includes("/bottom/history")?{items:[
       {id:123,sequence:42,finished_at:"2026-11-30T21:30:00Z",status:"completed",total:1,unknown:0},
       {id:110,sequence:null,finished_at:"2026-11-29T21:30:00Z",status:"partial",total:1,unknown:1}]}:
-      path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
+      path.includes("/workflow/") ? { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
+        last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
+        ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T08:42:43Z",error:null}} : {}) }
+      : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
         if(path.includes("/csv-screeners/")) return csvWrite(path,body);
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
@@ -225,10 +230,11 @@ try {
   const swingTile=lane.getByRole("region",{name:"AI based Screeners"}).getByRole("article").filter({hasText:"Swing Scan"});
   const rules=lane.getByRole("region",{name:"Rule based Screeners"});
   const bottom=rules.getByRole("article").filter({has:page.getByRole("button",{name:"Bottom Fishing Screen actions",exact:true})});
+  const csvDuringRun=rules.getByRole("article").filter({has:page.getByRole("button",{name:"CSV Screener actions",exact:true})});
   const custom=rules.getByRole("article").filter({hasText:"Liquid stocks"});
   assert.equal(await rules.getByRole("button",{name:"Merge contenders actions"}).count(),0);
   await lane.getByRole("button",{name:"Merge contenders actions"}).waitFor();
-  for (const tile of [swingTile,bottom,custom]) {
+  for (const tile of [swingTile,bottom,custom,csvDuringRun]) {
     await tile.getByRole("img",{name:"queued"}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-sky-50/);
   }
@@ -244,6 +250,11 @@ try {
     await tile.getByText("(Running)",{exact:true}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-yellow-50/);
   }
+  await csvDuringRun.getByRole("img",{name:"completed",exact:true}).waitFor();
+  await csvDuringRun.getByText(/37 CSV stocks ready for Merge contenders/).waitFor();
+  assert.match(await csvDuringRun.getAttribute("class"),/bg-emerald-50/);
+  assert.match(await csvDuringRun.getByRole("link",{name:"View Screener Output"}).getAttribute("href"),/record=73/);
+  assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
   await page.evaluate(()=>{window.screenStatus="completed";});
   await bottom.getByText("4",{exact:true}).waitFor();
   assert.deepEqual(await bottom.locator("dt").allTextContents(),["Market data (IST)","Last run (IST)","Query matches"]);
@@ -252,6 +263,10 @@ try {
   assert.match(await bottom.getAttribute("class"),/bg-emerald-50/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
   console.log("PASS Stage 2 waiting colours, parallel running tiles, and independent completion.");
+  await page.goto(origin+"/og-run?without-csv=1");
+  await csvDuringRun.getByText("No CSV uploaded.",{exact:true}).waitFor();
+  await csvDuringRun.getByRole("img",{name:"skipped · Skipped",exact:true}).waitFor();
+  assert.equal(await csvDuringRun.getByRole("link",{name:"View Screener Output"}).count(),0);
   await page.goto(origin+"/inputs?card=technical");
   const group=page.getByRole("group",{name:"Swing Scan"});
   await group.getByRole("checkbox",{name:/Run #15/}).waitFor();

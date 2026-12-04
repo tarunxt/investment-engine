@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
-import { csvScreenerId } from "@/lib/screenerLibrary";
+import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
+import { csvScreenerId, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { csvApi, csvDate, csvHref, encodeCsv, portfolioCsvChanged, portfolioCsvHref, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
 
 export const csvButton = "inline-flex items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50";
@@ -120,13 +121,24 @@ export function CsvScreenerControls({ scope, model, onRemove, assigned, workflow
   </div>;
 }
 
-export function CsvScreenerTile({ scope, client, workflowRecord }: {
-  scope: CsvScope; client: CsvClient; workflowRecord?: number;
+export function CsvScreenerTile({ scope, client, workflow, info }: {
+  scope: CsvScope; client: CsvClient; workflow?: WorkflowScreens[string]; info: StageInfo | null;
 }) {
   const model = useCsvScreener(client, scope);
-  return <article className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+  const empty = model.value && !model.value.active && !model.value.portfolio_csv;
+  const status: StageInfo = !workflow && empty && info?.state === "queued"
+    ? { state: "idle", runStatus: "skipped" } : info ?? { state: "idle" };
+  const ready = workflow && (workflow.status === "completed" || workflow.status === "partial");
+  return <article className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}>
     <WorkflowTileHeader tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
-      title="CSV Screener" openStage={{ href: csvHref(scope) }} actions={[]}/>
-    <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={workflowRecord}/>
+      title="CSV Screener" status={info && <StageStatusIcon info={status}/>} openStage={{ href: csvHref(scope) }} actions={[]}/>
+    {ready && <p role="status" className="mt-2 text-xs text-slate-700">
+      {workflow.count == null ? "CSV ready for Merge contenders"
+        : workflow.count === 0 ? "No verified CSV stocks for this run"
+        : `${workflow.count.toLocaleString()} CSV ${workflow.count === 1 ? "stock" : "stocks"} ready for Merge contenders`}
+      {workflow.last_run_at && model.value && ` · ${csvDate(workflow.last_run_at, model.value.market.timezone)}`}
+    </p>}
+    {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}
+    <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={workflow?.id}/>
   </article>;
 }
