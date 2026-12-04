@@ -7,12 +7,13 @@ import { APIError, apiService } from "@/services/api";
 import { useAuth } from "@/hooks/useAuth";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { boardApi, boardEvent, notifyWeightRefresh, boardPath, libraryPath, usLibraryPath, sourceLabels, type Board, type BoardMarket, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
+import { boardApi, boardEvent, notifyWeightRefresh, boardPath, libraryPath, usLibraryPath, sourceLabels, csvScorecardId, type Board, type BoardMarket, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
 import {CredxPopup} from "@/components/BasketMetricPopup";
 import {InvestorProfile} from "./InvestorProfile";
 import { WeightDialog } from "./WeightDialog";
 import { CreateScorecard } from "./CreateScorecard";
+import { CsvFactorWeightsEditor } from "./CsvFactorWeightsEditor";
 
 const secondary="inline-flex min-h-9 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50";
 export function ScorecardLibrary({screen, market="india"}:{screen:string; market?:BoardMarket}) {
@@ -103,9 +104,10 @@ function Library({screen,owner,market}:{screen:string;owner:WorkflowOwner;market
     {board&&screen==="create"&&<><h2 className="text-xl font-semibold">Create New Scorecard</h2><CreateScorecard client={client} onAssign={definition=>add(definition,definition)}/></>}
     {detail&&method&&board&&<><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-slate-600">{method.summary}</p>{action(method)}</div>
       {!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) && <div id="inputs"><ScorecardInputs strategy="og" card={method.id}/></div>}
+      {!us && method.id===csvScorecardId && added(csvScorecardId) && <CsvFactorWeightsEditor client={client}/>}
       <section className="space-y-6 rounded-xl border bg-white p-5">
         <div id={us ? "inputs" : undefined}><h2 className="mb-2 font-semibold">Inputs</h2>{board.custom.find(c=>c.id===method.id)?.sources.map(s=><p key={s} className="text-sm">{sourceLabels[s]}</p>)}<p className="whitespace-pre-wrap">{method.inputs}</p></div>
-        <div><h2 className="mb-2 font-semibold">{method.id==="bottom" ? "Scoring rules" : "Prompt"}</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
+        <div><h2 className="mb-2 font-semibold">{method.id==="bottom" || method.id===csvScorecardId ? "Scoring rules" : "Prompt"}</h2><pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre></div>
         <div><h2 className="mb-2 font-semibold">Output table format</h2><div className="overflow-x-auto" tabIndex={0} aria-label="Output columns in display order"><SortableDataTable className="border-collapse text-left text-sm"><thead><tr>{method.columns.map(c=><th key={c} scope="col" className="whitespace-nowrap border bg-slate-50 px-3 py-2">{c}</th>)}</tr></thead></SortableDataTable></div></div>
         {board.custom.find(c=>c.id===method.id)&&<p className="text-sm">Model · {board.custom.find(c=>c.id===method.id)?.target.model}</p>}
       </section></>}

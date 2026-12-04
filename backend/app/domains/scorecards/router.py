@@ -21,6 +21,7 @@ from app.domains.runs.router import _get_redis
 from app.shared.types import UserId
 from app.shared.exceptions import AppException
 from . import board, custom, rebalance_policy, rebalance_progress
+from . import csv_scorecard_runs
 from . import technical_attempt, technical_incumbent_cache, technical_queue, us_technical
 from .market_policy import compact_technical_legacy, shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_progress, pair_work, threat_coverage
@@ -221,19 +222,32 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
     return response
 
 
+@router.get("/india/csv-scorecard/weights")
+async def csv_factor_weights(db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+    return await csv_scorecard_runs.settings(db, user.id)
+
+
+@router.post("/india/csv-scorecard/weights")
+async def update_csv_factor_weights(body: csv_scorecard_runs.FactorWeights, db: AsyncSession = Depends(get_async_db),
+                                    user: User = Depends(get_current_user)):
+    return await csv_scorecard_runs.save_settings(db, user.id, body)
+
+
 @router.get("/{portfolio}/methodology/{card}")
-async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom"], user:User=Depends(get_current_user)):
+async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom", "csv-scorecard"], user:User=Depends(get_current_user)):
     return board.methodology(card, portfolio)
 
 
 @router.post("/{portfolio}/revisions/{revision_id}/custom/{card}/start")
-async def start_custom(background:BackgroundTasks,revision_id:int,card:board.CustomKey | Literal["bottom"],body:custom.Launch,
+async def start_custom(background:BackgroundTasks,revision_id:int,card:board.CustomKey | Literal["bottom", "csv-scorecard"],body:custom.Launch,
                        db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),portfolio:Portfolio="india"):
     if card == "bottom":
         from . import bottom
         return await bottom.start(db, user, revision_id, body, background, portfolio)
     if portfolio != "india":
         raise HTTPException(404, "This custom scorecard is unavailable for this portfolio")
+    if card == "csv-scorecard":
+        return await csv_scorecard_runs.start(db, user, revision_id, body)
     return await custom.start(db, user, revision_id, card, body)
 
 
@@ -1265,6 +1279,8 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     if a.data.get("card") == "bottom":
         from . import bottom
         return await bottom.read_result(db, user.id, portfolio, a)
+    if a.data.get("card") == "csv-scorecard" and a.result_json:
+        return a.result_json
     if (a.data.get("card") == "threats" and a.result_json
             and a.row.status in {"completed", "partial", "unassessed", "failed", "cancelled"}
             and (not a.data.get("threat_work") or a.data["threat_work"].get("phase") == "done")):

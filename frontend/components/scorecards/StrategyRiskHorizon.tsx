@@ -3,12 +3,13 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { CredxPopup } from "@/components/BasketMetricPopup";
 import { Button } from "@/components/ui/button";
-import { boardApi, notifyWeightRefresh, type Board, type BoardMarket } from "@/lib/scorecardBoard";
+import { boardApi, csvScorecardId, notifyWeightRefresh, type Board, type BoardMarket } from "@/lib/scorecardBoard";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { apiService } from "@/services/api";
 import { InvestorProfile, strategyRiskHorizonLabel } from "./InvestorProfile";
 import { useScorecardBoard } from "./useScorecardBoard";
+import { WeightDialog } from "./WeightDialog";
 
 export function StrategyRiskHorizon({ market, strategy, board, compact = false }: {
   market: BoardMarket;
@@ -38,7 +39,24 @@ function Editor({ market, strategy, owner, onClose }: {
 }) {
   const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
   const { board, issue, reload, setBoard } = useScorecardBoard(client, market);
+  const [editWeights, setEditWeights] = useState(false);
   const footprint = market === "india" ? "India" : "US";
+  if (editWeights && board) return <WeightDialog board={board} onCancel={() => setEditWeights(false)}
+    onSave={async (weights, version) => {
+      try {
+        const result = await boardApi(client, market).refresh({version, weights});
+        setBoard(result.board);
+        notifyWeightRefresh(owner.id, result.board.version, result.final?.sequence, market);
+        return {message: result.final ? "Stage 4 weights saved and final scores refreshed." : "Stage 4 weights saved.",
+                version: result.board.version, finalId: result.final?.id};
+      } catch (error) {
+        if (error instanceof Error && "status" in error && error.status === 409) {
+          setEditWeights(false);
+          reload();
+        }
+        throw error;
+      }
+    }} />;
   return <CredxPopup wide title={strategyRiskHorizonLabel} eyebrow={`${footprint} / ${strategy}`} onClose={onClose}
     footerNote={strategy === "Bottom Fishing" && market === "india"
       ? "These presets set OG Strategy scorecard weights. Bottom Fishing uses its own factor weights and entry rules."
@@ -56,5 +74,8 @@ function Editor({ market, strategy, owner, onClose }: {
         }
       }} /> : issue ? <p role="alert">Couldn’t load strategy settings. <button type="button" className="underline" onClick={reload}>Retry</button></p>
       : <p role="status">Loading strategy settings…</p>}
+    {board?.enabled.includes(csvScorecardId) && <Button type="button" variant="outline" onClick={() => setEditWeights(true)}>
+      Edit Stage 4 weights
+    </Button>}
   </CredxPopup>;
 }

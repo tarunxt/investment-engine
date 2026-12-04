@@ -1,7 +1,7 @@
 """Freeze all selected screener outputs in one publication and project each scorecard's inputs."""
 from app.domains.bottom_fishing.actionables import screen_review_only
 
-from . import board, csv_evidence
+from . import board, csv_evidence, csv_scorecard
 from .screener_inputs import selections, swing_runs
 from .screener_library import BULK_SCREENER, CSV_SCREENER
 from .universe import publish_manifest
@@ -170,7 +170,7 @@ def project(manifest, card):
     stocks = []
     for row in manifest["stocks"]:
         matches = [ref for ref in row.get("screener_runs", []) if ref in selected]
-        if matches or row["origin"] in ("holding", "both"):
+        if matches or (card != csv_scorecard.CARD and row["origin"] in ("holding", "both")):
             stock = {**row, "screener_runs": matches, "sources": [j for j in row["sources"] if j in jobs],
                      "origin": "holding" if row["origin"] == "both" and not matches else row["origin"]}
             if "csv_inputs" in stock:

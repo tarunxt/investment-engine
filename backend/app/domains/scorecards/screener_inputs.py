@@ -17,6 +17,7 @@ from app.domains.runs.models import AutoRebalanceWorkflow, Run, RunJob
 from app.domains.runs.run_identity import analysis_run_identity
 from app.infrastructure.database.session import get_async_db
 from .board import CARDS, read_board
+from .csv_scorecard import CARD as CSV_CARD
 from .screener_library import BUILTINS, BULK_SCREENER, CSV_SCREENER, CustomId, ScreenerId, Strategy, read_library, router
 from .screener_runs import FINISHED, WORKFLOW_ACTIONS, bulk_candidates_ready
 from .universe import utc
@@ -261,14 +262,15 @@ async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_
                     if any(source in choice for choice in choices.values()):
                         outputs[source] = {csv_id: await output(db, owner, "india", strategy, csv_id)}
             continue
+        eligible_cards = [card for card in cards if card != CSV_CARD]
         defaults = []
         if workflow_outputs is not None:
             defaults = [workflow_outputs[source]]
-        elif source != BULK_SCREENER and any(source not in prefs for prefs in saved.values()) and not (live_bottom and source == "bottom"):
+        elif source != BULK_SCREENER and any(source not in saved[card] for card in eligible_cards) and not (live_bottom and source == "bottom"):
             defaults = [r["id"] for r in await history(db, owner, source, usable=True) if r["status"] in USABLE][:1]
-        for card in cards:
+        for card in eligible_cards:
             choices[card][source] = (defaults if source == BULK_SCREENER and workflow_outputs is not None
                                      else saved[card].get(source, defaults))
-        ids = {key for card in cards for key in choices[card][source]}
+        ids = {key for card in eligible_cards for key in choices[card][source]}
         outputs[source] = await source_outputs(db, owner, source, ids)
     return choices, outputs, saved

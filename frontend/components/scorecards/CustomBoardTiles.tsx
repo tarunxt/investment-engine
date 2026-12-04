@@ -3,7 +3,7 @@ import { StageStatusIcon, getStageLedgerTone, stageTileBorder, type StageInfo } 
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 import { useEffect, useState, type ReactNode } from "react";
-import { additionalBoardCards, boardApi, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
+import { additionalBoardCards, boardApi, csvScorecardId, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
 import type { apiService } from "@/services/api";
 import { StageOutput } from "./bottomFishing/StageOutput";
@@ -82,15 +82,15 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
         ? <Grid rows={result.rows.map(r=>Object.keys(r.output??{}).length?r.output as Record<string,unknown>:{"Listing":r.listing,"Score /100":r.score,"Coverage":r.coverage})}/>
         : <p>{result.error ?? "No listings in this run."}</p>)}
     </article>;
-    return { id: d.id, tile };
+    return { ruleBased: bottom || d.id === csvScorecardId, tile };
   }) : [];
   return <>
     <WorkflowTileGroup title="AI based Scorecards">
       {children}
-      {tiles.filter(({id}) => id !== "bottom").map(({tile}) => tile)}
+      {tiles.filter(({ruleBased}) => !ruleBased).map(({tile}) => tile)}
     </WorkflowTileGroup>
     <WorkflowTileGroup title="Rule Based Scorecards">
-      {tiles.find(({id}) => id === "bottom")?.tile}
+      {tiles.filter(({ruleBased}) => ruleBased).map(({tile}) => tile)}
     </WorkflowTileGroup>
     {issue ? <p role="alert" className="mb-3 text-sm">Couldn’t load your board. <button className="underline" onClick={reload}>Retry</button></p>
       : !board ? <p role="status" className="mb-3 text-sm">Loading scorecards…</p>

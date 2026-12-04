@@ -174,9 +174,11 @@ def analyze(parsed, listings, warnings, market, mapping, source, stamp, *, resol
             row.update(status="valid", reason=None)
             winners[listing] = (rank, row)
     counts = Counter(row["status"] for row in result)
+    observed = {row["imported"]["as_of"] for row in result}
     return {"columns": columns, "mapping": mapping.model_dump(mode="json"), "rows": result, "warnings": warnings,
             "directory_unavailable": directory_unavailable,
-            "summary": {"source": source, "data_as_of": default_date.isoformat() if default_date else None,
+            "summary": {"source": source, "data_as_of": default_date.isoformat() if default_date else
+                        next(iter(observed)) if len(observed) == 1 else None,
                         "records": len(result), "valid": counts["valid"], "duplicate": counts["duplicate"],
                         "unmatched": counts["unmatched"], "parameters": len(parameter_columns)}}
 
