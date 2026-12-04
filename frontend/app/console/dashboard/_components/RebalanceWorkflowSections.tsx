@@ -4632,6 +4632,8 @@ export function RebalanceWorkflowSections({
   const usSelection = useWorkflowRunSelection(apiService, "indmoney_us", Boolean(runtimeOwner) && surface?.market !== "zerodha");
   const excludedExtras = useMemo(() => ({ zerodha: indiaSelection.excluded, indmoneyUs: usSelection.excluded }),
     [indiaSelection.excluded, usSelection.excluded]);
+  const parameterWaitSelection = useMemo(() => ({ zerodha: indiaSelection.waitForParameters, indmoneyUs: usSelection.waitForParameters }),
+    [indiaSelection.waitForParameters, usSelection.waitForParameters]);
   const [customStatuses,setCustomStatuses] = useState<Partial<Record<WorkflowPortfolio, {
     sequence: number; cards: Record<string, string>; screens: Record<string, string>;
   }>>>({});
@@ -7219,6 +7221,7 @@ ${zerodhaExecutionMode === "direct_market"
       }
       const excluded = excludedExtras[portfolio];
       const mergeSelected = resume?.merge ?? (!recovery && !excluded.includes("merge"));
+      const waitForParameters = resume?.waitForParameters ?? (mergeSelected && parameterWaitSelection[portfolio]);
       const assignedScreens = resume?.screens ?? (recovery ? [] : (market === "india" ? screenLibrary : usScreenLibrary)
         ?.assigned.og.filter(id => id !== "swing" && !excluded.includes("screen/" + id)));
       if (!assignedScreens) {
@@ -7391,7 +7394,7 @@ ${zerodhaExecutionMode === "direct_market"
         if (portfolio === "zerodha" && board && runtimeOwner) {
           checkpoint ??= {
             owner: runtimeOwner.id, metadata: runMetadata, boardVersion: board.version,
-            stages: STAGE_ORDER.filter(shouldRunCurrentStage), screens: assignedScreens, merge: mergeSelected,
+            stages: STAGE_ORDER.filter(shouldRunCurrentStage), screens: assignedScreens, merge: mergeSelected, waitForParameters,
             custom: customToRun.map(item => item.id), selectedInputs: [...selectedInputs[portfolio].rebalance],
             revision: recovery?.revision ?? sourceSelections[portfolio], targets, modelErrors: cardModelErrors,
             swingPrompt: swingPrompts[portfolio], analysisOnly: suppressRunOutputs, budget: confirmedBudget,
@@ -7618,7 +7621,7 @@ ${zerodhaExecutionMode === "direct_market"
         if (await stopIfRequested()) return;
 
         currentStage = "swing";
-        if (shouldRunCurrentStage("swing") || assignedScreens.length || (market==="india" && mergeSelected)) {
+        if (shouldRunCurrentStage("swing") || assignedScreens.length || mergeSelected) {
           try {
             if (shouldRunCurrentStage("swing")) markRunning(portfolio, "swing", {
               totalLlms: swingTargets.length,
@@ -7626,7 +7629,7 @@ ${zerodhaExecutionMode === "direct_market"
             });
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             const runAssignedScreens = async () => {
-              if (market === "us" && !assignedScreens.length) return;
+              if (market === "us" && !assignedScreens.length && !mergeSelected) return;
               const url = screenerApi(market) + "/workflow/" + runMetadata.auto_rebalance_sequence;
               const showScreens = (outputs: WorkflowScreens) => {
                 if (stopped()) return;
@@ -7710,7 +7713,8 @@ ${zerodhaExecutionMode === "direct_market"
             const usableIds = currentJobs
               .filter(link => isUsableStageJob(link.job) && link.job?.response?.trim())
               .map(link => link.job_id);
-            const selectedIds = [...new Set([...explicitJobs.filter(id => !currentIds.has(id)), ...usableIds])];
+            const selectedIds = generatedSwingRun
+              ? [...new Set([...explicitJobs.filter(id => !currentIds.has(id)), ...usableIds])] : [];
             if (generatedSwingRun && !selectedIds.length) {
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
             }
@@ -7720,14 +7724,38 @@ ${zerodhaExecutionMode === "direct_market"
             }
             revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at, strategy:"og",
               ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}),
-              ...(broker === "india" || assignedScreens.length ? {workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id} : {}), swing_job_ids:selectedIds})).id;
+              workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id, include_run_parameters:true,
+              swing_job_ids:selectedIds})).id;
             if (checkpoint) { checkpoint.publishedRevision = revision; saveIndiaCheckpoint(checkpoint); }
             setSourceSelections(prev=>({...prev,[portfolio]:revision}));
           }
           if (!revision) throw new Error("Select a saved Stage 2 revision in Merge contenders, or run Swing to publish a new one.");
           if (await stopIfRequested()) return;
-          const source = await api.read(revision);
+          let source = await api.read(checkpoint?.scoringRevision ?? revision, undefined,
+            !checkpoint?.scoringRevision && !resume?.publishedRevision && !recovery);
           if (await stopIfRequested()) return;
+          updateStage(portfolio, "swing", {sourceRevision: source.id, sourceListingCount: source.manifest.stocks.length});
+          const parameters = source.manifest.run_parameters;
+          if (waitForParameters && (selectedCards.length || customToRun.length) && parameters?.eligible && !parameters.csv) {
+            updateStage(portfolio, "swing", {parametersPending: true});
+            try {
+              const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
+              while (true) {
+                if (await stopIfRequested()) return;
+                const ready = await retryWorkflowRead(() => api.parameterReadiness(source.id), "Run parameters CSV", stopped);
+                if (ready.uploaded) {
+                  source = await api.read(ready.revision_id);
+                  break;
+                }
+                await sleep(10_000);
+              }
+            } finally {
+              updateStage(portfolio, "swing", {parametersPending: false});
+            }
+          }
+          if (await stopIfRequested()) return;
+          if (checkpoint) { checkpoint.scoringRevision = source.id; saveIndiaCheckpoint(checkpoint); }
+          if (source.id !== revision) setSourceSelections(prev=>({...prev,[portfolio]:source.id}));
           updateStage(portfolio, "swing", {sourceRevision: source.id, sourceListingCount: source.manifest.stocks.length});
           const chosen: BoardRunChoices = {};
           const requestedCards = [...cards.filter(shouldRunCurrentStage), ...customToRun.map(card => card.id)];
@@ -8166,7 +8194,7 @@ ${zerodhaExecutionMode === "direct_market"
       recordAutoRebalanceStage,
       resetPortfolio,
       selectedInputs,
-      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, usBoard, usBoardIssue, reloadUsBoard, excludedExtras, screenLibrary, screenLibraryIssue, usScreenLibrary, usScreenLibraryIssue, reloadUsScreeners, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
+      selectedStages, sourceSelections, cardPolicies, indiaBoard, boardIssue, reloadBoard, usBoard, usBoardIssue, reloadUsBoard, excludedExtras, parameterWaitSelection, screenLibrary, screenLibraryIssue, usScreenLibrary, usScreenLibraryIssue, reloadUsScreeners, pairPlanningBudget, scoreSupportedFactors, runSpendLimit,
       specificMode,
       updateStage,
       usdInrRate,
@@ -8435,9 +8463,9 @@ ${zerodhaExecutionMode === "direct_market"
       states[section.portfolio],
     );
 
-    const checked = (id:string) => STAGE_ORDER.includes(id as WorkflowStageKey)
-      ? selectedStages[section.portfolio].has(id as WorkflowStageKey) : !excludedExtras[section.portfolio].includes(id);
     const preferences = isUs ? usSelection : indiaSelection;
+    const checked = (id:string) => id === "parameters" ? preferences.waitForParameters : STAGE_ORDER.includes(id as WorkflowStageKey)
+      ? selectedStages[section.portfolio].has(id as WorkflowStageKey) : !excludedExtras[section.portfolio].includes(id);
     const selectionDisabled = isBusy || !preferences.ready;
     const toggle = (id:string) => preferences.select([id], !checked(id));
     const tileIds = [...STAGE_ORDER.filter(stage=>!isCard(stage) || board?.enabled.includes(stage)),"merge",

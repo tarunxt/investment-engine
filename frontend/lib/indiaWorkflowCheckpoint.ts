@@ -10,9 +10,11 @@ export interface IndiaWorkflowCheckpoint {
   screens: string[];
   custom: string[];
   merge: boolean;
+  waitForParameters?: boolean;
   selectedInputs: string[];
   revision?: number;
   publishedRevision?: number;
+  scoringRevision?: number;
   policy?: CardPolicy;
   targets: Partial<Record<WorkflowStageKey, ProviderModelTarget[]>>;
   modelErrors: Partial<Record<CardKey, string>>;

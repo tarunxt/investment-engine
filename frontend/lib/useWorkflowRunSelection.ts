@@ -5,7 +5,7 @@ import type { apiService } from "@/services/api";
 import type { BoardMarket } from "./scorecardBoard";
 import { URLs } from "./urls";
 
-type Saved = { excluded: string[] };
+type Saved = { excluded: string[]; wait_for_parameters?: boolean };
 
 const empty: string[] = [];
 
@@ -55,6 +55,7 @@ export function useWorkflowRunSelection(client: Pick<typeof apiService, "get" | 
     if (!saved) return empty;
     const values = new Set(saved.excluded);
     for (const [id, checked] of Object.entries(pending)) {
+      if (id === "parameters") continue;
       if (checked) values.delete(id);
       else values.add(id);
     }
@@ -63,6 +64,7 @@ export function useWorkflowRunSelection(client: Pick<typeof apiService, "get" | 
 
   return {
     excluded,
+    waitForParameters: pending.parameters ?? saved?.wait_for_parameters ?? false,
     ready: Boolean(saved),
     saving: enabled && Object.keys(pending).length > 0 && !saveError,
     error: readError ? "Couldn’t load the saved run selections." : saveError ? "Couldn’t save the run selections." : "",

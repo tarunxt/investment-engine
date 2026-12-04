@@ -33,10 +33,11 @@ async def publish_with_screeners(db, owner, workflow, body):
             raise HTTPException(409, "All assigned screeners need usable results before merging.")
         if current or runs:
             current.update({key: row["id"] for key, row in runs.items()})
-        else:
+        elif not body.include_run_parameters:
             current = None  # Merge-only uses the saved screener selections.
     choices, outputs, _ = await selections(db, owner, body.strategy or "og", cards, workflow_outputs=current,
-                                           csv_allowed=current is not None or not body.workflow_screen_batch)
+                                           csv_allowed=current is not None or not body.workflow_screen_batch,
+                                           include_workflow_candidates=body.include_run_parameters)
     jobs = sorted({job for run in outputs.get("swing", {}).values() for job in run["jobs"]})
     manifest = await publish_manifest(db, owner, workflow, body.model_copy(update={"swing_job_ids": jobs}))
     stocks = {s["listing"]: s for s in manifest["stocks"]}
@@ -172,6 +173,8 @@ def project(manifest, card):
     plans = manifest.get("screener_inputs")
     if plans is None or card is None:
         return manifest
+    if card == csv_scorecard.CARD and "run_parameters" in manifest:
+        return manifest
     plan = plans.get(card, {})
     selected = {f"{source}:{run_id}" for source, ids in plan.items() for run_id in ids}
     jobs = {j for ref in selected for j in manifest["screener_runs"].get(ref, {}).get("jobs", [])}
@@ -186,9 +189,13 @@ def project(manifest, card):
             if "csv_inputs" in stock:
                 stock["csv_inputs"] = {ref: data for ref, data in row["csv_inputs"].items() if ref in selected}
             stocks.append(stock)
-    return {**manifest, "stocks": stocks, "swing_job_ids": sorted(jobs), "screener_inputs": {card: plan},
+    result = {**manifest, "stocks": stocks, "swing_job_ids": sorted(jobs), "screener_inputs": {card: plan},
             "screener_runs": {k:v for k,v in manifest["screener_runs"].items() if k in selected},
             "evidence": [r for r in manifest["evidence"] if r["job_id"] in jobs]}
+    if parameters := manifest.get("run_parameters"):
+        keys = {row["listing"] for row in stocks}
+        result["run_parameters"] = {**parameters, "rows": {key: row for key, row in parameters["rows"].items() if key in keys}}
+    return result
 
 
 async def refresh(db, user, revision_id):
@@ -199,6 +206,11 @@ async def refresh(db, user, revision_id):
 
     original = await owned(db, user.id, "india", "revision", revision_id)
     previous = original.manifest
+    from .screener_parameters_routes import latest_for_source
+
+    enriched = await latest_for_source(db, original)
+    if enriched.id != original.id or "run_parameters" in previous:
+        return enriched.id
     parent = await workflow(db, user.id, "india", previous["sequence"])
     body = Publication(use_screeners=True, sequence=parent.sequence, request_key="refresh-inputs",
                        snapshot_id=previous["snapshot_id"], captured_at=datetime.fromisoformat(previous["snapshot_at"]),

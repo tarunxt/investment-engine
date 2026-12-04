@@ -1,0 +1,163 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { scorecardButton, scorecardPanel, scorecardTab } from "@/components/scorecards/ScorecardPresentation";
+import { APIError, apiService } from "@/services/api";
+import { PortfolioCsvTable } from "./PortfolioCsvTable";
+import { csvDate, encodeCsv, MAX_RUN_CSV_BYTES, screenerParametersApi, type CsvScope, type RunParameterCsv } from "./csvScreener";
+
+const fieldStyle = "w-full rounded-md border border-slate-300 bg-white p-2 text-slate-950";
+
+function downloadCsv(data: RunParameterCsv) {
+  const escape = (cell: string) => '"' + cell.replaceAll('"', '""') + '"';
+  const rows = data.rows.map(({ cells }) => cells.map((cell, index) =>
+    escape(index === 0 && /^[\s]*[=+@-]/.test(cell) ? "'" + cell : cell)));
+  const content = [data.columns.map(escape), ...rows].map(row => row.join(",")).join("\r\n") + "\r\n";
+  const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = data.upload?.filename ?? `run-${data.sequence}-33-input.csv`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function ParameterTable({ market, initial }: { market: CsvScope["market"]; initial: RunParameterCsv }) {
+  const [data, setData] = useState(initial);
+  const [selected, setSelected] = useState(new Set(initial.tabs.map(tab => tab.id)));
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const timezone = market === "india" ? "Asia/Kolkata" : "America/New_York";
+  const rows = data.rows.filter(row => row.sources.some(source => selected.has(source)));
+  const counts = new Map<string, number>();
+  for (const row of data.rows) for (const source of row.sources) counts.set(source, (counts.get(source) ?? 0) + 1);
+
+  async function publish(file: File) {
+    if (busy) return;
+    setBusy(true);
+    setIssue("");
+    try {
+      const content = await encodeCsv(file, MAX_RUN_CSV_BYTES);
+      const saved = await apiService.post<RunParameterCsv>(screenerParametersApi(market, data.sequence), {
+        filename: file.name, content, base_revision_id: data.base_revision_id,
+      }, { timeoutMs: 45_000 });
+      setData(saved);
+      setPasteOpen(false);
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : "Could not save the run CSV.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function publishText(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get("filename") ?? "").trim();
+    const content = String(fields.get("csv") ?? "");
+    if (!content.trim()) {
+      setIssue("Paste a CSV with the run's header and stock rows.");
+      return;
+    }
+    void publish(new File([content], name, { type: "text/csv" }));
+  }
+
+  return <section className={`${scorecardPanel} min-w-0 space-y-4`} aria-label={`Run #${data.sequence} parameters`}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="space-y-1 text-sm text-slate-700">
+        <h2 className="text-base font-semibold text-slate-950">Run #{data.sequence}</h2>
+        <p>{data.rows.length.toLocaleString()} unique listings · 33 parameters · {data.blank_values.toLocaleString()} blank values</p>
+        <p>Stage 1 snapshot · <time dateTime={data.holdings_as_of}>{csvDate(data.holdings_as_of, timezone)}</time></p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input className="sr-only" ref={fileInput} tabIndex={-1} type="file" accept=".csv,text/csv" aria-label="Run CSV file"
+          disabled={busy || !data.rows.length} onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void publish(file);
+          }} />
+        <button type="button" className={scorecardButton} disabled={!data.rows.length}
+          onClick={() => downloadCsv(data)}>Download CSV</button>
+        <button type="button" className={scorecardButton} disabled={busy || !data.rows.length}
+          onClick={() => fileInput.current?.click()}>Upload CSV</button>
+        <button type="button" className={scorecardButton} disabled={busy || !data.rows.length} aria-expanded={pasteOpen}
+          onClick={() => { setPasteOpen(open => !open); setIssue(""); }}>Paste CSV</button>
+      </div>
+    </div>
+    <div className="flex flex-wrap gap-2" role="group" aria-label="CSV lists">
+      {data.tabs.map(tab => <button key={tab.id} type="button" aria-pressed={selected.has(tab.id)}
+        className={scorecardTab(selected.has(tab.id))} onClick={() => setSelected(current => {
+          const next = new Set(current);
+          if (next.has(tab.id)) next.delete(tab.id);
+          else next.add(tab.id);
+          return next;
+        })}>{tab.name} <span className="tabular-nums">({counts.get(tab.id) ?? 0})</span></button>)}
+    </div>
+    {pasteOpen && <form onSubmit={publishText} className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+      <label className="grid gap-1 font-medium">
+        CSV filename
+        <input name="filename" className={fieldStyle} defaultValue={`run-${data.sequence}-33-input.csv`} required maxLength={240} disabled={busy} />
+      </label>
+      <label className="grid gap-1 font-medium">
+        CSV content
+        <textarea name="csv" className={`${fieldStyle} font-mono`} rows={5} required disabled={busy} />
+      </label>
+      <button type="submit" disabled={busy} className={`${scorecardButton} justify-self-start`}>Save CSV</button>
+    </form>}
+    {busy && <p role="status" className="text-sm text-slate-600">Saving run CSV…</p>}
+    {issue && <p role="alert" className="text-sm text-red-700">{issue}</p>}
+    <div className="text-sm text-slate-700" role="status">
+      {data.upload ? <p className="break-words">{data.upload.filename} · Saved {csvDate(data.upload.uploaded_at, timezone)} · Stage 3 input revision #{data.revision_id}</p>
+        : <p>Run CSV awaiting upload. Showing data already saved with the merged listings.</p>}
+    </div>
+    {selected.size ? <PortfolioCsvTable key={[...selected].join("/")} data={{ ...data, rows }} market={market} />
+      : <p className="text-sm text-slate-600">Select a list to view its stocks.</p>}
+  </section>;
+}
+
+export function RunScreenerParameters({ market }: { market: CsvScope["market"] }) {
+  const [anchor, setAnchor] = useState<string>();
+  const [result, setResult] = useState<{ anchor: string; data?: RunParameterCsv; error?: string }>();
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    const update = () => setAnchor(window.location.hash.slice(1));
+    update();
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  useEffect(() => {
+    if (anchor === undefined) return;
+    const run = anchor && /^(?:run-)?([1-9]\d*)$/.exec(anchor);
+    const sequence = run ? Number(run[1]) : undefined;
+    if (anchor && (!sequence || !Number.isSafeInteger(sequence))) return;
+    const controller = new AbortController();
+    apiService.get<RunParameterCsv>(screenerParametersApi(market, sequence), { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setResult({ anchor, data }); })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        const message = error instanceof APIError && error.status === 404
+          ? "Merge contenders needs to finish before this run's parameter table is available."
+          : "Could not load the run's parameter table.";
+        setResult({ anchor, error: message });
+      });
+    return () => controller.abort();
+  }, [anchor, market, reload]);
+  const current = result?.anchor === anchor ? result : undefined;
+  const invalid = Boolean(anchor && (!/^(?:run-)?[1-9]\d*$/.test(anchor) ||
+    !Number.isSafeInteger(Number(anchor.replace(/^run-/, "")))));
+  const broker = market === "india" ? "zerodha#india-workflow" : "indmoney-us#us-workflow";
+  return <main className="min-w-0 space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="text-xl font-semibold text-slate-950">Get Technical and Fundamental parameters</h1>
+      <Link className={scorecardButton} href={`/console/${broker}`}>Back to workflow</Link>
+    </div>
+    {invalid && <p role="alert">Open a valid run number from the workflow.</p>}
+    {!invalid && !current && <p role="status" className="text-sm text-slate-600">Loading run parameters…</p>}
+    {!invalid && current?.error && <p role="alert" className="text-sm text-slate-700">{current.error}{" "}
+      <button className="underline" type="button" onClick={() => { setResult(undefined); setReload(value => value + 1); }}>Retry</button>
+    </p>}
+    {current?.data && <ParameterTable key={current.data.base_revision_id} initial={current.data} market={market} />}
+  </main>;
+}

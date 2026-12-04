@@ -235,7 +235,7 @@ async def source_outputs(db, owner, source, ids):
 
 
 async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_outputs=None, csv_allowed=True,
-                     frozen_csv_id=None):
+                     frozen_csv_id=None, include_workflow_candidates=False):
     _, library = await read_library(db, owner)
     assigned = list(workflow_outputs) if workflow_outputs is not None else library["assigned"][strategy]
     if frozen_csv_id is not None and CSV_SCREENER not in assigned:
@@ -272,5 +272,7 @@ async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_
             choices[card][source] = (defaults if source == BULK_SCREENER and workflow_outputs is not None
                                      else saved[card].get(source, defaults))
         ids = {key for card in eligible_cards for key in choices[card][source]}
+        if include_workflow_candidates and workflow_outputs is not None:
+            ids.add(workflow_outputs[source])
         outputs[source] = await source_outputs(db, owner, source, ids)
     return choices, outputs, saved

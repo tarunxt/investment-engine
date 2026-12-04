@@ -62,10 +62,28 @@ def model_context(stock, refs, cutoff, *, custom=False):
 
 
 def manifest_context(manifest, keys, *, custom=False, fields=None):
+    from .screener_parameters import REFERENCE, metric_columns
+
     refs = manifest.get("screener_runs", {})
-    return {stock["listing"]: context for stock in manifest["stocks"] if stock["listing"] in keys
-            and (context := [item for item in model_context(stock, refs, manifest["as_of"], custom=custom)
-                             if fields is None or item["field"] in fields])}
+    parameters = manifest.get("run_parameters") or {}
+    uploaded = parameters.get("csv")
+    run_refs = {REFERENCE: {"csv": {**uploaded, "columns": metric_columns(manifest["market"])}}} if uploaded else {}
+    keys = set(keys)
+    result = {}
+    for stock in manifest["stocks"]:
+        listing = stock["listing"]
+        if listing not in keys:
+            continue
+        context = model_context(stock, refs, manifest["as_of"], custom=custom)
+        if run_refs and (row := parameters["rows"].get(listing)):
+            extra = model_context({"csv_inputs": {REFERENCE: row}}, run_refs, manifest["as_of"], custom=True)
+            covered_fields = {item["field"] for item in extra}
+            context = [*extra, *(item for item in context if item["field"] not in covered_fields)]
+        if fields is not None:
+            context = [item for item in context if item["field"] in fields]
+        if context:
+            result[listing] = context
+    return result
 
 
 def bottom_facts(stock, refs, cutoff, market, weights):

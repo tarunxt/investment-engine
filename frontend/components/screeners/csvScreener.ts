@@ -11,6 +11,12 @@ export type PortfolioCsvDataset = {
   rows: { line: number; cells: string[]; listing: string | null; identity?: string | null; holding?: boolean }[];
 };
 export type PortfolioHoldingsCsv = PortfolioCsvDataset & { upload: PortfolioCsvUpload | null; holdings_as_of: string | null };
+export type RunParameterCsv = Omit<PortfolioCsvDataset, "rows"> & {
+  sequence: number; base_revision_id: number; revision_id: number; holdings_as_of: string; blank_values: number;
+  tabs: { id: string; name: string }[];
+  rows: (PortfolioCsvDataset["rows"][number] & { sources: string[] })[];
+  upload: (Omit<PortfolioCsvUpload, "id"> & { data_as_of: string }) | null;
+};
 export type CsvSummary = {
   id: number; upload_id: number; filename: string; uploaded_at: string; run_at?: string; source: string;
   data_as_of: string | null; records: number; valid: number; duplicate: number; unmatched: number; parameters: number;
@@ -35,6 +41,7 @@ export type CsvDetails = {
 export type CsvHistory = { items: { id: number; filename: string; uploaded_at: string }[]; next_before: number | null };
 
 export const MAX_CSV_BYTES = 640 * 1024;
+export const MAX_RUN_CSV_BYTES = 8 * 1024 * 1024;
 export const portfolioCsvChanged = "portfolio-csv-changed";
 
 export function csvApi({ market, strategy }: CsvScope) {
@@ -47,6 +54,16 @@ export function portfolioCsvApi(market: CsvScope["market"]) {
 
 export function portfolioCsvHref(market: CsvScope["market"]) {
   return `/console/${market === "india" ? "zerodha" : "indmoney-us"}#gpt-screener-output-2`;
+}
+
+export function screenerParametersApi(market: CsvScope["market"], sequence?: number) {
+  const base = `${URLs.runs.list()}/scorecards/${market === "india" ? "india" : "indmoney_us"}/screener-parameters`;
+  return sequence === undefined ? base : `${base}?sequence=${sequence}`;
+}
+
+export function screenerParametersHref(market: CsvScope["market"], sequence?: number | null) {
+  const base = `/console/${market === "india" ? "zerodha" : "indmoney-us"}/screener-parameters`;
+  return sequence ? `${base}#run-${sequence}` : base;
 }
 
 export function csvHref({ market, strategy }: CsvScope, view?: string, record?: number) {
@@ -68,9 +85,9 @@ export function mappingField(value: string) {
   return names[value] ?? value.replaceAll("_", " ");
 }
 
-export async function encodeCsv(file: File) {
+export async function encodeCsv(file: File, maxBytes = MAX_CSV_BYTES) {
   if (!file.name.toLowerCase().endsWith(".csv")) throw new Error("Choose a file with a .csv extension.");
-  if (!file.size || file.size > MAX_CSV_BYTES) throw new Error("Choose a CSV file between 1 byte and 640 KiB.");
+  if (!file.size || file.size > maxBytes) throw new Error(`Choose a CSV file between 1 byte and ${(maxBytes / 1024).toLocaleString()} KiB.`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 8192) {

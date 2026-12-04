@@ -1,0 +1,151 @@
+import base64
+import csv
+import io
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException, Response
+
+from app.domains.runs.models import AutoRebalanceWorkflow
+from app.domains.scorecards import csv_evidence, csv_scorecard, router, screener_inputs, screener_manifest, storage, workflow_selection
+from app.domains.scorecards import screener_parameters as parameters
+from app.domains.scorecards import screener_parameters_routes as routes
+from app.domains.scorecards.csv_scorecard_schema import headers_for
+from test_auto_rebalance_audit_durability import anyio_backend, audit_db
+
+
+OWNER = SimpleNamespace(id=7)
+OTHER = SimpleNamespace(id=8)
+CUSTOM = "custom-" + "a" * 32
+
+
+def stock(exchange, symbol, *, origin="contender", units=0, sources=(), screeners=()):
+    return {"listing": f"{exchange}:{symbol}", "name": symbol.title(), "origin": origin, "units": units,
+            "sources": list(sources), "screener_runs": list(screeners)}
+
+
+def upload(base_id, market, rows):
+    csvfile = io.StringIO()
+    writer = csv.writer(csvfile)
+    writer.writerows([headers_for(market), *rows])
+    return routes.Capture(base_revision_id=base_id, filename="run-parameters.csv",
+                          content=base64.b64encode(csvfile.getvalue().encode()).decode())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market,portfolio,exchange", [
+    ("india", "india", "NSE"), ("us", "indmoney_us", "NASDAQ"),
+])
+async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(audit_db, market, portfolio, exchange):
+    now = datetime.now(timezone.utc)
+    as_of = (now - timedelta(minutes=1)).isoformat()
+    sources = {"swing": "Swing Scan", "csv": "CSV Screener", "bottom": "Bottom Fishing", CUSTOM: "Value candidates"}
+    manifest = {"market": market, "sequence": 46, "as_of": (now - timedelta(minutes=2)).isoformat(),
+                "snapshot_at": as_of, "swing_job_ids": [23], "evidence": [],
+                "screener_runs": {"swing:9": {"jobs": [23]}}, "screener_inputs": {"technical": {"swing": [9]}},
+                "stocks": [
+                    stock(exchange, "HOLD", origin="both", units=.25, sources=[23], screeners=["swing:9", "csv:8"]),
+                    stock(exchange, "FRESH", screeners=["csv:8"]),
+                    stock(exchange, "MODEL", sources=[23], screeners=["swing:9"]),
+                    stock(exchange, "RULE", screeners=["bottom:11", f"{CUSTOM}:12"]),
+                    stock(exchange, "ZERO", origin="holding"),
+                    stock(exchange, "EXCLUDED", screeners=["bottom-upstox:77"]),
+                ], "run_parameters": {"sources": sources, "rows": {}}}
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio=portfolio, sequence=46, label="Test #46")
+        db.add(parent)
+        await db.flush()
+        original = await storage.append(db, parent.id, "revision", "workflow-46", {"manifest": manifest, "digest": "base"})
+        original_id = original.id
+        await db.commit()
+
+        response = Response()
+        base = await routes.read_run(portfolio, response, 46, db, OWNER)
+        assert response.headers["Cache-Control"] == "private, no-store"
+        assert [tab["id"] for tab in base["tabs"]] == ["holdings", "csv", "swing", "bottom", CUSTOM]
+        assert [row["listing"] for row in base["rows"]] == [f"{exchange}:{key}" for key in ("HOLD", "FRESH", "MODEL", "RULE")]
+        assert base["rows"][0]["sources"] == ["holdings", "swing", "csv"]
+        assert base["blank_values"] == 132
+        assert base == await routes.read_run(portfolio, Response(), None, db, OWNER)
+        assert await routes.readiness(portfolio, original_id, Response(), db, OWNER) == {
+            "revision_id": original_id, "uploaded": False,
+        }
+        with pytest.raises(HTTPException, match="No merged") as private:
+            await routes.read_run(portfolio, Response(), 46, db, OTHER)
+        assert private.value.status_code == 404
+        with pytest.raises(HTTPException, match="No merged"):
+            await routes.read_run("india" if market == "us" else "indmoney_us", Response(), 46, db, OWNER)
+
+        rows = []
+        for row in base["rows"]:
+            cells = [*row["cells"][:3], as_of, *(["10"] * 33)]
+            if row["listing"].endswith(":MODEL"):
+                cells[11] = ""
+            rows.append(cells)
+        with pytest.raises(HTTPException, match="Missing 1"):
+            await routes.publish_run(portfolio, 46, upload(original_id, market, rows[:-1]), Response(), db, OWNER)
+        await db.rollback()
+        with pytest.raises(HTTPException, match="distinct listing"):
+            await routes.publish_run(portfolio, 46, upload(original_id, market, [*rows, rows[0]]), Response(), db, OWNER)
+        await db.rollback()
+        with pytest.raises(HTTPException, match="changed"):
+            await routes.publish_run(portfolio, 46, upload(original_id + 1, market, rows), Response(), db, OWNER)
+        await db.rollback()
+
+        payload = upload(original_id, market, rows)
+        saved = await routes.publish_run(portfolio, 46, payload, Response(), db, OWNER)
+        assert saved["base_revision_id"] == original_id and saved["revision_id"] != original_id
+        assert saved["blank_values"] == 1 and saved["upload"]["records"] == 4
+        assert saved["rows"][0]["cells"][5] == "10.0"
+        assert saved == await routes.publish_run(portfolio, 46, payload, Response(), db, OWNER)
+        assert saved == await routes.read_run(portfolio, Response(), 46, db, OWNER)
+        assert await routes.readiness(portfolio, original_id, Response(), db, OWNER) == {
+            "revision_id": saved["revision_id"], "uploaded": True,
+        }
+        assert (await router.detail(portfolio, original_id, db, OWNER))["manifest"]["run_parameters"]["rows"] == {}
+
+        stage3 = await router.detail(portfolio, original_id, db, OWNER, latest_parameters=True)
+        assert stage3["id"] == saved["revision_id"]
+        view = screener_manifest.project(stage3["manifest"], csv_scorecard.CARD)
+        scores = csv_scorecard.calculate(view, csv_scorecard.DEFAULTS)
+        assert {row["listing"] for row in scores} == {row["listing"] for row in saved["rows"]}
+        hold_score = next(row for row in scores if row["listing"] == f"{exchange}:HOLD")
+        explain = csv_scorecard.explain(view, {"id": 1, "weights": csv_scorecard.DEFAULTS}, hold_score, "rsi")
+        assert explain["input_source"] == "Run parameters CSV"
+        assert explain["inputs"]["rsi"]["value"] == 10
+
+        technical = screener_manifest.project(stage3["manifest"], "technical")
+        assert set(technical["run_parameters"]["rows"]) == {f"{exchange}:HOLD", f"{exchange}:MODEL"}
+        model = f"{exchange}:MODEL"
+        imported = csv_evidence.manifest_context(technical, [model])
+        assert len(imported[model]) == 32
+        assert all(item["reference"] == parameters.REFERENCE for item in imported[model])
+
+
+@pytest.mark.anyio
+async def test_workflow_selected_swing_remains_in_merge_with_only_csv_scorecard(audit_db, monkeypatch):
+    observations = {10: {"rows": [stock("NSE", "MODEL")], "jobs": [20]}}
+    mocked = AsyncMock(return_value=observations)
+    monkeypatch.setattr(screener_inputs, "source_outputs", mocked)
+    async with audit_db.sessions() as db:
+        choices, outputs, _ = await screener_inputs.selections(db, OWNER.id, "og", [csv_scorecard.CARD],
+            workflow_outputs={"swing": 10}, include_workflow_candidates=True)
+    mocked.assert_awaited_once_with(db, OWNER.id, "swing", {10})
+    assert choices == {csv_scorecard.CARD: {}}
+    assert outputs == {"swing": observations}
+
+
+@pytest.mark.anyio
+async def test_parameter_wait_preference_is_opt_in_and_market_scoped(audit_db):
+    async with audit_db.sessions() as db:
+        set_wait = workflow_selection.EditSelection(tiles=["parameters"], selected=True)
+        assert await workflow_selection.update(db, OWNER.id, "india", set_wait) == {
+            "excluded": [], "wait_for_parameters": True,
+        }
+        assert await workflow_selection.read(db, OWNER.id, "indmoney_us") == {"excluded": []}
+        assert await workflow_selection.read(db, OTHER.id, "india") == {"excluded": []}
+        assert await workflow_selection.update(db, OWNER.id, "india", set_wait.model_copy(update={"selected": False})) == {
+            "excluded": [],
+        }

@@ -140,9 +140,9 @@ def definitions(market):
     return {**IDENTIFIERS, **(INDIA_IDENTIFIERS if market == "india" else {})}, {**METRICS, **MARKET_METRICS[market]}
 
 
-def read_csv(raw):
-    if not raw or len(raw) > MAX_BYTES:
-        raise ValueError("Choose a CSV file between 1 byte and 640 KiB.")
+def read_csv(raw, *, max_bytes=MAX_BYTES, max_rows=MAX_ROWS):
+    if not raw or len(raw) > max_bytes:
+        raise ValueError(f"Choose a CSV file between 1 byte and {max_bytes // 1024:,} KiB.")
     try:
         if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
             content = raw.decode("utf-16")
@@ -174,8 +174,8 @@ def read_csv(raw):
             if len(cells) > MAX_COLUMNS or any(len(cell) > MAX_CELL for cell in cells):
                 raise ValueError(f"CSV row {line} exceeds {MAX_COLUMNS} columns or {MAX_CELL} characters per cell.")
             records.append((line, cells))
-            if len(records) > MAX_ROWS + 9:
-                raise ValueError(f"Upload at most {MAX_ROWS:,} stock records per file.")
+            if len(records) > max_rows + 9:
+                raise ValueError(f"Upload at most {max_rows:,} stock records per file.")
     except csv.Error as exc:
         raise ValueError(f"CSV quoting could not be read near row {reader.line_num}. Check for unclosed quotes.") from exc
     if not records:
@@ -187,8 +187,8 @@ def read_csv(raw):
     body = records[header + 1:]
     if not body:
         raise ValueError("The CSV contains a header and needs at least one data row.")
-    if len(body) > MAX_ROWS:
-        raise ValueError(f"Upload at most {MAX_ROWS:,} stock records per file.")
+    if len(body) > max_rows:
+        raise ValueError(f"Upload at most {max_rows:,} stock records per file.")
     width = max(len(cells) for _, cells in body)
     warnings = [f"The header was detected on row {records[header][0]}."] if header else []
     if width > len(headers):
