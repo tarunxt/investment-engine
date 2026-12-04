@@ -304,6 +304,56 @@ def csv_upload(name, body=None, version=0):
 
 
 @pytest.mark.anyio
+async def test_portfolio_csv_archive_preserves_every_row_and_is_isolated(audit_db, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+
+    from app.domains.scorecards import csv_imports, gpt_csv_output as archive
+
+    monkeypatch.setattr(archive, "directory_for", AsyncMock(return_value=(csv_directory("india"), [])))
+    app = FastAPI()
+    app.include_router(archive.router)
+
+    async def database():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[archive.get_async_db] = database
+    app.dependency_overrides[archive.get_current_user] = lambda: OWNER
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        path = "/runs/scorecards/india/gpt-output-2"
+        us = "/runs/scorecards/indmoney_us/gpt-output-2"
+        payload = csv_upload("screener-in-fixture.csv").model_dump(exclude={"version"})
+        first = await client.post(path, json=payload)
+        assert first.status_code == 201
+        assert first.headers["Cache-Control"] == "private, no-store"
+        upload_id = first.json()["id"]
+        detail = (await client.get(f"{path}/{upload_id}")).json()
+        assert detail["columns"][5] == "Custom Signal"
+        assert len(detail["rows"]) == 4
+        assert detail["rows"][0]["cells"][5] == "Above range, watch"
+        assert [row["listing"] for row in detail["rows"]] == ["NSE:RELIANCE", "BSE:RELIANCE", "NSE:HAL", None]
+        assert detail["name_column"] == 0
+        assert (await client.get(f"{us}/{upload_id}")).status_code == 404
+        assert (await client.get(us)).json() == []
+
+        invalid = csv_upload("broken.csv", "Name,Value").model_dump(exclude={"version"})
+        assert (await client.post(path, json=invalid)).status_code == 422
+        assert (await client.get(path)).json() == [first.json()]
+        second = await client.post(path, json={**payload, "filename": "next.csv"})
+        assert second.status_code == 201
+        assert (await client.get(path)).json() == [second.json(), first.json()]
+        assert (await client.get(f"{path}/{upload_id}")).json() == detail
+
+        app.dependency_overrides[archive.get_current_user] = lambda: OTHER
+        assert (await client.get(path)).json() == []
+        assert (await client.get(f"{path}/{upload_id}")).status_code == 404
+
+    async with audit_db.sessions() as db:
+        assert (await csv_imports.read("india", "og", db, OWNER))["active"] is None
+
+
+@pytest.mark.anyio
 async def test_csv_defaults_upgrade_saved_libraries_and_persist_remove_and_readd(audit_db):
     from app.domains.bottom_fishing import store
 

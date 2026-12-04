@@ -1,0 +1,91 @@
+"""Private CSV snapshots for the portfolio's second GPT screener output."""
+
+import asyncio
+import base64
+import json
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+
+from app.domains.auth.dependencies import get_current_user
+from app.domains.auth.models import ActivityLog
+from app.domains.scorecards.csv_import_format import columns_for, infer_source, read_csv
+from app.domains.scorecards.csv_import_identity import ListingIndex, directory_for
+from app.domains.scorecards.csv_imports import CsvFile, Portfolio, add, decode_upload, market_for, records
+from app.infrastructure.database.session import get_async_db
+
+router = APIRouter(prefix="/runs/scorecards/{portfolio}/gpt-output-2", tags=["portfolio-screener-output"])
+SCOPE = "gpt-output-2"
+HISTORY_LIMIT = 35
+
+
+def chart_listings(columns, body, listings, market):
+    directory = ListingIndex(listings, market)
+    identifiers = {column["field"]: column["index"] for column in columns if column["kind"] == "identity"}
+    charts = []
+    for _, cells in body:
+        values = {field: cells[index] for field, index in identifiers.items() if index < len(cells)}
+        security, reported, _ = directory.resolve(values)
+        listing = reported or security
+        charts.append(f"{listing['exchange']}:{listing['symbol']}" if listing else None)
+    return charts
+
+
+@router.get("")
+async def history(portfolio: Portfolio, response: Response, db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    query = records(user.id, market_for(portfolio), SCOPE, "upload")
+    entries = await db.scalars(query.order_by(ActivityLog.id.desc()).limit(HISTORY_LIMIT))
+    return [{**json.loads(entry.details), "id": entry.id} for entry in entries]
+
+
+@router.get("/{upload_id}")
+async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
+                  db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    query = records(user.id, market_for(portfolio), SCOPE, "raw").where(ActivityLog.resource_id == upload_id)
+    record = await db.scalar(query)
+    if record is None:
+        raise HTTPException(404, "This CSV upload is unavailable in this portfolio.")
+    data = json.loads(record.details)
+    headers, body, warnings = await asyncio.to_thread(read_csv, base64.b64decode(data["content"]))
+    return {"columns": [header or f"Column {index + 1}" for index, header in enumerate(headers)],
+            "name_column": data["name_column"], "warnings": [*warnings, *data["warnings"]],
+            "rows": [{"line": line, "cells": cells + [""] * (len(headers) - len(cells)), "listing": chart}
+                     for (line, cells), chart in zip(body, data["charts"], strict=True)]}
+
+
+@router.post("", status_code=201)
+async def publish(portfolio: Portfolio, body: CsvFile, response: Response,
+                  db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    market, owner = market_for(portfolio), user.id
+    filename, raw = decode_upload(body)
+    try:
+        headers, rows, _ = await asyncio.to_thread(read_csv, raw)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    columns = columns_for(headers, market, {})
+    labels = {column["field"]: column["index"] for column in columns if column["kind"] == "identity"}
+    name_column = next((labels[key] for key in ("name", "symbol", "nse", "bse") if key in labels), None)
+    charts, warnings = [None] * len(rows), []
+    if name_column is not None:
+        await db.rollback()
+        listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc))
+        charts = await asyncio.to_thread(chart_listings, columns, rows, listings, market)
+        if directory_warnings and None in charts:
+            warnings.append("Some TradingView links could not be checked because the listing directory was unavailable.")
+    if (unlinked := charts.count(None)):
+        warnings.append(f"No verified TradingView listing for {unlinked} of {len(rows)} records.")
+
+    summary = {"filename": filename, "uploaded_at": datetime.now(timezone.utc).isoformat(),
+               "source": infer_source(filename, headers, market), "records": len(rows)}
+    record = add(db, owner, market, SCOPE, "upload", summary)
+    await db.flush()
+    add(db, owner, market, SCOPE, "raw", {
+        "content": body.content, "name_column": name_column, "charts": charts, "warnings": warnings,
+    }, record.id)
+    result = {**summary, "id": record.id}
+    await db.commit()
+    return result

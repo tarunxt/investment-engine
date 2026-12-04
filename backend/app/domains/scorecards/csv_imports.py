@@ -31,9 +31,25 @@ class Change(BaseModel):
     version: int = Field(ge=0)
 
 
-class Upload(Change):
+class CsvFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     filename: str = Field(min_length=1, max_length=240)
     content: str = Field(min_length=1, max_length=4 * ((MAX_BYTES + 2) // 3))
+
+
+class Upload(Change, CsvFile):
+    pass
+
+
+def decode_upload(body: CsvFile):
+    filename = body.filename.replace("\\", "/").split("/")[-1].strip()
+    if not filename.lower().endswith(".csv") or any(ord(char) < 32 for char in filename):
+        raise HTTPException(422, "Choose a file with a .csv extension.")
+    try:
+        return filename, base64.b64decode(body.content, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, "The CSV upload could not be decoded.") from exc
 
 
 class Remap(Change):
@@ -224,13 +240,7 @@ async def details(portfolio: Portfolio, strategy: Strategy, analysis_id: int, of
 async def upload(portfolio: Portfolio, strategy: Strategy, body: Upload, db=Depends(get_async_db), user=Depends(get_current_user)):
     market, owner = market_for(portfolio), user.id
     await check_change(db, owner, market, strategy, body.version)
-    filename = body.filename.replace("\\", "/").split("/")[-1].strip()
-    if not filename.lower().endswith(".csv") or any(ord(char) < 32 for char in filename):
-        raise HTTPException(422, "Choose a file with a .csv extension.")
-    try:
-        raw = base64.b64decode(body.content, validate=True)
-    except (ValueError, binascii.Error) as exc:
-        raise HTTPException(422, "The CSV upload could not be decoded.") from exc
+    filename, raw = decode_upload(body)
     await db.rollback()  # Release the read transaction before consulting listing sources.
     data = await prepare(raw, owner, market, filename, Mapping())
     await store.lock(db, owner)
