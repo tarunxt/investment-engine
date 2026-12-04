@@ -1,7 +1,7 @@
 "use client";
 import {createContext, useContext} from "react";
 
-type Selection = {checked:(id:string)=>boolean; toggle:(id:string)=>void; disabled:boolean};
+type Selection = {checked:(id:string)=>boolean; toggle:(id:string)=>void; select?:(ids:string[], checked:boolean)=>void; disabled:boolean};
 export const TileRunSelection = createContext<Selection|null>(null);
 
 export function TileRunCheckbox({id,title}:{id:string;title:string}) {

@@ -23,8 +23,25 @@ const mocks = {
   "next/link": 'import React from "react"; export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path)});',
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7,full_name:"Tarun Singh"}});',
-  "@/services/api": `export class APIError extends Error {}; export const apiService={
-    get:async path=> path.includes("/card-history/") ? [] : path.includes("/indmoney_us/") ? (
+  "@/services/api": `export class APIError extends Error {};
+  const rsi = {label:"RSI setup",share:1,expression:"100 × max(0, min(1, (RSI − 20) ÷ 15, (65 − RSI) ÷ 20))",
+    keys:["rsi"],bounds:null,unit:"number",rule:"Scores 100 from 35 to 45."};
+  const fields = {rsi:{label:"RSI (14)",unit:"number"}};
+  const factor = {id:"rsi",label:"RSI setup",score:100,weight:10,contribution:10};
+  const csvMethod = {id:"csv-scorecard",name:"CSV Scorecard",inputs:"Frozen CSV",summary:"CSV factor scores",
+    prompt:"Scoring rules",columns:["Listing","Score /100","RSI setup"],calculated_columns:{"Score /100":"total","RSI setup":"rsi"}};
+  export const apiService={
+    get:async path=> path.includes("/csv-calculation?") ? {listing:"NSE:OGTEST",company:"CSV Test",attempt_id:169,
+      score:10,unrounded_score:10,currency:"INR",input_source:"Current Portfolio",data_as_of:"2026-12-04T10:00:00Z",
+      factors:[path.includes("factor=rsi")?{...factor,components:[{...rsi,value:42,score:100,decision:null}]}:factor],
+      inputs:{rsi:{...fields.rsi,value:42}}}
+      : path.endsWith("/csv-scorecard/weights") ? {version:0,weights:{rsi:100},defaults:{rsi:100},factors:[{id:"rsi",label:"RSI setup"}],
+        calculation:{fields,factors:{rsi:[rsi]}}}
+      : path.endsWith("/methodology/csv-scorecard") ? csvMethod
+      : path.endsWith("/attempts/169") ? {id:169,status:"completed",card:"csv-scorecard",
+        rows:[{listing:"NSE:OGTEST",score:10,output:{Listing:"NSE:OGTEST","Score /100":10,"RSI setup":100}}]}
+      : path.endsWith("/card-history/csv-scorecard") ? [{id:169,revision_id:null,sequence:298,status:"completed"}]
+      : path.includes("/card-history/") ? [] : path.includes("/indmoney_us/") ? (
       path.endsWith("/methodology/bottom") ? {id:"bottom",name:"Bottom Fishing Scorecard",inputs:"Completed SPY sessions",summary:"US reversal setup",prompt:"Use verified US candles.",columns:["Listing","Score /100"]} :
       path.endsWith("/attempts/71") ? {id:71,input_count:2,rows:[
         {listing:"NASDAQ:TEST",score:85,output:{Listing:"NASDAQ:TEST","Score /100":85}},
@@ -62,6 +79,11 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   const catalog=["rebalance","technical","threats","pairwise"].map(id=>({id,name:id[0].toUpperCase()+id.slice(1),summary:"Research methodology"}));
   sessionStorage.board??=JSON.stringify({catalog,version:1,enabled:["technical"],weights:{technical:100},custom:[]});
   const screen=location.pathname.split("scorecards/library")[1]?.slice(1)||"explore";
+  if (screen==="csv-scorecard") {
+    const board = JSON.parse(sessionStorage.board);
+    board.enabled = [...new Set([...board.enabled,"csv-scorecard"])];
+    sessionStorage.board = JSON.stringify(board);
+  }
   function ScoreBasket(){
     const [open,setOpen]=React.useState(false), [ready,setReady]=React.useState(false);
     const [board,setBoard]=React.useState({catalog,enabled:["rebalance","technical","threats","pairwise","bottom"],weights:{rebalance:30,technical:20,threats:10,pairwise:25,bottom:15},version:1,custom:[]}), [finalId,setId]=React.useState(1);
@@ -316,6 +338,23 @@ try {
   await usScore.waitFor();
   assert.equal(await usScore.innerText(),"85.00");
   await usOutput.getByText("Missing SPY-aligned candles",{exact:true}).waitFor();
+  await page.goto(root + "/csv-scorecard?tab=inputs");
+  const factorName = page.getByRole("button",{name:"RSI setup",exact:true});
+  await factorName.click();
+  let calculation = page.getByRole("dialog",{name:"Calculation of the factor score"});
+  await calculation.getByText("Scores 100 from 35 to 45.").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await factorName.evaluate(button => button === document.activeElement), true);
+  await page.getByRole("link",{name:"Saved output",exact:true}).click();
+  await page.getByRole("button",{name:"Calculate RSI setup for NSE:OGTEST",exact:true}).click();
+  calculation = page.getByRole("dialog",{name:"Calculation of the factor score"});
+  await calculation.getByText("42",{exact:true}).waitFor();
+  await calculation.getByText(/10% weight this factor contributes 10 points/).waitFor();
+  await calculation.getByRole("button",{name:"Done"}).click();
+  await page.getByRole("button",{name:"Calculate Score /100 for NSE:OGTEST",exact:true}).click();
+  calculation = page.getByRole("dialog",{name:"Calculation of the CSV score"});
+  await calculation.getByRole("columnheader",{name:"Saved weight"}).waitFor();
+  await calculation.getByText("Total 10 → 10.00 / 100",{exact:true}).waitFor();
   console.log("PASS Explore, methodology, create, account weights, cancellation, total validation and reload.");
 } finally {
   await browser?.close();

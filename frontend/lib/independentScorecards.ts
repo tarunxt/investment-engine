@@ -1,3 +1,4 @@
+import type { CsvCalculation } from "./csvScorecardCalculation";
 import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import type { AutoRebalancePortfolioKey, ProviderModelTarget } from "@/types/api";
@@ -172,6 +173,11 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     repairPairs:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-pair-evidence",{},{timeoutMs:110_000}),
     recover:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/recover",{},{timeoutMs:190_000}),
     history:(card:string)=>client.get<ScorecardAttempt[]>(base+"/card-history/"+encodeURIComponent(card),SCORECARD_READ_OPTIONS),
+    csvCalculation:(id:number, listing:string, factor?:string, signal?:AbortSignal)=>{
+      const query = new URLSearchParams({listing});
+      if (factor) query.set("factor", factor);
+      return client.get<CsvCalculation>(base+"/attempts/"+id+"/csv-calculation?"+query, {timeoutMs:22_000, signal});
+    },
     result:(id:number)=>client.get<CardResult>(base+"/attempts/"+id,{timeoutMs:22_000}),
     rebalanceShadow:(id:number)=>client.get<CardResult>(base+"/attempts/"+id+"/rebalance-shadow?view=compact",SCORECARD_READ_OPTIONS),
     final:(id:number)=>client.get<CardFinal>(base+"/finals/"+id,SCORECARD_READ_OPTIONS),

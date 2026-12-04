@@ -583,7 +583,7 @@ async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(au
     from datetime import timezone
     import io
 
-    from fastapi import BackgroundTasks, Response
+    from fastapi import BackgroundTasks, HTTPException, Response
     from app.domains.scorecards import board, csv_imports, csv_scorecard, csv_scorecard_runs, final, gpt_csv_output
     from app.domains.scorecards import router, storage, workflow_screeners
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, INPUTS
@@ -660,6 +660,14 @@ async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(au
         assert attempt["run_id"] is None
         result = await router.attempt_result("india", attempt["id"], db, OWNER)
         assert [(r["listing"], r["score"]) for r in result["rows"]] == [("NSE:RELIANCE", 100)]
+        overall = await router.csv_attempt_calculation("india", attempt["id"], "NSE:RELIANCE", None, db, OWNER)
+        assert len(overall["factors"]) == 13 and sum(part["contribution"] for part in overall["factors"]) == 100
+        rsi = await router.csv_attempt_calculation("india", attempt["id"], "NSE:RELIANCE", "rsi", db, OWNER)
+        assert rsi["inputs"]["rsi"]["value"] == 40
+        assert rsi["factors"][0]["components"][0]["score"] == 100
+        assert rsi["factors"][0]["weight"] == 100
+        with pytest.raises(HTTPException, match="not found"):
+            await router.csv_attempt_calculation("india", attempt["id"], "NSE:RELIANCE", "rsi", db, OTHER)
         assert result["attempt_elapsed_seconds"] >= 0
         history = await router.card_history("india", csv_scorecard.CARD, db, OWNER)
         assert history[0]["id"] == attempt["id"] and history[0]["revision_id"] == source["id"]
@@ -757,3 +765,21 @@ async def test_holdings_csv_is_private_pinned_and_ranked_with_fresh_scan(audit_d
         assert [(row["listing"], row["output"]["Input source"]) for row in results] == [
             (f"{exchange}:{held}", "Current Portfolio"), (f"{exchange}:{fresh}", "Fresh Scan")]
         assert results[0]["score"] == 100 and results[0]["output"]["Universe"] == "Current Portfolio + Fresh Scan"
+
+
+@pytest.mark.anyio
+async def test_next_run_selections_are_private_and_independent_by_market(audit_db):
+    from app.domains.scorecards import router, workflow_selection
+
+    async with audit_db.sessions() as db:
+        assert await router.read_workflow_selection("india", db, OWNER) == {"excluded": []}
+        command = workflow_selection.EditSelection
+        selected = await router.update_workflow_selection("india", command(
+            tiles=["swing", "technical", "screen/csv", "card/csv-scorecard"], selected=False), db, OWNER)
+        assert selected == {"excluded": ["card/csv-scorecard", "screen/csv", "swing", "technical"]}
+        await router.update_workflow_selection("india", command(tiles=["technical", "screen/csv"], selected=True), db, OWNER)
+        await router.update_workflow_selection("indmoney_us", command(tiles=["rebalance"], selected=False), db, OWNER)
+    async with audit_db.sessions() as db:
+        assert await router.read_workflow_selection("india", db, OWNER) == {"excluded": ["card/csv-scorecard", "swing"]}
+        assert await router.read_workflow_selection("indmoney_us", db, OWNER) == {"excluded": ["rebalance"]}
+        assert await router.read_workflow_selection("india", db, OTHER) == {"excluded": []}

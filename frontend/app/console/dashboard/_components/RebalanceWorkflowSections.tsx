@@ -1,6 +1,7 @@
 "use client";
 import { deliveryCostPaise } from "@/lib/zerodhaCashAllocation";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
+import { useWorkflowRunSelection } from "@/lib/useWorkflowRunSelection";
 import {TileRunSelection} from "@/components/shared/TileRunSelection";
 import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
 import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
@@ -4627,7 +4628,10 @@ export function RebalanceWorkflowSections({
   const {library:screenLibrary, error:screenLibraryIssue} = useScreenerLibrary(runtimeOwner);
   const {library:usScreenLibrary, error:usScreenLibraryIssue, reload:reloadUsScreeners} =
     useScreenerLibrary(runtimeOwner, "us", surface?.market !== "zerodha");
-  const [excludedExtras,setExcludedExtras] = useState<Record<WorkflowPortfolio,string[]>>({zerodha:[],indmoneyUs:[]});
+  const indiaSelection = useWorkflowRunSelection(apiService, "india", Boolean(runtimeOwner) && surface?.market !== "indmoneyUs");
+  const usSelection = useWorkflowRunSelection(apiService, "indmoney_us", Boolean(runtimeOwner) && surface?.market !== "zerodha");
+  const excludedExtras = useMemo(() => ({ zerodha: indiaSelection.excluded, indmoneyUs: usSelection.excluded }),
+    [indiaSelection.excluded, usSelection.excluded]);
   const [customStatuses,setCustomStatuses] = useState<Partial<Record<WorkflowPortfolio, {
     sequence: number; cards: Record<string, string>; screens: Record<string, string>;
   }>>>({});
@@ -4661,11 +4665,17 @@ export function RebalanceWorkflowSections({
   }, []);
   const [analysisOnlyRuns, setAnalysisOnlyRuns] = useState<Record<WorkflowPortfolio, boolean>>({ zerodha: false, indmoneyUs: false });
   const [specificMode] = useState({zerodha:true, indmoneyUs:true});
-  const [selectedStages,setSelectedStages] = useState<Record<WorkflowPortfolio,Set<WorkflowStageKey>>>(() => {
-    const initial = (portfolio:WorkflowPortfolio) => new Set(initialRunningPortfolio===portfolio && initialPersisted?.specificMode?.[portfolio]
-      ? initialPersisted.selectedStages[portfolio] : STAGE_ORDER);
-    return {zerodha:initial("zerodha"),indmoneyUs:initial("indmoneyUs")};
+  const workflowExecution = useRef({
+    zerodha: newWorkflowExecution(),
+    indmoneyUs: newWorkflowExecution(),
   });
+  const restoringUs = initialRunningPortfolio !== null && runningPortfolios.indmoneyUs && !workflowExecution.current.indmoneyUs.executing;
+  const restoredStages = restoringUs && initialPersisted?.specificMode?.indmoneyUs
+    ? initialPersisted.selectedStages.indmoneyUs : null;
+  const selectedStages = useMemo(() => ({
+    zerodha: new Set(STAGE_ORDER.filter(stage => !excludedExtras.zerodha.includes(stage))),
+    indmoneyUs: new Set(restoredStages ?? STAGE_ORDER.filter(stage => !excludedExtras.indmoneyUs.includes(stage))),
+  }), [excludedExtras, restoredStages]);
   const [selectedInputs, setSelectedInputs] = useState<
     Record<WorkflowPortfolio, Record<InputSelectionStage, Set<string>>>
   >(() => ({
@@ -4850,13 +4860,8 @@ export function RebalanceWorkflowSections({
     Partial<Record<WorkflowPortfolio, AutoRebalanceRunMetadata>>
   >(activeAutoRebalanceMetadata);
   const auditSessionsRef = useRef<Partial<Record<WorkflowPortfolio, AutoRebalanceAuditSession>>>({});
-  const workflowExecution = useRef({
-    zerodha: newWorkflowExecution(),
-    indmoneyUs: newWorkflowExecution(),
-  });
   const persistedActive = useRef({ zerodha: false, indmoneyUs: false });
   const [restoredUsCoordinatorReady, setRestoredUsCoordinatorReady] = useState(false);
-  const restoringUs = initialRunningPortfolio !== null && runningPortfolios.indmoneyUs && !workflowExecution.current.indmoneyUs.executing;
   useEffect(() => {
     if (!runtimeOwner || !restoringUs || !usHistoryReady) return;
     let disposed = false;
@@ -6547,18 +6552,6 @@ ${zerodhaExecutionMode === "direct_market"
   // Execution identity is the only restart trigger; current callbacks live in the ref above.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restoredPollingIdentity]);
-
-  const toggleStageSelection = useCallback(
-    (portfolio: WorkflowPortfolio, stage: WorkflowStageKey) => {
-      setSelectedStages((current) => {
-        const nextSet = new Set(current[portfolio]);
-        if (nextSet.has(stage)) nextSet.delete(stage);
-        else nextSet.add(stage);
-        return { ...current, [portfolio]: nextSet };
-      });
-    },
-    [],
-  );
 
   const loadInputCandidates = useCallback(
     async (portfolio: WorkflowPortfolio, stage: InputSelectionStage) => {
@@ -8444,17 +8437,16 @@ ${zerodhaExecutionMode === "direct_market"
 
     const checked = (id:string) => STAGE_ORDER.includes(id as WorkflowStageKey)
       ? selectedStages[section.portfolio].has(id as WorkflowStageKey) : !excludedExtras[section.portfolio].includes(id);
-    const toggle = (id:string) => {
-      if (STAGE_ORDER.includes(id as WorkflowStageKey)) { toggleStageSelection(section.portfolio,id as WorkflowStageKey); return; }
-      setExcludedExtras(prev=>({...prev,[section.portfolio]:checked(id)?[...prev[section.portfolio],id]:prev[section.portfolio].filter(key=>key!==id)}));
-    };
+    const preferences = isUs ? usSelection : indiaSelection;
+    const selectionDisabled = isBusy || !preferences.ready;
+    const toggle = (id:string) => preferences.select([id], !checked(id));
     const tileIds = [...STAGE_ORDER.filter(stage=>!isCard(stage) || board?.enabled.includes(stage)),"merge",
       ...(screeners?.assigned.og ?? []).filter(id=>id!=="swing").map(id=>"screen/"+id),
       ...(board?.enabled ?? []).filter(id=>!isCard(id)).map(id=>"card/"+id)];
     const runButton = (
       <Button
         type="button"
-        disabled={isBusy || !tileIds.some(checked)}
+        disabled={selectionDisabled || !tileIds.some(checked)}
         onClick={() => {
           if (isBusy) return;
           if (section.portfolio === "indmoneyUs") {
@@ -8698,7 +8690,10 @@ ${zerodhaExecutionMode === "direct_market"
           </div>
         )}
 
-        <TileRunSelection.Provider value={{checked,toggle,disabled:isBusy}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
+        {preferences.error && <p role="alert" className="my-2 text-sm text-rose-800">{preferences.error}{" "}
+          <button type="button" className="underline" onClick={preferences.retry}>Retry</button></p>}
+        {preferences.saving && <p role="status" className="my-2 text-xs text-slate-600">Saving run selections…</p>}
+        <TileRunSelection.Provider value={{checked,toggle,select:preferences.select,disabled:selectionDisabled}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
           renderScorecards={tiles => <CustomBoardTiles board={board} market={isUs ? "indmoney_us" : "india"}
             issue={isUs ? usBoardIssue : boardIssue} reload={isUs ? reloadUsBoard : reloadBoard}
             client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary}
@@ -8715,11 +8710,11 @@ ${zerodhaExecutionMode === "direct_market"
                   : states[section.portfolio][stage]
               }
               now={now}
-              selectable={specificMode[section.portfolio] && !isBusy}
+              selectable={specificMode[section.portfolio] && !selectionDisabled}
               selected={selectedStages[section.portfolio].has(stage)}
               onClick={
-                specificMode[section.portfolio] && !isBusy
-                  ? () => toggleStageSelection(section.portfolio, stage)
+                specificMode[section.portfolio] && !selectionDisabled
+                  ? () => toggle(stage)
                   : () => openStage(stage)
               }
               onInfoClick={stage !== "sync" && stage !== "actionables"

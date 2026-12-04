@@ -5,7 +5,7 @@ import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 import { useEffect, useState, type ReactNode } from "react";
 import { additionalBoardCards, boardApi, csvScorecardId, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
 import { scorecardDetailHref } from "@/lib/scorecardNavigation";
-import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
+import { isCard, scorecardApi, type CardResult } from "@/lib/independentScorecards";
 import type { apiService } from "@/services/api";
 import { StageOutput } from "./bottomFishing/StageOutput";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
@@ -84,14 +84,14 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
         ? <Grid rows={result.rows.map(r=>Object.keys(r.output??{}).length?r.output as Record<string,unknown>:{"Listing":r.listing,"Score /100":r.score,"Coverage":r.coverage})}/>
         : <p>{result.error ?? "No listings in this run."}</p>)}
     </article>;
-    return { ruleBased: bottom || d.id === csvScorecardId, tile };
+    return { id: "card/" + d.id, ruleBased: bottom || d.id === csvScorecardId, tile };
   }) : [];
   return <>
-    <WorkflowTileGroup title="AI based Scorecards">
+    <WorkflowTileGroup title="AI based Scorecards" ids={board && !issue ? [...board.enabled.filter(isCard), ...tiles.filter(tile => !tile.ruleBased).map(tile => tile.id)] : []}>
       {children}
       {tiles.filter(({ruleBased}) => !ruleBased).map(({tile}) => tile)}
     </WorkflowTileGroup>
-    <WorkflowTileGroup title="Rule Based Scorecards">
+    <WorkflowTileGroup title="Rule Based Scorecards" ids={tiles.filter(tile => tile.ruleBased).map(tile => tile.id)}>
       {tiles.filter(({ruleBased}) => ruleBased).map(({tile}) => tile)}
     </WorkflowTileGroup>
     {issue ? <p role="alert" className="mb-3 text-sm">Couldn’t load your board. <button className="underline" onClick={reload}>Retry</button></p>
