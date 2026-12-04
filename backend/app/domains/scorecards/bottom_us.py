@@ -250,10 +250,11 @@ def expected_issuer_ids(stocks):
 
 
 async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial_evidence_version=1,
-                          financial_shadow=False, previous=None):
+                          financial_shadow=False, previous=None, csv_refs=None):
     from . import market_archive, us_market
     from .bottom_work import publish_progress
     from .financials_us import BOTTOM_FINANCIAL_EVIDENCE_VERSION, bottom_facts
+    from .csv_evidence import bottom_facts as imported_bottom, merge_bottom_facts
     from app.domains.bottom_fishing.strategy import FINANCIAL_FACTORS
 
     keys = [stock["listing"] for stock in stocks]
@@ -269,6 +270,8 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
     history_keys = [*keys, BENCHMARK] if weights["strength"] and BENCHMARK not in keys else keys
     schedule, history = await us_market.histories(history_keys, cutoff, LOOKBACK + 1, owner=owner, **history_options)
     benchmark = history.get(BENCHMARK, {})
+    imported = {stock["listing"]: values for stock in stocks if csv_refs and stock.get("csv_inputs")
+                and (values := imported_bottom(stock, csv_refs, cutoff, "us", weights))}
 
     def score(key, issuer=None, *, evidence_version=financial_evidence_version, comparability_trial=False):
         facts = None
@@ -277,6 +280,8 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
                                  **({"comparability_trial": True} if comparability_trial else {}))
             if issuer.get("issue"):
                 facts["error"] = issuer["issue"]
+        if key in imported:
+            facts = merge_bottom_facts(imported[key], facts or {}, weights)
         return shared_score(key, schedule, history.get(key, {}), benchmark, facts, weights=weights)
 
     initial = []
@@ -288,7 +293,7 @@ async def evaluate_shared(stocks, cutoff, *, owner=None, weights=None, financial
             initial.append(row(key, "missing", "US daily evidence could not be evaluated",
                                reason_code="market_evidence_error", shared=True))
 
-    await publish_progress([item for item in initial if item["setup_state"] == "no_setup"])
+    await publish_progress([item for item in initial if item["setup_state"] in ("no_setup", "scored")])
 
     needs_financials = any(weights[key] > 0 for key in FINANCIAL_FACTORS)
     eligible = [r["listing"] for r in initial if needs_financials and r["setup_state"] == "missing" and r.get("points")]

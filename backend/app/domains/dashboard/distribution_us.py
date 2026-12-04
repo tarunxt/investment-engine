@@ -200,9 +200,9 @@ async def sec_directory(client, cache, today):
     return listings
 
 
-def common_equity(row):
+def common_equity(row, *, require_cap=True):
     name = row.get("name") or ""
-    return number(row.get("cap")) is not None and not re.search(
+    return (not require_cap or number(row.get("cap")) is not None) and not re.search(
         r"\b(?:ETF|ETN|warrants?|depositary shares|preferred (?:stock|shares)|senior notes|subordinated notes)\b|\b(?:units|rights)$",
         name, re.IGNORECASE,
     )

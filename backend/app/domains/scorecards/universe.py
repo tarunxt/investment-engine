@@ -143,6 +143,10 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
             references = row.setdefault("screener_runs", [])
             if reference not in references:
                 references.append(reference)
+            if "csv" in match:
+                from .csv_evidence import attach
+
+                attach(row, reference, match)
     aliases = {}
     if india:
         from .rebalance_identity import publication_aliases

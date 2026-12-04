@@ -391,10 +391,12 @@ app.include_router(recommendation_audit_router)
 from app.domains.scorecards.router import router as scorecards_router
 from app.domains.scorecards.screener_inputs import router as screener_library_router
 from app.domains.scorecards.screener_library import us_router as us_screener_router
+from app.domains.scorecards.csv_imports import router as csv_screener_router
 from app.domains.scorecards import workflow_screeners  # registers workflow execution routes
 from app.domains.bottom_fishing.bulk_screen_routes import router as bulk_screener_router
 app.include_router(bulk_screener_router)
 app.include_router(screener_library_router)
+app.include_router(csv_screener_router)
 app.include_router(us_screener_router)
 app.include_router(scorecards_router)
 from app.domains.bottom_fishing.store import router as bottom_fishing_router

@@ -15,7 +15,7 @@ export function notifyWeightRefresh(owner:number, version:number, sequence?:numb
   window.dispatchEvent(new Event(event));
   try { localStorage.setItem(event+":"+owner,JSON.stringify({version,sequence})); } catch { /* Storage may be disabled. */ }
 }
-export const sourceLabels = {listings:"Listing identity and price", positions:"Holdings and position sizes", swing:"Stage 2 Swing evidence"};
+export const sourceLabels = {listings:"Listing identity and price", positions:"Holdings and position sizes", swing:"Stage 2 Swing evidence", csv:"Stage 2 CSV parameters"};
 export type SourceKey = keyof typeof sourceLabels;
 export type Intro = {id:string; name:string; summary:string};
 export type Method = Intro & {inputs:string; prompt:string; columns:string[]};

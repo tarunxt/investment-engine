@@ -41,6 +41,8 @@ def compact_model_packet(envelope, repair=None):
         seen = {ref for refs in row["allowed"].values() for ref in refs}
         row["refs"] = {ref: _fact(source) for ref, source in sources.items() if ref in seen}
         if "cruxx" in factors:
+            if packet.get("imported_csv"):
+                row["imported_context_unverified"] = packet["imported_csv"]
             hints = dict.fromkeys(
                 str(item["thesis"])[:160] for item in packet.get("swing", ()) if item.get("thesis")
             )

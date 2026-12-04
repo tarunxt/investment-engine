@@ -3,7 +3,7 @@ from sqlalchemy import select
 
 from app.domains.jobs.models import Job
 from app.domains.runs.models import AutoRebalanceWorkflowStage as Stage, RunJob
-from .screener_library import BULK_NAME, BULK_SCREENER, read_library
+from .screener_library import BULK_NAME, BULK_SCREENER, CSV_NAME, CSV_SCREENER, read_library
 from .storage import Workflow, of_kind
 
 
@@ -17,7 +17,9 @@ def row_labels(row, jobs_run, names):
         labels.append("Bottom Fishing")
     if BULK_SCREENER in sources:
         labels.append(BULK_NAME)
-    labels.extend(names.get(key, key) for key in sorted(sources - {"swing", "bottom", BULK_SCREENER}))
+    if CSV_SCREENER in sources:
+        labels.append(CSV_NAME)
+    labels.extend(names.get(key, key) for key in sorted(sources - {"swing", "bottom", BULK_SCREENER, CSV_SCREENER}))
     return labels
 
 

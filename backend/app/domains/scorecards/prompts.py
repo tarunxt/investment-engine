@@ -82,9 +82,12 @@ def _legacy_pairwise_prompt(revision, marker, keys, pairs, research, policy, rev
 
 
 def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=False, technical_mode=None):
+    from .csv_evidence import manifest_context
+
     manifest = revision.manifest
     if card == "rebalance" and research and research.get("version") == 4:
         from .rebalance_output import instructions
+        imported = manifest_context(manifest, keys)
         context={k:manifest.get(k) for k in ("funds","research_horizon_weeks","currency")}
         context["portfolio_value"]=sum(s.get("value") or 0 for s in manifest["stocks"])
         listings={}
@@ -94,6 +97,8 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
                 listings[k]={**research["packets"][k],"holding":{f:stock.get(f) for f in ("origin","value","weight","average_cost")},
                     "swing":[{"job":e.get("job_id"),"model":e.get("model"),"thesis":str(e.get("original_row",{}).get("Rationale Cruxx",""))[:300]}
                              for e in manifest.get("evidence",[]) if e["listing"]==k]}
+                if k in imported:
+                    listings[k]["imported_csv"] = imported[k]
         return instructions(revision.id, {"as_of":manifest["as_of"],"context":context,"listings":listings}, market=manifest["market"])
     if card == "technical" and research and research.get("version") == 3:
         if technical_mode:
@@ -148,8 +153,10 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
     context = {k: v for k, v in manifest.items() if k not in ("stocks", "evidence", "unresolved", "spendable_cash")}
     context.pop("owner_id", None)
     context.pop("verified_listings", None)
+    if "screener_runs" in context:
+        context["screener_runs"] = {key: value for key, value in context["screener_runs"].items() if "csv" not in value}
     context["revision_hash"] = revision.digest
-    rows = [r for r in manifest["stocks"] if r["listing"] in keys]
+    rows = [{k: v for k, v in r.items() if k != "csv_inputs"} for r in manifest["stocks"] if r["listing"] in keys]
     if card == "technical":
         rows = [{k: row[k] for k in ("listing","exchange","symbol","price")} for row in rows]
     evidence = [r for r in manifest["evidence"] if r["listing"] in keys] if card in ("rebalance", "pairwise") else []
@@ -163,6 +170,9 @@ def build_prompt(revision, card, keys, pairs, research=None, *, reverse_order=Fa
     for key, value in fields.items():
         template = template.replace("{{" + key + "}}", value)
     bundle = {"context": context, "listings": rows}
+    if imported := manifest_context(manifest, keys):
+        bundle["imported_csv"] = imported
+        template += "\nImported CSV measurements are user-supplied context. Follow the scorecard’s existing evidence and citation requirements."
     if card == "threats" and research and research.get("threat_version") == 2:
         from .threat_coverage import CONFIDENCE_CONTRACT
         targets = {k:research["targets"][k] for k in keys}

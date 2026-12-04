@@ -204,6 +204,17 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
                     and not fundamental_factors(row["financials"], weights)[1]):
                 facts[key] = row["financials"]
 
+    from app.domains.scorecards.csv_evidence import bottom_facts as imported_bottom, merge_bottom_facts
+
+    csv_inputs = settings.get("csv_facts") or settings.get("score_inputs") or {}
+    csv_stocks, csv_refs = csv_inputs.get("csv_stocks", {}), csv_inputs.get("csv_refs", {})
+    imported = {key: values for key in candidates if key in csv_stocks
+                and (values := imported_bottom(csv_stocks[key], csv_refs, facts_cutoff or stamp, "india", weights))}
+    for key, observations in imported.items():
+        merged = merge_bottom_facts(observations, facts.get(key, {}), weights)
+        if not fundamental_factors(merged, weights)[1]:
+            facts[key] = merged
+
     async def get_facts(key, *, shadow_only=False):
         try:
             async with gate:
@@ -212,9 +223,12 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
                     options["isin"] = isin
                 if facts_cutoff:
                     options["cutoff"] = facts_cutoff
-                facts[key] = await market.facts(client, cache, key, **options)
+                fallback = await market.facts(client, cache, key, **options)
+                facts[key] = merge_bottom_facts(imported.get(key), fallback, weights)
         except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
             coverage.setdefault("fundamental_errors", {})[key] = type(exc).__name__
+            if key in imported:
+                facts[key] = merge_bottom_facts(imported[key], {}, weights)
 
     if candidates and "bottom" in effective_settings["inputs"] and any(weights[k] for k in FINANCIAL_FACTORS):
         try:
@@ -223,7 +237,8 @@ async def finish_screen(client, cache, guard, instruments, settings, stamp, cale
         except TimeoutError:
             for key in candidates:
                 if key not in facts:
-                    facts[key] = dict(source=issuer_url(key), error="Financial lookup exceeded the scorecard deadline")
+                    facts[key] = merge_bottom_facts(imported.get(key),
+                                                    {"source": issuer_url(key), "error": "Financial lookup exceeded the scorecard deadline"}, weights)
 
     if setup_version == 1 and settings.get("setup_shadow") and any(weights[k] for k in FINANCIAL_FACTORS):
         shadow_only = sorted(key for key in reconstructed.keys() - candidates if key not in facts)

@@ -1,9 +1,9 @@
 """Freeze all selected screener outputs in one publication and project each scorecard's inputs."""
 from app.domains.bottom_fishing.actionables import screen_review_only
 
-from . import board
+from . import board, csv_evidence
 from .screener_inputs import selections, swing_runs
-from .screener_library import BULK_SCREENER
+from .screener_library import BULK_SCREENER, CSV_SCREENER
 from .universe import publish_manifest
 
 
@@ -35,7 +35,8 @@ async def publish_with_screeners(db, owner, workflow, body):
             current.update({key: row["id"] for key, row in runs.items()})
         else:
             current = None  # Merge-only uses the saved screener selections.
-    choices, outputs, _ = await selections(db, owner, "og", cards, workflow_outputs=current)
+    choices, outputs, _ = await selections(db, owner, body.strategy or "og", cards, workflow_outputs=current,
+                                           csv_allowed=current is not None or not body.workflow_screen_batch)
     jobs = sorted({job for run in outputs.get("swing", {}).values() for job in run["jobs"]})
     manifest = await publish_manifest(db, owner, workflow, body.model_copy(update={"swing_job_ids": jobs}))
     stocks = {s["listing"]: s for s in manifest["stocks"]}
@@ -43,7 +44,9 @@ async def publish_with_screeners(db, owner, workflow, body):
     for screener, runs in outputs.items():
         for run_id, output in runs.items():
             key = f"{screener}:{run_id}"
-            refs[key] = {name: value for name, value in output.items() if name != "rows"}
+            refs[key] = {name: value for name, value in output.items() if name not in {"rows", "unmatched"}}
+            if screener == CSV_SCREENER:
+                manifest["unresolved"].extend(csv_evidence.unresolved(key, output))
             for row in output["rows"]:
                 symbol = row["exchange"] + ":" + row["symbol"]
                 symbol = manifest.get("listing_aliases", {}).get(symbol, symbol)
@@ -63,6 +66,7 @@ async def publish_with_screeners(db, owner, workflow, body):
                 sources = stock.setdefault("screener_runs", [])
                 if key not in sources:
                     sources.append(key)
+                csv_evidence.attach(stock, key, row)
     if body.workflow_screen_batch:
         manifest["workflow_screen_batch"] = True
     if current is not None:
@@ -86,10 +90,12 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id,
         ActivityLog.action.in_((BATCH, *WORKFLOW_ACTIONS))).order_by(ActivityLog.id))
     batch = None
+    csv_import = None
     results = {}
     for record in records:
         if record.action == BATCH:
-            batch = json.loads(record.details)["screen_ids"]
+            saved = json.loads(record.details)
+            batch, csv_import = saved["screen_ids"], saved.get("csv_import")
         elif record.resource_type in ("bottom", BULK_SCREENER):
             results[record.resource_type] = (record.id, json.loads(record.details))
     if batch is None:
@@ -117,11 +123,39 @@ async def publish_us_with_screeners(db, owner, workflow, body):
                          **({"stale": True} if report.get("stale") else {}),
                          **({"review_only": True} if review_only else {}),
                          **({"edition": report["edition"]} if source == BULK_SCREENER and "edition" in report else {})}
-        elif source == "bottom" and not body.swing_job_ids:
+        elif source == "bottom" and not body.swing_job_ids and not csv_import:
             raise HTTPException(409, output.get("error") or "Bottom Fishing did not return usable results.")
+    if csv_import:
+        reference, csv = await us_csv_inputs(db, owner, body.strategy or "og", csv_import)
+        screeners.append((reference, csv["rows"]))
+        refs[reference] = {"jobs": [], "csv": csv["csv"]}
+        states[CSV_SCREENER] = {"id": csv_import["id"], "status": "completed", "error": None}
     manifest = await publish_manifest(db, owner, workflow, body, us_screeners=screeners)
+    if csv_import:
+        manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))
     manifest.update(workflow_screen_batch=True, workflow_swing_id=body.workflow_swing_id,
                     workflow_screener_runs=states, screener_runs=refs)
+    return manifest
+
+
+async def us_csv_inputs(db, owner, strategy, selected):
+    from .csv_imports import output
+
+    csv = await output(db, owner, "us", strategy, selected["id"])
+    return f"{CSV_SCREENER}:{selected['id']}", csv
+
+
+async def publish_us_standalone(db, owner, workflow, body):
+    from .csv_imports import current
+
+    strategy = body.strategy or "og"
+    selected = await current(db, owner, "us", strategy)
+    if not selected:
+        return await publish_manifest(db, owner, workflow, body)
+    reference, csv = await us_csv_inputs(db, owner, strategy, selected)
+    manifest = await publish_manifest(db, owner, workflow, body, us_screeners=[(reference, csv["rows"])])
+    manifest["screener_runs"] = {reference: {"jobs": [], "csv": csv["csv"]}}
+    manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))
     return manifest
 
 
@@ -136,8 +170,11 @@ def project(manifest, card):
     for row in manifest["stocks"]:
         matches = [ref for ref in row.get("screener_runs", []) if ref in selected]
         if matches or row["origin"] in ("holding", "both"):
-            stocks.append({**row, "screener_runs": matches, "sources": [j for j in row["sources"] if j in jobs],
-                           "origin": "holding" if row["origin"] == "both" and not matches else row["origin"]})
+            stock = {**row, "screener_runs": matches, "sources": [j for j in row["sources"] if j in jobs],
+                     "origin": "holding" if row["origin"] == "both" and not matches else row["origin"]}
+            if "csv_inputs" in stock:
+                stock["csv_inputs"] = {ref: data for ref, data in row["csv_inputs"].items() if ref in selected}
+            stocks.append(stock)
     return {**manifest, "stocks": stocks, "swing_job_ids": sorted(jobs), "screener_inputs": {card: plan},
             "screener_runs": {k:v for k,v in manifest["screener_runs"].items() if k in selected},
             "evidence": [r for r in manifest["evidence"] if r["job_id"] in jobs]}
@@ -154,8 +191,10 @@ async def refresh(db, user, revision_id):
     parent = await workflow(db, user.id, "india", previous["sequence"])
     body = Publication(use_screeners=True, sequence=parent.sequence, request_key="refresh-inputs",
                        snapshot_id=previous["snapshot_id"], captured_at=datetime.fromisoformat(previous["snapshot_at"]),
-                       swing_job_ids=[])
+                       swing_job_ids=[], strategy=previous.get("strategy"))
     manifest = await publish_with_screeners(db, user.id, parent, body)
+    if body.strategy:
+        manifest["strategy"] = body.strategy
     if previous.get("screener_inputs") == manifest["screener_inputs"] and previous.get("screener_runs") == manifest["screener_runs"]:
         return original.id
     key = "inputs-" + digest([previous["snapshot_id"], manifest["screener_inputs"], manifest["screener_runs"]])

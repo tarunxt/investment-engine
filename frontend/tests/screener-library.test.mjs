@@ -12,10 +12,11 @@ const mocks = {
   "@/services/api": `const key="custom-"+"a".repeat(32);
     const bulkCard={id:"bottom-bulk",name:"Bottom Fishing Screener 2",summary:"Verified bulk closing data"};
     const upstoxCard={id:"bottom-upstox",name:"Bottom Fishing (Upstox)",summary:"Upstox data"};
-    const initial={version:0, fields:["Current price"], assigned:{og:["swing"],bfs:["bottom"]},
-      screeners:[{id:"swing",name:"Swing Scan",summary:"Research"},{id:"bottom",name:"Bottom Fishing Screen",summary:"Query"},bulkCard,upstoxCard]};
-    const initialUs={version:0, fields:[], assigned:{og:["swing"],bfs:[]},
-      screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"},bulkCard]};
+    const csvCard={id:"csv",name:"CSV Screener",summary:"Import externally screened equities"};
+    const initial={version:0, fields:["Current price"], assigned:{og:["swing","csv"],bfs:["bottom","csv"]},
+      screeners:[{id:"swing",name:"Swing Scan",summary:"Research"},{id:"bottom",name:"Bottom Fishing Screen",summary:"Query"},bulkCard,upstoxCard,csvCard]};
+    const initialUs={version:0, fields:[], assigned:{og:["swing","csv"],bfs:["csv"]},
+      screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"},bulkCard,csvCard]};
     const market=path=>path.includes("/indmoney_us/")?"us":"india";
     const read=path=>JSON.parse(sessionStorage[market(path)+"board"]||JSON.stringify(market(path)==="us"?initialUs:initial));
     function bulkResult(path) {
@@ -54,7 +55,41 @@ const mocks = {
         automatic:!(id in prefs),selected:prefs[id]??[15],latest:[15],pinned_older:[],
         runs:[15,14,13,12,11].map(n=>({id:n,at:"2026-11-26T10:00:00Z",status:"completed",count:2}))}))};
     }
-    export const apiService={get:async path=>path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"privateBulk"]?
+    const csvKey=path=>market(path)+"-csv-"+path.split("/csv-screeners/")[1].split(/[/?]/)[0];
+    function csvState(path) {
+      const country=market(path);
+      return JSON.parse(sessionStorage[csvKey(path)] || JSON.stringify({version:0,active:null,output:null,fields:["symbol","market_cap"],
+        market:country==="us"?{currency:"USD",timezone:"America/New_York",sources:["Finviz"],benchmarks:["S&P 500"]}:
+          {currency:"INR",timezone:"Asia/Kolkata",sources:["Screener.in"],benchmarks:["Nifty 50"]}}));
+    }
+    function csvRead(path) {
+      const state=csvState(path);
+      if (path.includes("/history")) return {items:state.saved?[{id:1,...state.saved}]:[],next_before:null};
+      if (!path.includes("/analyses/")) return state;
+      const security=market(path)==="us"?{exchange:"NASDAQ",symbol:"AAPL"}:{exchange:"NSE",symbol:"HAL"};
+      return {summary:state.active,columns:[{index:0,name:"Ticker",field:"symbol",kind:"identity",unit:"auto"},
+        {index:1,name:"Custom Cap",field:state.mapped?"market_cap":"parameter",kind:"parameter",unit:"auto"}],mapping:{columns:{}},
+        warnings:[],offset:0,total:1,rows:[{line:2,status:"valid",security,raw:[security.symbol,"25"],
+          imported:{values:[25],units:[state.market.currency],as_of:null}}]};
+    }
+    function csvWrite(path,body) {
+      const state=csvState(path);
+      if (body.version!==state.version) throw Error("Stale CSV state");
+      if (path.endsWith("/upload")) {
+        if (!atob(body.content).startsWith("Ticker,Custom Cap")) throw Error("Unexpected file content");
+        state.saved=state.active={id:1,upload_id:1,filename:body.filename,source:state.market.sources[0],uploaded_at:"2026-12-03T21:00:00Z",
+          records:1,valid:1,duplicate:0,unmatched:0,parameters:1};
+        state.output=null;
+      }
+      if (path.endsWith("/mapping")) { state.mapped=body.mapping.columns[1].field==="market_cap"; state.active.id=2; }
+      if (path.endsWith("/run")) state.output=state.active;
+      if (path.endsWith("/clear")) state.active=state.output=null;
+      if (path.endsWith("/reuse")) state.active=state.saved;
+      state.version++;
+      sessionStorage[csvKey(path)]=JSON.stringify(state);
+      return state;
+    }
+    export const apiService={get:async path=>path.includes("/csv-screeners/")?csvRead(path):path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"privateBulk"]?
       (sessionStorage[market(path)+"privateRun"]?[{id:71,status:"completed",total:1,unknown:0,private:true}]:[]):sessionStorage[market(path)+"bulkRun"]?
       [{id:61,status:"completed",total:1,unknown:0,market_as_of:"2026-12-02T21:00:00Z"}]:[]}:
       path.includes("/bottom-bulk/result")?bulkResult(path):path.includes("/bottom/history")?{items:[
@@ -62,6 +97,7 @@ const mocks = {
       {id:110,sequence:null,finished_at:"2026-11-29T21:30:00Z",status:"partial",total:1,unknown:1}]}:
       path.includes("/workflow/") ? (window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}) : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
+        if(path.includes("/csv-screeners/")) return csvWrite(path,body);
         if(path.includes("/inputs/")) {sessionStorage.setItem(path,JSON.stringify(body.selected));return inputs(path);}
         if(path.includes("/bottom-bulk/run")) {
           if (sessionStorage[market(path)+"privateBulk"]) {
@@ -74,7 +110,9 @@ const mocks = {
         if(path.endsWith("/run")) {sessionStorage[market(path)+"result"]=JSON.stringify(market(path)==="us"?usReport:{status:"partial",report:{total:1,unknown:2,universe_size:10,rows:[{symbol:"ONE",exchange:"NSE",name:"One Company"}]}});return {status:"queued"};}
         const board=read(path);if(body.version!==board.version)throw Error("stale update");
         if(body.definition)board.screeners.push({id:key,...body.definition});
-        board.assigned[body.strategy].push(body.existing||key);board.version++;sessionStorage[market(path)+"board"]=JSON.stringify(board);return board;
+        if (path.endsWith("/remove-csv")) board.assigned[body.strategy]=board.assigned[body.strategy].filter(id=>id!=="csv");
+        else board.assigned[body.strategy].push(body.existing||key);
+        board.version++;sessionStorage[market(path)+"board"]=JSON.stringify(board);return board;
       }, put:async(path,body)=>{
         if(!path.includes("/bottom-bulk/watchlist")||!sessionStorage[market(path)+"privateBulk"])throw Error("Unavailable watchlist");
         sessionStorage[market(path)+"privateSymbols"]=JSON.stringify(body.symbols);
@@ -330,4 +368,34 @@ try {
   console.log("PASS IndMoney US assignment, standalone run, and saved workflow results.");
   console.log("PASS independent per-card choices across five screener runs and reload.");
   console.log("PASS both board entry points, built-ins, cross-assignment, custom creation, results and reload.");
+  const csvBoard = await browser.newPage();
+  for (const { market, strategy, ticker } of [
+    {market:"zerodha",strategy:"og",ticker:"HAL"}, {market:"indmoney-us",strategy:"bfs",ticker:"AAPL"},
+  ]) {
+    const root = origin + "/console/" + market + "/screener-library";
+    await csvBoard.goto(root + "?strategy=" + strategy);
+    await csvBoard.getByRole("link",{name:"CSV Screener",exact:true}).click();
+    await csvBoard.getByText("No CSV uploaded.").waitFor();
+    const picker = csvBoard.waitForEvent("filechooser");
+    await csvBoard.getByRole("button",{name:"Upload CSV",exact:true}).click();
+    await (await picker).setFiles({name:market+".csv",mimeType:"text/csv",buffer:Buffer.from("Ticker,Custom Cap\n"+ticker+",25\n")});
+    await csvBoard.getByRole("link",{name:"View Column Mapping"}).click();
+    await csvBoard.getByRole("group",{name:"Custom Cap"}).getByLabel("Field").selectOption("market_cap");
+    await csvBoard.getByRole("button",{name:"Apply column mapping"}).click();
+    await csvBoard.getByText("Column mapping applied.").waitFor();
+    await csvBoard.getByRole("button",{name:"Run Screener",exact:true}).click();
+    await csvBoard.getByRole("link",{name:"View Screener Output"}).click();
+    await csvBoard.getByRole("cell",{name:new RegExp(":"+ticker+"$")}).waitFor();
+    await csvBoard.reload();
+    await csvBoard.getByRole("cell",{name:new RegExp(":"+ticker+"$")}).waitFor();
+    await csvBoard.getByRole("button",{name:"Clear Imported Data"}).click();
+    await csvBoard.getByText("No CSV uploaded.").waitFor();
+    await csvBoard.getByRole("link",{name:"Upload History"}).click();
+    await csvBoard.getByRole("button",{name:"Reuse import"}).click();
+    await csvBoard.getByRole("button",{name:"Replace CSV"}).waitFor();
+    await csvBoard.getByRole("button",{name:"Remove Screener"}).click();
+    await csvBoard.getByRole("button",{name:"Add Screener",exact:true}).click();
+    await csvBoard.getByRole("button",{name:"Replace CSV"}).waitFor();
+  }
+  console.log("PASS CSV catalogue membership, file upload, mapping, output, reload, history, clear and re-add for India OG and US BFS.");
 } finally { await browser?.close(); server.close(); }

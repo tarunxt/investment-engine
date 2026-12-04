@@ -8,12 +8,13 @@ import {ClosingProgress} from "@/components/scorecards/bottomFishing/ClosingProg
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerId, nativeScreeners, screenerHref, screenerApi, upstoxScreenerId, upstoxScreenerRoute, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerId, csvScreenerId, nativeScreeners, screenerHref, screenerApi, upstoxScreenerId, upstoxScreenerRoute, type Library, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
 import { BulkScreenerTile } from "./BulkScreenerTile";
+import { CsvScreenerTile } from "./CsvScreenerTile";
 
 type LaneProps = {
   strategy: Strategy;
@@ -33,9 +34,22 @@ function screenInfo(status: string): StageInfo {
 
 function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState, market }: LaneProps & { owner: WorkflowOwner; market: "india" | "us" }) {
   const selection = useContext(TileRunSelection);
-  const { library, client, error, reload } = useScreenerLibrary(owner, market);
+  const { library, setLibrary, client, error, reload } = useScreenerLibrary(owner, market);
   const [outputs, setOutputs] = useState<WorkflowScreens>({});
   const [readFailed, setReadFailed] = useState(false);
+  const [removeError, setRemoveError] = useState("");
+  async function removeCsv() {
+    if (!library) return;
+    setRemoveError("");
+    try {
+      const updated = await client.post<Library>(screenerApi(market) + "/assignment/remove-csv", { strategy, version: library.version });
+      setLibrary(updated);
+      window.dispatchEvent(new Event("screener-library-changed"));
+    } catch (reason) {
+      setRemoveError(String(reason));
+      reload();
+    }
+  }
   useEffect(() => {
     if (waitingState || strategy !== "og" || !sequence || !library?.assigned.og.some(id => id !== "swing")) return;
     let active = true;
@@ -60,10 +74,13 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     return () => { active = false; clearTimeout(timer); };
   }, [client, library, market, sequence, strategy, workflowActive, waitingState]);
   if (error) return <p role="alert" className="my-2 text-xs text-rose-800">Couldn’t load added screeners. <button className="underline" onClick={reload}>Retry</button></p>;
-  return <>{library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy] && id !== bulkScreenerId).map(id => {
+  return <>{removeError && <p role="alert" className="text-sm text-rose-800">{removeError}</p>}
+    {library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy] && id !== bulkScreenerId).map(id => {
     const card = library.screeners.find(item => item.id === id);
     if (!card) return null;
     const output = outputs[id];
+    if (id === csvScreenerId) return <CsvScreenerTile key={id} scope={{ market, strategy }} client={client}
+      workflowRecord={output?.id} onRemove={() => void removeCsv()}/>;
     const skipped = workflowActive && selection && !selection.checked("screen/"+id);
     const info = skipped ? {state:"idle" as const} : extraStatus?.[id] ? screenInfo(extraStatus[id]) : waitingState ? { state: waitingState } : output ? { ...screenInfo(output.status), error:output.error }
       : workflowActive ? { state: "queued" as const } : null;
@@ -123,7 +140,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
 export function ScreenerLane({ strategy, extraStatus, sequence, active, waitingState, market="india", groupLabel }: LaneProps & {market?: "india" | "us"; groupLabel?: string}) {
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
   const anchor = useRef<HTMLDivElement>(null);
-  const id = (market === "us" ? "us" : strategy) + "-screeners";
+  const id = (market === "us" ? strategy === "og" ? "us" : "us-bfs" : strategy) + "-screeners";
   useEffect(() => {
     if (window.location.hash === "#" + id) anchor.current?.closest("section")?.scrollIntoView({block:"center"});
   }, [id]);

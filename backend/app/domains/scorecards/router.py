@@ -410,6 +410,9 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
     elif portfolio == "indmoney_us" and body.workflow_screen_batch:
         from .screener_manifest import publish_us_with_screeners
         m = await publish_us_with_screeners(db, user.id, w, body)
+    elif portfolio == "indmoney_us" and body.use_screeners:
+        from .screener_manifest import publish_us_standalone
+        m = await publish_us_standalone(db, user.id, w, body)
     else:
         m = await publish_manifest(db, user.id, w, body)
         if portfolio == "india":

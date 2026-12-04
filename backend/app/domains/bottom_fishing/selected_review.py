@@ -81,7 +81,7 @@ async def run_selected(sessions, owner, job, settings, portfolio, now, begin, sa
                     if screen["market_as_of"] != market_at:
                         raise ValueError("The saved screen is from an earlier market candle. Include the screen tile to refresh it.")
                     guard = ManualReviewQuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-review", [])
-                    if "levels" in screen:
+                    if "levels" in screen and not (settings.get("score_inputs") or {}).get("csv_stocks"):
                         levels, coverage = screen["levels"], screen["coverage"]
                         series, facts = await collect_evidence(client,cache,guard,stamp,levels,previous,coverage)
                         levels = score_inputs.apply_candidates(settings,set(levels),levels)

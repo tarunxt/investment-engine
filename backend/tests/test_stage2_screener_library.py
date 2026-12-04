@@ -1,6 +1,8 @@
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -14,6 +16,7 @@ from test_auto_rebalance_audit_durability import audit_db, anyio_backend
 OWNER = SimpleNamespace(id=7, username="owner")
 OTHER = SimpleNamespace(id=8, username="other")
 DEFINITION = dict(name="Value candidates", summary="Test positive prices.", query="Current price > 0")
+CSV_FIXTURES = Path(__file__).parent / "fixtures" / "csv_screeners"
 
 
 @pytest.mark.anyio
@@ -47,7 +50,7 @@ async def test_bottom_resumes_verified_same_account_query_across_manual_and_ogs(
 async def test_two_boards_share_definitions_but_keep_assignments_and_owners_separate(audit_db):
     async with audit_db.sessions() as db:
         initial = await library.library(db, OWNER)
-        assert initial["assigned"] == {"og": ["swing", "bottom"], "bfs": ["bottom"]}
+        assert initial["assigned"] == {"og": ["swing", "bottom", "csv"], "bfs": ["bottom", "csv"]}
         created = await library.add(library.AddScreener(strategy="bfs", version=0, definition=DEFINITION), db, OWNER)
         key = created["assigned"]["bfs"][-1]
         assert created["assigned"]["og"] == initial["assigned"]["og"]
@@ -253,7 +256,7 @@ async def test_assigned_screeners_launch_together_and_replay_the_same_batch(audi
         board = await library.add(library.AddScreener(strategy="og", version=0, existing="bottom"), db, OWNER)
         board = await library.add(library.AddScreener(strategy="og", version=board["version"], definition=DEFINITION), db, OWNER)
         batch = await workflow_screeners.start_runs(42, request, db, OWNER)
-        assert set(batch) == set(board["assigned"]["og"]) - {"swing"}
+        assert set(batch) == set(board["assigned"]["og"]) - {"swing", "csv"}
         assert all(row["status"] == "queued" for row in batch.values())
         assert await workflow_screeners.start_runs(42, request, db, OWNER) == batch
         with pytest.raises(HTTPException, match="Unknown OGS workflow"):
@@ -275,6 +278,195 @@ async def test_workflow_freezes_only_checked_screeners(audit_db):
         with pytest.raises(HTTPException, match="different screener selection"):
             await workflow.start_runs(42,request,db,OWNER,workflow.ScreenSelection(screen_ids=["bottom"]))
     assert await runs.claim(audit_db.sessions) is None
+
+
+def csv_directory(market):
+    from app.domains.scorecards.csv_import_identity import india_rows, us_rows
+
+    if market == "india":
+        return india_rows({
+            "NSE:RELIANCE": {"isin": "INE002A01018", "name": "Reliance Industries Limited", "series": "EQ"},
+            "BSE:RELIANCE": {"isin": "INE002A01018", "name": "Reliance Industries", "exchange_token": "500325"},
+            "NSE:HAL": {"isin": "INE066F01020", "name": "Hindustan Aeronautics Limited", "series": "EQ"},
+            "BSE:HAL": {"isin": "INE066F01020", "name": "Hindustan Aeronautics", "exchange_token": "541154"},
+        })
+    names = {"AAPL": "Apple Inc. Common Stock", "GOOG": "Alphabet Inc. Class C", "GOOGL": "Alphabet Inc. Class A"}
+    return us_rows({key: [{"symbol": key, "name": value, "venue": "NASDAQ", "cap": 500, "as_of": "2026-12-03"}]
+                    for key, value in names.items()}, {f"NASDAQ:{key}": 320193 if key == "AAPL" else 1652044 for key in names},
+                   datetime(2026, 12, 4).date())
+
+
+def csv_upload(name, body=None, version=0):
+    from app.domains.scorecards.csv_imports import Upload
+
+    content = body.encode() if body is not None else (CSV_FIXTURES / name).read_bytes()
+    return Upload(filename=name, content=base64.b64encode(content).decode(), version=version)
+
+
+@pytest.mark.anyio
+async def test_csv_defaults_upgrade_saved_libraries_and_persist_remove_and_readd(audit_db):
+    from app.domains.bottom_fishing import store
+
+    async with audit_db.sessions() as db:
+        store.append(db, OWNER.id, library.ACTION, {"assigned": {"og": ["swing"], "bfs": [], "future": []}, "custom": []})
+        await db.commit()
+        india = await library.library(db, OWNER)
+        us = await library.us_library(db, OWNER)
+        assert india["assigned"]["future"] == ["csv"]
+        assert all("csv" in data["assigned"][strategy] for data in (india, us) for strategy in ("og", "bfs"))
+        for data in (india, us):
+            assert any(card["name"] == "CSV Screener" for card in data["screeners"])
+        removed = await library.remove_us_csv(library.RemoveCsv(strategy="bfs", version=us["version"]), db, OWNER)
+        assert removed["assigned"]["bfs"] == [] and "csv" in removed["assigned"]["og"]
+        assert (await library.us_library(db, OTHER))["assigned"]["bfs"] == ["csv"]
+    async with audit_db.sessions() as db:
+        assert (await library.us_library(db, OWNER))["assigned"]["bfs"] == []
+        restored = await library.add_us(library.AddUsScreener(strategy="bfs", version=removed["version"], existing="csv"), db, OWNER)
+        assert restored["assigned"]["bfs"] == ["csv"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("portfolio", "name", "expected", "cap"), [
+    ("india", "screener-in-fixture.csv", {"RELIANCE", "HAL"}, 1_200_005_000_000),
+    ("indmoney_us", "finviz-fixture.csv", {"AAPL", "GOOG", "GOOGL"}, 3_250_000_000_000),
+])
+async def test_csv_formats_preserve_rejected_rows_and_all_stock_parameters(audit_db, monkeypatch, portfolio, name, expected, cap):
+    from app.domains.scorecards import csv_imports
+
+    market = csv_imports.market_for(portfolio)
+    monkeypatch.setattr(csv_imports, "directory_for", AsyncMock(return_value=(csv_directory(market), [])))
+    async with audit_db.sessions() as db:
+        initial = await csv_imports.read(portfolio, "og", db, OWNER)
+        assert initial["active"] is None and initial["output"] is None
+        uploaded = await csv_imports.upload(portfolio, "og", csv_upload(name), db, OWNER)
+        summary = uploaded["active"]
+        assert (summary["valid"], summary["duplicate"], summary["unmatched"]) == (len(expected), 1, 1)
+        assert set(summary) >= {"filename", "uploaded_at", "source", "parameters"}
+        analytical = await csv_imports.details(portfolio, "og", summary["id"], offset=0, view="preview", db=db, user=OWNER)
+        assert any(row["status"] == "unmatched" and row["reason"] for row in analytical["rows"])
+        assert any(row["status"] == "duplicate" and row["raw"] for row in analytical["rows"])
+        fields = [col["field"] for col in analytical["columns"] if col["kind"] == "parameter"]
+        assert analytical["rows"][0]["imported"]["values"][fields.index("market_cap")] == cap
+        assert analytical["rows"][0]["imported"]["units"][fields.index("market_cap")] == ("INR" if market == "india" else "USD")
+        if market == "india":
+            assert "Above range, watch" in analytical["rows"][0]["raw"]
+        assert not (await csv_imports.read(portfolio, "bfs", db, OWNER))["active"]
+        assert not (await csv_imports.read(portfolio, "og", db, OTHER))["active"]
+        with pytest.raises(HTTPException, match="unavailable"):
+            await csv_imports.output(db, OTHER.id, market, "og", summary["id"])
+        with pytest.raises(HTTPException, match="unavailable"):
+            await csv_imports.output(db, OWNER.id, market, "bfs", summary["id"])
+        with pytest.raises(HTTPException, match="unavailable"):
+            await csv_imports.output(db, OWNER.id, "us" if market == "india" else "india", "og", summary["id"])
+        published = await csv_imports.run(portfolio, "og", csv_imports.Change(version=uploaded["version"]), db, OWNER)
+        assert published["output"]["id"] == summary["id"]
+    async with audit_db.sessions() as db:
+        assert await csv_imports.read(portfolio, "og", db, OWNER) == published
+        rows = (await csv_imports.output(db, OWNER.id, market, "og", summary["id"]))["rows"]
+        assert {row["symbol"] for row in rows} == expected
+        if market == "us":
+            assert len({row["identity"]["security_id"] for row in rows}) == len(expected)
+        cleared = await csv_imports.clear(portfolio, "og", csv_imports.Change(version=published["version"]), db, OWNER)
+        assert cleared["active"] is None and cleared["output"] is None
+        saved = await csv_imports.history(portfolio, "og", before=None, db=db, user=OWNER)
+        assert saved["items"][0]["id"] == summary["upload_id"]
+        restored = await csv_imports.reuse(portfolio, "og", csv_imports.Reuse(version=cleared["version"], upload_id=summary["upload_id"]), db, OWNER)
+        assert restored["active"]["filename"] == name
+
+
+@pytest.mark.anyio
+async def test_csv_remap_keeps_more_than_twenty_parameters_and_does_not_replace_on_error(audit_db, monkeypatch):
+    from app.domains.scorecards import csv_imports
+    from app.domains.scorecards.csv_import_format import ColumnMapping, Mapping
+
+    monkeypatch.setattr(csv_imports, "directory_for", AsyncMock(return_value=(csv_directory("india"), [])))
+    header = ["Security ID from export", "Capitalisation (Cr)", *(f"Custom {i}" for i in range(25))]
+    values = ["RELIANCE", "125.7", *(str(value) for value in range(25))]
+    data = ";".join(header) + "\n" + ";".join(values) + "\n"
+    async with audit_db.sessions() as db:
+        uploaded = await csv_imports.upload("india", "bfs", csv_upload("custom.csv", data), db, OWNER)
+        assert uploaded["active"]["unmatched"] == 1
+        with pytest.raises(HTTPException, match="quoting"):
+            await csv_imports.upload("india", "bfs", csv_upload("broken.csv", 'Ticker,Value\nHAL,"unclosed', uploaded["version"]), db, OWNER)
+        assert (await csv_imports.read("india", "bfs", db, OWNER))["active"] == uploaded["active"]
+        mapping = Mapping(columns={0: ColumnMapping(field="symbol"), 1: ColumnMapping(field="market_cap", unit="crore")})
+        remapped = await csv_imports.remap("india", "bfs", csv_imports.Remap(version=uploaded["version"], mapping=mapping), db, OWNER)
+        assert (remapped["active"]["valid"], remapped["active"]["parameters"]) == (1, 26)
+        with pytest.raises(HTTPException, match="changed"):
+            await csv_imports.clear("india", "bfs", csv_imports.Change(version=uploaded["version"]), db, OWNER)
+        frozen = await csv_imports.output(db, OWNER.id, "india", "bfs", remapped["active"]["id"])
+        assert frozen["rows"][0]["csv"]["values"] == [1_257_000_000, *range(25)]
+        await csv_imports.run("india", "bfs", csv_imports.Change(version=remapped["version"]), db, OWNER)
+        from app.domains.bottom_fishing import score_inputs, store
+        plan = await score_inputs.plan(db, OWNER.id, store.Settings().model_dump())
+        assert plan["sources"] == {"NSE:RELIANCE": ["csv"]}
+        assert plan["csv_stocks"]["NSE:RELIANCE"]["csv_inputs"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_csv_run_pins_input_before_replacement_and_exposes_it_to_scorecards(audit_db, monkeypatch, portfolio):
+    from datetime import timezone
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.domains.runs.models import AutoRebalanceWorkflow
+    from app.domains.scorecards import csv_imports, screener_manifest, router, workflow_screeners
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    india = portfolio == "india"
+    market = csv_imports.market_for(portfolio)
+    monkeypatch.setattr(csv_imports, "directory_for", AsyncMock(return_value=(csv_directory(market), [])))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    snapshot_type = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(snapshot_type.__table__.create)
+    async with audit_db.sessions() as db:
+        if not india:
+            db.add(AutoRebalanceWorkflow(id=7031, user_id=OWNER.id, portfolio=portfolio, sequence=42, label="US #42"))
+        stamp = datetime(2026, 12, 3, 23, tzinfo=timezone.utc)
+        db.add(snap := snapshot_type(user_id=OWNER.id, captured_at=stamp, snapshot_date=stamp.date(), holdings_count=0,
+                                    holdings=[], **({"raw_text": "fixture"} if not india else {})))
+        await db.commit()
+        snapshot_id = snap.id
+        filename = "screener-in-fixture.csv" if india else "finviz-fixture.csv"
+        intake = await csv_imports.upload(portfolio, "og", csv_upload(filename), db, OWNER)
+        selected = workflow_screeners.ScreenSelection(screen_ids=["csv"])
+        response = await workflow_screeners.start_workflow_runs(42, request, db, OWNER, selected, portfolio)
+        assert response["csv"]["status"] == "partial" and response["csv"]["id"] == intake["active"]["id"]
+        await csv_imports.clear(portfolio, "og", csv_imports.Change(version=intake["version"]), db, OWNER)
+        assert await workflow_screeners.start_workflow_runs(42, request, db, OWNER, selected, portfolio) == response
+        body = router.Publication(sequence=42, request_key="csv-publication", captured_at=stamp, snapshot_id=snapshot_id,
+                                  swing_job_ids=[], use_screeners=True, strategy="og", workflow_screen_batch=True)
+        workflow = await router.workflow(db, OWNER.id, portfolio, 42)
+        manifest = await (screener_manifest.publish_with_screeners if india else screener_manifest.publish_us_with_screeners)(db, OWNER.id, workflow, body)
+        refs = set(manifest["screener_runs"])
+        assert refs == {f"csv:{intake['active']['id']}"}
+        view = screener_manifest.project(manifest, "technical")
+        assert len(view["stocks"]) == intake["active"]["valid"]
+        assert all(set(row["csv_inputs"]) == refs for row in view["stocks"])
+        assert all(row["screener_runs"] == list(refs) for row in view["stocks"])
+        assert len(view["unresolved"]) == 1
+
+
+def test_csv_financial_reuse_requires_exact_units_dates_basis_and_periods():
+    from app.domains.scorecards import csv_evidence, csv_imports
+    from app.domains.scorecards.csv_import_format import Mapping, read_csv
+
+    cutoff = datetime.fromisoformat("2026-12-04T15:30:00+05:30")
+    parsed = read_csv(b"Ticker,Data Date,Fiscal Year End,Reporting Basis,Annual ROCE,Market Cap Rs Cr\n"
+                      b"RELIANCE,2026-12-03,2026-03-31,Consolidated,14.2%,120000\n")
+    analysis = csv_imports.analyze(parsed, csv_directory("india"), [], "india", Mapping(), "Screener.in", cutoff)
+    columns = [col for col in analysis["columns"] if col["kind"] == "parameter"]
+    row = {"listing": "NSE:RELIANCE", "csv_inputs": {"csv:1": analysis["rows"][0]["imported"]}}
+    refs = {"csv:1": {"csv": {"columns": columns, "uploaded_at": cutoff.isoformat(), "source": "Screener.in"}}}
+    weights = {"roce": 12, "leverage": 8, "sales": 10}
+    imported = csv_evidence.bottom_facts(row, refs, cutoff, "india", weights)
+    result = csv_evidence.merge_bottom_facts(imported, {"leverage": 0.4, "source": "provider"}, weights)
+    assert result["roce"] == 14.2
+    assert result["provenance"]["roce"]["kind"] == "imported"
+    assert result["provenance"]["leverage"]["kind"] == "calculated"
+    assert result["provenance"]["sales"]["kind"] == "missing"
+    assert not csv_evidence.bottom_facts(row, refs, cutoff.replace(year=2027), "india", weights)
+    assert csv_evidence.compatible(row, refs, cutoff, "market_cap", "USD") is None
 
 
 def test_partial_screener_diagnostics_use_the_saved_run_receipt():

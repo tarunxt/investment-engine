@@ -115,12 +115,20 @@ async def review_screen(client, cache, owner, settings, stamp, calendar, state, 
         report["minimum"] = rules.minimum
         state["original_results"] = report
     if report and report["rows"]:
-        levels, benchmark, coverage = await market.daily(client,cache,stamp,report["rows"],discovery=rules.model_dump())
+        rows = report["rows"]
+        plan = settings.get("score_inputs") or {}
+        if plan.get("csv_stocks"):
+            native = score_inputs.listing_keys(report)
+            rows = [*rows, *({"exchange": "NSE", "symbol": key[4:], "isin": plan["identities"][key][0]}
+                             for key in sorted(plan["csv_stocks"].keys() - native) if key.startswith("NSE:")
+                             and len(plan["identities"].get(key, [])) == 1)]
+        levels, benchmark, coverage = await market.daily(client,cache,stamp,rows,discovery=rules.model_dump())
     else:
         levels, benchmark, coverage = await prepared_market(client,cache,stamp,settings.get("discovery"))
     state["sync"] = dict(at=stamp.isoformat(), **coverage)
     guard = ManualReviewQuoteGuard(cache, os.getenv("UPSTOX_LTP_OWNER_USER_ID") or owner, "bottom-review", [])
-    series, fundamentals = await collect_evidence(client,cache,guard,stamp,levels,state,coverage)
+    options = {"settings": settings} if (settings.get("score_inputs") or {}).get("csv_stocks") else {}
+    series, fundamentals = await collect_evidence(client,cache,guard,stamp,levels,state,coverage,**options)
     if report:
         for row in report["rows"]:
             if "low" not in row:

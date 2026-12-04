@@ -105,7 +105,12 @@ class DiscoveryReadTimeout(Exception):
         self.version = version
 
 
-async def collect_evidence(client, cache, guard, stamp, levels, state, coverage):
+async def collect_evidence(client, cache, guard, stamp, levels, state, coverage, *, settings=None):
+    from app.domains.scorecards.csv_evidence import bottom_facts as imported_bottom, merge_bottom_facts
+    from .strategy import fundamental_factors
+
+    csv = (settings or {}).get("score_inputs") or {}
+    csv_stocks, csv_refs = csv.get("csv_stocks", {}), csv.get("csv_refs", {})
     master = await load_instruments(client)
     mismatches = set((coverage or {}).get("identity_mismatches", []))
     for symbol, setup in list(state["setups"].items()):
@@ -123,11 +128,18 @@ async def collect_evidence(client, cache, guard, stamp, levels, state, coverage)
             s = levels.get(k)
             eligible = k in state["setups"] or (s and bars and at_close(s,bars[-1]["close"]))
             if eligible:
-                try:
-                    instrument_isin = master[k].partition("|")[2]
-                    facts = await market.facts(client,cache,k,isin=instrument_isin or None)
-                except (httpx.HTTPError, KeyError, ValueError, IndexError):
-                    pass
+                weights = settings["weights"] if k in csv_stocks else {}
+                imported = imported_bottom(csv_stocks[k], csv_refs, stamp, "india", weights) if weights else {}
+                fresh = merge_bottom_facts(imported, {}, weights)
+                if imported and not fundamental_factors(fresh, weights)[1]:
+                    facts = fresh
+                else:
+                    try:
+                        instrument_isin = master[k].partition("|")[2]
+                        provider = await market.facts(client,cache,k,isin=instrument_isin or None)
+                        facts = merge_bottom_facts(imported, provider, weights)
+                    except (httpx.HTTPError, KeyError, ValueError, IndexError):
+                        facts = fresh if imported else None
             return k,bars,facts
     results = await asyncio.gather(*(evidence(k) for k in sorted(keys)))
     series = {k:b for k,b,_ in results}
@@ -215,7 +227,8 @@ async def _run_once(sessions, owner, stamp, *, expected_version=None):
                 else:
                     levels,coverage = {},None
                 phase = "instrument, candle and financial evidence"
-                series, fundamentals = await collect_evidence(client, cache, guard, stamp, levels, state, coverage)
+                options = {"settings": settings} if (settings.get("score_inputs") or {}).get("csv_stocks") else {}
+                series, fundamentals = await collect_evidence(client, cache, guard, stamp, levels, state, coverage, **options)
                 phase = "saved screener inputs"
                 levels, native = await score_inputs.filter_paper(client,cache,guard,settings,stamp,calendar,levels,series,state,coverage)
                 phase = "paper decision"

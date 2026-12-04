@@ -223,6 +223,12 @@ def recovery_http_allowed(method, path):
             "/jobs", "/prompts", "/providers", "/api-usage",
         ))
     if method == "POST":
+        if re.fullmatch(
+            r"/runs/scorecards/(?:india|indmoney_us)/(?:csv-screeners/(?:og|bfs)/(?:upload|mapping|run|clear|reuse)|screeners/assignment/remove-csv)",
+            path,
+        ):
+            # Account-owned imports and screener membership only.
+            return True
         if re.fullmatch(r"/runs/auto-rebalance-history/(?:india|indmoney_us)/[1-9][0-9]*/cancel", path):
             # Stop the authenticated owner's analysis workflow and its jobs.
             return True
