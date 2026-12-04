@@ -585,7 +585,7 @@ async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(au
 
     from fastapi import BackgroundTasks, Response
     from app.domains.scorecards import board, csv_imports, csv_scorecard, csv_scorecard_runs, final, gpt_csv_output
-    from app.domains.scorecards import router, workflow_screeners
+    from app.domains.scorecards import router, storage, workflow_screeners
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, INPUTS
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 
@@ -641,13 +641,28 @@ async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(au
         source_with_other = {**manifest, "stocks": [*manifest["stocks"], unrelated]}
         assert [r["listing"] for r in csv_scorecard.calculate(source_with_other, weights)] == ["NSE:RELIANCE"]
 
+        workflow = await router.workflow(db, OWNER.id, "india", 42)
+        previous_policy = final.policy({**dict.fromkeys(board.CARDS, 0), "technical": 100}, {})
+        previous_policy["redistribute_unavailable"] = True
+        await storage.append(db, workflow.id, "final", "previous-workflow-result", {
+            "result": {"sequence": 42, "revision_id": source["id"], "attempts": {}, "policy": previous_policy},
+        }, revision_id=source["id"])
+        await db.commit()
+        allocations = {key: 100 if key == csv_scorecard.CARD else 0 for key in installed["enabled"]}
+        saved = await router.refresh_weights(router.RefreshWeights(version=installed["version"], weights=allocations),
+                                             db, OWNER, "india")
+        assert saved["final"] is None and saved["board"]["weights"] == allocations
+
         from app.domains.scorecards.custom import Launch
-        body = Launch(sequence=42, board_version=installed["version"])
+        body = Launch(sequence=42, board_version=saved["board"]["version"])
         attempt = await router.start_custom(BackgroundTasks(), source["id"], csv_scorecard.CARD, body, db, OWNER)
         assert attempt == await router.start_custom(BackgroundTasks(), source["id"], csv_scorecard.CARD, body, db, OWNER)
         assert attempt["run_id"] is None
         result = await router.attempt_result("india", attempt["id"], db, OWNER)
         assert [(r["listing"], r["score"]) for r in result["rows"]] == [("NSE:RELIANCE", 100)]
+        refreshed = await router.refresh_weights(router.RefreshWeights(version=saved["board"]["version"], weights=allocations),
+                                                 db, OWNER, "india")
+        assert refreshed["final"]["attempts"] == {csv_scorecard.CARD: attempt["id"]}
         config = final.policy({**dict.fromkeys(board.CARDS, 0), csv_scorecard.CARD: 100}, {},
                               custom_cards={csv_scorecard.CARD})
         config.update(formula_version="coverage-adjusted-v1", redistribute_unavailable=True)

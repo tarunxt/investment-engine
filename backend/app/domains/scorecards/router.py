@@ -22,6 +22,7 @@ from app.shared.types import UserId
 from app.shared.exceptions import AppException
 from . import board, custom, rebalance_policy, rebalance_progress
 from . import csv_scorecard_runs
+from .csv_scorecard import CARD as CSV_CARD
 from . import technical_attempt, technical_incumbent_cache, technical_queue, us_technical
 from .market_policy import compact_technical_legacy, shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_progress, pair_work, threat_coverage
@@ -197,7 +198,18 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
             raise HTTPException(409, "A newer final is available. Reopen the current basket before refreshing.")
         previous = latest.result_json
         weights = {**dict.fromkeys(CARDS, 0), **updated["weights"]}
-        request = Finalize(sequence=w.sequence, attempts=previous["attempts"], pending_cards=previous.get("pending_cards", []),
+        attempts = dict(previous["attempts"])
+        if weights.get(CSV_CARD) and CSV_CARD not in attempts:
+            if csv_attempt := await csv_scorecard_runs.saved_output_id(db, w.id, previous["revision_id"]):
+                attempts[CSV_CARD] = csv_attempt
+            elif not any(weights.get(card, 0) for card in attempts):
+                if body.expected_final_id is not None:
+                    raise HTTPException(422, "Run CSV Scorecard on this workflow before refreshing its basket.")
+                response = {"board": await board.present(db, user.id, updated, portfolio=portfolio), "final": None}
+                await db.commit()
+                return response
+        pending = [card for card in previous.get("pending_cards", []) if card not in attempts]
+        request = Finalize(sequence=w.sequence, attempts=attempts, pending_cards=pending,
                            **{**previous["policy"], "weights": weights, "investor_profile": updated.get("investor_profile")})
         final = await build_final(portfolio, previous["revision_id"], request, db, user, board_version=updated["version"])
         # Verify the same publication read by the basket's allocation history.

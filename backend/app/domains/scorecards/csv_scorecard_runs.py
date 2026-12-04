@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
 
 from app.domains.bottom_fishing import store
 from . import board, csv_scorecard, storage
@@ -45,6 +46,16 @@ async def save_settings(db, owner, body):
         saved = await settings(db, owner)
     await db.commit()
     return saved
+
+
+async def saved_output_id(db, workflow_id, revision_id):
+    stage = storage.Stage
+    data = stage.summary_json
+    return await db.scalar(select(stage.id).where(
+        stage.workflow_id == workflow_id, storage.of_kind("attempt", revision_id),
+        data["card"].as_string() == csv_scorecard.CARD,
+        stage.status.in_(("completed", "partial")), data["result"]["scored"].as_integer() > 0,
+    ).order_by(stage.id.desc()).limit(1))
 
 
 async def start(db, user, revision_id, body):
