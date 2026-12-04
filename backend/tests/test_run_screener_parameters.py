@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException, Response
 
+from app.core.recovery import recovery_http_allowed
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import csv_evidence, csv_scorecard, router, screener_inputs, screener_manifest, storage, workflow_selection
 from app.domains.scorecards import screener_parameters as parameters
@@ -149,3 +150,11 @@ async def test_parameter_wait_preference_is_opt_in_and_market_scoped(audit_db):
         assert await workflow_selection.update(db, OWNER.id, "india", set_wait.model_copy(update={"selected": False})) == {
             "excluded": [],
         }
+
+
+@pytest.mark.parametrize("market", ["india", "indmoney_us"])
+def test_recovery_allows_only_the_run_csv_publication_write(market):
+    path = f"/runs/scorecards/{market}/screener-parameters"
+    assert recovery_http_allowed("POST", path)
+    assert not recovery_http_allowed("POST", path + "/ready")
+    assert not recovery_http_allowed("DELETE", path)
