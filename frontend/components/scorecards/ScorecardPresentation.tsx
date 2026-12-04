@@ -36,7 +36,7 @@ export function Table({
 }: {
   columns: string[];
   headerContent?: Record<string,ReactNode>;
-  rows: { key: string | number; cells: ReactNode[] }[];
+  rows: { key: string | number; cells: ReactNode[]; pinned?: boolean }[];
   empty: string;
 }) {
   return (
@@ -51,27 +51,20 @@ export function Table({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
-          {rows.map((row) => {
-            const identity = stockIdentityForColumns(columns, row.cells);
-            return (
-            <tr key={row.key} className="even:bg-slate-50/60">
-              {row.cells.map((cell, i) => (
-                <td key={i} className="px-4 py-3 align-top">
-                  {typeof cell === "string" ? stockTableCell(columns[i], cell, identity) : cell}
-                </td>
-              ))}
-            </tr>
-            );
-          })}
-          {!rows.length && (
-            <tr>
-              <td colSpan={columns.length} className="p-4 text-slate-600">
-                {empty}
-              </td>
-            </tr>
-          )}
-        </tbody>
+        {(rows.some(row => row.pinned) ? [rows.filter(row => row.pinned), rows.filter(row => !row.pinned)] : [rows]).map((group, index) =>
+          <tbody key={index} className="divide-y divide-slate-100">
+            {group.map(row => {
+              const identity = stockIdentityForColumns(columns, row.cells);
+              return <tr key={row.key} className="even:bg-slate-50/60">
+                {row.cells.map((cell, i) => (
+                  <td key={i} className="px-4 py-3 align-top">
+                    {typeof cell === "string" ? stockTableCell(columns[i], cell, identity) : cell}
+                  </td>
+                ))}
+              </tr>;
+            })}
+            {!rows.length && <tr><td colSpan={columns.length} className="p-4 text-slate-600">{empty}</td></tr>}
+          </tbody>)}
       </SortableDataTable>
     </div>
   );

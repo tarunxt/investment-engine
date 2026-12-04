@@ -208,7 +208,7 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
             change.weights = remaining_weights({k: board["weights"].get(k, 0) for k in enabled}, ())
 
     if change.add:
-        if portfolio == "indmoney_us" and change.add not in PROFILE_CARDS:
+        if portfolio == "indmoney_us" and change.add not in (*PROFILE_CARDS, csv_scorecard.CARD):
             raise HTTPException(422, "This scorecard does not have a US evidence source.")
         removed.discard(change.add)
         if change.add in enabled:
@@ -262,10 +262,8 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
 
 def methodology(card, portfolio="india"):
     if card == csv_scorecard.CARD:
-        if portfolio != "india":
-            raise HTTPException(404, "CSV Scorecard is available for the India board.")
         return {"id": card, "name": csv_scorecard.NAME, "summary": csv_scorecard.SUMMARY,
-                "inputs": "The 33 equity parameters from the CSV Screener’s frozen Output 2 file.",
+                "inputs": "The 33 equity parameters from the frozen CSV Screener output and the Stage 1 holdings CSV.",
                 "prompt": csv_scorecard.METHOD, "columns": list(csv_scorecard.COLUMNS)}
     from .rebalance_output import instructions
     from .technical_output import COLUMNS, prompt as technical_prompt
@@ -417,4 +415,4 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
     return {**board, **capabilities, "saved_profiles": packages, "investor_presets": presets, "latest": latest,
             "catalog": [{"id": key, "name": name,
                          "summary": us_bottom_summary if portfolio == "indmoney_us" and key == "bottom" else intro}
-                        for key, (name, intro) in INTRO.items() if portfolio == "india" or key != csv_scorecard.CARD]}
+                        for key, (name, intro) in INTRO.items()]}

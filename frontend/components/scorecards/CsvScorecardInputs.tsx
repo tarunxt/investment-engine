@@ -7,9 +7,15 @@ import type { SourceDetail } from "@/lib/independentScorecards";
 
 export function CsvScorecardInputs({ manifest, market }: { manifest: SourceDetail["manifest"]; market: "india" | "us" }) {
   const [listing, setListing] = useState("");
-  const stocks = manifest.stocks.filter(stock => stock.csv_inputs && Object.keys(stock.csv_inputs).length > 0);
+  const holdings = manifest.portfolio_csv_holdings;
+  const stocks = manifest.stocks.map(stock => {
+    const receipt = holdings?.rows?.[stock.listing];
+    return { ...stock, csv_inputs: { ...stock.csv_inputs,
+      ...(holdings?.reference && receipt ? { [holdings.reference]: receipt } : {}) } };
+  }).filter(stock => Object.keys(stock.csv_inputs).length > 0);
   const selected = stocks.find(stock => stock.listing === listing) ?? stocks[0];
   return <>
+    {holdings?.csv && <FrozenPortfolioCsv source={holdings.csv} market={market} holdings />}
     {Object.entries(manifest.screener_runs ?? {}).map(([reference, { csv }]) => csv?.portfolio_upload_id &&
       <FrozenPortfolioCsv key={reference} source={csv} market={market} />)}
     {selected && <details className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -20,7 +26,7 @@ export function CsvScorecardInputs({ manifest, market }: { manifest: SourceDetai
         </select>
       </label>
       {Object.entries(selected.csv_inputs ?? {}).map(([reference, row]) => {
-        const run = manifest.screener_runs?.[reference]?.csv;
+        const run = reference === holdings?.reference ? holdings.csv : manifest.screener_runs?.[reference]?.csv;
         if (!run) return null;
         return <section key={reference} className="space-y-2 text-sm">
           <h3 className="break-all font-medium">{run.filename}</h3>

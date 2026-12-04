@@ -1,15 +1,33 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 
-import { csvDate, encodeCsv, portfolioCsvApi, portfolioCsvChanged, type PortfolioCsvDataset, type PortfolioCsvUpload } from '@/components/screeners/csvScreener';
+import { csvDate, encodeCsv, portfolioCsvApi, portfolioCsvChanged, type PortfolioCsvDataset, type PortfolioCsvUpload, type PortfolioHoldingsCsv } from '@/components/screeners/csvScreener';
 import { PortfolioCsvTable } from '@/components/screeners/PortfolioCsvTable';
-import { scorecardButton, scorecardPanel } from '@/components/scorecards/ScorecardPresentation';
+import { scorecardButton, scorecardPanel, scorecardTab } from '@/components/scorecards/ScorecardPresentation';
 import { APIError, apiService } from '@/services/api';
+
+const feedNames = { fresh: "Fresh Scan", holdings: "Current Portfolio" } as const;
+type Feed = keyof typeof feedNames;
+
+function combineFeeds(holdings: PortfolioHoldingsCsv, fresh: PortfolioCsvDataset): PortfolioCsvDataset {
+  const occupied = new Set(holdings.rows.flatMap(row => [row.identity, row.listing].filter(Boolean)));
+  const positions = holdings.columns.map(column => fresh.columns.indexOf(column));
+  const newStocks = fresh.rows.filter(row => !occupied.has(row.identity) && !occupied.has(row.listing))
+    .map(row => ({ ...row, cells: positions.map(index => row.cells[index] ?? "") }));
+  return { ...holdings, rows: [...holdings.rows, ...newStocks].map((row, line) => ({ ...row, line })),
+           warnings: [...holdings.warnings, ...fresh.warnings] };
+}
 
 export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   const endpoint = portfolioCsvApi(market);
   const timezone = market === 'india' ? 'Asia/Kolkata' : 'America/New_York';
   const [uploads, setUploads] = useState<PortfolioCsvUpload[] | null>(null);
   const [selected, setSelected] = useState('');
+  const [feeds, setFeeds] = useState<Record<Feed, boolean>>({ fresh: true, holdings: false });
+  const [destination, setDestination] = useState<Feed>("fresh");
+  const [holdings, setHoldings] = useState<PortfolioHoldingsCsv>();
+  const [holdingsError, setHoldingsError] = useState(false);
+  const both = feeds.fresh && feeds.holdings;
+  const uploadFeed = both ? destination : feeds.holdings ? "holdings" : "fresh";
   const upload = uploads?.find(item => String(item.id) === selected) ?? uploads?.[0];
   const uploadId = upload?.id;
   const [snapshot, setSnapshot] = useState<{ id: number; data: PortfolioCsvDataset }>();
@@ -47,15 +65,29 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
     return () => controller.abort();
   }, [endpoint, uploadId, retry]);
 
+  useEffect(() => {
+    if (!feeds.holdings) return;
+    const controller = new AbortController();
+    apiService.get<PortfolioHoldingsCsv>(`${endpoint}/holdings`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) { setHoldings(data); setHoldingsError(false); } })
+      .catch(() => { if (!controller.signal.aborted) setHoldingsError(true); });
+    return () => controller.abort();
+  }, [endpoint, feeds.holdings, retry]);
+
   async function publish(file: File) {
     if (busy) return;
     setBusy(true);
     setUploadError('');
     try {
       const content = await encodeCsv(file);
-      const result = await apiService.post<PortfolioCsvUpload>(endpoint, { filename: file.name, content }, { timeoutMs: 45_000 });
-      setUploads(items => [result, ...(items ?? [])]);
-      setSelected('');
+      const path = uploadFeed === "holdings" ? endpoint + "?feed=holdings" : endpoint;
+      const result = await apiService.post<PortfolioCsvUpload>(path, { filename: file.name, content }, { timeoutMs: 45_000 });
+      if (uploadFeed === "holdings") {
+        setRetry(value => value + 1);
+      } else {
+        setUploads(items => [result, ...(items ?? []).filter(item => item.id !== result.id)]);
+        setSelected('');
+      }
       setPasteOpen(false);
       window.dispatchEvent(new CustomEvent(portfolioCsvChanged, { detail: market }));
     } catch (error) {
@@ -82,12 +114,21 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   }
 
   const fieldStyle = 'max-w-full rounded-md border border-slate-300 bg-white p-2 text-slate-950';
-  const showError = loadError || (failedId !== undefined && failedId === uploadId);
+  const showError = (feeds.fresh && (loadError || (failedId !== undefined && failedId === uploadId)))
+    || (feeds.holdings && holdingsError);
+  const visible = both && holdings && dataset ? combineFeeds(holdings, dataset)
+    : feeds.holdings && holdings ? holdings : feeds.fresh ? dataset : undefined;
   return (
     <section aria-labelledby="gpt-csv-screener-title" className={`${scorecardPanel} space-y-4`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="gpt-csv-screener-title" className="text-base font-semibold text-slate-950">GPT inject Screener output 2</h2>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {both && <label className="flex items-center gap-2 text-sm">Upload to
+            <select className={fieldStyle} value={destination} disabled={busy}
+              onChange={event => setDestination(event.target.value as Feed)}>
+              <option value="fresh">Fresh Scan</option><option value="holdings">Current Portfolio</option>
+            </select>
+          </label>}
           <input className="sr-only" ref={fileInput} tabIndex={-1} type="file" accept=".csv,text/csv" aria-label="CSV file"
             disabled={!uploads || busy} onChange={event => {
               const file = event.currentTarget.files?.[0];
@@ -103,10 +144,18 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
           </button>
         </div>
       </div>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="CSV lists">
+        {(Object.keys(feedNames) as Feed[]).map(feed => <button key={feed} type="button" aria-pressed={feeds[feed]}
+          className={scorecardTab(feeds[feed])} onClick={() => {
+            setFeeds(current => ({ ...current, [feed]: !current[feed] }));
+            setPasteOpen(false);
+            setUploadError("");
+          }}>{feedNames[feed]}</button>)}
+      </div>
       {pasteOpen && <form onSubmit={publishText} className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
         <label className="grid gap-1 font-medium">
           CSV filename
-          <input name="filename" className={fieldStyle} defaultValue="screener-results.csv" required maxLength={240} disabled={busy} />
+          <input name="filename" className={fieldStyle} defaultValue={uploadFeed === "holdings" ? "current-portfolio.csv" : "screener-results.csv"} required maxLength={240} disabled={busy} />
         </label>
         <label className="grid gap-1 font-medium">
           CSV content
@@ -123,9 +172,9 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
           setRetry(value => value + 1);
         }}>Retry</button>
       </p>}
-      {!uploads && !loadError && <p role="status" className="text-sm text-slate-600">Loading saved CSV uploads…</p>}
-      {uploads?.length === 0 && <p className="text-sm text-slate-600">No CSV uploaded for this market.</p>}
-      {upload && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-slate-700">
+      {feeds.fresh && !uploads && !loadError && <p role="status" className="text-sm text-slate-600">Loading saved CSV uploads…</p>}
+      {feeds.fresh && uploads?.length === 0 && <p className="text-sm text-slate-600">No CSV uploaded for this market.</p>}
+      {feeds.fresh && upload && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-slate-700">
         <label className="flex flex-wrap items-center gap-2 font-medium">
           Saved CSV
           <select className={fieldStyle} value={selected} onChange={event => setSelected(event.target.value)}>
@@ -139,8 +188,15 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
         <span><time dateTime={upload.uploaded_at}>{csvDate(upload.uploaded_at, timezone)}</time> · {upload.source}</span>
         <span className="font-medium">{upload.records.toLocaleString()} records</span>
       </div>}
-      {upload && !dataset && !showError && <p role="status" className="text-sm text-slate-600">Loading CSV data…</p>}
-      {dataset && <PortfolioCsvTable key={uploadId} data={dataset} market={market} />}
+      {feeds.holdings && holdings && <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
+        <span className="font-medium">{holdings.rows.length.toLocaleString()} active holdings</span>
+        {holdings.holdings_as_of && <span>Stage 1 snapshot · <time dateTime={holdings.holdings_as_of}>{csvDate(holdings.holdings_as_of, timezone)}</time></span>}
+        {holdings.upload && <span>{holdings.upload.filename} · {csvDate(holdings.upload.uploaded_at, timezone)}</span>}
+      </div>}
+      {!feeds.fresh && !feeds.holdings && <p className="text-sm text-slate-600">Select a list to view its stocks.</p>}
+      {((feeds.fresh && upload && !dataset) || (feeds.holdings && !holdings)) && !showError &&
+        <p role="status" className="text-sm text-slate-600">Loading CSV data…</p>}
+      {visible && <PortfolioCsvTable key={`${uploadId}/${feeds.fresh}/${feeds.holdings}`} data={visible} market={market} />}
     </section>
   );
 }

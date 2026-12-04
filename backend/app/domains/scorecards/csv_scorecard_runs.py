@@ -27,24 +27,25 @@ class FactorWeights(BaseModel):
         return self
 
 
-async def settings(db, owner):
-    version, weights = await store.latest(db, owner, PREFERENCE, csv_scorecard.DEFAULTS)
+async def settings(db, owner, portfolio="india"):
+    preference = PREFERENCE if portfolio == "india" else PREFERENCE + ".us"
+    version, weights = await store.latest(db, owner, preference, csv_scorecard.DEFAULTS)
     return {"version": version, "weights": weights, "defaults": csv_scorecard.DEFAULTS,
             "factors": [{"id": key, "label": name} for key, name, _ in csv_scorecard.FACTORS]}
 
 
-async def save_settings(db, owner, body):
+async def save_settings(db, owner, body, portfolio="india"):
     await store.lock(db, owner)
-    if csv_scorecard.CARD not in (await board.read_board(db, owner))["enabled"]:
+    if csv_scorecard.CARD not in (await board.read_board(db, owner, portfolio))["enabled"]:
         raise HTTPException(404, "Add CSV Scorecard to your Stage 3 board first.")
-    saved = await settings(db, owner)
+    saved = await settings(db, owner, portfolio)
     if saved["version"] != body.version:
         raise HTTPException(409, "These factor weights changed. Reload before saving.")
     weights = {key: float(value) for key, value in body.weights.items()}
     if saved["weights"] != weights:
-        store.append(db, owner, PREFERENCE, weights)
+        store.append(db, owner, PREFERENCE if portfolio == "india" else PREFERENCE + ".us", weights)
         await db.flush()
-        saved = await settings(db, owner)
+        saved = await settings(db, owner, portfolio)
     await db.commit()
     return saved
 
@@ -59,13 +60,13 @@ async def saved_output_id(db, workflow_id, revision_id):
     ).order_by(stage.id.desc()).limit(1))
 
 
-async def start(db, user, revision_id, body):
+async def start(db, user, revision_id, body, portfolio="india"):
     from .router import workflow
 
     owner = user.id
     card = csv_scorecard.CARD
-    parent = await workflow(db, owner, "india", body.sequence)
-    revision = await storage.lookup(db, owner, "india", "revision", revision_id,
+    parent = await workflow(db, owner, portfolio, body.sequence)
+    revision = await storage.lookup(db, owner, portfolio, "revision", revision_id,
                                     sequence=body.sequence, card=card)
     if not revision:
         raise HTTPException(404, "The Stage 2 revision is unavailable for this workflow.")
@@ -73,13 +74,13 @@ async def start(db, user, revision_id, body):
     saved = await storage.by_key(db, "attempt", identity, workflow_id=parent.id, revision_id=revision_id)
     if saved:
         return {"id": saved.id, "run_id": None}
-    configured = await board.read_board(db, owner)
+    configured = await board.read_board(db, owner, portfolio)
     if configured["version"] != body.board_version:
         raise HTTPException(409, "The scorecard board changed during this run. Start a new workflow.")
     if card not in configured["enabled"]:
         raise HTTPException(404, "CSV Scorecard is not installed on this board.")
 
-    preferences = await settings(db, owner)
+    preferences = await settings(db, owner, portfolio)
     started = datetime.now(timezone.utc)
     try:
         rows = await asyncio.to_thread(csv_scorecard.calculate, revision.manifest, preferences["weights"])
@@ -96,7 +97,7 @@ async def start(db, user, revision_id, body):
               "weights": preferences["weights"], "method": csv_scorecard.VERSION,
               "attempt_elapsed_seconds": (finished - started).total_seconds()}
     if not scored:
-        result["error"] = "The selected CSV has no verified, scorable listings."
+        result["error"] = "The selected inputs contain no verified, scorable listings."
     attempt.row.summary_json = {**attempt.data, "result": result}
     attempt.row.started_at = started
     attempt.row.completed_at = finished

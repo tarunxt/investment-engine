@@ -9,7 +9,8 @@ const mocks = {
   "next/link": 'export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)});',
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
-  "@/services/api": `const key="custom-"+"a".repeat(32);
+  "@/services/api": `export class APIError extends Error {}
+    const key="custom-"+"a".repeat(32);
     const bulkCard={id:"bottom-bulk",name:"Bottom Fishing Screener 2",summary:"Verified bulk closing data"};
     const upstoxCard={id:"bottom-upstox",name:"Bottom Fishing (Upstox)",summary:"Upstox data"};
     const csvCard={id:"csv",name:"CSV Screener",summary:"Import externally screened equities"};
@@ -93,7 +94,12 @@ const mocks = {
     }
     const archivedCsv={columns:["Name","NSE Code","Custom Signal"],name_column:0,warnings:[],rows:[
       {line:2,cells:["Example","HAL","Watch"],listing:"NSE:HAL"},{line:3,cells:["Unmatched row","","Preserve this cell"],listing:null}]};
-    export const apiService={get:async path=>path.endsWith("/gpt-output-2/72")?archivedCsv:
+    export const apiService={get:async path=>path.endsWith("/gpt-output-2/holdings")?
+      {columns:archivedCsv.columns,name_column:0,warnings:[],upload:null,holdings_as_of:"2026-12-03T09:30:00Z",rows:[
+        {line:2,cells:["Active HAL","HAL","Held data"],listing:"NSE:HAL",holding:true},
+        {line:3,cells:["Active RELIANCE","RELIANCE","More held data"],listing:"NSE:RELIANCE",holding:true}]}:
+      path.endsWith("/gpt-output-2")?[{id:72,filename:"workflow.csv",source:"Screener.in",records:2,uploaded_at:"2026-12-03T21:00:00Z"}]:
+      path.endsWith("/gpt-output-2/72")?archivedCsv:
       path.includes("/csv-screeners/")?csvRead(path):path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"privateBulk"]?
       (sessionStorage[market(path)+"privateRun"]?[{id:71,status:"completed",total:1,unknown:0,private:true}]:[]):sessionStorage[market(path)+"bulkRun"]?
       [{id:61,status:"completed",total:1,unknown:0,market_as_of:"2026-12-02T21:00:00Z"}]:[]}:
@@ -129,6 +135,7 @@ const mocks = {
 };
 const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {createRoot} from "react-dom/client";
+ import {GptCsvScreenerOutput} from "@/app/console/_components/GptCsvScreenerOutput";
  import {ScreenerLibrary} from "@/components/screeners/ScreenerLibrary";
  import {ScorecardInputs} from "@/components/screeners/ScorecardInputs";
  import {ScreenerLane} from "@/components/screeners/ScreenerLane";
@@ -153,7 +160,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  const query=new URLSearchParams(location.search);
  const strategy=query.get("strategy")||"og";
  if(market==="us")window.screenStatus="completed";
- createRoot(document.querySelector("main")).render(location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
+ createRoot(document.querySelector("main")).render(location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
    manifest={{stocks:[],screener_runs:{"csv:42":{csv:{portfolio_upload_id:72,filename:"frozen.csv",records:2}}}}}/>:location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
@@ -171,6 +178,22 @@ let browser;
 try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined),args:["--no-sandbox"]});
   const page=await browser.newPage();
+  await page.goto("http://127.0.0.1:"+server.address().port+"/gpt-output-2");
+  const freshTab = page.getByRole("button",{name:"Fresh Scan",exact:true});
+  const heldTab = page.getByRole("button",{name:"Current Portfolio",exact:true});
+  await page.getByRole("link",{name:"Example",exact:true}).waitFor();
+  await heldTab.click();
+  const table = page.getByRole("table");
+  await table.getByRole("link",{name:"Active HAL",exact:true}).waitFor();
+  assert.equal(await table.getByRole("link",{name:"Example",exact:true}).count(),0);
+  assert.equal(await table.getByRole("img",{name:"Active holding"}).count(),2);
+  await table.getByRole("button",{name:"Name",exact:true}).click();
+  await table.getByRole("button",{name:"Name",exact:true}).click();
+  assert.match((await table.locator("tbody tr").first().innerText()), /^Active/);
+  await freshTab.click();
+  await page.getByText("Unmatched row",{exact:true}).waitFor({state:"hidden"});
+  await heldTab.click();
+  await page.getByText("Select a list to view its stocks.").waitFor();
   await page.goto("http://127.0.0.1:"+server.address().port+"/console/zerodha");
   await page.getByRole("region",{name:"BFS"}).getByRole("link",{name:"Add Screener"}).click();
   await page.getByRole("heading",{name:"Swing Scan"}).waitFor();

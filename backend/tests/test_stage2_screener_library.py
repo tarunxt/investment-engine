@@ -683,3 +683,77 @@ def test_partial_screener_diagnostics_use_the_saved_run_receipt():
     cause = runs.screen_diagnostic(legacy)
     assert "MACD (7)" in cause and "2 listings" in cause
     assert runs.screen_diagnostic({"status": "completed", "report": {"total": 0}}) is None
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+@pytest.mark.anyio
+async def test_holdings_csv_is_private_pinned_and_ranked_with_fresh_scan(audit_db, monkeypatch, market):
+    import csv
+    import io
+    from datetime import timezone
+    from fastapi import HTTPException, Response
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.domains.scorecards import csv_scorecard, gpt_csv_output, portfolio_csv_holdings, screener_manifest
+    from app.domains.scorecards.csv_scorecard_schema import headers_for
+    from app.domains.scorecards.csv_import_format import columns_for, normalize
+
+    india = market == "india"
+    model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
+    portfolio = "india" if india else "indmoney_us"
+    symbols = ("HAL", "RELIANCE") if india else ("AAPL", "GOOG")
+    exchange = "NSE" if india else "NASDAQ"
+    stamp = datetime(2026, 12, 3, 23, tzinfo=timezone.utc)
+    directory = csv_directory(market)
+    monkeypatch.setattr(gpt_csv_output, "directory_for", AsyncMock(return_value=(directory, [])))
+
+    def body(name, symbol, rsi):
+        raw = io.StringIO(newline="")
+        writer = csv.writer(raw)
+        writer.writerow(headers_for(market))
+        writer.writerow([symbol, symbol, "" if india else exchange, stamp.isoformat(),
+                         *(rsi if key == "rsi" else 100 for key, _, _ in csv_scorecard.INPUTS)])
+        return csv_upload(name, raw.getvalue())
+
+    held, fresh = symbols
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(model.__table__.create, checkfirst=True)
+    async with audit_db.sessions() as db:
+        broker_row = {"tradingsymbol": held, "exchange": exchange, "t1_quantity": 1, "quantity": 0,
+                      "isin": "INE066F01020"} if india else {"symbol": held, "quantity": 1}
+        snapshot = model(user_id=OWNER.id, captured_at=stamp, snapshot_date=stamp.date(), holdings_count=1,
+                         holdings=[broker_row], **({} if india else {"raw_text": "fixture"}))
+        db.add(snapshot)
+        await db.commit()
+        snapshot_id = snapshot.id
+        first = await gpt_csv_output.publish(portfolio, body("fresh.csv", fresh, 30), Response(), db, OWNER)
+        saved = await gpt_csv_output.publish(portfolio, body("current-portfolio.csv", held, 40), Response(), db, OWNER, "holdings")
+        assert (await gpt_csv_output.latest_upload(db, OWNER.id, market))["id"] == first["id"]
+        table = await gpt_csv_output.current_portfolio(portfolio, Response(), db, OWNER)
+        assert len(table["columns"]) == 37 and len(table["rows"]) == 1
+        assert table["rows"][0]["holding"] and table["rows"][0]["listing"] == f"{exchange}:{held}"
+        assert (await gpt_csv_output.current_portfolio(portfolio, Response(), db, OTHER))["rows"] == []
+        with pytest.raises(HTTPException, match="distinct active holding"):
+            await gpt_csv_output.publish(portfolio, body("invalid.csv", fresh, 40), Response(), db, OWNER, "holdings")
+        await db.rollback()
+        identity = "INE066F01020" if india else None
+        ref = f"csv:{first['id']}"
+        columns = columns_for(headers_for(market), market, {})[4:]
+        cells = [30 if key == "rsi" else 100 for key, _, _ in csv_scorecard.INPUTS]
+        imported = [normalize(str(value), col, market) for value, col in zip(cells, columns, strict=True)]
+        frozen_row = {"line": 2, "as_of": stamp.isoformat(), "values": [v for v, _ in imported],
+                      "units": [u for _, u in imported]}
+        manifest = {"market": market, "snapshot_id": snapshot_id, "evidence": [], "screener_runs": {
+            ref: {"jobs": [], "csv": {"portfolio_upload_id": first["id"], "columns": columns}}},
+            "screener_inputs": {csv_scorecard.CARD: {"csv": [first["id"]]}},
+            "stocks": [{"listing": f"{exchange}:{held}", "isin": identity, "name": held, "units": 1, "origin": "both",
+                        "screener_runs": [ref], "sources": [], "csv_inputs": {ref: frozen_row}},
+                       {"listing": f"{exchange}:{fresh}", "name": fresh, "units": 0, "origin": "contender",
+                        "screener_runs": [ref], "sources": [], "csv_inputs": {ref: frozen_row}}]}
+        await portfolio_csv_holdings.attach(db, OWNER.id, manifest)
+        assert manifest["portfolio_csv_holdings"]["reference"] == f"holdings-csv:{saved['id']}"
+        weights = {key: 100 if key == "rsi" else 0 for key in csv_scorecard.DEFAULTS}
+        results = csv_scorecard.calculate(screener_manifest.project(manifest, csv_scorecard.CARD), weights)
+        assert [(row["listing"], row["output"]["Input source"]) for row in results] == [
+            (f"{exchange}:{held}", "Current Portfolio"), (f"{exchange}:{fresh}", "Fresh Scan")]
+        assert results[0]["score"] == 100 and results[0]["output"]["Universe"] == "Current Portfolio + Fresh Scan"

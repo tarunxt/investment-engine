@@ -1,5 +1,6 @@
 "use client";
 
+import { Check } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Table } from "@/components/scorecards/ScorecardPresentation";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
@@ -13,8 +14,11 @@ export function PortfolioCsvTable({ data, market }: { data: PortfolioCsvDataset;
     {data.warnings.map((warning, index) => <p key={index} className="text-sm text-amber-900">{warning}</p>)}
     <Table columns={data.columns} rows={data.rows.map(row => ({
       key: row.line,
+      pinned: row.holding,
       cells: row.cells.map((value, index) => index === data.name_column ? (
-        <span key={index} data-sort-value={value}>{row.listing
+        <span key={index} data-sort-value={value} className="inline-flex items-start gap-1.5">
+          {row.holding && <Check size={15} className="mt-0.5 shrink-0 text-emerald-700" aria-label="Active holding" role="img" />}
+          {row.listing
           ? <TradingViewSymbolLink symbol={row.listing} market={market}>{value || row.listing}</TradingViewSymbolLink>
           : value}
         </span>
@@ -23,18 +27,18 @@ export function PortfolioCsvTable({ data, market }: { data: PortfolioCsvDataset;
   </>;
 }
 
-function SavedTable({ uploadId, market }: { uploadId: number; market: Market }) {
+function SavedTable({ uploadId, market, holdings }: { uploadId: number; market: Market; holdings: boolean }) {
   const [data, setData] = useState<PortfolioCsvDataset>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    apiService.get<PortfolioCsvDataset>(`${portfolioCsvApi(market)}/${uploadId}`, { signal: controller.signal })
+    apiService.get<PortfolioCsvDataset>(`${portfolioCsvApi(market)}/${uploadId}${holdings ? "?feed=holdings" : ""}`, { signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setData(result); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [market, uploadId, attempt]);
+  }, [market, uploadId, attempt, holdings]);
 
   if (data) return <PortfolioCsvTable data={data} market={market} />;
   return failed ? <p role="alert" className="text-sm text-rose-800">
@@ -45,14 +49,14 @@ function SavedTable({ uploadId, market }: { uploadId: number; market: Market }) 
   </p> : <p role="status" className="text-sm text-slate-600">Loading CSV data…</p>;
 }
 
-export function FrozenPortfolioCsv({ source, market }: { source: PortfolioCsvReference; market: Market }) {
+export function FrozenPortfolioCsv({ source, market, holdings = false }: { source: PortfolioCsvReference; market: Market; holdings?: boolean }) {
   const [open, setOpen] = useState(false);
   if (!source.portfolio_upload_id) return null;
   return <details className="min-w-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3"
     onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer break-all text-sm font-medium">
-      Stage 2 CSV · {source.filename} · {source.records.toLocaleString()} records
+      {holdings ? "Stage 1 holdings CSV" : "Stage 2 CSV"} · {source.filename} · {source.records.toLocaleString()} records
     </summary>
-    {open && <SavedTable key={source.portfolio_upload_id} uploadId={source.portfolio_upload_id} market={market} />}
+    {open && <SavedTable key={source.portfolio_upload_id} uploadId={source.portfolio_upload_id} market={market} holdings={holdings} />}
   </details>;
 }

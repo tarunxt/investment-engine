@@ -1,7 +1,7 @@
 """Freeze all selected screener outputs in one publication and project each scorecard's inputs."""
 from app.domains.bottom_fishing.actionables import screen_review_only
 
-from . import board, csv_evidence, csv_scorecard
+from . import board, csv_evidence, csv_scorecard, portfolio_csv_holdings
 from .screener_inputs import selections, swing_runs
 from .screener_library import BULK_SCREENER, CSV_SCREENER
 from .universe import publish_manifest
@@ -74,7 +74,10 @@ async def publish_with_screeners(db, owner, workflow, body):
     manifest.update(stocks=[stocks[k] for k in sorted(stocks)], screener_inputs=choices, screener_runs=refs,
                     requested_swing_jobs=sorted(set(body.swing_job_ids)))
     from .rebalance_identity import merge_dual_venues
-    return await merge_dual_venues(manifest)
+    manifest = await merge_dual_venues(manifest)
+    if csv_scorecard.CARD in installed["enabled"]:
+        await portfolio_csv_holdings.attach(db, owner, manifest)
+    return manifest
 
 
 async def publish_us_with_screeners(db, owner, workflow, body):
@@ -136,6 +139,8 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))
     manifest.update(workflow_screen_batch=True, workflow_swing_id=body.workflow_swing_id,
                     workflow_screener_runs=states, screener_runs=refs)
+    if csv_scorecard.CARD in (await board.read_board(db, owner, "indmoney_us"))["enabled"]:
+        await portfolio_csv_holdings.attach(db, owner, manifest)
     return manifest
 
 
@@ -151,12 +156,15 @@ async def publish_us_standalone(db, owner, workflow, body):
 
     strategy = body.strategy or "og"
     selected = await current(db, owner, "us", strategy)
-    if not selected:
-        return await publish_manifest(db, owner, workflow, body)
-    reference, csv = await us_csv_inputs(db, owner, strategy, selected)
-    manifest = await publish_manifest(db, owner, workflow, body, us_screeners=[(reference, csv["rows"])])
-    manifest["screener_runs"] = {reference: {"jobs": [], "csv": csv["csv"]}}
-    manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))
+    if selected:
+        reference, csv = await us_csv_inputs(db, owner, strategy, selected)
+        manifest = await publish_manifest(db, owner, workflow, body, us_screeners=[(reference, csv["rows"])])
+        manifest["screener_runs"] = {reference: {"jobs": [], "csv": csv["csv"]}}
+        manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))
+    else:
+        manifest = await publish_manifest(db, owner, workflow, body)
+    if csv_scorecard.CARD in (await board.read_board(db, owner, "indmoney_us"))["enabled"]:
+        await portfolio_csv_holdings.attach(db, owner, manifest)
     return manifest
 
 
@@ -170,7 +178,9 @@ def project(manifest, card):
     stocks = []
     for row in manifest["stocks"]:
         matches = [ref for ref in row.get("screener_runs", []) if ref in selected]
-        if matches or (card != csv_scorecard.CARD and row["origin"] in ("holding", "both")):
+        held = row["origin"] in ("holding", "both")
+        if matches or (held and (card != csv_scorecard.CARD or (row.get("units") or 0) > 0
+                                and "portfolio_csv_holdings" in manifest)):
             stock = {**row, "screener_runs": matches, "sources": [j for j in row["sources"] if j in jobs],
                      "origin": "holding" if row["origin"] == "both" and not matches else row["origin"]}
             if "csv_inputs" in stock:
@@ -196,9 +206,10 @@ async def refresh(db, user, revision_id):
     manifest = await publish_with_screeners(db, user.id, parent, body)
     if body.strategy:
         manifest["strategy"] = body.strategy
-    if previous.get("screener_inputs") == manifest["screener_inputs"] and previous.get("screener_runs") == manifest["screener_runs"]:
+    fields = ("screener_inputs", "screener_runs", "portfolio_csv_holdings")
+    if all(previous.get(field) == manifest.get(field) for field in fields):
         return original.id
-    key = "inputs-" + digest([previous["snapshot_id"], manifest["screener_inputs"], manifest["screener_runs"]])
+    key = "inputs-" + digest([previous["snapshot_id"], *(manifest.get(field) for field in fields)])
     found = await storage.by_key(db, "revision", key, workflow_id=parent.id)
     if found:
         return found.id

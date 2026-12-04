@@ -234,15 +234,15 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
     return response
 
 
-@router.get("/india/csv-scorecard/weights")
-async def csv_factor_weights(db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
-    return await csv_scorecard_runs.settings(db, user.id)
+@router.get("/{portfolio}/csv-scorecard/weights")
+async def csv_factor_weights(portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+    return await csv_scorecard_runs.settings(db, user.id, portfolio)
 
 
-@router.post("/india/csv-scorecard/weights")
-async def update_csv_factor_weights(body: csv_scorecard_runs.FactorWeights, db: AsyncSession = Depends(get_async_db),
+@router.post("/{portfolio}/csv-scorecard/weights")
+async def update_csv_factor_weights(portfolio: Portfolio, body: csv_scorecard_runs.FactorWeights, db: AsyncSession = Depends(get_async_db),
                                     user: User = Depends(get_current_user)):
-    return await csv_scorecard_runs.save_settings(db, user.id, body)
+    return await csv_scorecard_runs.save_settings(db, user.id, body, portfolio)
 
 
 @router.get("/{portfolio}/card-history/{card}")
@@ -271,10 +271,10 @@ async def start_custom(background:BackgroundTasks,revision_id:int,card:board.Cus
     if card == "bottom":
         from . import bottom
         return await bottom.start(db, user, revision_id, body, background, portfolio)
+    if card == CSV_CARD:
+        return await csv_scorecard_runs.start(db, user, revision_id, body, portfolio)
     if portfolio != "india":
         raise HTTPException(404, "This custom scorecard is unavailable for this portfolio")
-    if card == "csv-scorecard":
-        return await csv_scorecard_runs.start(db, user, revision_id, body)
     return await custom.start(db, user, revision_id, card, body)
 
 

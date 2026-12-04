@@ -3,14 +3,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { portfolioCsvHref } from "@/components/screeners/csvScreener";
-import { boardApi, type CsvFactorWeights } from "@/lib/scorecardBoard";
+import { boardApi, type BoardMarket, type CsvFactorWeights } from "@/lib/scorecardBoard";
 import type { apiService } from "@/services/api";
 
 const toStrings = (weights: Record<string, number>) =>
   Object.fromEntries(Object.entries(weights).map(([id, weight]) => [id, String(weight)]));
 
-export function CsvFactorWeightsEditor({ client }: { client: Pick<typeof apiService, "get" | "post"> }) {
-  const api = useMemo(() => boardApi(client), [client]);
+export function CsvFactorWeightsEditor({ client, market = "india" }: { client: Pick<typeof apiService, "get" | "post">; market?: BoardMarket }) {
+  const api = useMemo(() => boardApi(client, market), [client, market]);
   const [settings, setSettings] = useState<CsvFactorWeights>();
   const [values, setValues] = useState<Record<string, string>>({});
   const [status, setStatus] = useState("");
@@ -53,8 +53,8 @@ export function CsvFactorWeightsEditor({ client }: { client: Pick<typeof apiServ
 
   return <section className="space-y-3 rounded-xl border bg-white p-5">
     <h2 className="font-semibold">Inputs and factor weights</h2>
-    <p className="text-sm text-slate-600">Source is the CSV Screener’s frozen 33-input file.</p>
-    <Link className="text-sm font-medium text-indigo-700 underline" href={portfolioCsvHref("india")}>
+    <p className="text-sm text-slate-600">Uses the frozen Fresh Scan and the 33-input CSV for Stage 1 holdings.</p>
+    <Link className="text-sm font-medium text-indigo-700 underline" href={portfolioCsvHref(market === "india" ? "india" : "us")}>
       View GPT inject Screener output 2
     </Link>
     {error && <p role="alert" className="text-sm text-red-700">{error}{" "}
