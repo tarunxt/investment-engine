@@ -5,6 +5,8 @@ from celery.exceptions import MaxRetriesExceededError
 from datetime import date, datetime, timezone
 
 from app.core.logging import get_logger
+from app.domains.portfolio_trades.imports import parse_kite_fills
+from app.domains.portfolio_trades.repository import save_fills
 from app.domains.zerodha.audit import SyncZerodhaAuditRepository
 from app.domains.zerodha.portfolio import build_portfolio_snapshot, current_snapshot_date
 from app.domains.zerodha.repository import (
@@ -113,6 +115,20 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                 },
             )
             db.commit()
+            if source in {"login", "manual", "scheduled"}:
+                # An unavailable day tradebook must not invalidate a fresh holdings snapshot.
+                try:
+                    fills, invalid = parse_kite_fills(svc.get_trades_sync(token))
+                    if fills:
+                        save_fills(db, user_id, "india", fills)
+                        db.commit()
+                    if invalid:
+                        logger.warning("Skipped %s incomplete Kite equity fills for user %s", invalid, user_id)
+                except (KiteError, httpx.HTTPError):
+                    logger.warning("Kite equity fills unavailable for user %s", user_id, exc_info=True)
+                except Exception:
+                    db.rollback()
+                    logger.exception("Could not save Kite equity fills for user %s", user_id)
             logger.info(
                 "Zerodha portfolio snapshot synced for user %s on %s via %s",
                 user_id,

@@ -15,6 +15,7 @@ const draftMath=load('../lib/basketEditableDraft.ts');
 const cashMath = load('../lib/zerodhaCashAllocation.ts');
 Object.assign(sharedColumnBindings, cashMath);
 const math=load('../lib/basketDisplayCalculations.ts');
+const buyHistoryMath = load('../lib/basketBuyHistory.ts', math);
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
 const { usCompanyNameForDisplay } = load('../lib/usSecurityIdentity.ts');
@@ -393,6 +394,11 @@ test('actual broker preview renders US copy and labels without India routing con
    const delta=reviewDeltas.get(stock.symbol);
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{}};
  } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{}});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
+ Object.assign(bindings, buyHistoryMath, load('../components/BasketBuyHistory.tsx', {
+   Fragment: React.Fragment, Image: () => null,
+ }), {
+   useBasketBuyHistory: () => ({shown:false, bodyId:'fixture-trades', rows:{}}),
+ });
  const result={exports:{}};new Function('exports','module','require',...Object.keys(bindings),output)(result.exports,result,require,...Object.values(bindings));
  const props={open:true,loading:false,error:null,orders:[{id:'row',symbol:'ABC',exchange:'NASDAQ',action:'Buy New',side:'BUY',units:1,lastPrice:20,price:20,amount:20,percent:100,orderKind:'Market',stock:{},detail:{calculatedScore:2}}],selectedIds:new Set(),detailsData:{portfolioSnapshot:null},historicalRows:[],formulaConfig:{},buyThreshold:2.5,buyThresholdDraft:'2.50',onBuyThresholdDraftChange:()=>{},onClose:()=>{},onToggle:()=>{},onToggleAll:()=>{},onToggleSection:()=>{},onUnitsChange:()=>{},onPercentChange:()=>{},onOrderKindChange:()=>{},onExecutionModeChange:()=>{},onRefreshLtp:()=>{},onFormulaConfigChange:()=>{},executionMode:'publisher_limit',placing:false,directMarketAvailable:false,submission:null,ltpRefreshing:false,ltpRefreshedAt:null};
  let executions=0;const onPlaceOrder=()=>{executions++;};
@@ -405,6 +411,10 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.equal(columnLabels.props.names["Action New"], "Allocation estimate");
  const button=find(us,n=>n.type===Button);assert.ok(button);assert.equal(typeof button.props.onClick,'function');
  const india=result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
+ for (const tree of [us, india]) {
+   assert.equal(find(tree, node => node.props?.['aria-label'] === 'Buy History').props['aria-expanded'], false);
+   assert.doesNotMatch(renderToStaticMarkup(tree), />Buy Qty</);
+ }
  for (const market of ['india','us']) {
    const finalRows = new Map([
      ['NSE:ONE', {listing:'NSE:ONE', symbol:'ONE', exchange:'NSE', name:'One', final:73.53, signed:1.41, status:'Provisional', scores:{rebalance:73.53, technical:null}}],
@@ -747,6 +757,60 @@ test('column picker hides complete columns, preserves controls, and keeps its ha
  const stock=find(baseline,node=>node.props?.['data-basket-column']==='Stock'&&node.type==='td');find(stock,node=>node.type==='button').props.onClick();assert.equal(clicked,1);
  const picker=component.BasketColumnPicker({labels,hidden:['Status'],onToggle:label=>{opened=label;},onClose:()=>{clicked++;}});const status=find(picker,node=>node.type==='label'&&React.Children.toArray(node.props.children).includes('Status'));const input=find(status,node=>node.type==='input');assert.equal(input.props.type,'checkbox');assert.equal(input.props.checked,false);input.props.onChange();assert.equal(opened,'Status');picker.props.onClose();assert.equal(clicked,2);
  const empty=React.createElement('table',{},table.props.children[0],React.createElement('tbody',{},React.createElement('tr',{},React.createElement('td',{colSpan:21},'No basket rows available.'))));assert.ok(find(component.BasketColumnTable({children:empty,hidden:['Status'],onOpen:()=>{}}),node=>node.props?.['aria-label']==='Choose basket columns'));
+});
+
+test('buy history reconciles fractional sales and pins dated rows beside Screener', () => {
+ const {basketBuyHistory, basketBuyHoldings} = buyHistoryMath;
+ const component = load('../components/BasketBuyHistory.tsx', {...math, Fragment:React.Fragment, Image:()=>null});
+ const picker = load('../components/BasketColumnPicker.tsx',{
+   Children:React.Children, Fragment:React.Fragment, cloneElement:React.cloneElement,
+   isValidElement:React.isValidElement, Menu:()=>null,
+ });
+ const holding = {symbol:'ABC', quantity:0.5, average_price:80, market_price:75, market_change_percent:0.4};
+ const listings = [{symbol:'ABC', exchange:'NASDAQ'}, {symbol:'NEW', exchange:'NYSE'}];
+ const active = basketBuyHoldings({parse_status:'parsed', captured_at:end, holdings_count:1,
+   reported_holdings_count:1, holdings:[holding]}, 'us', listings);
+ assert.deepEqual([...active.keys()], ['NASDAQ:ABC']);
+ const fill = (id, side, quantity, price, day, purchase_score) => ({
+   id, side, quantity, price, trade_date:day, executed_at:day+'T15:00:00Z', purchase_score, purchase_score_count:1, exchange:'NASDAQ',
+ });
+ const trades = [
+   fill('buy-old','BUY',0.25,65,'2026-10-26',50),
+   fill('sale','SELL',0.25,85,'2026-10-28',null),
+   fill('buy-recent','BUY',0.5,80,'2026-10-27',70),
+ ];
+ const account = active.get('NASDAQ:ABC');
+ const history = basketBuyHistory(account, 75, trades);
+ assert.equal(history.reconciled, true);
+ assert.deepEqual(history.summary, {quantity:0.5, price:80, buyAmount:40,
+   currentValue:37.5, profit:-2.5, netChange:-6.25, dayChange:null});
+ assert.deepEqual(history.transactions.map(row=>row.fill.id), ['sale','buy-recent','buy-old']);
+ assert.equal(history.transactions[0].metrics.profit, 5);
+ assert.equal(history.transactions[0].score, 50);
+ assert.equal(basketBuyHistory({...account,quantity:1}, 75, trades).transactions[0].metrics.profit, null);
+ assert.equal(basketBuyHistory(account, 75, [trades[2]]).primary.score, 70);
+ const el = React.createElement;
+ let toggled = false;
+ const table = el('table',{},
+   el('thead',{},el('tr',{},el('th',{},'Stock'),component.buyHistoryHeaders(true,'history-body',()=>{toggled=true;}),
+     el('th',{},'Screener'),el('th',{},'Score'))),
+   el('tbody',{},el('tr',{},el('td',{},'ABC'),component.buyHistoryCells(true,'USD',history.summary,undefined,true),
+     el('td',{},'Swing Scan'),el('td',{},'84')),
+     component.buyHistoryTransactionRows(history,'USD',['Swing Scan'])));
+ const tree = picker.BasketColumnTable({children:table, hidden:[], order:['Stock','Screener','Score'],
+   attached:component.buyHistoryColumns(true), onOpen:()=>{}});
+ const header = find(tree,node=>node.type==='thead').props.children[0];
+ const labels = React.Children.toArray(header.props.children).map(cell=>cell.props['data-basket-column']);
+ assert.deepEqual(labels.slice(0,5), ['Stock','Buy History','Buy Date','Buy Qty','Buy Price']);
+ assert.equal(labels[labels.indexOf('Screener')-1], '5-day mean of Workflow final score at the time of purchase');
+ const control = find(tree,node=>node.props?.['aria-label']==='Buy History');
+ assert.equal(control.props['aria-expanded'], true);
+ control.props.onClick();
+ assert.equal(toggled, true);
+ const sale = find(tree,node=>node.props?.['data-basket-detail']==='true');
+ assert.equal(find(sale,node=>node.props?.['data-basket-column']==='Screener').props.children[0].props.children, 'Swing Scan');
+ assert.match(find(sale,node=>node.props?.['data-basket-column']==='P&L').props.className, /text-emerald/);
+ assert.equal(find(sale,node=>node.type==='input'), null);
 });
 
 test('Sell All and Trim retain exact-venue holding evidence without substituting it for target sizing',async()=>{

@@ -3,7 +3,7 @@
 import { Children, Fragment, cloneElement, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { compareSortableValues, toggleSortState, type SortState } from "@/lib/tableSorting";
 
-type Cell = ReactElement<{node?: {tagName?: string}; children?: ReactNode; symbol?: string; value?: string | number; "data-sort-value"?: string | number; colSpan?: number; rowSpan?: number; scope?: string; "aria-sort"?: string}>;
+type Cell = ReactElement<{node?: {tagName?: string}; children?: ReactNode; symbol?: string; value?: string | number; "data-sort-value"?: string | number; "data-basket-column"?: string; colSpan?: number; rowSpan?: number; scope?: string; "aria-sort"?: string}>;
 
 function element(node: ReactNode): node is Cell {
   return isValidElement(node);
@@ -59,23 +59,25 @@ export function SortableDataTable({children, sortState, onSortChange, ...props}:
   const supported = header && columns.length && bodies.length && columns.every(col => element(col) && tag(col) === "th" && !col.props.colSpan && !col.props["aria-sort"]) &&
     bodies.every(body => childrenOf(body).every(node => firstRow(node)));
   if (!supported || !element(head)) return <table {...props}>{children}</table>;
+  const id = (col: ReactNode, index: number) => element(col) ? col.props["data-basket-column"] ?? String(index) : String(index);
+  const sortIndex = columns.findIndex((column, index) => id(column, index) === sort?.column);
   const headings = columns.map((col, index) => {
     if (!element(col)) return col;
     const label = textOf(col);
     // Keep existing sort controls and other interactive headers intact.
     if (!label || childrenOf(col).some(interactive)) return col;
-    const active = sort?.column === String(index) ? sort.direction : null;
+    const active = sort && sortIndex === index ? sort.direction : null;
     return cloneElement(col, {scope: col.props.scope ?? "col", "aria-sort": active === "asc" ? "ascending" : active === "desc" ? "descending" : "none"},
-      <button type="button" className="inline-flex items-center gap-1 text-left" onClick={() => changeSort(String(index))}>
+      <button type="button" className="inline-flex items-center gap-1 text-left" onClick={() => changeSort(id(col, index))}>
         {col.props.children}<span aria-hidden="true" className="shrink-0 text-xs">{active === "asc" ? "↑" : active === "desc" ? "↓" : "↕"}</span>
       </button>);
   });
   return <table {...props}>{parts.map(part => {
     if (part === head) return cloneElement(head, {}, cloneElement(header, {}, headings));
-    if (!sort || !element(part) || tag(part) !== "tbody") return part;
+    if (!sort || sortIndex < 0 || !element(part) || tag(part) !== "tbody") return part;
     const rows = childrenOf(part).map(node => {
       const cells = childrenOf(firstRow(node)!);
-      const value = sortValue(textOf(cells[Number(sort.column)]));
+      const value = sortValue(textOf(cells[sortIndex]));
       return {node, value};
     });
     rows.sort((a,b) => compareSortableValues(a.value, b.value,

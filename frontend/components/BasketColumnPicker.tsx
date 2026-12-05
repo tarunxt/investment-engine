@@ -25,9 +25,13 @@ export function basketTableColumns(table: ReactNode): string[] {
 }
 
 /** Preserve every cell/control and handler; visibility never rewrites order data. */
-export function BasketColumnTable({ children, hidden, onOpen, order = [], names = {}, onRequestRename }: { children: ReactElement; hidden: string[]; onOpen: (labels: string[]) => void; order?: string[]; names?: Record<string, string>; onRequestRename?: (id: string) => void }) {
-  const labels = basketTableColumns(children);
-  const count = labels.filter(label => !hidden.includes(label)).length + 1;
+export function BasketColumnTable({ children, hidden, onOpen, order = [], names = {}, onRequestRename, attached }: { children: ReactElement; hidden: string[]; onOpen: (labels: string[]) => void; order?: string[]; names?: Record<string, string>; onRequestRename?: (id: string) => void; attached?: { before: string; labels: string[] } }) {
+  const allLabels = basketTableColumns(children);
+  const attachedLabels = new Set(attached?.labels ?? []);
+  const labels = allLabels.filter(label => !attachedLabels.has(label));
+  const orderWithAttached = orderedBasketColumns(labels, order)
+    .flatMap(label => attached && label === attached.before ? [...attached.labels, label] : [label]);
+  const count = orderWithAttached.filter(label => attachedLabels.has(label) || !hidden.includes(label)).length + 1;
   function visit(node: ReactNode): ReactNode {
     if (!isValidElement(node)) return node;
     const element = node as Element;
@@ -37,11 +41,14 @@ export function BasketColumnTable({ children, hidden, onOpen, order = [], names 
         return cloneElement(element, {}, cloneElement(cells[0] as Element, { colSpan: count }));
       }
       const header = cells.some(cell => isValidElement(cell) && cell.type === "th");
-      const columns = orderedBasketColumns(labels, order).map(id => {
-        const cell = cells[labels.indexOf(id)];
+      const detail = element.props["data-basket-detail"] === "true";
+      const columns = orderWithAttached.map(id => {
+        const cell = detail
+          ? cells.find(node => isValidElement(node) && (node as Element).props["data-column-label"] === id) ?? <td />
+          : cells[allLabels.indexOf(id)];
         if (!isValidElement(cell)) return cell;
-        const props: Record<string, unknown> = { key: `column:${id}`, hidden: hidden.includes(id), "data-basket-column": id };
-        if (header) {
+        const props: Record<string, unknown> = { key: `column:${id}`, hidden: !attachedLabels.has(id) && hidden.includes(id), "data-basket-column": id };
+        if (header && !attachedLabels.has(id)) {
           if (names[id]) props.children = id === "Selection" ? <>{(cell as Element).props.children}<span>{names[id]}</span></> : names[id];
           if (onRequestRename) { props.tabIndex = 0; props.onContextMenu = (event: MouseEvent) => { event.preventDefault(); onRequestRename(id); }; props.onKeyDown = (event: KeyboardEvent) => { if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); onRequestRename(id); } }; }
         }
