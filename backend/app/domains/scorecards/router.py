@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
+from app.domains.portfolio_trades.router import router as portfolio_trades_router
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, RunJob
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_sources import SOURCE_CONTEXT_KIND
@@ -43,6 +44,7 @@ from . import rebalance_observation
 
 router = APIRouter(prefix="/runs/scorecards", tags=["equity-scorecards"])
 router.include_router(rebalance_observation.router)
+router.include_router(portfolio_trades_router)
 Portfolio = Literal["india","indmoney_us"]
 Card = Literal["rebalance","technical","threats","pairwise"]
 log = logging.getLogger(__name__)

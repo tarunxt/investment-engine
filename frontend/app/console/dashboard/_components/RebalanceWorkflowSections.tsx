@@ -70,6 +70,8 @@ import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
+import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
+import { basketBuyHistory, basketBuyHoldings } from "@/lib/basketBuyHistory";
 import type { BasketUnitsTrace } from "@/lib/basketUnitsExplanation";
 import { useWorkflowConfiguration } from "@/app/console/_components/WorkflowConfiguration";
 import { mergeStageEvidence, swingRecommendationCounts } from "@/lib/stockFlowEvidence";
@@ -3000,14 +3002,40 @@ function ScopedZerodhaBasketPreviewDialog({
     ...legacyDisplayOnlyRows.map(row => buildEditableRow(undefined, row)),
   ];
   const editableListings = new Set(basketRows.map(row => stockIdentity(row.symbol, row.exchange)));
-  const screenerCell = (row?: FinalRow, hasSwing = false) => {
-    const labels = row?.screeners ?? (hasSwing ? ["Swing Scan"] : []);
+  const screenerLabels = (row?: FinalRow, hasSwing = false) => row?.screeners ?? (hasSwing ? ["Swing Scan"] : []);
+  const screenerCell = (labels: string[]) => {
     return <td className="whitespace-nowrap px-4 py-3">{labels.length
       ? labels.map(label => <div key={label}>{label}</div>) : "—"}</td>;
   };
   const renderSavedScore = (row: FinalRow) => <SavedBasketScore row={row} onOpen={()=>setScoreListing(row.listing)}/>;
   const reviewRows = Array.from(scoreRevision?.finalRows?.values() ?? [])
     .filter(row => !editableListings.has(row.listing));
+  const buyHoldings = basketBuyHoldings(detailsData.portfolioSnapshot, tradingViewMarket, [
+    ...basketRows.map(order => ({
+      symbol: order.symbol, exchange: order.exchange,
+      group: scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange))?.verified_venues,
+      usIdentityIssue: Boolean(order.stock.identityIssue) || order.stock.usIdentity?.holdingSafe === false,
+    })),
+    ...reviewRows.map(row => ({symbol: row.symbol, exchange: row.exchange, group: row.verified_venues})),
+  ]);
+  const buyHistory = useBasketBuyHistory(open && widthOwner != null, tradingViewMarket,
+    Array.from(buyHoldings.values(), holding => holding.listing));
+  const stockHistory = (symbol: string, exchange: string) => {
+    const key = stockIdentity(symbol, exchange);
+    const holding = buyHoldings.get(key);
+    if (!buyHistory.shown || !holding) return null;
+    const quote = verifiedFetchedDisplayQuote(quoteRead.quotes, symbol, exchange)
+      ?? verifiedFetchedDisplayQuote(quoteRead.upstoxQuotes ?? [], symbol, exchange);
+    return basketBuyHistory(holding, quote?.price ?? null, buyHistory.rows[key] ?? []);
+  };
+  const historyCells = (history: ReturnType<typeof stockHistory>) => buyHistoryCells(
+    buyHistory.shown, basketCurrency, history?.primary?.metrics ?? history?.summary, history?.primary ?? undefined,
+    Boolean(history?.transactions.length),
+  );
+  const aggregateLabel = (history: ReturnType<typeof stockHistory>) => history?.transactions.length
+    ? <span className="ml-2 text-xs font-normal text-slate-600" title={history.reconciled
+      ? "Current position and weighted average purchase cost" : "Current broker holding. The imported fills do not reconcile to its quantity and cost."}>Aggregate</span>
+    : null;
   const isZerodhaPreview = tradingViewMarket === "india";
   const indiaSource = (order: ZerodhaBasketPreviewOrder) => calculationStocks.find(stock => stockIdentity(stock.symbol, stock.exchange) === stockIdentity(order.symbol, order.exchange));
   const priceReviewKey = (order: ZerodhaBasketPreviewOrder) => JSON.stringify([order.exchange, order.symbol, order.price, order.draftContext?.asOf, indiaSource(order)?.modelPrices]);
@@ -3337,8 +3365,10 @@ function ScopedZerodhaBasketPreviewDialog({
                 {displayCalculations.error ? <p role="alert" className="mb-3 text-red-700">{displayCalculations.error} <button type="button" onClick={displayCalculations.retry} className="underline">Retry historical scores</button></p> : null}
               </div>
               <h3 className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
+              {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
+                hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
-                  <BasketColumnTable hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={setColumnMenu} onRequestRename={setRenameColumn}>
+                  <BasketColumnTable hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={setColumnMenu} onRequestRename={setRenameColumn} attached={buyHistoryColumns(buyHistory.shown)}>
                   <SortableDataTable aria-label="Order Basket" className="min-w-[92rem] w-full border-separate border-spacing-0 text-sm">
                     <thead className="bg-slate-50">
                       <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
@@ -3346,6 +3376,7 @@ function ScopedZerodhaBasketPreviewDialog({
                           <input type="checkbox" disabled={placing} checked={allSelected} onChange={() => { setSelectAllIntent(!allSelected); selectionEdited.current = allSelected; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
+                        {buyHistoryHeaders(buyHistory.shown, buyHistory.bodyId, () => buyHistory.setShown(!buyHistory.shown))}
                         <th className="px-4 py-3 font-semibold">Screener</th>
                         <th className="px-4 py-3 font-semibold">Score</th>
                         <th className="px-4 py-3 font-semibold">Consensus</th>
@@ -3362,7 +3393,7 @@ function ScopedZerodhaBasketPreviewDialog({
                         <th className="px-4 py-3 font-semibold">Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody id={buyHistory.bodyId} className="divide-y divide-slate-100">
                       {!sectionGroups.length && !reviewRows.length ? <tr><td colSpan={24} className="px-4 py-6 text-slate-500">No basket rows available.</td></tr> : null}
                       {sectionGroups.map((group) => {
                         const sectionSelectable = group.orders.map(order => order.id).filter(id=>selectableIds.includes(id));
@@ -3387,6 +3418,8 @@ function ScopedZerodhaBasketPreviewDialog({
                             </tr>
                             {group.orders.map((order) => {
                               const savedRow = scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange));
+                              const history = stockHistory(order.symbol, order.exchange);
+                              const labels = screenerLabels(savedRow, Boolean(order.stock.swingScanEntries?.length));
                               const isSubmitted = submittedOrderIds.has(order.id);
                               const isSkipped = skippedOrderIds.has(order.id);
                               const isPlaced = placedOrderIds.has(order.id) || (submission?.executionMode === "publisher_limit" && isSubmitted);
@@ -3424,9 +3457,11 @@ function ScopedZerodhaBasketPreviewDialog({
                                       {savedRow?.research_listing ?? stockIdentity(order.symbol, order.exchange)}
                                     </TradingViewSymbolLink>
                                     {savedRow?.research_listing && savedRow.research_listing!==savedRow.listing && <small>Order via {order.exchange}</small>}
+                                    {aggregateLabel(history)}
                                   </div>
                                 </td>
-                                {screenerCell(savedRow, Boolean(order.stock.swingScanEntries?.length))}
+                                {historyCells(history)}
+                                {screenerCell(labels)}
                                 <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800" data-sort-value={usBasket ? savedRow?.final : undefined}>
                                   {savedRow ? renderSavedScore(savedRow) : <ScoreMatrixButton workflowScale detail={order.detail} savedScore={scoreRevision?.saved.get(stockIdentity(order.symbol, order.exchange))} originalDenominator={scoreRevision?.originals.get(stockIdentity(order.symbol, order.exchange))} formulaConfig={formulaConfig} onOpenDetail={setSelectedMatrixDetail} />}
                                 </td>
@@ -3488,6 +3523,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   )}
                                 </td>
                               </tr>
+                              {buyHistoryTransactionRows(history, basketCurrency, labels)}
                               {order.wholeShareReview && (
                                 <tr className="bg-amber-50/40">
                                   <td colSpan={24} className="px-4 pb-4 pt-2">
@@ -3505,7 +3541,10 @@ function ScopedZerodhaBasketPreviewDialog({
                             })}
                             {group.review.map(({ id, row, stock, action, units, amount }) => {
                               const fullStock = allocationUniverse.find(item => stockIdentity(item.stock.symbol, item.stock.exchange) === row.listing)?.stock;
-                              return <tr key={row.listing} data-display-only={isZerodhaPreview ? undefined : "true"}>
+                              const history = stockHistory(row.symbol, row.exchange);
+                              const labels = screenerLabels(row, Boolean(fullStock?.swingScanEntries?.length));
+                              return <Fragment key={row.listing}>
+                              <tr data-display-only={isZerodhaPreview ? undefined : "true"}>
                                 <td className="px-4">
                                   <input type="checkbox" disabled checked={false}
                                     aria-label={isZerodhaPreview ? `Select ${row.exchange} ${row.symbol}` : row.listing + " review only"}
@@ -3527,10 +3566,12 @@ function ScopedZerodhaBasketPreviewDialog({
                                     >
                                       {row.research_listing ?? row.listing}
                                     </TradingViewSymbolLink>
+                                    {aggregateLabel(history)}
                                     <small className="block"><TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange} market={tradingViewMarket}>{row.name}</TradingViewSymbolLink></small>
                                   </div>
                                 </div></td>
-                                {screenerCell(row, Boolean(fullStock?.swingScanEntries?.length))}
+                                {historyCells(history)}
+                                {screenerCell(labels)}
                                 <td className="whitespace-nowrap px-4 py-3">{renderSavedScore(row)}</td>
                                 <td>—</td><td>{row.action ?? "Unavailable"}</td><td>{draftDirection(action) ?? (action === "Hold" ? "Hold" : "—")}</td>
                                 {displayCalculations.cells(stock)}
@@ -3547,7 +3588,9 @@ function ScopedZerodhaBasketPreviewDialog({
                                 <td className="whitespace-nowrap px-4 py-3">{isZerodhaPreview ? formatBasketCurrency(amount, basketCurrency) : "—"}</td>
                                 <td className="px-4 py-3">{isZerodhaPreview ? "Market" : "—"}</td>
                                 <td className="px-4 text-xs">{row.sizing_reason ?? "Review only"}</td>
-                              </tr>;
+                              </tr>
+                              {buyHistoryTransactionRows(history, basketCurrency, labels)}
+                              </Fragment>;
                             })}
                           </Fragment>
                         );

@@ -178,6 +178,9 @@ class ZerodhaService:
         data = await self._request_async("GET", "/orders", access_token=access_token)
         return data or []
 
+    def get_trades_sync(self, access_token: str) -> list[dict[str, Any]]:
+        return self._request_sync("GET", "/trades", access_token=access_token, timeout=5.0) or []
+
     async def get_margins(self, access_token: str) -> dict[str, Any]:
         data = await self._request_async("GET", "/user/margins", access_token=access_token)
         return data or {}
