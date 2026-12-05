@@ -41,14 +41,17 @@ export function basketScorecardHeaders(cards: BasketScorecard[], board?: Board |
 }
 
 export function basketScorecardCells(cards: BasketScorecard[], row?: FinalRow) {
-  return cards.map(({id}) => {
+  return cards.map(({id, pending, weight}) => {
     const score = basketScorecardScore(row, id);
     const detail = row?.score_details?.[id];
-    const title = detail?.used != null && detail.used !== score
+    const missingReason = pending ? "This scorecard is still pending for this run."
+      : weight === 0 ? "This scorecard has zero weight in the selected profile."
+      : detail?.reason ?? "No saved score from this scorecard for this stock.";
+    const title = score === null ? missingReason : detail?.used != null && detail.used !== score
       ? `Evidence-adjusted input to final score ${detail.used.toFixed(2)} / 100`
-      : score === null ? "Score unavailable" : undefined;
-    return <td key={id} className="whitespace-nowrap px-4 py-2 tabular-nums" data-sort-value={score ?? undefined} title={title}>
-      {score === null ? "—" : score.toFixed(2) + " / 100"}
+      : undefined;
+    return <td key={id} className="whitespace-nowrap px-4 py-2 tabular-nums" data-sort-value={score ?? ""} title={title}>
+      {score === null ? <span className="text-xs text-slate-600">{pending ? "Pending" : "Unavailable"}</span> : score.toFixed(2) + " / 100"}
     </td>;
   });
 }

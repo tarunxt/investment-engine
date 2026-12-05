@@ -145,19 +145,42 @@ export function CalculationPopup({ title, children, onClose }: { title: string; 
   }}><section className="max-h-[85vh] w-full max-w-4xl overflow-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()}><div className="flex items-start justify-between gap-4"><h2 className="text-lg font-bold">{title}</h2><button type="button" onClick={onClose} className="rounded border px-3 py-2">Close</button></div>{children}</section></div>, document.body);
 }
 const number = (value: number | null | undefined) => value === null || value === undefined ? "Unavailable" : value.toLocaleString("en-IN", { maximumFractionDigits: 12 });
-export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?:Map<string,FinalRow>, preview?:{sequence:number;at:string|null;policyKey?:string}, historyAt?:string|null) {
+
+type HistoryStock = Pick<Stock, "symbol" | "exchange">;
+type HistoryWorkflow = { sequence: number; at: string | null; policyKey?: string };
+type VerifiedHistory = { scope: string; data: BasketScoreHistory; finalRows?: Map<string, FinalRow>; workflow: HistoryWorkflow };
+
+function historyListing(stock: HistoryStock, finalRows?: Map<string, FinalRow>) {
+  const listing = finalRows?.get(stockIdentity(stock.symbol, stock.exchange))?.research_listing;
+  if (!listing) return stock;
+  const [exchange, symbol] = listing.split(":");
+  return exchange && symbol ? { exchange, symbol } : stock;
+}
+
+function meanWithBasketScores(data: BasketScoreHistory, stock: HistoryStock, finalRows?: Map<string, FinalRow>, workflow?: HistoryWorkflow) {
+  const { symbol, exchange } = historyListing(stock, finalRows);
+  const current = workflow?.at ? finalRows?.get(stockIdentity(stock.symbol, stock.exchange)) : undefined;
+  return workflowFinalMean(data, symbol, exchange, current && workflow?.at ? {
+    symbol, exchange, sequence: workflow.sequence, covered_at: workflow.at, score: current.final,
+    calculation: current.score_details ? {
+      kind: "coverage", investor_profile: current.investor_profile ?? undefined, formula_version: current.formula_version,
+      divisor: current.available_weight, terms: Object.entries(current.score_details).map(([name, detail]) => ({
+        name, score: detail.used, weight: detail.effective, ...detail,
+      })),
+    } : undefined,
+  } : undefined);
+}
+
+export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?: Map<string, FinalRow>, workflow?: HistoryWorkflow, historyAt?: string | null) {
   const [parameters, setParameters] = useState(defaultDisplayParameters);
-  const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string }>({ request: null });
+  const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string; lastVerified?: VerifiedHistory }>({ request: null });
   const [retry, setRetry] = useState(0);
   const [popup, setPopup] = useState<{ stock: Stock; kind: string; request: object; draftUnits?: number; selectedScore?: WorkflowFinalObservation } | null>(null);
   const useFinals = policy !== "listing-v1";
   const usFinals = market === "us" && useFinals;
   const meanLabel = `${parameters.days}-day mean of Workflow final score`;
   const lower = -3, upper = 3, showAll = true;
-  const researchListing = (stock:{exchange:string;symbol:string}) => {
-    const listing = finalRows?.get(stockIdentity(stock.symbol,stock.exchange))?.research_listing;
-    return listing ? {exchange:listing.split(":")[0],symbol:listing.split(":")[1]} : stock;
-  };
+  const researchListing = (stock: HistoryStock) => historyListing(stock, finalRows);
   const symbols = [...new Set(stocks.flatMap(s => [s.symbol,researchListing(s).symbol]))].sort().join(",");
   const currentSignature = JSON.stringify(stocks.map(stock => [stock.symbol, stock.exchange, stock.score, stock.action, stock.scoreSources, stock.verifiedUsIdentity]));
   const latestSourceTime = market === "us" && !useFinals ? stocks.reduce((latest, stock) =>
@@ -167,39 +190,47 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         ? Math.max(time, timestamp) : time;
     }, latest), 0) : 0;
   // Anchor the rolling window to the saved scorecard inputs when previewing a basket.
-  const scanAsOf = historyAt ?? preview?.at ?? (latestSourceTime ? new Date(latestSourceTime).toISOString() : undefined);
+  const workflowSequence = workflow?.sequence;
+  const workflowAt = workflow?.at ?? null;
+  const scanAsOf = historyAt ?? workflowAt ?? (latestSourceTime ? new Date(latestSourceTime).toISOString() : undefined);
   const asOfTime = scanAsOf ? Date.parse(scanAsOf) : undefined;
-  const signature = `${market}:${policy}:${finalId ?? ""}:${scanAsOf ?? ""}:${preview?.sequence ?? ""}:${preview?.policyKey ?? ""}:${symbols}:${parameters.days}:${retry}:${snapshot ?? "missing"}:${currentSignature}`;
+  const signature = `${market}:${policy}:${finalId ?? ""}:${scanAsOf ?? ""}:${workflowSequence ?? ""}:${workflow?.policyKey ?? ""}:${symbols}:${parameters.days}:${retry}:${snapshot ?? "missing"}:${currentSignature}`;
+  const retainedScope = policy === "issuer-v2" && workflowSequence
+    ? JSON.stringify([market, workflowSequence, scanAsOf, snapshot, parameters.days, stocks.map(stock => {
+        const research = researchListing(stock);
+        return `${stockIdentity(stock.symbol, stock.exchange)}>${stockIdentity(research.symbol, research.exchange)}`;
+      }).sort()])
+    : undefined;
+  const retainedRows = retainedScope ? finalRows : undefined;
   // A scope may return to the same signature after close/empty preparation.
   // Bind results to this request cycle, not just its reusable scope string.
   const request = useMemo(() => ({ open, signature, valid: parameters.valid }), [open, signature, parameters.valid]);
   useEffect(() => {
     if (!open || !symbols || !parameters.valid) return;
-    let active = true;
-    void apiService.getBasketScoreHistory({ market, symbols: symbols.split(","), days: parameters.days, ...(useFinals ? { basis: "workflow_final" as const } : {}), ...(scanAsOf ? { as_of: scanAsOf } : {}) }).then(data => {
+    const controller = new AbortController();
+    void apiService.getBasketScoreHistory({ market, symbols: symbols.split(","), days: parameters.days, ...(useFinals ? { basis: "workflow_final" as const } : {}), ...(scanAsOf ? { as_of: scanAsOf } : {}) }, controller.signal).then(data => {
       if (useFinals && (data.basis !== "workflow_final" || !Array.isArray(data.workflow_finals))) throw new Error("Workflow final score history is unavailable.");
       if ((scanAsOf && Date.parse(data.as_of) !== asOfTime) || data.market !== market || data.days !== parameters.days || !Array.isArray(data.symbols) || data.symbols.slice().sort().join(",") !== symbols || !Array.isArray(data.observations) || typeof data.truncated !== "boolean" || !Number.isFinite(Date.parse(data.as_of)) || !Number.isFinite(Date.parse(data.window_start)) || Date.parse(data.as_of) - Date.parse(data.window_start) !== parameters.days * 86400000) throw new Error("Historical score response scope does not match this basket.");
-      if (active) setResult({ request, data });
-    }).catch((error: unknown) => { if (active) setResult({ request, error: error instanceof Error ? error.message : "Historical scores could not be loaded." }); });
-    return () => { active = false; };
-  }, [open, market, symbols, parameters.days, parameters.valid, request, scanAsOf, asOfTime, useFinals]);
+      if (controller.signal.aborted) return;
+      setResult(previous => ({ request, data, lastVerified: retainedScope && workflowSequence && !data.truncated
+        ? { scope: retainedScope, data, finalRows: retainedRows, workflow: { sequence: workflowSequence, at: workflowAt } }
+        : previous.lastVerified }));
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      setResult(previous => ({ request, lastVerified: previous.lastVerified, error: error instanceof Error ? error.message : "Historical scores could not be loaded." }));
+    });
+    return () => controller.abort();
+  }, [open, market, symbols, parameters.days, parameters.valid, request, scanAsOf, asOfTime, useFinals,
+    retainedScope, retainedRows, workflowSequence, workflowAt]);
   const data = open && result.request === request && parameters.valid ? result.data : undefined;
   const error = open && result.request === request ? result.error : undefined;
+  // Previous averages are display only. Allocation continues to use the active request.
+  const previousHistory = open && parameters.valid && (!data || data.truncated) && result.lastVerified?.scope === retainedScope
+    ? result.lastVerified : undefined;
   const runMeans = useMemo(() => new Map(stocks.map(stock => [stockIdentity(stock.symbol, stock.exchange), data && !useFinals ? historicalMean(data, stock.symbol, stock.exchange, { symbol: stock.symbol, exchange: stock.exchange, market, score: stock.score, ...allocationScoreContract(stock.score), action: stock.action, calculatedAt: data.as_of, sources: stock.identityIssue ? [] : stock.scoreSources ?? [] }, stock.verifiedUsIdentity) : { rows: [], sum: 0, score: null, excludedRows: [] }])), [stocks, data, market, useFinals]);
-  const finalMeans = useMemo(() => new Map(useFinals && data ? stocks.map(stock => {
-    const key = stockIdentity(stock.symbol, stock.exchange);
-    const { symbol, exchange } = researchListing(stock);
-    const current = preview?.at ? finalRows?.get(key) : undefined;
-    return [key, workflowFinalMean(data, symbol, exchange, current && preview?.at ? {
-      symbol, exchange, sequence: preview.sequence, covered_at: preview.at, score: current.final,
-      calculation: current.score_details ? {
-        kind: "coverage", investor_profile: current.investor_profile ?? undefined, formula_version: current.formula_version,
-        divisor: current.available_weight, terms: Object.entries(current.score_details).map(([name, detail]) => ({
-          name, score: detail.used, weight: detail.effective, ...detail,
-        })),
-      } : undefined,
-    } : undefined)] as const;
-  }) : []), [stocks, data, useFinals, finalRows, preview]);
+  const finalMeans = useMemo(() => new Map(useFinals && data ? stocks.map(stock => [
+    stockIdentity(stock.symbol, stock.exchange), meanWithBasketScores(data, stock, finalRows, workflow),
+  ]) : []), [stocks, data, useFinals, finalRows, workflow]);
   const means = useFinals ? finalMeans : runMeans;
   const listingEligible = (stock: Stock) => market === "india" || !stock.identityIssue && ['NASDAQ', 'NYSE', 'NYSEARCA', 'NYSEAMERICAN'].includes(stock.exchange.toUpperCase()) && new Set(stocks.filter(row => row.symbol.toUpperCase() === stock.symbol.toUpperCase()).map(row => row.exchange.toUpperCase())).size === 1;
   const coreEligible = (key:string) => {
@@ -232,6 +263,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     selected: Array.from(india.venues, ([key, venue]) => ({key, score: venue.issuerScore})).filter(row => india.venues.get(row.key)!.weight > 0),
   } : us?.allocation ?? allocateDisplayScores(usFinals ? [] : listingScores, parameters);
   const loading = Boolean(open && symbols && parameters.valid && !data && !error);
+  const historyIncomplete = Boolean(data?.truncated);
   const metrics = (stock: Stock) => {
     const key = stockIdentity(stock.symbol, stock.exchange), mean = means.get(key), weight = allocation.weights.get(key);
     const sourceStock = stocks.find(row => stockIdentity(row.symbol, row.exchange) === key) ?? stock;
@@ -327,6 +359,15 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const issuerPeers = (stock: Stock) => stock.isin ? stocks.filter(other => other.isin === stock.isin && other.exchange !== stock.exchange) : [];
   const cells = (stock: Stock) => {
     const { mean, weight, pricing, target, comparison, shown, actionSizing, sourceStock, usTarget } = metrics(stock);
+    const previousScore = previousHistory
+      ? meanWithBasketScores(previousHistory.data, stock, previousHistory.finalRows, previousHistory.workflow).score
+      : null;
+    const precision = useFinals ? 5 : 1;
+    const formatMean = (score: number) => score.toLocaleString("en-IN", { minimumFractionDigits: precision, maximumFractionDigits: precision });
+    const missingMean = india && error ? "History unavailable"
+      : india && historyIncomplete ? "History incomplete"
+      : (india || usFinals) && data && !data.truncated && !mean?.rows.length ? "No eligible score"
+      : "Unavailable";
     const pct = (value: number | null) => value === null ? "Unavailable" : `${(value * 100).toFixed(2)}%`;
     const button = (kind: string, value: number | null | undefined, text?: string) => <button type="button" className="text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" title={kind === "Target Zerodha Stocks" || kind === "Target Zerodha Amount" ? pricing.label : undefined} aria-label={`${stock.symbol} ${kind} calculation`} onClick={() => setPopup({ stock, kind, request })}>{(loading || stock.quoteLoading && pricing.basis !== "limit_estimate" && (kind === "Target Zerodha Stocks" || kind === "Target Zerodha Amount")) ? <span role="status">Loading…</span> : text ?? number(value)}</button>;
     const labels = { actionStocks: `Action ${sizingBroker} Stocks`, actionAmount: `Action ${sizingBroker} Amount`, targetStocks: `Target ${sizingBroker} Stocks`, targetAmount: `Target ${sizingBroker} Amount` };
@@ -334,11 +375,11 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const actionAmount = market === "india" ? formatBasketIntegerCurrency(actionSizing.amount, true) : actionSizing.amount === null ? "Unavailable" : `${actionSizing.amount > 0 ? "+" : ""}${formatBasketDisplayCurrency(actionSizing.amount, "USD")}`;
     const targetAmount = market === "india" ? formatBasketIntegerCurrency(targetShown?.amount) : formatBasketDisplayCurrency(targetShown?.amount, "USD");
     return <>
-      <td className="whitespace-nowrap px-4 py-3">{button("Historical Weighted Score", mean?.score, mean?.score == null
-        ? usFinals && data && !data.truncated && !mean?.rows.length ? "No eligible score" : "Unavailable"
-        : mean.score.toLocaleString("en-IN", { minimumFractionDigits: useFinals ? 5 : 1, maximumFractionDigits: useFinals ? 5 : 1 }))}
-        {useFinals && data && !loading && !error && <small className="block text-slate-600">
-          {data.truncated ? "Incomplete history" : mean ? `${mean.rows.length} workflow final(s) · out of 100` : "Coverage unavailable"}
+      <td className="whitespace-nowrap px-4 py-3" data-sort-value={mean?.score ?? previousScore ?? ""}>
+        {previousScore == null ? button("Historical Weighted Score", mean?.score, mean?.score == null ? missingMean : formatMean(mean.score))
+          : <span className="text-slate-700">{formatMean(previousScore)}<small className="block">Previous calculation</small></span>}
+        {previousScore == null && useFinals && data && !loading && !error && (!india || !historyIncomplete) && <small className="block text-slate-600">
+          {historyIncomplete ? "Incomplete history" : mean?.score != null ? `${mean.rows.length} workflow final(s) · out of 100` : "Coverage unavailable"}
         </small>}
         {india && target===0 && sourceStock.holdingQuantity===0 && issuerPeers(sourceStock).filter(peer=>(peer.holdingQuantity??0)>0).map(peer=>{
           const listing = stockIdentity(peer.symbol,peer.exchange), shares = india.venues.get(listing)?.shares;
@@ -442,5 +483,5 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }
   return popupContent;
   };
-  return { historyReady: Boolean(data && !data.truncated), historyIssue: error || (data?.truncated ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, retry: () => setRetry(value => value + 1) };
+  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, retry: () => setRetry(value => value + 1) };
 }
