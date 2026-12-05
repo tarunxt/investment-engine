@@ -230,6 +230,10 @@ def recovery_http_allowed(method, path):
             "/jobs", "/prompts", "/providers", "/api-usage",
         ))
     if method == "POST":
+        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/buy-history/(?:read|import)", path):
+            # Read or import the authenticated owner's executed-trade records.
+            # Neither handler sends a broker order, queues work, or changes a workflow.
+            return True
         if re.fullmatch(
             r"/runs/scorecards/(?:india|indmoney_us)/(?:csv-screeners/(?:og|bfs)/(?:upload|mapping|run|clear|reuse)"
             r"|screeners/assignment/remove(?:-csv)?|gpt-output-2|screener-parameters(?:/request)?|workflow-selection)",

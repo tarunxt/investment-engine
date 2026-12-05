@@ -17,6 +17,7 @@ FIELDS = {
     "isin": ("isin",),
     "trade_date": ("trade_date", "execution_date", "transaction_date", "date"),
     "executed_at": ("executed_at", "order_execution_time", "execution_time", "trade_time", "time"),
+    "broker_order_id": ("broker_order_id", "order_id", "order_number"),
     "side": ("side", "trade_type", "transaction_type", "action", "buy_sell"),
     "quantity": ("quantity", "qty", "units", "shares", "filled_quantity"),
     "price": ("price", "price_per_share", "execution_price", "trade_price", "price_usd", "price_per_share_usd"),
@@ -68,6 +69,7 @@ def _fill(market: Market, fields: dict[str, str]) -> Fill:
             trade_id=fields["trade_id"], symbol=fields["symbol"].upper(), exchange=exchange,
             isin=fields.get("isin", "").upper() or None, trade_date=trade_date,
             executed_at=_execution(fields.get("executed_at", ""), trade_date, market),
+            broker_order_id=fields.get("broker_order_id") or None,
             side=fields["side"].upper(), quantity=fields["quantity"].replace(",", ""), price=price,
         )
     except ValidationError as exc:
@@ -135,6 +137,7 @@ def parse_kite_fills(rows: list[dict]) -> tuple[list[Fill], int]:
                 "trade_id": str(row.get("trade_id") or ""), "symbol": str(row.get("tradingsymbol") or ""),
                 "exchange": str(row.get("exchange") or ""), "trade_date": day.isoformat(),
                 "executed_at": stamp, "side": str(row.get("transaction_type") or ""),
+                "broker_order_id": str(row.get("order_id") or ""),
                 "quantity": str(row.get("quantity") or ""), "price": str(row.get("average_price") or ""),
             }))
         except ValueError:

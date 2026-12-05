@@ -22,6 +22,7 @@ class PortfolioTrade(Base):
     isin: Mapped[str | None] = mapped_column(String(12))
     trade_date: Mapped[date] = mapped_column(Date)
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    broker_order_id: Mapped[str | None] = mapped_column(String(128))
     side: Mapped[str] = mapped_column(String(4))
     quantity: Mapped[Decimal] = mapped_column(Numeric(28, 12))
     price: Mapped[Decimal] = mapped_column(Numeric(28, 12))
