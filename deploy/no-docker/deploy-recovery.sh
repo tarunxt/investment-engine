@@ -166,13 +166,13 @@ from app.domains.scorecards.us_market_sessions import completed_sessions
 dates, close = completed_sessions(datetime.now(timezone.utc), SESSIONS)
 assert len(dates) == SESSIONS and dates[-1] == close.date()
 print('Candidate US Bottom Fishing market session calculation verified.')
-# Install only the reviewed additive archive and outcome schema. A code
+# Install only the reviewed additive analysis and trade history schema. A code
 # rollback can safely leave these tables and their captured evidence in place.
 from alembic.config import Config
 from app.domains.scorecards.recovery_schema import apply
 with sync_engine.begin() as connection:
     apply(connection, Config("alembic.ini"))
-print('Technical market archive and outcome schema verified.')
+print('Technical market archive, outcome, and Buy History schema verified.')
 PY
 SH
 # Existing recovery units and their environment/queue policy stay in place.
