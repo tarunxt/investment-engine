@@ -13,13 +13,14 @@ SUBJECT = "Cred-X: Stage 3 inputs ready"
 
 
 def recipient(user):
-    # The existing private GPT inbox may only receive wakes from its verified
-    # owner. Other Cred-X accounts must not activate this shared relay.
+    # The deployment's SMTP sender establishes the relay owner, including an
+    # older profile whose general email-verification field was never populated.
     inbox = settings.bullpen_stage1_completion_recipient.strip()
     sender = settings.smtp_from_email.strip()
     owner = (getattr(user, "email", "") or "").strip().casefold()
-    verified = getattr(user, "is_verified", False)
-    if verified and settings.smtp_host and inbox and sender and owner in {inbox.casefold(), sender.casefold()}:
+    if not (getattr(user, "is_active", False) and settings.smtp_host and inbox and sender):
+        return None
+    if owner == sender.casefold() or (owner == inbox.casefold() and getattr(user, "is_verified", False)):
         return inbox
     return None
 
