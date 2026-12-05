@@ -50,10 +50,12 @@ def save_fills(db: Session, user_id: int, market: Market, fills: list[Fill]) -> 
             set_={
                 "isin": func.coalesce(table.c.isin, incoming.isin),
                 "executed_at": func.coalesce(table.c.executed_at, incoming.executed_at),
+                "broker_order_id": func.coalesce(table.c.broker_order_id, incoming.broker_order_id),
             },
             where=matching & (
                 (table.c.isin.is_(None) & incoming.isin.is_not(None)) |
-                (table.c.executed_at.is_(None) & incoming.executed_at.is_not(None))
+                (table.c.executed_at.is_(None) & incoming.executed_at.is_not(None)) |
+                (table.c.broker_order_id.is_(None) & incoming.broker_order_id.is_not(None))
             ),
         )
         if inserted.rowcount < len(values[offset:offset + 250]):

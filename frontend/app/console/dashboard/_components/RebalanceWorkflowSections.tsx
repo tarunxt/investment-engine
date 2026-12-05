@@ -2980,8 +2980,12 @@ function ScopedZerodhaBasketPreviewDialog({
   const buildEditableRow = (existing: ZerodhaBasketPreviewOrder | undefined, row?: DashboardActionRow): ZerodhaBasketPreviewOrder => {
     const stock = existing ? { symbol: existing.symbol, exchange: existing.exchange, score: existing.detail.calculatedScore, ...displayQuote(existing.symbol, existing.exchange) } : displayStock(row!);
     const metrics = displayCalculations.metrics?.(stock);
+    const sizing = metrics?.actionSizing;
     const action = metrics?.comparison.action ?? null, direction = draftDirection(action);
-    const suggested = suggestedDraftUnits(metrics?.actionSizing.stocks);
+    const suggested = suggestedDraftUnits(sizing?.stocks);
+    const sharesAlreadyAtTarget = sizing && "targetShares" in sizing && sizing.stocks === 0 &&
+      typeof sizing.targetShares === "number" && sizing.targetShares > 0 && sizing.targetShares === sizing.holdingQuantity
+      ? sizing.targetShares : undefined;
     const id = existing?.id ?? `basket:${stockIdentity(stock.symbol, stock.exchange)}`;
     draftGroups.set(id, basketActionGroup(action, metrics?.comparison.current, metrics?.target));
     const units = Object.hasOwn(manualDraftUnits, id) ? manualDraftUnits[id] : suggested;
@@ -2996,7 +3000,7 @@ function ScopedZerodhaBasketPreviewDialog({
       percent: direction === 'SELL' && holding?.quantity ? (units ?? 0) / holding.quantity * 100 : usBasket && suggested ? (units ?? 0) / suggested * 100 : 100,
       orderKind: 'Market', wholeShareReview: tradingViewMarket === 'india' ? existing?.wholeShareReview : undefined, stock: existing?.stock ?? row!.stock, detail: existing?.detail ?? row!.detail,
       technicalScan: existing?.technicalScan ?? null,
-      draftContext: { action, directionConflict: metrics && "directionConflict" in metrics.actionSizing ? metrics.actionSizing.directionConflict : false, originalAction: (existing ? existing.detail.calculatedAction : row!.formulaAction) ?? undefined, suggestedUnits: suggested, source: tradingViewMarket === "india" ? upstox?.source : displayQuote(stock.symbol, stock.exchange).ltpSource, asOf: tradingViewMarket === "india" ? upstox?.asOf : displayQuote(stock.symbol, stock.exchange).ltpAsOf },
+      draftContext: { action, directionConflict: sizing && "directionConflict" in sizing ? sizing.directionConflict : false, originalAction: (existing ? existing.detail.calculatedAction : row!.formulaAction) ?? undefined, suggestedUnits: suggested, sharesAlreadyAtTarget, source: tradingViewMarket === "india" ? upstox?.source : displayQuote(stock.symbol, stock.exchange).ltpSource, asOf: tradingViewMarket === "india" ? upstox?.asOf : displayQuote(stock.symbol, stock.exchange).ltpAsOf },
     };
   };
   const basketRows = [
@@ -3483,8 +3487,11 @@ function ScopedZerodhaBasketPreviewDialog({
                                 {displayCalculations.cells({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) })}
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700" data-sort-value={usBasket ? order.units : undefined}>
                                   <BasketDraftUnits fractional={tradingViewMarket === "us"} symbol={order.symbol} action={order.draftContext?.action ?? null} units={order.units} onChange={units => setManualDraftUnits(current => ({ ...current, [order.id]: units }))}>{displayCalculations.units?.({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) }, "Units action", order.units)}</BasketDraftUnits>
-                                  {isZerodhaPreview && order.units === 0 && order.baseUnits === 0 && draftDirection(order.draftContext?.action) && (
-                                    <small className="mt-1 block text-slate-600">No trade · whole-share target already held</small>
+                                  {isZerodhaPreview && order.units === 0 && order.baseUnits === 0 && order.draftContext?.sharesAlreadyAtTarget !== undefined && (
+                                    <small className="mt-1 block whitespace-nowrap text-slate-600"
+                                      title="Units is the final whole-share target minus shares held. The allocation weight can differ even when the share counts match.">
+                                      Hold · {order.draftContext.sharesAlreadyAtTarget} held / {order.draftContext.sharesAlreadyAtTarget} target
+                                    </small>
                                   )}
                                 </td>
                                 <td className="px-4 py-3" data-sort-value={usBasket ? order.percent : undefined}>
@@ -5571,6 +5578,7 @@ ${zerodhaExecutionMode === "direct_market"
         await basketSafety.begin();
         attemptStarted = true;
         const response = await apiService.zerodhaPlaceProtectedMarketOrdersSequenced({
+          ...(scoreRevision?.finalId ? {buy_history_final_id: scoreRevision.finalId} : {}),
           orders: selectedOrders.map((order) => ({
             tradingsymbol: order.symbol.toUpperCase(),
             exchange: order.exchange.toUpperCase() as "NSE" | "BSE",
@@ -5731,7 +5739,7 @@ ${zerodhaExecutionMode === "direct_market"
     } finally {
       setZerodhaBasketPlacing(false);
     }
-  }, [runtimeOwner, apiService, basketSafety, zerodhaBasketPlacing, zerodhaBasketLtpRefreshing, zerodhaBasketDetailsData.portfolioSnapshot, zerodhaOrderSubmissionBlockedReason, selectedZerodhaBasketIds, zerodhaBasketOrders, zerodhaBasketSubmission?.phase, zerodhaExecutionMode]);
+  }, [runtimeOwner, apiService, basketSafety, zerodhaBasketPlacing, zerodhaBasketLtpRefreshing, zerodhaBasketDetailsData.portfolioSnapshot, zerodhaOrderSubmissionBlockedReason, selectedZerodhaBasketIds, zerodhaBasketOrders, zerodhaBasketSubmission?.phase, zerodhaExecutionMode, scoreRevision?.finalId]);
 
   const savedStageReadGeneration = useRef(0);
   const technicalReadScope = useRef<Partial<Record<WorkflowPortfolio, { sequence: number; resultGeneration: number }>>>({});

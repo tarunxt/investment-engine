@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import {Fragment, useEffect, useId, useState} from "react";
+import {Fragment, useEffect, useId, useState, type ReactNode} from "react";
 import {basketBuyHistory, type BuyHistoryListing, type BuyHistoryMarket, type BuyHistoryMetrics, type BuyHistoryResponse} from "@/lib/basketBuyHistory";
 import {formatBasketDisplayCurrency} from "@/lib/basketDisplayCalculations";
 import {URLs} from "@/lib/urls";
@@ -12,9 +12,9 @@ type History = ReturnType<typeof basketBuyHistory>;
 type Transaction = History["transactions"][number];
 
 const columns = [
-  "Buy Date", "Buy Qty", "Buy Price", "Buy Amount", "Current Value", "P&L", "Net chg.", "Day chg.",
+  "Buy Date", "Buy Screener", "Buy Qty", "Buy Price", "Buy Amount", "Current Value", "P&L", "Net chg.", "Day chg.",
   "5-day mean of Workflow final score at the time of purchase",
-];
+] as const;
 const toggleColumn = "Buy History";
 const cellClass = "whitespace-nowrap px-4 py-2 tabular-nums";
 const tones = (value: number | null) => value !== null && value < 0 ? "text-red-700"
@@ -71,7 +71,9 @@ export function buyHistoryHeaders(shown: boolean, bodyId: string, toggle: () => 
         <Image src="/buy-history.webp" alt="" width={26} height={26} unoptimized className="scale-[1.55] mix-blend-multiply" />
       </button>
     </th>
-    {shown && columns.map(label => <th key={label} data-column-label={label} className="max-w-44 px-4 py-2 font-semibold">{label}</th>)}
+    {shown && columns.map((label, index) => <th key={label} data-column-label={label}
+      data-buy-history-header={index === 0 ? "start" : index === columns.length - 1 ? "end" : "middle"}
+      className={`px-4 py-2 font-semibold ${index === columns.length - 1 ? "min-w-44 max-w-52" : "whitespace-nowrap"}`}>{label}</th>)}
   </>;
 }
 
@@ -88,33 +90,50 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
     }).format(new Date(transaction.fill.executed_at)) : undefined}>{formatDate(transaction.fill.trade_date)}</time> : null;
   const score = transaction?.score != null
     ? transaction.score.toFixed(5) : transaction ? "—" : null;
-  const values = metrics ? [
-    date, new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {maximumFractionDigits: 12}).format(metrics.quantity),
-    metrics.price === null ? "—" : new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
-      {style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 6}).format(metrics.price),
-    formatBasketDisplayCurrency(metrics.buyAmount, currency), formatBasketDisplayCurrency(metrics.currentValue, currency),
-    formatBasketDisplayCurrency(metrics.profit, currency), formatPercent(metrics.netChange),
-    aggregate ? null : formatPercent(metrics.dayChange), score,
-  ] : [];
-  const classes = metrics ? [null, null, null, null, null, tones(metrics.profit), tones(metrics.netChange), tones(metrics.dayChange)] : [];
   const sell = transaction?.fill.side === "SELL";
+  const recordedScreens = transaction?.basis.filter(fill => fill.buy_screeners?.length) ?? [];
+  const screeners = [...new Set(recordedScreens.flatMap(fill => fill.buy_screeners ?? []))];
+  const screenerTitle = recordedScreens.length
+    ? [...new Set(recordedScreens.map(fill => {
+      const source = fill.buy_screener_source === "linked_order" ? "Linked Cred-X order" : "Prior saved buy signal";
+      const day = fill.buy_signal_at ? ` · ${formatDate(fill.buy_signal_at)}` : "";
+      return `${source} · Workflow #${fill.buy_signal_sequence}${day}`;
+    }))].join("\n")
+    : transaction ? "Purchase-time screener evidence is unavailable" : undefined;
   const scoreTitle = transaction?.mixedPurchaseScores
     ? "This sale matched purchases with different score histories"
     : transaction?.basis.length
       ? transaction.basis.map(lot => `${formatDate(lot.trade_date)} · ${lot.purchase_score_count} saved workflow final(s)${lot.executed_at ? "" : " · as of start of trade date"}`).join("\n")
       : undefined;
-  const titles = [
-    undefined, sell ? "Shares sold" : undefined, sell ? "FIFO purchase cost per share" : undefined,
-    sell ? "FIFO purchase cost of shares sold" : undefined,
-    transaction ? "Trade quantity × latest available price" : undefined,
-    sell ? "Gross realized P&L using matched purchase costs" : undefined,
-    sell ? "Gross realized return on matched purchase costs" : undefined,
-    metrics?.dayChange != null ? "Day change reported by the holdings snapshot" : undefined, scoreTitle,
-  ];
+  const cells: Partial<Record<typeof columns[number], {value: ReactNode; title?: string; tone?: string}>> = metrics ? {
+    "Buy Date": {value: date},
+    "Buy Screener": {value: screeners.length ? <>
+      {screeners.map(label => <div key={label}>{label}</div>)}
+      {recordedScreens.some(fill => fill.buy_screener_source === "saved_buy_signal")
+        && <div className="text-xs text-slate-500">Prior buy signal</div>}
+    </> : transaction ? "—" : null,
+      title: screenerTitle},
+    "Buy Qty": {value: new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
+      {maximumFractionDigits: 12}).format(metrics.quantity), title: sell ? "Shares sold" : undefined},
+    "Buy Price": {value: metrics.price === null ? "—" : new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
+      {style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 6}).format(metrics.price),
+      title: sell ? "FIFO purchase cost per share" : undefined},
+    "Buy Amount": {value: formatBasketDisplayCurrency(metrics.buyAmount, currency),
+      title: sell ? "FIFO purchase cost of shares sold" : undefined},
+    "Current Value": {value: formatBasketDisplayCurrency(metrics.currentValue, currency),
+      title: transaction ? "Trade quantity × latest available price" : undefined},
+    "P&L": {value: formatBasketDisplayCurrency(metrics.profit, currency), tone: tones(metrics.profit),
+      title: sell ? "Gross realized P&L using matched purchase costs" : undefined},
+    "Net chg.": {value: formatPercent(metrics.netChange), tone: tones(metrics.netChange),
+      title: sell ? "Gross realized return on matched purchase costs" : undefined},
+    "Day chg.": {value: aggregate ? null : formatPercent(metrics.dayChange), tone: tones(metrics.dayChange),
+      title: metrics.dayChange != null ? "Day change reported by the holdings snapshot" : undefined},
+    "5-day mean of Workflow final score at the time of purchase": {value: score, title: scoreTitle},
+  } : {};
   return <Fragment>
     <td data-column-label={toggleColumn} aria-hidden="true" />
-    {shown && columns.map((label, index) => <td key={label} data-column-label={label}
-      className={`${cellClass} ${classes[index] ?? ""}`} title={titles[index]}>{values[index]}</td>)}
+    {shown && columns.map(label => <td key={label} data-column-label={label}
+      className={`${cellClass} ${cells[label]?.tone ?? ""}`} title={cells[label]?.title}>{cells[label]?.value}</td>)}
   </Fragment>;
 }
 
@@ -136,15 +155,19 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
 }) {
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState<{text: string; error: boolean} | null>(null);
-  async function importTrades(file: File) {
+  const [pastedCsv, setPastedCsv] = useState("");
+  async function importTrades(input: File | string) {
     setImporting(true);
     setMessage(null);
     try {
-      if (file.size > 2_000_000) throw new Error("Choose a trade CSV smaller than 2 MB");
+      const size = typeof input === "string" ? new TextEncoder().encode(input).byteLength : input.size;
+      if (size > 2_000_000) throw new Error("Choose a trade CSV smaller than 2 MB");
+      const csv = typeof input === "string" ? input : await input.text();
       const result = await apiService.post<{imported: number; duplicates: number; ignored: number}>(
-        endpoint(market, "import"), {csv: await file.text()}, {timeoutMs: 60_000},
+        endpoint(market, "import"), {csv}, {timeoutMs: 60_000},
       );
       setMessage({text: `${result.imported} imported, ${result.duplicates} already saved${result.ignored ? `, ${result.ignored} intraday rows skipped` : ""}.`, error: false});
+      if (typeof input === "string") setPastedCsv("");
       onReload();
     } catch (error) {
       setMessage({text: error instanceof Error ? error.message : "Could not import the trade CSV", error: true});
@@ -174,5 +197,17 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
         ? <p>Use the equity Tradebook CSV from Zerodha Console. Include delivery fills for the stocks you hold.</p>
         : <p>Use INDmoney US trade confirmations or statement data. CSV columns <code>trade_id,symbol,trade_date,side,quantity,price</code>. Use USD prices, YYYY-MM-DD dates, and BUY or SELL. Optional columns <code>exchange,executed_at</code>.</p>}
     </details>
+    {market === "us" && <details className="mt-1">
+      <summary className="w-max cursor-pointer">Paste trades CSV</summary>
+      <form className="mt-2 space-y-2" onSubmit={event => {
+        event.preventDefault();
+        if (pastedCsv.trim() && !importing) void importTrades(pastedCsv);
+      }}>
+        <textarea className="block w-full rounded border border-slate-300 p-2 font-mono"
+          rows={5} aria-label="Trade history CSV" value={pastedCsv} onChange={event => setPastedCsv(event.currentTarget.value)} />
+        <button className="rounded border border-slate-300 px-2 py-1 font-semibold disabled:opacity-50"
+          disabled={importing || !pastedCsv.trim()} type="submit">Import pasted trades</button>
+      </form>
+    </details>}
   </div>;
 }

@@ -10,17 +10,18 @@ from app.domains.portfolio_trades.repository import save_fills
 from app.domains.portfolio_trades.schemas import HoldingListing
 from app.domains.portfolio_trades.service import read_history
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+from app.domains.zerodha.audit import ZerodhaAuditLog
 from test_recommendation_audit_integration import db  # noqa: F401
 
 
 @pytest.fixture
 def history_db(db):
-    for model in (PortfolioTrade, Workflow, Stage):
+    for model in (PortfolioTrade, Workflow, Stage, ZerodhaAuditLog):
         model.__table__.create(db.bind)
     return db
 
 
-def publish(db, owner, market, sequence, listing, at, score):
+def publish(db, owner, market, sequence, listing, at, score, *, action=None, screener=None):
     workflow = db.scalar(select(Workflow).where(
         Workflow.sequence == sequence, Workflow.user_id == owner, Workflow.portfolio == market,
     ))
@@ -28,10 +29,19 @@ def publish(db, owner, market, sequence, listing, at, score):
         workflow = Workflow(user_id=owner, portfolio=market, sequence=sequence, label=str(sequence))
         db.add(workflow)
         db.flush()
-    db.add(Stage(workflow_id=workflow.id, stage=f"sc1.f.{at.timestamp()}", status="completed",
-                 created_at=at.replace(tzinfo=None), summary_json={"result": {"rows": [
-                     {"listing": listing, "final": score},
-                 ]}}))
+    result = {"rows": [{"listing": listing, "final": score, "action": action}]}
+    if screener:
+        revision = Stage(workflow_id=workflow.id, stage=f"sc1.r.{at.timestamp()}", status="completed",
+                         summary_json={"manifest": {"screener_runs": {screener: {}}, "swing_job_ids": []}})
+        db.add(revision)
+        db.flush()
+        result["rows"][0]["screener_runs"] = [screener]
+        result["revision_id"] = revision.id
+    stage = Stage(workflow_id=workflow.id, stage=f"sc1.f.{at.timestamp()}", status="completed",
+                  created_at=at.replace(tzinfo=None), summary_json={"result": result})
+    db.add(stage)
+    db.flush()
+    return stage.id
 
 
 def test_kite_and_tradebook_merge_once_and_purchase_scores_use_original_cutoff(history_db):
@@ -45,14 +55,15 @@ def test_kite_and_tradebook_merge_once_and_purchase_scores_use_original_cutoff(h
     assert save_fills(db, 1, "india", fills) == 1
     imported, ignored = parse_tradebook(
         "Zerodha Equity Tradebook\n"
-        "symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id,order_execution_time\n"
-        "EXAMPLE,INE001A01013,2026-10-28,BSE,buy,4,250,123,2026-10-28T10:00:00\n"
-        "EXAMPLE,INE001A01013,2026-10-29,NSE,sell,1,275,456,2026-10-29T11:00:00\n",
+        "symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id,order_execution_time,order_id\n"
+        "EXAMPLE,INE001A01013,2026-10-28,BSE,buy,4,250,123,2026-10-28T10:00:00,broker-42\n"
+        "EXAMPLE,INE001A01013,2026-10-29,NSE,sell,1,275,456,2026-10-29T11:00:00,broker-43\n",
         "india",
     )
     assert ignored == 0
     assert save_fills(db, 1, "india", imported) == 1
     assert save_fills(db, 1, "india", imported) == 0
+    assert db.scalar(select(PortfolioTrade.broker_order_id).where(PortfolioTrade.side == "BUY")) == "broker-42"
     assert save_fills(db, 2, "india", imported[1:]) == 1
     buy_time = datetime(2026, 10, 28, 4, 30, tzinfo=timezone.utc)
     publish(db, 1, "india", 1, "NSE:EXAMPLE", buy_time - timedelta(hours=2), 72)
@@ -77,15 +88,47 @@ def test_indmoney_preserves_fractions_and_excludes_unverified_same_day_scores(hi
     assert fills[0].quantity == Decimal("0.126413")
     assert save_fills(db, 1, "us", fills) == 1
     day_start = datetime(2026, 10, 28, 4, tzinfo=timezone.utc)
-    publish(db, 1, "indmoney_us", 1, "NASDAQ:EXAMPLE", day_start - timedelta(hours=2), 0)
-    publish(db, 1, "indmoney_us", 1, "NASDAQ:EXAMPLE", day_start + timedelta(hours=10), 99)
+    publish(db, 1, "indmoney_us", 1, "NASDAQ:EXAMPLE", day_start - timedelta(hours=2), 0,
+            action="Buy New", screener="bottom:55")
+    publish(db, 1, "indmoney_us", 1, "NASDAQ:EXAMPLE", day_start + timedelta(hours=10), 99,
+            action="Buy New", screener="swing:56")
     db.commit()
     holding = HoldingListing(symbol="EXAMPLE", exchange="NASDAQ")
     row, = read_history(db, 1, "indmoney_us", [holding])["NASDAQ:EXAMPLE"]
     assert (row.quantity, row.purchase_score, row.executed_at) == (0.126413, 0, None)
+    assert (row.buy_screeners, row.buy_screener_source) == (["Bottom Fishing"], "saved_buy_signal")
     assert read_history(db, 1, "indmoney_us", [holding, HoldingListing(symbol="EXAMPLE", exchange="NYSE")]) == {
         "NASDAQ:EXAMPLE": [], "NYSE:EXAMPLE": [],
     }
+
+
+def test_linked_order_preserves_the_original_screener_for_each_partial_fill(history_db):
+    db = history_db
+    filled_at = datetime(2026, 10, 28, 4, 30, tzinfo=timezone.utc)
+    original = publish(db, 1, "india", 1, "BSE:EXAMPLE", filled_at - timedelta(hours=2), 78,
+                       action="Buy New", screener="bottom:1")
+    publish(db, 1, "india", 2, "BSE:EXAMPLE", filled_at - timedelta(hours=1), 60,
+            action="Hold", screener="swing:2")
+    fills, _ = parse_tradebook(
+        "trade_id,symbol,exchange,trade_date,side,quantity,price,executed_at,order_id\n"
+        "partial1,EXAMPLE,BSE,2026-10-28,BUY,1,250,10:00:00,O1\n"
+        "partial2,EXAMPLE,BSE,2026-10-28,BUY,2,251,10:00:02,O1\n"
+        "external,EXAMPLE,BSE,2026-10-28,BUY,3,252,10:00:03,O2\n",
+        "india",
+    )
+    db.add_all([ZerodhaAuditLog(user_id=owner, action="place_protected_market_buy_phase",
+                               created_at=filled_at, details={"buy_history": {"final_id": original, "orders": [
+                                   {"listing": "BSE:EXAMPLE", "order_id": order},
+                               ]}})
+                for owner, order in [(1, "O1"), (2, "O2")]])
+    save_fills(db, 1, "india", fills)
+    db.commit()
+    rows = read_history(db, 1, "india", [HoldingListing(symbol="EXAMPLE", exchange="BSE")])["BSE:EXAMPLE"]
+    assert [(row.quantity, row.purchase_score, row.buy_screeners, row.buy_screener_source) for row in rows] == [
+        (3, 69, [], None),
+        (2, 69, ["Bottom Fishing"], "linked_order"),
+        (1, 69, ["Bottom Fishing"], "linked_order"),
+    ]
 
 
 def test_csv_reports_invalid_rows_before_any_write():

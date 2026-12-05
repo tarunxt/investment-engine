@@ -7,6 +7,10 @@ export type BuyHistoryFill = {
   id: string; symbol: string; exchange: string; trade_date: string; executed_at: string | null;
   side: "BUY" | "SELL"; quantity: number; price: number;
   purchase_score: number | null; purchase_score_count: number;
+  buy_screeners?: string[];
+  buy_signal_sequence?: number | null;
+  buy_signal_at?: string | null;
+  buy_screener_source?: "linked_order" | "saved_buy_signal" | null;
 };
 export type BuyHistoryResponse = Record<string, BuyHistoryFill[]>;
 type BasketListing = BuyHistoryListing & {

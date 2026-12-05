@@ -1639,6 +1639,7 @@ export interface ZerodhaProtectedMarketOrderRequest {
 
 export interface ZerodhaProtectedMarketRequest {
   orders: ZerodhaProtectedMarketOrderRequest[];
+  buy_history_final_id?: number;
 }
 
 export interface ZerodhaProtectedMarketOrderResult {

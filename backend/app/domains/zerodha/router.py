@@ -188,6 +188,16 @@ def _order_result_from_request(order, status: str, order_id: str | None = None, 
     )
 
 
+def _buy_history_receipt(final_id: int | None, results: list[ZerodhaProtectedMarketOrderResult]) -> dict:
+    if final_id is None:
+        return {}
+    orders = [
+        {"order_id": row.order_id, "listing": f"{row.exchange}:{row.tradingsymbol}"}
+        for row in results if row.status == "placed" and row.transaction_type == "BUY" and row.order_id
+    ]
+    return {"buy_history": {"final_id": final_id, "orders": orders}} if orders else {}
+
+
 def _kite_order_terminal(order: dict) -> bool:
     return str(order.get("status") or "").upper() in {"COMPLETE", "REJECTED", "CANCELLED"}
 
@@ -783,7 +793,8 @@ async def place_protected_market_orders(
         current_user.id,
         "place_protected_market_orders",
         ip,
-        {"placed_count": placed_count, "failed_count": failed_count},
+        {"placed_count": placed_count, "failed_count": failed_count,
+         **_buy_history_receipt(body.buy_history_final_id, results)},
     )
     await db.commit()
     return ZerodhaProtectedMarketResponse(results=results, placed_count=placed_count, failed_count=failed_count)
@@ -923,7 +934,12 @@ async def place_protected_market_orders_sequenced(
     elif buy_orders:
         skipped_buy_results = [_order_result_from_request(order, "skipped", error="No refreshed available margin for buy phase") for order in buy_orders]
 
-    await audit.log(current_user.id, "place_protected_market_buy_phase", ip, {"placed_count": sum(1 for r in buy_results if r.status == "placed"), "failed_count": sum(1 for r in buy_results if r.status == "failed"), "skipped_count": len(skipped_buy_results)})
+    await audit.log(current_user.id, "place_protected_market_buy_phase", ip, {
+        "placed_count": sum(1 for r in buy_results if r.status == "placed"),
+        "failed_count": sum(1 for r in buy_results if r.status == "failed"),
+        "skipped_count": len(skipped_buy_results),
+        **_buy_history_receipt(body.buy_history_final_id, buy_results),
+    })
     if skipped_buy_results:
         await audit.log(current_user.id, "place_protected_market_buy_skipped", ip, {"skipped_count": len(skipped_buy_results)})
     placed_count = sum(1 for r in sell_results + buy_results if r.status == "placed")

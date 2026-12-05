@@ -1,26 +1,15 @@
 from collections import defaultdict
-from datetime import datetime, time, timedelta, timezone
+from datetime import timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.domains.runs.workflow_final_history import workflow_final_history
 
-from .imports import MARKET_TIME, VENUES
+from .imports import VENUES
 from .models import PortfolioTrade
+from .provenance import buy_screener_evidence, linked_buy_contexts, purchase_cutoff, utc
 from .schemas import HistoryFill, HoldingListing, Portfolio
-
-
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
-
-
-def _cutoff(trade: PortfolioTrade) -> datetime:
-    if trade.executed_at is not None:
-        return _utc(trade.executed_at)
-    # Date-only statements cannot establish that a score published during the
-    # same session was already available at execution.
-    return datetime.combine(trade.trade_date, time.min, MARKET_TIME[trade.market]).astimezone(timezone.utc)
 
 
 def _same_holding(trade: PortfolioTrade, holding: HoldingListing, market: str, unique_us_symbol: bool) -> bool:
@@ -70,29 +59,38 @@ def read_history(
         ]
         for trade in matches[listing]:
             if trade.side == "BUY":
-                cutoffs[_cutoff(trade)].update((trade.symbol, row.symbol))
+                cutoffs[purchase_cutoff(trade)].update(
+                    (trade.symbol, row.symbol, *(alias.split(":", 1)[1] for alias in row.aliases)),
+                )
+    linked = linked_buy_contexts(db, user_id, list({trade.trade_key: trade for fills in matches.values() for trade in fills}.values()))
     scores = {}
-    for end, score_symbols in cutoffs.items():
+    payload_cache, manifests = {}, {}
+    for end, score_symbols in sorted(cutoffs.items()):
         observations, truncated = workflow_final_history(
             db, user_id, score_symbols, end - timedelta(days=5), end, portfolio=portfolio,
+            include_buy_context=True, payload_cache=payload_cache,
         )
         by_listing = defaultdict(list)
         if not truncated:
             for observation in observations:
-                by_listing[f'{observation["exchange"]}:{observation["symbol"]}'].append(observation["score"])
+                by_listing[f'{observation["exchange"]}:{observation["symbol"]}'].append(observation)
         scores[end] = by_listing
     result = {}
     for listing, fills in matches.items():
         result[listing] = []
         for fill in sorted(fills, key=lambda trade: (
-            trade.trade_date, trade.executed_at is not None, _cutoff(trade), trade.trade_key,
+            trade.trade_date, trade.executed_at is not None, purchase_cutoff(trade), trade.trade_key,
         ), reverse=True):
-            observations = scores.get(_cutoff(fill), {}) if fill.side == "BUY" else {}
-            values = observations.get(f"{fill.exchange}:{fill.symbol}") or observations.get(listing, [])
+            observations = scores.get(purchase_cutoff(fill), {}) if fill.side == "BUY" else {}
+            identities = (f"{fill.exchange}:{fill.symbol}", listing, *requested[listing].aliases)
+            history = next((observations[identity] for identity in identities if observations.get(identity)), [])
+            context = buy_screener_evidence(
+                db, linked.get(fill.trade_key), history[-1].get("buy_context") if history else None, manifests,
+            )
             result[listing].append(HistoryFill(
                 id=fill.trade_key, symbol=fill.symbol, exchange=fill.exchange, trade_date=fill.trade_date,
-                executed_at=_utc(fill.executed_at) if fill.executed_at else None, side=fill.side, quantity=float(fill.quantity),
-                price=float(fill.price), purchase_score=sum(values) / len(values) if values else None,
-                purchase_score_count=len(values),
+                executed_at=utc(fill.executed_at) if fill.executed_at else None, side=fill.side, quantity=float(fill.quantity),
+                price=float(fill.price), purchase_score=sum(row["score"] for row in history) / len(history) if history else None,
+                purchase_score_count=len(history), **context,
             ))
     return result

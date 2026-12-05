@@ -88,12 +88,32 @@ def candidates(session, user_id, start, end, portfolio="india"):
     return union_all(independent, legacy.where(Stage.workflow_id.not_in(select(newest.c.workflow_id)))).subquery()
 
 
-def observations(session, refs, symbols, end, current=None, portfolio="india"):
+def saved_buy_context(row, *, workflow_id, revision_id, sequence, timestamp):
+    sources, screeners = row.get("sources"), row.get("screener_runs")
+    return {
+        "workflow_id": workflow_id, "revision_id": revision_id, "sequence": sequence,
+        "at": timestamp, "action": row.get("action"),
+        "sources": [value for value in sources if type(value) is int] if isinstance(sources, list) else [],
+        "screener_runs": [value for value in screeners if isinstance(value, str)] if isinstance(screeners, list) else [],
+    }
+
+
+def observations(session, refs, symbols, end, current=None, portfolio="india", *,
+                 include_buy_context=False, payload_cache=None):
     ids = [ref.id for ref in refs]
     result = Stage.summary_json["result"]
-    payloads = {r.id: r for r in session.execute(select(
-        Stage.id, Stage.workflow_id, result["revision_id"].as_integer(), result["attempts"], result["rows"], result["policy"], Stage.status,
-        Stage.summary_json["frozen_final"], Stage.summary_json["corrected_final_v2"]).where(Stage.id.in_(ids)))}
+    payloads = {key: payload_cache[key] for key in ids if payload_cache is not None and key in payload_cache}
+    missing = [key for key in ids if key not in payloads]
+    if missing:
+        payloads.update((r.id, r) for r in session.execute(select(
+            Stage.id, Stage.workflow_id, result["revision_id"].as_integer(), result["attempts"], result["rows"], result["policy"], Stage.status,
+            Stage.summary_json["frozen_final"], Stage.summary_json["corrected_final_v2"]).where(Stage.id.in_(missing))))
+    if payload_cache is not None:
+        for key, payload in payloads.items():
+            payload_cache.pop(key, None)
+            payload_cache[key] = payload
+        while len(payload_cache) > 48:
+            del payload_cache[next(iter(payload_cache))]
     inputs = load_inputs(session, [r[1:4] for r in payloads.values()]) if current else {}
     for ref in refs:
         _, workflow, revision, pins, rows, policy, status, original, corrected = payloads[ref.id]
@@ -108,18 +128,32 @@ def observations(session, refs, symbols, end, current=None, portfolio="india"):
                 key = (exchange, symbol)
                 found[key] = None if key in found else (score, details)
         when = ref.stamp if ref.stamp.tzinfo else ref.stamp.replace(tzinfo=timezone.utc)
+        recorded = {
+            row["listing"].upper(): row for row in rows or []
+            if isinstance(row, dict) and isinstance(row.get("listing"), str)
+        } if include_buy_context and ref.kind == "independent" else {}
         for (exchange, symbol), entry in found.items():
             if entry and ((numeric(entry[0]) and 0 <= entry[0] <= 100) or (current and entry[0] is None)):
-                yield dict(sequence=ref.sequence, exchange=exchange, symbol=symbol, covered_at=when.astimezone(timezone.utc).isoformat(),
-                           score=entry[0], calculation=entry[1])
+                item = dict(sequence=ref.sequence, exchange=exchange, symbol=symbol,
+                            covered_at=when.astimezone(timezone.utc).isoformat(), score=entry[0], calculation=entry[1])
+                stock = recorded.get(f"{exchange}:{symbol}")
+                if stock is not None:
+                    item["buy_context"] = saved_buy_context(stock, workflow_id=workflow, revision_id=revision,
+                                                             sequence=ref.sequence, timestamp=when)
+                yield item
 
 
-def workflow_final_history(session, user_id, symbols, start, end, current=None, portfolio="india"):
+def workflow_final_history(session, user_id, symbols, start, end, current=None, portfolio="india", *,
+                           include_buy_context=False, payload_cache=None):
     source = candidates(session, user_id, start, end, portfolio)
     refs = session.execute(select(source).limit(2001)).all()
     if len(refs) > 2000 or any(sum(r.kind == kind for r in refs) > 1000 for kind in ("independent", "legacy")):
         return [], True
-    rows = [row for i in range(0, len(refs), 32) for row in observations(session, refs[i:i+32], symbols, end, current, portfolio)]
+    rows = [
+        row for i in range(0, len(refs), 32)
+        for row in observations(session, refs[i:i+32], symbols, end, current, portfolio,
+                                include_buy_context=include_buy_context, payload_cache=payload_cache)
+    ]
     return sorted(rows, key=lambda r: (r["covered_at"], r["sequence"], r["exchange"], r["symbol"])), False
 
 

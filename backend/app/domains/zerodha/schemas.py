@@ -231,6 +231,7 @@ class ZerodhaProtectedMarketOrderRequest(BaseModel):
 
 class ZerodhaProtectedMarketRequest(BaseModel):
     orders: list[ZerodhaProtectedMarketOrderRequest]
+    buy_history_final_id: int | None = Field(default=None, gt=0)
 
 
 class ZerodhaProtectedMarketOrderResult(BaseModel):
@@ -250,8 +251,7 @@ class ZerodhaProtectedMarketResponse(BaseModel):
     failed_count: int
 
 
-class ZerodhaSequencedProtectedMarketRequest(BaseModel):
-    orders: list[ZerodhaProtectedMarketOrderRequest]
+class ZerodhaSequencedProtectedMarketRequest(ZerodhaProtectedMarketRequest):
     sell_first: bool = True
     wait_for_sell_completion: bool = True
     sell_wait_timeout_seconds: int = Field(default=60, ge=1, le=300)

@@ -775,7 +775,8 @@ test('buy history reconciles fractional sales and pins dated rows beside Screene
    id, side, quantity, price, trade_date:day, executed_at:day+'T15:00:00Z', purchase_score, purchase_score_count:1, exchange:'NASDAQ',
  });
  const trades = [
-   fill('buy-old','BUY',0.25,65,'2026-10-26',50),
+   {...fill('buy-old','BUY',0.25,65,'2026-10-26',50), buy_screeners:['Bottom Fishing'],
+     buy_screener_source:'saved_buy_signal', buy_signal_sequence:21},
    fill('sale','SELL',0.25,85,'2026-10-28',null),
    fill('buy-recent','BUY',0.5,80,'2026-10-27',70),
  ];
@@ -801,14 +802,19 @@ test('buy history reconciles fractional sales and pins dated rows beside Screene
    attached:component.buyHistoryColumns(true), onOpen:()=>{}});
  const header = find(tree,node=>node.type==='thead').props.children[0];
  const labels = React.Children.toArray(header.props.children).map(cell=>cell.props['data-basket-column']);
- assert.deepEqual(labels.slice(0,5), ['Stock','Buy History','Buy Date','Buy Qty','Buy Price']);
+ assert.deepEqual(labels.slice(0,6), ['Stock','Buy History','Buy Date','Buy Screener','Buy Qty','Buy Price']);
  assert.equal(labels[labels.indexOf('Screener')-1], '5-day mean of Workflow final score at the time of purchase');
+ const highlighted = React.Children.toArray(header.props.children).filter(cell => cell.props['data-buy-history-header']);
+ assert.deepEqual(highlighted.map(cell => cell.props['data-basket-column']), labels.slice(2,labels.indexOf('Screener')));
+ assert.equal(highlighted[0].props['data-buy-history-header'], 'start');
+ assert.equal(highlighted.at(-1).props['data-buy-history-header'], 'end');
  const control = find(tree,node=>node.props?.['aria-label']==='Buy History');
  assert.equal(control.props['aria-expanded'], true);
  control.props.onClick();
  assert.equal(toggled, true);
  const sale = find(tree,node=>node.props?.['data-basket-detail']==='true');
  assert.equal(find(sale,node=>node.props?.['data-basket-column']==='Screener').props.children[0].props.children, 'Swing Scan');
+ assert.equal(find(sale,node=>node.props?.['data-basket-column']==='Buy Screener').props.title, 'Prior saved buy signal · Workflow #21');
  assert.match(find(sale,node=>node.props?.['data-basket-column']==='P&L').props.className, /text-emerald/);
  assert.equal(find(sale,node=>node.type==='input'), null);
 });
@@ -980,7 +986,7 @@ test('draft Units popup distinguishes suggested calculation from manual positive
 
 test('real submission handler rejects every invalid selection and reviews edited draft quantity without sending orders',async()=>{
  let error='',reviewed=null,confirms=0;const selected=new Set(['HAL','ONGC']);
- const send=callback('placeSelectedZerodhaBasketOrders',{useCallback:fn=>fn,...submissionSafety,basketSafety:{blockedReason:null},zerodhaBasketPlacing:false,zerodhaBasketLtpRefreshing:false,zerodhaBasketDetailsData:{portfolioSnapshot:null},portfolioParameterMargin:()=>1000,zerodhaOrderSubmissionBlockedReason:null,selectedZerodhaBasketIds:selected,zerodhaBasketOrders:[],zerodhaBasketSubmission:null,zerodhaExecutionMode:'direct_market',setZerodhaBasketError:value=>error=value,editableDraftIssues:draftMath.editableDraftIssues,stockIdentity:math.stockIdentity,compareZerodhaBasketOrdersByScore:()=>0,assertWholeShareOrdersReviewed:()=>{},getIndiaMarketStatus:()=>({open:true,label:'offline market fixture'}),chunkZerodhaBasketOrders:orders=>{reviewed=orders;return[orders];},window:{alert(){},confirm(){confirms++;return false;}},apiService:new Proxy({},{get(){throw new Error('Provider/order operation forbidden in offline test');}})});
+ const send=callback('placeSelectedZerodhaBasketOrders',{useCallback:fn=>fn,...submissionSafety,scoreRevision:{finalId:21},basketSafety:{blockedReason:null},zerodhaBasketPlacing:false,zerodhaBasketLtpRefreshing:false,zerodhaBasketDetailsData:{portfolioSnapshot:null},portfolioParameterMargin:()=>1000,zerodhaOrderSubmissionBlockedReason:null,selectedZerodhaBasketIds:selected,zerodhaBasketOrders:[],zerodhaBasketSubmission:null,zerodhaExecutionMode:'direct_market',setZerodhaBasketError:value=>error=value,editableDraftIssues:draftMath.editableDraftIssues,stockIdentity:math.stockIdentity,compareZerodhaBasketOrdersByScore:()=>0,assertWholeShareOrdersReviewed:()=>{},getIndiaMarketStatus:()=>({open:true,label:'offline market fixture'}),chunkZerodhaBasketOrders:orders=>{reviewed=orders;return[orders];},window:{alert(){},confirm(){confirms++;return false;}},apiService:new Proxy({},{get(){throw new Error('Provider/order operation forbidden in offline test');}})});
  const context={action:'Sell All',suggestedUnits:5,source:'Upstox fixture',asOf:new Date().toISOString()};const rows=[{id:'HAL',symbol:'HAL',exchange:'NSE',units:0,currentUnits:5,price:100,side:'SELL',draftContext:context},{id:'ONGC',symbol:'ONGC',exchange:'NSE',units:3,currentUnits:3,price:null,side:'SELL',draftContext:context}];
  await send(rows);assert.match(error,/HAL/);assert.match(error,/ONGC/);assert.equal(confirms,0);assert.equal(selected.size,2);
  await send(rows.slice(0,1));assert.match(error,/missing.*ONGC/);
