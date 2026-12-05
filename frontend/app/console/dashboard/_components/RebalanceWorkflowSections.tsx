@@ -7747,15 +7747,14 @@ ${zerodhaExecutionMode === "direct_market"
             updateStage(portfolio, "swing", {parametersPending: true});
             try {
               const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
-              while (true) {
+              let ready = await retryWorkflowRead(() => api.requestParameters(source.id), "Request run parameters", stopped);
+              while (!ready.uploaded) {
                 if (await stopIfRequested()) return;
-                const ready = await retryWorkflowRead(() => api.parameterReadiness(source.id), "Run parameters CSV", stopped);
-                if (ready.uploaded) {
-                  source = await api.read(ready.revision_id);
-                  break;
-                }
                 await sleep(10_000);
+                if (await stopIfRequested()) return;
+                ready = await retryWorkflowRead(() => api.parameterReadiness(source.id), "Run parameters CSV", stopped);
               }
+              source = await api.read(ready.revision_id);
             } finally {
               updateStage(portfolio, "swing", {parametersPending: false});
             }

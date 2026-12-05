@@ -1,14 +1,19 @@
 import base64
 import csv
 import io
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException, Response
+from sqlalchemy import select
 
 from app.core.recovery import recovery_http_allowed
+from app.domains.auth.models import ActivityLog
+from app.domains.mails import scorecard_wakeup
+from app.domains.mails.service import MAIL_PREFERENCES_ACTION, MAIL_PREFERENCES_RESOURCE_TYPE
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import csv_evidence, csv_scorecard, router, screener_inputs, screener_manifest, storage, workflow_selection
 from app.domains.scorecards import screener_parameters as parameters
@@ -123,6 +128,75 @@ async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(
         imported = csv_evidence.manifest_context(technical, [model])
         assert len(imported[model]) == 32
         assert all(item["reference"] == parameters.REFERENCE for item in imported[model])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market,portfolio,exchange", [
+    ("india", "india", "NSE"), ("us", "indmoney_us", "NASDAQ"),
+])
+async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, portfolio, exchange):
+    as_of = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    manifest = {"market": market, "sequence": 46, "as_of": as_of, "snapshot_at": as_of,
+                "stocks": [stock(exchange, "HOLD", origin="holding", units=1)],
+                "run_parameters": {"sources": {}, "rows": {}, "eligible": 1}}
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio=portfolio, sequence=46, label="Test #46")
+        db.add(parent)
+        await db.flush()
+        original = await storage.append(db, parent.id, "revision", "initial", {"manifest": manifest, "digest": "base"})
+        await db.commit()
+        assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
+        for _ in range(2):
+            assert await routes.request_run(portfolio, original.id, Response(), db, OWNER) == {
+                "revision_id": original.id, "uploaded": False,
+            }
+        assert await routes.pending_runs(portfolio, Response(), db, OTHER) == []
+        assert await routes.pending_runs(portfolio, Response(), db, OWNER) == [
+            {"sequence": 46, "base_revision_id": original.id},
+        ]
+
+        new_base = await storage.append(db, parent.id, "revision", "replacement", {"manifest": manifest, "digest": "new"})
+        await db.commit()
+        assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
+        await routes.request_run(portfolio, new_base.id, Response(), db, OWNER)
+        cells = ["Hold", "HOLD", exchange if market == "us" else "", as_of, *(["10"] * 33)]
+        payload = upload(new_base.id, market, [cells]).model_copy(update={"waiting_run_only": True})
+        parent.status = "cancelled"
+        await db.commit()
+        with pytest.raises(HTTPException, match="no longer waiting"):
+            await routes.publish_run(portfolio, 46, payload, Response(), db, OWNER)
+        await db.rollback()
+        assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
+        parent.status = "processing"
+        await db.commit()
+        enriched = await routes.publish_run(portfolio, 46, payload, Response(), db, OWNER)
+        assert enriched["revision_id"] != enriched["base_revision_id"]
+        assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
+
+
+@pytest.mark.anyio
+async def test_parameter_request_queues_one_wakeup_after_commit(audit_db, monkeypatch):
+    from app.domains.mails.tasks import deliver_completion_email
+
+    calls = []
+    monkeypatch.setattr(deliver_completion_email, "delay", lambda event_id: calls.append(event_id))
+    monkeypatch.setattr(scorecard_wakeup, "recipient", lambda user: "private-inbox@example.net")
+    manifest = {"market": "india", "sequence": 46, "stocks": [],
+                "run_parameters": {"sources": {}, "rows": {}, "eligible": 1}}
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio="india", sequence=46, label="Test #46")
+        db.add(parent)
+        db.add(ActivityLog(user_id=OWNER.id, action=MAIL_PREFERENCES_ACTION, resource_type=MAIL_PREFERENCES_RESOURCE_TYPE,
+                          details=json.dumps({"preferences": {scorecard_wakeup.PREFERENCE: True}})))
+        await db.flush()
+        base = await storage.append(db, parent.id, "revision", "workflow-46", {"manifest": manifest, "digest": "base"})
+        await db.commit()
+        await routes.request_run("india", base.id, Response(), db, OWNER)
+        await routes.request_run("india", base.id, Response(), db, OWNER)
+        assert len(calls) == 1
+        event = await db.scalar(select(ActivityLog).where(ActivityLog.id == calls[0]))
+        assert event.resource_id == parent.id and event.user_id == OWNER.id
+        assert json.loads(event.details) == {"kind": scorecard_wakeup.KIND, "base_revision_id": base.id}
 
 
 @pytest.mark.anyio

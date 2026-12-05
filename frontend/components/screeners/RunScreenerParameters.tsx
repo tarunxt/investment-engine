@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { scorecardButton, scorecardPanel, scorecardTab } from "@/components/scorecards/ScorecardPresentation";
 import { APIError, apiService } from "@/services/api";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
-import { csvDate, encodeCsv, MAX_RUN_CSV_BYTES, screenerParametersApi, type CsvScope, type RunParameterCsv } from "./csvScreener";
+import { csvDate, encodeCsv, MAX_RUN_CSV_BYTES, screenerParametersApi, screenerParametersHref, type CsvScope, type RunParameterCsv } from "./csvScreener";
 
 const fieldStyle = "w-full rounded-md border border-slate-300 bg-white p-2 text-slate-950";
 
@@ -22,7 +22,9 @@ function downloadCsv(data: RunParameterCsv) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function ParameterTable({ market, initial }: { market: CsvScope["market"]; initial: RunParameterCsv }) {
+function ParameterTable({ market, initial, waitingOnly }: {
+  market: CsvScope["market"]; initial: RunParameterCsv; waitingOnly: boolean;
+}) {
   const [data, setData] = useState(initial);
   const [selected, setSelected] = useState(new Set(initial.tabs.map(tab => tab.id)));
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -42,6 +44,7 @@ function ParameterTable({ market, initial }: { market: CsvScope["market"]; initi
       const content = await encodeCsv(file, MAX_RUN_CSV_BYTES);
       const saved = await apiService.post<RunParameterCsv>(screenerParametersApi(market, data.sequence), {
         filename: file.name, content, base_revision_id: data.base_revision_id,
+        ...(waitingOnly ? { waiting_run_only: true } : {}),
       }, { timeoutMs: 45_000 });
       setData(saved);
       setPasteOpen(false);
@@ -119,14 +122,29 @@ function ParameterTable({ market, initial }: { market: CsvScope["market"]; initi
 
 export function RunScreenerParameters({ market }: { market: CsvScope["market"] }) {
   const [anchor, setAnchor] = useState<string>();
+  const [waitingOnly, setWaitingOnly] = useState(false);
+  const [pending, setPending] = useState<{ sequence: number; base_revision_id: number }[]>();
+  const [pendingError, setPendingError] = useState(false);
   const [result, setResult] = useState<{ anchor: string; data?: RunParameterCsv; error?: string }>();
   const [reload, setReload] = useState(0);
   useEffect(() => {
-    const update = () => setAnchor(window.location.hash.slice(1));
+    const update = () => {
+      setAnchor(window.location.hash.slice(1));
+      setWaitingOnly(new URLSearchParams(window.location.search).get("waiting") === "1");
+    };
     update();
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
+  useEffect(() => {
+    if (anchor !== "") return;
+    const controller = new AbortController();
+    apiService.get<{ sequence: number; base_revision_id: number }[]>(screenerParametersApi(market) + "/pending",
+      { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) { setPending(data); setPendingError(false); }
+    }).catch(() => { if (!controller.signal.aborted) setPendingError(true); });
+    return () => controller.abort();
+  }, [anchor, market]);
   useEffect(() => {
     if (anchor === undefined) return;
     const run = anchor && /^(?:run-)?([1-9]\d*)$/.exec(anchor);
@@ -153,11 +171,22 @@ export function RunScreenerParameters({ market }: { market: CsvScope["market"] }
       <h1 className="text-xl font-semibold text-slate-950">Get Technical and Fundamental parameters</h1>
       <Link className={scorecardButton} href={`/console/${broker}`}>Back to workflow</Link>
     </div>
+    {anchor === "" && <section className={scorecardPanel} aria-label="Runs waiting for Stage 3 inputs">
+      <h2 className="text-sm font-semibold text-slate-950">Runs waiting for Stage 3 inputs</h2>
+      {pendingError && <p role="alert">Could not check waiting runs.</p>}
+      {!pendingError && (pending ? (pending.length
+        ? <ul className="space-y-1">{pending.map(run => <li key={run.base_revision_id}>
+          <a className="text-indigo-700 underline"
+            href={`${screenerParametersHref(market)}?waiting=1#run-${run.sequence}`}>Run #{run.sequence}</a>
+        </li>)}</ul>
+        : <p>No runs are waiting for a parameter CSV.</p>) : <p role="status">Checking waiting runs…</p>)}
+    </section>}
     {invalid && <p role="alert">Open a valid run number from the workflow.</p>}
     {!invalid && !current && <p role="status" className="text-sm text-slate-600">Loading run parameters…</p>}
     {!invalid && current?.error && <p role="alert" className="text-sm text-slate-700">{current.error}{" "}
       <button className="underline" type="button" onClick={() => { setResult(undefined); setReload(value => value + 1); }}>Retry</button>
     </p>}
-    {current?.data && <ParameterTable key={current.data.base_revision_id} initial={current.data} market={market} />}
+    {current?.data && <ParameterTable key={current.data.base_revision_id} initial={current.data}
+      market={market} waitingOnly={waitingOnly} />}
   </main>;
 }

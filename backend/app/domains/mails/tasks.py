@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.domains.auth.models import ActivityLog, User
 from app.domains.mails.completion_events import PENDING_ACTION, RESOURCE
+from app.domains.mails import scorecard_wakeup
 from app.domains.mails.service import MAIL_CATEGORY_RUNS, send_logged_email_sync
 from app.infrastructure.database.sync_session import SyncSessionLocal
 from app.infrastructure.messaging.celery_app import celery
@@ -19,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 
 def build_completion_email(data):
+    if data.get("kind") == scorecard_wakeup.KIND:
+        return scorecard_wakeup.SUBJECT, "<html><body></body></html>", ""
     if data.get("kind") == "auto_rebalance_success":
         from app.domains.runs.tasks import _build_auto_rebalance_success_email
 
@@ -79,14 +82,33 @@ def deliver_completion_email(self, event_id):
                 logger.error("Completion %s has no recipient", event_id)
                 return
             subject, html, text = build_completion_email(data)
+            if data.get("kind") == scorecard_wakeup.KIND:
+                inbox = scorecard_wakeup.recipient(user)
+                if not inbox or not scorecard_wakeup.still_waiting(
+                    session, user.id, row.resource_id, data["base_revision_id"],
+                ):
+                    row.action = "completion.processed"
+                    data["delivery_status"] = "skipped"
+                    row.details = json.dumps(data)
+                    session.commit()
+                    return
+                action = scorecard_wakeup.ACTION
+                trigger = "Stage 3 input request"
+                preference = scorecard_wakeup.PREFERENCE
+                recipients = (inbox,)
+                run_id = None
+            else:
+                action = "mail.auto_rebalance_success" if data.get("kind") == "auto_rebalance_success" else "mail.stage_completion"
+                trigger = f"{data['segment']} {data['label']}"
+                preference = f"completion.{data['segment']}.{data['stage']}"
+                recipients = completion_recipients(data, user.email)
+                run_id = data["run_id"]
             delivery = send_logged_email_sync(
                 session, user_id=row.user_id,
-                action="mail.auto_rebalance_success" if data.get("kind") == "auto_rebalance_success" else "mail.stage_completion",
-                trigger=f"{data['segment']} {data['label']}", category=MAIL_CATEGORY_RUNS,
-                completion_preference=f"completion.{data['segment']}.{data['stage']}",
-                recipients=completion_recipients(data, user.email), subject=subject, html_content=html,
+                action=action, trigger=trigger, category=MAIL_CATEGORY_RUNS, completion_preference=preference,
+                recipients=recipients, subject=subject, html_content=html,
                 text_content=text, remarks="Automatic completion notification from committed workflow output.",
-                idempotency_key=f"completion:{event_id}", run_id=data["run_id"],
+                idempotency_key=f"completion:{event_id}", run_id=run_id,
             )
             data["delivery_id"] = delivery.history_id
             data["delivery_status"] = delivery.details.get("status")
