@@ -2750,6 +2750,8 @@ function BasketThreats({source, rows}: {source: NonNullable<CardFinal["threats"]
   </details>;
 }
 
+type BasketDetailsData = StockDetailsData & {buyHistorySnapshot?: StockDetailsData["portfolioSnapshot"]};
+
 function ScopedZerodhaBasketPreviewDialog({
   open,
   loading,
@@ -2829,7 +2831,7 @@ function ScopedZerodhaBasketPreviewDialog({
   ltpRefreshing: boolean;
   ltpRefreshedAt: string | null;
   submission: ZerodhaBasketSubmission | null;
-  detailsData: StockDetailsData;
+  detailsData: BasketDetailsData;
   historicalRows: HistoricalDashboardActionRow[];
   formulaConfig: ScoreMatrixFormulaConfig;
   onFormulaConfigChange: (updater: (current: ScoreMatrixFormulaConfig) => ScoreMatrixFormulaConfig) => void;
@@ -3010,7 +3012,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const renderSavedScore = (row: FinalRow) => <SavedBasketScore row={row} onOpen={()=>setScoreListing(row.listing)}/>;
   const reviewRows = Array.from(scoreRevision?.finalRows?.values() ?? [])
     .filter(row => !editableListings.has(row.listing));
-  const buyHoldings = basketBuyHoldings(detailsData.portfolioSnapshot, tradingViewMarket, [
+  const buyHoldings = basketBuyHoldings(detailsData.buyHistorySnapshot ?? detailsData.portfolioSnapshot, tradingViewMarket, [
     ...basketRows.map(order => ({
       symbol: order.symbol, exchange: order.exchange,
       group: scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange))?.verified_venues,
@@ -4898,7 +4900,7 @@ export function RebalanceWorkflowSections({
   const [indmoneyBasketError, setIndmoneyBasketError] = useState<string | null>(null);
   const [indmoneyAllocationUniverse, setIndmoneyAllocationUniverse] = useState<DashboardActionRow[]>([]);
   const [indmoneyBasketHistoryRuns, setIndmoneyBasketHistoryRuns] = useState<RunResponse[]>([]);
-  const [indmoneyBasketDetailsData, setIndmoneyBasketDetailsData] = useState<StockDetailsData>({
+  const [indmoneyBasketDetailsData, setIndmoneyBasketDetailsData] = useState<BasketDetailsData>({
     portfolioSnapshot: null,
     eventsAnalysis: null,
     threatsAnalysis: null,
@@ -5379,7 +5381,10 @@ export function RebalanceWorkflowSections({
       setUsScanAt(final.updated_at ?? null);
       setIndmoneyBasketHistoryRuns(runs);
       setIndmoneyAllocationUniverse(bound.rows);
-      setIndmoneyBasketDetailsData({ portfolioSnapshot: snapshot, eventsAnalysis: events?.analysis ?? null, threatsAnalysis: threats?.analysis ?? null, error: null });
+      setIndmoneyBasketDetailsData({
+        portfolioSnapshot: snapshot, buyHistorySnapshot: stockFlow.portfolioSnapshot,
+        eventsAnalysis: events?.analysis ?? null, threatsAnalysis: threats?.analysis ?? null, error: null,
+      });
       if (snapshot && previous) {
         setIndmoneyBasketError(`Viewing the last published IndMoney basket · workflow #${final.sequence}.`);
       }
