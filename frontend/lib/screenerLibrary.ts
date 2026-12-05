@@ -17,6 +17,7 @@ export type Library = {
   version: number;
   screeners: Screener[];
   assigned: Record<Strategy, string[]>;
+  hidden_tiles?: Partial<Record<Strategy, string[]>>;
   fields: string[];
 };
 export const nativeScreeners = { og: "swing", bfs: "bottom" };
@@ -26,6 +27,14 @@ export const csvScreenerId = "csv";
 export const upstoxScreenerId = "bottom-upstox";
 export const upstoxScreenerName = "Bottom Fishing (Upstox)";
 export const upstoxScreenerRoute = "/console/zerodha/bottom-fishing/upstox";
+export const usBottomFishingPath = "/console/indmoney-us/bottom-fishing";
+
+export function screenerOnBoard(library: Library, market: "india" | "us", strategy: Strategy, id: string) {
+  if (market === "us" && (id === bulkScreenerId || (strategy === "bfs" && id === "bottom"))) {
+    return !library.hidden_tiles?.[strategy]?.includes(id);
+  }
+  return library.assigned[strategy].includes(id);
+}
 export function screenerRecordId(value?: string | string[]) {
   const id = typeof value === "string" && /^[1-9]\d*$/.test(value) ? Number(value) : undefined;
   return Number.isSafeInteger(id) ? id : undefined;
@@ -55,4 +64,7 @@ export function bulkScreenerHref(market: "india" | "us", strategy: Strategy, opt
   return url.split("?")[0] + (params.size ? "?" + params.toString() : "");
 }
 
-export type WorkflowScreens = Record<string, ClosingStatus&{id: number; status: string; market_as_of?:string; last_run_at?:string; count: number | null; error: string | null}>;
+export type WorkflowScreens = Record<string, ClosingStatus & {
+  id: number; status: string; market_as_of?: string; last_run_at?: string; count: number | null; error: string | null;
+  parameters?: number; portfolio_upload_id?: number; duration_seconds?: number;
+}>;

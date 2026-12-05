@@ -2,7 +2,8 @@
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Check, Plus, CircleMinus } from "lucide-react";
+import { Check, Plus } from "lucide-react";
+import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import { APIError, apiService } from "@/services/api";
 import { useAuth } from "@/hooks/useAuth";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
@@ -15,6 +16,7 @@ import { WeightDialog } from "./WeightDialog";
 import { CreateScorecard } from "./CreateScorecard";
 import { CsvFactorWeightsEditor } from "./CsvFactorWeightsEditor";
 import { ScorecardMethodDetail } from "./ScorecardMethodDetail";
+import { useScorecardRemoval } from "./useScorecardRemoval";
 
 const secondary="inline-flex min-h-9 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50";
 export function ScorecardLibrary({screen, market="india", section, attempt}:{screen:string; market?:BoardMarket; section?:string; attempt?:number}) {
@@ -36,10 +38,12 @@ function Library({screen,owner,market,section,attempt,account}:{
   const [pending,setPending]=useState(false);
   const [error,setError]=useState("");
   const [manual,setManual]=useState(false);
-  const [removing,setRemoving]=useState("");
+  const [adding,setAdding]=useState(false);
   const [profileBusy,setProfileBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const [retry,setRetry]=useState(0);
+  const { remove, removing, removeError } = useScorecardRemoval({ client, board, market, ownerId: owner.id, setBoard, reload: () => setRetry(n => n + 1) });
+  const busy = adding || removing || profileBusy;
   const detail=screen!=="explore"&&screen!=="create";
   useEffect(()=>{let active=true;setMethod(null);setError("");setPending(false);
     Promise.all([api.read(), detail&&!screen.startsWith("custom-")?api.method(screen):Promise.resolve(null)])
@@ -60,28 +64,23 @@ function Library({screen,owner,market,section,attempt,account}:{
     return ()=>{active=false;window.removeEventListener("storage",update);};
   },[owner,api,market]);
   async function add(card:Intro, definition?:Definition){
-    if(!board || removing)return;
-    setRemoving(card.id);setNotice("");setError("");
+    if(!board || busy)return;
+    setAdding(true);setNotice("");setError("");
     try {
       const result=await api.refresh({version:board.version,add:card.id,definition,weights:{}}, undefined, us && card.id==="bottom");
       setBoard(result.board);notifyWeightRefresh(owner.id,result.board.version,result.final?.sequence,market);
       setNotice(card.name+" added to Stage 3.");setManual(false);setPending(true);
     } catch(reason){setError(String(reason));}
-    finally{setRemoving("");}
+    finally{setAdding(false);}
   }
   const added=(id:string)=>board?.enabled.includes(id);
   const action=(card:Intro)=>added(card.id)
     ? <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-800"><Check size={16}/>Scorecard added</span>
-    : <button type="button" className={secondary+" relative z-10"} disabled={Boolean(removing)} onClick={()=>add(card)}><Plus size={15}/>Add Scorecard</button>;
-  async function remove(card:Intro){
-    if(!board || removing)return;
-    setRemoving(card.id);setError("");
-    try{
-      const result=await api.refresh({version:board.version,remove:card.id,weights:{}}, undefined, us && card.id==="bottom");
-      setBoard(result.board);notifyWeightRefresh(owner.id,result.board.version,result.final?.sequence,market);
-      setNotice(card.name+" removed from Stage 3.");
-    }catch(reason){setError(String(reason));}
-    finally{setRemoving("");}
+    : <button type="button" className={secondary} disabled={busy} onClick={()=>add(card)}><Plus size={15}/>Add Scorecard</button>;
+  async function removeCard(card:Intro){
+    if (busy) return;
+    setError("");setNotice("");
+    if (await remove(card.id)) setNotice(card.name+" removed from Stage 3.");
   }
   return <main className="mx-auto max-w-5xl space-y-5 p-4 text-slate-900 sm:p-7">
     <Link href={back} className="text-sm font-medium text-indigo-700 hover:underline">Back to Stage 3</Link>
@@ -90,19 +89,19 @@ function Library({screen,owner,market,section,attempt,account}:{
       {([["explore","Explore Scorecards",path],["create","Create New Scorecard",path+"/create"]] as const).filter(([id])=>!us || id==="explore").map(([id,label,href])=><Link key={id} href={href}
         aria-current={screen===id?"page":undefined} className={screen===id?"rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white":secondary}>{label}</Link>)}
     </nav>
-    {error&&<p role="alert" className="text-red-700">{error} <button className="underline" onClick={()=>setRetry(r=>r+1)}>Reload</button></p>}
+    {(error || removeError)&&<p role="alert" className="text-red-700">{error || removeError} <button className="underline" onClick={()=>setRetry(r=>r+1)}>Reload</button></p>}
     {notice&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-900">{notice} <Link className="underline" href={back}>View Stage 3 board</Link></p>}
     {!board&&!error&&<p role="status">Loading your board…</p>}
     {board&&screen==="explore"&&<>
       <div className="flex items-center justify-between gap-3"><h2 className="text-xl font-semibold">Explore Scorecards</h2>
         {!!board.enabled.length&&<button className={secondary} onClick={()=>{setManual(false);setPending(true);}}>Edit weights</button>}</div>
-      <div className="grid gap-4 sm:grid-cols-2">{[...board.catalog,...board.custom].map(card=><article key={card.id} className="relative flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 hover:border-indigo-300">
-        {added(card.id) && <button type="button" disabled={Boolean(removing)} aria-label={"Remove "+card.name+" from strategy"}
-          title={"Remove "+card.name+" from strategy"} onClick={()=>remove(card)}
-          className="absolute right-2 top-2 z-10 rounded-full p-1 text-red-600 hover:bg-red-50"><CircleMinus size={18}/></button>}
-        <h3 className="pr-6 text-lg font-semibold"><Link href={path+"/"+card.id} className="after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2">{card.name}</Link></h3>
-        <p className="flex-1 text-sm leading-6 text-slate-600">{card.summary}</p><div className="flex items-center justify-between gap-2">{action(card)}{added(card.id)&&<span className="text-sm text-slate-600">{Number(board.weights[card.id]?.toFixed(2))}% weight</span>}</div>
-      </article>)}</div>
+      <div className="grid gap-4 sm:grid-cols-2">{[...board.catalog,...board.custom].map(card=><WorkflowDetailTile key={card.id}
+        className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 hover:border-indigo-300"
+        title={card.name} initiallyExpanded openStage={{ href: path + "/" + card.id }} actions={[]}
+        remove={added(card.id) ? { onSelect: () => void removeCard(card), disabled: busy } : undefined}
+        details={<p className="text-sm leading-6 text-slate-600">{card.summary}</p>}>
+        <div className="mt-auto flex items-center justify-between gap-2">{action(card)}{added(card.id)&&<span className="text-sm text-slate-600">{Number(board.weights[card.id]?.toFixed(2))}% weight</span>}</div>
+      </WorkflowDetailTile>)}</div>
     </>}
     {board&&screen==="create"&&<><h2 className="text-xl font-semibold">Create New Scorecard</h2><CreateScorecard client={client} onAssign={definition=>add(definition,definition)}/></>}
     {detail&&method&&board&&<><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-slate-600">{method.summary}</p>{action(method)}</div>

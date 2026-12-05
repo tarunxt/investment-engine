@@ -3,24 +3,28 @@
 import {TileRunCheckbox} from "./TileRunSelection";
 import Link from "next/link";
 import { useRef, type ReactNode } from "react";
-import { Menu } from "lucide-react";
+import { CircleMinus, Maximize2, Menu, Minimize2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 
 export type StageDestination = { onSelect: () => void } | { href: string };
-export type TileAction = StageDestination & { label: string };
+export type TileAction = StageDestination & { label: string; danger?: boolean; disabled?: boolean };
+export type TileRemoval = { onSelect: () => void; disabled?: boolean };
+type TileDisclosure = { expanded: boolean; controls: string; onToggle: () => void };
+const iconButton = "-my-1 inline-flex size-8 shrink-0 items-center justify-center rounded-lg hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50";
 
 export function stageMenuActions(actions: TileAction[], openStage: StageDestination | undefined): TileAction[] {
   return openStage ? [...actions, { label: "Open stage", ...openStage }] : actions;
 }
 
 // A stage supplies its destination once, for both the heading and its menu item.
-export function WorkflowTileHeader({ tileId, title, status, openStage, actions, children }: {
+export function WorkflowTileHeader({ tileId, title, status, openStage, actions, disclosure, remove }: {
   tileId?: string;
   title: string;
   status?: ReactNode;
   openStage: StageDestination | undefined;
   actions: TileAction[];
-  children?: ReactNode;
+  disclosure?: TileDisclosure;
+  remove?: TileRemoval;
 }) {
   const label = <>{title}{status}</>;
   const titleClass = "cursor-pointer rounded-sm text-left underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-indigo-600";
@@ -30,11 +34,21 @@ export function WorkflowTileHeader({ tileId, title, status, openStage, actions, 
       ? <Link href={openStage.href} className={titleClass}>{label}</Link>
       : <button type="button" onClick={openStage.onSelect} className={titleClass}>{label}</button>;
   }
+  const menu = stageMenuActions(actions, openStage);
+  if (remove) menu.push({ label: "Remove", danger: true, ...remove });
+  const toggleLabel = disclosure && `${disclosure.expanded ? "Collapse" : "Expand"} ${title} details`;
+  const DisclosureIcon = disclosure?.expanded ? Minimize2 : Maximize2;
+  const removeLabel = `Remove ${title} from strategy`;
   return <div className="flex items-start justify-between gap-2">
     <div className="flex min-w-0 items-center">{tileId && <TileRunCheckbox id={tileId} title={title}/>}<h4 className="min-w-0 font-semibold">{heading}</h4></div>
     <div className="flex shrink-0 items-center">
-      {children}
-      <WorkflowTileMenu title={title} actions={stageMenuActions(actions, openStage)} />
+      {disclosure && <button type="button" className={iconButton + " text-slate-700"} aria-label={toggleLabel} title={toggleLabel}
+        aria-expanded={disclosure.expanded} aria-controls={disclosure.controls} onClick={disclosure.onToggle}>
+        <DisclosureIcon aria-hidden="true" className="size-4"/>
+      </button>}
+      {menu.length > 0 && <WorkflowTileMenu title={title} actions={menu} />}
+      {remove && <button type="button" className={iconButton + " text-red-600 hover:bg-red-50"} disabled={remove.disabled}
+        title={removeLabel} aria-label={removeLabel} onClick={remove.onSelect}><CircleMinus aria-hidden="true" size={18}/></button>}
     </div>
   </div>;
 }
@@ -42,10 +56,11 @@ export function WorkflowTileHeader({ tileId, title, status, openStage, actions, 
 export function WorkflowTileMenu({ title, actions }: { title: string; actions: TileAction[] }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const selected = useRef(false);
-  const itemClass = "flex min-h-9 cursor-pointer items-center rounded-md px-3 text-sm font-medium text-slate-800 outline-none data-[highlighted]:bg-indigo-50 data-[highlighted]:text-indigo-800";
+  const itemClass = "flex min-h-9 cursor-pointer items-center rounded-md px-3 text-sm font-medium outline-none data-[disabled]:opacity-50";
+  const usual = " text-slate-800 data-[highlighted]:bg-indigo-50 data-[highlighted]:text-indigo-800";
   return <DropdownMenu.Root modal={false} onOpenChange={open => { if (open) selected.current = false; }}>
     <DropdownMenu.Trigger asChild>
-      <button ref={trigger} type="button" aria-label={`${title} actions`} className="-my-1 inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-indigo-600">
+      <button ref={trigger} type="button" aria-label={`${title} actions`} className={iconButton + " text-slate-700"}>
         <Menu aria-hidden="true" className="size-5" />
       </button>
     </DropdownMenu.Trigger>
@@ -53,8 +68,9 @@ export function WorkflowTileMenu({ title, actions }: { title: string; actions: T
       aria-label={`${title} actions`} className="z-50 grid max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-40 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
       onCloseAutoFocus={event => { if (selected.current) event.preventDefault(); }}>
       {actions.map(action => "href" in action ? <DropdownMenu.Item key={action.label} asChild>
-        <Link href={action.href} className={itemClass}>{action.label}</Link>
-      </DropdownMenu.Item> : <DropdownMenu.Item key={action.label} className={itemClass} onSelect={() => {
+        <Link href={action.href} className={itemClass + usual}>{action.label}</Link>
+      </DropdownMenu.Item> : <DropdownMenu.Item key={action.label} disabled={action.disabled}
+        className={itemClass + (action.danger ? " text-red-700 data-[highlighted]:bg-red-50" : usual)} onSelect={() => {
         selected.current = true;
         trigger.current?.focus();
         action.onSelect();

@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
+import type { TileRemoval } from "@/components/shared/WorkflowTileMenu";
+import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
+import { RuleTileMetrics } from "@/components/shared/RuleTileMetrics";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { csvScreenerId, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { csvApi, csvDate, csvHref, encodeCsv, portfolioCsvChanged, portfolioCsvHref, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
@@ -121,24 +123,32 @@ export function CsvScreenerControls({ scope, model, onRemove, assigned, workflow
   </div>;
 }
 
-export function CsvScreenerTile({ scope, client, workflow, info }: {
-  scope: CsvScope; client: CsvClient; workflow?: WorkflowScreens[string]; info: StageInfo | null;
+export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
+  scope: CsvScope; client: CsvClient; workflow?: WorkflowScreens[string]; info: StageInfo | null; remove: TileRemoval;
 }) {
   const model = useCsvScreener(client, scope);
   const empty = model.value && !model.value.active && !model.value.portfolio_csv;
   const status: StageInfo = !workflow && empty && info?.state === "queued"
     ? { state: "idle", runStatus: "skipped" } : info ?? { state: "idle" };
-  const ready = workflow && (workflow.status === "completed" || workflow.status === "partial");
-  return <article className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}>
-    <WorkflowTileHeader tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
-      title="CSV Screener" status={info && <StageStatusIcon info={status}/>} openStage={{ href: csvHref(scope) }} actions={[]}/>
-    {ready && <p role="status" className="mt-2 text-xs text-slate-700">
-      {workflow.count == null ? "CSV ready for Merge contenders"
-        : workflow.count === 0 ? "No verified CSV stocks for this run"
-        : `${workflow.count.toLocaleString()} CSV ${workflow.count === 1 ? "stock" : "stocks"} ready for Merge contenders`}
-      {workflow.last_run_at && model.value && ` · ${csvDate(workflow.last_run_at, model.value.market.timezone)}`}
-    </p>}
-    {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}
-    <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={workflow?.id}/>
-  </article>;
+  const { active, output, portfolio_csv: portfolio } = model.value ?? {};
+  const matchingAnalysis = workflow ? [output, active].find(item => item?.id === workflow.id) : undefined;
+  const saved = output ?? active;
+  const fromWorkflowPortfolio = workflow?.portfolio_upload_id ?? matchingAnalysis?.portfolio_upload_id;
+  const fromPortfolio = workflow ? !!fromWorkflowPortfolio : Boolean(portfolio);
+  const matchingPortfolio = portfolio && (workflow ? portfolio.id === fromWorkflowPortfolio : true) ? portfolio : undefined;
+  const source = workflow ? matchingAnalysis ?? matchingPortfolio
+    : saved?.portfolio_upload_id === portfolio?.id ? saved : portfolio ?? saved;
+  const at = workflow ? workflow.last_run_at : portfolio?.uploaded_at ?? output?.run_at ?? active?.uploaded_at;
+  return <WorkflowDetailTile
+    className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}
+    tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
+    title="CSV Screener" status={info && <StageStatusIcon info={status}/>} openStage={{ href: csvHref(scope) }}
+    actions={[]} remove={remove}
+    summary={<RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
+      stocks={workflow ? workflow.count : source?.valid} parameters={workflow?.parameters ?? source?.parameters}
+      seconds={workflow?.duration_seconds ?? source?.duration_seconds ?? matchingPortfolio?.duration_seconds}/>}
+    details={<>
+      {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}
+      <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={workflow?.id}/>
+    </>}/>;
 }

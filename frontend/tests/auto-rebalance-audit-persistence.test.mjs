@@ -435,7 +435,9 @@ test("workflow card retains pending status and omits the failed-history banner",
     : { state: "completed" }]));
   for (const status of ["pending", "failed"]) {
     const bindings = {
-      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatuses:{},excludedExtras:{zerodha:[]},screenLibrary:{assigned:{og:["swing"]}}, TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
+      indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatuses:{},excludedExtras:{zerodha:[]},
+      indiaScreeners:{library:{assigned:{og:["swing"]}},remove:()=>{}},indiaScorecardRemoval:{remove:()=>{}},
+      TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
       isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, RunSideEffectPolicyNotice: () => null,

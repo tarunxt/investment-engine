@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { CredxPopup } from "@/components/BasketMetricPopup";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
 import { WorkflowTileHeader } from "@/components/shared/WorkflowTileMenu";
+import type { ComponentProps } from "react";
 import { boardApi, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
 import { scorecardApi, type CardResult } from "@/lib/independentScorecards";
 import { URLs } from "@/lib/urls";
@@ -53,16 +54,17 @@ function Evidence({panel, client, last, market}: {panel: Panel; client: Client; 
     view={panel === "Calculation" ? "calculations" : panel === "Stock Flow" ? "flow" : "scores"}/>;
 }
 
-export function OgBottomScorecardHeader({client, status, last, onStockFlow, market = "india"}: {
+export function OgBottomScorecardHeader({client, status, last, onStockFlow, market = "india", disclosure, remove}: {
   client: Client; status: ReactNode; last?: Attempt; onStockFlow: () => void; market?: BoardMarket;
-}) {
+} & Pick<ComponentProps<typeof WorkflowTileHeader>, "disclosure" | "remove">) {
   const [panel, setPanel] = useState<Panel | null>(null);
   const india = market === "india";
   const methodology = (india ? libraryPath : usLibraryPath) + "/bottom";
   const history = URLs.routes.console.autoRebalanceRuns(india ? "zerodha" : "indmoneyUs");
   const attempt = last ? scoreAttemptPath(market, last.id) : undefined;
   return <>
-    <WorkflowTileHeader tileId="card/bottom" title={titles.score} status={status} openStage={{href:attempt ?? (india ? scorePage : methodology)}} actions={[
+    <WorkflowTileHeader tileId="card/bottom" title={titles.score} status={status} disclosure={disclosure} remove={remove}
+      openStage={{href:attempt ?? (india ? scorePage : methodology)}} actions={[
       ...panels.map(label => ({label, onSelect: () => setPanel(label)})),
       {label:"Workflow stock flow", onSelect:onStockFlow},
       {label:"History", href:history},

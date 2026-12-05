@@ -13,6 +13,7 @@ import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, routeIndiaFinal, usableIndiaBasketScore } from "@/lib/scorecardBasket";
 import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights, cardLabel, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
+import { useScorecardRemoval } from "@/components/scorecards/useScorecardRemoval";
 import { CustomBoardTiles } from "@/components/scorecards/CustomBoardTiles";
 import { cards, isCard, migratedPolicy, scorecardApi, type AvailableOutput, type FinalRow, type CardFinal, type CardKey, type CardPolicy, type CardResult, type FinalCounts } from "@/lib/independentScorecards";
 import { ScorecardReview } from "./ScorecardReview";
@@ -4625,9 +4626,12 @@ export function RebalanceWorkflowSections({
   const {board:indiaBoard, issue:boardIssue, reload:reloadBoard,setBoard:setIndiaBoard} = useScorecardBoard(apiService);
   const {board:usBoard, issue:usBoardIssue, reload:reloadUsBoard, setBoard:setUsBoard} =
     useScorecardBoard(apiService, "indmoney_us", surface?.market !== "zerodha");
-  const {library:screenLibrary, error:screenLibraryIssue} = useScreenerLibrary(runtimeOwner);
-  const {library:usScreenLibrary, error:usScreenLibraryIssue, reload:reloadUsScreeners} =
-    useScreenerLibrary(runtimeOwner, "us", surface?.market !== "zerodha");
+  const indiaScorecardRemoval = useScorecardRemoval({client: apiService, board: indiaBoard, market: "india", ownerId: runtimeOwner?.id, setBoard: setIndiaBoard, reload: reloadBoard});
+  const usScorecardRemoval = useScorecardRemoval({client: apiService, board: usBoard, market: "indmoney_us", ownerId: runtimeOwner?.id, setBoard: setUsBoard, reload: reloadUsBoard});
+  const indiaScreeners = useScreenerLibrary(runtimeOwner);
+  const usScreeners = useScreenerLibrary(runtimeOwner, "us", surface?.market !== "zerodha");
+  const {library:screenLibrary, error:screenLibraryIssue} = indiaScreeners;
+  const {library:usScreenLibrary, error:usScreenLibraryIssue, reload:reloadUsScreeners} = usScreeners;
   const indiaSelection = useWorkflowRunSelection(apiService, "india", Boolean(runtimeOwner) && surface?.market !== "indmoneyUs");
   const usSelection = useWorkflowRunSelection(apiService, "indmoney_us", Boolean(runtimeOwner) && surface?.market !== "zerodha");
   const excludedExtras = useMemo(() => ({ zerodha: indiaSelection.excluded, indmoneyUs: usSelection.excluded }),
@@ -7222,7 +7226,8 @@ ${zerodhaExecutionMode === "direct_market"
       const excluded = excludedExtras[portfolio];
       const mergeSelected = resume?.merge ?? (!recovery && !excluded.includes("merge"));
       const waitForParameters = resume?.waitForParameters ?? (mergeSelected && parameterWaitSelection[portfolio]);
-      const assignedScreens = resume?.screens ?? (recovery ? [] : (market === "india" ? screenLibrary : usScreenLibrary)
+      const screeners = market === "india" ? screenLibrary : usScreenLibrary;
+      const assignedScreens = resume?.screens ?? (recovery ? [] : screeners
         ?.assigned.og.filter(id => id !== "swing" && !excluded.includes("screen/" + id)));
       if (!assignedScreens) {
         const issue = market === "india" ? screenLibraryIssue : usScreenLibraryIssue;
@@ -7235,12 +7240,14 @@ ${zerodhaExecutionMode === "direct_market"
         setPreflightErrors(current=>({...current,[portfolio]:["Add a scorecard in Stage 3 before running Final Actionables."]}));
         return;
       }
-      if (runSpecificMode && !STAGE_ORDER.some(stage=>stagesToRun.has(stage) && (!board || !isCard(stage) || board.enabled.includes(stage))) && !customToRun.length && !assignedScreens.length && !mergeSelected) {
+      const shouldRunCurrentStage = (stage: WorkflowStageKey) => {
+        if (stage === "swing" && !resume && !recovery && !screeners?.assigned.og.includes("swing")) return false;
+        return (!runSpecificMode || stagesToRun.has(stage)) && (!isCard(stage) || board.enabled.includes(stage));
+      };
+      if (runSpecificMode && !STAGE_ORDER.some(shouldRunCurrentStage) && !customToRun.length && !assignedScreens.length && !mergeSelected) {
         window.alert("Select at least one stage to run.");
         return;
       }
-      const shouldRunCurrentStage = (stage: WorkflowStageKey) =>
-        (!runSpecificMode || stagesToRun.has(stage)) && (!board || !isCard(stage) || board.enabled.includes(stage));
       let currentStage: WorkflowStageKey = "sync";
 
       // Zerodha authentication must be opened synchronously from the Run click.
@@ -8410,7 +8417,10 @@ ${zerodhaExecutionMode === "direct_market"
     };
     const finalStage = states[section.portfolio].actionables;
     const board = isUs ? usBoard : indiaBoard;
-    const screeners = isUs ? usScreenLibrary : screenLibrary;
+    const screenerSettings = isUs ? usScreeners : indiaScreeners;
+    const {library: screeners} = screenerSettings;
+    const swingAssigned = screeners?.assigned.og.includes("swing");
+    const scorecards = isUs ? usScorecardRemoval : indiaScorecardRemoval;
     const customStatus = customStatuses[section.portfolio];
     const basketRevision = section.portfolio === "zerodha" ? scoreRevision : usRevision;
     const preparedOrders = section.portfolio === "zerodha" ? zerodhaBasketOrders : indmoneyAllocationUniverse;
@@ -8468,7 +8478,7 @@ ${zerodhaExecutionMode === "direct_market"
       ? selectedStages[section.portfolio].has(id as WorkflowStageKey) : !excludedExtras[section.portfolio].includes(id);
     const selectionDisabled = isBusy || !preferences.ready;
     const toggle = (id:string) => preferences.select([id], !checked(id));
-    const tileIds = [...STAGE_ORDER.filter(stage=>!isCard(stage) || board?.enabled.includes(stage)),"merge",
+    const tileIds = [...STAGE_ORDER.filter(stage=>stage === "swing" ? swingAssigned !== false : !isCard(stage) || board?.enabled.includes(stage)),"merge",
       ...(screeners?.assigned.og ?? []).filter(id=>id!=="swing").map(id=>"screen/"+id),
       ...(board?.enabled ?? []).filter(id=>!isCard(id)).map(id=>"card/"+id)];
     const runButton = (
@@ -8721,10 +8731,14 @@ ${zerodhaExecutionMode === "direct_market"
         {preferences.error && <p role="alert" className="my-2 text-sm text-rose-800">{preferences.error}{" "}
           <button type="button" className="underline" onClick={preferences.retry}>Retry</button></p>}
         {preferences.saving && <p role="status" className="my-2 text-xs text-slate-600">Saving run selections…</p>}
+        {(screenerSettings.removeError || scorecards.removeError) && <p role="alert" className="my-2 text-sm text-rose-800">{screenerSettings.removeError || scorecards.removeError}</p>}
         <TileRunSelection.Provider value={{checked,toggle,select:preferences.select,disabled:selectionDisabled}}><WorkflowStageLedger workflowSequence={displayedWorkflowSequence} onOpenStage={openStage} scorecardBoard={board}
+          swingAssigned={swingAssigned} swingRemoval={swingAssigned ? {onSelect: () => void screenerSettings.remove("swing", "og"), disabled: isBusy || Boolean(savedActive) || screenerSettings.removing} : undefined}
+          scorecardRemoval={id => ({onSelect: () => void scorecards.remove(id), disabled: !board || isBusy || Boolean(savedActive) || scorecards.removing})}
           renderScorecards={tiles => <CustomBoardTiles board={board} market={isUs ? "indmoney_us" : "india"}
             issue={isUs ? usBoardIssue : boardIssue} reload={isUs ? reloadUsBoard : reloadBoard}
             client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary}
+            removal={id => ({onSelect: () => void scorecards.remove(id), disabled: isBusy || Boolean(savedActive) || scorecards.removing})}
             sequence={displayedWorkflowSequence} active={showPauseKillControls || Boolean(savedActive)}
             selected={id => isSectionRunning && customStatus ? Object.hasOwn(customStatus.cards, id) : checked("card/" + id)}
             status={customStatus?.sequence === displayedWorkflowSequence ? customStatus?.cards ?? {} : {}}>{tiles}</CustomBoardTiles>} basketReady={basketReady} active={runningPortfolio === section.portfolio} market={section.portfolio} board enabled={stageLedger} view={ledgerView} historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} onStockFlowClick={() => setStockFlowPortfolio(section.portfolio)} onManageSource={() => setCardReview({portfolio:section.portfolio,stage:"source"})} onManageCard={stage => setCardReview({portfolio:section.portfolio,stage})}>

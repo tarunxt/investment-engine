@@ -34,6 +34,7 @@ export type BulkResult = {
   id?: number;
   market_as_of?: string;
   finished_at?: string;
+  duration_seconds?: number;
   enabled?: boolean;
   can_run?: boolean;
   error?: string | null;

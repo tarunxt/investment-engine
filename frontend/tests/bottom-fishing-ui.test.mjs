@@ -151,6 +151,9 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.comparisonCodes),["LOW","543363"]);
   async function assertTileError(title, expected, excluded) {
     const card = tile(title);
+    if (title === "Bottom Fishing Screen" || title === "Bottom Fishing Scorecard") {
+      await card.getByRole("button",{name:`Expand ${title} details`}).click();
+    }
     await card.getByText("Error",{exact:true}).waitFor();
     const trigger = card.getByRole("button",{name:"Show error details for "+title});
     await trigger.click();
@@ -212,8 +215,11 @@ try {
     "Bottom Fishing Scorecard":"06:50:32","Bottom Fishing Actionables":"07:00:43",
   })) {
     const card = tile(title);
-    assert.equal(await card.locator("dt").nth(1).innerText(),"Last run (IST)");
-    assert.ok((await card.locator("dd").nth(1).innerText()).endsWith(expected));
+    const ruleTile = title === "Bottom Fishing Screen" || title === "Bottom Fishing Scorecard";
+    if (ruleTile) await card.getByRole("button",{name:`Expand ${title} details`}).click();
+    const index = ruleTile ? 6 : 1;
+    assert.equal(await card.locator("dt").nth(index).innerText(),"Last run (IST)");
+    assert.ok((await card.locator("dd").nth(index).innerText()).endsWith(expected));
   }
   for (const [stage, title] of Object.entries({
     sync:"Sync Kite portfolio", screen:"Bottom Fishing Screen", score:"Bottom Fishing Scorecard", actionables:"Bottom Fishing Actionables",
@@ -434,7 +440,7 @@ try {
   await page.goto(root+"?empty-cloud");
   const scoreTile=page.getByRole("article").filter({hasText:"Bottom Fishing Scorecard"});
   await scoreTile.getByRole("img",{name:"completed",exact:true}).waitFor();
-  assert.equal(await scoreTile.getByText("Scored listings",{exact:true}).locator("..").locator("dd").innerText(),"0");
+  assert.equal(await scoreTile.getByText("Stocks Scored",{exact:true}).locator("..").locator("dd").innerText(),"0");
   await scoreTile.getByRole("button",{name:"Bottom Fishing Scorecard actions"}).click();
   await page.getByRole("menuitem",{name:"Saved output",exact:true}).click();
   await page.getByRole("dialog").getByText("Scorecard ran. No eligible listings among the confirmed results.").waitFor();

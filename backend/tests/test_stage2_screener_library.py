@@ -376,6 +376,30 @@ async def test_csv_defaults_upgrade_saved_libraries_and_persist_remove_and_readd
 
 
 @pytest.mark.anyio
+async def test_remove_screener_preserves_other_strategies_catalogue_and_us_standalone_mode(audit_db):
+    async with audit_db.sessions() as db:
+        removed = await library.remove_india(library.RemoveScreener(strategy="og", version=0, id="bottom"), db, OWNER)
+        assert "bottom" not in removed["assigned"]["og"]
+        assert "bottom" in removed["assigned"]["bfs"]
+        assert any(card["id"] == "bottom" for card in removed["screeners"])
+        with pytest.raises(HTTPException) as stale:
+            await library.remove_india(library.RemoveScreener(strategy="og", version=0, id="swing"), db, OWNER)
+        assert stale.value.status_code == 409
+
+    async with audit_db.sessions() as db:
+        other = await library.library(db, OTHER)
+        assert "bottom" in other["assigned"]["og"]
+        restored = await library.add(library.AddScreener(strategy="og", version=removed["version"], existing="bottom"), db, OWNER)
+        assert "bottom" in restored["assigned"]["og"]
+        us = await library.remove_us(library.RemoveScreener(strategy="bfs", version=0, id="bottom-bulk"), db, OWNER)
+        assert us["hidden_tiles"] == {"bfs": ["bottom-bulk"]}
+        assert "bottom" in us["assigned"]["og"]
+        restored_us = await library.add_us(library.AddUsScreener(strategy="bfs", version=us["version"], existing="bottom-bulk"), db, OWNER)
+        assert restored_us["hidden_tiles"]["bfs"] == []
+        assert "bottom-bulk" not in restored_us["assigned"]["bfs"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(("portfolio", "name", "expected", "cap"), [
     ("india", "screener-in-fixture.csv", {"RELIANCE", "HAL"}, 1_200_005_000_000),
     ("indmoney_us", "finviz-fixture.csv", {"AAPL", "GOOG", "GOOGL"}, 3_250_000_000_000),
