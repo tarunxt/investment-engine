@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,29 @@ OWNER = SimpleNamespace(id=7, username="owner")
 OTHER = SimpleNamespace(id=8, username="other")
 DEFINITION = dict(name="Value candidates", summary="Test positive prices.", query="Current price > 0")
 CSV_FIXTURES = Path(__file__).parent / "fixtures" / "csv_screeners"
+
+@pytest.mark.anyio
+async def test_saved_screener_history_and_receipts_are_owner_scoped(audit_db):
+    from app.domains.auth.models import ActivityLog
+
+    key = "custom-" + "a" * 32
+    async with audit_db.sessions() as db:
+        first = ActivityLog(user_id=OWNER.id, action=runs.FINISHED, resource_type=key,
+                            details=json.dumps({"status": "completed", "report": {"total": 2}}))
+        second = ActivityLog(user_id=OWNER.id, action=runs.FINISHED, resource_type=key,
+                             details=json.dumps({"status": "completed", "report": {"total": 5}}))
+        other = ActivityLog(user_id=OTHER.id, action=runs.FINISHED, resource_type=key,
+                            details=json.dumps({"status": "completed", "report": {"total": 9}}))
+        db.add_all([first, second, other])
+        await db.commit()
+        history = await runs.custom_history(key, db=db, user=OWNER)
+        assert [item["matches"] for item in history["items"]] == [5, 2]
+        earlier = await runs.custom_history(key, before=second.id, db=db, user=OWNER)
+        assert [item["id"] for item in earlier["items"]] == [first.id]
+        assert (await runs.result(key, db, OWNER, record=first.id))["report"]["total"] == 2
+        with pytest.raises(HTTPException) as inaccessible:
+            await runs.result(key, db, OWNER, record=other.id)
+        assert inaccessible.value.status_code == 404
 
 
 @pytest.mark.anyio

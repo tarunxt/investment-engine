@@ -162,6 +162,7 @@ function Board({owner}:{owner:WorkflowOwner}){
         <h3 className="mb-3 font-semibold">{i+1} · {headings[i]}</h3>
         {showTile && <article className={`rounded-lg p-3 ${stageTileBorder(tileInfo,"border border-slate-200")} ${getStageLedgerTone(tileInfo)}`}>
           <WorkflowTileHeader tileId={stage} title={title} status={<StageStatusIcon info={tileInfo}/>} openStage={{href:stageHref}} actions={actions} remove={remove}
+            navigation={ruleTile ? {href:stageHref,kind:stage==="screen"?"rule-screener":"rule-scorecard",parameter:"view"} : undefined}
             disclosure={{expanded:open,controls,onToggle:()=>setExpanded(v=>({...v,[stage]:!v[stage]}))}}/>
           {ruleTile && <RuleTileMetrics kind={stage==="screen"?"screener":"scorecard"}
             at={data ? stageLastRun(data,stage) : undefined} llms={dates[i] ? "0" : null}

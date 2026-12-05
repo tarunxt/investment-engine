@@ -10,6 +10,10 @@ import { apiService } from "@/services/api";
 import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from "../ScorecardPresentation";
 import { apiPath, date, num, pending, route } from "./model";
 import { StageHeader } from "./StageHeader";
+import { StageEvidence, WorkflowStageTabs } from "@/components/shared/WorkflowStageNavigation";
+import { StageCsvExport } from "@/components/shared/StageCsvExport";
+import { StageRunComparison } from "@/components/shared/StageRunComparison";
+import { readStageSection, stageSectionHref, type StageSection } from "@/lib/workflowStageNavigation";
 
 type Coverage = {
   universe: number;
@@ -26,6 +30,8 @@ type UpstoxScreenerResult = {
   error?: string;
   id?: number;
   as_of?: string;
+  requested_at?: string;
+  finished_at?: string;
   query?: string;
   codes?: string[];
   report?: Coverage & {
@@ -113,11 +119,11 @@ function useUpstoxScreener(owner: WorkflowOwner, record?: number) {
 
 type ScreenerModel = ReturnType<typeof useUpstoxScreener>;
 
-function RunControl({ model }: { model: ScreenerModel }) {
+function RunControl({ model, stage = false }: { model: ScreenerModel; stage?: boolean }) {
   const { active, result, starting, run } = model;
-  return <button type="button" aria-label={`Run ${upstoxScreenerName}`} className={scorecardButton}
+  return <button type="button" aria-label={stage ? "Run This Stage" : `Run ${upstoxScreenerName}`} className={scorecardButton}
     disabled={!result?.enabled || active || starting} onClick={() => void run()}>
-    {starting ? "Starting…" : result?.status === "queued" ? "Queued" : active ? "Running…" : "Run"}
+    {starting ? "Starting…" : result?.status === "queued" ? "Queued" : active ? "Running…" : stage ? "Run This Stage" : "Run"}
   </button>;
 }
 
@@ -138,17 +144,25 @@ function RunStatus({ result }: { result?: UpstoxScreenerResult }) {
   </div>;
 }
 
-export function UpstoxScreen({ record }: { record?: number } = {}) {
+export function UpstoxScreen({ record, view, strategy }: { record?: number; view?: string; strategy?: string } = {}) {
   const { user } = useAuth();
   const owner = useSyncExternalStore(onWorkflowOwnerInvalidated, captureWorkflowOwner, () => null);
+  const tab = readStageSection("rule-screener", view);
+  const params = new URLSearchParams();
+  if (strategy === "og" || strategy === "bfs") params.set("strategy",strategy);
+  if (record) params.set("record",String(record));
+  const navigation = {kind:"rule-screener",href:upstoxScreenerRoute + (params.size ? "?" + params : ""),parameter:"view"} as const;
   return <div className={scorecardPage}>
     <StageHeader heading={upstoxScreenerName} workflow={{ label: "Zerodha workflow", href: "/console/zerodha#bfs-screeners" }}
       home={{ label: "Zerodha India", href: "/console/zerodha" }} parent={{ label: "Bottom Fishing", href: route }}/>
-    {owner && owner.id === user?.id ? <Results key={`${owner.generation}-${record ?? "latest"}`} owner={owner} record={record}/> : <p role="status">Loading account…</p>}
+    <WorkflowStageTabs navigation={navigation} current={tab}/>
+    {owner && owner.id === user?.id ? tab === "history"
+      ? <UpstoxHistory key={owner.generation} owner={owner}/>
+      : <Results key={`${owner.generation}-${record ?? "latest"}`} owner={owner} record={record} tab={tab}/> : <p role="status">Loading account…</p>}
   </div>;
 }
 
-function Results({ owner, record }: { owner: WorkflowOwner; record?: number }) {
+function Results({ owner, record, tab }: { owner: WorkflowOwner; record?: number; tab: StageSection }) {
   const model = useUpstoxScreener(owner, record);
   const [comparisonInput, setComparisonInput] = useState("");
   const { result } = model;
@@ -164,12 +178,37 @@ function Results({ owner, record }: { owner: WorkflowOwner; record?: number }) {
     "Confirmed matches": report.matched,
     "Awaiting data": report.unresolved,
   };
+  if (tab === "inputs" || tab === "rules") return <StageEvidence title={tab === "inputs" ? "Inputs" : "Rules & Filters"} rows={[
+    ["Provider", "Upstox"], ["Market data (IST)", result?.as_of ? date(result.as_of) : undefined],
+    ["Comparison listings", result?.codes?.join(", ")],
+  ]}>
+    <RunMessages model={model}/>
+    {result?.query && <pre className="whitespace-pre-wrap break-words text-sm">{result.query}</pre>}
+  </StageEvidence>;
+  if (tab === "coverage" || tab === "flow") return <StageEvidence title={tab === "coverage" ? "Data Coverage" : "Stock Flow"}
+    rows={counts ? [...Object.entries(counts), ["Excluded", report?.rejected]] : []}>
+    <RunMessages model={model}/>
+    {gaps.length > 0 && <ul className="list-disc pl-5 text-sm">{gaps.map(([field, count]) => <li key={field}>{field} · {count}</li>)}</ul>}
+  </StageEvidence>;
+  if (tab === "duration") return <div className="space-y-3">
+    <StageEvidence title="Run Details" rows={[
+      ["Run", result?.id], ["Status", result?.status],
+      ["Requested (IST)", result?.requested_at ? date(result.requested_at) : undefined],
+      ["Finished (IST)", result?.finished_at ? date(result.finished_at) : undefined],
+    ]}><RunMessages model={model}/></StageEvidence>
+    <div id="run-stage" className="scroll-mt-24">
+      {record ? <Link className={scorecardButton} href={stageSectionHref({kind:"rule-screener",href:upstoxScreenerRoute,parameter:"view"},"duration") + "#run-stage"}>Open current run controls</Link>
+        : <RunControl model={model} stage/>}
+    </div>
+  </div>;
   return <section className={`${scorecardPanel} space-y-4`} aria-label="Upstox screener results">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <RunStatus result={result}/>
       {record ? <Link href={upstoxScreenerRoute} className={scorecardButton}>Open standalone screener</Link> : <RunControl model={model}/>}
     </div>
     <RunMessages model={model}/>
+    {report && (report.rows.length > 0 || !!report.comparison?.length) &&
+      <StageCsvExport name="bottom-fishing-upstox" rows={report.comparison ?? report.rows}/>}
     {result?.status === "idle" && <p className="text-sm text-slate-600">Runs the saved Bottom Fishing query using Upstox market and company data.</p>}
     {!record && result?.enabled && <details className="space-y-2 text-sm">
       <summary className="cursor-pointer font-semibold">Compare stock lists</summary>
@@ -228,4 +267,39 @@ function Results({ owner, record }: { owner: WorkflowOwner; record?: number }) {
         })} empty={report.unresolved ? "No matches confirmed so far." : "No listings matched this query."}/>}
     </>}
   </section>;
+}
+
+type UpstoxHistoryPage = { items: (Coverage & { id: number; status: string; as_of?: string; finished_at?: string })[];
+  next_before?: number; error?: string };
+
+function UpstoxHistory({owner}: {owner: WorkflowOwner}) {
+  const client = useMemo(() => workflowOwnedApi(apiService,owner),[owner]);
+  const [cursor, setCursor] = useState<number>();
+  const [value, setValue] = useState<UpstoxHistoryPage>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    client.get<UpstoxHistoryPage>(apiPath() + "/screen/upstox/history" + (cursor ? "?before=" + cursor : "")).then(data => {
+      if (active) { setValue(data); setError(""); }
+    }).catch(reason => { if (active) setError(String(reason)); });
+    return () => { active = false; };
+  },[client,cursor]);
+  return <StageEvidence title="History">
+    {(error || value?.error) && <p role="alert">{error || value?.error}</p>}
+    {!value && !error && <p role="status">Loading saved Upstox runs…</p>}
+    {value && <>
+      <Table columns={["Run", "Status", "Market data", "Matched", "Unresolved"]} empty="No Upstox runs saved yet."
+        rows={value.items.map(run => ({key:run.id,cells:[
+          <Link key="run" href={upstoxScreenerRoute+"?record="+run.id} className="text-indigo-700 underline">#{run.id}</Link>,
+          run.status, run.as_of ? date(run.as_of) : "—", run.matched ?? "—", run.unresolved ?? "—",
+        ]}))}/>
+      <StageRunComparison runs={value.items.map(run => ({id:run.id,facts:{
+        Status:run.status, Universe:run.universe, Matched:run.matched, Rejected:run.rejected, Unresolved:run.unresolved,
+      }}))}/>
+      <div className="flex gap-2">
+        {cursor && <button type="button" className={scorecardButton} onClick={() => setCursor(undefined)}>Latest runs</button>}
+        {value.next_before && <button type="button" className={scorecardButton} onClick={() => setCursor(value.next_before)}>Older runs</button>}
+      </div>
+    </>}
+  </StageEvidence>;
 }

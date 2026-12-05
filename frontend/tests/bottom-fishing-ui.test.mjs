@@ -209,7 +209,7 @@ try {
   await profile.getByText(/Bottom Fishing uses its own factor weights/).waitFor();
   await profile.getByRole("button",{name:"Done"}).click();
   assert.equal(await page.locator("article").count(),5);
-  assert.equal(await page.getByRole("link",{name:"Bottom Fishing (Upstox)",exact:true}).getAttribute("href"),"/console/zerodha/bottom-fishing/upstox");
+  assert.equal(await page.getByRole("link",{name:"Bottom Fishing (Upstox)",exact:true}).getAttribute("href"),"/console/zerodha/bottom-fishing/upstox?strategy=bfs&view=output");
   for (const [title,expected] of Object.entries({
     "Sync Kite portfolio":"15:30:00","Bottom Fishing Screen":"06:40:21",
     "Bottom Fishing Scorecard":"06:50:32","Bottom Fishing Actionables":"07:00:43",
@@ -226,9 +226,10 @@ try {
   })) {
     const card = tile(title);
     const link = card.getByRole("heading").getByRole("link");
-    const path = "/console/zerodha/bottom-fishing/"+stage;
+    const normalized = stage === "screen" || stage === "score";
+    const path = "/console/zerodha/bottom-fishing/"+stage+(normalized?"?view=output":"");
     await card.getByRole("button",{name:title+" actions"}).click();
-    assert.equal(await page.getByRole("menuitem",{name:"Open stage",exact:true}).getAttribute("href"),path);
+    assert.equal(await page.getByRole("menuitem",{name:normalized?"Open Stage":"Open stage",exact:true}).getAttribute("href"),path);
     await page.keyboard.press("Escape");
     assert.equal(await link.getAttribute("href"),path);
     if (stage === "screen") await link.getByRole("img").click();
@@ -348,37 +349,48 @@ try {
   for(const title of titles){
     await page.getByRole("button",{name:title+" actions"}).click();
     const labels=await page.getByRole("menuitem").allTextContents();
-    const outputLabel=title===titles[1]?"Live results":"Saved output";
-    for(const label of ["Inputs",outputLabel,"Stock Flow","History","Open stage"])assert.ok(labels.includes(label));
-    assert.equal(labels.includes("Weights"),title===titles[2]);
-    await page.getByRole("menuitem",{name:outputLabel,exact:true}).click();
-    await page.getByRole("dialog",{name:title+" · "+outputLabel}).waitFor();
-    await verifyChart(page.getByRole("dialog"));
+    const normalized = title===titles[1] || title===titles[2];
+    if (!normalized) {
+      for(const label of ["Inputs","Saved output","Stock Flow","History","Open stage"])assert.ok(labels.includes(label));
+      await page.getByRole("menuitem",{name:"Saved output",exact:true}).click();
+      await verifyChart(page.getByRole("dialog",{name:title+" · Saved output"}));
+      await page.keyboard.press("Escape");
+      continue;
+    }
+    assert.deepEqual(labels,["Open Stage","Inputs","Data Coverage",title===titles[1]?"Rules & Filters":"Scoring & Weights",
+      "Results","Stock Flow","Run Details","History","Run This Stage"]);
+    await page.getByRole("menuitem",{name:"Results",exact:true}).click();
+    await page.getByRole("heading",{level:1,name:title,exact:true}).waitFor();
+    await verifyChart(page);
     if (title === titles[2]) {
       const scoreButton = page.getByRole("button",{name:"Score calculation for NSE:TEST"});
       await scoreButton.click();
       await page.keyboard.press("Escape");
-      assert.equal(await page.getByRole("dialog",{name:title+" · "+outputLabel}).count(),1);
+      assert.equal(await page.getByRole("dialog").count(),0);
       assert.equal(await scoreButton.evaluate(button=>button===document.activeElement),true);
     }
-    await page.keyboard.press("Escape");
+    await page.goBack();
   }
   await page.getByRole("button",{name:"Bottom Fishing Screen actions"}).click();
   await page.getByRole("menuitem",{name:"Inputs",exact:true}).click();
-  assert.equal(await page.getByRole("dialog").getByRole("textbox",{name:"Query",exact:true}).inputValue(),"Current price > 10");
-  await page.keyboard.press("Escape");
+  assert.equal(await page.getByRole("textbox",{name:"Query",exact:true}).inputValue(),"Current price > 10");
+  await page.goBack();
   const menu=page.getByRole("button",{name:"Bottom Fishing Scorecard actions"});
-  await menu.click(); await page.getByRole("menuitem",{name:"Weights"}).click();
-  await page.getByRole("spinbutton",{name:"Support bounce"}).waitFor(); await page.keyboard.press("Escape");
+  await menu.click(); await page.getByRole("menuitem",{name:"Scoring & Weights",exact:true}).click();
+  await page.getByRole("spinbutton",{name:"Support bounce"}).waitFor();
+  await page.goBack();
   await menu.click(); await page.getByRole("menuitem",{name:"Inputs",exact:true}).click();
   const input=page.getByRole("checkbox",{name:/Run #45/});
   assert.equal(await input.isChecked(),true);
   await input.uncheck();
   await page.getByRole("button",{name:"Save inputs",exact:true}).click();
-  await page.getByText("Scorecard inputs saved.").waitFor(); await page.keyboard.press("Escape");
+  await page.getByText("Scorecard inputs saved.").waitFor();
+  await page.goBack();
   await menu.click(); await page.getByRole("menuitem",{name:"Stock Flow"}).click();
-  await page.getByRole("dialog").getByText("Waiting for fresh breakout").waitFor(); await page.keyboard.press("Escape");
-  await menu.click(); await page.getByRole("menuitem",{name:"Scorecard history"}).click();
+  await page.getByText("Waiting for fresh breakout").waitFor();
+  await page.goBack();
+  await menu.click(); await page.getByRole("menuitem",{name:"History",exact:true}).click();
+  await page.getByRole("link",{name:"Scorecard attempts",exact:true}).click();
   await page.getByRole("link",{name:/#45/}).click();
   await page.getByRole("heading",{name:"Saved run #45"}).waitFor();
   assert.equal(await page.getByRole("button",{name:"Score calculation for NSE:TEST"}).innerText(),"82.00");
@@ -442,8 +454,9 @@ try {
   await scoreTile.getByRole("img",{name:"completed",exact:true}).waitFor();
   assert.equal(await scoreTile.getByText("Stocks Scored",{exact:true}).locator("..").locator("dd").innerText(),"0");
   await scoreTile.getByRole("button",{name:"Bottom Fishing Scorecard actions"}).click();
-  await page.getByRole("menuitem",{name:"Saved output",exact:true}).click();
-  await page.getByRole("dialog").getByText("Scorecard ran. No eligible listings among the confirmed results.").waitFor();
+  const emptyResult = await page.getByRole("menuitem",{name:"Results",exact:true}).getAttribute("href");
+  await page.goto(root+emptyResult+"&empty-cloud");
+  await page.getByText("Scorecard ran. No eligible listings among the confirmed results.").waitFor();
   await page.goto(root+"/console/zerodha/bottom-fishing/score");
   await page.getByRole("button",{name:"Score calculation for NSE:TEST"}).click();
   const calculation=page.getByRole("dialog",{name:"Score calculation for NSE:TEST"});

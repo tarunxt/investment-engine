@@ -17,6 +17,7 @@ import Link from "next/link";
 import { isCard, type CardKey } from "@/lib/independentScorecards";
 import { libraryPath, usLibraryPath, type Board } from "@/lib/scorecardBoard";
 import { cardNames, scorecardHref } from "@/lib/scorecardNavigation";
+import type { StageNavigation } from "@/lib/workflowStageNavigation";
 
 type Stage = ComponentProps<typeof WorkflowStageTile>;
 const compactFields = new Set([
@@ -147,10 +148,10 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     if (!item.selectable && item.onClick) return { onSelect: item.onClick };
   };
   const final = stages.find(item => item.stage === "actionables")?.info.finalSummary;
-  const tileHeader = (key: string, title: string, actions: TileAction[], info: Stage["info"], openStage: StageDestination | undefined, remove?: TileRemoval) => {
+  const tileHeader = (key: string, title: string, actions: TileAction[], info: Stage["info"], openStage: StageDestination | undefined, remove?: TileRemoval, navigation?: StageNavigation) => {
     const expanded = Boolean(expandedTiles[key]);
     return <WorkflowTileHeader tileId={key} title={title} status={<StageStatusIcon info={info} card={key} final={final} />}
-      openStage={openStage} actions={actions} remove={remove} disclosure={market ? {
+      openStage={openStage} actions={actions} remove={remove} navigation={navigation} disclosure={market ? {
         expanded, controls: `${detailId}-${key}`,
         onToggle: () => setExpandedTiles(previous => ({ ...previous, [key]: !previous[key] })),
       } : undefined}/>;
@@ -194,9 +195,15 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           const actions = evidenceActions(item);
           const remove = key === "swing" ? swingRemoval : isCard(key) ? scorecardRemoval?.(key) : undefined;
           if (item.onSyncNowClick) actions.push({ label: "Sync Now", onSelect: item.onSyncNowClick });
+          const sequence = item.info.workflowSequence ?? workflowSequence;
+          const navigation = market && isCard(key)
+            ? { kind: "ai-scorecard" as const, href: scorecardHref(market, key, sequence) }
+            : market && key === "swing"
+              ? { kind: "ai-screener" as const, href: "/console/" + (market === "zerodha" ? "zerodha" : "indmoney-us") +
+                "/swing-trade" + (sequence ? "?sequence=" + sequence : "") } : undefined;
           return <div key={key} className="mb-3">
             <article className={`rounded-lg p-3 ${stageTileBorder(item.info, "border border-slate-200")} ${getStageLedgerTone(item.info)}`}>
-              {tileHeader(key, title, actions, item.info, stageDestination(item), remove)}
+              {tileHeader(key, title, actions, item.info, stageDestination(item), remove, navigation)}
               <div id={`${detailId}-${key}`}>
                 {item.stage === "actionables" && item.info.partialNotice && <p className="mt-2 text-xs">{item.info.partialNotice}</p>}
                 {!upcoming && <>{label && (!ai || !compact) && <p className="text-xs">{label}</p>}

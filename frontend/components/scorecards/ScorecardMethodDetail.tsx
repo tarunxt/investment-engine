@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
-import { scorecardApi, type CardResult, type SourceDetail } from "@/lib/independentScorecards";
+import { isCard, scorecardApi, type CardResult, type SourceDetail } from "@/lib/independentScorecards";
 import { csvScorecardId, sourceLabels, type BoardMarket, type Definition, type Method } from "@/lib/scorecardBoard";
-import { readScorecardTab, scorecardDetailHref } from "@/lib/scorecardNavigation";
+import { readScorecardTab, scorecardDetailHref, scorecardHref } from "@/lib/scorecardNavigation";
+import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
+import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import type { apiService } from "@/services/api";
 import { ScorecardAttemptHistory, formatScorecardTime, useScorecardHistory } from "./ScorecardAttemptHistory";
 import { CsvSavedCalculationPopup, csvCalculationTrigger, type CsvCalculationSelection } from "./CsvCalculationPopup";
@@ -13,8 +15,9 @@ import { CsvScorecardInputs } from "./CsvScorecardInputs";
 import { ScorecardDetailTabs } from "./ScorecardDetailTabs";
 import { scorecardPanel, Status } from "./ScorecardPresentation";
 import { BottomScoreResults } from "./bottomFishing/BottomScoreResults";
+import { ScorecardStageLaunch } from "./ScorecardStageLaunch";
 
-export function ScorecardMethodDetail({ method, definition, market, account, client, path, section, attempt, inputs }: {
+export function ScorecardMethodDetail({ method, definition, market, account, client, path, section, attempt, inputs, weights }: {
   method: Method;
   definition?: Definition;
   market: BoardMarket;
@@ -24,6 +27,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
   section?: string;
   attempt?: number;
   inputs?: ReactNode;
+  weights?: ReactNode;
 }) {
   const tab = readScorecardTab(section, "inputs");
   const history = useScorecardHistory(client, market, method.id);
@@ -33,7 +37,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
   const [result, setResult] = useState<CardResult>();
   const [error, setError] = useState("");
   useEffect(() => { setCalculation(undefined); }, [runId, tab]);
-  const showResult = ["output", "flow", "duration", "models"].includes(tab);
+  const showResult = ["output", "flow", "duration", "models", "coverage", "scoring"].includes(tab);
   useEffect(() => {
     let active = true;
     setResult(undefined);
@@ -68,7 +72,10 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
     : error ? <p role="alert">{error}</p> : <p role="status">Loading attempt #{run.id}…</p>;
 
   return <>
-    <ScorecardDetailTabs current={tab} account={account} href={next => scorecardDetailHref(path, next, attempt)}/>
+    <ScorecardDetailTabs current={tab} ruleBased={rules} href={next => scorecardDetailHref(path, next, attempt)}/>
+    {tab === "duration" && (isCard(method.id) ? <div id="run-stage" className="scroll-mt-24">
+      <Link className="text-indigo-700 underline" href={scorecardHref(market === "india" ? "zerodha" : "indmoneyUs", method.id, run?.sequence, "duration") + "#run-stage"}>Run This Stage</Link>
+    </div> : <ScorecardStageLaunch client={client} market={market} card={method.id} revisionId={run?.revision_id} href={attemptsHref}/>)}
     {tab === "history" ? <ScorecardAttemptHistory history={history} href={attemptsHref}/>
       : <section id={tab} className={scorecardPanel + " space-y-4"}>
         {tab === "inputs" && <>
@@ -78,6 +85,12 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
           {inputs}
           {csvInput && csvInput.id === revisionId && <CsvScorecardInputs manifest={csvInput.manifest} market={market === "india" ? "india" : "us"}/>}
         </>}
+        {tab === "coverage" && (saved ? <StageEvidence title="Data Coverage" rows={[
+          ["Input listings", saved.input_count], ["Listings returned", saved.rows.length],
+          ["Scored", saved.rows.filter(row => row.score != null).length], ["Evidence cutoff", saved.as_of],
+        ]}>
+          <Grid rows={saved.rows.map(row => ({ Listing: row.listing, Coverage: row.coverage, Reason: row.reason }))}/>
+        </StageEvidence> : empty)}
         {tab === "models" && <>
           <h2 className="text-lg font-semibold">Models</h2>
           {rules ? <p>Rules-based scorecard · 0 model calls</p>
@@ -88,15 +101,21 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
               <li key={table.job_id}>{table.model}</li>)}</ul>
             : <p>Model details are available on the workflow’s scorecard run when recorded.</p>}
         </>}
-        {tab === "prompts" && <>
-          <h2 className="text-lg font-semibold">{rules ? "Scoring rules" : "Prompt template"}</h2>
+        {(tab === "prompts" || tab === "scoring") && <>
+          <h2 className="text-lg font-semibold">{rules || tab === "scoring" ? "Scoring & Weights" : "Prompt template"}</h2>
           <pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre>
+          {saved?.weights && <p className="text-sm">Saved weights · {Object.entries(saved.weights).map(([name,value]) => name + " " + value).join(" · ")}</p>}
+          {rules && !attempt && weights}
         </>}
         {tab === "output" && <>
-          <h2 className="text-lg font-semibold">Saved output</h2>
+          <h2 className="text-lg font-semibold">Results</h2>
           {saved ? <>
             <p className="flex flex-wrap items-center gap-3">Attempt #{saved.id} <Status value={saved.status}/></p>
             {saved.error && <p role="alert">{saved.error}</p>}
+            {method.id !== "bottom" && <StageCsvExport name={method.id + "-" + saved.id}
+              rows={saved.rows.map(row => ({ Listing: row.listing, "Score /100": row.score, Coverage: row.coverage,
+                ...row.output as Record<string, unknown> | undefined }))}/>}
+            {method.id === csvScorecardId && <p className="text-sm text-slate-600">Select a factor or total score to open its Score Breakdown.</p>}
             {method.id === "bottom" ? <BottomScoreResults result={saved} market={market}/>
               : saved.rows.length ? <Grid rows={saved.rows.map(row => Object.keys(row.output ?? {}).length
                 ? row.output as Record<string, unknown> : { Listing: row.listing, "Score /100": row.score, Coverage: row.coverage })}
@@ -115,9 +134,11 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
           </> : <>{empty}<p className="text-sm text-slate-600">Output columns include {method.columns.join(", ")}.</p></>}
         </>}
         {tab === "duration" && <>
-          <h2 className="text-lg font-semibold">Duration</h2>
+          <h2 className="text-lg font-semibold">Run Details</h2>
           {run ? <>
             <p>Attempt #{run.id}</p>
+            <p>Status · {run.status}</p>
+            {saved?.error && <p role="alert">{saved.error}</p>}
             {run.started_at && <p>Started {formatScorecardTime(run.started_at)}</p>}
             {run.completed_at && <p>Finished {formatScorecardTime(run.completed_at)}</p>}
             {saved?.attempt_elapsed_seconds != null

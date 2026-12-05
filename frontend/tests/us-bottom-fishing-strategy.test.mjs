@@ -116,7 +116,7 @@ try {
   });
   await page.getByText("2/2 listings returned", {exact:false}).waitFor();
   const download = page.waitForEvent("download");
-  await page.getByRole("button", {name:"Download CSV"}).click();
+  await page.getByRole("button", {name:"Export CSV"}).click();
   const csv = await readFile(await (await download).path(), "utf8");
   assert.match(csv, /NASDAQ:ONE/);
   assert.match(csv, /NASDAQ:TWO/);

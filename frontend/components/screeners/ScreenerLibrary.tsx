@@ -106,7 +106,7 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
       const onBoard = screenerOnBoard(library, market, strategy, item.id);
       const usBulk = market === "us" && item.id === bulkScreenerId;
       const href = market === "us" && strategy === "bfs" && item.id === "bottom"
-        ? usBottomFishingPath + "?view=screen" : screenerHref(strategy, item.id, market);
+        ? usBottomFishingPath + "?view=screen" : item.id === upstoxScreenerId ? upstoxScreenerRoute : screenerHref(strategy, item.id, market);
       return <WorkflowDetailTile key={strategy + "/" + item.id} className={exploreCard} title={item.name}
         initiallyExpanded openStage={{ href }} actions={[]}
         remove={onBoard ? { onSelect: () => void removeCard(item), disabled: busy || removing } : undefined}
@@ -123,13 +123,14 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     {card && <section className="space-y-4 rounded-xl border bg-white p-5">
       <p className="text-slate-700">{card.summary}</p>
       {card.methodology && <p className="text-sm text-slate-700">{card.methodology}</p>}
-      {card.query && <div><h2 className="font-semibold">Screening query</h2>
+      {card.query && !card.id.startsWith("custom-") && <div><h2 className="font-semibold">Screening query</h2>
         <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm">{card.query}</pre>
         {card.latest_results && <p className="mt-2 text-sm">Requires the latest completed quarter’s results.</p>}</div>}
       <div className="flex flex-wrap items-center gap-4">{assign(card)}
         {nativeScreen(card.id, market) && <Link href={nativeScreen(card.id, market)!} className={button}>Open {card.name}</Link>}
       </div>
-      {card.query && <ScreenerResults key={card.id} id={card.id} client={client}/>}
+      {card.query && <ScreenerResults key={card.id} id={card.id} client={client} market={market} strategy={strategy}
+        card={card} record={record} section={view}/>}
     </section>}
     {library && !card && screen !== "explore" && screen !== "create" && <p role="alert">This screener is unavailable in your account.</p>}
   </main>;

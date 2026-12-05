@@ -12,10 +12,12 @@ export const cardNames = {
 };
 export const scorecardTabs = {
   inputs: "Inputs",
+  coverage: "Data Coverage",
   models: "Models",
-  prompts: "Prompts",
-  output: "Saved output",
-  duration: "Duration",
+  prompts: "Prompt",
+  scoring: "Scoring & Weights",
+  output: "Results",
+  duration: "Run Details",
   flow: "Stock Flow",
   history: "History",
   account: "Account",

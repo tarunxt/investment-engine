@@ -63,7 +63,10 @@ test('unknown, partial, stale selection, loading and explicit zero estimates sta
 });
 
 test('Swing enables readiness for India and US through the shared console', () => {
-  assert.match(read('../app/console/_components/PortfolioSwingTradeConsole.tsx'), /<CreateJobCard\s+showEstimateReadiness/);
+  assert.match(read('../app/console/_components/PortfolioSwingTradeConsole.tsx'), /<SwingStageViews\s+market=\{market\}/);
+  const forms = read('../app/console/_components/SwingStageViews.tsx').match(/<CreateJobCard[^>]+>/g);
+  assert.equal(forms?.length, 2);
+  assert.ok(forms.every(form => /\bshowEstimateReadiness\b/.test(form)));
 });
 
 test('missing FX, token-derived estimates and partial model pricing never imply a free run', () => {

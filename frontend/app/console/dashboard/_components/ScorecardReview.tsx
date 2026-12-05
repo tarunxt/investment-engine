@@ -31,8 +31,9 @@ const input="rounded-md border border-slate-300 bg-white p-2 text-sm";
 const factors:Record<CardKey,string[]>={rebalance:["cruxx","technical-short","technical-medium","technical-long","fundamentals-short","fundamentals-medium-long","action"],technical:["candles","premarket","setup"],threats:["Geopolitics/trade","Global financial conditions","Domestic economy","Domestic policy","Sector/technology","Company/governance","Physical/operational","Liquidity/positioning"],pairwise:["pairwise"]};
 const fmt=(n:number|null|undefined)=>n==null?"—":Number(n.toFixed(2)).toString();
 
-export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttempt,workflowSequence,fallbackPolicy,previousFormula,onRevision,onPolicy,onClose}:{
+export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttempt,workflowSequence,launchMode,fallbackPolicy,previousFormula,onRevision,onPolicy,onClose}:{
   portfolio:"zerodha"|"indmoneyUs";stage:CardKey|"source"|"actionables";revisionId?:number;initialAttempt?:number;workflowSequence?:number;fallbackPolicy:CardPolicy;previousFormula:ScoreMatrixFormulaConfig;
+  launchMode?: "run" | "retry";
   onRevision:(id:number)=>void;onPolicy:(p:CardPolicy)=>void;onClose:()=>void;
 }) {
   const [pairMode,setPairMode]=useState<"full"|"balanced">("balanced");
@@ -158,7 +159,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     const targets=evidenceOnly || (c==="technical" && broker==="indmoney_us" && !retry) ? [] : configuredTargets(c);
     if (c!=="technical" && keys(c).length!==targets.length) throw Error("Choose available models for "+titles[c]);
     if (!targets.length && (c!=="technical" || retry)) throw Error("Choose a model for "+titles[c]);
-    if (targets.length) await client.saveWorkflowModels(c,keys(c));
+    if (targets.length && !launchMode) await client.saveWorkflowModels(c,keys(c));
     const estimatedBudget = c==="pairwise" && shared(c) ? parsePairwiseBudget(pairBudget) : undefined;
     const pairOptions=c==="pairwise" && shared(c) ? {pair_mode:retry ? result?.pair_counts?.mode ?? "full" : pairMode,
       ...(estimatedBudget !== undefined ? {estimated_budget_inr:estimatedBudget} : {evidence_only:true})} : {};
@@ -170,7 +171,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     const identity=JSON.stringify([detail.id,c,targets,retry,pairOptions,scoringOptions,technicalOptions]);
     const token=pendingStarts.current.get(identity)??crypto.randomUUID();
     pendingStarts.current.set(identity,token);
-    const sourceId = retry ? detail.id : broker === "india" ? (await api.refreshScreeners(detail.id)).id
+    const sourceId = retry || launchMode ? detail.id : broker === "india" ? (await api.refreshScreeners(detail.id)).id
       : (await api.read(detail.id, c, true)).id;
     if (sourceId !== detail.id) { setId(sourceId); onRevision(sourceId); }
     const queued=await api.start(sourceId,c,{sequence:detail.manifest.sequence,request_key:token,targets,retry_attempt_id:retry,...pairOptions,...scoringOptions,...technicalOptions});
@@ -219,8 +220,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   });
   return <dialog ref={dialog} onCancel={onClose} className="fixed inset-0 m-auto max-h-[94vh] w-[min(96vw,1320px)] max-w-none overflow-auto rounded-2xl border bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-900/40" aria-label="Scorecards">
     <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{titles[stage]}</h2><button className={button} onClick={onClose}>Close</button></div>
-    <nav className="my-3 flex flex-wrap gap-2">{(["source",...cards,"actionables"] as const).map(c=><button className={button} aria-pressed={c===stage} key={c} onClick={()=>{setStage(c);setError("");}}>{titles[c]}</button>)}</nav>
-    <label>Stage 2 revision <select className={input} value={id} onChange={e=>sourceChanged(Number(e.target.value))}><option value={0}>Select a publication</option>{revs.map(r=><option key={r.id} value={r.id}>#{r.id} · Run {r.sequence} · {r.created_at}</option>)}</select></label> {id>0&&revisionId!==id&&<button className={button} onClick={()=>onRevision(id)}>Use this revision for the workflow</button>}
+    {!launchMode && <nav className="my-3 flex flex-wrap gap-2">{(["source",...cards,"actionables"] as const).map(c=><button className={button} aria-pressed={c===stage} key={c} onClick={()=>{setStage(c);setError("");}}>{titles[c]}</button>)}</nav>}
+    <label>Stage 2 revision <select className={input} value={id} disabled={Boolean(launchMode && revisionId)} onChange={e=>launchMode?setId(Number(e.target.value)):sourceChanged(Number(e.target.value))}><option value={0}>Select a publication</option>{revs.map(r=><option key={r.id} value={r.id}>#{r.id} · Run {r.sequence} · {r.created_at}</option>)}</select></label> {!launchMode&&id>0&&revisionId!==id&&<button className={button} onClick={()=>onRevision(id)}>Use this revision for the workflow</button>}
     {error&&<p role="alert" className="my-2 text-red-700">{error}</p>}
     {detail && (stage === "source" || card) && <CsvScorecardInputs key={detail.id} manifest={detail.manifest}
       market={portfolio === "zerodha" ? "india" : "us"}/>}
@@ -243,7 +244,9 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       <button className={button} disabled={busy || (singleJob && !keys(card).length)} onClick={()=>void perform(async()=>{await client.saveWorkflowModels(card,keys(card));})}>Save models</button></div>
       {card==="rebalance"&&shared(card)&&<label className="block"><input type="checkbox" checked={scoreSupportedFactors} onChange={e=>setScoreSupportedFactors(e.target.checked)}/> Score independently supported factors when evidence is incomplete</label>}
       {card==="pairwise"&&shared(card)&&<div className="flex flex-wrap items-center gap-3"><label>Schedule <select className={input} value={pairMode} onChange={e=>setPairMode(e.target.value as "full"|"balanced")}><option value="full">Full round robin</option><option value="balanced">Balanced trial · up to 8 opponents per listing</option></select></label><label>Judgment planning budget (₹) <input className={input+" w-24"} type="number" min="0.01" step="0.01" value={pairBudget} onChange={e=>setPairBudget(e.target.value)} placeholder="₹0"/></label><span>{pairBudget ? "Ready pairs run automatically within the estimated budget." : "Evidence only · no model charges"}</span></div>}
-      <div className="flex flex-wrap gap-2"><button disabled={busy||!detail} className={button} onClick={()=>void perform(async()=>{await launch(card);setVersion(n=>n+1);})}>Run {titles[card]}</button>
+      <div className="flex flex-wrap gap-2"><button disabled={busy||!detail||launchMode==="retry"&&(!initialAttempt||card==="pairwise"&&shared(card)&&!pairBudget)} className={button}
+        onClick={()=>void perform(async()=>{await launch(card,launchMode==="retry"?initialAttempt:undefined);setVersion(n=>n+1);})}>
+        {launchMode==="retry"?"Retry Failed Items":launchMode==="run"?"Run This Stage":"Run "+titles[card]}</button>
       {card==="technical"&&broker==="india"&&<button className={button} disabled={busy||!detail} onClick={()=>void perform(async()=>{await launch(card,undefined,true);setVersion(n=>n+1);})}>Run evidence only · ₹0</button>}
       {card==="rebalance" && shared(card) && id>0 && <>
         <button type="button" className={button} disabled={busy} onClick={()=>void perform(async()=>setRebalanceCheck({revision:id,data:await api.rebalanceReadiness(id)}))}>Check source readiness before scoring</button>

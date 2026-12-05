@@ -1,17 +1,12 @@
-import Link from "next/link";
-import { scorecardTabs, type ScorecardTab } from "@/lib/scorecardNavigation";
-import { scorecardTab } from "./ScorecardPresentation";
+import { WorkflowStageTabs } from "@/components/shared/WorkflowStageNavigation";
+import type { ScorecardTab } from "@/lib/scorecardNavigation";
 
-export function ScorecardDetailTabs({ current, account, href }: {
+export function ScorecardDetailTabs({ current, href, ruleBased, parameter }: {
   current: ScorecardTab;
-  account?: string;
   href: (tab: ScorecardTab) => string;
+  ruleBased?: boolean;
+  parameter?: "view";
 }) {
-  return <nav aria-label="Scorecard sections" className="flex flex-wrap gap-2">
-    {(Object.keys(scorecardTabs) as ScorecardTab[]).map(tab =>
-      <Link key={tab} href={href(tab)} scroll={false} aria-current={tab === current ? "page" : undefined}
-        className={scorecardTab(tab === current)}>
-        {tab === "account" && account ? account : scorecardTabs[tab]}
-      </Link>)}
-  </nav>;
+  return <WorkflowStageTabs navigation={{ href: href("output"), kind: ruleBased ? "rule-scorecard" : "ai-scorecard", parameter }}
+    current={current === "account" ? "inputs" : ruleBased && current === "prompts" ? "scoring" : current}/>;
 }

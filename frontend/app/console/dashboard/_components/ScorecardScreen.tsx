@@ -1,6 +1,11 @@
 "use client";
 
 import { ScorecardDetailTabs } from "@/components/scorecards/ScorecardDetailTabs";
+import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
+import { StageCsvExport } from "@/components/shared/StageCsvExport";
+import { StageRunComparison } from "@/components/shared/StageRunComparison";
+import { ScorecardAttemptHistory, useScorecardHistory } from "@/components/scorecards/ScorecardAttemptHistory";
+import { ScoreBreakdown } from "@/components/scorecards/ScoreBreakdown";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
 import { tradingViewText } from "@/components/shared/TradingViewSymbolLink";
 import {Status, Table, scorecardButton as button, scorecardPanel as panel, scorecardHeader, scorecardPage, scorecardBreadcrumbs} from "@/components/scorecards/ScorecardPresentation";
@@ -59,7 +64,7 @@ type Tools = {
   onInputs: (card: CardKey) => void;
   onTemplate: (card: Exclude<CardKey, "pairwise">) => void;
   onStockFlow: () => void;
-  onManage: (card: CardKey, revision?: number, attempt?: number) => void;
+  onManage: (card: CardKey, revision?: number, attempt?: number, launchMode?: "run" | "retry") => void;
 };
 
 const tones = {
@@ -333,7 +338,7 @@ function Evidence({
   const activeThreatRetry = card === "threats" && threatRetry?.sourceAttempt === sourceAttemptId &&
     threatRetry?.market === market && threatRetry.sequence === sequence && threatRetry.execution === execution ? threatRetry : null;
   const attemptId = activeThreatRetry?.id ?? sourceAttemptId;
-  const showScores = tab === "flow" || tab === "output";
+  const showScores = tab === "flow" || tab === "output" || tab === "scoring" || tab === "duration";
   // Saved recovery POSTs return the full committed result. Polling is only needed for queued work.
   const recoveredResult = showScores ? activeThreatRetry?.result : undefined;
   const readResult = useCallback(() => api.result(attemptId!), [api, attemptId, refresh]);
@@ -490,6 +495,30 @@ function Evidence({
           </div>
         </section>
       )}
+      {tab === "coverage" && <StageEvidence title="Data Coverage" rows={[
+        ["Inputs", manifest?.stocks.length ?? coverage.data?.listing_count],
+        ["Verified listings", manifest?.verified_listings?.length],
+        ["Unresolved inputs", manifest?.unresolved.length],
+        ["Evidence cutoff", manifest?.as_of ? formatApiTimestamp(manifest.as_of) : undefined],
+        ["Expected", published?.expected], ["Assessed", published?.covered],
+      ]}>
+        <Feedback query={coverage}/>
+        {!!manifest?.unresolved.length && <Table columns={["Listing", "Source", "Reason"]} empty="No unresolved input listings."
+          rows={manifest.unresolved.map((row, index) => ({ key: index, cells: [
+            String(row.listing ?? row.symbol ?? "—"), String(row.origin ?? "—"), String(row.reason ?? "—"),
+          ] }))}/>}
+      </StageEvidence>}
+      {tab === "scoring" && <StageEvidence title="Scoring & Weights" rows={[
+        ["Method", scores.data?.method],
+        ["Saved scoring weights", scores.data?.weights && Object.entries(scores.data.weights).map(([key, value]) => key + " " + value).join(" · ")],
+        ["Output", attemptId ? "#" + attemptId : undefined],
+      ]}>
+        <Feedback query={scores}/>
+        <div className="flex flex-wrap gap-2">
+          <Link href={scorecardHref(market, card, sequence, "prompts", execution)} className={button}>View scoring instructions</Link>
+          {tools?.onManage && <button className={button} onClick={() => tools.onManage?.(card, revision ?? undefined, attemptId)}>Scorecard controls</button>}
+        </div>
+      </StageEvidence>}
       {tab === "models" && (
         <section className={panel}>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -546,6 +575,10 @@ function Evidence({
       )}
       {tab === "output" && (
         <section className="min-w-0 space-y-3">
+          {!!scores.data?.rows.length && <StageCsvExport name={card + "-" + sequence}
+            rows={scores.data.rows.map(row => ({ Listing: row.listing, "Score /100": row.score, Coverage: row.coverage, Reason: row.reason,
+              ...row.output as Record<string,unknown> | undefined }))}/>}
+          {!!scores.data?.rows.length && <ScoreBreakdown rows={scores.data.rows}/>}
           {card==="pairwise" && <><Link className={button} href={scorecardHref(market, "pairwise") + "#pairwise-validation"}>Review Pairwise validation</Link><Feedback query={scores}/>{(scores.data || manifest) &&
             <PairwiseStockScores key={attemptId ?? revision} result={scores.data} stocks={manifest?.stocks}
               unresolved={manifest?.unresolved} loading={scores.loading || watchingPairwise} />}
@@ -618,7 +651,7 @@ function Evidence({
       )}
       {tab === "duration" && (
         <section className="space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50 p-5">
-          <h2 className="text-lg font-semibold">Duration breakdown</h2>
+          <h2 className="text-lg font-semibold">Run Details</h2>
           <p className="font-mono text-3xl font-semibold">{elapsed(start, end)}</p>
           <p className="text-sm">
             {formatApiTimestamp(start)} → {formatApiTimestamp(end)}
@@ -627,6 +660,12 @@ function Evidence({
           <button className={button} onClick={() => setDurationOpen(true)}>
             Open duration breakdown
           </button>
+          {revision && tools?.onManage && <section id="run-stage" className="scroll-mt-24 space-y-2">
+            <p className="text-sm">Stage 2 input revision #{revision}</p>
+            <button className={button} type="button" onClick={() => tools.onManage?.(card, revision, attemptId, "run")}>Run This Stage</button>
+            {attemptId && ["failed", "partial", "unassessed"].includes(scores.data?.status ?? run?.status ?? stage.status) &&
+              <button className={button} type="button" onClick={() => tools.onManage?.(card, revision, attemptId, "retry")}>Retry Failed Items</button>}
+          </section>}
           <StageDurationBreakdownDialog
             open={durationOpen}
             stageLabel={cardNames[card]}
@@ -687,6 +726,12 @@ function Evidence({
       {tab === "history" && (
         <section className={panel}>
           <h2 className="mb-4 text-lg font-semibold">Executions for Run #{sequence}</h2>
+          <StageRunComparison runs={runs.map(item => ({id:item.id,facts:{
+            Status:item.status, Models:item.jobs.length,
+            Completed:item.jobs.filter(job => job.status === "completed").length,
+            Failed:item.jobs.filter(job => job.status === "failed").length,
+            Started:formatCompactStageTime(item.created_at),
+          }}))}/>
           <Table
             columns={["Execution", "Started", "Status", "Jobs"]}
             rows={runs.map((r) => ({
@@ -792,7 +837,10 @@ export function ScorecardScreen({
         </Link>
         <h1 className="mt-1 text-2xl font-semibold">{here}</h1>
       </header>
-      {card && <ScorecardDetailTabs current={tab} account={account} href={next => href(next)}/>}
+      {card && <ScorecardDetailTabs current={tab} href={next => href(next)}/>}
+      {card && !sequence && tab === "duration" && <section id="run-stage" className={panel + " scroll-mt-24"}>
+        <button className={button} type="button" onClick={() => tools.onManage(card, undefined, undefined, "run")}>Run This Stage</button>
+      </section>}
       {market==="zerodha" && card && tab==="inputs" && <ScorecardInputs strategy="og" card={card}/>}
       {card && sequence ? (
         <>
@@ -816,8 +864,18 @@ export function ScorecardScreen({
       ) : (
         <Catalogue market={market} card={card} client={client} tab={tab}/>
       )}
+      {card && tab === "history" && <SavedScorecardHistory client={client} market={market} card={card}/>}
     </main>
   );
+}
+
+function SavedScorecardHistory({client,market,card}: {client: Client; market: ScorecardMarket; card: CardKey}) {
+  const history = useScorecardHistory(client,brokerKey(market),card);
+  return <ScorecardAttemptHistory history={history}
+    href={id => {
+      const saved = history.runs?.find(run => run.id === id);
+      return scorecardHref(market,card,saved?.sequence,"output");
+    }}/>;
 }
 
 export function ScorecardEvidenceDialog({
