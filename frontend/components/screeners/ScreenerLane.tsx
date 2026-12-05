@@ -2,7 +2,6 @@
 
 import {TileRunSelection} from "@/components/shared/TileRunSelection";
 import {ScreenMetrics} from "./ScreenMetrics";
-import type { TileAction } from "@/components/shared/WorkflowTileMenu";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import { RuleTileMetrics, TileMetrics } from "@/components/shared/RuleTileMetrics";
 import { compactAiTileRows } from "@/components/shared/aiTileMetrics";
@@ -86,38 +85,25 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       : workflowActive ? "Waiting for screener launch" : card.summary);
     const tone = info ? getStageLedgerTone(info) : "bg-slate-50";
     const border = info ? stageTileBorder(info, "border border-slate-200") : "border border-slate-200";
-    const stage = screenerHref(strategy, id, market);
+    const stage = screenerHref(strategy,id,market);
+    const query = stage.includes("?") ? "&" : "?";
     let href = stage;
-    let actions: TileAction[] = [];
-    if (id === upstoxScreenerId) {
-      href = output ? `${upstoxScreenerRoute}?record=${output.id}` : upstoxScreenerRoute;
-      actions = [{ label: "Run screener on its own", href: upstoxScreenerRoute }];
-    } else if (market === "us") {
-      const results = sequence && (output || workflowActive) ? stage + "?sequence=" + sequence : stage;
-      const view = (name: string) => results + (results.includes("?") ? "&" : "?") + "view=" + name;
-      href = results;
-      actions = [
-        {label:"Inputs",href:view("inputs")},
-        {label:results === stage ? "Live results" : "Saved output",href:results},
-        {label:"Stock Flow",href:view("stock-flow")},
-        {label:"History",href:view("history")},
-        {label:"Run screener on its own",href:stage},
-      ];
-    } else if (id === "bottom") {
-      href = bottomFishingRoute + "/screen/";
-      actions = [
-        {label:"Inputs",href:href+"?view=inputs"},
-        {label:"Live results",href},
-        {label:"Stock Flow",href:href+"?view=stock-flow"},
-        {label:"History",href:href+"?view=history"},
-      ];
-    } else if (id === "swing") {
-      actions = [{ label: "Run screener on its own", href: nativeScreen(id, market) ?? stage }];
+    if (id === "swing") {
+      href = nativeScreen(id,market) + "?strategy=" + strategy + (local?.info?.lastRunId ? "&execution=" + local.info.lastRunId : "");
+    } else if (id === upstoxScreenerId) {
+      const record = output?.id ?? local?.info?.lastRunId;
+      href = upstoxScreenerRoute + "?strategy=" + strategy + (record ? "&record=" + record : "");
+    } else if (market === "us" && id === "bottom" && sequence && (output || workflowActive)) {
+      href += query + "sequence=" + sequence;
+    } else if (market === "india" && id === "bottom") {
+      href = bottomFishingRoute + "/screen?strategy=" + strategy;
+    } else if (output) {
+      href += query + "record=" + output.id;
     }
     const aiInfo = info ?? { state: "idle" as const };
     return <WorkflowDetailTile key={id} className={`mt-2 rounded-lg p-3 ${border} ${tone}`}
       tileId={"screen/" + id} title={card.name} status={info && <StageStatusIcon info={info}/>}
-      openStage={{ href }} actions={actions} remove={removal(id)}
+      navigation={id === "swing" ? {kind:"ai-screener",href} : {kind:"rule-screener",href,parameter:"view"}} remove={removal(id)}
       summary={id === "swing" ? <TileMetrics rows={compactAiTileRows(getIdleStageRows("swing", aiInfo, 0), aiInfo, false)
         .map(row => [row.label, row.value])}/> : <RuleTileMetrics kind="screener" at={output?.last_run_at ?? local?.at}
         llms={output || local ? "0" : null} stocks={output?.count ?? local?.count} parameters={output?.parameters} seconds={output?.duration_seconds}/>}

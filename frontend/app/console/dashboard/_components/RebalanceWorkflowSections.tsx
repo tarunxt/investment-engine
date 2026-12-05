@@ -4592,7 +4592,7 @@ export function RebalanceWorkflowSections({
 }) {
   const router = useRouter();
   const [cardEvidence, setCardEvidence] = useState<{market:WorkflowPortfolio; card:CardKey; sequence:number; tab:ScorecardTab}|null>(null);
-  const [cardReview, setCardReview] = useState<{portfolio:WorkflowPortfolio;stage:CardKey|"actionables"|"source"; revision?: number; attempt?: number; sequence?: number}|null>(null);
+  const [cardReview, setCardReview] = useState<{portfolio:WorkflowPortfolio;stage:CardKey|"actionables"|"source"; revision?: number; attempt?: number; sequence?: number; launchMode?: "run" | "retry"}|null>(null);
   const [indiaHistoryReady, setIndiaHistoryReady] = useState(false);
   const [latestIndiaWorkflow, setLatestIndiaWorkflow] = useState<AutoRebalanceHistoryItemResponse | null>(null);
   const [latestUsWorkflow, setLatestUsWorkflow] = useState<AutoRebalanceHistoryItemResponse | null>(null);
@@ -8737,7 +8737,7 @@ ${zerodhaExecutionMode === "direct_market"
           scorecardRemoval={id => ({onSelect: () => void scorecards.remove(id), disabled: !board || isBusy || Boolean(savedActive) || scorecards.removing})}
           renderScorecards={tiles => <CustomBoardTiles board={board} market={isUs ? "indmoney_us" : "india"}
             issue={isUs ? usBoardIssue : boardIssue} reload={isUs ? reloadUsBoard : reloadBoard}
-            client={apiService} onStockFlow={() => setStockFlowPortfolio(section.portfolio)} finalSummary={finalStage.finalSummary}
+            client={apiService} finalSummary={finalStage.finalSummary}
             removal={id => ({onSelect: () => void scorecards.remove(id), disabled: isBusy || Boolean(savedActive) || scorecards.removing})}
             sequence={displayedWorkflowSequence} active={showPauseKillControls || Boolean(savedActive)}
             selected={id => isSectionRunning && customStatus ? Object.hasOwn(customStatus.cards, id) : checked("card/" + id)}
@@ -8908,7 +8908,7 @@ ${zerodhaExecutionMode === "direct_market"
   const content = (
     <AutomatedRebalanceReliabilityBridge>
       {cardReview && <ScorecardReview key={cardReview.portfolio+cardReview.stage} portfolio={cardReview.portfolio} stage={cardReview.stage}
-        workflowSequence={cardReview.sequence}
+        workflowSequence={cardReview.sequence} launchMode={cardReview.launchMode}
         initialAttempt={cardReview.attempt} revisionId={cardReview.revision ?? sourceSelections[cardReview.portfolio]} previousFormula={scoreMatrixFormulaConfig} fallbackPolicy={migratedPolicy(scoreMatrixFormulaConfig)}
         onRevision={id=>setSourceSelections(previous=>({...previous,[cardReview.portfolio]:id}))}
         onPolicy={policy=>setCardPolicies(previous=>({...previous,[cardReview.portfolio]:policy}))}
@@ -8926,7 +8926,7 @@ ${zerodhaExecutionMode === "direct_market"
         onInputs={card => card === "pairwise" ? setCardReview({portfolio:surface.market,stage:"source"}) : openInputSelection(surface.market,card)}
         onTemplate={card => showStagePrompt(surface.market,card)}
         onStockFlow={() => setStockFlowPortfolio(surface.market)}
-        onManage={(stage,revision,attempt) => setCardReview({portfolio:surface.market,stage,revision,attempt})} /> : <>
+        onManage={(stage,revision,attempt,launchMode) => setCardReview({portfolio:surface.market,stage,revision,attempt,launchMode})} /> : <>
       {stageLedger ? <WorkflowStageLedgerViews market={surface?.market ?? ledgerMarket} portfolioOnly={Boolean(surface)} view={ledgerView} onChange={(market, view) => { setLedgerMarket(market); setLedgerView(view); }} /> : null}
       <section className={stageLedger ? "min-w-0" : "grid gap-6 xl:grid-cols-2"}>
         {(!stageLedger || (surface?.market ?? ledgerMarket) === "zerodha") && renderSectionCard(zerodhaSection)}

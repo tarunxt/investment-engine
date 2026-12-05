@@ -51,6 +51,9 @@ async def test_owner_route_reuses_active_job_and_worker_fences_stale_delivery(au
         first = await client.post(endpoint, json={"codes": ["test", "543363"]})
         saved = first.json()
         assert first.status_code == 202 and saved["status"] == "queued"
+        history = await client.get(f"{endpoint}/history")
+        assert [item["id"] for item in history.json()["items"]] == [saved["id"]]
+        assert history.headers["Cache-Control"] == "private, no-store"
         assert saved["codes"] == ["TEST", "543363"]
         assert app.state.upstox_screen_wake.is_set()
         assert (await client.post(endpoint)).json()["id"] == saved["id"]

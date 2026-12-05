@@ -14,6 +14,8 @@ import { BottomScoreResults } from "./BottomScoreResults";
 import { date, titles } from "./model";
 import { bottomResearchLink } from "./researchModel";
 import { StageHeader } from "./StageHeader";
+import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
+import { ScorecardStageLaunch } from "../ScorecardStageLaunch";
 import { ScorecardDetailTabs } from "../ScorecardDetailTabs";
 import { formatScorecardTime, ScorecardAttemptHistory, useScorecardHistory } from "../ScorecardAttemptHistory";
 
@@ -33,7 +35,7 @@ function Attempt({attempt, market, owner, section, account}:{
   const history = useScorecardHistory(client, market, "bottom");
   const [method, setMethod] = useState<Method>();
   const [methodError, setMethodError] = useState("");
-  const needMethod = tab === "inputs" || tab === "prompts";
+  const needMethod = tab === "inputs" || tab === "prompts" || tab === "scoring";
   useEffect(() => {
     if (!needMethod) return;
     let active = true;
@@ -72,10 +74,10 @@ function Attempt({attempt, market, owner, section, account}:{
     <StageHeader heading={titles.score + " · Attempt #" + attempt}
       workflow={{label:india ? "Zerodha workflow" : "IndMoney US workflow", href:base + (india ? "#india-workflow" : "/rebalance")}}
       home={{label:india ? "Zerodha India" : "IndMoney US", href:base}}/>
-    <ScorecardDetailTabs current={tab} account={account} href={next => scorecardDetailHref(attemptPath + attempt, next)}/>
+    <ScorecardDetailTabs current={tab} ruleBased href={next => scorecardDetailHref(attemptPath + attempt, next)}/>
     {error && <p role="alert">{error} <button type="button" className={scorecardButton} onClick={() => setRetry(n => n + 1)}>Retry</button></p>}
     <div className="flex flex-wrap items-center gap-3 text-sm">
-      <Link className={scorecardButton} href={bottomResearchLink(market, "og", attempt)}>Validation and performance</Link>
+      {tab === "output" && <Link className={scorecardButton} href={bottomResearchLink(market, "og", attempt)}>Validation &amp; Performance</Link>}
       {result && <><Status value={result.status}/>{result.revision_id && <span>Input revision #{result.revision_id}</span>}
         {result.as_of && <span>Evidence cutoff {date(result.as_of)} IST</span>}
         {result.recovered_from && <Link className="text-indigo-700 underline" href={`${base}/bottom-fishing/attempts/${result.recovered_from}`}>Recovered from attempt #{result.recovered_from}</Link>}</>}
@@ -93,13 +95,20 @@ function Attempt({attempt, market, owner, section, account}:{
         {method && <p className="whitespace-pre-wrap">{method.inputs}</p>}
       </>}
       {tab === "models" && <><h2 className="text-lg font-semibold">Models</h2><p>Rules-based scorecard · 0 model calls</p></>}
-      {tab === "prompts" && <>
-        <h2 className="text-lg font-semibold">Scoring rules</h2>
+      {(tab === "prompts" || tab === "scoring") && <>
+        <h2 className="text-lg font-semibold">Scoring &amp; Weights</h2>
         {method && <pre className="whitespace-pre-wrap rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre>}
+        {source?.settings?.weights && <dl className="grid grid-cols-2 gap-2 text-sm">{Object.entries(source.settings.weights).map(([factor, weight]) =>
+          <div key={factor}><dt>{factor.replaceAll("_", " ")}</dt><dd>{weight}%</dd></div>)}</dl>}
       </>}
+      {tab === "coverage" && <StageEvidence title="Data Coverage" rows={[
+        ["Inputs", result?.input_count], ["Returned", result?.rows.length],
+        ["Scored", result?.rows.filter(row => row.score != null).length], ["Evidence cutoff", result?.as_of],
+      ]}>{result && <BottomScoreResults result={result} market={market} view="flow"/>}</StageEvidence>}
       {needMethod && !method && (methodError ? <p role="alert">{methodError}</p> : <p role="status">Loading scorecard methodology…</p>)}
       {tab === "duration" && <>
-        <h2 className="text-lg font-semibold">Duration</h2>
+        <h2 className="text-lg font-semibold">Run Details</h2>
+        {result?.error && <p role="alert">{result.error}</p>}
         {entry?.started_at && <p>Started {formatScorecardTime(entry.started_at)}</p>}
         {entry?.completed_at && <p>Finished {formatScorecardTime(entry.completed_at)}</p>}
         {result?.attempt_elapsed_seconds != null
@@ -109,5 +118,7 @@ function Attempt({attempt, market, owner, section, account}:{
       {tab === "account" && <><h2 className="text-lg font-semibold">{account}</h2>
         <Link href={base} className="text-indigo-700 underline">View your portfolio</Link></>}
     </section>}
+    {tab === "duration" && result && <ScorecardStageLaunch client={client} market={market} card="bottom"
+      revisionId={result.revision_id} href={id => attemptPath + id}/>}
   </div>;
 }

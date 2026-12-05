@@ -8,13 +8,16 @@ import { ColumnEditor, type ColumnCatalog } from "@/components/scorecards/bottom
 import { date as dateIST } from "@/components/scorecards/bottomFishing/model";
 import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from "@/components/scorecards/ScorecardPresentation";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
+import { StageEvidence, WorkflowStageTabs } from "@/components/shared/WorkflowStageNavigation";
+import { StageCsvExport } from "@/components/shared/StageCsvExport";
+import { StageRunComparison } from "@/components/shared/StageRunComparison";
+import { readStageSection } from "@/lib/workflowStageNavigation";
 import { screenerApi, usScreenerPath, type Screener } from "@/lib/screenerLibrary";
 import type { apiService } from "@/services/api";
 
 const base = screenerApi("us") + "/bottom";
 const path = usScreenerPath + "/bottom";
 const portfolio = "/console/indmoney-us";
-const tabs = [["inputs", "Inputs"], ["", "Live results"], ["stock-flow", "Stock Flow"], ["history", "History"]];
 const filters = [
   ["minimum_price", "Minimum price"],
   ["drawdown", "Drawdown ≥ 12%"],
@@ -125,17 +128,17 @@ export function UsBottomFishingStage({ client, card, sequence, record, view, own
         typeof name === "string" && catalog.some(([label]) => label === name)))]: defaults;
     } catch { return defaults; }
   });
-  const currentView = view === "columns" || tabs.some(([id]) => id === view) ? view : "";
+  const tab = readStageSection("rule-screener", view === "stock-flow" ? "flow" : view);
+  const currentView = view === "columns" ? view : tab === "output" ? "" : tab === "flow" ? "stock-flow" : tab;
   const archived = sequence != null || record != null;
   const pageHref = (v: string) => href(v, sequence, record);
-  const pageTabs = tabs.map(([id, name]) => [id, !id && archived ? "Saved output" : name]);
   const heading = "Bottom Fishing Screener";
   return <div className={scorecardPage}>
     <StageHeader heading={heading}
       workflow={{ label: "Back to IndMoney US · Stage 2", href: portfolio + "#us-screeners" }}
       home={{ label: "IndMoney US", href: portfolio }}
-      parent={{ label: "Bottom Fishing", href: path }}
-      tabs={pageTabs} currentView={currentView} tabHref={pageHref}/>
+      parent={{ label: "Bottom Fishing", href: path }}/>
+    <WorkflowStageTabs navigation={{kind:"rule-screener",href:pageHref(""),parameter:"view"}} current={tab}/>
     {issue && <p role="alert" className="text-rose-800">{issue} <button className="underline" onClick={reload}>Retry</button></p>}
     {notice && <p role="status">{notice}</p>}
     {currentView === "columns" ? <ColumnEditor catalog={catalog} names={columns} defaults={defaults} categories={categories}
@@ -199,15 +202,37 @@ function Results({ client, card, assigned, sequence, record, view, columns, assi
 
   const report = run?.report;
   const runLabel = sequence != null ? "Workflow #" + sequence : record != null ? "Saved run #" + record : "";
-  if (view === "inputs") return <section className={scorecardPanel + " space-y-3"}>
-    <h2 className="text-lg font-semibold">{archived ? "Saved inputs" : "Inputs"}</h2>
+  if (view === "inputs" || view === "rules") return <section className={scorecardPanel + " space-y-3"}>
+    <h2 className="text-lg font-semibold">{view === "rules" ? "Rules & Filters" : "Inputs"}</h2>
     {runLabel && <p className="text-sm text-slate-600">{runLabel}</p>}
     {(!archived || report?.summary) ? <><p>{report?.summary ?? card?.summary}</p>
-      <p>{report?.methodology ?? card?.methodology}</p></> : <p>
+      {view === "rules" && <p>{report?.methodology ?? card?.methodology}</p>}</> : <p>
       {busy ? "Loading saved inputs…" : "This run did not record the screening inputs."}</p>}
     {!archived && assignment}
     {error && <p role="alert">{error}</p>}
   </section>;
+  if (view === "coverage") return <StageEvidence title="Data Coverage" rows={[
+    ["Universe", report?.universe_size], ["Matches", report?.total], ["Unassessed", report?.unknown],
+    ["Source", report?.source], ["Market session", run?.market_as_of], ["Status", run?.status],
+  ]}>
+    {error && <p role="alert">{error}</p>}
+    {run?.error && <p role="alert">{run.error}</p>}
+    {report && <MissingEvidence rows={report.assessments ?? []}/>}
+  </StageEvidence>;
+  if (view === "duration") return <div className="space-y-3">
+    <StageEvidence title="Run Details" rows={[
+      ["Status", run?.status], ["Source", report?.source],
+      ["Market session", run?.market_as_of], ["Finished", run?.finished_at ? dateIST(run.finished_at) : undefined],
+    ]}>
+      {(error || run?.error) && <p role="alert">{error || run?.error}</p>}
+      {error && <button className="underline" type="button" onClick={() => setRevision(value => value + 1)}>Retry</button>}
+    </StageEvidence>
+    <section id="run-stage" className={scorecardPanel + " scroll-mt-24 space-y-2"}>
+      {archived ? <Link className={scorecardButton} href={href("duration") + "#run-stage"}>Open current run controls</Link>
+        : assigned ? <button className={scorecardButton} type="button" disabled={busy || pending(run)} onClick={() => void start()}>
+          {pending(run) ? "Running…" : "Run This Stage"}</button> : assignment}
+    </section>
+  </div>;
 
   return <section className={scorecardPanel + " space-y-4"}>
     <div className="flex flex-wrap items-center gap-3">
@@ -231,6 +256,7 @@ function Results({ client, card, assigned, sequence, record, view, columns, assi
       </p>
       {report.source && <p className="text-sm text-slate-600">{report.source}</p>}
       {view === "stock-flow" ? <StockFlow report={report}/> : <>
+        {report.rows.length > 0 && <StageCsvExport name="bottom-fishing-us" rows={report.rows}/>}
         {(report.methodology ?? card?.methodology) && <details>
           <summary className="cursor-pointer text-indigo-700">{report.methodology ? "Query used in this run" : "Current query"}</summary>
           <p className="mt-2 text-sm">{report.methodology ?? card?.methodology}</p>
@@ -304,6 +330,9 @@ function History({ client }: { client: typeof apiService }) {
         item.market_as_of?.slice(0, 10) ?? "—", item.total ?? "—", item.unknown ?? "—",
       ] }))}
       empty="No saved runs yet."/>
+    <StageRunComparison runs={history.items.map(item => ({id:item.id,facts:{
+      Status:item.status, Matches:item.total, Universe:item.universe_size, Unassessed:item.unknown, Session:item.market_as_of,
+    }}))}/>
     <div className="flex gap-3">
       {cursor && <button className={scorecardButton} onClick={() => setCursor(null)}>Latest runs</button>}
       {history.next_before && <button className={scorecardButton} onClick={() => setCursor(history.next_before ?? null)}>Older runs</button>}

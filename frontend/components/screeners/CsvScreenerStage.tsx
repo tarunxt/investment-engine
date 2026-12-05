@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { screenerHref } from "@/lib/screenerLibrary";
+import { readStageSection } from "@/lib/workflowStageNavigation";
+import { StageEvidence, StageRun, WorkflowStageTabs } from "@/components/shared/WorkflowStageNavigation";
+import { downloadStageCsv } from "@/components/shared/StageCsvExport";
+import { StageRunComparison } from "@/components/shared/StageRunComparison";
 import { CsvScreenerControls, csvButton, useCsvScreener } from "./CsvScreenerTile";
 import { csvApi, csvDate, csvHref, mappingField, type CsvClient, type CsvDetails, type CsvHistory,
   type CsvMapping, type CsvScope, type CsvState, type CsvSummary } from "./csvScreener";
@@ -28,9 +32,13 @@ export function CsvScreenerStage({ client, scope, back, boardName, assigned, ass
   onRemove: () => void; view?: string; record?: number;
 }) {
   const model = useCsvScreener(client, scope);
+  const tab = readStageSection("rule-screener", view === "preview" || view === "mapping" ? "inputs" : view, "inputs");
   const historyReceipt = useCsvRead<CsvSummary>(client, view === "history" && record ? `${csvApi(scope)}/history/${record}` : null);
-  const analysis = view === "output" ? record ?? model.value?.output?.id
-    : view === "history" ? historyReceipt?.value?.id : model.value?.active?.id;
+  const savedOutput = record && tab !== "history" ? record : model.value?.output?.id;
+  const receipt = useCsvRead<CsvDetails>(client, record && tab !== "history" ? `${csvApi(scope)}/analyses/${record}?view=output` : null);
+  const summary = record && tab !== "history" ? receipt?.value?.summary : model.value?.output ?? model.value?.active;
+  const analysis = tab === "output" ? savedOutput
+    : tab === "history" ? historyReceipt?.value?.id : tab === "inputs" && !record ? model.value?.active?.id : undefined;
   return <main className="mx-auto max-w-6xl space-y-4 p-4 text-slate-900 sm:p-7">
     <div className="flex flex-wrap items-center gap-4 text-sm font-medium text-indigo-700">
       <Link href={back} className="hover:underline">Back to {boardName} · Stage 2</Link>
@@ -45,12 +53,41 @@ export function CsvScreenerStage({ client, scope, back, boardName, assigned, ass
         <p>Sources {model.value.market.sources.join(", ")} and other CSV exports · Currency {model.value.market.currency}</p>
         <p>Benchmarks {model.value.market.benchmarks.join(", ")}</p>
       </div>}
-      <CsvScreenerControls scope={scope} model={model} assigned={assigned} onRemove={onRemove}/>
+      {tab === "inputs" && !record && <CsvScreenerControls scope={scope} model={model} assigned={assigned} onRemove={onRemove}/>}
     </section>
-    {view === "history" && <History client={client} scope={scope} model={model} assigned={assigned}/>}
+    <WorkflowStageTabs navigation={{kind:"rule-screener",href:csvHref(scope,undefined,record),parameter:"view"}} current={tab}/>
+    {tab === "history" && <History client={client} scope={scope} model={model} assigned={assigned}/>}
+    {tab === "inputs" && record && <StageEvidence title="Inputs" rows={[
+      ["Source snapshot", summary?.filename], ["Provider", summary?.source], ["Data date", summary?.data_as_of],
+    ]}/>}
+    {tab === "coverage" && <StageEvidence title="Data Coverage" rows={[
+      ["Records", summary?.records], ["Matched", summary?.valid], ["Duplicates", summary?.duplicate],
+      ["Unmatched", summary?.unmatched], ["Parameters", summary?.parameters], ["Data date", summary?.data_as_of],
+    ]}/>}
+    {tab === "rules" && <StageEvidence title="Rules & Filters">
+      <p>CSV screening uses the mapped symbols and exchanges, drops duplicate rows, and passes verified listings with their imported parameters to Merge contenders.</p>
+      {!record && model.value?.active && <Link className={csvButton} href={csvHref(scope,"mapping")}>View Column Mapping</Link>}
+    </StageEvidence>}
+    {tab === "flow" && <StageEvidence title="Stock Flow" rows={[
+      ["CSV records", summary?.records], ["Duplicate rows", summary?.duplicate],
+      ["Unmatched rows", summary?.unmatched], ["Verified listings", summary?.valid],
+    ]}/>}
+    {tab === "duration" && <>
+      <StageEvidence title="Run Details" rows={[
+        ["Source", summary?.filename], ["Data date", summary?.data_as_of],
+        ["Imported", summary?.uploaded_at], ["Published", summary?.run_at],
+      ]}/>
+      {!record ? <StageRun disabled={!assigned || !model.value || !(model.value.active || model.value.portfolio_csv) || model.busy}
+        run={() => model.change("run", () => ({}), "CSV output published.")}>
+        <p className="text-sm">Uses the current CSV snapshot for {boardName}.</p>
+      </StageRun> : <Link className={csvButton} id="run-stage" href={csvHref(scope,"duration") + "#run-stage"}>Open current run controls</Link>}
+      {model.issue && <p role="alert">{model.issue} <button className="underline" onClick={model.retry}>Retry</button></p>}
+    </>}
+    {receipt?.issue && <p role="alert" className="text-rose-800">{receipt.issue}</p>}
     {historyReceipt?.issue && <p role="alert" className="text-rose-800">{historyReceipt.issue}</p>}
+    {tab === "output" && model.value && !analysis && <p>No screener output is saved yet. Run this stage after selecting its CSV source.</p>}
     {analysis && model.value && <Review key={`${view}-${analysis}`} client={client} scope={scope} analysis={analysis}
-      model={model} view={view} assigned={assigned}/>}
+      model={model} view={tab === "output" ? "output" : view} assigned={assigned}/>}
   </main>;
 }
 
@@ -64,6 +101,9 @@ function History({ client, scope, model, assigned }: { client: CsvClient; scope:
     {!reply && <p role="status">Loading upload history…</p>}
     {reply?.issue && <p role="alert" className="text-rose-800">{reply.issue} <button className="underline" type="button" onClick={() => setSearchVersion(value => value + 1)}>Retry</button></p>}
     {reply?.value?.items.length === 0 && <p className="text-sm text-slate-600">No CSV uploads saved for this strategy.</p>}
+    {reply?.value && <StageRunComparison runs={reply.value.items.map(item => ({id:item.id,facts:{
+      Filename:item.filename, Imported:item.uploaded_at,
+    }}))}/>}
     {reply?.value?.items.map(item => <div key={item.id} className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3 text-sm">
       <span className="mr-auto break-all font-medium">{item.filename}{model.value && <small className="block text-slate-600">{csvDate(item.uploaded_at, model.value.market.timezone)}</small>}</span>
       <Link className={csvButton} href={csvHref(scope, "history", item.id)}>View import</Link>
@@ -82,13 +122,40 @@ function Review({ client, scope, analysis, model, view, assigned }: {
   client: CsvClient; scope: CsvScope; analysis: number; model: ReturnType<typeof useCsvScreener>; view?: string; assigned: boolean;
 }) {
   const [offset, setOffset] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const output = view === "output";
   const reply = useCsvRead<CsvDetails>(client, `${csvApi(scope)}/analyses/${analysis}?offset=${offset}&view=${output ? "output" : "preview"}`);
   const data = reply?.value;
   if (reply?.issue) return <p role="alert" className="text-rose-800">{reply.issue}</p>;
   if (!data || !model.value) return <p role="status">Loading CSV data…</p>;
+  async function exportOutput(details: CsvDetails) {
+    setExporting(true);
+    setExportError("");
+    try {
+      const path = `${csvApi(scope)}/analyses/${analysis}?view=output&offset=`;
+      const rows: CsvDetails["rows"] = [];
+      for (let from = 0; from < details.total; from += 15) {
+        const page = from === details.offset ? details : await client.get<CsvDetails>(path + from);
+        rows.push(...page.rows);
+      }
+      const columns = details.columns.filter(column => column.kind === "parameter");
+      downloadStageCsv("csv-screener-" + analysis, rows.map(row => ({
+        Listing: row.security ? row.security.exchange + ":" + row.security.symbol : "",
+        "Data timestamp": row.imported.as_of,
+        ...Object.fromEntries(columns.map((column, i) => [column.name, row.imported.values[i]])),
+      })));
+    } catch (reason) {
+      setExportError(String(reason));
+    } finally {
+      setExporting(false);
+    }
+  }
   return <section className={sectionStyle}>
-    <h2 className="text-lg font-semibold">{view === "mapping" ? "Column mapping" : output ? "Screener output" : "Imported data"}</h2>
+    <h2 className="text-lg font-semibold">{view === "mapping" ? "Column mapping" : output ? "Results" : "Imported data"}</h2>
+    {output && <button type="button" className={csvButton} disabled={exporting || !data.total}
+      onClick={() => void exportOutput(data)}>{exporting ? "Preparing CSV…" : "Export CSV"}</button>}
+    {exportError && <p role="alert">{exportError}</p>}
     <p className="break-all text-sm text-slate-600">{data.summary.filename} · {data.summary.source}</p>
     {data.warnings.length > 0 && <ul className="list-disc space-y-1 rounded-md bg-amber-50 py-2 pl-7 pr-3 text-sm text-amber-950">
       {data.warnings.map(warning => <li key={warning}>{warning}</li>)}

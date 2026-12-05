@@ -6,6 +6,7 @@ import { scorecardApi, type ScorecardAttempt } from "@/lib/independentScorecards
 import type { BoardMarket } from "@/lib/scorecardBoard";
 import type { apiService } from "@/services/api";
 import { scorecardPanel, Status } from "./ScorecardPresentation";
+import { StageRunComparison } from "@/components/shared/StageRunComparison";
 
 const time = new Intl.DateTimeFormat("en-IN", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata",
@@ -27,7 +28,8 @@ export function useScorecardHistory(client: typeof apiService, market: BoardMark
       .catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
   }, [client, market, card, retry]);
-  return { runs, error, reload: () => setRetry(n => n + 1) };
+  return { runs, error, reload: () => setRetry(n => n + 1),
+    readListings: async (id: number) => (await scorecardApi(client,market).result(id)).rows };
 }
 
 export function ScorecardAttemptHistory({ history, href }: {
@@ -40,7 +42,11 @@ export function ScorecardAttemptHistory({ history, href }: {
     {error ? <p role="alert">{error} <button onClick={reload} className="underline">Retry</button></p>
     : !runs ? <p role="status">Loading scorecard history…</p>
     : !runs.length ? <p>No saved attempts yet.</p>
-    : <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+    : <><StageRunComparison runs={runs.map(run => ({id:run.id,facts:{
+        Status:run.status,Workflow:run.sequence,Models:run.targets.length,
+        "Input revision":run.revision_id,Date:formatScorecardTime(run.started_at ?? run.created_at),
+      }}))} readListings={history.readListings}/>
+      <div className="overflow-x-auto"><table className="w-full text-left text-sm">
       <thead><tr>{["Attempt", "Workflow", "Status", "Recorded"].map(label => <th key={label} className="px-2 py-2" scope="col">{label}</th>)}</tr></thead>
       <tbody>{runs.map(run => <tr key={run.id} className="border-t">
         <td className="p-2"><Link href={href(run.id)} className="font-medium text-indigo-700 underline">#{run.id}</Link></td>
@@ -48,6 +54,6 @@ export function ScorecardAttemptHistory({ history, href }: {
         <td className="p-2"><Status value={run.status}/></td>
         <td className="p-2">{formatScorecardTime(run.started_at ?? run.created_at)}</td>
       </tr>)}</tbody>
-    </table></div>}
+    </table></div></>}
   </section>;
 }

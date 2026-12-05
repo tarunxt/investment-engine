@@ -12,17 +12,16 @@ import { StageOutput } from "./bottomFishing/StageOutput";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
 import { compactAiTileRows } from "@/components/shared/aiTileMetrics";
 
-import { OgBottomScorecardHeader } from "./OgBottomScorecardHeader";
+import { scoreAttemptPath } from "./bottomFishing/model";
 import { StrategyRiskHorizon } from "./StrategyRiskHorizon";
 
-export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,onStockFlow,sequence,active,selected,market="india",children,removal}:{
+export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,sequence,active,selected,market="india",children,removal}:{
   board:Board|null;issue:string;reload:()=>void;client:typeof apiService;status:Record<string,string>;
   children?: ReactNode;
   market?: BoardMarket;
   sequence?: number | null;
   active: boolean;
   selected: (id: string) => boolean;
-  onStockFlow: () => void;
   finalSummary?: StageInfo["finalSummary"];
   removal?: (id: string) => TileRemoval;
 }) {
@@ -73,11 +72,10 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
     const disclosure = { expanded, controls, onToggle: () => setOpen(prior => ({ ...prior, [d.id]: !prior[d.id] })) };
     const remove = removal?.(d.id);
     const tile = <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
-      {bottom ? <OgBottomScorecardHeader client={client} last={last} status={icon} onStockFlow={onStockFlow} market={market}
-        disclosure={disclosure} remove={remove}/> :
-        <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} disclosure={disclosure} remove={remove}
-          openStage={{href:stageHref}} actions={[{label:"Inputs",href:scorecardDetailHref(stageHref,"inputs")},
-          ...(last ? [{label:"View attempt",href:scorecardDetailHref(stageHref,"output",last.id)}] : [])]}/>}
+      <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} disclosure={disclosure} remove={remove} navigation={{
+        kind: ruleBased ? "rule-scorecard" : "ai-scorecard",
+        href: bottom && last ? scoreAttemptPath(market,last.id) : last ? scorecardDetailHref(stageHref,"output",last.id) : stageHref,
+      }}/>
       {ruleBased ? <RuleTileMetrics kind="scorecard" at={last?.finished_at ?? last?.started_at} llms={last ? "0" : null}
         stocks={last?.scored ?? (bottom ? null : last?.assessed)} quality={last?.quality} seconds={last?.duration_seconds}/>
         : <TileMetrics rows={compactAiTileRows(getLlmStageTileRows(info, 0), info, true)

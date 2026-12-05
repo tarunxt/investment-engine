@@ -4,9 +4,7 @@ import {
   DashboardProvider,
   type DashboardPromptPreset,
 } from '@/app/console/dashboard/_context';
-import { CreateJobCard } from '@/app/console/dashboard/_components/CreateJobCard';
 import { DashboardHeader } from '@/app/console/dashboard/_components/DashboardHeader';
-import { RecentJobsTable } from '@/app/console/dashboard/_components/RecentJobsTable';
 import { PortfolioAnalysisNav } from '@/components/shared/PortfolioAnalysisNav';
 import {
   buildSwingTradePrompt,
@@ -15,7 +13,7 @@ import {
   syncSwingTradePrompt,
   type SwingTradeMarket,
 } from '@/lib/swingTrade';
-import { SwingTradeInvestmentAmountField } from './SwingTradeInvestmentAmountField';
+import { SwingStageViews } from './SwingStageViews';
 
 type PortfolioKey = 'zerodha' | 'indmoneyUs';
 
@@ -44,9 +42,17 @@ const PAGE_COPY: Record<
 export function PortfolioSwingTradeConsole({
   portfolio,
   market,
+  section,
+  sequence,
+  execution,
+  strategy,
 }: {
   portfolio: PortfolioKey;
   market: SwingTradeMarket;
+  section?: string;
+  sequence?: number;
+  execution?: number;
+  strategy?: string;
 }) {
   const copy = PAGE_COPY[portfolio];
   const promptPreset: DashboardPromptPreset = {
@@ -79,15 +85,7 @@ export function PortfolioSwingTradeConsole({
         />
 
         <div className="grid gap-6">
-          <CreateJobCard
-            showEstimateReadiness
-            promptAside={<SwingTradeInvestmentAmountField market={market} />}
-            collapsible
-            defaultExpanded={false}
-            runActionLabel="Run Swing Trade Scan"
-            runButtonClassName="bg-blue-600 text-white hover:bg-blue-500 focus-visible:border-blue-600 focus-visible:ring-blue-300"
-          />
-          <RecentJobsTable />
+          <SwingStageViews market={market} section={section} sequence={sequence} execution={execution} strategy={strategy}/>
         </div>
       </div>
     </DashboardProvider>

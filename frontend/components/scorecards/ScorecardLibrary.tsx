@@ -107,11 +107,10 @@ function Library({screen,owner,market,section,attempt,account}:{
     {detail&&method&&board&&<><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-slate-600">{method.summary}</p>{action(method)}</div>
       <ScorecardMethodDetail key={method.id} method={method} definition={board.custom.find(c=>c.id===method.id)}
         market={market} account={account} client={client} path={path+"/"+method.id} section={section} attempt={attempt}
-        inputs={<>
-          {!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom")) &&
-            <ScorecardInputs strategy="og" card={method.id}/>}
-          {method.id===csvScorecardId && added(csvScorecardId) && <CsvFactorWeightsEditor client={client} market={market}/>}
-        </>}/>
+        inputs={!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom"))
+          ? <ScorecardInputs strategy="og" card={method.id}/> : undefined}
+        weights={method.id===csvScorecardId && added(csvScorecardId)
+          ? <CsvFactorWeightsEditor client={client} market={market}/> : undefined}/>
     </>}
     {pending && !manual && board && <CredxPopup wide title="Edit weights" eyebrow={us ? "IndMoney US / Scorecards" : "OG Strategy / Scorecards"}
       onClose={()=>setPending(false)} footerNote="Strategy Risk & Horizon settings are shared with the order basket."

@@ -537,9 +537,9 @@ Release safety rules:
 
 # Scorecard details
 
-Use the shared `ScorecardDetailTabs` navigation for every Stage 3 scorecard detail, including new catalogue entries, rule-based scorecards, custom scorecards, and saved attempts. Keep this tab order: Inputs, Models, Prompts, Saved output, Duration, Stock Flow, History, then the signed-in account's display name (fall back to username or Account).
+Use the shared workflow stage navigation for screener and scorecard tiles and detail pages. Order the menu as Open Stage, the page's tabs, then Run This Stage. Keep Inputs and Data Coverage before stage-specific controls, followed by Results, Stock Flow, Run Details and History. Use Models and Prompt for AI stages, Rules & Filters for rule-based screeners, and Scoring & Weights for scorecards.
 
-Use the authenticated account and market to load attempt history. Keep saved run evidence tied to its original input revision and keep current preferences editable under Inputs. On rules-based cards, show their rules under Prompts and disclose model usage under Models. When a run did not capture evidence for a section, show an explicit empty state.
+Use the authenticated account and market to load attempt history. Keep saved run evidence tied to its original input revision. Preserve existing detail links and show an explicit empty state when saved evidence is unavailable. Run controls must use the intended stage and input snapshot.
 
 # AWS Guidance
 

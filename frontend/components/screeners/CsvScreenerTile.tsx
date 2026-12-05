@@ -142,8 +142,8 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
   return <WorkflowDetailTile
     className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}
     tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
-    title="CSV Screener" status={info && <StageStatusIcon info={status}/>} openStage={{ href: csvHref(scope) }}
-    actions={[]} remove={remove}
+    title="CSV Screener" status={info && <StageStatusIcon info={status}/>}
+    navigation={{kind:"rule-screener",href:csvHref(scope,undefined,workflow?.id),parameter:"view"}} remove={remove}
     summary={<RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
       stocks={workflow ? workflow.count : source?.valid} parameters={workflow?.parameters ?? source?.parameters}
       seconds={workflow?.duration_seconds ?? source?.duration_seconds ?? matchingPortfolio?.duration_seconds}/>}

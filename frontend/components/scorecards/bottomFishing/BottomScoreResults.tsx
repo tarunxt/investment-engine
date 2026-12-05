@@ -166,7 +166,7 @@ export function BottomScoreResults({result, market = "india", view = "scores", e
           {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </label>
-      <button type="button" className="rounded border border-indigo-200 px-3 py-1 text-indigo-800" onClick={() => download(result, market)}>Download CSV</button>
+      {view !== "flow" && <button type="button" className="rounded border border-indigo-200 px-3 py-1 text-indigo-800" onClick={() => download(result, market)}>Export CSV</button>}
     </div></>}
     {expected !== rows.length && <p role="alert">The saved result contains {rows.length} of its {expected} input listings.</p>}
     <Table columns={columns} empty={rows.length ? "No listings match these filters." : empty}

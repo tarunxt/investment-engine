@@ -369,12 +369,16 @@ try {
     await tile.getByRole("img",{name:"queued"}).waitFor();
     assert.match(await tile.getAttribute("class"),/bg-sky-50/);
   }
-  const screenPath="/console/zerodha/bottom-fishing/screen/";
-  assert.equal(await bottom.getByRole("link",{name:/Bottom Fishing Screen/}).getAttribute("href"),screenPath);
+  const screenPath="/console/zerodha/bottom-fishing/screen?strategy=og";
+  assert.equal(await bottom.getByRole("link",{name:/Bottom Fishing Screen/}).getAttribute("href"),screenPath+"&view=output");
   await bottom.getByRole("button",{name:"Bottom Fishing Screen actions"}).click();
-  for(const [name,view] of [["Inputs","?view=inputs"],["Live results",""],["Stock Flow","?view=stock-flow"],["History","?view=history"],["Open stage",""]]) {
-    assert.equal(await page.getByRole("menuitem",{name,exact:true}).getAttribute("href"),screenPath+view);
+  const ruleTabs = [["Inputs","inputs"],["Data Coverage","coverage"],["Rules & Filters","rules"],["Results","output"],
+    ["Stock Flow","flow"],["Run Details","duration"],["History","history"]];
+  assert.deepEqual(await page.getByRole("menuitem").allTextContents(),["Open Stage",...ruleTabs.map(([name])=>name),"Run This Stage"]);
+  for(const [name,view] of ruleTabs) {
+    assert.equal(await page.getByRole("menuitem",{name,exact:true}).getAttribute("href"),screenPath+"&view="+view);
   }
+  assert.equal(await page.getByRole("menuitem",{name:"Run This Stage",exact:true}).getAttribute("href"),screenPath+"&view=duration#run-stage");
   await page.keyboard.press("Escape");
   await page.getByRole("button",{name:"Complete sync"}).click();
   for (const tile of [swingTile,bottom]) {
@@ -441,14 +445,14 @@ try {
   await usRules.getByRole("article").filter({
     has:page.getByRole("button",{name:"Bottom Fishing Screener actions",exact:true}),
   }).getByRole("link",{name:/Bottom Fishing Screener/}).click();
-  assert.match(page.url(),/bottom\?sequence=42$/);
+  assert.equal(new URL(page.url()).searchParams.get("sequence"),"42");
   await page.getByRole("cell",{name:"US Company"}).waitFor();
   assert.equal(await page.getByRole("button",{name:"Run screener"}).count(),0);
   await page.getByRole("link",{name:"Edit Columns"}).click();
   await page.getByRole("checkbox",{name:"Prior 20-session low (USD)",exact:true}).check();
   await page.getByRole("button",{name:"Save columns"}).click();
   await page.getByRole("columnheader",{name:"Prior 20-session low (USD)"}).waitFor();
-  assert.match(page.url(),/bottom\?sequence=42$/);
+  assert.equal(new URL(page.url()).searchParams.get("sequence"),"42");
   await page.getByRole("link",{name:"Stock Flow",exact:true}).click();
   await page.getByRole("cell",{name:"Gap Company"}).waitFor();
   await page.getByText("Missing query evidence (1)").click();
@@ -576,15 +580,20 @@ try {
     await csvBoard.getByRole("group",{name:"Custom Cap"}).getByLabel("Field").selectOption("market_cap");
     await csvBoard.getByRole("button",{name:"Apply column mapping"}).click();
     await csvBoard.getByText("Column mapping applied.").waitFor();
-    await csvBoard.getByRole("button",{name:"Run Screener",exact:true}).click();
-    await csvBoard.getByRole("link",{name:"View Screener Output"}).click();
+    const csvTabs = csvBoard.getByRole("navigation",{name:"Screener sections"});
+    await csvTabs.getByRole("link",{name:"Run Details",exact:true}).click();
+    await csvBoard.getByRole("button",{name:"Run This Stage",exact:true}).click();
+    await csvBoard.getByText("Stage run requested.",{exact:true}).waitFor();
+    await csvTabs.getByRole("link",{name:"Results",exact:true}).click();
     await csvBoard.getByRole("cell",{name:new RegExp(":"+ticker+"$")}).waitFor();
     await csvBoard.reload();
     await csvBoard.getByRole("cell",{name:new RegExp(":"+ticker+"$")}).waitFor();
+    await csvBoard.getByRole("navigation",{name:"Screener sections"}).getByRole("link",{name:"Inputs",exact:true}).click();
     await csvBoard.getByRole("button",{name:"Clear Imported Data"}).click();
     await csvBoard.getByText("No CSV uploaded.").waitFor();
     await csvBoard.getByRole("link",{name:"Upload History"}).click();
     await csvBoard.getByRole("button",{name:"Reuse import"}).click();
+    await csvBoard.getByRole("navigation",{name:"Screener sections"}).getByRole("link",{name:"Inputs",exact:true}).click();
     await csvBoard.getByRole("button",{name:"Replace CSV"}).waitFor();
     await csvBoard.getByRole("button",{name:"Remove Screener"}).click();
     await csvBoard.getByRole("button",{name:"Add Screener",exact:true}).click();

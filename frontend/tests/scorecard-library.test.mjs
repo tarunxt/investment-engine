@@ -20,8 +20,8 @@ assert.equal((await openRoute(["csv-scorecard"],{tab:"output",attempt:"71"})).at
 await assert.rejects(openRoute(["unknown-scorecard"]),/404/);
 
 const mocks = {
-  "next/link": 'import React from "react"; export default function Link(props){return <a {...props}/>;}',
-  "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path)});',
+   "next/link": 'import React from "react"; export default function Link({onNavigate,prefetch,scroll,onClick,...props}){return <a {...props} onClick={event=>{onClick?.(event);onNavigate?.(event);}}/>;}',
+  "next/navigation": 'export const useRouter=()=>({replace:path=>location.assign(path),push:path=>location.assign(path)});',
   "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7,full_name:"Tarun Singh"}});',
   "@/services/api": `export class APIError extends Error {};
   const rsi = {label:"RSI setup",share:1,expression:"100 × max(0, min(1, (RSI − 20) ÷ 15, (65 − RSI) ÷ 20))",
@@ -43,12 +43,12 @@ const mocks = {
       : path.endsWith("/card-history/csv-scorecard") ? [{id:169,revision_id:null,sequence:298,status:"completed"}]
       : path.includes("/card-history/") ? [] : path.includes("/indmoney_us/") ? (
       path.endsWith("/methodology/bottom") ? {id:"bottom",name:"Bottom Fishing Scorecard",inputs:"Completed SPY sessions",summary:"US reversal setup",prompt:"Use verified US candles.",columns:["Listing","Score /100"]} :
-      path.endsWith("/attempts/71") ? {id:71,input_count:2,rows:[
+      path.endsWith("/attempts/71") ? {id:71,card:"bottom",status:"partial",input_count:2,rows:[
         {listing:"NASDAQ:TEST",score:85,output:{Listing:"NASDAQ:TEST","Score /100":85}},
         {listing:"NASDAQ:INCOMPLETE",score:null,setup_state:"missing",output:{Reason:"Missing SPY-aligned candles"}}]} :
       path.endsWith("/board") ? JSON.parse(sessionStorage.usBoard) : {latest:{}}) :
       path.endsWith("/methodology/bottom") ? {prompt:"Saved factor methodology"} :
-      path.endsWith("/attempts/71") ? {id:71,input_count:4,rows:[
+      path.endsWith("/attempts/71") ? {id:71,card:"bottom",status:"partial",input_count:4,rows:[
         {listing:"NSE:OGTEST",score:72,setup_state:"scored",output:{Reason:"OG saved row"}},
         {listing:"NSE:ZERO",name:"=Imported",score:0,setup_state:"scored",output:{Reason:"Zero total is measured"}},
         {listing:"NSE:NONE",score:null,setup_state:"no_setup",output:{Reason:"No qualifying support setup"}},
@@ -74,6 +74,7 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
   import {WorkflowStageLedger} from "@/components/shared/WorkflowStageLedger";
   import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
   import {apiService} from "@/services/api";
+  import {BottomAttemptPage} from "@/components/scorecards/bottomFishing/BottomAttemptPage";
   import {ScorecardLibrary} from "@/components/scorecards/ScorecardLibrary";
   import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
   setWorkflowOwner(7);
@@ -118,7 +119,7 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
     return <>
       <WorkflowStageLedger board enabled market={us?"indmoneyUs":"zerodha"} scorecardBoard={board} historyHref="/" onStockFlowClick={()=>{}}
         renderScorecards={tiles=><CustomBoardTiles board={board} client={apiService} status={status} sequence={sequence}
-          market={us?"indmoney_us":"india"} active={sequence===272} selected={()=>true} onStockFlow={()=>document.body.dataset.flow="og"}>
+          market={us?"indmoney_us":"india"} active={sequence===272} selected={()=>true}>
           {tiles}
         </CustomBoardTiles>}>
         {catalog.map(({id})=><WorkflowStageTile key={id} stage={id} info={{state:"idle"}} now={0}/>)}
@@ -128,7 +129,9 @@ const bundle=await build({absWorkingDir:frontend,stdin:{contents:`
       <button onClick={()=>{setStatus({});setSequence(271);}}>Open saved run</button>
     </>;
   }
-  createRoot(document.getElementById("root")).render(screen==="test-bottom"?<BottomTile/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen} market={us?"indmoney_us":"india"} section={new URLSearchParams(location.search).get("tab")??undefined}/>);
+  const attemptPath = location.pathname.split("/bottom-fishing/attempts/")[1];
+  const section = new URLSearchParams(location.search).get("tab") ?? undefined;
+  createRoot(document.getElementById("root")).render(attemptPath ? <BottomAttemptPage market={us?"indmoney_us":"india"} attempt={Number(attemptPath)} section={section}/> : screen==="test-bottom"?<BottomTile/>:screen==="test-chart"?<WorkflowScorePlot data={{start:"2026-11-27",end:"2026-11-29",scores:[capture,{...capture,sequence:43}],purchases:[{date:"2026-11-28",listing:"NSE:HAL",quantity:3,price:100,amount:300,captured_at:"2026-11-28T10:00:00Z"}]}}/>:screen==="test-basket"?<ScoreBasket/>:<ScorecardLibrary screen={screen} market={us?"indmoney_us":"india"} section={new URLSearchParams(location.search).get("tab")??undefined}/>);
   `,resolveDir:frontend,loader:"tsx"},define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"offline-ports",setup(b){
     b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/},args=>({path:args.path,namespace:"fixture"}));
@@ -160,7 +163,7 @@ try {
   };
   await page.goto(root + "/test-bottom");
   await assertScorecardGroups();
-  const scorePath = "/console/zerodha/bottom-fishing/score";
+  const scorePath = "/console/zerodha/scorecards/library/bottom?tab=output";
   const title = page.getByRole("link", {name:/Bottom Fishing Scorecard/});
   await title.waitFor();
   assert.equal(await title.getAttribute("href"), scorePath);
@@ -181,44 +184,40 @@ try {
   assert.equal(await page.getByText("Saved output · workflow #271").count(), 0);
   const menu = page.getByRole("button", {name:"Bottom Fishing Scorecard actions"});
   const attemptPath = "/console/zerodha/bottom-fishing/attempts/71";
-  assert.equal(await title.getAttribute("href"), attemptPath);
-  const destinations = {"History":"/console/auto-rebalance-runs/zerodha",
-    "Scorecard controls":"/console/zerodha/scorecards/library/bottom#inputs","Weights":scorePath+"?view=weights","Open stage":attemptPath};
+  assert.equal(await title.getAttribute("href"), attemptPath + "?tab=output");
+  const tabs = [["Inputs","inputs"],["Data Coverage","coverage"],["Scoring & Weights","scoring"],
+    ["Results","output"],["Stock Flow","flow"],["Run Details","duration"],["History","history"]];
   await menu.click();
-  for (const [label,href] of Object.entries(destinations)) {
-    assert.equal(await page.getByRole("menuitem",{name:label,exact:true}).getAttribute("href"),href);
+  assert.deepEqual(await page.getByRole("menuitem").allTextContents(),["Open Stage",...tabs.map(([label])=>label),"Run This Stage"]);
+  for(const [label,tab] of tabs) {
+    assert.equal(await page.getByRole("menuitem",{name:label,exact:true}).getAttribute("href"),attemptPath+"?tab="+tab);
   }
-  await page.getByRole("menuitem",{name:"Workflow stock flow",exact:true}).click();
-  assert.equal(await page.locator("body").getAttribute("data-flow"),"og");
-  for (const [label,content] of Object.entries({"Inputs":"Stage 2 screener inputs","Models":"eight rules-based factors",
-    "Scoring rules":"Saved factor methodology","Saved output":"OG saved row","Duration":"19 seconds","Calculation":"NSE:OGTEST","Stock Flow":"No qualifying support setup"})) {
-    await menu.click();
-    await page.getByRole("menuitem",{name:label,exact:true}).click();
-    const dialog = page.getByRole("dialog",{name:"Bottom Fishing Scorecard · "+label});
-    if (label === "Calculation") {
-      await dialog.getByText("NSE:NONE",{exact:true}).waitFor();
-      await dialog.getByRole("button",{name:"Score calculation for "+content}).click();
-      const breakdown = page.getByRole("dialog",{name:"Score calculation for "+content});
-      await breakdown.getByText("Factor formula").waitFor();
-      await breakdown.getByRole("button",{name:"Close",exact:true}).click();
-    } else {
-      await dialog.getByText(content,{exact:false}).first().waitFor();
-    }
-    if (label === "Saved output") {
-      await dialog.getByText("4/4 listings returned", {exact:false}).waitFor();
-      await dialog.getByRole("button",{name:"Score /100",exact:true}).click();
-      const listings=dialog.locator("tbody tr td:first-child");
-      assert.deepEqual(await listings.allTextContents(),["NSE:ZERO","NSE:OGTEST","NSE:NONE","NSE:WAIT"]);
-      await dialog.getByRole("combobox",{name:"Outcome"}).selectOption("no_setup");
-      assert.deepEqual(await listings.allTextContents(),["NSE:NONE"]);
-      const download=page.waitForEvent("download");
-      await dialog.getByRole("button",{name:"Download CSV"}).click();
-      const csv=readFileSync(await (await download).path(),"utf8");
-      for(const listing of ["NSE:ZERO","NSE:OGTEST","NSE:NONE","NSE:WAIT"]) assert.ok(csv.includes(listing));
-      assert.ok(csv.includes("'=Imported"));
-    }
-    await dialog.getByRole("button",{name:"Done"}).click();
-  }
+  assert.equal(await page.getByRole("menuitem",{name:"Run This Stage",exact:true}).getAttribute("href"),attemptPath+"?tab=duration#run-stage");
+  await page.getByRole("menuitem",{name:"Results",exact:true}).click();
+  await page.getByText("4/4 listings returned", {exact:false}).waitFor();
+  const attemptTabs = page.getByRole("navigation",{name:"Scorecard sections"});
+  assert.deepEqual(await attemptTabs.getByRole("link").allTextContents(),tabs.map(([label])=>label));
+  await page.getByRole("button",{name:"Score calculation for NSE:OGTEST"}).click();
+  const breakdown = page.getByRole("dialog",{name:"Score calculation for NSE:OGTEST"});
+  await breakdown.getByText("Factor formula").waitFor();
+  await breakdown.getByRole("button",{name:"Close",exact:true}).click();
+  await page.getByRole("button",{name:"Score /100",exact:true}).click();
+  const listings=page.locator("tbody tr td:first-child");
+  assert.deepEqual(await listings.allTextContents(),["NSE:ZERO","NSE:OGTEST","NSE:NONE","NSE:WAIT"]);
+  await page.getByRole("combobox",{name:"Outcome"}).selectOption("no_setup");
+  assert.deepEqual(await listings.allTextContents(),["NSE:NONE"]);
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Export CSV"}).click();
+  const csv=readFileSync(await (await download).path(),"utf8");
+  for(const listing of ["NSE:ZERO","NSE:OGTEST","NSE:NONE","NSE:WAIT"]) assert.ok(csv.includes(listing));
+  assert.ok(csv.includes("'=Imported"));
+  await attemptTabs.getByRole("link",{name:"Data Coverage"}).click();
+  await page.getByRole("heading",{name:"Data Coverage"}).waitFor();
+  await page.goto(root+"/test-bottom");
+  await page.getByRole("button",{name:"Open saved run"}).click();
+  await menu.click();
+  await page.getByRole("menuitem",{name:"Open Stage",exact:true}).click();
+  await page.waitForURL("**/attempts/71?tab=coverage");
   await page.goto(root);
   await page.getByRole("heading",{name:"Explore Scorecards"}).waitFor();
   assert.equal(await page.locator("article").count(),4);
@@ -243,11 +242,11 @@ try {
   await page.getByRole("heading",{name:"Inputs"}).waitFor();
   const sections = page.getByRole("navigation",{name:"Scorecard sections"});
   assert.deepEqual(await sections.getByRole("link").allTextContents(), [
-    "Inputs", "Models", "Prompts", "Saved output", "Duration", "Stock Flow", "History", "Tarun Singh",
+    "Inputs", "Data Coverage", "Models", "Prompt", "Scoring & Weights", "Results", "Stock Flow", "Run Details", "History",
   ]);
-  await sections.getByRole("link",{name:"Prompts"}).click();
+  await sections.getByRole("link",{name:"Prompt",exact:true}).click();
   await page.getByRole("heading",{name:"Prompt template"}).waitFor();
-  await sections.getByRole("link",{name:"Saved output"}).click();
+  await sections.getByRole("link",{name:"Results",exact:true}).click();
   await page.getByText("Output columns include Listing, Score /100.").waitFor();
   await page.getByRole("link",{name:"Create New Scorecard"}).click();
   await page.getByLabel("Name",{exact:true}).fill("Liquidity check");
@@ -321,8 +320,8 @@ try {
   await usCard.getByText("10% weight").waitFor();
   await usCard.getByRole("link").click();
   await page.getByText("Completed SPY sessions").waitFor();
-  await sections.getByRole("link",{name:"Prompts"}).click();
-  await page.getByRole("heading",{name:"Scoring rules"}).waitFor();
+  await sections.getByRole("link",{name:"Scoring & Weights",exact:true}).click();
+  await page.getByRole("heading",{name:"Scoring & Weights",exact:true}).waitFor();
   await page.goto(usRoot + "/test-bottom");
   await assertScorecardGroups();
   await page.getByRole("button",{name:"Expand Bottom Fishing Scorecard details"}).click();
@@ -338,21 +337,21 @@ try {
   await profile.getByRole("button",{name:"Done"}).click();
   await page.getByRole("button",{name:"Open saved run"}).click();
   await page.getByRole("button",{name:"Bottom Fishing Scorecard actions"}).click();
-  await page.getByRole("menuitem",{name:"Saved output",exact:true}).click();
-  const usOutput=page.getByRole("dialog",{name:"Bottom Fishing Scorecard · Saved output"});
+  await page.getByRole("menuitem",{name:"Results",exact:true}).click();
+  const usOutput=page.locator("body");
   await usOutput.getByRole("columnheader",{name:"Score /100"}).waitFor();
   const usScore=usOutput.getByRole("button",{name:"Score calculation for NASDAQ:TEST",exact:true});
   await usScore.waitFor();
   assert.equal(await usScore.innerText(),"85.00");
   await usOutput.getByText("Missing SPY-aligned candles",{exact:true}).waitFor();
-  await page.goto(root + "/csv-scorecard?tab=inputs");
+  await page.goto(root + "/csv-scorecard?tab=scoring");
   const factorName = page.getByRole("button",{name:"RSI setup",exact:true});
   await factorName.click();
   let calculation = page.getByRole("dialog",{name:"Calculation of the factor score"});
   await calculation.getByText("Scores 100 from 35 to 45.").waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await factorName.evaluate(button => button === document.activeElement), true);
-  await page.getByRole("link",{name:"Saved output",exact:true}).click();
+  await page.getByRole("link",{name:"Results",exact:true}).click();
   await page.getByRole("button",{name:"Calculate RSI setup for NSE:OGTEST",exact:true}).click();
   calculation = page.getByRole("dialog",{name:"Calculation of the factor score"});
   await calculation.getByText("42",{exact:true}).waitFor();

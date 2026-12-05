@@ -1,12 +1,13 @@
 "use client";
 
 import {TileRunCheckbox} from "./TileRunSelection";
-import Link from "next/link";
+import { StageOpenLink } from "./WorkflowStageNavigation";
+import { stageRunHref, stageSectionHref, stageSectionLabels, stageSections, type StageNavigation } from "@/lib/workflowStageNavigation";
 import { useRef, type ReactNode } from "react";
 import { CircleMinus, Maximize2, Menu, Minimize2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 
-export type StageDestination = { onSelect: () => void } | { href: string };
+export type StageDestination = { onSelect: () => void } | { href: string; navigation?: StageNavigation };
 export type TileAction = StageDestination & { label: string; danger?: boolean; disabled?: boolean };
 export type TileRemoval = { onSelect: () => void; disabled?: boolean };
 type TileDisclosure = { expanded: boolean; controls: string; onToggle: () => void };
@@ -17,25 +18,33 @@ export function stageMenuActions(actions: TileAction[], openStage: StageDestinat
 }
 
 // A stage supplies its destination once, for both the heading and its menu item.
-export function WorkflowTileHeader({ tileId, title, status, openStage, actions, disclosure, remove }: {
+export function WorkflowTileHeader({ tileId, title, status, openStage, actions = [], disclosure, remove, navigation }: {
   tileId?: string;
   title: string;
   status?: ReactNode;
-  openStage: StageDestination | undefined;
-  actions: TileAction[];
+  openStage?: StageDestination;
+  actions?: TileAction[];
+  navigation?: StageNavigation;
   disclosure?: TileDisclosure;
   remove?: TileRemoval;
 }) {
   const label = <>{title}{status}</>;
   const titleClass = "cursor-pointer rounded-sm text-left underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-indigo-600";
   let heading = label;
-  if (openStage) {
-    heading = "href" in openStage
-      ? <Link href={openStage.href} className={titleClass}>{label}</Link>
-      : <button type="button" onClick={openStage.onSelect} className={titleClass}>{label}</button>;
+  const destination = navigation ? { href: stageSectionHref(navigation, "output"), navigation } : openStage;
+  const menu: TileAction[] = navigation ? [
+    { label: "Open Stage", href: stageSectionHref(navigation, "output"), navigation },
+    ...stageSections[navigation.kind].map(section => ({
+      label: stageSectionLabels[section], href: stageSectionHref(navigation, section),
+    })),
+    { label: "Run This Stage", href: stageRunHref(navigation) },
+  ] : stageMenuActions(actions, openStage);
+  if (destination) {
+    heading = "href" in destination
+      ? <StageOpenLink href={destination.href} navigation={destination.navigation} className={titleClass}>{label}</StageOpenLink>
+      : <button type="button" onClick={destination.onSelect} className={titleClass}>{label}</button>;
   }
-  const menu = stageMenuActions(actions, openStage);
-  if (remove) menu.push({ label: "Remove", danger: true, ...remove });
+  if (remove && !navigation) menu.push({ label: "Remove", danger: true, ...remove });
   const toggleLabel = disclosure && `${disclosure.expanded ? "Collapse" : "Expand"} ${title} details`;
   const DisclosureIcon = disclosure?.expanded ? Minimize2 : Maximize2;
   const removeLabel = `Remove ${title} from strategy`;
@@ -68,7 +77,7 @@ export function WorkflowTileMenu({ title, actions }: { title: string; actions: T
       aria-label={`${title} actions`} className="z-50 grid max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-40 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
       onCloseAutoFocus={event => { if (selected.current) event.preventDefault(); }}>
       {actions.map(action => "href" in action ? <DropdownMenu.Item key={action.label} asChild>
-        <Link href={action.href} className={itemClass + usual}>{action.label}</Link>
+        <StageOpenLink href={action.href} navigation={action.navigation} className={itemClass + usual}>{action.label}</StageOpenLink>
       </DropdownMenu.Item> : <DropdownMenu.Item key={action.label} disabled={action.disabled}
         className={itemClass + (action.danger ? " text-red-700 data-[highlighted]:bg-red-50" : usual)} onSelect={() => {
         selected.current = true;

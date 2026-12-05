@@ -26,11 +26,7 @@ export function BulkScreenerTile({ market, strategy, client, assigned, sequence,
     : { marketAt: result?.market_as_of, runAt: result?.finished_at, count: bulkMatchCount(result) };
   return <WorkflowDetailTile className="mt-2 min-w-0 rounded-lg border border-indigo-200 bg-white p-3"
     tileId={strategy === "og" && assigned && (market === "india" || !result?.private) ? "screen/" + bulkScreenerId : undefined}
-      title={bulkScreenerName} openStage={{ href: link }} actions={[
-        { label: "Inputs", href: bulkScreenerHref(market, strategy, { ...selection, view: "inputs" }) },
-        { label: "Results", href: link },
-        { label: "History", href: bulkScreenerHref(market, strategy, { view: "history" }) },
-      ]} remove={remove}
+      title={bulkScreenerName} navigation={{kind:"rule-screener",href:link,parameter:"view"}} remove={remove}
     summary={<RuleTileMetrics kind="screener" at={metrics.runAt} llms={result || workflow ? "0" : null} stocks={metrics.count}
       parameters={workflow?.parameters} seconds={workflow?.duration_seconds ?? result?.duration_seconds}/>}
     details={<>

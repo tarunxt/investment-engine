@@ -3,10 +3,11 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 from uuid import uuid4
 
 import httpx
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy import JSON, cast, or_, select, type_coerce
 
 from app.domains.auth.dependencies import get_current_user
@@ -108,10 +109,40 @@ def public_run(record):
 
 
 @router.get("/{key}/result")
-async def result(key: RunnableScreener, db=Depends(get_async_db), user=Depends(get_current_user)):
+async def result(key: RunnableScreener, db=Depends(get_async_db), user=Depends(get_current_user),
+                 record: Annotated[int | None, Query(ge=1)] = None):
     if key == UPSTOX_SCREENER and not upstox_runs.owner_access(user):
         raise HTTPException(404, "This screener is unavailable.")
+    if record is not None:
+        saved = await db.scalar(select(ActivityLog).where(
+            ActivityLog.id == record, ActivityLog.user_id == user.id,
+            ActivityLog.resource_type == key, ActivityLog.action.in_(WORKFLOW_ACTIONS),
+        ))
+        if saved is None:
+            raise HTTPException(404, "Unknown screener record.")
+        return public_run(saved)
     return public_run(await latest_run(db, user.id, key))
+
+
+@router.get("/custom/{key}/history")
+async def custom_history(key: CustomId, before: Annotated[int | None, Query(ge=1)] = None,
+                         db=Depends(get_async_db), user=Depends(get_current_user)):
+    query = select(ActivityLog).where(
+        ActivityLog.user_id == user.id, ActivityLog.resource_type == key, ActivityLog.action == FINISHED,
+    )
+    if before is not None:
+        query = query.where(ActivityLog.id < before)
+    rows = (await db.scalars(query.order_by(ActivityLog.id.desc()).limit(26))).all()
+    items = []
+    for row in rows[:25]:
+        value = public_run(row)
+        report = value.get("report") or {}
+        items.append({
+            "id": row.id, "status": value["status"], "market_as_of": value.get("market_as_of"),
+            "finished_at": value.get("finished_at"), "matches": report.get("total"),
+            "unassessed": report.get("unknown"),
+        })
+    return {"items": items, "next_before": items[-1]["id"] if len(rows) > 25 else None}
 
 
 @us_router.get("/bottom/result")
