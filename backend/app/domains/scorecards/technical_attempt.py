@@ -53,3 +53,23 @@ def response(attempt, child=None):
 async def latest_child(db, owner, portfolio, attempt):
     child = attempt.data.get("technical_commentary_id")
     return await storage.lookup(db, owner, portfolio, "attempt", child) if child else None
+
+
+async def use_twenty_session_scores(db, source):
+    """Publish the same saved evidence with its 20-session score selected for Stage 4."""
+    if source.result_json.get("stage4_method") == "v3":
+        return source
+    workflow_id = source.row.workflow_id
+    revision_id = source.data["revision_id"]
+    identity = f"technical/twenty-session/{source.id}"
+    existing = await storage.by_key(db, "attempt", identity, workflow_id=workflow_id, revision_id=revision_id)
+    if existing:
+        return existing
+    settings = {**source.data.get("settings", {}), "stage4_method": "v3"}
+    output = await storage.append(db, workflow_id, "attempt", identity, {
+        "card": "technical", "settings": settings, "technical_score_source_id": source.id,
+        "technical_root": source.data.get("technical_root", source.id),
+    }, revision_id=revision_id)
+    output.row.run_id = source.row.run_id
+    save(output, {**source.result_json, "id": output.id, "stage4_method": "v3"})
+    return output

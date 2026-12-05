@@ -25,7 +25,7 @@ from . import board, custom, rebalance_policy, rebalance_progress
 from . import csv_scorecard_runs, workflow_selection
 from .csv_scorecard import CARD as CSV_CARD
 from . import technical_attempt, technical_incumbent_cache, technical_queue, us_technical
-from .market_policy import compact_technical_legacy, shared_us, us_technical_for_final
+from .market_policy import compact_technical_legacy, india_technical_for_final, shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_progress, pair_work, threat_coverage
 from .storage import Stage
 from .prompts import build_prompt, batches, CARDS, single_job_card
@@ -584,11 +584,12 @@ async def start_technical(portfolio, rev, body, db, user):
             raise HTTPException(422, "Collect verified market evidence before requesting commentary")
         packet = await owned(db, owner, portfolio, "packet", packet_id)
         method = parent_result.get("stage4_method", "legacy")
+    elif portfolio == "india":
+        use_v3 = india_technical_for_final() or await stage4_validated(db, owner, manifest["as_of"])
+        method = "v3" if use_v3 else "legacy"
     else:
-        validated = (await stage4_validated(db, owner, manifest["as_of"]) if portfolio == "india"
-                     else us_technical_for_final())
-        method = "v3" if validated else "legacy"
-    settings.update(technical_validated=method == "v3", assignments=[])
+        method = "v3" if us_technical_for_final() else "legacy"
+    settings.update(stage4_method=method, assignments=[])
     if portfolio != "india":
         settings["shared_scorecard"] = True
     attempt = await storage.append(db, w.id, "attempt", identity, {"card": "technical", "settings": settings},
@@ -1451,12 +1452,12 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
         annotate(out,research, score_supported_factors=a.data["settings"].get("score_supported_factors",False))
     archived_grades = None
     if result.get("scoring_version")==3:
-        out["stage4_method"] = "v3" if a.data["settings"].get("technical_validated") else "legacy"
+        settings = a.data["settings"]
+        out["stage4_method"] = settings.get("stage4_method", "v3" if settings.get("technical_validated") else "legacy")
         from .final import annotate_technical_result
 
         annotate_technical_result(out)
         if evidence_id:
-            settings = a.data["settings"]
             kind = settings.get("technical_model_mode") or "incumbent"
             out.update(evidence_id=evidence_id, model_work=kind,
                        commentary_status="partial" if out["errors"] else "completed")
@@ -1659,6 +1660,53 @@ async def finalize(portfolio:Portfolio,revision_id:int,body:Finalize,db:AsyncSes
     return out
 
 
+@router.post("/india/finals/{final_id}/refresh-technical")
+async def refresh_technical_final(final_id: int, db: AsyncSession = Depends(get_async_db),
+                                  user: User = Depends(get_current_user)):
+    from .coverage import available
+
+    previous = await owned(db, user.id, "india", "final", final_id)
+    saved = previous.result_json
+    sequence, revision_id = saved["sequence"], saved["revision_id"]
+    parent = await workflow(db, user.id, "india", sequence)
+    latest = await storage.latest_final(db, user.id, "india", sequence)
+    if not latest or latest.id != final_id:
+        raise HTTPException(409, "A newer final is available. Reopen Final Actionables before refreshing.")
+    if parent.status not in {"completed", "partial", "failed", "interrupted"}:
+        raise HTTPException(409, "Wait for the workflow to finish before refreshing its Technical scores.")
+    config = saved["policy"]
+    if not india_technical_for_final() or not config["weights"].get("technical"):
+        raise HTTPException(422, "This final does not have an active 20-session Technical weight.")
+
+    published = await available(db, user.id, "india", sequence, technical_only=True)
+    if published["revision_id"] != revision_id:
+        raise HTTPException(409, "The Technical output and final must use the same Stage 2 revision.")
+    technical = published["cards"].get("technical")
+    if not technical or technical.get("preview"):
+        raise HTTPException(422, "A finished 20-session Technical output is required.")
+    source = await owned(db, user.id, "india", "attempt", technical["output_id"])
+    result = source.result_json
+    if (source.row.status not in {"completed", "partial"} or not result or result.get("scoring_version") != 3
+            or not any(row.get("score") is not None for row in result["rows"])):
+        raise HTTPException(422, "This workflow has no usable saved 20-session Technical scores.")
+
+    if saved["attempts"].get("technical") == source.id and result.get("stage4_method") == "v3":
+        return await final_response(db, previous, user.id, "india")
+    request = Finalize(
+        sequence=sequence, attempts={**saved["attempts"], "technical": source.id},
+        weights=config["weights"], factors=config.get("factors", {}), actions=config.get("actions"),
+        formula_version=config.get("formula_version"), investor_profile=config.get("investor_profile"),
+        redistribute_unavailable=config.get("redistribute_unavailable", False),
+        pending_cards=[card for card in saved.get("pending_cards", []) if card != "technical"],
+    )
+    final = await build_final("india", revision_id, request, db, user)
+    stage = await db.scalar(select(Stage).where(Stage.workflow_id == parent.id, Stage.stage == "actionables"))
+    if stage and (summary := stage.summary_json or {}).get("frozen_final", {}).get("schema") == final["schema"]:
+        stage.summary_json = {**summary, "frozen_final": {**summary["frozen_final"], "final_id": final["id"]}}
+    await db.commit()
+    return final
+
+
 @router.post("/{portfolio}/workflows/{sequence}/publish-saved-actionables")
 async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
                                     db: AsyncSession = Depends(get_async_db),
@@ -1775,6 +1823,11 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     if body.include_recoveries:
         from .final_recovery import recovered_outputs
         selected=await recovered_outputs(db,w.id,rev.id,selected)
+    technical = selected.get("technical")
+    if (portfolio == "india" and india_technical_for_final() and body.compare_with is None
+            and cfg["weights"]["technical"] > 0 and technical and technical.row.workflow_id == w.id
+            and technical.result_json.get("scoring_version") == 3):
+        selected["technical"] = await technical_attempt.use_twenty_session_scores(db, technical)
     rollout = threat_stage4(portfolio, user.id)
     threat_exclusion = None
     if threat := selected.get("threats"):

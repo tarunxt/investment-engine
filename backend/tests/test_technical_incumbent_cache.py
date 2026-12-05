@@ -67,6 +67,7 @@ def test_fingerprints_require_the_same_method_identity_and_verified_vintage():
 @pytest.mark.anyio
 @pytest.mark.parametrize("compact", [False, True])
 async def test_reuses_only_exact_owner_scoped_grades_and_preserves_projects(audit_db, monkeypatch, compact):
+    monkeypatch.setenv("CREDX_INDIA_TECHNICAL_STAGE4", "false")
     monkeypatch.setenv("CREDX_TECHNICAL_COMPACT_LEGACY", "true" if compact else "false")
     monkeypatch.setattr(router, "_get_redis", lambda: SimpleNamespace(aclose=AsyncMock()))
     dispatches = []
