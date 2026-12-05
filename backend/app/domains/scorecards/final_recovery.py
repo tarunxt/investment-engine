@@ -143,5 +143,5 @@ async def refresh_pair_final(db, user, attempt, revision, *, portfolio="india"):
         return
     pending = [card for card in result.get("pending_cards", []) if card != "pairwise"]
     request = Finalize(sequence=workflow.sequence, attempts={**result["attempts"], "pairwise":best.id},
-                       pending_cards=pending, **result["policy"])
+                       pending_cards=pending, selected_cards=result.get("selected_cards"), **result["policy"])
     await finalize(portfolio, revision.id, request, db, user)

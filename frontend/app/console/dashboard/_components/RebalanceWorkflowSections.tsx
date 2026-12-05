@@ -10,7 +10,8 @@ import type {PackageEdit} from "@/lib/scorecardBoard";
 import { InvestorProfile } from "@/components/scorecards/InvestorProfile";
 import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
-import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, routeIndiaFinal, usableIndiaBasketScore } from "@/lib/scorecardBasket";
+import { BasketScorecardToggle, basketScorecardCells, basketScorecardColumns, basketScorecardHeaders } from "@/components/scorecards/BasketScorecardColumns";
+import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, indiaBasketSourceNotice, routeIndiaFinal, usableIndiaBasketScore, type BasketScorecard } from "@/lib/scorecardBasket";
 import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights, cardLabel, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
 import { useScorecardRemoval } from "@/components/scorecards/useScorecardRemoval";
@@ -895,6 +896,7 @@ type BasketScoreRevision = {
   preview?: boolean;
   sourceNotice?: string;
   weights?: Record<string,number>;
+  scorecards?: BasketScorecard[];
   threats?: CardFinal["threats"];
   finalRows?: Map<string, FinalRow>;
   formula: ScoreMatrixFormulaConfig | null;
@@ -2862,7 +2864,9 @@ function ScopedZerodhaBasketPreviewDialog({
   const orderBlockersId = useId();
   const [scoreListing,setScoreListing] = useState<string|null>(null);
   const [profilePending,setProfilePending] = useState(false);
+  const [scorecardsExpanded, setScorecardsExpanded] = useState(false);
   const scoreRevision = savedRevision;
+  const shownScorecards = scorecardsExpanded ? scoreRevision?.scorecards ?? [] : [];
   const scoreRow = scoreListing ? scoreRevision?.finalRows?.get(scoreListing) : undefined;
   const [marketNoticeOpen, setMarketNoticeOpen] = useState(false);
   const [usOrderReview, setUsOrderReview] = useState(false);
@@ -3301,6 +3305,12 @@ function ScopedZerodhaBasketPreviewDialog({
                 {scoreRevision?.threats && <BasketThreats
                   source={scoreRevision.threats} rows={scoreRevision.finalRows}
                 />}
+                {weightBoard?.investor_presets && (savedRevision?.finalId || savedRevision?.preview || usBasket) && refreshWeights &&
+                  <InvestorProfile key={savedRevision?.finalId ?? "basket-profile"} board={weightBoard} finalId={savedRevision?.finalId ?? 0}
+                    autoApply={!usBasket && Boolean(savedRevision?.finalId)} saved={savedRevision?.investorProfile} onPending={setProfilePending}
+                    onApply={async (weights,version,profile,edit)=>{
+                      await refreshWeights(weights,version,profile,edit); setManualDraftUnits({}); setPriceReviews(new Set());
+                    }}/>}
                 {error ? (
                   <div className={cn("mb-5 rounded-2xl border p-4 text-sm",
                     usBasket && (/^Viewing the last|waiting for eligible|without an eligible saved basket/.test(error))
@@ -3312,12 +3322,6 @@ function ScopedZerodhaBasketPreviewDialog({
                   </div>
                 ) : null}
 
-                {weightBoard?.investor_presets && (savedRevision?.finalId || usBasket) && refreshWeights &&
-                  <InvestorProfile key={savedRevision?.finalId ?? "us-profile"} board={weightBoard} finalId={savedRevision?.finalId ?? 0} autoApply={!usBasket}
-                    saved={savedRevision?.investorProfile} onPending={setProfilePending}
-                    onApply={async (weights,version,profile,edit)=>{
-                      await refreshWeights(weights,version,profile,edit); setManualDraftUnits({}); setPriceReviews(new Set());
-                    }}/>}
                 {displayCalculations.renderDisclosure(netPurchases, selectedFees)}
 
                 {!isZerodhaPreview ? <p className="mb-5 text-sm font-semibold text-slate-700">IndMoney US basket review · USD</p> : null}
@@ -3374,8 +3378,11 @@ function ScopedZerodhaBasketPreviewDialog({
               {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
-                  <BasketColumnTable hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={setColumnMenu} onRequestRename={setRenameColumn} attached={buyHistoryColumns(buyHistory.shown)}>
-                  <SortableDataTable aria-label="Order Basket" className="min-w-[92rem] w-full border-separate border-spacing-0 text-sm">
+                  <BasketColumnTable hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={setColumnMenu} onRequestRename={setRenameColumn}
+                    attached={[buyHistoryColumns(buyHistory.shown), basketScorecardColumns(shownScorecards)]}>
+                  <SortableDataTable aria-label="Order Basket" className="min-w-[92rem] w-full border-separate border-spacing-0 text-sm"
+                    headerLeadingControls={scoreRevision?.scorecards?.length ? {Score: <BasketScorecardToggle
+                      expanded={scorecardsExpanded} bodyId={buyHistory.bodyId} onToggle={() => setScorecardsExpanded(expanded => !expanded)} />} : undefined}>
                     <thead className="bg-slate-50">
                       <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                         <th className="px-4 py-3 font-semibold" data-column-label="Selection">
@@ -3385,6 +3392,7 @@ function ScopedZerodhaBasketPreviewDialog({
                         {buyHistoryHeaders(buyHistory.shown, buyHistory.bodyId, () => buyHistory.setShown(!buyHistory.shown))}
                         <th className="px-4 py-3 font-semibold">Screener</th>
                         <th className="px-4 py-3 font-semibold">Score</th>
+                        {basketScorecardHeaders(shownScorecards, weightBoard)}
                         <th className="px-4 py-3 font-semibold">Consensus</th>
                         <th className="px-4 py-3 font-semibold">Action</th>
                         <th className="px-4 py-3 font-semibold">Side</th>
@@ -3468,9 +3476,10 @@ function ScopedZerodhaBasketPreviewDialog({
                                 </td>
                                 {historyCells(history)}
                                 {screenerCell(labels)}
-                                <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800" data-sort-value={usBasket ? savedRow?.final : undefined}>
+                                <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800" data-sort-value={(savedRow ? savedRow.final : getZerodhaBasketScore(order)) ?? undefined}>
                                   {savedRow ? renderSavedScore(savedRow) : <ScoreMatrixButton workflowScale detail={order.detail} savedScore={scoreRevision?.saved.get(stockIdentity(order.symbol, order.exchange))} originalDenominator={scoreRevision?.originals.get(stockIdentity(order.symbol, order.exchange))} formulaConfig={formulaConfig} onOpenDetail={setSelectedMatrixDetail} />}
                                 </td>
+                                {basketScorecardCells(shownScorecards, savedRow)}
                                 <td className="whitespace-nowrap px-4 py-3">
                                   <ConsensusBreakupButton stock={order.stock} action={getZerodhaBasketActionForPercent(order)} />
                                   {<details className="text-xs text-slate-600"><summary>Rationale coverage {indiaSource(order)?.modelPrices.filter(m => m.fields === 6).length ?? 0}/{order.stock.rows?.length ?? 0} jobs</summary>{indiaSource(order)?.modelPrices.map(m => <div key={m.job}>#{m.job} {m.provider} · {m.fields}/6 scored · model {formatBasketDisplayCurrency(m.price, basketCurrency)} · job {m.time}{m.excluded.length ? ` · excluded: ${m.excluded.join(", ")}` : ""}</div>)}{isZerodhaPreview && <div>Upstox ₹{order.price ?? "unavailable"} · last trade {order.draftContext?.asOf ?? "unavailable"}</div>}{isZerodhaPreview && divergent(order) && <button type="button" className="text-blue-700 underline" disabled={priceReviews.has(priceReviewKey(order))} onClick={() => setPriceReviews(previous => new Set([...previous, priceReviewKey(order)]))}>{priceReviews.has(priceReviewKey(order)) ? "Price difference reviewed" : "Acknowledge this price difference"}</button>}</details>}
@@ -3581,7 +3590,8 @@ function ScopedZerodhaBasketPreviewDialog({
                                 </div></td>
                                 {historyCells(history)}
                                 {screenerCell(labels)}
-                                <td className="whitespace-nowrap px-4 py-3">{renderSavedScore(row)}</td>
+                                <td className="whitespace-nowrap px-4 py-3" data-sort-value={row.final ?? undefined}>{renderSavedScore(row)}</td>
+                                {basketScorecardCells(shownScorecards, row)}
                                 <td>—</td><td>{row.action ?? "Unavailable"}</td><td>{draftDirection(action) ?? (action === "Hold" ? "Hold" : "—")}</td>
                                 {displayCalculations.cells(stock)}
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700">
@@ -5254,14 +5264,11 @@ export function RebalanceWorkflowSections({
       const technicalIds = [...new Set(actionRows.map(row => row.detail?.technicalScanSourceRunId))];
       const technical = technicalIds.length === 1 ? runs.find(run => run.id === technicalIds[0]) : null;
       if(independent){
-        const verified=bindIndependentBasket(actionRows,independent,formula);
+        const verified=bindIndependentBasket(actionRows,independent,formula,finalResult.value?.rows);
         actionRows=verified.rows;
-        const sources = Object.entries(preview?.source_sequences ?? {}).map(([card, sequence]) =>
-          `${indiaBoard ? cardLabel(indiaBoard, card) : card} #${sequence}`).join(", ");
-        const waiting = independent.pending_cards?.map(card => indiaBoard ? cardLabel(indiaBoard, card) : card).join(", ");
         setScoreRevision({
           ...verified.revision,
-          sourceNotice: waiting ? `Results from this run. Waiting for ${waiting}.` : preview ? `Basket from saved scorecards${sources ? ` (${sources})` : ""}. Final Actionables publication is pending.` : undefined,
+          sourceNotice: indiaBasketSourceNotice(independent, card => indiaBoard ? cardLabel(indiaBoard, card) : card),
         });
         if (stockFlowResult.value.warning || !portfolioSnapshot) {
           setVerificationIssue(stockFlowResult.value.warning ?? "A saved Kite portfolio snapshot is required.");
@@ -5321,12 +5328,18 @@ export function RebalanceWorkflowSections({
       reloadBoard();
       if(zerodhaBasketOpen && scoreRevision?.sequence && event.newValue) {
         const change=JSON.parse(event.newValue);
-        if(change.sequence===scoreRevision.sequence) void openZerodhaBasketPreview({sequence:change.sequence,formula:basketFormula});
+        if (change.sequence === scoreRevision.sequence) {
+          if (scoreRevision.preview) {
+            void openZerodhaBasketPreview({selectedCards: scoreRevision.scorecards?.map(card => card.id) ?? []});
+          } else {
+            void openZerodhaBasketPreview({sequence: change.sequence, formula: basketFormula});
+          }
+        }
       }
     };
     window.addEventListener("storage",update);
     return ()=>window.removeEventListener("storage",update);
-  },[runtimeOwner,reloadBoard,zerodhaBasketOpen,scoreRevision?.sequence,openZerodhaBasketPreview,basketFormula]);
+  },[runtimeOwner,reloadBoard,zerodhaBasketOpen,scoreRevision,openZerodhaBasketPreview,basketFormula]);
 
   const [usScanAt, setUsScanAt] = useState<string | null>(null);
   const [usRevision, setUsRevision] = useState<BasketScoreRevision | null>(null);
@@ -7875,7 +7888,7 @@ ${zerodhaExecutionMode === "direct_market"
               const config = await loadFinalPolicy();
               if (!Object.keys(attempts).some(card => scoredCards.has(card) && config.weights[card] > 0)) return;
               if (!finalStarted) { finalStarted = true; markRunning(portfolio,"actionables"); }
-              const final = await api.finalize(source.id,sequence,attempts,config,true,pending);
+              const final = await api.finalize(source.id,sequence,attempts,config,true,pending,requestedCards);
               if (!execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) {
                 updateActionables(final, final.pending_cards ?? pending);
               }
@@ -8088,7 +8101,7 @@ ${zerodhaExecutionMode === "direct_market"
             if (!finalStarted) markRunning(portfolio,"actionables");
             const config = await loadFinalPolicy();
             const stillPending = [...pendingCards].filter(card => !chosen[card]);
-            const final=await api.finalize(source.id,sequence,chosen,{...config,redistribute_unavailable:progressive},true,progressive ? stillPending : undefined);
+            const final=await api.finalize(source.id,sequence,chosen,{...config,redistribute_unavailable:progressive},true,progressive ? stillPending : undefined,requestedCards);
             const frozenCoverage = await api.coverage?.(sequence).catch(() => null);
             const finalSummary=frozenCoverage?.final_summary?.id===final.id?frozenCoverage.final_summary:undefined;
             const saved=await markCompleted(portfolio,"actionables",updateActionables(final, final.pending_cards ?? stillPending, finalSummary));
@@ -9126,20 +9139,32 @@ ${zerodhaExecutionMode === "direct_market"
         ltpRefreshedAt={zerodhaBasketLtpRefreshedAt}
         weightBoard={indiaBoard}
         refreshWeights={async (weights,version,profile,edit)=>{
-          if (!scoreRevision?.finalId || !runtimeOwner) throw new Error("Reopen the current workflow basket.");
-          const {board:updated,final:published} = await boardApi(apiService).refresh({version,weights,investor_profile:profile,package_edit:edit},scoreRevision.finalId);
+          const owner = requireWorkflowOwner(runtimeOwner);
+          if (!scoreRevision?.finalId && !scoreRevision?.preview) throw new Error("Reopen the current workflow basket.");
+          const generation = zerodhaPreparation.current;
+          const api = boardApi(apiService);
+          const change = {version, weights, investor_profile:profile, package_edit:edit};
+          const result = scoreRevision.preview
+            ? await api.refreshBasketPreview(change, scoreRevision.scorecards?.map(card => card.id) ?? [])
+            : await api.refresh(change, scoreRevision.finalId);
+          requireWorkflowOwner(owner);
+          const updated = result.board;
+          const published = "preview" in result ? result.preview : result.final;
+          setIndiaBoard(updated);
+          notifyWeightRefresh(owner.id,updated.version,published?.sequence);
+          if (generation !== zerodhaPreparation.current) return {message:"Strategy Risk & Horizon updated.",version:updated.version};
           const snapshot = zerodhaBasketDetailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail|null;
           const final=routeIndiaFinal(published,snapshot?.holdings ?? []);
           if (!final) throw new Error("No saved workflow final is available.");
           const scans = buildTechnicalScanMap(zerodhaBasketHistoryRuns);
           const stocks = buildConsensusRows(getLatestMatchingRebalanceRuns(zerodhaBasketHistoryRuns,"india"),"india",snapshot);
-          const bound = bindIndependentBasket(buildDashboardActionRows(includeFinalListings(stocks,final),"india",scans,basketFormula),final,basketFormula);
-          setIndiaBoard(updated);
-          setZerodhaAllocationUniverse(bound.rows);setScoreRevision(bound.revision);
-          setZerodhaBasketOrders(buildZerodhaBasketPreviewOrders(bound.rows,scans,snapshot));
+          const bound = bindIndependentBasket(buildDashboardActionRows(includeFinalListings(stocks,final),"india",scans,basketFormula),final,basketFormula,published?.rows);
+          setZerodhaAllocationUniverse(bound.rows);
+          setScoreRevision({...bound.revision, sourceNotice: indiaBasketSourceNotice(final, card => cardLabel(updated, card))});
+          setZerodhaBasketOrders(final.id == null ? [] : buildZerodhaBasketPreviewOrders(bound.rows,scans,snapshot));
           setSelectedZerodhaBasketIds(new Set());
-          notifyWeightRefresh(runtimeOwner.id,updated.version,final.sequence);
-          return {message:"Final scores and place-order basket updated for workflow #"+final.sequence+".",finalId:final.id,version:updated.version};
+          return {message: final.id == null ? "Strategy profile and basket preview updated." : "Final scores and place-order basket updated for workflow #"+final.sequence+".",
+            finalId: final.id ?? undefined, version:updated.version};
         }}
         scoreRevision={scoreRevision}
         compareCurrentSettings={scoreRevision?.formula && canonicalBasketInputs(scoreRevision.formula) === canonicalBasketInputs(basketFormula) && canonicalBasketInputs(basketFormula) !== canonicalBasketInputs(scoreMatrixFormulaConfig)

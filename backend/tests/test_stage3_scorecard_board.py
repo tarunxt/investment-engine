@@ -335,8 +335,11 @@ async def test_og_basket_uses_latest_selected_outputs_before_actionables(audit_d
         await db.flush()
 
         async def add(workflow, card, stock, score, *, status="completed"):
+            inputs = [stock]
+            if card == "technical":
+                inputs.append({**stock, "listing": "NSE:MISSING", "symbol": "MISSING"})
             rev = await storage.append(db, workflow, "revision", f"{card}:{score}:{status}",
-                                       {"manifest": {"market": "india", "stocks": [stock]}, "digest": "fixture"})
+                                       {"manifest": {"market": "india", "stocks": inputs}, "digest": "fixture"})
             row = {"listing": stock["listing"], "score": score, "coverage": "Complete"}
             attempt = await storage.append(db, workflow, "attempt", f"{card}:{rev.id}", {
                 "card": card, "result": {"rows": [row], "scored": int(score is not None), "status": status},
@@ -362,6 +365,9 @@ async def test_og_basket_uses_latest_selected_outputs_before_actionables(audit_d
         assert result["id"] is None and result["preview"]
         assert result["attempts"] == {"bottom": bottom.id, "technical": tech.id}
         assert result["source_sequences"] == {"bottom": 43, "technical": 42}
+        assert set(result["selected_cards"]) == {"rebalance", "technical", "bottom"}
+        assert result["assigned_weights"] == {"bottom": 50, "technical": 30, "rebalance": 20}
+        assert result["scorecard_input_count"] == 3
         assert result["policy"]["weights"] == {"bottom": 62.5, "technical": 37.5, "rebalance": 0, "pairwise": 0, "threats": 0}
         assert {row["listing"]: row["final"] for row in result["rows"]} == {"NSE:A": 61.25, "NSE:B": 63.75}
         assert all(not row["trade_eligible"] for row in result["rows"])
@@ -369,6 +375,32 @@ async def test_og_basket_uses_latest_selected_outputs_before_actionables(audit_d
         standalone = await router.latest_basket(["bottom"], db, owner)
         assert standalone["attempts"] == {"bottom": bottom.id}
         assert [(row["listing"], row["final"]) for row in standalone["rows"]] == [("NSE:B", 72)]
+        assert await db.scalar(select(func.count()).select_from(storage.Stage).where(storage.of_kind("final"))) == 0
+
+        change = router.RefreshWeights(version=current["version"], settings_only=True,
+            preview_cards=["rebalance", "technical", "pairwise", "bottom"],
+            weights={"bottom": 20, "technical": 60, "rebalance": 20, "pairwise": 0, "threats": 0})
+        updated = await router.refresh_weights(change, db, owner)
+        preview = updated["preview"]
+        assert updated["final"] is None and preview["id"] is None
+        assert preview["attempts"] == result["attempts"]
+        assert set(preview["selected_cards"]) == {"rebalance", "technical", "pairwise", "bottom"}
+        assert preview["assigned_weights"] == {"bottom": 20, "technical": 60, "rebalance": 20, "pairwise": 0}
+        assert preview["policy"]["weights"]["technical"] == 75
+        assert {row["listing"]: row["final"] for row in preview["rows"]} == {"NSE:A": 72.5, "NSE:B": 55.5}
+
+        rejected = change.model_copy(update={"version": updated["board"]["version"], "preview_cards": ["pairwise"]})
+        with pytest.raises(HTTPException, match="no usable scores"):
+            await router.refresh_weights(rejected, db, owner)
+        await db.rollback()
+        assert (await board.read_board(db, 7))["version"] == updated["board"]["version"]
+        from app.domains.scorecards.investor_profiles import PRESETS
+        profile = "Very aggressive / 3–6 months"
+        reweighted = await router.refresh_weights(router.RefreshWeights(version=updated["board"]["version"],
+            settings_only=True, preview_cards=change.preview_cards, investor_profile=profile, weights=PRESETS[profile]), db, owner)
+        assert reweighted["preview"]["policy"]["investor_profile"] == profile
+        assert reweighted["preview"]["assigned_weights"] == {"rebalance": 45, "technical": 25, "pairwise": 5, "bottom": 10}
+        assert reweighted["preview"]["policy"]["weights"]["technical"] == 71.43
         assert await db.scalar(select(func.count()).select_from(storage.Stage).where(storage.of_kind("final"))) == 0
 
 
@@ -390,3 +422,11 @@ async def test_og_basket_reopens_matching_published_final(audit_db):
         saved = await router.finalize("india", rev.id, router.Finalize(sequence=42, attempts={"technical": attempt.id},
             weights={**dict.fromkeys(board.CARDS, 0), "technical": 100}, formula_version=VERSION), db, owner)
         assert await router.latest_basket(["technical"], db, owner) == saved
+        assert (await router.latest_basket(["technical", "pairwise"], db, owner))["selected_cards"] == ["technical", "pairwise"]
+
+        wider = await router.finalize("india", rev.id, router.Finalize(sequence=42, attempts={"technical": attempt.id},
+            weights=saved["policy"]["weights"], formula_version=VERSION, selected_cards=["technical", "pairwise"]), db, owner)
+        assert wider["id"] != saved["id"]
+        assert set(wider["selected_cards"]) == {"technical", "pairwise"}
+        assert wider["rows"] == saved["rows"]
+        assert await router.latest_basket(["technical", "pairwise"], db, owner) == wider

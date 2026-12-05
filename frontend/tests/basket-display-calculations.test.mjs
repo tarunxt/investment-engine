@@ -399,6 +399,13 @@ test('actual broker preview renders US copy and labels without India routing con
  }), {
    useBasketBuyHistory: () => ({shown:false, bodyId:'fixture-trades', rows:{}}),
  });
+ Object.assign(bindings, load('../components/scorecards/BasketScorecardColumns.tsx', {
+   ...scorecardBasket, csvScorecardId:'csv-scorecard', ChevronDown:stub, ChevronRight:stub,
+ }), {InvestorProfile:() => React.createElement('section', {}, 'Strategy Risk & Horizon'),
+   BasketThreats:() => React.createElement('details', {}, 'Threats evidence'),
+   getZerodhaBasketScore: order => order.detail.calculatedScore,
+   SortableDataTable:({headerLeadingControls, ...tableProps}) => React.createElement('table', tableProps),
+ });
  const result={exports:{}};new Function('exports','module','require',...Object.keys(bindings),output)(result.exports,result,require,...Object.values(bindings));
  const props={open:true,loading:false,error:null,orders:[{id:'row',symbol:'ABC',exchange:'NASDAQ',action:'Buy New',side:'BUY',units:1,lastPrice:20,price:20,amount:20,percent:100,orderKind:'Market',stock:{},detail:{calculatedScore:2}}],selectedIds:new Set(),detailsData:{portfolioSnapshot:null},historicalRows:[],formulaConfig:{},buyThreshold:2.5,buyThresholdDraft:'2.50',onBuyThresholdDraftChange:()=>{},onClose:()=>{},onToggle:()=>{},onToggleAll:()=>{},onToggleSection:()=>{},onUnitsChange:()=>{},onPercentChange:()=>{},onOrderKindChange:()=>{},onExecutionModeChange:()=>{},onRefreshLtp:()=>{},onFormulaConfigChange:()=>{},executionMode:'publisher_limit',placing:false,directMarketAvailable:false,submission:null,ltpRefreshing:false,ltpRefreshedAt:null};
  let executions=0;const onPlaceOrder=()=>{executions++;};
@@ -479,6 +486,36 @@ test('actual broker preview renders US copy and labels without India routing con
    assert.ok(after.includes('aria-label="ONE Units action calculation">'+units+'</button>'));
    assert.ok(after.includes('INR '+(units*432)));
  }
+ const scorecardRows = [
+   {...reviewStocks[0], final:72, scores:{technical:0, 'csv-scorecard':72}},
+   {...reviewStocks[1], final:64, scores:{technical:null, 'csv-scorecard':64}},
+ ];
+ const previewFinal = {id:null, preview:true, selected_cards:['technical','csv-scorecard','threats'],
+   policy:{weights:{technical:40,'csv-scorecard':60,threats:0}}, assigned_weights:{technical:20,'csv-scorecard':30,threats:50},
+   scorecard_input_count:3, rows:scorecardRows, source_runs:{}, attempts:{technical:1,'csv-scorecard':2}, threats:{}};
+ const bound = scorecardBasket.bindIndependentBasket([], previewFinal, {}).revision;
+ const breakdown = () => {
+   unitHooks.start();
+   return interactive.exports.ScopedZerodhaBasketPreviewDialog({...props,orders:[],onPlaceOrder,scoreRevision:bound,
+     weightBoard:{investor_presets:{}},refreshWeights:async()=>({})});
+ };
+ const control = tree => find(tree,n=>n.props?.headerLeadingControls)?.props.headerLeadingControls.Score;
+ let breakdownTree = breakdown();
+ assert.equal(control(breakdownTree).props.expanded,false);
+ assert.equal(find(breakdownTree,n=>n.props?.['data-column-label']==='scorecard:technical'),null);
+ const risk = find(breakdownTree,n=>n.type===bindings.InvestorProfile);
+ assert.equal(risk.props.autoApply,false);
+ assert.match(renderToStaticMarkup(breakdownTree),/Threats evidence<\/details><section>Strategy Risk &amp; Horizon/);
+ control(breakdownTree).props.onToggle();
+ breakdownTree = breakdown();
+ assert.equal(control(breakdownTree).props.expanded,true);
+ const expanded = renderToStaticMarkup(breakdownTree);
+ assert.match(expanded,/Technical<\/span><span[^>]+>20% - 1\/3/);
+ assert.match(expanded,/Threats<\/span><span[^>]+>50% - 0\/3/);
+ assert.match(expanded,/CSV<\/span><span[^>]+>30% - 2\/3/);
+ assert.match(expanded,/data-sort-value="0">0.00 \/ 100/);
+ control(breakdownTree).props.onToggle();
+ assert.equal(find(breakdown(),n=>n.props?.['data-column-label']==='scorecard:technical'),null);
  // Unscored and review-only listings never enter selection or buy/sell totals.
  const selectionPreview=result.exports.ScopedZerodhaBasketPreviewDialog({
    ...props,tradingViewMarket:'india',scoreRevision,selectedIds:new Set(['review:NSE:ONE','review:NSE:UNKNOWN']),onPlaceOrder,
@@ -794,16 +831,20 @@ test('buy history reconciles fractional sales and pins dated rows beside Screene
  let toggled = false;
  const table = el('table',{},
    el('thead',{},el('tr',{},el('th',{},'Stock'),component.buyHistoryHeaders(true,'history-body',()=>{toggled=true;}),
-     el('th',{},'Screener'),el('th',{},'Score'))),
+     el('th',{},'Screener'),el('th',{},'Score'),el('th',{'data-column-label':'scorecard:technical'},'Technical'))),
    el('tbody',{},el('tr',{},el('td',{},'ABC'),component.buyHistoryCells(true,'USD',history.summary,undefined,true),
-     el('td',{},'Swing Scan'),el('td',{},'84')),
+     el('td',{},'Swing Scan'),el('td',{},'84'),el('td',{},'75.00 / 100')),
      component.buyHistoryTransactionRows(history,'USD',['Swing Scan'])));
+ const attachments = [component.buyHistoryColumns(true), {after:'Score', labels:['scorecard:technical']}];
  const tree = picker.BasketColumnTable({children:table, hidden:[], order:['Stock','Screener','Score'],
-   attached:component.buyHistoryColumns(true), onOpen:()=>{}});
+   attached:attachments, onOpen:()=>{}});
  const header = find(tree,node=>node.type==='thead').props.children[0];
  const labels = React.Children.toArray(header.props.children).map(cell=>cell.props['data-basket-column']);
  assert.deepEqual(labels.slice(0,6), ['Stock','Buy History','Buy Date','Buy Screener','Buy Qty','Buy Price']);
  assert.equal(labels[labels.indexOf('Screener')-1], '5-day mean of Workflow final score at the time of purchase');
+ assert.equal(labels[labels.indexOf('Score')+1], 'scorecard:technical');
+ const hiddenScore = picker.BasketColumnTable({children:table, hidden:['Score'], attached:attachments, onOpen:()=>{}});
+ assert.equal(find(hiddenScore,n=>n.props?.['data-basket-column']==='scorecard:technical').props.hidden,true);
  const highlighted = React.Children.toArray(header.props.children).filter(cell => cell.props['data-buy-history-header']);
  assert.deepEqual(highlighted.map(cell => cell.props['data-basket-column']), labels.slice(2,labels.indexOf('Screener')));
  assert.equal(highlighted[0].props['data-buy-history-header'], 'start');

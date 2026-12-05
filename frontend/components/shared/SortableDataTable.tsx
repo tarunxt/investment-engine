@@ -46,7 +46,11 @@ function firstRow(node: ReactNode): Cell | null {
 }
 
 // Reorder React rows, keeping each row's controls, links and expansion together.
-export function SortableDataTable({children, sortState, onSortChange, ...props}: ComponentProps<"table"> & {sortState?: SortState<string>; onSortChange?: (next: SortState<string>) => void}) {
+export function SortableDataTable({children, sortState, onSortChange, headerLeadingControls, ...props}: ComponentProps<"table"> & {
+  sortState?: SortState<string>;
+  onSortChange?: (next: SortState<string>) => void;
+  headerLeadingControls?: Record<string, ReactNode>;
+}) {
   const [localSort, setSort] = useState<SortState<string>>(null);
   const sort = sortState === undefined ? localSort : sortState;
   const changeSort = (column: string) => { const next = toggleSortState(sort,column); setSort(next); onSortChange?.(next); };
@@ -67,10 +71,13 @@ export function SortableDataTable({children, sortState, onSortChange, ...props}:
     // Keep existing sort controls and other interactive headers intact.
     if (!label || childrenOf(col).some(interactive)) return col;
     const active = sort && sortIndex === index ? sort.direction : null;
-    return cloneElement(col, {scope: col.props.scope ?? "col", "aria-sort": active === "asc" ? "ascending" : active === "desc" ? "descending" : "none"},
-      <button type="button" className="inline-flex items-center gap-1 text-left" onClick={() => changeSort(id(col, index))}>
+    const column = id(col, index);
+    const leadingControl = headerLeadingControls?.[column];
+    const sortButton = <button type="button" className="inline-flex items-center gap-1 text-left" onClick={() => changeSort(column)}>
         {col.props.children}<span aria-hidden="true" className="shrink-0 text-xs">{active === "asc" ? "↑" : active === "desc" ? "↓" : "↕"}</span>
-      </button>);
+      </button>;
+    return cloneElement(col, {scope: col.props.scope ?? "col", "aria-sort": active === "asc" ? "ascending" : active === "desc" ? "descending" : "none"},
+      leadingControl ? <span className="inline-flex items-center gap-1.5">{leadingControl}{sortButton}</span> : sortButton);
   });
   return <table {...props}>{parts.map(part => {
     if (part === head) return cloneElement(head, {}, cloneElement(header, {}, headings));
