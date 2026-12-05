@@ -139,9 +139,10 @@ def test_scorecard_gpt_wakeup_is_subject_only_and_owner_scoped(monkeypatch):
     monkeypatch.setattr(config, "smtp_host", "smtp.example.com")
     monkeypatch.setattr(config, "smtp_from_email", "owner@example.net")
     monkeypatch.setattr(config, "bullpen_stage1_completion_recipient", "private-inbox@example.net")
-    assert scorecard_wakeup.recipient(SimpleNamespace(email="OWNER@EXAMPLE.NET", is_verified=True)) == "private-inbox@example.net"
-    assert scorecard_wakeup.recipient(SimpleNamespace(email="other@example.net", is_verified=True)) is None
-    assert scorecard_wakeup.recipient(SimpleNamespace(email="owner@example.net", is_verified=False)) is None
+    assert scorecard_wakeup.recipient(SimpleNamespace(email="OWNER@EXAMPLE.NET", is_active=True, is_verified=False)) == "private-inbox@example.net"
+    assert scorecard_wakeup.recipient(SimpleNamespace(email="other@example.net", is_active=True, is_verified=True)) is None
+    assert scorecard_wakeup.recipient(SimpleNamespace(email="owner@example.net", is_active=False, is_verified=True)) is None
+    assert scorecard_wakeup.recipient(SimpleNamespace(email="private-inbox@example.net", is_active=True, is_verified=False)) is None
     assert DEFAULT_MAIL_PREFERENCES[scorecard_wakeup.PREFERENCE] is False
     assert build_completion_email({
         "kind": scorecard_wakeup.KIND, "base_revision_id": 1234, "stock": "DO NOT DISCLOSE",
