@@ -36,6 +36,7 @@ function loadApiService() {
         zerodha: providerUrls("zerodha"),
         indmoneyUs: { ...providerUrls("indmoney-us"), portfolioSnapshot: (id) => `/backend-api/indmoney-us/portfolio/${id}` },
         runs: {
+          create: () => "/backend-api/runs",
           get: (id) => `/backend-api/runs/${id}`,
           autoRebalanceHistoryDetail: (market, sequence) => `/backend-api/runs/auto-rebalance-history/${market}/${sequence}`,
         },
@@ -189,16 +190,33 @@ test('run history lists use an isolated bounded DB-read budget, not the generic 
   assert.equal(getProxyTotalTimeoutMs('GET', 'jobs'), 4_000);
 });
 
-test('a five-second stored history response succeeds, a stalled read remains bounded, and retry can recover', async () => {
+test('basket score history keeps its own proxy budget, including after a slow response and retry', async () => {
   const { executeBoundedApiRequest, ApiOriginCircuitBreaker, ApiTransportDeadlineError } = loadModule('../lib/boundedApiTransport.ts');
   const budgets = loadProxyBudgets();
+  const path = 'runs/final-actionables/score-history';
+  for (const method of ['GET', 'HEAD']) {
+    assert.equal(budgets.getProxyAttemptTimeoutMs(method, path), 16_000);
+    assert.equal(budgets.getProxyTotalTimeoutMs(method, path), 18_000);
+    assert.equal(budgets.getResearchHistoryReadScope(method, path), 'runs/basket-score-history');
+  }
+  assert.equal(budgets.getResearchHistoryReadScope('POST', path), undefined);
+  assert.equal(budgets.getProxyTotalTimeoutMs('GET', `${path}/other`), 4_000);
+  const api = loadApiService();
+  const controller = new AbortController();
+  api.get = async (url, options) => {
+    assert.equal(new URL(url, 'http://history.test').pathname, `/backend-api/${path}`);
+    assert.ok(options.timeoutMs > budgets.getProxyTotalTimeoutMs('GET', path));
+    assert.equal(options.signal, controller.signal);
+  };
+  await api.getBasketScoreHistory({market:'india', symbols:['HAL'], days:5, basis:'workflow_final'}, controller.signal);
+
   let now = 0; let id = 0; const timers = new Map();
   const clock = { now: () => now, setTimeout: (callback, delay) => { timers.set(++id, { callback, due: now + delay }); return id; }, clearTimeout: key => timers.delete(key) };
   const advance = async ms => { now += ms; for (const [key, value] of [...timers]) if (value.due <= now) { timers.delete(key); value.callback(); } for (let i = 0; i < 10; i++) await Promise.resolve(); };
   const response = { status: 200, headers: new Headers(), body: new TextEncoder().encode('{"items":[]}').buffer };
-  const base = { method: 'GET', candidates: [{ baseUrl: 'http://history.test', stage: 'primary', circuitScope: 'runs/history' }],
+  const base = { method: 'GET', candidates: [{ baseUrl: 'http://history.test', stage: 'primary', circuitScope: budgets.getResearchHistoryReadScope('GET', path) }],
     circuit: new ApiOriginCircuitBreaker(2, 1000), clock,
-    totalBudgetMs: budgets.getProxyTotalTimeoutMs('GET', 'runs'), primaryAttemptBudgetMs: budgets.getProxyAttemptTimeoutMs('GET', 'runs') };
+    totalBudgetMs: budgets.getProxyTotalTimeoutMs('GET', path), primaryAttemptBudgetMs: budgets.getProxyAttemptTimeoutMs('GET', path) };
   const slow = executeBoundedApiRequest({ ...base, fetchCandidate: () => new Promise(resolve => clock.setTimeout(() => resolve(response), 5000)) });
   await advance(5000); assert.equal((await slow).response.status, 200);
   const stalled = executeBoundedApiRequest({ ...base, fetchCandidate: (_, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))) });

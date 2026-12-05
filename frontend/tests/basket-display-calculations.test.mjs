@@ -283,6 +283,68 @@ test('an unpublished India scorecard basket can size a new listing without a his
   assert.ok(metrics.actionSizing.stocks > 0);
 });
 
+test('a profile refresh keeps verified basket averages visible until current history is ready', async () => {
+  const h = hooks(), pending = [];
+  const stock = {symbol:"HAL", exchange:"NSE", isin:"INE123A01012", holdingQuantity:0,
+    currentValue:0, ltp:100, upstoxLtp:100, upstoxSource:"Upstox last trade", upstoxAsOf:end};
+  const {useBasketDisplayCalculations} = load('../components/BasketDisplayCalculations.tsx', {
+    ...h.bindings, ...math, apiService:{getBasketScoreHistory:(params, signal) => new Promise((resolve, reject) => {
+      pending.push({params, signal, resolve, reject});
+    })},
+  });
+  const publication = (profile, final) => ({profile, rows:new Map([["NSE:HAL", {
+    final, status:"Provisional", sizing_reason:"Incomplete positive-weight scores",
+  }]])});
+  let selected = publication('Very aggressive / 1 week–1 month', 60);
+  const render = (sequence = 280) => {
+    h.start();
+    return useBasketDisplayCalculations(true,"india",[stock],100_000,end,"Zerodha",
+      {portfolioValue:0,availableMargin:100_000},"issuer-v2",undefined,selected.rows,
+      {sequence,at:end,policyKey:selected.profile});
+  };
+  const response = score => ({...history([]),basis:"workflow_final",workflow_finals:[
+    {symbol:"HAL",exchange:"NSE",sequence:279,score,covered_at:end},
+  ]});
+  const markup = view => require('react-dom/server').renderToStaticMarkup(React.createElement('table', {},
+    React.createElement('tbody', {}, React.createElement('tr', {}, view.cells(stock)))));
+
+  render(); h.flush();
+  pending.shift().resolve(response(30)); await tick();
+  let view = render();
+  assert.equal(view.metrics(stock).mean.score,45);
+  assert.ok(view.metrics(stock).target > 0);
+
+  selected = publication('Very aggressive / 1–3 months', 75);
+  view = render(); h.flush();
+  const obsolete = pending.shift();
+  assert.equal(view.loading,true);
+  assert.match(markup(view),/45\.00000.*Previous calculation/);
+  assert.equal(view.metrics(stock).target,null);
+
+  selected = publication('Moderately aggressive / 1–3 months', 80);
+  view = render(); h.flush();
+  const current = pending.shift();
+  assert.deepEqual(current.params,obsolete.params);
+  assert.equal(obsolete.signal.aborted,true);
+  obsolete.resolve(response(99)); await tick();
+  assert.equal(render().historyReady,false);
+  current.reject(new Error('History request timed out.')); await tick();
+  view = render();
+  assert.equal(view.historyReady,false);
+  assert.equal(view.historyIssue,'History request timed out.');
+  assert.match(markup(view),/45\.00000.*Previous calculation/);
+  assert.equal(view.metrics(stock).actionSizing.stocks,null);
+
+  view.retry(); render(); h.flush();
+  pending.shift().resolve(response(70)); await tick();
+  view = render();
+  assert.equal(view.historyReady,true);
+  assert.equal(view.metrics(stock).mean.score,75);
+  assert.ok(view.metrics(stock).target > 0);
+  assert.doesNotMatch(markup(view),/Previous calculation/);
+  assert.doesNotMatch(markup(render(281)),/Previous calculation/);
+});
+
 test('Zerodha saved scorecard previews can clear verification and retain their provenance',async()=>{
  for(const [broker,cap,market]of[['zerodha','Zerodha','india']]){
   const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');
@@ -389,11 +451,11 @@ test('actual broker preview renders US copy and labels without India routing con
    cn: (...classes) => classes.filter(Boolean).join(' '),
  });
  const reviewDeltas = new Map();
- let sizingAssets;let providerQuotes=[];const tileComponent=()=>null;
+ let sizingAssets;let providerQuotes=[];let historyState={};const tileComponent=()=>null;
  const bindings={usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
    const delta=reviewDeltas.get(stock.symbol);
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{}};
- } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{}});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
+ } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},...historyState});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
  Object.assign(bindings, buyHistoryMath, load('../components/BasketBuyHistory.tsx', {
    Fragment: React.Fragment, Image: () => null,
  }), {
@@ -488,11 +550,12 @@ test('actual broker preview renders US copy and labels without India routing con
  }
  const scorecardRows = [
    {...reviewStocks[0], final:72, scores:{technical:0, 'csv-scorecard':72}},
-   {...reviewStocks[1], final:64, scores:{technical:null, 'csv-scorecard':64}},
+   {...reviewStocks[1], final:64, available_weight:60, scores:{technical:null, 'csv-scorecard':64},
+     score_details:{technical:{used:null,reason:'No usable 20-session candles'}}},
  ];
  const previewFinal = {id:null, preview:true, selected_cards:['technical','csv-scorecard','threats'],
    policy:{weights:{technical:40,'csv-scorecard':60,threats:0}}, assigned_weights:{technical:20,'csv-scorecard':30,threats:50},
-   scorecard_input_count:3, rows:scorecardRows, source_runs:{}, attempts:{technical:1,'csv-scorecard':2}, threats:{}};
+   scorecard_input_count:3, rows:scorecardRows, source_runs:{}, attempts:{technical:1,'csv-scorecard':2}, pending_cards:['threats'], threats:{}};
  const bound = scorecardBasket.bindIndependentBasket([], previewFinal, {}).revision;
  const breakdown = () => {
    unitHooks.start();
@@ -514,6 +577,17 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(expanded,/Threats<\/span><span[^>]+>50% - 0\/3/);
  assert.match(expanded,/CSV<\/span><span[^>]+>30% - 2\/3/);
  assert.match(expanded,/data-sort-value="0">0.00 \/ 100/);
+ assert.match(expanded,/title="No usable 20-session candles"><span[^>]+>Unavailable<\/span>/);
+ assert.match(expanded,/title="This scorecard is still pending for this run\."><span[^>]+>Pending<\/span>/);
+ historyState = {error:'History request timed out.'};
+ const timedOutBasket = breakdown();
+ const timedOutMarkup = renderToStaticMarkup(timedOutBasket);
+ assert.match(timedOutMarkup,/Basket allocations are paused.*Retry historical scores/);
+ assert.match(timedOutMarkup,/Review scores \(2 stocks\)/);
+ assert.match(timedOutMarkup,/72\.00 \/ 100/);
+ assert.doesNotMatch(timedOutMarkup,/Unavailable \(2 stocks\)/);
+ assert.equal(find(timedOutBasket,n=>n.type===Button && n.props.children==='Place Order').props.disabled,true);
+ historyState = {};
  control(breakdownTree).props.onToggle();
  assert.equal(find(breakdown(),n=>n.props?.['data-column-label']==='scorecard:technical'),null);
  // Unscored and review-only listings never enter selection or buy/sell totals.
