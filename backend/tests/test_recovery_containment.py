@@ -8,7 +8,7 @@ from kombu.transport.redis import PrefixedStrictRedis
 
 from app.core.recovery import (
     ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
-    BENCHMARK_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
+    BENCHMARK_TASK, DISTRIBUTION_TASK, SCORECARD_WAKEUP_TASK, TECHNICAL_OUTCOMES_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
     RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
     require_indmoney_analysis,
 )
@@ -389,7 +389,7 @@ def test_transport_prefix_keeps_legacy_reservations_outside_recovery(recovery):
     assert app.backend.get_key_for_task("fixture").startswith(TRANSPORT_PREFIX.encode())
     assert app.conf.task_create_missing_queues is False
     assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
-                                         PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK}
+                                         PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK, SCORECARD_WAKEUP_TASK}
     assert "app.domains.scorecards.tasks" in app.conf.imports
     assert app.conf.beat_schedule == {}
     assert app.conf.worker_enable_remote_control is False
@@ -514,6 +514,8 @@ def test_full_api_lifespan_and_route_guard_with_isolated_dependencies(recovery, 
     monkeypatch.setattr(main, "seed_system_prompts", AsyncMock())
     monkeypatch.setattr(main, "get_bullpen_runtime_broker", lambda: SimpleNamespace(validate_startup=lambda: None))
     monkeypatch.setattr(main, "close_bullpen_runtime_broker", AsyncMock())
+    monkeypatch.setattr("app.domains.scorecards.bottom_work.serve", AsyncMock())
+    monkeypatch.setattr("app.domains.scorecards.us_bottom_screener.serve", AsyncMock())
     for manager in (main.polymarket_bot_manager, main.polymarket_direct_bot_manager,
                     main.polymarket_auto_live_bot_manager):
         monkeypatch.setattr(manager, "get_bot", AsyncMock(side_effect=AssertionError("bot invoked")))

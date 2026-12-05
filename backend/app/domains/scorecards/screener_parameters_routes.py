@@ -5,10 +5,15 @@ from hashlib import sha256
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import Field
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from starlette.concurrency import run_in_threadpool
 
 from app.domains.auth.dependencies import get_current_user
+from app.domains.mails import scorecard_wakeup
+from app.domains.mails.completion_events import add_completion_event
+from app.domains.mails.service import get_mail_preferences_from_session, update_mail_preferences_sync
+from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
 from app.infrastructure.database.session import get_async_db
 
 from . import screener_parameters as parameters, storage
@@ -25,12 +30,44 @@ MAX_RUN_CSV_BYTES = 8 * 1024 * 1024
 
 class Capture(CsvFile):
     base_revision_id: int = Field(gt=0)
+    waiting_run_only: bool = False
     content: str = Field(min_length=1, max_length=4 * ((MAX_RUN_CSV_BYTES + 2) // 3))
+
+
+class TriggerPreference(BaseModel):
+    enabled: bool
+
+
+@router.get("/gpt-trigger")
+async def read_trigger(portfolio: Portfolio, response: Response, db=Depends(get_async_db),
+                       user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    available = bool(scorecard_wakeup.recipient(user))
+    enabled = available and await db.run_sync(
+        lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
+    )
+    return {"available": available, "enabled": enabled}
+
+
+@router.put("/gpt-trigger")
+async def update_trigger(portfolio: Portfolio, preference: TriggerPreference,
+                         user=Depends(get_current_user)):
+    if not scorecard_wakeup.recipient(user):
+        raise HTTPException(403, "This account has no configured GPT trigger inbox.")
+    await run_in_threadpool(update_mail_preferences_sync, user.id,
+                            {scorecard_wakeup.PREFERENCE: preference.enabled})
+    return {"available": True, "enabled": preference.enabled}
+
+
+def baselines():
+    return (
+        storage.of_kind("revision"), Stage.summary_json["parameters_base_revision_id"].as_integer().is_(None),
+    )
 
 
 async def base_revision(db, owner, portfolio, sequence=None):
     query = select(Stage).join(Workflow).where(
-        storage.of_kind("revision"), Stage.summary_json["parameters_base_revision_id"].as_integer().is_(None),
+        *baselines(),
         Workflow.user_id == owner, Workflow.portfolio == portfolio)
     if sequence is not None:
         query = query.where(Workflow.sequence == sequence)
@@ -53,6 +90,57 @@ async def latest_for_source(db, original):
 def present(base, revision):
     return {"sequence": base.manifest["sequence"], "base_revision_id": base.id, "revision_id": revision.id,
             **parameters.dataset(revision.manifest)}
+
+
+@router.get("/pending")
+async def pending_runs(portfolio: Portfolio, response: Response, db=Depends(get_async_db),
+                       user=Depends(get_current_user)):
+    """Expose account-owned waits to a worker using another browser session."""
+    response.headers["Cache-Control"] = "private, no-store"
+    latest = (select(Stage.workflow_id, func.max(Stage.id).label("id")).where(*baselines())
+              .group_by(Stage.workflow_id).subquery())
+    requested = Stage.summary_json["revision_id"].as_integer()
+    requests = (await db.execute(select(Workflow.sequence, requested).select_from(Workflow)
+        .join(Stage, Stage.workflow_id == Workflow.id)
+        .join(latest, (latest.c.workflow_id == Workflow.id) & (latest.c.id == requested))
+        .where(storage.of_kind("parameters_request"), Workflow.user_id == user.id,
+               Workflow.portfolio == portfolio, Workflow.status.in_(AUTO_REBALANCE_ACTIVE_STATUSES))
+        .order_by(Workflow.sequence))).all()
+    waiting = []
+    for sequence, revision_id in requests:
+        base = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
+        if base and not (await latest_for_source(db, base)).manifest["run_parameters"].get("csv"):
+            waiting.append({"sequence": sequence, "base_revision_id": revision_id})
+    return waiting
+
+
+@router.post("/request")
+async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Response,
+                      db=Depends(get_async_db), user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    revision = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
+    if revision is None:
+        raise HTTPException(404, "This Stage 2 revision is unavailable.")
+    sequence = revision.manifest["sequence"]
+    parent = await workflow(db, user.id, portfolio, sequence)
+    base = await base_revision(db, user.id, portfolio, sequence)
+    if base.id != revision_id or parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES:
+        raise HTTPException(409, "This run is no longer waiting for that Stage 2 revision.")
+    if not base.manifest.get("run_parameters", {}).get("eligible"):
+        raise HTTPException(422, "This run has no merged parameter rows.")
+    enriched = await latest_for_source(db, base)
+    if enriched.manifest["run_parameters"].get("csv"):
+        return {"revision_id": enriched.id, "uploaded": True}
+    key = str(base.id)
+    if not await storage.by_key(db, "parameters_request", key, workflow_id=parent.id, revision_id=base.id):
+        await storage.append(db, parent.id, "parameters_request", key, {}, revision_id=base.id)
+        if scorecard_wakeup.recipient(user) and await db.run_sync(
+            lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
+        ):
+            add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
+                                 payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
+    await db.commit()
+    return {"revision_id": base.id, "uploaded": False}
 
 
 @router.get("")
@@ -80,10 +168,14 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
                       db=Depends(get_async_db), user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
     filename, raw = decode_upload(body)
-    await workflow(db, user.id, portfolio, sequence)
+    parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
     if body.base_revision_id != base.id:
         raise HTTPException(409, "The merged Stage 2 inputs changed. Reload this run before publishing.")
+    if body.waiting_run_only and (parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES or not await storage.by_key(
+        db, "parameters_request", str(base.id), workflow_id=parent.id, revision_id=base.id,
+    )):
+        raise HTTPException(409, "This run is no longer waiting for a parameter CSV.")
     try:
         headers, records, _ = await asyncio.to_thread(read_csv, raw, max_bytes=MAX_RUN_CSV_BYTES,
                                                        max_rows=max(MAX_ROWS, len(base.manifest["stocks"])))
@@ -97,6 +189,8 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     if previous:
         if previous["content_sha256"] == content_hash:
             return present(base, latest)
+        if body.waiting_run_only:
+            raise HTTPException(409, "A parameter CSV was already published for this run.")
         if previous["data_as_of"] >= as_of:
             raise HTTPException(409, "This run already has a CSV with the same or a later capture time.")
 

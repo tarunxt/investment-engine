@@ -21,6 +21,7 @@ from app.services.email import EmailSendResult, EmailService
 from app.domains.mails.completion_preferences import (
     COMPLETION_CATALOG, COMPLETION_DEFAULTS, inherit_legacy_preferences,
 )
+from app.domains.mails.scorecard_wakeup import ACTION as SCORECARD_WAKEUP_ACTION, PREFERENCE as SCORECARD_WAKEUP_PREFERENCE
 
 MAIL_ACTION_PREFIX = "mail."
 MAIL_RESOURCE_TYPE = "cred_x_mail"
@@ -63,6 +64,13 @@ SELL_ACTION_TRANSITIONS: dict[str, frozenset[str]] = {
 }
 MAIL_PREFERENCE_CATALOG: tuple[dict[str, object], ...] = (
     {
+        "key": SCORECARD_WAKEUP_PREFERENCE,
+        "label": "GPT Stage 3 inputs",
+        "description": "Trigger the connected GPT task after Merge contenders for Zerodha and IndMoney.",
+        "category": MAIL_CATEGORY_RUNS,
+        "segments": ("Zerodha", "IndMoney"),
+    },
+    {
         "key": "run_completion",
         "label": "Stage and scan completion",
         "description": "Choose individual stages and overall completion for Zerodha, IndMoney and Bullpen.",
@@ -98,8 +106,10 @@ DEFAULT_MAIL_PREFERENCES: dict[str, bool] = {
     "auto_rebalance_success": True,
     "stage2_position_warning": True,
     "password_reset": True,
+    SCORECARD_WAKEUP_PREFERENCE: False,
 }
 MAIL_PREFERENCE_BY_ACTION: dict[str, str] = {
+    SCORECARD_WAKEUP_ACTION: SCORECARD_WAKEUP_PREFERENCE,
     "mail.run_completion": "run_completion",
     "mail.auto_rebalance_success": "auto_rebalance_success",
     STAGE2_WARNING_ACTION: "stage2_position_warning",

@@ -140,6 +140,8 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     coverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/coverage",SCORECARD_READ_OPTIONS),
     technicalCoverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/technical-coverage",SCORECARD_READ_OPTIONS),
     parameterReadiness:(revision:number)=>client.get<{revision_id:number;uploaded:boolean}>(base+"/screener-parameters/ready?revision_id="+revision),
+    requestParameters:(revision:number)=>client.post<{revision_id:number;uploaded:boolean}>(
+      base+"/screener-parameters/request?revision_id="+revision, {}),
     publishSavedActionables:(sequence:number)=>client.post<CardFinal>(base+"/workflows/"+sequence+"/publish-saved-actionables",{},{timeoutMs:65_000}),
     technicalExecutions:(rows:Record<string,unknown>[])=>client.post<Record<string,unknown>>(base+"/technical-execution-review",rows),
     pairTrials:()=>client.get<Record<string,unknown>[]>(base+"/pairwise-trials"),

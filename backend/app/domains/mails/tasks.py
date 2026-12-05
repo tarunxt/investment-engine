@@ -9,8 +9,10 @@ import redis
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.core.recovery import SCORECARD_WAKEUP_TASK
 from app.domains.auth.models import ActivityLog, User
 from app.domains.mails.completion_events import PENDING_ACTION, RESOURCE
+from app.domains.mails import scorecard_wakeup
 from app.domains.mails.service import MAIL_CATEGORY_RUNS, send_logged_email_sync
 from app.infrastructure.database.sync_session import SyncSessionLocal
 from app.infrastructure.messaging.celery_app import celery
@@ -19,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 
 def build_completion_email(data):
+    if data.get("kind") == scorecard_wakeup.KIND:
+        return scorecard_wakeup.SUBJECT, "<html><body></body></html>", ""
     if data.get("kind") == "auto_rebalance_success":
         from app.domains.runs.tasks import _build_auto_rebalance_success_email
 
@@ -57,6 +61,22 @@ def completion_recipients(data, user_email):
 @celery.task(bind=True, max_retries=3, default_retry_delay=60, queue="email",
              soft_time_limit=90, time_limit=120)
 def deliver_completion_email(self, event_id):
+    return deliver_event(self, event_id, subject_only=False)
+
+
+@celery.task(bind=True, name=SCORECARD_WAKEUP_TASK, max_retries=3, default_retry_delay=60, queue="email",
+             soft_time_limit=90, time_limit=120)
+def deliver_scorecard_wakeup(self, event_id):
+    return deliver_event(self, event_id, subject_only=True)
+
+
+def completion_delivery_task(details):
+    if json.loads(details or "{}").get("kind") == scorecard_wakeup.KIND:
+        return deliver_scorecard_wakeup
+    return deliver_completion_email
+
+
+def deliver_event(task, event_id, *, subject_only):
     # Prevent parallel beat recovery/redelivery from racing the SMTP reservation.
     client = redis.from_url(settings.redis_url)
     lock = client.lock(f"completion-email:{event_id}", timeout=180, blocking_timeout=0)
@@ -64,12 +84,14 @@ def deliver_completion_email(self, event_id):
     try:
         acquired = lock.acquire(blocking=False)
         if not acquired:
-            raise self.retry(countdown=30)
+            raise task.retry(countdown=30)
         with SyncSessionLocal() as session:
             row = session.get(ActivityLog, event_id)
             if not row or row.action != PENDING_ACTION or row.resource_type != RESOURCE:
                 return
             data = json.loads(row.details)
+            if (data.get("kind") == scorecard_wakeup.KIND) != subject_only:
+                return
             user = session.get(User, row.user_id)
             if not user or not user.email:
                 row.action = "completion.failed"
@@ -79,14 +101,33 @@ def deliver_completion_email(self, event_id):
                 logger.error("Completion %s has no recipient", event_id)
                 return
             subject, html, text = build_completion_email(data)
+            if data.get("kind") == scorecard_wakeup.KIND:
+                inbox = scorecard_wakeup.recipient(user)
+                if not inbox or not scorecard_wakeup.still_waiting(
+                    session, user.id, row.resource_id, data["base_revision_id"],
+                ):
+                    row.action = "completion.processed"
+                    data["delivery_status"] = "skipped"
+                    row.details = json.dumps(data)
+                    session.commit()
+                    return
+                action = scorecard_wakeup.ACTION
+                trigger = "Stage 3 input request"
+                preference = scorecard_wakeup.PREFERENCE
+                recipients = (inbox,)
+                run_id = None
+            else:
+                action = "mail.auto_rebalance_success" if data.get("kind") == "auto_rebalance_success" else "mail.stage_completion"
+                trigger = f"{data['segment']} {data['label']}"
+                preference = f"completion.{data['segment']}.{data['stage']}"
+                recipients = completion_recipients(data, user.email)
+                run_id = data["run_id"]
             delivery = send_logged_email_sync(
                 session, user_id=row.user_id,
-                action="mail.auto_rebalance_success" if data.get("kind") == "auto_rebalance_success" else "mail.stage_completion",
-                trigger=f"{data['segment']} {data['label']}", category=MAIL_CATEGORY_RUNS,
-                completion_preference=f"completion.{data['segment']}.{data['stage']}",
-                recipients=completion_recipients(data, user.email), subject=subject, html_content=html,
+                action=action, trigger=trigger, category=MAIL_CATEGORY_RUNS, completion_preference=preference,
+                recipients=recipients, subject=subject, html_content=html,
                 text_content=text, remarks="Automatic completion notification from committed workflow output.",
-                idempotency_key=f"completion:{event_id}", run_id=data["run_id"],
+                idempotency_key=f"completion:{event_id}", run_id=run_id,
             )
             data["delivery_id"] = delivery.history_id
             data["delivery_status"] = delivery.details.get("status")
@@ -98,7 +139,7 @@ def deliver_completion_email(self, event_id):
             session.commit()
     except Exception as exc:
         logger.exception("Completion email task failed for %s", event_id)
-        raise self.retry(exc=exc)
+        raise task.retry(exc=exc)
     finally:
         if acquired:
             try:
@@ -111,8 +152,8 @@ def deliver_completion_email(self, event_id):
 @celery.task(queue="beat", soft_time_limit=30, time_limit=45)
 def recover_completion_emails():
     with SyncSessionLocal() as session:
-        ids = session.scalars(select(ActivityLog.id).where(
+        pending = session.execute(select(ActivityLog.id, ActivityLog.details).where(
             ActivityLog.action == PENDING_ACTION, ActivityLog.resource_type == RESOURCE,
         ).order_by(ActivityLog.id).limit(100)).all()
-    for event_id in ids:
-        deliver_completion_email.delay(event_id)
+    for event_id, details in pending:
+        completion_delivery_task(details).delay(event_id)

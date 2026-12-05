@@ -11,6 +11,8 @@ from app.domains.mails.completion_preferences import (
     COMPLETION_CATALOG, COMPLETION_DEFAULTS, inherit_legacy_preferences, stock_run_preference,
 )
 from app.domains.mails.tasks import build_completion_email, completion_recipients
+from app.domains.mails import scorecard_wakeup
+from app.domains.mails.service import DEFAULT_MAIL_PREFERENCES
 
 
 def scan(count=65):
@@ -130,6 +132,20 @@ def test_other_completion_mail_keeps_the_user_recipient():
     assert completion_recipients(data, "tarun.singh6893@gmail.com") == (
         "tarun.singh6893@gmail.com",
     )
+
+
+def test_scorecard_gpt_wakeup_is_subject_only_and_owner_scoped(monkeypatch):
+    config = scorecard_wakeup.settings
+    monkeypatch.setattr(config, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(config, "smtp_from_email", "owner@example.net")
+    monkeypatch.setattr(config, "bullpen_stage1_completion_recipient", "private-inbox@example.net")
+    assert scorecard_wakeup.recipient(SimpleNamespace(email="OWNER@EXAMPLE.NET", is_verified=True)) == "private-inbox@example.net"
+    assert scorecard_wakeup.recipient(SimpleNamespace(email="other@example.net", is_verified=True)) is None
+    assert scorecard_wakeup.recipient(SimpleNamespace(email="owner@example.net", is_verified=False)) is None
+    assert DEFAULT_MAIL_PREFERENCES[scorecard_wakeup.PREFERENCE] is False
+    assert build_completion_email({
+        "kind": scorecard_wakeup.KIND, "base_revision_id": 1234, "stock": "DO NOT DISCLOSE",
+    }) == ("Cred-X: Stage 3 inputs ready", "<html><body></body></html>", "")
 
 
 def test_stock_routing_respects_platform_and_stage():

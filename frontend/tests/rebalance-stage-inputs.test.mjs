@@ -250,6 +250,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const consensusInputs = [];
   const screenerRequests = [];
   const parameterReads = [];
+  const parameterRequests = [];
   const generatedSwing = swingResult ?? run();
   const generatedRebalance = run(60, [601, 602], 'rebalance');
   generatedRebalance.status = rebalanceStatus;
@@ -289,6 +290,11 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     publish:async data=>{publications.push(data);await onPublish?.(data);return {id:77};},
     read:async id=>({id,attempts:[],finals:[],manifest:{sequence:100,stocks:[{}],
       ...(waitForParameters ? {run_parameters:{eligible:1,...(id===78 ? {csv:{filename:"run.csv"}} : {})}} : {})}}),
+    requestParameters:async id=>{
+      assert.deepEqual(created.map(item=>item.stage), ["swing"]);
+      parameterRequests.push(id);
+      return {revision_id:id,uploaded:false};
+    },
     parameterReadiness:async id=>{
       assert.deepEqual(created.map(item=>item.stage), ["swing"]);
       parameterReads.push(id);
@@ -371,12 +377,13 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads };
+  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests };
 }
 
 test("selected parameters gate Stage 3 until the enriched revision for the same run is ready", async () => {
   const result = await executeWorkflow({waitForParameters:true, bottom:true});
   assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.parameterRequests, [77]);
   assert.deepEqual(result.parameterReads, [77, 77]);
   assert.equal(result.publications[0].include_run_parameters, true);
   assert.ok(result.created.slice(1).every(card => card.revision === 78));

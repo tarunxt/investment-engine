@@ -37,6 +37,7 @@ test("refresh resumes the reserved sequence through Final after Pause is release
     WORKFLOW_COMPLETION_RESET_DELAY_MS:0, useCallback:fn=>fn, runtimeOwner:{id:9}, isCurrentWorkflowOwner:()=>true, latestIndiaWorkflow:null,latestUsWorkflow:null,runningPortfolios:{},workflowExecution:ref({zerodha:{executing:false,paused:false,cancelled:false,jobs:[]}}),
     runSpendLimit:"",parseWorkflowSpendLimit:()=>undefined, specificMode:{zerodha:true}, cards:["technical"],
     indiaBoard:board, excludedExtras:{zerodha:[]}, parameterWaitSelection:{zerodha:false}, additionalBoardCards:()=>[], isCard:key=>key==="technical",
+    screenLibrary:{assigned:{og:["swing","bottom"]}},
     STAGE_ORDER:stageOrder, window:{dispatchEvent:noop,setTimeout:noop}, claimIndiaCoordinator:async()=>()=>events.push("released"),
     setPreflightPortfolio:noop,setPreflightErrors:noop,boardApi:()=>({read:async()=>board}),apiService:{
       post:async (_url,body) => {assert.deepEqual(body.screen_ids,["bottom"]);return {bottom:{status:"completed"}};},
