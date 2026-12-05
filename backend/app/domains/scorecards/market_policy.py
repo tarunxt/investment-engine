@@ -14,6 +14,10 @@ def us_technical_for_final():
     return os.getenv("CREDX_US_TECHNICAL_STAGE4", "true").strip().lower() in {"1", "true"}
 
 
+def india_technical_for_final():
+    return os.getenv("CREDX_INDIA_TECHNICAL_STAGE4", "true").strip().lower() in {"1", "true"}
+
+
 def shared_us(card):
     enabled = os.getenv("CREDX_US_SHARED_SCORECARDS", "threats,technical,pairwise,bottom,rebalance").split(",")
     return card in CARDS and card in {value.strip() for value in enabled}

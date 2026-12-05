@@ -79,7 +79,7 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
       <p className={styles.label}>{row.status} · {format(row.available_weight)}% effective score weight</p>
       <p className={styles.value}>{format(row.final)} <small>/ 100</small></p><p>{row.investor_profile ?? "Custom weights"} · {row.formula_version}</p>
       <table className="my-3 w-full text-left text-sm"><thead><tr>{["Scorecard","Raw","Used","Assigned %","Evidence %","Effective %","Points"].map(h=><th key={h} className="pr-2">{h}</th>)}</tr></thead>
-        <tbody>{Object.entries(row.score_details).map(([id,d])=><tr key={id}><th className="py-2 pr-2">{board ? cardLabel(board,id) : id}<small className="block font-normal">{d.reason}</small></th>
+        <tbody>{Object.entries(row.score_details).map(([id,d])=><tr key={id}><th className="py-2 pr-2">{board ? cardLabel(board,id) : id}<small className="block font-normal">{id === "technical" && row.technical_method === "v3" ? "20-session · " : ""}{d.reason}</small></th>
           {[d.raw,d.used,d.assigned,100*d.evidence,d.effective,d.points].map((v,i)=><td key={i}>{format(v)}</td>)}</tr>)}</tbody></table>
       {row.final!=null && <p>50 + ({Object.values(row.score_details).map(d=>format(d.points)).join(" + ")}) = {format(row.final)}</p>}
       </section>}

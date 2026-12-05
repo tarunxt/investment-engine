@@ -8967,6 +8967,7 @@ ${zerodhaExecutionMode === "direct_market"
         initialAttempt={cardReview.attempt} revisionId={cardReview.revision ?? sourceSelections[cardReview.portfolio]} previousFormula={scoreMatrixFormulaConfig} fallbackPolicy={migratedPolicy(scoreMatrixFormulaConfig)}
         onRevision={id=>setSourceSelections(previous=>({...previous,[cardReview.portfolio]:id}))}
         onPolicy={policy=>setCardPolicies(previous=>({...previous,[cardReview.portfolio]:policy}))}
+        onFinalRefresh={()=>void loadLatestIdleStageInfo().catch(()=>{})}
         onClose={()=>setCardReview(null)} />}
       {cardEvidence && <ScorecardEvidenceDialog key={cardEvidence.market+cardEvidence.card+cardEvidence.sequence}
         {...cardEvidence} client={apiService} onClose={() => setCardEvidence(null)}

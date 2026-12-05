@@ -31,10 +31,10 @@ const input="rounded-md border border-slate-300 bg-white p-2 text-sm";
 const factors:Record<CardKey,string[]>={rebalance:["cruxx","technical-short","technical-medium","technical-long","fundamentals-short","fundamentals-medium-long","action"],technical:["candles","premarket","setup"],threats:["Geopolitics/trade","Global financial conditions","Domestic economy","Domestic policy","Sector/technology","Company/governance","Physical/operational","Liquidity/positioning"],pairwise:["pairwise"]};
 const fmt=(n:number|null|undefined)=>n==null?"—":Number(n.toFixed(2)).toString();
 
-export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttempt,workflowSequence,launchMode,fallbackPolicy,previousFormula,onRevision,onPolicy,onClose}:{
+export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttempt,workflowSequence,launchMode,fallbackPolicy,previousFormula,onRevision,onPolicy,onFinalRefresh,onClose}:{
   portfolio:"zerodha"|"indmoneyUs";stage:CardKey|"source"|"actionables";revisionId?:number;initialAttempt?:number;workflowSequence?:number;fallbackPolicy:CardPolicy;previousFormula:ScoreMatrixFormulaConfig;
   launchMode?: "run" | "retry";
-  onRevision:(id:number)=>void;onPolicy:(p:CardPolicy)=>void;onClose:()=>void;
+  onRevision:(id:number)=>void;onPolicy:(p:CardPolicy)=>void;onFinalRefresh?:()=>void;onClose:()=>void;
 }) {
   const [pairMode,setPairMode]=useState<"full"|"balanced">("balanced");
   const [pairTrials,setPairTrials]=useState<Record<string,unknown>[]|null>(null);
@@ -187,11 +187,15 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     const f=await api.finalize(detail.id,detail.manifest.sequence,refs,policy);
     setFinal(f);setFinalId(f.id);onPolicy(policy);setVersion(n=>n+1);
   }
+  const twentySessionFinal = final?.rows.some(row => row.technical_method === "v3");
+  const refreshTechnical = broker === "india" && final && final.policy.weights.technical > 0 && !twentySessionFinal;
   async function refreshSavedFinal(){
     if(!detail || !final || final.revision_id!==detail.id) return;
-    const next=await api.finalize(detail.id,final.sequence,final.attempts,final.policy,true);
+    const next=refreshTechnical ? await api.refreshTechnicalFinal(final.id)
+      : await api.finalize(detail.id,final.sequence,final.attempts,final.policy,true);
     const updated=await api.read(detail.id);
     setDetail(updated);setFinal(next);setFinalId(next.id);setChosen(next.attempts);setPolicy(next.policy);
+    onFinalRefresh?.();
     window.dispatchEvent(new CustomEvent("final-actionables-refresh"));
   }
   async function previewRecoveredScores() {
@@ -307,7 +311,9 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {comparison.length>0&&<details open><summary>Formula preview · same observed inputs</summary><Grid rows={comparison}/></details>}
       <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute())}>Recalculate and save</button>
       {final?.attempts.technical && <button className={button} disabled={busy} onClick={()=>void perform(previewRecoveredScores)}>Preview recovered Technical scores</button>}
-      {final && <button className={button} disabled={busy || !detail} onClick={()=>void perform(refreshSavedFinal)}>Update final #{final.id} from saved recoveries · ₹0</button>}
+      {final && <button className={button} disabled={busy || !detail || final.revision_id !== detail.id} onClick={()=>void perform(refreshSavedFinal)}>
+        {refreshTechnical ? "Use saved 20-session Technical scores" : `Update final #${final.id} from saved recoveries · ₹0`}
+      </button>}
       {final && recoveredPreview?.from===final.id && (recoveredPreview.basket ? <details open>
         <summary>Recovered Technical preview · Output #{recoveredPreview.basket.recovered_technical_output_id}</summary>
         <Grid rows={recoveredPreview.basket.rows.map(row=>({Listing:row.listing,"Technical /100":row.scores.technical,"Final /100":row.final,
@@ -327,7 +333,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
         <p>Assessment {final.threats.assessment_output_id == null ? "unavailable" : `#${final.threats.assessment_output_id}${final.threats.assessment_revision_id == null ? "" : ` · Stage 2 #${final.threats.assessment_revision_id}`}${final.threats.assessment_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.assessment_as_of)}` : ""}`}</p>
         <p>Scoring {final.threats.scoring_output_id == null ? "unavailable" : `from output #${final.threats.scoring_output_id} · ${final.threats.scoring_freshness}${final.threats.scoring_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.scoring_as_of)}` : ""}`}. Assigned weight {fmt(final.threats.assigned_weight)}% · available weight {fmt(final.threats.available_weight)}%.</p>
       </div>}
-      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason,
+      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[c === "technical" && twentySessionFinal ? "Technical (20-session) /100" : nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason,
         ...(r.sizing_plan && {"Planned amount":formatRebalanceMoney(r.sizing_plan.gross_amount,r.sizing_plan.currency),
           "Sizing price":formatRebalanceMoney(r.sizing_plan.price,r.sizing_plan.currency),
           "Sizing price as of":r.sizing_plan.price_as_of ? formatApiTimestamp(r.sizing_plan.price_as_of) : null,

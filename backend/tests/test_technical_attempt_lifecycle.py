@@ -21,7 +21,7 @@ async def setup_revision(db, portfolio):
         db.add(storage.Workflow(id=workflow_id, user_id=USER.id, portfolio=portfolio, sequence=sequence, label="US fixture"))
         await db.flush()
     stamp = "2026-11-30T23:00:00+00:00"
-    stock = {"listing": listing, "origin": "contender", "units": 0}
+    stock = {"listing": listing, "origin": "contender", "units": 0, "settled": 0}
     revision = await storage.append(db, workflow_id, "revision", f"fixture/{market}", {
         "manifest": {"stocks": [stock], "market": market, "as_of": stamp, "owner_id": USER.id}, "digest": market,
     })
@@ -35,13 +35,14 @@ async def setup_revision(db, portfolio):
 @pytest.mark.anyio
 @pytest.mark.parametrize(("portfolio", "provided_targets", "evidence_only"), [
     ("india", [], True),
-    ("india", [TARGET], True),
+    ("india", [TARGET], False),
     ("indmoney_us", [], False),
     ("indmoney_us", [TARGET], False),
 ])
 async def test_deterministic_table_accepts_zero_targets(audit_db, monkeypatch, portfolio, provided_targets, evidence_only):
     dispatch = AsyncMock()
     monkeypatch.setattr(router.CreateRunUseCase, "execute", dispatch)
+    monkeypatch.delenv("CREDX_INDIA_TECHNICAL_STAGE4", raising=False)
     monkeypatch.setenv("CREDX_US_SHARED_SCORECARDS", "technical")
     monkeypatch.setenv("CREDX_US_TECHNICAL_STAGE4", "true")
     async with audit_db.sessions() as db:
@@ -55,9 +56,18 @@ async def test_deterministic_table_accepts_zero_targets(audit_db, monkeypatch, p
         result = await router.attempt_result(portfolio, queued["id"], db, USER)
         assert result["status"] == "completed"
         assert result["rows"][0]["score"] == 0
-        assert result["technical_counts"]["stage4_scored"] == (0 if portfolio == "india" else 1)
+        assert result["technical_counts"]["stage4_scored"] == 1
+        assert result["stage4_method"] == "v3"
         assert result["recovery"]["state"] == "completed"
         assert result["attempt_cost_inr"] == 0
+        final = await router.finalize(portfolio, revision.id, router.Finalize(
+            sequence=sequence, attempts={"technical": result["id"]},
+            weights={"technical": 100, "rebalance": 0, "threats": 0, "pairwise": 0},
+            formula_version="coverage-adjusted-v1", redistribute_unavailable=True,
+        ), db, USER)
+        row = final["rows"][0]
+        assert row["technical_method"] == "v3"
+        assert row["scores"]["technical"] == row["score_details"]["technical"]["used"] == 0
         dispatch.assert_not_awaited()
 
 
@@ -81,7 +91,7 @@ async def test_provider_failure_leaves_previous_committed_rows(audit_db, monkeyp
         monkeypatch.setattr(router.CreateRunUseCase, "execute", fail_dispatch)
         # The mocked Redis object only needs safe cleanup in this route.
         monkeypatch.setattr(router, "_get_redis", lambda: SimpleNamespace(aclose=AsyncMock()))
-        request = router.Start(request_key="dispatch-failure", sequence=sequence, targets=[TARGET], technical_mode="auto")
+        request = router.Start(request_key="dispatch-failure", sequence=sequence, targets=[TARGET], technical_mode="commentary")
         queued = await router.start("india", revision.id, "technical", request, db, USER)
         assert queued["run_id"] is None
         assert await router.start("india", revision.id, "technical", request, db, USER) == queued

@@ -1,8 +1,10 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
-from app.domains.scorecards import coverage, storage, technical_queue, technical_recovery
+from app.domains.scorecards import coverage, router, storage, technical_queue, technical_recovery
 from app.domains.scorecards.final import annotate_technical_result, available_card_weights, calculate_final, policy
 from app.domains.scorecards.final_recovery import recovered_outputs
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
@@ -72,6 +74,75 @@ def test_evidence_recovery_retains_untouched_rows_and_new_zero_grade():
     assert merged["legacy_baselines"] == {a: 40, b: 0}
     assert merged["carried_comments"] == {a: (note, 12)}
     assert original["rows"][1]["legacy_score"] is None
+
+
+@pytest.mark.anyio
+async def test_refresh_technical_final_reuses_published_scores_and_preserves_the_prior_final(audit_db, monkeypatch):
+    owner = SimpleNamespace(id=7)
+    a, b, c = "NSE:FIXTUREA", "NSE:FIXTUREB", "NSE:FIXTUREC"
+    weights = {"technical": 40, "rebalance": 60, "threats": 0, "pairwise": 0}
+    async with audit_db.sessions() as db:
+        workflow = await db.get(storage.Workflow, 7001)
+        workflow.status = "partial"
+        revision = await storage.append(db, workflow.id, "revision", "stage-2", {
+            "manifest": {"market": "india", "stocks": [
+                {"listing": key, "settled": 0, "units": 0} for key in (a, b, c)
+            ]}, "digest": "frozen-stage-2",
+        })
+
+        async def save_output(card, name, result):
+            attempt = await storage.append(db, workflow.id, "attempt", name, {
+                "card": card, "result": result,
+            }, revision_id=revision.id)
+            attempt.row.status = "partial"
+            return attempt
+
+        incumbent = await save_output("technical", "five-candle", tech_output([
+            tech_row(a, 78.5, 100 * 4 / 6, "entry"),
+            tech_row(b, None, None, "pending", pct=0),
+            tech_row(c, None, None, "missing", pct=0),
+        ]))
+        published = await save_output("technical", "better-market-evidence", tech_output([
+            tech_row(a, 78.5, None, "entry"), tech_row(b, 54.2, None, "recovered"),
+            tech_row(c, None, None, "missing", pct=0),
+        ]))
+        rebalance = await save_output("rebalance", "rebalance", {"rows": [
+            {"listing": key, "score": 60, "coverage": "Complete"} for key in (a, b, c)
+        ]})
+        monkeypatch.setenv("CREDX_INDIA_TECHNICAL_STAGE4", "false")
+        original = await router.finalize("india", revision.id, router.Finalize(
+            sequence=42, attempts={"technical": incumbent.id, "rebalance": rebalance.id},
+            weights=weights, formula_version="coverage-adjusted-v1", redistribute_unavailable=True,
+        ), db, owner)
+        receipt = storage.Stage(workflow_id=workflow.id, stage="actionables", status="partial", summary_json={
+            "frozen_final": {"schema": original["schema"], "final_id": original["id"], "workflow_sequence": 42},
+        })
+        db.add(receipt)
+        await db.commit()
+
+        monkeypatch.delenv("CREDX_INDIA_TECHNICAL_STAGE4")
+        final = await router.refresh_technical_final(original["id"], db, owner)
+        assert final["id"] != original["id"]
+        assert final["revision_id"] == revision.id
+        assert final["policy"]["weights"] == weights
+        assert final["attempts"]["rebalance"] == rebalance.id
+        technical = await storage.lookup(db, owner.id, "india", "attempt", final["attempts"]["technical"])
+        assert technical.data["technical_score_source_id"] == published.id
+        assert technical.result_json["technical_counts"]["stage4_scored"] == 2
+        original_rows = {row["listing"]: row for row in original["rows"]}
+        assert original_rows[a]["scores"]["technical"] == pytest.approx(66.66667)
+        assert original_rows[b]["scores"]["technical"] is None
+        rows = {row["listing"]: row for row in final["rows"]}
+        assert rows[a]["scores"]["technical"] == rows[a]["score_details"]["technical"]["used"] == 78.5
+        assert rows[a]["final"] == pytest.approx(67.4)
+        assert rows[b]["scores"]["technical"] == 54.2
+        assert rows[c]["scores"]["technical"] is None
+        assert receipt.summary_json["frozen_final"]["final_id"] == final["id"]
+        assert (await router.saved_final("india", original["id"], db, owner))["rows"] == original["rows"]
+        assert published.result_json["stage4_method"] == "legacy"
+        assert await router.refresh_technical_final(final["id"], db, owner) == final
+        with pytest.raises(HTTPException, match="A newer final"):
+            await router.refresh_technical_final(original["id"], db, owner)
 
 
 @pytest.mark.anyio
