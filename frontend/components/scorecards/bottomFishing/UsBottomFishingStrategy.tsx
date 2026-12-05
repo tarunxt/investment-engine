@@ -5,14 +5,21 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
+import { useScreenerLibrary } from "@/components/screeners/useScreenerLibrary";
+import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
+import { RuleTileMetrics } from "@/components/shared/RuleTileMetrics";
 import { csvHref, type CsvSummary } from "@/components/screeners/csvScreener";
 import { FrozenPortfolioCsv } from "@/components/screeners/PortfolioCsvTable";
 import { useCsvScreener } from "@/components/screeners/CsvScreenerTile";
 import { type CardResult, SCORECARD_READ_OPTIONS } from "@/lib/independentScorecards";
+import { screenerOnBoard } from "@/lib/screenerLibrary";
+import { usLibraryPath } from "@/lib/scorecardBoard";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { apiService } from "@/services/api";
 import { scorecardButton, scorecardPage, scorecardPanel, Status, Table } from "../ScorecardPresentation";
+import { useScorecardBoard } from "../useScorecardBoard";
+import { useScorecardRemoval } from "../useScorecardRemoval";
 import { BottomScoreResults } from "./BottomScoreResults";
 import { ClosingProgress } from "./ClosingProgress";
 import { StageHeader } from "./StageHeader";
@@ -30,7 +37,7 @@ const isUsable = (screen: Screen) => !(screen.review_only || screen.stale)
   && (screen.status === "completed" || screen.status === "partial" && screen.matches > 0);
 
 type Screen = {id: number; type?: "csv"; sequence?: number | null; status: string; matches: number; unknown?: number | null;
-  as_of?: string; finished_at?: string; source?: string; stale: boolean; review_only?: boolean; error?: string};
+  as_of?: string; finished_at?: string; duration_seconds?: number; source?: string; stale: boolean; review_only?: boolean; error?: string};
 type ScreenReport = ClosingStatus & {rows: {exchange: string; symbol: string; name: string; close?: number}[]};
 type Closing = {as_of: string; status: string; report: ScreenReport};
 type Portfolio = {id: number; captured_at: string; holdings_count: number};
@@ -98,14 +105,15 @@ export function UsBottomFishingBoard() {
 function Board({owner}: {owner: WorkflowOwner}) {
   const client = useMemo(() => workflowOwnedApi(apiService, owner), [owner]);
   const {value} = useSaved<Overview>(client, "", 0, pollOverview);
+  const screeners = useScreenerLibrary(owner, "us");
+  const {board, setBoard, reload} = useScorecardBoard(client, "indmoney_us");
+  const scorecards = useScorecardRemoval({client, board, market:"indmoney_us", ownerId:owner.id, setBoard, reload});
   const result = value?.latest;
-  const associations: [label: string, url: string, description: string | null][] = [
-    ["Portfolio snapshot", href("portfolio", result?.id), value?.portfolio ? `${value.portfolio.holdings_count} holdings` : "View saved snapshot"],
-    ["Bottom Fishing Screener", href("screen"), value?.closing ? null
-      : value?.screen ? `${value.screen.matches} matches${value.screen.review_only || value.screen.stale ? " · Review only" : ""}` : "Run the US screener"],
-    ["Bottom Fishing Scorecard", href("score", result?.id), result ? `${result.assessment.scored} scored · ${result.input_count} inputs` : "Score the selected screen"],
-    ["Paper Basket", href("paper", result?.id), result?.paper_state ? `${result.paper_state.entries} paper entries` : "View paper decisions"],
-  ];
+  const screen = value?.screen;
+  const screenAssigned = !screeners.library || screenerOnBoard(screeners.library, "us", "bfs", "bottom");
+  const scorecardAssigned = board?.enabled?.includes("bottom");
+  const cardClass = "rounded-xl border border-indigo-100 bg-white p-3 hover:border-indigo-300";
+  const assessment = result?.assessment;
   return <section id="us-bottom-fishing" aria-label={title} className="mt-6 scroll-mt-16 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="text-lg font-semibold">{title}</h2><p className="text-sm text-slate-600">INDmoney US · {paperMode}</p></div>
@@ -114,12 +122,39 @@ function Board({owner}: {owner: WorkflowOwner}) {
         <Link href={href("screen")} className={scorecardButton}>Open strategy</Link>
       </div>
     </header>
+    {(screeners.removeError || scorecards.removeError) && <ErrorText error={screeners.removeError || scorecards.removeError}/>}
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {associations.map(([label, url, description]) => <Link key={label} href={url} className="rounded-xl border border-indigo-100 bg-white p-3 hover:border-indigo-300">
-        <h3 className="text-sm font-semibold">{label}</h3>
-        {description ? <p className="mt-1 text-xs text-slate-600">{description}</p>
-          : value?.closing && <ClosingProgress report={value.closing.report} compact/>}
-      </Link>)}
+      <Link href={href("portfolio", result?.id)} className={cardClass}>
+        <h3 className="text-sm font-semibold">Portfolio snapshot</h3>
+        <p className="mt-1 text-xs text-slate-600">{value?.portfolio ? `${value.portfolio.holdings_count} holdings` : "View saved snapshot"}</p>
+      </Link>
+      {screenAssigned && <WorkflowDetailTile title="Bottom Fishing Screener" className={cardClass}
+        openStage={{href:href("screen")}} actions={[{label:"History",href:href("history")}]}
+        remove={screeners.library ? {onSelect:()=>void screeners.remove("bottom","bfs"),disabled:screeners.removing || active(screen?.status)} : undefined}
+        summary={<RuleTileMetrics kind="screener" at={screen?.finished_at ?? value?.closing?.report.edition?.published_at}
+          llms={screen || value?.closing?.report.edition?.ready ? "0" : null}
+          stocks={screen && !screen.review_only && !screen.stale ? screen.matches
+            : value?.closing?.report.edition?.ready ? value.closing.report.rows.length : undefined}
+          seconds={screen?.duration_seconds}/>}
+        details={<>
+          {value?.closing && <ClosingProgress report={value.closing.report} compact/>}
+          {screen?.error && <p className="mt-1 text-xs text-rose-800">{screen.error}</p>}
+          {screen && (screen.review_only || screen.stale) && <p className="mt-1 text-xs">Review only</p>}
+        </>}/>}
+      {scorecardAssigned !== false ? <WorkflowDetailTile title="Bottom Fishing Scorecard" className={cardClass}
+        openStage={{href:href("score", result?.id)}} actions={[{label:"History",href:href("history")}]}
+        remove={scorecardAssigned ? {onSelect:()=>void scorecards.remove("bottom"),disabled:scorecards.removing || active(result?.status)} : undefined}
+        summary={<RuleTileMetrics kind="scorecard" at={result?.finished_at} llms={result ? "0" : null}
+          stocks={assessment?.scored} quality={assessment ? `${assessment.scored} scored · ${assessment.no_setup} no setup · ${assessment.missing} unassessed` : null}
+          startedAt={result?.requested_at} finishedAt={result?.finished_at}/>}
+        details={<>
+          <p className="mt-1 text-xs text-slate-600">{result ? `${result.input_count} inputs` : "Score the selected screen"}</p>
+          {result?.error && <p className="mt-1 text-xs text-rose-800">{result.error}</p>}
+        </>}/> : <Link href={usLibraryPath} className={cardClass}>Add Scorecard</Link>}
+      <Link href={href("paper", result?.id)} className={cardClass}>
+        <h3 className="text-sm font-semibold">Paper Basket</h3>
+        <p className="mt-1 text-xs text-slate-600">{result?.paper_state ? `${result.paper_state.entries} paper entries` : "View paper decisions"}</p>
+      </Link>
     </div>
     <ScreenerLane market="us" strategy="bfs"/>
   </section>;

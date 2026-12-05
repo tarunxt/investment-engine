@@ -96,7 +96,10 @@ try {
   const root = "http://127.0.0.1:" + server.address().port;
   await page.goto(root);
   await page.getByRole("heading", {name:"Bottom Fishing Strategy",exact:true}).waitFor();
-  await page.getByText("1 scored · 2 inputs").waitFor();
+  const scorecard = page.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Scorecard",exact:true})});
+  await scorecard.getByText("Stocks Scored",{exact:true}).waitFor();
+  await scorecard.getByRole("button",{name:"Expand Bottom Fishing Scorecard details"}).click();
+  await scorecard.getByText("2 inputs",{exact:true}).waitFor();
   await page.getByRole("link", {name:"Open strategy"}).click();
   await page.getByRole("button", {name:"Run US screener"}).click();
   assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("lastBfsPost"))), {url:"/screens",body:{}});

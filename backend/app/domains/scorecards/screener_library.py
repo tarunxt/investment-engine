@@ -71,7 +71,7 @@ class AddUsScreener(BaseModel):
 
     @model_validator(mode="after")
     def available_for_strategy(self):
-        if self.strategy != "og" and self.existing != CSV_SCREENER:
+        if self.strategy != "og" and self.existing not in (CSV_SCREENER, "bottom", BULK_SCREENER):
             raise ValueError("This screener is unavailable in the selected US strategy.")
         return self
 
@@ -80,6 +80,14 @@ class RemoveCsv(BaseModel):
     model_config = ConfigDict(extra="forbid")
     strategy: Strategy
     version: int = Field(ge=0)
+
+
+class RemoveScreener(RemoveCsv):
+    id: ScreenerId
+
+
+def us_standalone(strategy, key):
+    return key == BULK_SCREENER or (strategy == "bfs" and key == "bottom")
 
 
 def csv_defaults(data):
@@ -111,7 +119,8 @@ def present_us(version, data):
         dict(id=BULK_SCREENER, name=BULK_NAME, summary="Screen eligible US equities using approved bulk closing evidence."),
         dict(**CSV_CARD, summary="Import US equity tickers and their parameters from Finviz, TradingView or another CSV export."),
     ]
-    return dict(version=version, assigned=data["assigned"], screeners=screeners, fields=[])
+    return dict(version=version, assigned=data["assigned"], screeners=screeners, fields=[],
+                **({"hidden_tiles": data["hidden_tiles"]} if "hidden_tiles" in data else {}))
 
 
 @us_router.get("")
@@ -125,10 +134,15 @@ async def add_us(body: AddUsScreener, db=Depends(get_async_db), user=Depends(get
     version, data = await read_us_library(db, user.id)
     if version != body.version:
         raise HTTPException(409, "Your screener library changed. Reload it and try again.")
-    if body.existing in data["assigned"][body.strategy]:
+    hidden = data.get("hidden_tiles", {}).get(body.strategy, [])
+    assigned = data["assigned"][body.strategy]
+    if body.existing in hidden:
+        hidden.remove(body.existing)
+    elif body.existing in assigned or (body.strategy == "bfs" and us_standalone(body.strategy, body.existing)):
         return present_us(version, data)
-    data["assigned"][body.strategy].append(body.existing)
-    readd_csv(data, body.strategy, body.existing)
+    else:
+        assigned.append(body.existing)
+        readd_csv(data, body.strategy, body.existing)
     record = store.append(db, user.id, US_ACTION, data)
     await db.flush()
     result = present_us(record.id, data)
@@ -188,15 +202,24 @@ async def add(body: AddScreener, db=Depends(get_async_db), user=Depends(get_curr
     return result
 
 
-async def remove_csv(db, user, body, *, us=False):
+async def remove_assignment(db, user, body, key, *, us=False):
     await store.lock(db, user.id)
     version, data = await (read_us_library if us else read_library)(db, user.id)
     if body.version != version:
         raise HTTPException(409, "Your screener library changed. Reload it and try again.")
+    result = present_us(version, data) if us else present(version, data, user)
+    if not any(card["id"] == key for card in result["screeners"]):
+        raise HTTPException(404, "This screener is unavailable.")
     ids = data["assigned"][body.strategy]
-    if CSV_SCREENER in ids:
-        ids.remove(CSV_SCREENER)
-        data.setdefault("csv_removed", []).append(body.strategy)
+    standalone = us and us_standalone(body.strategy, key)
+    hidden = data.setdefault("hidden_tiles", {}).setdefault(body.strategy, []) if standalone else []
+    if key in ids or (standalone and key not in hidden):
+        if key in ids:
+            ids.remove(key)
+        if standalone and key not in hidden:
+            hidden.append(key)
+        if key == CSV_SCREENER:
+            data.setdefault("csv_removed", []).append(body.strategy)
         record = store.append(db, user.id, US_ACTION if us else ACTION, data)
         await db.flush()
         version = record.id
@@ -206,9 +229,19 @@ async def remove_csv(db, user, body, *, us=False):
 
 @router.post("/assignment/remove-csv")
 async def remove_india_csv(body: RemoveCsv, db=Depends(get_async_db), user=Depends(get_current_user)):
-    return await remove_csv(db, user, body)
+    return await remove_assignment(db, user, body, CSV_SCREENER)
 
 
 @us_router.post("/assignment/remove-csv")
 async def remove_us_csv(body: RemoveCsv, db=Depends(get_async_db), user=Depends(get_current_user)):
-    return await remove_csv(db, user, body, us=True)
+    return await remove_assignment(db, user, body, CSV_SCREENER, us=True)
+
+
+@router.post("/assignment/remove")
+async def remove_india(body: RemoveScreener, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await remove_assignment(db, user, body, body.id)
+
+
+@us_router.post("/assignment/remove")
+async def remove_us(body: RemoveScreener, db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await remove_assignment(db, user, body, body.id, us=True)

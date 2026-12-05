@@ -88,7 +88,7 @@ try {
    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
    assert.match(await toggle.evaluate(el=>el.nextElementSibling.getAttribute('aria-label')),/ actions$/);
    await toggle.press('Enter');
-   const minimise=board.getByRole('button',{name:name.replace('Expand','Minimise'),exact:true});
+   const minimise=board.getByRole('button',{name:name.replace('Expand','Collapse'),exact:true});
    assert.equal(await minimise.getAttribute('aria-expanded'),'true');
    assert.notEqual(await region.innerText(),summary);
    assert.equal(await expandTiles.count(),7);
@@ -107,10 +107,18 @@ try {
  await page.getByRole('button',{name:'Run',exact:true}).waitFor();
  assert.deepEqual(await page.evaluate(()=>window.actions),['connect','connect']);
  assert.equal(await board.locator(':scope > section').count(),4);
- assert.equal(await board.getByRole('button',{name:/ actions$/}).count(),8);
+ assert.equal(await board.getByRole('button',{name:/ actions$/}).count(),9);
  assert.equal(await page.getByRole('menuitem').count(),0);
  for (const tile of await board.locator('article').all()) {
    const title = tile.getByRole('heading',{level:4}).getByRole('button');
+   if (!await title.count()) {
+     const link = tile.getByRole('heading',{level:4}).getByRole('link');
+     const destination = await link.getAttribute('href');
+     await tile.getByRole('button',{name:/ actions$/}).click();
+     assert.equal(await page.getByRole('menuitem',{name:'Open stage',exact:true}).getAttribute('href'),destination);
+     await page.keyboard.press('Escape');
+     continue;
+   }
    await title.press('Enter');
    const destination = await page.evaluate(()=>window.actions.at(-1));
    assert.match(destination,/^open:/);

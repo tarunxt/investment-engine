@@ -4,7 +4,8 @@ import type { apiService } from "@/services/api";
 
 export type CsvScope = { market: "india" | "us"; strategy: Strategy };
 export type CsvClient = Pick<typeof apiService, "get" | "post">;
-export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: string; source: string; records: number };
+export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: string; source: string; records: number;
+  valid?: number; parameters?: number; data_as_of?: string; duration_seconds?: number };
 export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "records"> & { portfolio_upload_id?: number };
 export type PortfolioCsvDataset = {
   columns: string[]; name_column: number | null; warnings: string[];
@@ -20,7 +21,7 @@ export type RunParameterCsv = Omit<PortfolioCsvDataset, "rows"> & {
 export type CsvSummary = {
   id: number; upload_id: number; filename: string; uploaded_at: string; run_at?: string; source: string;
   data_as_of: string | null; records: number; valid: number; duplicate: number; unmatched: number; parameters: number;
-  portfolio_upload_id?: number;
+  portfolio_upload_id?: number; duration_seconds?: number;
 };
 export type CsvState = {
   version: number; active: CsvSummary | null; output: CsvSummary | null; fields: string[];

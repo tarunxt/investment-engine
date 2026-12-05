@@ -2,12 +2,12 @@
 
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useId, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
 import type { RankedListing } from "@/lib/workflowScorecardRanking";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
 import { WorkflowBasketButton } from "./WorkflowBasketButton";
 import { WorkflowTileGroup } from "./WorkflowTileGroup";
-import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction } from "./WorkflowTileMenu";
+import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction, type TileRemoval } from "./WorkflowTileMenu";
+import { compactAiTileRows } from "./aiTileMetrics";
 import { StageErrorDetails } from "./StageErrorDetails";
 import { StageStatusIcon, stageTileBorder, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
 
@@ -84,13 +84,16 @@ export function WorkflowStageLedgerViews({ market, view, onChange, portfolioOnly
 const control = "inline-flex min-h-9 items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2";
 
 /** Presentation adapter: the workflow continues to own every value and callback. */
-export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, renderScorecards }: {
+export function WorkflowStageLedger({ workflowSequence, children, enabled, view = "ledger", historyHref, onStockFlowClick, onManageSource, onManageCard, onOpenStage, market, active = false, basketReady = false, board = false, scorecardBoard, renderScorecards, swingAssigned, swingRemoval, scorecardRemoval }: {
   workflowSequence?: number | null;
   children: ReactElement<Stage>[];
   enabled: boolean;
   basketReady?: boolean;
   board?: boolean;
   scorecardBoard?: Board | null;
+  swingAssigned?: boolean;
+  swingRemoval?: TileRemoval;
+  scorecardRemoval?: (id: CardKey) => TileRemoval;
   renderScorecards?: (tiles: ReactNode) => ReactNode;
   active?: boolean;
   view?: WorkflowLedgerView;
@@ -113,6 +116,12 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
       ? { ...item, info: { state: item.info.state } } : item;
   });
   if (!board) stages.sort((a, b) => STAGE_METADATA[a.stage].step.localeCompare(STAGE_METADATA[b.stage].step));
+  if (board && view !== "ledger") {
+    for (let index = stages.length - 1; index >= 0; index--) {
+      const key = stages[index].stage;
+      if (key === "swing" && swingAssigned === false || isCard(key) && scorecardBoard && !scorecardBoard.enabled.includes(key)) stages.splice(index, 1);
+    }
+  }
   const selected = stages.find(item => item.stage === selectedStage) ?? stages[0];
   const openDuration = (item: Stage) => {
     setDurationStage(item);
@@ -138,18 +147,13 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     if (!item.selectable && item.onClick) return { onSelect: item.onClick };
   };
   const final = stages.find(item => item.stage === "actionables")?.info.finalSummary;
-  const tileHeader = (key: string, title: string, actions: TileAction[], info: Stage["info"], openStage: StageDestination | undefined) => {
+  const tileHeader = (key: string, title: string, actions: TileAction[], info: Stage["info"], openStage: StageDestination | undefined, remove?: TileRemoval) => {
     const expanded = Boolean(expandedTiles[key]);
-    const toggleLabel = `${expanded ? "Minimise" : "Expand"} ${title} details`;
-    const Icon = expanded ? Minimize2 : Maximize2;
-    return <WorkflowTileHeader tileId={key} title={title} status={<StageStatusIcon info={info} card={key} final={final} />} openStage={openStage} actions={actions}>
-        {market && <button type="button" aria-label={toggleLabel} title={toggleLabel}
-          aria-expanded={expanded} aria-controls={`${detailId}-${key}`}
-          onClick={() => setExpandedTiles(previous => ({ ...previous, [key]: !previous[key] }))}
-          className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-indigo-600">
-          <Icon aria-hidden="true" className="size-4" />
-        </button>}
-    </WorkflowTileHeader>;
+    return <WorkflowTileHeader tileId={key} title={title} status={<StageStatusIcon info={info} card={key} final={final} />}
+      openStage={openStage} actions={actions} remove={remove} disclosure={market ? {
+        expanded, controls: `${detailId}-${key}`,
+        onToggle: () => setExpandedTiles(previous => ({ ...previous, [key]: !previous[key] })),
+      } : undefined}/>;
   };
   if (board && view === "ledger") {
     const rebalance = stages.find(item => item.stage === "rebalance")?.info;
@@ -165,14 +169,16 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     return <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Rebalance workflow">
       {lanes.map((lane, index) => {
         const tiles = lane.keys.map(key => {
+          if (key === "swing" && swingAssigned === false) return null;
           if (isCard(key) && (market === "zerodha" ? scorecardBoard !== undefined && !scorecardBoard?.enabled.includes(key)
             : scorecardBoard && !scorecardBoard.enabled.includes(key))) return null;
           const item = stages.find(stage => stage.stage === key);
           if (!item) return null;
           const rows = kiteBoardRows(item, market === "zerodha" ? rebalance : item.info);
           const compact = Boolean(market) && !expandedTiles[key];
-          const visibleRows = compact ? rows.filter(row => compactFields.has(row.label) ||
-            item.stage === "technical" && /^(Stock close ·|Upstox history quota)/.test(row.label)) : rows;
+          const ai = key === "swing" || isCard(key);
+          const visibleRows = !compact ? rows : ai ? compactAiTileRows(rows, item.info, isCard(key))
+            : rows.filter(row => compactFields.has(row.label));
           let title = getStageTileLabel(item.stage);
           if (market === "zerodha") {
             if (item.stage === "sync") title = "Sync Kite Portfolio";
@@ -186,13 +192,14 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           const label = evidenceLabel(item);
           const upcoming = active && (item.info.state === "idle" || item.info.state === "queued");
           const actions = evidenceActions(item);
+          const remove = key === "swing" ? swingRemoval : isCard(key) ? scorecardRemoval?.(key) : undefined;
           if (item.onSyncNowClick) actions.push({ label: "Sync Now", onSelect: item.onSyncNowClick });
           return <div key={key} className="mb-3">
             <article className={`rounded-lg p-3 ${stageTileBorder(item.info, "border border-slate-200")} ${getStageLedgerTone(item.info)}`}>
-              {tileHeader(key, title, actions, item.info, stageDestination(item))}
+              {tileHeader(key, title, actions, item.info, stageDestination(item), remove)}
               <div id={`${detailId}-${key}`}>
                 {item.stage === "actionables" && item.info.partialNotice && <p className="mt-2 text-xs">{item.info.partialNotice}</p>}
-                {!upcoming && <>{label && <p className="text-xs">{label}</p>}
+                {!upcoming && <>{label && (!ai || !compact) && <p className="text-xs">{label}</p>}
                   <dl className="mt-2 text-xs">{visibleRows.map(row => <div key={row.label} className="flex justify-between gap-2">
                     <dt>{row.label}</dt><dd>{["LLMs Used", "Model batches"].includes(row.label) && market ? <button type="button"
                       data-auto-rebalance-llm-metric="true" data-workflow-stage={item.stage}
@@ -222,7 +229,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
         });
         return <section key={lane.title} className="flex min-w-0 flex-col items-stretch rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="mb-3 font-semibold">{index + 1} · {lane.title === "Scorecards" && market ? <Link className="text-indigo-800 underline-offset-4 hover:underline" href={scorecardHref(market)}>Scorecards</Link> : lane.title}</h3>
-          {lane.title === "Screeners" && market ? <WorkflowTileGroup title="AI based Screeners" ids={swing ? ["swing"] : []}>{tiles}</WorkflowTileGroup>
+          {lane.title === "Screeners" && market ? <WorkflowTileGroup title="AI based Screeners" ids={swing && swingAssigned !== false ? ["swing"] : []}>{tiles}</WorkflowTileGroup>
             : lane.title === "Scorecards" && renderScorecards ? renderScorecards(tiles) : tiles}
           {lane.title === "Screeners" && swing && <>
             {market && <ScreenerLane strategy="og" groupLabel="Rule based Screeners" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}

@@ -1,18 +1,20 @@
 "use client";
 import {ActionablesResult} from "./bottomFishing/ActionablesResult";
+import Link from "next/link";
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
 import {ScreenMetrics} from "@/components/screeners/ScreenMetrics";
 import {ClosingProgress} from "./bottomFishing/ClosingProgress";
-import {runBfsScreener} from "@/components/screeners/runBfsScreeners";
+import {runBfsScreener, type BfsScreenerResult} from "@/components/screeners/runBfsScreeners";
 import {TileRunSelection} from "@/components/shared/TileRunSelection";
-import {useRef,useState,useSyncExternalStore} from "react";
-import {Maximize2,Minimize2,Play} from "lucide-react";
+import {useId,useRef,useState,useSyncExternalStore} from "react";
+import {Play} from "lucide-react";
 import {WorkflowTileHeader,type TileAction} from "@/components/shared/WorkflowTileMenu";
 import {WorkflowBasketButton} from "@/components/shared/WorkflowBasketButton";
 import {SavedOutputDialog} from "@/components/shared/SavedOutputDialog";
 import {StageStatusIcon,getStageLedgerTone,stageTileBorder,type StageInfo} from "@/components/shared/WorkflowStageTile";
 import {StageErrorDetails} from "@/components/shared/StageErrorDetails";
+import {RuleTileMetrics} from "@/components/shared/RuleTileMetrics";
 import {tileError} from "./bottomFishing/tileError";
 import {Button} from "@/components/ui/button";
 import {useAuth} from "@/hooks/useAuth";
@@ -25,6 +27,10 @@ import {CloudResults,StageOutput,StockFlow} from "./bottomFishing/StageOutput";
 import {Basket} from "./bottomFishing/Basket";
 import {StrategyRiskHorizon} from "./StrategyRiskHorizon";
 import {formatCompactStageTime} from "@/lib/datetime";
+import {libraryPath} from "@/lib/scorecardBoard";
+import {useScorecardBoard} from "./useScorecardBoard";
+import {useScorecardRemoval} from "./useScorecardRemoval";
+import {scorecardButton} from "./ScorecardPresentation";
 
 type Section = "Live results"|"Inputs"|"Weights"|"Saved output"|"Stock Flow";
 type Selection = {stage:Stage;section:Section};
@@ -49,29 +55,33 @@ export function BottomFishingBoard(){
 function Board({owner}:{owner:WorkflowOwner}){
   const model=useBottomFishing(owner);
   const {data,active,sending}=model;
-  const {library,error:libraryError}=useScreenerLibrary(owner);
+  const {library,error:libraryError,remove:removeScreener,removing:removingScreener,removeError:screenerRemoveError}=useScreenerLibrary(owner);
+  const {board:scorecardBoard, issue:scorecardIssue, setBoard, reload}=useScorecardBoard(model.client);
+  const scorecards=useScorecardRemoval({client:model.client,board:scorecardBoard,market:"india",ownerId:owner.id,setBoard,reload});
   const [excluded,setExcluded]=useState<string[]>([]);
-  const [extraStatus,setExtraStatus]=useState<Record<string,string>>({});
+  const [extraStatus,setExtraStatus]=useState<Record<string,BfsScreenerResult>>({});
   const [starting,setStarting]=useState(false);
   const [startError,setStartError]=useState("");
   const submitting=useRef(false);
   const checked=(id:string)=>!excluded.includes(id);
-  const native=stages.filter(checked);
+  const screenerEnabled=library?.assigned.bfs.includes("bottom");
+  const scorecardEnabled=scorecardBoard?.enabled.includes("bottom");
+  const native=stages.filter(stage=>checked(stage) && (stage==="screen" ? screenerEnabled : stage==="score" ? scorecardEnabled : true));
   const extras=(library?.assigned.bfs ?? []).filter(id=>id!=="bottom" && id!==bulkScreenerId && id!==csvScreenerId && checked("screen/"+id));
   const busy=active||sending||starting;
   async function runSelected(){
-    if (busy || submitting.current || !library || (!native.length && !extras.length)) return;
+    if (busy || submitting.current || !library || !scorecardBoard || (!native.length && !extras.length)) return;
     submitting.current=true;
     setStarting(true);
     setStartError("");
     try {
       const results=await Promise.allSettled(extras.map(async id=>{
-        setExtraStatus(old=>({...old,[id]:"running"}));
+        setExtraStatus(old=>({...old,[id]:{status:"running"}}));
         try {
           const status=await runBfsScreener(model.client,owner.id,id);
           setExtraStatus(old=>({...old,[id]:status}));
         } catch (error) {
-          setExtraStatus(old=>({...old,[id]:"failed"}));
+          setExtraStatus(old=>({...old,[id]:{status:"failed",error:String(error)}}));
           throw error;
         }
       }));
@@ -87,6 +97,7 @@ function Board({owner}:{owner:WorkflowOwner}){
   const lastRunId=manual?.id ?? output.request_id;
   const lastRunAt=manual?.started_at ?? manual?.finished_at ?? (manual ? undefined : output.finished_at);
   const [expanded,setExpanded]=useState<Partial<Record<Stage,boolean>>>({});
+  const detailId=useId();
   const [selection,setSelection]=useState<Selection|null>(null);
   const [basket,setBasket]=useState(false);
   const sameReview = !manual || manual.id === output.request_id;
@@ -101,7 +112,7 @@ function Board({owner}:{owner:WorkflowOwner}){
   const metrics=[
     ["Kite holdings",kite?.holdings_count],["Query matches",screen?.state.original_results?.rows.length],
     ["Scored listings",scoreRows ? scored : undefined],["Sized entries",state.rows?.filter(r=>r.qty).length]
-  ];
+  ] as const;
   const currentStage=manual?.stage?stages.indexOf(manual.stage):-1;
   const sectionRoute=selection?route+"/"+selection.stage+(viewNames[selection.section]?"?view="+viewNames[selection.section]:""):"";
   return <TileRunSelection.Provider value={{checked,disabled:busy,toggle:id=>setExcluded(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}}><section aria-label="Bottom fishing strategy" className="mt-6 min-w-0 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
@@ -114,12 +125,14 @@ function Board({owner}:{owner:WorkflowOwner}){
         {manual&&<p role="status" className="mt-2 text-sm">{manual.status==="queued"?"Queued for immediate analysis using the latest completed NSE candle.":manual.status==="running"?"Running · "+(manual.stage?titles[manual.stage]:"Market data"):"Latest manual run · "+manual.status}{active&&data?.review?" · Showing the previous saved output.":""}</p>}
       </div>
       <StrategyRiskHorizon market="india" strategy="Bottom Fishing" />
-      <Button type="button" aria-label="Run Bottom fishing" disabled={!data||!library||busy||(!native.length&&!extras.length)} onClick={()=>void runSelected()}
+      <Button type="button" aria-label="Run Bottom fishing" disabled={!data||!library||!scorecardBoard||busy||(!native.length&&!extras.length)} onClick={()=>void runSelected()}
         className="h-11 justify-center gap-3 rounded-full bg-slate-950 px-7 text-xs font-extrabold uppercase tracking-[0.18em] text-white shadow-lg shadow-slate-950/15 hover:bg-slate-900 disabled:opacity-50">
         <Play className="size-4"/>{starting||sending?"Submitting…":active?(manual?.status==="running"?"Running":"Queued"):"Run"}
       </Button>
     </div>
-    {(startError||libraryError||model.error||manual?.error||(!active&&state.error))&&<p role="alert" className="text-sm text-red-700">{startError||libraryError||model.error||manual?.error||state.error}</p>}
+    {(startError||libraryError||screenerRemoveError||scorecards.removeError||model.error||manual?.error||(!active&&state.error))&&
+      <p role="alert" className="text-sm text-red-700">{startError||libraryError||screenerRemoveError||scorecards.removeError||model.error||manual?.error||state.error}</p>}
+    {scorecardIssue && <p role="alert" className="text-sm text-red-700">{scorecardIssue} <button className="underline" onClick={reload}>Retry</button></p>}
     <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{stages.map((stage,i)=>{
       const liveStatus=stage==="screen" ? screen?.state.screen_status ?? screen?.state.status : score?.state.score_status;
       const isCloudStage=stage==="screen" || (stage==="score" && (score?.state.score_status || score?.mode==="Cloud screen"));
@@ -135,23 +148,31 @@ function Board({owner}:{owner:WorkflowOwner}){
       const tileInfo = errorRow ? {...info, error:[errorRow.value, errorRow.detail].filter(Boolean).join("\n")} : info;
       const title=titles[stage];
       const stageHref=route+"/"+stage;
-      const Icon=expanded[stage]?Minimize2:Maximize2;
+      const ruleTile=stage==="screen" || stage==="score";
+      const assigned=stage==="screen" ? screenerEnabled : stage==="score" ? scorecardEnabled : true;
+      const showTile=assigned!==false;
+      const open=Boolean(expanded[stage]);
+      const controls=detailId+"-"+stage;
+      const remove=stage==="screen" && assigned ? {onSelect:()=>void removeScreener("bottom","bfs"),disabled:busy||removingScreener}
+        : stage==="score" && assigned ? {onSelect:()=>void scorecards.remove("bottom"),disabled:busy||scorecards.removing} : undefined;
       const dialogAction=(section:Section):TileAction=>({label:section,onSelect:()=>setSelection({stage,section})});
       const actions:TileAction[]=[dialogAction("Inputs"),...(stage==="score"?[dialogAction("Weights")]:[]),dialogAction(stage==="screen"?"Live results":"Saved output"),dialogAction("Stock Flow"),
         {label:"History",href:stageHref+"?view=history"},...(stage==="score"?[{label:"Scorecard history",href:route+"/score?view=scorecard-history"}]:[])];
       return <section key={stage} className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-3">
         <h3 className="mb-3 font-semibold">{i+1} · {headings[i]}</h3>
-        <article className={`rounded-lg p-3 ${stageTileBorder(tileInfo,"border border-slate-200")} ${getStageLedgerTone(tileInfo)}`}>
-          <WorkflowTileHeader tileId={stage} title={title} status={<StageStatusIcon info={tileInfo}/>} openStage={{href:stageHref}} actions={actions}>
-            <button type="button" aria-label={`Toggle ${title} details`} aria-expanded={!!expanded[stage]}
-              onClick={()=>setExpanded(v=>({...v,[stage]:!v[stage]}))} className="-my-1 inline-flex size-9 items-center justify-center rounded-lg text-slate-700 hover:bg-white/80"><Icon className="size-4"/></button>
-          </WorkflowTileHeader>
+        {showTile && <article className={`rounded-lg p-3 ${stageTileBorder(tileInfo,"border border-slate-200")} ${getStageLedgerTone(tileInfo)}`}>
+          <WorkflowTileHeader tileId={stage} title={title} status={<StageStatusIcon info={tileInfo}/>} openStage={{href:stageHref}} actions={actions} remove={remove}
+            disclosure={{expanded:open,controls,onToggle:()=>setExpanded(v=>({...v,[stage]:!v[stage]}))}}/>
+          {ruleTile && <RuleTileMetrics kind={stage==="screen"?"screener":"scorecard"}
+            at={data ? stageLastRun(data,stage) : undefined} llms={dates[i] ? "0" : null}
+            stocks={dates[i] ? metrics[i][1] : undefined}
+            quality={stage==="score" && scoreRows ? `${scored} scored · ${noSetup} no setup · ${scoreRows.length-scored-noSetup} unassessed` : null}
+            seconds={source.duration_seconds}/>}
+          <div id={controls}>
+          {(!ruleTile || open) && <>
           <dl className="mt-2 text-xs">{stage==="screen" ? <ScreenMetrics marketAt={dates[i]} runAt={data ? stageLastRun(data,stage) : undefined} count={dates[i]?screen?.state.original_results?.rows.length:undefined}/> : <><div className="flex justify-between gap-2"><dt>{stage==="sync"?"Kite sync (IST)":"Market data (IST)"}</dt><dd>{date(dates[i])}</dd></div>
             <div className="flex justify-between gap-2"><dt>Last run (IST)</dt><dd>{date(data ? stageLastRun(data,stage) : undefined)}</dd></div>
             <div className="flex justify-between gap-2"><dt>{metrics[i][0]}</dt><dd>{dates[i]?metrics[i][1]??"—":"—"}</dd></div></>}
-            {stage==="score" && <div className="flex justify-between gap-2"><dt>Score Quality</dt><dd>{scoreRows
-              ? `${scored} scored · ${noSetup} no setup · ${scoreRows.length-scored-noSetup} unassessed`
-              : "Awaiting saved scores"}</dd></div>}
             {errorRow && <div className="mt-1 flex items-baseline justify-between gap-2 text-slate-700">
               <dt className="font-semibold">{errorRow.label}</dt>
               <dd className="flex min-w-0 items-center gap-1 text-right"><span className="line-clamp-2 break-words">{errorRow.value}</span> <StageErrorDetails stageLabel={title}
@@ -160,9 +181,12 @@ function Board({owner}:{owner:WorkflowOwner}){
           </dl>
           {stage==="screen" && screen?.state.original_results && <ClosingProgress report={screen.state.original_results} compact/>}
           {stage==="actionables" && !active && manual?.status!=="failed" && <ActionablesResult state={state}/>}
-          {expanded[stage]&&<p className="mt-2 text-xs">{details[i]}</p>}
-        </article>
+          {open&&<p className="mt-2 text-xs">{details[i]}</p>}
+          </>}
+          </div>
+        </article>}
         {stage==="screen" && <ScreenerLane strategy="bfs" extraStatus={extraStatus}/>}
+        {stage==="score" && !showTile && <Link className={scorecardButton+" self-start"} href={libraryPath}>Add Scorecard</Link>}
         {stage==="actionables" && <WorkflowBasketButton ready={!!state.at&&!active&&state.status!=="failed"} onClick={()=>setBasket(true)}>View Final Basket</WorkflowBasketButton>}
       </section>;
     })}</div>

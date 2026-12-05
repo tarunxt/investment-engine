@@ -6,6 +6,7 @@ import binascii
 import json
 from collections import Counter
 from datetime import datetime, timezone
+from time import perf_counter
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -210,6 +211,7 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None):
     """Pin the latest portfolio file in the caller's Stage 2 transaction."""
     from .gpt_csv_output import archived_file, latest_upload
 
+    started = perf_counter()
     if not await assigned(db, owner, market, strategy):
         return None
     source = await latest_upload(db, owner, market)
@@ -239,7 +241,8 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None):
         _, saved = await state(db, owner, market, strategy)
     if saved["active"] == active and saved["output"] and saved["output"]["id"] == active["id"]:
         return saved["output"]
-    receipt = {**active, "run_at": datetime.now(timezone.utc).isoformat()}
+    receipt = {**active, "run_at": datetime.now(timezone.utc).isoformat(),
+               "duration_seconds": source.get("duration_seconds", round(perf_counter() - started))}
     await save_state(db, owner, market, strategy, active, receipt, commit=False)
     return receipt
 
@@ -333,6 +336,7 @@ async def reuse(portfolio: Portfolio, strategy: Strategy, body: Reuse, db=Depend
 
 @router.post("/{strategy}/run")
 async def run(portfolio: Portfolio, strategy: Strategy, body: Change, db=Depends(get_async_db), user=Depends(get_current_user)):
+    started = perf_counter()
     market, owner = market_for(portfolio), user.id
     await store.lock(db, owner)
     saved = await check_change(db, owner, market, strategy, body.version)
@@ -343,7 +347,8 @@ async def run(portfolio: Portfolio, strategy: Strategy, body: Change, db=Depends
     active = saved["active"]
     if not active or not active["valid"]:
         raise HTTPException(422, "Upload a CSV with at least one verified stock before running the screener.")
-    output = {**active, "run_at": datetime.now(timezone.utc).isoformat()}
+    output = {**active, "run_at": datetime.now(timezone.utc).isoformat(),
+              "duration_seconds": round(perf_counter() - started)}
     return await save_state(db, owner, market, strategy, active, output)
 
 

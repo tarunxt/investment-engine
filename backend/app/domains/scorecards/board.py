@@ -359,13 +359,16 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
             stage.summary_json["recovered_from"].as_integer(), stage.summary_json["revision_id"].as_integer())
             .join(Workflow).where(stage.id.in_(ids)))
         for key, i, seq, status, started, updated_at, error, saved, expected_count, counts, recovery_parent, revision_id in rows:
-            entry = {"id": i, "sequence": seq, "status": status}
+            entry = {"id": i, "sequence": seq, "status": status,
+                     "started_at": started.replace(tzinfo=timezone.utc).isoformat()}
+            if status in ("completed", "partial", "failed", "cancelled", "unassessed") and updated_at:
+                entry.update(finished_at=updated_at.replace(tzinfo=timezone.utc).isoformat(),
+                             duration_seconds=max(0, round((updated_at - started).total_seconds())))
             if key == "bottom":
-                entry["started_at"] = started.replace(tzinfo=timezone.utc).isoformat()
                 if expected_count is not None:
                     entry["expected"] = expected_count
                     if isinstance(counts, dict):
-                        entry.update(assessed=counts["assessed"], returned=counts["returned"],
+                        entry.update(assessed=counts["assessed"], returned=counts["returned"], scored=counts["scored"],
                             quality=f"{counts['scored']} scored · {counts['no_setup']} no setup · {counts['missing']} unassessed",
                             duration_seconds=max(0, round((updated_at-started).total_seconds())))
                     elif recovery_parent:
@@ -387,7 +390,7 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
                                                       reason=error or "No assessment recorded in this historical attempt")
                 if isinstance(saved, list):
                     counts = assessment(saved)
-                    entry.update(expected=len(saved), returned=len(saved), assessed=counts["assessed"],
+                    entry.update(expected=len(saved), returned=len(saved), assessed=counts["assessed"], scored=counts["scored"],
                                  quality=f"{counts['scored']} scored · {counts['no_setup']} no setup · {counts['missing']} unassessed")
                     entry["duration_seconds"] = max(0, round((updated_at-started).total_seconds()))
                     if status in ("completed", "partial", "unassessed"):
@@ -401,8 +404,11 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
                 complete = sum(row.get("score") is not None and row.get("coverage") == "Complete" for row in saved)
                 assessed = sum(row.get("score") is not None for row in saved)
                 entry["assessed"] = assessed
+                entry["scored"] = assessed
                 entry["expected"] = len(saved)
                 entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
+            if error:
+                entry["error"] = error
             latest[key] = entry
 
     removed = set(board.get("removed", []))

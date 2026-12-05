@@ -46,6 +46,8 @@ async def outputs(db, owner, key):
                 result[CSV_SCREENER] = dict(id=csv["id"], status="partial" if csv["unmatched"] else "completed",
                                             count=csv["valid"], error=None, market_as_of=csv["data_as_of"],
                                             last_run_at=utc(record.created_at).isoformat())
+                result[CSV_SCREENER].update({field: csv[field] for field in
+                    ("parameters", "portfolio_upload_id", "duration_seconds") if field in csv})
             continue
         report = data.get("report") or {}
         bulk = record.resource_type == BULK_SCREENER
@@ -57,6 +59,9 @@ async def outputs(db, owner, key):
             error=screen_diagnostic(data),
             market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
             utc(record.created_at).isoformat())
+        if data.get("finished_at"):
+            result[record.resource_type]["duration_seconds"] = max(0, round(
+                (utc(datetime.fromisoformat(data["finished_at"])) - utc(record.created_at)).total_seconds()))
         if record.resource_type in ("bottom", BULK_SCREENER) and not report.get("stale"):
             result[record.resource_type].update({
                 field: report[field] for field in ("edition", "last_verified", "query_coverage", "discovery_coverage",

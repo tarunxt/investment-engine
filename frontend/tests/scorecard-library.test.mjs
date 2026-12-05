@@ -60,6 +60,7 @@ const mocks = {
     post:async (path,change)=>{const us=path.includes("/indmoney_us/"), key=us?"usBoard":"board";
       const b=JSON.parse(sessionStorage[key]);b.weights=change.add?{...b.weights,[change.add]:us?10:0}:change.weights;b.version++;
       if(change.add)b.enabled.push(change.add);if(change.definition)b.custom.push(change.definition);
+      if(change.remove)b.enabled=b.enabled.filter(id=>id!==change.remove);
       if(change.investor_profile)b.investor_profile=change.investor_profile;
       sessionStorage[key]=JSON.stringify(b);return path.endsWith("/refresh")?{board:b,final:change.settings_only?null:{id:9,sequence:42}}:b;}
   };`,
@@ -165,13 +166,18 @@ try {
   assert.equal(await title.getAttribute("href"), scorePath);
   const tile = page.locator("article").filter({has:title});
   await tile.getByRole("img",{name:"queued"}).waitFor();
-  assert.equal(await tile.getByText("Last Scan").count(),0);
+  assert.deepEqual(await tile.locator("dt").allTextContents(),["Last Scoring","LLMs Used","Stocks Scored","Score Quality","Duration"]);
   await page.getByRole("button",{name:"Start scoring"}).click();
   await tile.getByText("(Running)").waitFor();
   await page.getByRole("button",{name:"Finish scoring"}).click();
   await tile.getByRole("img",{name:"completed"}).waitFor();
   await page.getByRole("button",{name:"Open saved run"}).click();
-  await tile.getByText("Last Scan").waitFor();
+  await tile.getByText("00:00:19",{exact:true}).waitFor();
+  assert.equal(await tile.getByText("Listings assessed").count(),0);
+  await tile.getByRole("button",{name:"Expand Bottom Fishing Scorecard details"}).click();
+  await tile.getByText("Listings assessed").waitFor();
+  await tile.getByRole("button",{name:"Collapse Bottom Fishing Scorecard details"}).click();
+  assert.equal(await tile.getByText("Listings assessed").count(),0);
   assert.equal(await page.getByText("Saved output · workflow #271").count(), 0);
   const menu = page.getByRole("button", {name:"Bottom Fishing Scorecard actions"});
   const attemptPath = "/console/zerodha/bottom-fishing/attempts/71";
@@ -319,6 +325,7 @@ try {
   await page.getByRole("heading",{name:"Scoring rules"}).waitFor();
   await page.goto(usRoot + "/test-bottom");
   await assertScorecardGroups();
+  await page.getByRole("button",{name:"Expand Bottom Fishing Scorecard details"}).click();
   const profileButton=page.getByRole("region",{name:"Rule Based Scorecards"}).getByRole("button",{name:"Strategy Risk & Horizon",exact:true});
   await profileButton.click();
   const profile=page.getByRole("dialog",{name:"Strategy Risk & Horizon",exact:true});
@@ -355,6 +362,22 @@ try {
   calculation = page.getByRole("dialog",{name:"Calculation of the CSV score"});
   await calculation.getByRole("columnheader",{name:"Saved weight"}).waitFor();
   await calculation.getByText("Total 10 → 10.00 / 100",{exact:true}).waitFor();
+  for (const market of ["zerodha","indmoney-us"]) {
+    await page.goto(root.replace("/zerodha/","/"+market+"/"));
+    const technical = page.getByRole("article").filter({has:page.getByRole("link",{name:"Technical",exact:true})});
+    await technical.getByRole("button",{name:"Technical actions"}).click();
+    const menu = page.getByRole("menu");
+    assert.deepEqual(await menu.getByRole("menuitem").allTextContents(),["Open stage","Remove"]);
+    assert.match(await menu.getByRole("menuitem",{name:"Remove",exact:true}).getAttribute("class"),/text-red-/);
+    if (market==="zerodha") await menu.getByRole("menuitem",{name:"Remove",exact:true}).click();
+    else {
+      await page.keyboard.press("Escape");
+      await technical.getByRole("button",{name:"Remove Technical from strategy"}).click();
+    }
+    await technical.getByRole("button",{name:"Add Scorecard"}).waitFor();
+    await page.reload();
+    await technical.getByRole("button",{name:"Add Scorecard"}).waitFor();
+  }
   console.log("PASS Explore, methodology, create, account weights, cancellation, total validation and reload.");
 } finally {
   await browser?.close();

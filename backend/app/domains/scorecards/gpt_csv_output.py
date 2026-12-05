@@ -5,9 +5,11 @@ import base64
 import json
 from datetime import datetime, timezone
 from hashlib import sha256
+from time import perf_counter
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import Field
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
@@ -24,6 +26,10 @@ router = APIRouter(prefix="/runs/scorecards/{portfolio}/gpt-output-2", tags=["po
 SCOPE = "gpt-output-2"
 HOLDINGS_SCOPE = "gpt-output-2-holdings"
 HISTORY_LIMIT = 35
+
+
+class PublishedCsv(CsvFile):
+    duration_seconds: int | None = Field(default=None, ge=0)
 
 
 def resolve_rows(columns, body, listings, market):
@@ -108,8 +114,9 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
 
 
 @router.post("", status_code=201)
-async def publish(portfolio: Portfolio, body: CsvFile, response: Response,
+async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
                   db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh"):
+    started = perf_counter()
     response.headers["Cache-Control"] = "private, no-store"
     market, owner = market_for(portfolio), user.id
     scope = HOLDINGS_SCOPE if feed == "holdings" else SCOPE
@@ -144,7 +151,12 @@ async def publish(portfolio: Portfolio, body: CsvFile, response: Response,
         warnings.append(f"No verified TradingView listing for {unlinked} of {len(rows)} records.")
 
     summary = {"filename": filename, "uploaded_at": datetime.now(timezone.utc).isoformat(),
-               "source": infer_source(filename, headers, market), "records": len(rows)}
+               "source": infer_source(filename, headers, market), "records": len(rows),
+               "parameters": sum(column["kind"] == "parameter" for column in columns)}
+    if not directory_warnings:
+        summary["valid"] = len({(security["exchange"], security["symbol"]) for security, _, _ in resolutions if security})
+    duration_seconds = getattr(body, "duration_seconds", None)
+    summary["duration_seconds"] = duration_seconds if duration_seconds is not None else round(perf_counter() - started)
     if as_of is not None:
         await store.lock(db, owner)
         latest = await latest_upload(db, owner, market, scope=scope)

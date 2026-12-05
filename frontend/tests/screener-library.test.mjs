@@ -132,7 +132,8 @@ const mocks = {
       {id:110,sequence:null,finished_at:"2026-11-29T21:30:00Z",status:"partial",total:1,unknown:1}]}:
       path.includes("/workflow/") ? { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
         last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
-        ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T08:42:43Z",error:null}} : {}) }
+        ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T18:07:00+00:00",
+          parameters:33,duration_seconds:155,portfolio_upload_id:72,error:null}} : {}) }
       : path.includes("/inputs/")?inputs(path):path.includes("/result")?((path.includes("?sequence=")||path.includes("?record="))?usReport:JSON.parse(sessionStorage[market(path)+"result"]||"null")):read(path),
       post:async(path,body)=>{
         if (path.includes("/screener-parameters")) {
@@ -160,8 +161,13 @@ const mocks = {
         if(path.endsWith("/run")) {sessionStorage[market(path)+"result"]=JSON.stringify(market(path)==="us"?usReport:{status:"partial",report:{total:1,unknown:2,universe_size:10,rows:[{symbol:"ONE",exchange:"NSE",name:"One Company"}]}});return {status:"queued"};}
         const board=read(path);if(body.version!==board.version)throw Error("stale update");
         if(body.definition)board.screeners.push({id:key,...body.definition});
-        if (path.endsWith("/remove-csv")) board.assigned[body.strategy]=board.assigned[body.strategy].filter(id=>id!=="csv");
-        else board.assigned[body.strategy].push(body.existing||key);
+        const hidden=(board.hidden_tiles??={})[body.strategy]??=[];
+        if (path.endsWith("/assignment/remove")) {
+          board.assigned[body.strategy]=board.assigned[body.strategy].filter(id=>id!==body.id);
+          if(market(path)==="us"&&(body.id==="bottom-bulk"||body.strategy==="bfs"&&body.id==="bottom"))hidden.push(body.id);
+        } else if (hidden.includes(body.existing)) {
+          hidden.splice(hidden.indexOf(body.existing),1);
+        } else board.assigned[body.strategy].push(body.existing||key);
         board.version++;sessionStorage[market(path)+"board"]=JSON.stringify(board);return board;
       }, put:async(path,body)=>{
         if(!path.includes("/bottom-bulk/watchlist")||!sessionStorage[market(path)+"privateBulk"])throw Error("Unavailable watchlist");
@@ -376,19 +382,26 @@ try {
     assert.match(await tile.getAttribute("class"),/bg-yellow-50/);
   }
   await csvDuringRun.getByRole("img",{name:"completed",exact:true}).waitFor();
-  await csvDuringRun.getByText(/37 CSV stocks ready for Merge contenders/).waitFor();
+  await csvDuringRun.getByText("04 Dec 23:37",{exact:true}).waitFor();
+  assert.deepEqual(await csvDuringRun.locator("dt").allTextContents(),["Last Scan","LLMs Used","Stocks recommended","Input Parameters","Duration"]);
+  assert.deepEqual(await csvDuringRun.locator("dd").allTextContents(),["04 Dec 23:37","GPT Scheduler","37","33","00:02:35"]);
+  assert.equal(await csvDuringRun.getByRole("link",{name:"View Screener Output"}).count(),0);
+  await csvDuringRun.getByRole("button",{name:"Expand CSV Screener details"}).click();
   assert.match(await csvDuringRun.getAttribute("class"),/bg-emerald-50/);
   assert.match(await csvDuringRun.getByRole("link",{name:"View Screener Output"}).getAttribute("href"),/record=73/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
   await page.evaluate(()=>{window.screenStatus="completed";});
   await bottom.getByText("4",{exact:true}).waitFor();
-  assert.deepEqual(await bottom.locator("dt").allTextContents(),["Market data (IST)","Last run (IST)","Query matches"]);
-  assert.match(await bottom.locator("dd").nth(0).innerText(),/15:30:00/);
-  assert.match(await bottom.locator("dd").nth(1).innerText(),/14:28:00/);
+  assert.deepEqual(await bottom.locator("dt").allTextContents(),["Last Scan","LLMs Used","Stocks recommended","Input Parameters","Duration"]);
+  assert.equal(await bottom.locator("dd").first().innerText(),"29 Nov 14:28");
+  await bottom.getByRole("button",{name:"Expand Bottom Fishing Screen details"}).click();
+  assert.match(await bottom.locator("dd").nth(5).innerText(),/15:30:00/);
+  assert.match(await bottom.locator("dd").nth(6).innerText(),/14:28:00/);
   assert.match(await bottom.getAttribute("class"),/bg-emerald-50/);
   assert.match(await swingTile.getAttribute("class"),/bg-yellow-50/);
   console.log("PASS Stage 2 waiting colours, parallel running tiles, and independent completion.");
   await page.goto(origin+"/og-run?without-csv=1");
+  await csvDuringRun.getByRole("button",{name:"Expand CSV Screener details"}).click();
   await csvDuringRun.getByText("No CSV uploaded.",{exact:true}).waitFor();
   await csvDuringRun.getByRole("img",{name:"skipped · Skipped",exact:true}).waitFor();
   assert.equal(await csvDuringRun.getByRole("link",{name:"View Screener Output"}).count(),0);
@@ -422,6 +435,7 @@ try {
   assert.deepEqual(await usLane.locator(":scope > section > h4").allTextContents(),["AI based Screeners","Rule based Screeners"]);
   await usLane.getByRole("region",{name:"AI based Screeners"}).getByRole("button",{name:"Swing Scan actions"}).waitFor();
   const usRules=usLane.getByRole("region",{name:"Rule based Screeners"});
+  await usRules.getByRole("button",{name:"Expand Bottom Fishing Screener details"}).click();
   await usRules.getByText("completed · 4 matches").waitFor();
   await usRules.getByRole("button",{name:"Strategy Risk & Horizon",exact:true}).waitFor();
   await usRules.getByRole("article").filter({
@@ -451,6 +465,7 @@ try {
     const lane = country === "india" ? page.getByRole("region",{name:"OG"}) : page.getByRole("region",{name:"Bottom Fishing Strategy"});
     await lane.getByRole("heading",{name:legacy,exact:true}).waitFor();
     const bulk = lane.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Screener 2",exact:true})});
+    await bulk.getByRole("button",{name:"Expand Bottom Fishing Screener 2 details"}).click();
     await bulk.getByText(/Awaiting verified data/).waitFor();
     assert.equal(await bulk.getByRole("button",{name:"Run Screener 2"}).isDisabled(),true);
     await bulk.getByRole("link",{name:"Bottom Fishing Screener 2",exact:true}).click();
@@ -484,6 +499,7 @@ try {
     await page.goto(origin+board);
     const lane = country === "india" ? page.getByRole("region",{name:"OG"}) : page.getByRole("region",{name:"Bottom Fishing Strategy"});
     const bulk = lane.getByRole("article").filter({has:page.getByRole("heading",{name:"Bottom Fishing Screener 2",exact:true})});
+    await bulk.getByRole("button",{name:"Expand Bottom Fishing Screener 2 details"}).click();
     await bulk.getByText(/Private watchlist · 0 listings/).waitFor();
     assert.equal(await bulk.getByRole("button",{name:"Run Screener 2"}).isDisabled(),true);
     await bulk.getByRole("link",{name:"Bottom Fishing Screener 2",exact:true}).click();
@@ -517,9 +533,28 @@ try {
   for (const board of ["/console/zerodha", "/console/indmoney-us/test-standalone"]) {
     await csvBoard.goto(origin + board);
     const tile = csvBoard.getByRole("article").filter({has:csvBoard.getByRole("link",{name:"CSV Screener",exact:true})}).first();
+    assert.equal(await tile.getByRole("button",{name:"Remove CSV Screener from strategy"}).count(),1);
+    await tile.getByRole("button",{name:"Expand CSV Screener details"}).click();
     await tile.getByRole("link",{name:"GPT inject Screener output 2",exact:true}).waitFor();
     assert.equal(await tile.getByRole("button",{name:/^(Upload CSV|Replace CSV|Remove Screener)$/}).count(),0);
     assert.equal(await tile.getByRole("link",{name:"Upload History",exact:true}).count(),0);
+  }
+  for (const {market,strategy} of [{market:"zerodha",strategy:"og"},{market:"indmoney-us",strategy:"bfs"}]) {
+    await csvBoard.goto(origin + "/console/" + market + "/screener-library?strategy=" + strategy);
+    const card = csvBoard.getByRole("article").filter({has:csvBoard.getByRole("link",{name:"CSV Screener",exact:true})});
+    await card.getByRole("button",{name:"CSV Screener actions"}).click();
+    const menu = csvBoard.getByRole("menu");
+    assert.deepEqual(await menu.getByRole("menuitem").allTextContents(),["Open stage","Remove"]);
+    assert.match(await menu.getByRole("menuitem",{name:"Remove"}).getAttribute("class"),/text-red-/);
+    if (market==="zerodha") await menu.getByRole("menuitem",{name:"Remove"}).click();
+    else {
+      await csvBoard.keyboard.press("Escape");
+      await card.getByRole("button",{name:"Remove CSV Screener from strategy"}).click();
+    }
+    await card.getByRole("button",{name:"Add Screener"}).waitFor();
+    await csvBoard.reload();
+    await card.getByRole("button",{name:"Add Screener"}).click();
+    await card.getByRole("button",{name:"Remove CSV Screener from strategy"}).waitFor();
   }
   await csvBoard.goto(origin + "/csv-scorecard");
   await csvBoard.getByText("Stage 2 CSV · frozen.csv · 2 records", {exact:true}).click();
