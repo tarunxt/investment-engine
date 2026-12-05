@@ -544,6 +544,26 @@ html:not([data-basket-table-details="shown"]) .basket-table-details td[data-bask
   border-color: #366d5a;
 }
 
+.basket-preview-scroll th[data-basket-column^="scorecard:"] {
+  background-color: #dbeafe;
+  color: #1e3a8a;
+}
+
+.basket-preview-scroll td[data-basket-column^="scorecard:"] {
+  background-color: #eff6ff;
+  color: #1e40af;
+}
+
+.dark .basket-preview-scroll th[data-basket-column^="scorecard:"] {
+  background-color: #1e3a5f;
+  color: #dbeafe;
+}
+
+.dark .basket-preview-scroll td[data-basket-column^="scorecard:"] {
+  background-color: #152b48;
+  color: #bfdbfe;
+}
+
 /* Shared by the India workflow basket reviews. */
 @layer components {
   .basket-preview-scroll > table { @apply w-full border-separate border-spacing-0 text-sm; }

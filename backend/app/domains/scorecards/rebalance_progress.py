@@ -95,7 +95,8 @@ async def reconcile_pending_final(db, user, portfolio, workflow_id, revision_id)
         return
     if not await terminal_output(db, workflow.id, revision_id):
         return
-    request = Finalize(sequence=workflow.sequence, attempts=pins, pending_cards=pending, **policy)
+    request = Finalize(sequence=workflow.sequence, attempts=pins, pending_cards=pending,
+                       selected_cards=result.get("selected_cards"), **policy)
     # Pydantic converts integer action values to floats. Preserve the validated
     # snapshot's exact JSON representation so equivalent retries share a key.
     request = request.model_copy(update={"actions": policy.get("actions")})

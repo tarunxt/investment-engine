@@ -2,7 +2,7 @@ import type { CsvCalculationMethods } from "./csvScorecardCalculation";
 import { URLs } from "./urls";
 import type { apiService } from "@/services/api";
 import type { ProviderModelTarget } from "@/types/api";
-import type { CardFinal, CardKey, CardWeights } from "./independentScorecards";
+import type { BasketFinal, CardFinal, CardKey, CardWeights } from "./independentScorecards";
 import { SCORECARD_READ_OPTIONS } from "./independentScorecards";
 
 export const libraryPath = "/console/zerodha/scorecards/library";
@@ -40,6 +40,9 @@ export function boardApi(client:Pick<typeof apiService,"get"|"post">, market:Boa
     read:(sequence?: number)=>client.get<Board>(base+"/board"+(sequence ? "?sequence="+sequence : ""),SCORECARD_READ_OPTIONS),
     save:(change:Change)=>client.post<Board>(base+"/board",change),
     refresh:(change:Change, expectedFinalId?:number, settingsOnly=false)=>client.post<{board:Board;final:CardFinal|null}>(base+"/board/refresh",{...change,expected_final_id:expectedFinalId,...(settingsOnly?{settings_only:true}:{})}),
+    refreshBasketPreview:(change:Change, cards:string[])=>client.post<{board:Board;preview:BasketFinal}>(
+      base+"/board/refresh", {...change,settings_only:true,preview_cards:cards},
+    ),
     method:(id:string)=>client.get<Method>(base+"/methodology/"+encodeURIComponent(id)),
     csvWeights:()=>client.get<CsvFactorWeights>(base+"/csv-scorecard/weights", SCORECARD_READ_OPTIONS),
     saveCsvWeights:(version:number,weights:Record<string,number>)=>

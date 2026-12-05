@@ -118,13 +118,15 @@ export type FinalRowThreats = {
   scoring_freshness:ThreatFreshness; assessment_freshness:ThreatFreshness; scoring_carry_status?:ThreatCarryStatus;
   shadow_review?:{reason:"severe_verified_event"|"risk_evidence_incomplete"|null;known_risk_floor:number|null;known_risk_ceiling:number|null};
 };
-export type FinalRow = StockInput & {research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; score_details?:Record<string,ProfileFactor>;screeners?:string[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<CardKey,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
+export type FinalRow = StockInput & {research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; score_details?:Record<string,ProfileFactor>;screeners?:string[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<string,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
 type RebalanceSizingShadow = {review_only:true;version:1;rows:Pick<FinalRow,"listing"|"final"|"status"|"action"|"suggested_units"|"sizing_reason"|"sizing_plan">[]};
-export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number;snapshot_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};
+export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number;snapshot_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];selected_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};
 export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
   id: null;
   preview: true;
   source_sequences?: Record<string, number>;
+  assigned_weights?: Record<string, number>;
+  scorecard_input_count?: number;
   preview_from_final_id?: number;
   recovered_technical_output_id?: number;
 });
@@ -191,6 +193,6 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     final:(id:number)=>client.get<CardFinal>(base+"/finals/"+id,SCORECARD_READ_OPTIONS),
     refreshTechnicalFinal:(id:number)=>client.post<CardFinal>(base+"/finals/"+id+"/refresh-technical",{},{timeoutMs:65_000}),
     compare:(revision:number,sequence:number,attempts:Partial<Record<CardKey,number>>,config:CardPolicy,previous:ScoreMatrixFormulaConfig)=>client.post<{comparison:Record<string,unknown>[]}>(base+"/revisions/"+revision+"/final",{sequence,attempts,...config,compare_with:previous}),
-    finalize:(revision:number,sequence:number,attempts:Partial<Record<CardKey,number>>,config:CardPolicy,includeRecoveries=false,pendingCards?:string[])=>client.post<CardFinal>(base+"/revisions/"+revision+"/final",{sequence,attempts,...config,include_recoveries:includeRecoveries,...(pendingCards ? {redistribute_unavailable:true,pending_cards:pendingCards} : {})}),
+    finalize:(revision:number,sequence:number,attempts:Partial<Record<CardKey,number>>,config:CardPolicy,includeRecoveries=false,pendingCards?:string[],selectedCards?:string[])=>client.post<CardFinal>(base+"/revisions/"+revision+"/final",{sequence,attempts,...config,include_recoveries:includeRecoveries,selected_cards:selectedCards,...(pendingCards ? {redistribute_unavailable:true,pending_cards:pendingCards} : {})}),
   };
 }

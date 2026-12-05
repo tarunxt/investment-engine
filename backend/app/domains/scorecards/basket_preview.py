@@ -46,11 +46,11 @@ async def latest_output(db, owner, card):
     return None
 
 
-async def latest_basket(db, owner, selected):
+async def latest_basket(db, owner, selected, *, reuse_final=True):
     current = await board.read_board(db, owner)
     rollout = threat_stage4("india", owner)
-    weights = {card: current["weights"].get(card, 0) for card in current["enabled"]
-               if card in selected and current["weights"].get(card, 0) > 0}
+    assigned_weights = {card: current["weights"].get(card, 0) for card in current["enabled"] if card in selected}
+    weights = {card: weight for card, weight in assigned_weights.items() if weight > 0}
     threat = await latest_assessment(db, owner=owner) if "threats" in weights else None
     sources, revisions = {}, {}
     for card in weights:
@@ -88,7 +88,9 @@ async def latest_basket(db, owner, selected):
     outputs = {card: item.result_json for card, (item, _) in sources.items()}
     cfg = pin_rebalance_policy(cfg, outputs)
     receipt = previous.get("threats") or {}
-    if (latest and previous.get("attempts") == attempts and previous_policy == cfg
+    previous_cards = previous.get("selected_cards", [*(previous.get("attempts") or {}), *previous.get("pending_cards", [])])
+    if (reuse_final and latest and set(previous_cards) == set(assigned_weights)
+            and previous.get("attempts") == attempts and previous_policy == cfg
             and (threat is None or receipt.get("assessment_output_id") == threat.id
                  and receipt.get("consumption_enabled", True) == rollout.consume
                  and receipt.get("shadow_review", False) == rollout.shadow_review and not rollout.enforce_carry)):
@@ -97,6 +99,7 @@ async def latest_basket(db, owner, selected):
     # Each output contributes only its own rows. Prefer the newest input revision
     # when two publications describe the same exchange-qualified listing.
     stocks, screeners = {}, {}
+    input_listings = set()
     cutoffs = {key: revision.manifest.get("as_of") for key, revision in revisions.items()}
     _, library = await read_library(db, owner)
     names = {entry["id"]: entry["name"] for entry in library["custom"]}
@@ -105,6 +108,7 @@ async def latest_basket(db, owner, selected):
         listings = {row["listing"] for row in outputs[card]["rows"]}
         for row in manifest["stocks"]:
             listing = row["listing"]
+            input_listings.add(listing)
             if listing in listings:
                 stocks[listing] = row, item.data["revision_id"]
                 labels = row_labels(row, set(manifest.get("swing_job_ids", [])), names)
@@ -121,6 +125,7 @@ async def latest_basket(db, owner, selected):
         for stock in manifest["stocks"]:
             key = stock["listing"]
             if not sources:
+                input_listings.add(key)
                 stocks[key] = stock, assessment_revision.id
                 identity_inputs[key] = stocks[key]
                 screeners[key] = dict.fromkeys(row_labels(stock, set(manifest.get("swing_job_ids", [])), names))
@@ -160,6 +165,8 @@ async def latest_basket(db, owner, selected):
                           default=utc(latest_source.row.updated_at)),
         "attempts": attempts, "source_runs": {card: sources[card][0].row.run_id for card in attempts},
         "source_sequences": {card: sources[card][1] for card in attempts}, **threat_sources,
+        "selected_cards": list(assigned_weights), "assigned_weights": assigned_weights,
+        "scorecard_input_count": len(input_listings),
         "policy": cfg,
         **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {}),
         "dual_venues": {row["listing"]: {"isin": row["isin"], "listings": row["venue_listings"]}
@@ -228,6 +235,7 @@ async def us_basket_preview(db, owner, sequence):
         "updated_at": max((utc(item.row.updated_at) for item in sources.values()), default=utc(latest.updated_at)),
         "attempts": {card: item.id for card, item in sources.items()},
         "source_runs": {card: item.row.run_id for card, item in sources.items()}, "policy": config, **threat_sources,
+        "selected_cards": list(saved_weights), "assigned_weights": saved_weights,
         **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {}),
         "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, {})} for row in rows],
     }

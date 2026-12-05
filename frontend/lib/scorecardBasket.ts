@@ -2,6 +2,35 @@ import type { DashboardActionRow, ScoreMatrixFormulaConfig, StockConsensus } fro
 import type { BasketFinal, FinalRow } from "./independentScorecards";
 import { parseActionLabel, STANDARD_ACTION_ORDER } from "./actionColorScheme";
 
+export type BasketScorecard = { id: string; weight: number | null; scored: number; inputs: number };
+const coreScorecards = ["rebalance", "technical", "threats", "pairwise", "csv-scorecard"];
+
+function scoreOutOf100(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+}
+
+export function basketScorecardScore(row: FinalRow | undefined, card: string) {
+  return scoreOutOf100(row?.scores?.[card]);
+}
+
+export function indiaBasketSourceNotice(final: BasketFinal, label: (card: string) => string) {
+  if (final.pending_cards?.length) return `Results from this run. Waiting for ${final.pending_cards.map(label).join(", ")}.`;
+  if (!("preview" in final)) return undefined;
+  const sources = Object.entries(final.source_sequences ?? {}).map(([card, sequence]) => `${label(card)} #${sequence}`).join(", ");
+  return `Basket from saved scorecards${sources ? ` (${sources})` : ""}. Final Actionables publication is pending.`;
+}
+
+function basketScorecards(final: BasketFinal, inputRows: FinalRow[]): BasketScorecard[] {
+  const selected = new Set(final.selected_cards ?? [...Object.keys(final.attempts ?? {}), ...(final.pending_cards ?? [])]);
+  const ids = [...coreScorecards.filter(id => selected.has(id)), ...[...selected].filter(id => !coreScorecards.includes(id))];
+  const weights = ("preview" in final ? final.assigned_weights : undefined) ?? final.policy?.weights;
+  const inputs = ("preview" in final ? final.scorecard_input_count : undefined) ?? inputRows.length;
+  return ids.map(id => ({
+    id, weight: scoreOutOf100(weights?.[id]), inputs,
+    scored: inputRows.filter(row => basketScorecardScore(row, id) !== null).length,
+  }));
+}
+
 // The basket calculates its own whole-share order from the target allocation.
 const allocationReasons = new Set([
   "Subject to broker order checks", "Hold", "Incomplete positive-weight scores",
@@ -71,7 +100,7 @@ export function basketSourceRunIds(final: BasketFinal): number[] {
   return [...ids];
 }
 
-export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFinal, formula:ScoreMatrixFormulaConfig) {
+export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFinal, formula:ScoreMatrixFormulaConfig, inputRows=final.rows) {
   const evidence=new Map(final.rows.map(row=>[row.listing,row]));
   const saved=new Map<string,{score:number}>();
   for (const source of final.rows) {
@@ -95,6 +124,7 @@ export function bindIndependentBasket(rows:DashboardActionRow[], final:BasketFin
         technicalScanSourceRunId:final.source_runs.technical??null}}];
   });
   return {rows:bound,revision:{investorProfile:final.policy?.investor_profile,finalId:final.id ?? undefined,preview:final.id == null,sequence:final.sequence,version:final.schema,formula,weights:final.policy?.weights,capturedAt:final.updated_at ?? null,replayed:false,threats:final.threats,
-    differences:[],divisors:[],originals:new Map<string,number>(),saved, finalRows:evidence}};
+    differences:[],divisors:[],originals:new Map<string,number>(),saved, finalRows:evidence,
+    scorecards:basketScorecards(final, inputRows)}};
 }
 

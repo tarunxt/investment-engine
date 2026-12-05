@@ -111,6 +111,7 @@ class Finalize(Request):
     include_recoveries: bool = False
     redistribute_unavailable: bool = False
     pending_cards: list[board.CardId] = Field(default_factory=list, max_length=64)
+    selected_cards: list[board.CardId] | None = Field(default=None, max_length=64)
     sequence: int = Field(gt=0)
     attempts: dict[board.CardId,int]
     weights: dict[board.CardId,float]
@@ -185,10 +186,13 @@ class RefreshWeights(board.BoardChange):
     package_edit: board.PackageEdit | None = None
     expected_final_id: int | None = Field(default=None, gt=0)
     settings_only: bool = False
+    preview_cards: list[board.CardId] | None = Field(default=None, min_length=1, max_length=64)
 
 
 @router.post("/{portfolio}/board/refresh")
 async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user), portfolio:Portfolio="india"):
+    if body.preview_cards is not None and (portfolio != "india" or not body.settings_only or body.expected_final_id is not None):
+        raise HTTPException(422, "Preview refresh requires Zerodha basket settings only.")
     updated = await board.save_board(db, user.id, body, commit=False, package_edit=body.package_edit, portfolio=portfolio)
     latest = None if body.settings_only else await storage.latest_final(db, user.id, portfolio)
     final = None
@@ -213,6 +217,7 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
                 return response
         pending = [card for card in previous.get("pending_cards", []) if card not in attempts]
         request = Finalize(sequence=w.sequence, attempts=attempts, pending_cards=pending,
+                           selected_cards=previous.get("selected_cards"),
                            **{**previous["policy"], "weights": weights, "investor_profile": updated.get("investor_profile")})
         final = await build_final(portfolio, previous["revision_id"], request, db, user, board_version=updated["version"])
         # Verify the same publication read by the basket's allocation history.
@@ -233,6 +238,12 @@ async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async
     elif body.expected_final_id is not None:
         raise HTTPException(409, "This workflow final is no longer available.")
     response = {"board": await board.present(db, user.id, updated, portfolio=portfolio), "final": final}
+    if body.preview_cards is not None:
+        from .basket_preview import latest_basket as assemble_basket
+        preview = await assemble_basket(db, user.id, set(body.preview_cards), reuse_final=False)
+        if preview is None:
+            raise HTTPException(422, "This profile has no usable scores from the selected scorecards.")
+        response["preview"] = preview
     await db.commit()
     return response
 
@@ -1698,6 +1709,7 @@ async def refresh_technical_final(final_id: int, db: AsyncSession = Depends(get_
         formula_version=config.get("formula_version"), investor_profile=config.get("investor_profile"),
         redistribute_unavailable=config.get("redistribute_unavailable", False),
         pending_cards=[card for card in saved.get("pending_cards", []) if card != "technical"],
+        selected_cards=saved.get("selected_cards"),
     )
     final = await build_final("india", revision_id, request, db, user)
     stage = await db.scalar(select(Stage).where(Stage.workflow_id == parent.id, Stage.stage == "actionables"))
@@ -1856,6 +1868,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     run_ids={card:doc.row.run_id for card,doc in selected.items()}
     if not outputs:
         raise HTTPException(422,"Select at least one saved output")
+    visible_cards = set(attempts).union(pending)
+    selected_cards = sorted(visible_cards.union(body.selected_cards or (), body.attempts, body.pending_cards))
     cfg = pin_rebalance_policy(cfg, outputs)
     pending = sorted(pending)
     rows=calculate_final(rev.manifest,outputs,cfg)
@@ -1869,6 +1883,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         rollout=rollout, exclusion_reason=threat_exclusion,
     )
     key=digest([rev.digest,attempts,cfg])
+    if set(selected_cards) != visible_cards:
+        key = digest([key, "selected_cards", selected_cards])
     if sizing_shadow:
         key = digest([key, "rebalance_sizing_shadow", sizing_shadow])
     if threats:
@@ -1887,6 +1903,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     if not item:
         result={"schema":"independent-scorecards-v1","portfolio":portfolio,"sequence":w.sequence,"revision_id":rev.id,
                 "manifest_hash":rev.digest,"attempts":attempts,"source_runs":run_ids,"policy":cfg,
+                "selected_cards":selected_cards,
                 "rows":rows, **({"threats":threats} if threats else {}),
                 **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {})}
         if cfg.get("redistribute_unavailable"):

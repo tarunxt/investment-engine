@@ -7,6 +7,7 @@ import { BasketModalLayer } from "./BasketMetricPopup";
 let displayInDepthDetails = false;
 
 type Element = ReactElement<{ children?: ReactNode; colSpan?: number; [key: string]: unknown }>;
+type ColumnAttachment = ({ before: string } | { after: string }) & { labels: string[] };
 function flatten(nodes: ReactNode): ReactNode[] {
   return Children.toArray(nodes).flatMap(node => isValidElement(node) && node.type === Fragment ? flatten((node as Element).props.children) : [node]);
 }
@@ -25,13 +26,20 @@ export function basketTableColumns(table: ReactNode): string[] {
 }
 
 /** Preserve every cell/control and handler; visibility never rewrites order data. */
-export function BasketColumnTable({ children, hidden, onOpen, order = [], names = {}, onRequestRename, attached }: { children: ReactElement; hidden: string[]; onOpen: (labels: string[]) => void; order?: string[]; names?: Record<string, string>; onRequestRename?: (id: string) => void; attached?: { before: string; labels: string[] } }) {
+export function BasketColumnTable({ children, hidden, onOpen, order = [], names = {}, onRequestRename, attached = [] }: { children: ReactElement; hidden: string[]; onOpen: (labels: string[]) => void; order?: string[]; names?: Record<string, string>; onRequestRename?: (id: string) => void; attached?: ColumnAttachment[] }) {
   const allLabels = basketTableColumns(children);
-  const attachedLabels = new Set(attached?.labels ?? []);
+  const attachedLabels = new Set(attached.flatMap(group => group.labels));
+  const hiddenColumns = new Set([
+    ...hidden.filter(label => !attachedLabels.has(label)),
+    ...attached.flatMap(group => "after" in group && hidden.includes(group.after) ? group.labels : []),
+  ]);
   const labels = allLabels.filter(label => !attachedLabels.has(label));
-  const orderWithAttached = orderedBasketColumns(labels, order)
-    .flatMap(label => attached && label === attached.before ? [...attached.labels, label] : [label]);
-  const count = orderWithAttached.filter(label => attachedLabels.has(label) || !hidden.includes(label)).length + 1;
+  const orderWithAttached = orderedBasketColumns(labels, order).flatMap(label => [
+    ...attached.flatMap(group => "before" in group && group.before === label ? group.labels : []),
+    label,
+    ...attached.flatMap(group => "after" in group && group.after === label ? group.labels : []),
+  ]);
+  const count = orderWithAttached.filter(label => !hiddenColumns.has(label)).length + 1;
   function visit(node: ReactNode): ReactNode {
     if (!isValidElement(node)) return node;
     const element = node as Element;
@@ -47,7 +55,7 @@ export function BasketColumnTable({ children, hidden, onOpen, order = [], names 
           ? cells.find(node => isValidElement(node) && (node as Element).props["data-column-label"] === id) ?? <td />
           : cells[allLabels.indexOf(id)];
         if (!isValidElement(cell)) return cell;
-        const props: Record<string, unknown> = { key: `column:${id}`, hidden: !attachedLabels.has(id) && hidden.includes(id), "data-basket-column": id };
+        const props: Record<string, unknown> = { key: `column:${id}`, hidden: hiddenColumns.has(id), "data-basket-column": id };
         if (header && !attachedLabels.has(id)) {
           if (names[id]) props.children = id === "Selection" ? <>{(cell as Element).props.children}<span>{names[id]}</span></> : names[id];
           if (onRequestRename) { props.tabIndex = 0; props.onContextMenu = (event: MouseEvent) => { event.preventDefault(); onRequestRename(id); }; props.onKeyDown = (event: KeyboardEvent) => { if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); onRequestRename(id); } }; }
