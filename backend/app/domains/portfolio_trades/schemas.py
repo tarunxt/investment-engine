@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Market = Literal["india", "us"]
 Portfolio = Literal["india", "indmoney_us"]
@@ -58,7 +58,14 @@ class HistoryFill(BaseModel):
 
 
 class TradeImport(BaseModel):
-    csv: str = Field(min_length=1, max_length=2_000_000)
+    csv: str | None = Field(default=None, min_length=1, max_length=2_000_000)
+    xlsx: str | None = Field(default=None, min_length=1, max_length=2_666_668)
+
+    @model_validator(mode="after")
+    def one_document(self):
+        if (self.csv is None) == (self.xlsx is None):
+            raise ValueError("Choose a single CSV or Excel trade report")
+        return self
 
 
 class ImportResult(BaseModel):

@@ -1,10 +1,15 @@
+from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
+from xml.sax.saxutils import escape
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from sqlalchemy import select
 
 from app.domains.portfolio_trades.imports import parse_kite_fills, parse_tradebook
+from app.domains.portfolio_trades.indmoney_workbook import parse_indmoney_workbook
 from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.portfolio_trades.repository import save_fills
 from app.domains.portfolio_trades.schemas import HoldingListing
@@ -136,3 +141,32 @@ def test_csv_reports_invalid_rows_before_any_write():
         parse_tradebook("trade_id,symbol,trade_date,side,quantity,price\n"
                         "okay,AAPL,2026-10-28,BUY,.5,120\n"
                         "bad,TSLA,2026-10-30,SELL,-1,230\n", "us")
+
+
+def test_indmoney_excel_report_preserves_verified_fill_time_fraction_and_currency(history_db):
+    text_xml = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    values = [
+        ["US Stocks Trades Report"],
+        ["Stock Ticker", "Trade Date", "Buy/Sell", "Qty Traded", "Price per Unit ($)", "Price (INR)",
+         "Execution Timestamp"],
+        ["EXAMPLE", "46323", "B", "0.126413", "75.43", "6340.62", "2026-10-28T22:10:31+05:30"],
+        ["EXAMPLE", "29/10/2026", "S", "0.026413", "80", "6740.62", ""],
+    ]
+    rows = []
+    for number, row in enumerate(values, start=1):
+        cells = "".join(f'<c t="inlineStr" r="{chr(65+i)}{number}"><is><t>{escape(value)}</t></is></c>'
+                        for i, value in enumerate(row))
+        rows.append(f'<row r="{number}">{cells}</row>')
+    content = BytesIO()
+    with ZipFile(content, "w", ZIP_DEFLATED) as zip_file:
+        zip_file.writestr("xl/workbook.xml", f'<workbook xmlns="{text_xml}"/>')
+        zip_file.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{text_xml}"><sheetData>'
+                          + "".join(rows) + '</sheetData></worksheet>')
+    data = b64encode(content.getvalue()).decode("ascii")
+    first, second = parse_indmoney_workbook(data)
+    assert (first.side, first.quantity, first.price, first.executed_at) == (
+        "BUY", Decimal("0.126413"), Decimal("75.43"), datetime(2026, 10, 28, 16, 40, 31, tzinfo=timezone.utc),
+    )
+    assert (second.side, second.trade_date.isoformat(), second.executed_at) == ("SELL", "2026-10-29", None)
+    assert save_fills(history_db, 1, "us", [first, second]) == 2
+    assert save_fills(history_db, 1, "us", parse_indmoney_workbook(data)) == 0

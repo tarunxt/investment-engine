@@ -150,21 +150,32 @@ export function buyHistoryTransactionRows(history: History | null, currency: Cur
   </tr>);
 }
 
+async function workbookBase64(file: File) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 32_768) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+  }
+  return btoa(binary);
+}
+
 export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
   market: BuyHistoryMarket; loading: boolean; error?: string; hasTrades: boolean; onReload: () => void;
 }) {
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState<{text: string; error: boolean} | null>(null);
   const [pastedCsv, setPastedCsv] = useState("");
+  const importLabel = market === "india" ? "Import trades CSV" : "Import trades CSV or Excel";
   async function importTrades(input: File | string) {
     setImporting(true);
     setMessage(null);
     try {
       const size = typeof input === "string" ? new TextEncoder().encode(input).byteLength : input.size;
-      if (size > 2_000_000) throw new Error("Choose a trade CSV smaller than 2 MB");
-      const csv = typeof input === "string" ? input : await input.text();
+      if (size > 2_000_000) throw new Error("Choose a trade report under 2 MB");
+      const payload = typeof input === "string" ? {csv: input}
+        : input.name.toLowerCase().endsWith(".xlsx") ? {xlsx: await workbookBase64(input)} : {csv: await input.text()};
       const result = await apiService.post<{imported: number; duplicates: number; ignored: number}>(
-        endpoint(market, "import"), {csv}, {timeoutMs: 60_000},
+        endpoint(market, "import"), payload, {timeoutMs: 60_000},
       );
       setMessage({text: `${result.imported} imported, ${result.duplicates} already saved${result.ignored ? `, ${result.ignored} intraday rows skipped` : ""}.`, error: false});
       if (typeof input === "string") setPastedCsv("");
@@ -178,8 +189,9 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
   return <div className="sticky left-5 mb-3 max-w-2xl text-xs text-slate-700">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       <label className="inline-flex cursor-pointer rounded border border-slate-300 px-2 py-1 font-semibold focus-within:ring-2 focus-within:ring-blue-400">
-        {importing ? "Importing trades…" : "Import trades CSV"}
-        <input type="file" accept=".csv,text/csv" className="sr-only" disabled={importing} aria-label="Import trades CSV"
+        {importing ? "Importing trades…" : importLabel}
+        <input type="file" accept={market === "us" ? ".csv,.xlsx,text/csv" : ".csv,text/csv"}
+          className="sr-only" disabled={importing} aria-label={importLabel}
           onChange={event => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
@@ -195,7 +207,7 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
       <summary className="w-max cursor-pointer">CSV format</summary>
       {market === "india"
         ? <p>Use the equity Tradebook CSV from Zerodha Console. Include delivery fills for the stocks you hold.</p>
-        : <p>Use INDmoney US trade confirmations or statement data. CSV columns <code>trade_id,symbol,trade_date,side,quantity,price</code>. Use USD prices, YYYY-MM-DD dates, and BUY or SELL. Optional columns <code>exchange,executed_at</code>.</p>}
+        : <p>Use the INDmoney US Stocks Trades Report in Excel or a CSV with columns <code>trade_id,symbol,trade_date,side,quantity,price</code>. Use USD prices, YYYY-MM-DD dates, and BUY or SELL. Optional CSV columns <code>exchange,executed_at</code>.</p>}
     </details>
     {market === "us" && <details className="mt-1">
       <summary className="w-max cursor-pointer">Paste trades CSV</summary>

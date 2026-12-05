@@ -6,6 +6,7 @@ from app.domains.auth.models import User
 from app.infrastructure.database.session import get_async_db
 
 from .imports import parse_tradebook
+from .indmoney_workbook import parse_indmoney_workbook
 from .repository import save_fills
 from .schemas import HistoryFill, HistoryQuery, ImportResult, Portfolio, TradeImport
 from .service import read_history
@@ -31,7 +32,12 @@ async def import_buy_history(
 ):
     market = "india" if portfolio == "india" else "us"
     try:
-        fills, ignored = parse_tradebook(body.csv, market)
+        if body.xlsx is not None:
+            if market != "us":
+                raise ValueError("Use the Zerodha equity Tradebook CSV for India")
+            fills, ignored = parse_indmoney_workbook(body.xlsx), 0
+        else:
+            fills, ignored = parse_tradebook(body.csv or "", market)
         imported = await db.run_sync(save_fills, user.id, market, fills)
     except ValueError as exc:
         await db.rollback()
