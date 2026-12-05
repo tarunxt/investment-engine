@@ -34,10 +34,10 @@ def dispatch_committed_completions(session):
     rows = session.info.pop(SESSION_KEY, [])
     if not rows:
         return
-    from app.domains.mails.tasks import deliver_completion_email
+    from app.domains.mails.tasks import completion_delivery_task
     for row in rows:
         try:
-            deliver_completion_email.delay(row.id)
+            completion_delivery_task(getattr(row, "details", None)).delay(row.id)
         except Exception:
             logger.exception("Completion email %s awaits outbox recovery", row.id)
 

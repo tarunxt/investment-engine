@@ -9,6 +9,7 @@ import redis
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.core.recovery import SCORECARD_WAKEUP_TASK
 from app.domains.auth.models import ActivityLog, User
 from app.domains.mails.completion_events import PENDING_ACTION, RESOURCE
 from app.domains.mails import scorecard_wakeup
@@ -60,6 +61,22 @@ def completion_recipients(data, user_email):
 @celery.task(bind=True, max_retries=3, default_retry_delay=60, queue="email",
              soft_time_limit=90, time_limit=120)
 def deliver_completion_email(self, event_id):
+    return deliver_event(self, event_id, subject_only=False)
+
+
+@celery.task(bind=True, name=SCORECARD_WAKEUP_TASK, max_retries=3, default_retry_delay=60, queue="email",
+             soft_time_limit=90, time_limit=120)
+def deliver_scorecard_wakeup(self, event_id):
+    return deliver_event(self, event_id, subject_only=True)
+
+
+def completion_delivery_task(details):
+    if json.loads(details or "{}").get("kind") == scorecard_wakeup.KIND:
+        return deliver_scorecard_wakeup
+    return deliver_completion_email
+
+
+def deliver_event(task, event_id, *, subject_only):
     # Prevent parallel beat recovery/redelivery from racing the SMTP reservation.
     client = redis.from_url(settings.redis_url)
     lock = client.lock(f"completion-email:{event_id}", timeout=180, blocking_timeout=0)
@@ -67,12 +84,14 @@ def deliver_completion_email(self, event_id):
     try:
         acquired = lock.acquire(blocking=False)
         if not acquired:
-            raise self.retry(countdown=30)
+            raise task.retry(countdown=30)
         with SyncSessionLocal() as session:
             row = session.get(ActivityLog, event_id)
             if not row or row.action != PENDING_ACTION or row.resource_type != RESOURCE:
                 return
             data = json.loads(row.details)
+            if (data.get("kind") == scorecard_wakeup.KIND) != subject_only:
+                return
             user = session.get(User, row.user_id)
             if not user or not user.email:
                 row.action = "completion.failed"
@@ -120,7 +139,7 @@ def deliver_completion_email(self, event_id):
             session.commit()
     except Exception as exc:
         logger.exception("Completion email task failed for %s", event_id)
-        raise self.retry(exc=exc)
+        raise task.retry(exc=exc)
     finally:
         if acquired:
             try:
@@ -133,8 +152,8 @@ def deliver_completion_email(self, event_id):
 @celery.task(queue="beat", soft_time_limit=30, time_limit=45)
 def recover_completion_emails():
     with SyncSessionLocal() as session:
-        ids = session.scalars(select(ActivityLog.id).where(
+        pending = session.execute(select(ActivityLog.id, ActivityLog.details).where(
             ActivityLog.action == PENDING_ACTION, ActivityLog.resource_type == RESOURCE,
         ).order_by(ActivityLog.id).limit(100)).all()
-    for event_id in ids:
-        deliver_completion_email.delay(event_id)
+    for event_id, details in pending:
+        completion_delivery_task(details).delay(event_id)

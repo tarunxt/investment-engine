@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException, Response
 from sqlalchemy import select
 
-from app.core.recovery import recovery_http_allowed
+from app.core.recovery import SCORECARD_WAKEUP_TASK, recovery_http_allowed, recovery_tasks
 from app.domains.auth.models import ActivityLog
 from app.domains.mails import scorecard_wakeup
 from app.domains.mails.service import MAIL_PREFERENCES_ACTION, MAIL_PREFERENCES_RESOURCE_TYPE
@@ -176,10 +176,10 @@ async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, 
 
 @pytest.mark.anyio
 async def test_parameter_request_queues_one_wakeup_after_commit(audit_db, monkeypatch):
-    from app.domains.mails.tasks import deliver_completion_email
+    from app.domains.mails.tasks import deliver_scorecard_wakeup
 
     calls = []
-    monkeypatch.setattr(deliver_completion_email, "delay", lambda event_id: calls.append(event_id))
+    monkeypatch.setattr(deliver_scorecard_wakeup, "delay", lambda event_id: calls.append(event_id))
     monkeypatch.setattr(scorecard_wakeup, "recipient", lambda user: "private-inbox@example.net")
     manifest = {"market": "india", "sequence": 46, "stocks": [],
                 "run_parameters": {"sources": {}, "rows": {}, "eligible": 1}}
@@ -232,3 +232,10 @@ def test_recovery_allows_only_the_run_csv_publication_write(market):
     assert recovery_http_allowed("POST", path)
     assert not recovery_http_allowed("POST", path + "/ready")
     assert not recovery_http_allowed("DELETE", path)
+
+
+def test_recovery_allows_the_exact_trigger_and_keeps_general_mail_blocked():
+    assert SCORECARD_WAKEUP_TASK in recovery_tasks()
+    assert "app.domains.mails.tasks.deliver_completion_email" not in recovery_tasks()
+    assert recovery_http_allowed("PUT", "/runs/scorecards/india/screener-parameters/gpt-trigger")
+    assert not recovery_http_allowed("PUT", "/mails/preferences")

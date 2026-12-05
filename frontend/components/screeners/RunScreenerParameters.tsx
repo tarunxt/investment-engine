@@ -125,6 +125,9 @@ export function RunScreenerParameters({ market }: { market: CsvScope["market"] }
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [pending, setPending] = useState<{ sequence: number; base_revision_id: number }[]>();
   const [pendingError, setPendingError] = useState(false);
+  const [trigger, setTrigger] = useState<{ available: boolean; enabled: boolean }>();
+  const [triggerBusy, setTriggerBusy] = useState(false);
+  const [triggerIssue, setTriggerIssue] = useState(false);
   const [result, setResult] = useState<{ anchor: string; data?: RunParameterCsv; error?: string }>();
   const [reload, setReload] = useState(0);
   useEffect(() => {
@@ -143,8 +146,26 @@ export function RunScreenerParameters({ market }: { market: CsvScope["market"] }
       { signal: controller.signal }).then(data => {
       if (!controller.signal.aborted) { setPending(data); setPendingError(false); }
     }).catch(() => { if (!controller.signal.aborted) setPendingError(true); });
+    apiService.get<{ available: boolean; enabled: boolean }>(screenerParametersApi(market) + "/gpt-trigger",
+      { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) setTrigger(data);
+    }).catch(() => { if (!controller.signal.aborted) setTriggerIssue(true); });
     return () => controller.abort();
   }, [anchor, market]);
+
+  async function changeTrigger(enabled: boolean) {
+    setTriggerBusy(true);
+    setTriggerIssue(false);
+    try {
+      const saved = await apiService.put<{ available: boolean; enabled: boolean }>(
+        screenerParametersApi(market) + "/gpt-trigger", { enabled });
+      setTrigger(saved);
+    } catch {
+      setTriggerIssue(true);
+    } finally {
+      setTriggerBusy(false);
+    }
+  }
   useEffect(() => {
     if (anchor === undefined) return;
     const run = anchor && /^(?:run-)?([1-9]\d*)$/.exec(anchor);
@@ -173,6 +194,12 @@ export function RunScreenerParameters({ market }: { market: CsvScope["market"] }
     </div>
     {anchor === "" && <section className={scorecardPanel} aria-label="Runs waiting for Stage 3 inputs">
       <h2 className="text-sm font-semibold text-slate-950">Runs waiting for Stage 3 inputs</h2>
+      {trigger?.available && <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={trigger.enabled} disabled={triggerBusy}
+          onChange={event => void changeTrigger(event.target.checked)} />
+        Trigger GPT after Merge contenders
+      </label>}
+      {triggerIssue && <p role="alert">Could not load or save the GPT trigger setting.</p>}
       {pendingError && <p role="alert">Could not check waiting runs.</p>}
       {!pendingError && (pending ? (pending.length
         ? <ul className="space-y-1">{pending.map(run => <li key={run.base_revision_id}>

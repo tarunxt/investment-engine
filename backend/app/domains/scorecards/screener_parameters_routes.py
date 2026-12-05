@@ -5,13 +5,14 @@ from hashlib import sha256
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import Field
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from starlette.concurrency import run_in_threadpool
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.mails import scorecard_wakeup
 from app.domains.mails.completion_events import add_completion_event
-from app.domains.mails.service import get_mail_preferences_from_session
+from app.domains.mails.service import get_mail_preferences_from_session, update_mail_preferences_sync
 from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
 from app.infrastructure.database.session import get_async_db
 
@@ -31,6 +32,31 @@ class Capture(CsvFile):
     base_revision_id: int = Field(gt=0)
     waiting_run_only: bool = False
     content: str = Field(min_length=1, max_length=4 * ((MAX_RUN_CSV_BYTES + 2) // 3))
+
+
+class TriggerPreference(BaseModel):
+    enabled: bool
+
+
+@router.get("/gpt-trigger")
+async def read_trigger(portfolio: Portfolio, response: Response, db=Depends(get_async_db),
+                       user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    available = bool(scorecard_wakeup.recipient(user))
+    enabled = available and await db.run_sync(
+        lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
+    )
+    return {"available": available, "enabled": enabled}
+
+
+@router.put("/gpt-trigger")
+async def update_trigger(portfolio: Portfolio, preference: TriggerPreference,
+                         user=Depends(get_current_user)):
+    if not scorecard_wakeup.recipient(user):
+        raise HTTPException(403, "This account has no configured GPT trigger inbox.")
+    await run_in_threadpool(update_mail_preferences_sync, user.id,
+                            {scorecard_wakeup.PREFERENCE: preference.enabled})
+    return {"available": True, "enabled": preference.enabled}
 
 
 def baselines():
