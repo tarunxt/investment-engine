@@ -1367,7 +1367,7 @@ test('shared profile defaults once, autosaves tab changes and manages a named pa
   const base="Moderately aggressive / 3–6 months", other="Moderately aggressive / 1–3 months";
   const weights={rebalance:45,technical:20,threats:20,pairwise:5,bottom:10};
   const board={version:8,enabled:Object.keys(weights),weights,investor_presets:{[base]:weights,[other]:{...weights,rebalance:35,technical:30}}};
-  const component=load('../components/scorecards/InvestorProfile.tsx',{...h.bindings,cardLabel:(_,id)=>id}).InvestorProfile;
+  const component=load('../components/scorecards/InvestorProfile.tsx',{...h.bindings,Button:"button",cardLabel:(_,id)=>id}).InvestorProfile;
   const props={board,finalId:11,onPending(){},async onApply(values,version,name,edit){
     calls.push({name,edit,version});board.version++;board.investor_profile=name;props.saved=name;
     board.saved_profiles??={};
