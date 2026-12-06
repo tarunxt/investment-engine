@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing.market import INDEX, INDEX_FALLBACK, archive_download
 from app.domains.scorecards import csv_scorecard, csv_scorecard_schema, gpt_csv_output, technical_history, technical_sources
-from app.domains.scorecards.csv_import_format import normalize
+from app.domains.scorecards.csv_import_format import columns_for, normalize, timestamp as csv_timestamp
 from app.domains.scorecards.csv_imports import records
 from app.domains.scorecards.screener_parameters import actual_number, metric_columns
 from app.domains.scorecards.technical_v3 import BENCHMARK, normalise
@@ -29,6 +29,8 @@ from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.portfolio import kite_holding_values
 from app.domains.zerodha.repository import ZerodhaCredentialRepository
 from app.domains.zerodha.service import KiteError, ZerodhaService, service_for_user
+
+from .benchmark import prior_benchmark
 
 MARKET = "india"
 SESSIONS = 65
@@ -111,30 +113,39 @@ async def portfolio_snapshot(db, owner, cutoff, issues):
 async def import_revision(db, owner, cutoff, scope, issues):
     statement = records(owner, MARKET, scope, "upload").where(
         ActivityLog.created_at <= cutoff.astimezone(timezone.utc).replace(tzinfo=None)
-    ).order_by(ActivityLog.id.desc()).limit(1)
-    entry = await db.scalar(statement)
-    if not entry:
+    ).order_by(ActivityLog.id.desc()).limit(gpt_csv_output.HISTORY_LIMIT)
+    entries = (await db.scalars(statement)).all()
+    candidate = None
+    for entry in entries:
+        try:
+            candidate = await validate_revision(db, owner, cutoff, scope, entry)
+        except (HTTPException, ValueError, TypeError, KeyError, AttributeError):
+            continue
+        break
+    if candidate is None:
+        if entries:
+            issues.append(f"No fresh, intact, canonical 33-field CSV revision in the {scope} publication history.")
         return []
-    try:
-        summary = json.loads(entry.details)
-        captured = timestamp(summary.get("data_as_of"))
-        published = timestamp(summary.get("uploaded_at"))
-        if not captured or not published or not captured <= published <= cutoff or cutoff - captured > timedelta(days=4):
-            raise ValueError("Stale or post-cutoff input")
-        archive, headers, rows, _ = await gpt_csv_output.load_upload(db, owner, MARKET, entry.id, scope=scope)
-        content = base64.b64decode(archive["content"], validate=True)
-        if (tuple(headers) != csv_scorecard_schema.CSV_HEADERS
-                or sha256(content).hexdigest() != summary.get("content_sha256")):
-            raise ValueError("Header or content hash mismatch")
-        resolved = list(zip(rows, archive["resolutions"], strict=True))
-    except (HTTPException, ValueError, TypeError, KeyError):
-        issues.append(f"Latest {scope} publication lacks a fresh, intact, canonical 33-field CSV revision.")
+    entry, archive, headers, rows, captured, published, content_hash, legacy = candidate
+    resolutions = archive.get("resolutions")
+    if resolutions is None or archive.get("directory_warnings"):
+        listings, warnings = await gpt_csv_output.directory_for(MARKET, owner, datetime.now(timezone.utc))
+        if warnings:
+            issues.append(f"The market directory is unavailable for {scope} publication #{entry.id}.")
+        if listings:
+            resolutions = await asyncio.to_thread(
+                gpt_csv_output.resolve_rows, columns_for(headers, MARKET, {}), rows, listings, MARKET,
+            )
+    if not isinstance(resolutions, list) or len(resolutions) != len(rows):
+        issues.append(f"{scope} publication #{entry.id} has no verified listing mapping.")
         return []
+    if entry.id != entries[0].id:
+        issues.append(f"Using canonical {scope} publication #{entry.id}; newer uploads did not pass validation.")
     result = []
     parameters = metric_columns(MARKET)
     fields = csv_scorecard_schema.INPUTS
     invalid = 0
-    for (line, cells), resolution in resolved:
+    for (line, cells), resolution in zip(rows, resolutions, strict=True):
         if not isinstance(resolution, (list, tuple)) or len(resolution) != 3:
             invalid += 1
             continue
@@ -158,11 +169,37 @@ async def import_revision(db, owner, cutoff, scope, issues):
         result.append((key, meta, values, {"asOf": captured.isoformat(),
                       "source": "Screener.in 33-field owner publication", "verified": True,
                       "uploadId": entry.id, "scope": scope, "publishedAt": published.isoformat(), "line": line,
-                      "contentSha256": summary["content_sha256"], "reportedListing": resolution_listing(reported),
+                      "contentSha256": content_hash, "metadataBasis": "Archive validated" if legacy else "At publication",
+                      "reportedListing": resolution_listing(reported),
                       "rawInputs": raw}))
     if invalid:
         issues.append(f"{scope} has {invalid} rows without a verified exact security identity.")
     return result
+
+
+async def validate_revision(db, owner, cutoff, scope, entry):
+    summary = json.loads(entry.details)
+    capture_hint = timestamp(summary.get("data_as_of"))
+    if summary.get("data_as_of") is not None and (capture_hint is None or not cutoff - timedelta(days=4) <= capture_hint <= cutoff):
+        raise ValueError("Invalid or stale published capture timestamp")
+    published = timestamp(summary["uploaded_at"]) if summary.get("uploaded_at") is not None else utc(entry.created_at)
+    if published is None or not cutoff - timedelta(days=4) <= published <= cutoff:
+        raise ValueError("Publication receipt outside the eligibility window")
+    archive, headers, rows, _ = await gpt_csv_output.load_upload(db, owner, MARKET, entry.id, scope=scope)
+    if tuple(headers) != csv_scorecard_schema.CSV_HEADERS or not rows or any(len(cells) != len(headers) for _, cells in rows):
+        raise ValueError("Non-canonical 33-field CSV")
+    captures = {csv_timestamp(cells[3], MARKET) for _, cells in rows}
+    if len(captures) != 1 or None in captures:
+        raise ValueError("Capture timestamp varies or is invalid")
+    captured, = captures
+    if not cutoff - timedelta(days=4) <= captured <= published or capture_hint is not None and captured != capture_hint:
+        raise ValueError("Captured data disagree with the publication timestamp")
+    content = base64.b64decode(archive["content"], validate=True)
+    content_hash = sha256(content).hexdigest()
+    if summary.get("content_sha256") is not None and summary["content_sha256"] != content_hash:
+        raise ValueError("Archived file does not match its published hash")
+    legacy = any(summary.get(key) is None for key in ("data_as_of", "content_sha256", "uploaded_at"))
+    return entry, archive, headers, rows, captured, published, content_hash, legacy
 
 
 def parse_industries(content):
@@ -486,6 +523,9 @@ async def collect_inputs(
                 "stocks": [{"listing": key, "isin": row["isin"], "name": row["name"]}
                            for key, row in listing_rows.items()]}
     prior = await technical_history.prior_bars(db, manifest, listing_rows) if listing_rows else {}
+    inherited_benchmark = await prior_benchmark(db, owner_id, cutoff) if listing_rows else None
+    if inherited_benchmark:
+        prior[BENCHMARK] = inherited_benchmark
     market_data, taxonomy = {}, ({}, set(), None)
     if listing_rows:
         try:
@@ -505,7 +545,8 @@ async def collect_inputs(
     benchmark_lineage = next((source for row in ledgers.values()
                               if (source := row.get("sources", {}).get("benchmark", {})).get("instrument")), {})
     nse_calendar = calendars.get("NSE", {})
-    reference, benchmark = verified_bars(records_by_listing.get(BENCHMARK, []), nse_calendar, benchmark_lineage, cutoff)
+    benchmark_records = records_by_listing.get(BENCHMARK, [])
+    reference, benchmark = verified_bars(benchmark_records, nse_calendar, benchmark_lineage, cutoff)
     if len(reference) < MIN_SESSIONS:
         issues.append(f"Benchmark {BENCHMARK} lacks {MIN_SESSIONS} aligned, published exchange sessions.")
     signals, prices, technical_features = [], [], {}
@@ -542,7 +583,7 @@ async def collect_inputs(
         quotes, execution_at = [], datetime.now(timezone.utc)
     market_session = next(reversed(nse_calendar), None)
     publications = {row[3]["uploadId"]: {field: row[3][field] for field in (
-        "uploadId", "scope", "contentSha256", "publishedAt", "asOf",
+        "uploadId", "scope", "contentSha256", "publishedAt", "asOf", "metadataBasis",
     )} for row in fresh + holdings_feed}
     lineage = {
         "universe": "Owned Zerodha holdings and verified Screener.in candidate publication",
@@ -552,13 +593,21 @@ async def collect_inputs(
         "exchangeBarListings": len(prices), "sourcePolicy": "Venue archive, exact ISIN, pre-cutoff vintage and corporate-action reconciliation",
         "benchmarkListing": BENCHMARK, "benchmarkSessions": len(reference),
         "benchmarkSource": benchmark.get("source") if benchmark else None,
+        "benchmarkRawRecords": len(benchmark_records),
+        "benchmarkRecordsKnownAtCutoff": sum(technical_sources.eligible_vintage(record, cutoff)
+                                               for record in benchmark_records),
+        "benchmarkIdentityVerified": bool(benchmark_lineage.get("instrument")),
+        "benchmarkActionSource": benchmark_lineage.get("action_url"),
+        "benchmarkInheritedSessions": len(inherited_benchmark["bars"]) if inherited_benchmark else 0,
+        "benchmarkPriorPackets": inherited_benchmark["packetIds"] if inherited_benchmark else [],
         "industryClassifiedAt": classified_at, "classifiedListings": sum(bool(row["sector"]) for row in listing_rows.values()),
         "portfolioSnapshotId": portfolio.get("snapshotId"), "portfolioCapturedAt": portfolio.get("asOf"),
         "cashReceiptAt": (portfolio.get("cashEvidence") or {}).get("as_of"),
         "holdingsWithRisk": sum(row["openRisk"] is not None for row in portfolio["holdings"]),
         "executableQuotes": len(quotes), "quoteObservedAt": execution_at.isoformat(),
         "marketClosesAt": quotes[0]["marketClosesAt"] if quotes else None,
-        "archive": market_data.get("market_archive", {}),
+        "archive": [{"metric": metric, "value": value}
+                    for metric, value in market_data.get("market_archive", {}).items()],
     }
     return {"marketScope": "zerodha-india", "cutoff": cutoff.isoformat(), "executionAsOf": execution_at.isoformat(),
             "benchmark": benchmark, "dailySession": market_session, "portfolio": portfolio,
