@@ -66,3 +66,19 @@ test('cached legacy defaults refresh without writes and custom rules and identit
   window.localStorage.getItem = () => { throw new Error('Storage unavailable'); };
   assert.deepEqual(load(), defaults);
 });
+
+test('both run parameter routes use the console shell’s single main landmark', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const shell = read('../app/console/_components/ConsoleShell.tsx');
+  const parameters = read('../components/screeners/RunScreenerParameters.tsx');
+
+  assert.match(shell, /<main\b[^>]*data-console-shell="authenticated"/);
+  assert.doesNotMatch(parameters, /<main\b|role="main"/);
+  assert.match(parameters, /<h1\b[^>]*>Get Technical and Fundamental parameters<\/h1>/);
+
+  for (const [broker, market] of [['zerodha', 'india'], ['indmoney-us', 'us']]) {
+    const page = read(`../app/console/${broker}/screener-parameters/page.tsx`);
+    assert.match(page, new RegExp(`<RunScreenerParameters market="${market}"`));
+    assert.doesNotMatch(page, /<main\b|role="main"/);
+  }
+});
