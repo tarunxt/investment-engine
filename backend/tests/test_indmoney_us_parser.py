@@ -127,6 +127,7 @@ def test_parse_snapshot_reconciles_warning_when_totals_do_not_match():
     detail = service.serialize_detail(type("Snapshot", (), {
         "id": 1,
         "snapshot_date": parsed["snapshot_date"],
+        "market_session_date": parsed["market_session_date"],
         "captured_at": parsed["captured_at"],
         "source": parsed["source"],
         "parse_status": parsed["parse_status"],
@@ -184,6 +185,42 @@ def test_stored_loss_percentage_is_normalized_without_mutating_snapshot():
     assert enriched[0]["total_pnl_percent"] == -10
     assert original[0]["total_pnl_percent"] == 10
     assert service._build_derived(enriched, {})["top_laggards"][0]["total_pnl_percent"] == -10
+
+
+def test_daily_return_and_stock_directions_use_independent_broker_evidence():
+    service = IndMoneyUsPortfolioService()
+    raw = RAW_SNAPSHOT.replace("+$121.83 (▲2.27%)", "−$121.83 (▲2.27%)")
+    raw = raw.replace("▲5.14%", "Decreased ▲5.14%").replace("▲0.38%", "Increased0.38%")
+    parsed = service.parse_snapshot(raw)
+    moves = {row["symbol"]: row["market_change_percent"] for row in parsed["holdings"]}
+    assert parsed["day_return_value"] == -121.83
+    assert parsed["day_return_percent"] == -2.27
+    assert moves == {"MU": -5.14, "AMD": 0.38, "MSFT": None}
+
+    older_rows = [{"symbol": row["symbol"], "market_change_percent": 5} for row in parsed["holdings"]]
+    repaired = service.holdings_with_day_moves(older_rows, raw)
+    assert {row["symbol"]: row["market_change_percent"] for row in repaired} == moves
+    assert all(row["market_change_percent"] == 5 for row in older_rows)
+
+
+def test_closed_day_paste_requires_confirmation_to_attribute_an_earlier_session():
+    from datetime import date
+
+    import pytest
+
+    from app.domains.dashboard.market_sessions import indmoney_suggested_session
+    from app.shared.exceptions import ValidationException
+
+    service = IndMoneyUsPortfolioService()
+    sunday = datetime(2026, 12, 6, 6, tzinfo=timezone.utc)
+    friday = date(2026, 12, 4)
+    assert indmoney_suggested_session(sunday) == friday
+    assert service.parse_snapshot(RAW_SNAPSHOT, captured_at=sunday)["market_session_date"] is None
+    confirmed = service.parse_snapshot(RAW_SNAPSHOT, captured_at=sunday, market_session_date=friday)
+    assert confirmed["snapshot_date"] == sunday.date()
+    assert confirmed["market_session_date"] == friday
+    with pytest.raises(ValidationException, match="Choose a US trading session"):
+        service.parse_snapshot(RAW_SNAPSHOT, captured_at=sunday, market_session_date=sunday.date())
 
 
 def test_icon_wallet_in_new_and_previously_saved_snapshots():

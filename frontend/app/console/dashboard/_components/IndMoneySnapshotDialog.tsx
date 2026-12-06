@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { pasteIndmoneyWithDirections } from "@/lib/indmoneyPaste";
 import { cn } from "@/lib/utils";
 import { formatApiTimestamp } from "@/lib/datetime";
 import { readIndmoneySnapshotSource, sameIndmoneySnapshotSource, type ReadIndmoneySnapshot } from "@/lib/indmoneySnapshotSource";
 import type { IndMoneyUsPortfolioSnapshotCreateRequest, IndMoneyUsPortfolioSnapshotDetail } from "@/types/api";
+import { IndMoneySessionDate } from "../../indmoney-us/_components/IndMoneySessionDate";
 
 type IndMoneySyncMode = "paste" | "reuse";
 const formatTimestamp = (value: string) => formatApiTimestamp(value, { emptyValue: "Not available", locale: "en-IN", timeZone: "Asia/Kolkata", timeZoneName: "short" });
@@ -49,6 +51,7 @@ function SnapshotDialogContent({
   }, []);
   const [mode, setMode] = useState<IndMoneySyncMode>("paste");
   const [rawText, setRawText] = useState("");
+  const [sessionDate, setSessionDate] = useState("");
   const pasteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [source, setSource] = useState<IndMoneyUsPortfolioSnapshotDetail | null>(null);
@@ -74,7 +77,11 @@ function SnapshotDialogContent({
   const handleContinue = useCallback(async () => {
     if (saving || verifying) return;
     if (mode === "paste") {
-      if (rawText.trim()) onContinue(mode, { raw_text: rawText.trim(), captured_at: new Date().toISOString() });
+      if (rawText.trim()) onContinue(mode, {
+        raw_text: rawText.trim(),
+        captured_at: new Date().toISOString(),
+        ...(sessionDate && { market_session_date: sessionDate }),
+      });
       return;
     }
     if (!source || sourceLoading) return;
@@ -97,7 +104,7 @@ function SnapshotDialogContent({
     } finally {
       if (current.active) setVerifying(false);
     }
-  }, [mode, onContinue, rawText, source, sourceLoading, loadSnapshot, saving, verifying]);
+  }, [mode, onContinue, rawText, sessionDate, source, sourceLoading, loadSnapshot, saving, verifying]);
 
   useEffect(() => {
     if (!open) return;
@@ -113,7 +120,7 @@ function SnapshotDialogContent({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="w-full max-w-2xl rounded-3xl bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="max-h-[calc(100dvh-2rem)] w-full max-w-2xl overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
         <div className="flex items-start justify-between gap-4">
           <div>
             <h3 id={titleId} className="text-lg font-semibold text-slate-950">
@@ -182,21 +189,23 @@ function SnapshotDialogContent({
         </div>
 
         {mode === "paste" ? (
-          <textarea
-            ref={pasteInputRef}
-            value={rawText}
-            onChange={(event) => setRawText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.shiftKey || !rawText.trim() || saving) {
-                return;
-              }
-
-              event.preventDefault();
-              handleContinue();
-            }}
-            placeholder="Paste the copied INDmoney portfolio screen here..."
-            className="mt-4 min-h-64 w-full resize-y rounded-2xl border border-blue-200 bg-white p-3 text-sm outline-none focus:border-blue-400"
-          />
+          <div className="mt-4 space-y-3">
+            <IndMoneySessionDate value={sessionDate} onChange={setSessionDate} disabled={saving} />
+            <textarea
+              aria-label="Paste INDmoney data"
+              ref={pasteInputRef}
+              value={rawText}
+              onPaste={event => pasteIndmoneyWithDirections(event, setRawText)}
+              onChange={(event) => setRawText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.shiftKey || !rawText.trim() || saving) return;
+                event.preventDefault();
+                handleContinue();
+              }}
+              placeholder="Paste the copied INDmoney portfolio screen here..."
+              className="min-h-64 w-full resize-y rounded-2xl border border-blue-200 bg-white p-3 text-sm outline-none focus:border-blue-400"
+            />
+          </div>
         ) : null}
 
         {sourceError ? <p role="alert" className="mt-3 text-sm text-amber-800">{sourceError}</p> : null}

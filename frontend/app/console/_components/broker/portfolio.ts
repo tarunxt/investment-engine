@@ -39,6 +39,7 @@ export type Portfolio = {
   market: Market;
   key: string;
   at: string;
+  marketSessionDate?: string | null;
   source: string;
   balance: Balance;
   rows: Row[];
@@ -75,6 +76,7 @@ export function indiaPortfolio(
     market: "india",
     key: s.snapshot_date,
     at: s.captured_at,
+    marketSessionDate: s.market_session_date,
     source: s.source,
     balance,
     latest,
@@ -138,6 +140,7 @@ export function usPortfolio(
     market: "us",
     key: String(s.id),
     at: s.captured_at,
+    marketSessionDate: s.market_session_date,
     source: s.source,
     balance,
     latest,

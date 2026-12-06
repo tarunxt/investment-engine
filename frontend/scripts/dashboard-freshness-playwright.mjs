@@ -44,6 +44,7 @@ const mocks = {
         return {configured:true,login_url:"/kite-login"};
       },
       indmoneyUsPortfolioOverview: () => window.readSource("indmoney"),
+      indmoneyUsSessionSuggestion: async () => ({market_session_date:"2026-12-01"}),
       getAutoRebalanceHistory: async () => ({items:[]}),
       indmoneyVerifiedListings: async () => ({listings:[],reason:null}),
       indmoneyUsPortfolioSnapshot: async () => (await window.readSource("indmoney")).latest,
@@ -177,11 +178,11 @@ try {
         await chart.close();
         const indiaChart = performance.getByRole("group", { name: "India daily percentage change chart" });
         const usChart = performance.getByRole("group", { name: "US daily percentage change chart" });
-        await indiaChart.getByText("+1.36%", { exact: true }).waitFor();
+        await indiaChart.getByText("₹58.10 (+1.36%)", { exact: true }).waitFor();
         await indiaChart.getByText("Nifty 50", { exact: true }).waitFor();
         await indiaChart.getByText("Sensex", { exact: true }).waitFor();
         await usChart.getByText("Nasdaq Composite", { exact: true }).waitFor();
-        await usChart.getByText("-0.97%", { exact: true }).waitFor();
+        await usChart.getByText("-$42.34 (-0.97%)", { exact: true }).waitFor();
         const session = performance.getByLabel("India trading session");
         await session.selectOption("2026-11-30");
         await indiaChart.getByText("+1.72%", { exact: true }).waitFor();
@@ -259,6 +260,18 @@ try {
     } else {
       await indmoney.waitFor();
       assert.ok(await page.evaluate(() => window.kitePopups.length > 0 && window.kitePopups.every(popup => popup.closed)));
+      if (state === "kite-connected") {
+        await indmoney.getByRole("button", { name: "Use 1 Dec 2026" }).click();
+        assert.equal(await indmoney.getByLabel("US trading session").inputValue(), "2026-12-01");
+        const input = indmoney.getByRole("textbox", { name: "Paste INDmoney data" });
+        await input.evaluate(el => {
+          const clipboard = new DataTransfer();
+          clipboard.setData("text/plain", "Current Holdings (1)\nFictional Co\nDEMO\n$10.00\n▲1.75%");
+          clipboard.setData("text/html", '<table><tr><td><span>DEMO</span></td><td>$10.00<img alt="Decreased">1.75%</td></tr></table>');
+          el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }));
+        });
+        assert.match(await input.inputValue(), /Decreased ▲1.75%/);
+      }
       await page.keyboard.press("Escape");
       await page.getByRole("status").filter({ hasText: "INDmoney import skipped. Dashboard reloaded" }).waitFor();
       assert.ok(await refresh.isEnabled());
@@ -267,6 +280,16 @@ try {
     results.push({state,passed:true});
     await page.close();
   }
+  const latestSession = await browser.newPage();
+  await latestSession.goto(`${origin}/?state=awaiting-broker`);
+  const usChart = latestSession.getByRole("region", { name: "US performance" });
+  const usSession = usChart.getByLabel("US trading session");
+  await usChart.getByText("Awaiting broker data for 2 Dec 2026.").waitFor();
+  assert.equal(await usSession.locator("option:checked").innerText(), "2 Dec 2026 · Auto");
+  await usSession.selectOption("2026-12-01");
+  await usChart.getByText("-$42.34 (-0.97%)", { exact: true }).waitFor();
+  await latestSession.close();
+  results.push({state:"awaiting-broker",passed:true});
   await writeFile(
     path.join(out, "results.json"),
     JSON.stringify(results, null, 2),

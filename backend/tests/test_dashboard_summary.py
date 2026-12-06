@@ -488,14 +488,14 @@ def test_index_changes_use_adjacent_closes_and_ignore_incomplete_intraday_bars()
 
 def test_comparison_uses_the_broker_market_date_and_a_quote_before_capture():
     from app.domains.dashboard.benchmarks import INDIA, NEW_YORK, IndexHistory
-    from app.domains.dashboard.portfolio_performance import build_sessions, portfolio_returns
+    from app.domains.dashboard.portfolio_performance import PortfolioObservation, build_sessions, portfolio_returns
 
     day = date(2026, 12, 1)
     us_close = datetime(2026, 12, 1, 16, tzinfo=NEW_YORK)
     stamp = us_close - timedelta(minutes=53)
     assert stamp.astimezone(INDIA).date() != day
     us_sessions = {day: us_close}
-    saved = [(stamp, 5, 103, 3, -3)]  # Older import with an inconsistent sign.
+    saved = [PortfolioObservation(stamp, 5, None, 103, 3, -3)]
     performance = portfolio_returns(saved, "us", us_sessions)
     history = IndexHistory(
         sessions=us_sessions, returns={"nasdaq": {day: 9.0}}, intraday={"nasdaq": {day: [
@@ -504,7 +504,7 @@ def test_comparison_uses_the_broker_market_date_and_a_quote_before_capture():
         ]}},
     )
     result = build_sessions("us", us_sessions, performance, history)[0]
-    assert result.day == day and result.portfolio_pct == 3
+    assert result.day == day and result.portfolio_pct == 3 and result.portfolio_day_pnl == 3
     assert result.basis == "intraday" and result.benchmarks == {"nasdaq": 1.2}
     history.intraday.clear()
     assert build_sessions("us", us_sessions, performance, history)[0].benchmarks == {}
@@ -512,7 +512,40 @@ def test_comparison_uses_the_broker_market_date_and_a_quote_before_capture():
     india_close = datetime(2026, 12, 1, 15, 30, tzinfo=INDIA)
     india_sessions = {day: india_close}
     after_close = india_close + timedelta(minutes=40)
-    assert portfolio_returns([(after_close, 8, 108, 8, None)], "india", india_sessions) == {day: (after_close, 8)}
+    assert portfolio_returns(
+        [PortfolioObservation(after_close, 8, None, 108, 8, None)], "india", india_sessions
+    ) == {day: (after_close, 8, 8)}
+
+
+def test_new_kite_capture_and_confirmed_us_weekend_paste_update_fridays_returns():
+    from app.domains.dashboard.benchmarks import INDIA, NEW_YORK, IndexHistory
+    from app.domains.dashboard.market_sessions import kite_capture_session, latest_started_session
+    from app.domains.dashboard.portfolio_performance import PortfolioObservation, build_sessions, portfolio_returns
+
+    friday, monday = date(2026, 12, 4), date(2026, 12, 7)
+    india_closes = {
+        day: datetime(day.year, day.month, day.day, 15, 30, tzinfo=INDIA) for day in (friday, monday)
+    }
+    weekend = datetime(2026, 12, 6, 11, 30, tzinfo=INDIA)
+    assert kite_capture_session(weekend) == friday
+    assert latest_started_session("india", weekend, india_closes) == friday
+    before_open = datetime(2026, 12, 7, 9, 14, tzinfo=INDIA)
+    assert kite_capture_session(before_open) == friday
+    assert latest_started_session("india", before_open, india_closes) == friday
+    india = portfolio_returns([
+        PortfolioObservation(weekend, 2, None, 395, -5, None),
+        PortfolioObservation(india_closes[friday], 2, friday, 390, -10, None),
+    ], "india", india_closes)
+    assert india == {friday: (weekend, -1.25, -5)}
+
+    us_closes = {friday: datetime(2026, 12, 4, 16, tzinfo=NEW_YORK)}
+    assert portfolio_returns([PortfolioObservation(weekend, 2, None, 490, -10, 2)], "us", us_closes) == {}
+    us = portfolio_returns([PortfolioObservation(weekend, 2, friday, 490, -10, 2)], "us", us_closes)
+    result = build_sessions(
+        "us", us_closes, us, IndexHistory(returns={"nasdaq": {friday: -1.1}}),
+    )[0]
+    assert result.basis == "close" and result.benchmarks == {"nasdaq": -1.1}
+    assert result.portfolio_pct == -2 and result.portfolio_day_pnl == -10
 
 
 @pytest.mark.anyio
@@ -520,6 +553,7 @@ async def test_saved_india_performance_includes_t1_shares_and_filters_the_owner(
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from app.domains.dashboard.portfolio_performance import load_saved_data
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+    from app.infrastructure.database import all_models  # noqa: F401
 
     model = ZerodhaPortfolioSnapshot
     now = datetime(2026, 12, 2, 12, tzinfo=UTC)
@@ -544,7 +578,7 @@ async def test_saved_india_performance_includes_t1_shares_and_filters_the_owner(
             await db.commit()
             snapshot, history = await load_saved_data(db, 12, "india", now)
         assert snapshot.captured_at.replace(tzinfo=UTC) == captured
-        assert len(history) == 1 and history[0][2:] == (290, -10, None)
+        assert len(history) == 1 and history[0][2:] == (None, 290, -10, None)
     finally:
         await engine.dispose()
 

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { benchmarks, formatCapture, formatSession, latestComparison, markets, percentChange, type Market, type MarketState } from "./model";
+import { benchmarks, formatCapture, formatDayPnl, formatSession, markets, percentChange, type Market, type MarketState } from "./model";
 
 export function BenchmarkComparison({ market, state, visible }: {
   market: Market;
@@ -10,7 +10,7 @@ export function BenchmarkComparison({ market, state, visible }: {
   const config = markets[market];
   const data = state?.data;
   const sessions = data?.sessions ?? [];
-  const automatic = latestComparison(sessions, config.benchmarks, visible);
+  const automatic = sessions[0];
   const session = sessions.find(row => row.day === selected) ?? automatic;
   const rows = [
     { label: config.name + " portfolio", color: config.color, value: visible ? session?.portfolio_pct : null, private: true },
@@ -51,7 +51,11 @@ export function BenchmarkComparison({ market, state, visible }: {
                     {row.label}
                   </span>
                   <span className="text-right font-semibold tabular-nums">
-                    {row.private && !visible ? "Hidden" : row.value == null ? "—" : percentChange(row.value)}
+                    {row.private && !visible ? "Hidden" : row.value == null ? "—" : (
+                      row.private && session?.portfolio_day_pnl != null
+                        ? `${formatDayPnl(market, session.portfolio_day_pnl)} (${percentChange(row.value)})`
+                        : percentChange(row.value)
+                    )}
                   </span>
                   <div className="relative col-span-2 h-2.5 rounded-full bg-slate-100" aria-hidden="true">
                     {row.value != null && row.value !== 0 && (
@@ -71,11 +75,11 @@ export function BenchmarkComparison({ market, state, visible }: {
             </div>
           </div>
           <div className="mt-3 space-y-1 text-xs text-slate-600" aria-live="polite">
-            {visible && (
-              <p>{session?.portfolio_captured_at
-                ? <>{session.basis === "intraday" ? "Intraday snapshot" : "Portfolio snapshot"}{" "}
-                  <time dateTime={session.portfolio_captured_at}>{formatCapture(session.portfolio_captured_at)}</time></>
-                : "No portfolio snapshot with a daily return for this session."}</p>
+            {visible && session && (
+              <p>{session.portfolio_captured_at ? <>
+                <time dateTime={session.day}>{formatSession(session.day)}</time> {session.basis === "intraday" ? "intraday" : "session"} · Captured{" "}
+                <time dateTime={session.portfolio_captured_at}>{formatCapture(session.portfolio_captured_at)}</time>
+              </> : <>Awaiting broker data for <time dateTime={session.day}>{formatSession(session.day)}</time>.</>}</p>
             )}
             {state?.failed ? <p>Refresh failed. Showing the last loaded comparison.</p>
               : data.benchmark_status === "pending" ? <p>Refreshing benchmarks…</p>

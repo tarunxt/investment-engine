@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 from typing_extensions import TypedDict
 
+from app.domains.dashboard.market_sessions import kite_capture_session
+
 IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -262,6 +264,7 @@ def build_portfolio_snapshot(
 
     snapshot = {
         "snapshot_date": snapshot_date_from_datetime(captured_at),
+        "market_session_date": kite_capture_session(captured_at),
         "captured_at": captured_at,
         "source": source,
         "holdings_count": len(holdings),

@@ -143,6 +143,7 @@ def test_summary_and_detail_bindings_preserve_nullable_margin_and_numeric_proven
     holding = normalize_holding({"tradingsymbol": "SYNTH", "exchange": "NSE", "quantity": 0})
     snapshot = SimpleNamespace(
         snapshot_date=date(2026, 10, 20), captured_at=datetime(2026, 10, 20, tzinfo=timezone.utc),
+        market_session_date=None,
         source="synthetic", holdings_count=1, net_positions_count=0, day_positions_count=0,
         holdings_market_value=0, holdings_invested_value=None, holdings_pnl=0,
         holdings_day_change_value=0, available_margin=margin, positions_pnl=0, positions_m2m=0,

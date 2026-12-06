@@ -82,8 +82,13 @@ window.readDashboard=async url=>{
       },
       benchmark_status: "ready",
       sessions: [
+        ...(scenario === "awaiting-broker" && !domestic ? [{
+          day: "2026-12-02", basis: "close", portfolio_pct: null, portfolio_day_pnl: null,
+          portfolio_captured_at: null, benchmarks: {nasdaq: 0.67},
+        }] : []),
         {day: "2026-12-01", basis: domestic ? "close" : "intraday",
-          portfolio_pct: domestic ? 1.36 : -0.97, portfolio_captured_at: stamp,
+          portfolio_pct: domestic ? 1.36 : -0.97, portfolio_day_pnl: domestic ? 58.10 : -42.34,
+          portfolio_captured_at: stamp,
           benchmarks: domestic ? {nifty: 0.71, sensex: -0.51} : {nasdaq: -0.33}},
         {day: "2026-11-30", basis: "close", portfolio_pct: null, portfolio_captured_at: null,
           benchmarks: domestic ? {nifty: 1.72, sensex: 1.23} : {nasdaq: 0.68}},

@@ -8,6 +8,7 @@ from pydantic import BaseModel, field_validator
 class IndMoneyUsPortfolioSnapshotCreateRequest(BaseModel):
     raw_text: str
     captured_at: datetime | None = None
+    market_session_date: date | None = None
 
     @field_validator("raw_text")
     @classmethod
@@ -70,6 +71,7 @@ class IndMoneyUsDerivedAnalytics(BaseModel):
 class IndMoneyUsPortfolioSnapshotSummaryResponse(BaseModel):
     id: int
     snapshot_date: date
+    market_session_date: date | None = None
     captured_at: datetime
     source: str
     parse_status: str

@@ -235,6 +235,7 @@ export interface IApiService {
 
     // INDmoney US endpoints
     indmoneyUsPortfolioOverview(): Promise<IndMoneyUsPortfolioOverviewResponse>;
+    indmoneyUsSessionSuggestion(capturedAt?: string): Promise<{ market_session_date: string | null }>;
     indmoneyUsPortfolioSnapshot(snapshotId: number): Promise<IndMoneyUsPortfolioSnapshotDetail>;
     indmoneyUsCreatePortfolioSnapshot(
         data: IndMoneyUsPortfolioSnapshotCreateRequest,
