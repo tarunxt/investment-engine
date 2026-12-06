@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { formatApiTimestamp } from "@/lib/datetime";
 import { readIndmoneySnapshotSource, sameIndmoneySnapshotSource, type ReadIndmoneySnapshot } from "@/lib/indmoneySnapshotSource";
 import type { IndMoneyUsPortfolioSnapshotCreateRequest, IndMoneyUsPortfolioSnapshotDetail } from "@/types/api";
-import { IndMoneySessionDate } from "../../indmoney-us/_components/IndMoneySessionDate";
+import { IndMoneySessionDate, type ReadIndMoneySession } from "../../indmoney-us/_components/IndMoneySessionDate";
 
 type IndMoneySyncMode = "paste" | "reuse";
 const formatTimestamp = (value: string) => formatApiTimestamp(value, { emptyValue: "Not available", locale: "en-IN", timeZone: "Asia/Kolkata", timeZoneName: "short" });
@@ -19,6 +19,7 @@ type SnapshotDialogProps = {
   saving: boolean;
   error: string | null;
   loadSnapshot: ReadIndmoneySnapshot;
+  loadSessionSuggestion?: ReadIndMoneySession;
   onClose: () => void;
   onContinue: (
     mode: IndMoneySyncMode,
@@ -37,6 +38,7 @@ function SnapshotDialogContent({
   saving,
   error,
   loadSnapshot,
+  loadSessionSuggestion,
   onClose,
   onContinue,
 }: SnapshotDialogProps) {
@@ -190,7 +192,7 @@ function SnapshotDialogContent({
 
         {mode === "paste" ? (
           <div className="mt-4 space-y-3">
-            <IndMoneySessionDate value={sessionDate} onChange={setSessionDate} disabled={saving} />
+            <IndMoneySessionDate value={sessionDate} onChange={setSessionDate} disabled={saving} loadSuggestion={loadSessionSuggestion} />
             <textarea
               aria-label="Paste INDmoney data"
               ref={pasteInputRef}

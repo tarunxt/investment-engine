@@ -11,7 +11,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { pasteIndmoneyWithDirections } from '@/lib/indmoneyPaste';
 import type { IndMoneyUsPortfolioSnapshotCreateRequest } from '@/types/api';
-import { IndMoneySessionDate } from './IndMoneySessionDate';
+import { IndMoneySessionDate, type ReadIndMoneySession } from './IndMoneySessionDate';
 
 function buildLocalDateTimeValue(date = new Date()) {
   const year = date.getFullYear();
@@ -26,10 +26,12 @@ export function IndMoneyUsPasteCard({
   saving,
   error,
   onSubmit,
+  loadSessionSuggestion,
 }: {
   saving: boolean;
   error: string | null;
   onSubmit: (data: IndMoneyUsPortfolioSnapshotCreateRequest) => Promise<void>;
+  loadSessionSuggestion?: ReadIndMoneySession;
 }) {
   const [rawText, setRawText] = useState('');
   const [capturedAt, setCapturedAt] = useState(buildLocalDateTimeValue());
@@ -129,7 +131,9 @@ $110.00
             <p className="text-xs text-gray-600">
               Use the time when you copied the INDmoney screen so history stays meaningful.
             </p>
-            <IndMoneySessionDate value={sessionDate} onChange={setSessionDate} capturedAt={capturedAt} disabled={saving} />
+            <IndMoneySessionDate value={sessionDate} onChange={setSessionDate} capturedAt={capturedAt}
+              disabled={saving} loadSuggestion={loadSessionSuggestion}
+            />
           </div>
 
           <div className="space-y-2">

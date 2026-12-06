@@ -1,29 +1,32 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { apiService } from "@/services/api";
 import { formatSession } from "../../dashboard/performance/model";
 
-export function IndMoneySessionDate({ value, onChange, capturedAt, disabled }: {
+export type ReadIndMoneySession = (capturedAt?: string) => Promise<{ market_session_date: string | null }>;
+
+export function IndMoneySessionDate({ value, onChange, capturedAt, disabled, loadSuggestion }: {
   value: string;
   onChange: (date: string) => void;
   capturedAt?: string;
   disabled?: boolean;
+  loadSuggestion?: ReadIndMoneySession;
 }) {
   const id = useId();
   const [suggestion, setSuggestion] = useState<{ day: string; capture: string | undefined }>();
 
   useEffect(() => {
+    if (!loadSuggestion) return;
     let active = true;
     const stamp = capturedAt && new Date(capturedAt);
     const iso = stamp && Number.isFinite(stamp.getTime()) ? stamp.toISOString() : undefined;
-    void apiService.indmoneyUsSessionSuggestion(iso).then(({ market_session_date }) => {
+    void Promise.resolve().then(() => loadSuggestion(iso)).then(({ market_session_date }) => {
       if (active && typeof market_session_date === "string") {
         setSuggestion({ day: market_session_date, capture: capturedAt });
       }
     }).catch(() => {});
     return () => { active = false; };
-  }, [capturedAt]);
+  }, [capturedAt, loadSuggestion]);
 
   const suggested = suggestion?.capture === capturedAt ? suggestion?.day : undefined;
   return (
