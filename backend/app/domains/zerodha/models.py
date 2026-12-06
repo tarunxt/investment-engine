@@ -41,6 +41,7 @@ class ZerodhaPortfolioSnapshot(Base, TimestampMixin):
         nullable=False,
     )
     snapshot_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
+    market_session_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
 

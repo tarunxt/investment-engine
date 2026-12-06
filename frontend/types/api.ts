@@ -1173,6 +1173,7 @@ export interface ZerodhaPortfolioPosition {
 
 export interface ZerodhaPortfolioSnapshotSummary {
   snapshot_date: string;
+  market_session_date?: string | null;
   captured_at: string;
   source: string;
   holdings_count: number;
@@ -1213,6 +1214,7 @@ export interface ZerodhaPortfolioSyncResponse {
 export interface IndMoneyUsPortfolioSnapshotCreateRequest {
   raw_text: string;
   captured_at?: string | null;
+  market_session_date?: string | null;
 }
 
 export interface IndMoneyUsMarketIndex {
@@ -1260,6 +1262,7 @@ export interface IndMoneyUsDerivedAnalytics {
 export interface IndMoneyUsPortfolioSnapshotSummary {
   id: number;
   snapshot_date: string;
+  market_session_date?: string | null;
   captured_at: string;
   source: string;
   parse_status: string;

@@ -4648,6 +4648,7 @@ function StageLlmSelectorDialog({
 }
 
 const readLatestIndmoneySnapshot = () => apiService.indmoneyUsPortfolioOverview();
+const readIndmoneySession = (capturedAt?: string) => apiService.indmoneyUsSessionSuggestion(capturedAt);
 
 const NO_DASHBOARD_REFRESH = async () => {};
 
@@ -9319,6 +9320,7 @@ ${zerodhaExecutionMode === "direct_market"
           saving={runningPortfolios.indmoneyUs}
           error={dialogError}
           loadSnapshot={readLatestIndmoneySnapshot}
+          loadSessionSuggestion={readIndmoneySession}
           onClose={() => {
             if (runningPortfolios.indmoneyUs) return;
             setDialogOpen(false);

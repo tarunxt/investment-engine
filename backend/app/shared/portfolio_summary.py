@@ -4,6 +4,19 @@ import math
 from typing import Any
 
 
+def daily_return_percent(
+    current_value: float | None, pnl: float | None, reported_percent: float | None = None
+) -> float | None:
+    if reported_percent is not None and math.isfinite(reported_percent):
+        if pnl is not None and math.isfinite(pnl) and pnl != 0:
+            return math.copysign(abs(reported_percent), pnl)
+        return reported_percent
+    if current_value is None or pnl is None or current_value <= 0 or current_value - pnl <= 0:
+        return None
+    percent = 100 * pnl / (current_value - pnl)
+    return percent if math.isfinite(percent) else None
+
+
 def signed_holding_return_percent(
     percent: float | None,
     *,

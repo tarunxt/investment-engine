@@ -29,7 +29,7 @@ from app.domains.polymarket.runtime_broker import get_bullpen_runtime_broker
 from app.domains.zerodha.models import ZerodhaCredential, ZerodhaPortfolioSnapshot
 from app.infrastructure.database.session import AsyncSessionLocal
 from app.core.request_timing import add_redis_duration
-from app.shared.portfolio_summary import signed_holding_return_percent
+from app.shared.portfolio_summary import daily_return_percent, signed_holding_return_percent
 
 DASHBOARD_HISTORY_LIMIT = 12
 DASHBOARD_TOP_HOLDINGS_LIMIT = 4
@@ -252,9 +252,13 @@ async def _load_indmoney(user_id: int) -> DashboardIndMoneySection:
             current_value=latest.current_value,
             invested_value=latest.invested_value,
             day_return_value=latest.day_return_value,
-            day_return_percent=latest.day_return_percent,
+            day_return_percent=daily_return_percent(
+                latest.current_value, latest.day_return_value, latest.day_return_percent,
+            ),
             total_return_value=latest.total_return_value,
-            total_return_percent=latest.total_return_percent,
+            total_return_percent=signed_holding_return_percent(
+                latest.total_return_percent, pnl=latest.total_return_value, invested_value=latest.invested_value,
+            ),
             top_holdings=_top_holdings(
                 latest.dashboard_top_holdings,
                 total_value=latest.current_value or 0,

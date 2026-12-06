@@ -492,6 +492,7 @@ export const URLs = {
   // INDmoney US endpoints
   indmoneyUs: {
     portfolio: () => `${resolveApiBaseUrl()}/indmoney-us/portfolio`,
+    sessionSuggestion: () => `${resolveApiBaseUrl()}/indmoney-us/portfolio/session-suggestion`,
     portfolioSnapshot: (snapshotId: number) => `${resolveApiBaseUrl()}/indmoney-us/portfolio/${snapshotId}`,
     currentPrices: () => `${resolveApiBaseUrl()}/indmoney-us/prices/current`,
     displayQuotes: () => `${resolveApiBaseUrl()}/indmoney-us/prices/display`,

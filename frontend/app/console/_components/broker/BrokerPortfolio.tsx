@@ -10,6 +10,7 @@ import {
 } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ist } from "../../dashboard/distributions/model";
+import { formatSession } from "../../dashboard/performance/model";
 import { balanceTotal } from "../../dashboard/_components/dashboardBalances";
 import { BrokerDistributions } from "./BrokerDistributions";
 import { CaptureHistory } from "./CaptureHistory";
@@ -197,6 +198,9 @@ function PortfolioView({
           <p>
             Saved snapshot · {ist(p.at)} · <SnapshotAge at={p.at} />
           </p>
+          {p.marketSessionDate && (
+            <p>Trading session <time dateTime={p.marketSessionDate}>{formatSession(p.marketSessionDate)}</time></p>
+          )}
         </div>
         <div className={s.actions}>
           {actions}

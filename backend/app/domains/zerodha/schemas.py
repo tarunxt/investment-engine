@@ -342,6 +342,7 @@ class ZerodhaPortfolioPositions(BaseModel):
 
 class ZerodhaPortfolioSnapshotSummaryResponse(BaseModel):
     snapshot_date: date
+    market_session_date: date | None = None
     captured_at: datetime
     source: str
     holdings_count: int

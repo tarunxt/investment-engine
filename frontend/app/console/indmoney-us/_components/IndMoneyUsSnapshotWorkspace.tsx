@@ -12,6 +12,7 @@ import { Eye, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
+import { apiService } from '@/services/api';
 import type {
   IndMoneyUsPortfolioOverviewResponse,
   IndMoneyUsPortfolioSnapshotCreateRequest,
@@ -24,6 +25,7 @@ const views = [
   { value: 'saved', label: 'Saved US snapshot' },
   { value: 'paste', label: 'Paste snapshot' },
 ];
+const loadSessionSuggestion = (capturedAt?: string) => apiService.indmoneyUsSessionSuggestion(capturedAt);
 
 export function IndMoneyUsSnapshotWorkspace({
   overview, selectedSnapshot, selectedSnapshotId, loading, selecting, saving,
@@ -60,7 +62,7 @@ export function IndMoneyUsSnapshotWorkspace({
     return <div className="min-w-0 space-y-3">
       <header><h1 className="text-xl font-semibold">INDmoney US portfolio</h1><p className="text-sm text-muted-foreground">Manual snapshot · Holdings parse status: {selectedSnapshot.parse_status}</p></header>
       {view==='paste' ? <section id="us-snapshot-panel-paste"><button onClick={()=>switchView('saved')}>‹ Saved US snapshot</button>
-        <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save}/></section> :
+        <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save} loadSessionSuggestion={loadSessionSuggestion}/></section> :
       <section id="us-snapshot-panel-saved"><BrokerPortfolio p={usPortfolio(selectedSnapshot,overview?.history??[],overview?.latest?.id===selectedSnapshot.id)}
         error={loadError} select={key=>onSelectSnapshot(Number(key))} selecting={selecting||loading||saving}
         actions={<><button className={brokerStyles.primary} onClick={()=>switchView('paste')}>Paste snapshot</button><button disabled={loading||selecting||saving} onClick={()=>void onRefresh()}>{loading?'Refreshing…':'Refresh displayed data'}</button></>}
@@ -129,7 +131,9 @@ export function IndMoneyUsSnapshotWorkspace({
           <IndMoneyUsSnapshotsPanel overview={overview} selectedSnapshot={selectedSnapshot} selectedSnapshotId={selectedSnapshotId} loading={loading} selecting={selecting} error={null} onSelectSnapshot={onSelectSnapshot} />
         </TabsContent>
         <TabsContent value="paste" forceMount hidden={view !== 'paste'} id="us-snapshot-panel-paste" aria-labelledby="us-snapshot-tab-paste">
-          <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save} />
+          <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save}
+            loadSessionSuggestion={view === 'paste' ? loadSessionSuggestion : undefined}
+          />
         </TabsContent>
 
       </div>

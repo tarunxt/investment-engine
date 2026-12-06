@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.recovery import manual_zerodha_order_scope
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
+from app.domains.dashboard.market_sessions import kite_capture_session
 from app.domains.zerodha.audit import ZerodhaAuditRepository
 from app.domains.zerodha.basket import (
     is_kite_quote_permission_error_message,
@@ -249,6 +250,7 @@ def _snapshot_summary(
 ) -> ZerodhaPortfolioSnapshotSummaryResponse:
     return ZerodhaPortfolioSnapshotSummaryResponse(
         snapshot_date=snapshot.snapshot_date,
+        market_session_date=snapshot.market_session_date or kite_capture_session(snapshot.captured_at),
         captured_at=snapshot.captured_at,
         source=snapshot.source,
         holdings_count=snapshot.holdings_count,

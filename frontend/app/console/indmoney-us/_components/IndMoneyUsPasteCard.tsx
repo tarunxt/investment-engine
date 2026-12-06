@@ -9,7 +9,9 @@ import {
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { pasteIndmoneyWithDirections } from '@/lib/indmoneyPaste';
 import type { IndMoneyUsPortfolioSnapshotCreateRequest } from '@/types/api';
+import { IndMoneySessionDate, type ReadIndMoneySession } from './IndMoneySessionDate';
 
 function buildLocalDateTimeValue(date = new Date()) {
   const year = date.getFullYear();
@@ -24,13 +26,16 @@ export function IndMoneyUsPasteCard({
   saving,
   error,
   onSubmit,
+  loadSessionSuggestion,
 }: {
   saving: boolean;
   error: string | null;
   onSubmit: (data: IndMoneyUsPortfolioSnapshotCreateRequest) => Promise<void>;
+  loadSessionSuggestion?: ReadIndMoneySession;
 }) {
   const [rawText, setRawText] = useState('');
   const [capturedAt, setCapturedAt] = useState(buildLocalDateTimeValue());
+  const [sessionDate, setSessionDate] = useState('');
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -43,10 +48,12 @@ export function IndMoneyUsPasteCard({
       await onSubmit({
         raw_text: rawText,
         captured_at: capturedAt ? new Date(capturedAt).toISOString() : null,
+        ...(sessionDate && { market_session_date: sessionDate }),
       });
 
       setRawText('');
       setCapturedAt(buildLocalDateTimeValue());
+      setSessionDate('');
       setSuccessMessage('Snapshot saved. Check its parse status and reconciliation warnings in Saved US snapshot.');
     } catch {
       // The parent already surfaces the save error inline.
@@ -92,7 +99,7 @@ Total PnL
 Example Fictional Company
 DEMO
 $11.00
-▲1.00%
++1.00%
 $100.00
 10 Qty
 $10.00 Avg.
@@ -124,6 +131,9 @@ $110.00
             <p className="text-xs text-gray-600">
               Use the time when you copied the INDmoney screen so history stays meaningful.
             </p>
+            <IndMoneySessionDate value={sessionDate} onChange={setSessionDate} capturedAt={capturedAt}
+              disabled={saving} loadSuggestion={loadSessionSuggestion}
+            />
           </div>
 
           <div className="space-y-2">
@@ -136,6 +146,10 @@ $110.00
             <textarea
               id="indmoney-raw-text"
               value={rawText}
+              onPaste={event => pasteIndmoneyWithDirections(event, text => {
+                setRawText(text);
+                setSuccessMessage(null);
+              })}
               onChange={(event) => {
                 setRawText(event.target.value);
                 setSuccessMessage(null);
@@ -144,7 +158,7 @@ $110.00
               className="min-h-[16rem] w-full resize-y border border-gray-200 bg-white px-3 py-3 text-sm text-slate-900 outline-none transition focus:border-purple-600 focus:ring-2 focus:ring-purple-200"
             />
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
-              <span>Best results come from pasting the full portfolio screen, including the holdings list.</span>
+              <span>Include all holdings and the direction or sign of each daily percentage.</span>
               <span aria-live="polite">{rawText.trim().length.toLocaleString('en-IN')} chars</span>
             </div>
           </div>

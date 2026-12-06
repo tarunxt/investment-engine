@@ -139,6 +139,7 @@ class DashboardSessionPerformance(BaseModel):
     day: date
     basis: Literal["close", "intraday"] = "close"
     portfolio_pct: FiniteFloat | None = None
+    portfolio_day_pnl: FiniteFloat | None = None
     portfolio_captured_at: datetime | None = None
     benchmarks: dict[Benchmark, FiniteFloat] = Field(default_factory=dict)
 

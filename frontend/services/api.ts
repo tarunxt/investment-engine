@@ -1547,6 +1547,11 @@ class apiServiceClass implements IApiService {
     return { ...overview, latest, history: overview.history.map(row => row.id === latest.id ? { ...row, wallet_balance: latest.wallet_balance } : row) };
   }
 
+  indmoneyUsSessionSuggestion(capturedAt?: string): Promise<{ market_session_date: string | null }> {
+    const query = capturedAt ? "?" + new URLSearchParams({ captured_at: capturedAt }) : "";
+    return this.get(URLs.indmoneyUs.sessionSuggestion() + query, { cache: "no-store" });
+  }
+
   indmoneyUsPortfolioSnapshot(snapshotId: number): Promise<IndMoneyUsPortfolioSnapshotDetail> {
     return this.get<IndMoneyUsPortfolioSnapshotDetail>(URLs.indmoneyUs.portfolioSnapshot(snapshotId), {
       timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,

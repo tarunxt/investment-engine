@@ -12,6 +12,7 @@ export type Session = {
   day: string;
   basis: "close" | "intraday";
   portfolio_pct: number | null;
+  portfolio_day_pnl?: number | null;
   portfolio_captured_at: string | null;
   benchmarks: Partial<Record<Benchmark, number>>;
 };
@@ -64,6 +65,10 @@ const signed = new Intl.NumberFormat("en-IN", {
 });
 export const percentChange = (value: number) => signed.format(value) + "%";
 
+export const formatDayPnl = (market: Market, value: number) => new Intl.NumberFormat(
+  market === "india" ? "en-IN" : "en-US", { style: "currency", currency: markets[market].currency },
+).format(value);
+
 const dateFormat = new Intl.DateTimeFormat("en-IN", {
   day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
 });
@@ -74,16 +79,3 @@ const stampFormat = new Intl.DateTimeFormat("en-IN", {
   hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata",
 });
 export const formatCapture = (stamp: string) => stampFormat.format(new Date(stamp)) + " IST";
-
-export function latestComparison(sessions: Session[], indices: readonly Benchmark[], visible: boolean) {
-  const hasIndex = (session: Session) => indices.some(index => session.benchmarks[index] != null);
-  if (visible) {
-    const complete = sessions.find(session =>
-      session.portfolio_pct != null && indices.every(index => session.benchmarks[index] != null),
-    );
-    if (complete) return complete;
-    const comparable = sessions.find(session => session.portfolio_pct != null && hasIndex(session));
-    if (comparable) return comparable;
-  }
-  return sessions.find(session => (visible && session.portfolio_pct != null) || hasIndex(session)) ?? sessions[0];
-}

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.domains.dashboard.market_sessions import indmoney_capture_session
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+from app.shared.exceptions import ValidationException
 from app.shared.portfolio_summary import (
     build_persisted_portfolio_summary,
+    daily_return_percent,
     signed_holding_return_percent,
 )
 
@@ -55,10 +58,13 @@ NOISE_LINES = {
 
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.-]{0,9}$")
 NUMBER_RE = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?")
-MONEY_RE = re.compile(r"([+-]?)\s*(?:\$|₹)?\s*([\d,]+(?:\.\d+)?)")
-PERCENT_RE = re.compile(r"([▲▼+-]?)\s*([\d,]+(?:\.\d+)?)%")
+MONEY_RE = re.compile(r"([-+−]?)\s*(?:\$|₹)?\s*([\d,]+(?:\.\d+)?)")
+PERCENT_RE = re.compile(
+    r"(?:(\b(?:increased|decreased))\s*)?([-+−▲▼]?)\s*([\d,]+(?:\.\d+)?)\s*%",
+    re.IGNORECASE,
+)
 RETURN_RE = re.compile(
-    r"([+-]?\s*(?:\$|₹)?\s*[\d,]+(?:\.\d+)?)\s*\(([^)]+)\)"
+    r"([-+−]?\s*(?:\$|₹)?\s*[\d,]+(?:\.\d+)?)\s*\(([^)]+)\)"
 )
 QTY_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*qty\b", re.IGNORECASE)
 AVG_RE = re.compile(r"((?:\$|₹)?\s*[\d,]+(?:\.\d+)?)\s*avg\.?", re.IGNORECASE)
@@ -71,10 +77,14 @@ class IndMoneyUsPortfolioService:
         *,
         captured_at: datetime | None = None,
         source: str = "manual_paste",
+        market_session_date: date | None = None,
     ) -> dict[str, Any]:
         normalized_text = raw_text.replace("\r\n", "\n").strip()
         lines = self._normalized_lines(normalized_text)
         captured = self._normalize_captured_at(captured_at)
+        session = indmoney_capture_session(captured, market_session_date)
+        if market_session_date is not None and session is None:
+            raise ValidationException("Choose a US trading session that had opened by the capture time.")
 
         market_indices = self._parse_market_indices(lines)
         summary = self._parse_summary(lines)
@@ -90,6 +100,7 @@ class IndMoneyUsPortfolioService:
 
         return {
             "snapshot_date": captured.astimezone(IST).date(),
+            "market_session_date": session,
             "captured_at": captured,
             "source": source,
             "raw_text": raw_text,
@@ -120,6 +131,7 @@ class IndMoneyUsPortfolioService:
         return {
             "id": snapshot.id,
             "snapshot_date": snapshot.snapshot_date,
+            "market_session_date": snapshot.market_session_date or indmoney_capture_session(snapshot.captured_at),
             "captured_at": snapshot.captured_at,
             "source": snapshot.source,
             "parse_status": snapshot.parse_status,
@@ -131,33 +143,47 @@ class IndMoneyUsPortfolioService:
             "current_value": snapshot.current_value,
             "invested_value": snapshot.invested_value,
             "day_return_value": snapshot.day_return_value,
-            "day_return_percent": snapshot.day_return_percent,
+            "day_return_percent": daily_return_percent(
+                snapshot.current_value, snapshot.day_return_value, snapshot.day_return_percent,
+            ),
             "total_return_value": snapshot.total_return_value,
-            "total_return_percent": snapshot.total_return_percent,
+            "total_return_percent": signed_holding_return_percent(
+                snapshot.total_return_percent,
+                pnl=snapshot.total_return_value,
+                invested_value=snapshot.invested_value,
+            ),
         }
 
     def serialize_detail(
         self,
         snapshot: IndMoneyUsPortfolioSnapshot,
     ) -> dict[str, Any]:
-        holdings = self._enrich_holdings(snapshot.holdings or [], snapshot.current_value)
-        summary = {
-            "wallet_balance": snapshot.wallet_balance,
-            "current_value": snapshot.current_value,
-            "invested_value": snapshot.invested_value,
-            "day_return_value": snapshot.day_return_value,
-            "day_return_percent": snapshot.day_return_percent,
-            "total_return_value": snapshot.total_return_value,
-            "total_return_percent": snapshot.total_return_percent,
-            "reported_holdings_count": snapshot.reported_holdings_count,
-        }
+        rows = self.holdings_with_day_moves(snapshot.holdings or [], snapshot.raw_text)
+        holdings = self._enrich_holdings(rows, snapshot.current_value)
+        summary = self.serialize_summary(snapshot)
         return {
-            **self.serialize_summary(snapshot),
+            **summary,
             "raw_text": snapshot.raw_text,
             "market_indices": snapshot.market_indices or [],
             "holdings": holdings,
             "derived": self._build_derived(holdings, summary),
         }
+
+    def holdings_with_day_moves(self, holdings: list[dict], raw_text: str | None) -> list[dict]:
+        holdings = [row for row in holdings if isinstance(row, dict)]
+        if all("market_change_checked" in row for row in holdings):
+            return holdings
+        saved_moves = {
+            row["symbol"]: row["market_change_percent"]
+            for row in self._parse_holdings(self._normalized_lines(raw_text or ""))
+        }
+        return [
+            row if "market_change_checked" in row else {
+                **row,
+                "market_change_percent": saved_moves.get(row.get("symbol")),
+            }
+            for row in holdings
+        ]
 
     @staticmethod
     def _normalize_captured_at(captured_at: datetime | None) -> datetime:
@@ -231,6 +257,14 @@ class IndMoneyUsPortfolioService:
             summary[fields[0]] = change_value
             summary[fields[1]] = change_percent
 
+        summary["day_return_percent"] = daily_return_percent(
+            summary.get("current_value"), summary.get("day_return_value"), summary.get("day_return_percent"),
+        )
+        summary["total_return_percent"] = signed_holding_return_percent(
+            summary.get("total_return_percent"),
+            pnl=summary.get("total_return_value"),
+            invested_value=summary.get("invested_value"),
+        )
         return summary
 
     def _parse_wallet_balance(self, lines: list[str]) -> float | None:
@@ -323,6 +357,7 @@ class IndMoneyUsPortfolioService:
                 "symbol": ticker,
                 "market_price": None,
                 "market_change_percent": None,
+                "market_change_checked": True,
                 "invested_value": None,
                 "quantity": None,
                 "average_price": None,
@@ -336,7 +371,7 @@ class IndMoneyUsPortfolioService:
                 cursor += 1
 
             if cursor < len(block) and "%" in block[cursor]:
-                record["market_change_percent"] = self._parse_percent(block[cursor])
+                record["market_change_percent"] = self._parse_percent(block[cursor], require_direction=True)
                 cursor += 1
 
             if cursor < len(block) and self._looks_like_money(block[cursor]):
@@ -648,7 +683,7 @@ class IndMoneyUsPortfolioService:
     @staticmethod
     def _looks_like_signed_money(line: str) -> bool:
         stripped = line.strip()
-        return stripped.startswith("+") or stripped.startswith("-")
+        return stripped.startswith(("+", "-", "−"))
 
     @staticmethod
     def _parse_number(value: str) -> float | None:
@@ -671,24 +706,33 @@ class IndMoneyUsPortfolioService:
         match = MONEY_RE.search(value)
         if not match:
             return None
-        sign = -1 if match.group(1) == "-" else 1
+        sign = -1 if match.group(1) in {"-", "−"} else 1
         return sign * float(match.group(2).replace(",", ""))
 
     @staticmethod
-    def _parse_percent(value: str | None) -> float | None:
+    def _parse_percent(value: str | None, *, require_direction: bool = False) -> float | None:
         if not value:
             return None
         match = PERCENT_RE.search(value)
         if not match:
             return None
-        marker = match.group(1)
-        sign = -1 if marker in {"-", "▼"} else 1
-        return sign * float(match.group(2).replace(",", ""))
+        label, marker, digits = match.groups()
+        magnitude = float(digits.replace(",", ""))
+        if label:
+            return -magnitude if label.casefold() == "decreased" else magnitude
+        if marker in {"-", "−", "▼"}:
+            return -magnitude
+        # INDmoney can draw both directions using the same upward glyph.
+        if require_direction and marker != "+" and magnitude != 0:
+            return None
+        return magnitude
 
     def _parse_change_with_percent(self, value: str) -> tuple[float | None, float | None]:
         match = RETURN_RE.search(value)
         if not match:
-            return self._parse_money(value), self._parse_percent(value)
+            percent = PERCENT_RE.search(value)
+            amount = self._parse_money(value[:percent.start()]) if percent else self._parse_money(value)
+            return amount, self._parse_percent(value, require_direction=amount is None)
         return self._parse_money(match.group(1)), self._parse_percent(match.group(2))
 
     @staticmethod

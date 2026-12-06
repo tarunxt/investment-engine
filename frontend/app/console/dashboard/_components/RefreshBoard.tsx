@@ -9,6 +9,7 @@ import type { IndMoneyUsPortfolioSnapshotCreateRequest } from "@/types/api";
 import dynamic from "next/dynamic";
 
 const IndMoneySnapshotDialog = dynamic(() => import("./IndMoneySnapshotDialog").then(module => module.IndMoneySnapshotDialog));
+const loadIndMoneySession = (capturedAt?: string) => apiService.indmoneyUsSessionSuggestion(capturedAt);
 
 type Step = "idle" | "kite" | "connecting" | "indmoney" | "saving" | "reload";
 const KITE_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -184,7 +185,7 @@ export function RefreshBoard({ india, us, disabled, reload }: {
     {message && <p role="status" className="mt-1 text-xs text-slate-600">{message}</p>}
     <div className="text-left">
       {(step === "indmoney" || step === "saving") && <IndMoneySnapshotDialog open saving={step === "saving"}
-        error={importError} loadSnapshot={loadSnapshot} context="dashboard"
+        error={importError} loadSnapshot={loadSnapshot} loadSessionSuggestion={loadIndMoneySession} context="dashboard"
         onClose={() => { if (!saving.current) void finish("INDmoney import skipped. Dashboard reloaded with saved balances."); }}
         onContinue={(mode, payload) => void submit(mode, payload)} />}
     </div>

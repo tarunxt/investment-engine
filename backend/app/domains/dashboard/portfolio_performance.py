@@ -2,31 +2,44 @@
 
 import asyncio
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 import math
+from typing import NamedTuple
 
 from sqlalchemy import select
 
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+from app.domains.indmoney_us.service import IndMoneyUsPortfolioService
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_totals
+from app.shared.portfolio_summary import daily_return_percent
 
-from .benchmarks import INDICES, MARKET_ZONES, SESSION_LIMIT, read_index_history, session_closes
+from .benchmarks import INDICES, SESSION_LIMIT, read_index_history, session_closes
 from .company_names import read_india_company_names
+from .market_sessions import indmoney_capture_session, latest_started_session, session_open
 from .schemas import DashboardMover, DashboardMovers, DashboardPerformanceResponse, DashboardSessionPerformance, Market
 
-MORNING_OPEN = {"india": time(9, 15), "us": time(9, 30)}
 MAX_QUOTE_AGE = timedelta(minutes=20).total_seconds()
+indmoney = IndMoneyUsPortfolioService()
 
 
 def number(value):
     return value if type(value) in (int, float) and math.isfinite(value) else None
 
 
-def pct_from_delta(value, delta):
-    if value is None or delta is None or value <= 0 or value - delta <= 0:
-        return None
-    return number(100 * delta / (value - delta))
+class PortfolioObservation(NamedTuple):
+    captured_at: datetime
+    holdings_count: int
+    market_session_date: date | None
+    market_value: float | None
+    day_pnl: float | None
+    reported_percent: float | None
+
+
+class PortfolioReturn(NamedTuple):
+    captured_at: datetime
+    percent: float
+    day_pnl: float | None
 
 
 @dataclass(frozen=True)
@@ -93,6 +106,8 @@ async def saved_movers(snapshot, market: Market):
     if snapshot is None:
         return None
     rows = snapshot.holdings or []
+    if market == "us":
+        rows = indmoney.holdings_with_day_moves(rows, snapshot.raw_text)
     gainers, losers, missing = rank_movers(rows, market)
     names = await read_india_company_names({row.isin for row in gainers + losers if row.isin}) if market == "india" else {}
 
@@ -114,31 +129,33 @@ async def saved_movers(snapshot, market: Market):
     )
 
 
-def portfolio_returns(rows, market: Market, closes: dict[date, datetime]):
-    result = {}
-    for stamp, count, value, delta, reported_pct in rows:
+def portfolio_returns(
+    rows: list[PortfolioObservation], market: Market, closes: dict[date, datetime]
+) -> dict[date, PortfolioReturn]:
+    result: dict[date, PortfolioReturn] = {}
+    for stamp, count, day, value, delta, reported_pct in rows:
         stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
-        local = stamp.astimezone(MARKET_ZONES[market])
-        day = local.date()
-        if day not in closes or day in result or local.time() < MORNING_OPEN[market]:
+        if day is None:
+            day = (
+                latest_started_session(market, stamp, closes) if market == "india"
+                else indmoney_capture_session(stamp)
+            )
+        if day not in closes or day in result or session_open(market, day, closes[day]) > stamp:
             continue
         value, delta, reported_pct = number(value), number(delta), number(reported_pct)
         if count <= 0 and (market == "india" or not value or value <= 0):
             continue
-        pct = pct_from_delta(value, delta)
-        if market == "us" and reported_pct is not None:
-            # Older pasted snapshots can contain a percentage with a lost sign.
-            if delta is None or delta * reported_pct >= 0:
-                pct = reported_pct
+        pct = daily_return_percent(value, delta, reported_pct if market == "us" else None)
         if pct is not None:
-            result[day] = (stamp, pct)
+            result[day] = PortfolioReturn(stamp, pct, delta)
     return result
 
 
 def build_sessions(market, closes, portfolio, history):
     sessions = []
     for day in sorted(closes, reverse=True)[:SESSION_LIMIT]:
-        stamp, pct = portfolio.get(day, (None, None))
+        saved = portfolio.get(day)
+        stamp = saved.captured_at if saved else None
         intraday = stamp is not None and stamp < closes[day]
         quotes = {}
         for index in INDICES[market]:
@@ -153,7 +170,9 @@ def build_sessions(market, closes, portfolio, history):
                 quotes[index.key] = quote
         sessions.append(DashboardSessionPerformance(
             day=day, basis="intraday" if intraday else "close",
-            portfolio_pct=pct, portfolio_captured_at=stamp, benchmarks=quotes,
+            portfolio_pct=saved.percent if saved else None,
+            portfolio_day_pnl=saved.day_pnl if saved else None,
+            portfolio_captured_at=stamp, benchmarks=quotes,
         ))
     return sessions
 
@@ -166,25 +185,27 @@ async def load_saved_data(db, owner: int, market: Market, now: datetime):
     newest_first = (model.captured_at.desc(), model.id.desc())
     columns = (model.captured_at, model.holdings, model.holdings_count)
     if not india:
-        columns += (model.parse_status, model.reported_holdings_count)
+        columns += (model.parse_status, model.reported_holdings_count, model.raw_text)
     snapshot = (await db.execute(
         select(*columns).where(owned, before_now).order_by(*newest_first).limit(1)
     )).first()
 
     values = (model.holdings,) if india else (model.current_value, model.day_return_value, model.day_return_percent)
     query = (
-        select(model.captured_at, model.holdings_count, *values)
+        select(model.captured_at, model.holdings_count, model.market_session_date, *values)
         .where(owned, before_now, model.captured_at >= now - timedelta(days=65))
         .order_by(*newest_first)
         .limit(240)
     )
     rows = (await db.execute(query)).all()
     if not india:
-        return snapshot, rows
+        return snapshot, [PortfolioObservation(*row) for row in rows]
     observations = []
-    for stamp, count, holdings in rows:
+    for stamp, count, day, holdings in rows:
         kite = kite_holdings_totals(holdings, count)
-        observations.append((stamp, count, kite["market_value"], kite["day_change_value"], None))
+        observations.append(PortfolioObservation(
+            stamp, count, day, kite["market_value"], kite["day_change_value"], None
+        ))
     return snapshot, observations
 
 
@@ -198,6 +219,7 @@ async def load_performance(db, owner: int, market: Market) -> DashboardPerforman
     closes.update({
         day: end for day, end in session_closes(market, now, include_open=True).items() if day > last_known
     })
+    closes = {day: end for day, end in closes.items() if session_open(market, day, end) <= now}
     portfolio = portfolio_returns(rows, market, closes)
     return DashboardPerformanceResponse(
         market=market, movers=await saved_movers(snapshot, market),

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
+from app.domains.dashboard.market_sessions import indmoney_suggested_session
 from app.domains.indmoney_us.price_service import IndMoneyUsCurrentPriceService
 from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
 from app.domains.indmoney_us.schemas import (
@@ -61,6 +62,7 @@ async def create_portfolio_snapshot(
     snapshot_data = service.parse_snapshot(
         request.raw_text,
         captured_at=request.captured_at,
+        market_session_date=request.market_session_date,
     )
     validate_holdings_snapshot(snapshot_data)
     snapshot = await repo.create_snapshot(
@@ -77,6 +79,14 @@ async def create_portfolio_snapshot(
         snapshot.parse_status,
     )
     return IndMoneyUsPortfolioSnapshotDetailResponse(**service.serialize_detail(snapshot))
+
+
+@router.get("/portfolio/session-suggestion")
+async def suggest_market_session(
+    captured_at: datetime | None = None,
+    _current_user: User = Depends(get_current_user),
+):
+    return {"market_session_date": indmoney_suggested_session(captured_at or datetime.now(timezone.utc))}
 
 
 @router.get("/portfolio/last-paste", response_model=LastPasteResponse | None)

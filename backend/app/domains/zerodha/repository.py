@@ -246,6 +246,7 @@ class SyncZerodhaPortfolioSnapshotRepository:
             total_value=snapshot_data["holdings_market_value"],
         )
         snapshot.captured_at = snapshot_data["captured_at"]
+        snapshot.market_session_date = snapshot_data.get("market_session_date")
         snapshot.source = snapshot_data["source"]
         snapshot.holdings_count = snapshot_data["holdings_count"]
         snapshot.net_positions_count = snapshot_data["net_positions_count"]
