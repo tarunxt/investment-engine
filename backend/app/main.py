@@ -399,6 +399,8 @@ app.include_router(screener_library_router)
 app.include_router(csv_screener_router)
 app.include_router(us_screener_router)
 app.include_router(scorecards_router)
+from app.domains.swing_playbooks.router import router as swing_playbooks_router
+app.include_router(swing_playbooks_router)
 from app.domains.scorecards.screener_parameters_routes import router as screener_parameters_router
 app.include_router(screener_parameters_router)
 from app.domains.bottom_fishing.store import router as bottom_fishing_router
