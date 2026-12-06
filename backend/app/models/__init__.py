@@ -82,6 +82,7 @@ from app.domains.runs.models import (
 )
 from app.domains.scorecards.market_archive_models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity
 from app.domains.scorecards.technical_outcome_models import TechnicalOutcomeBatch
+from app.domains.swing_playbooks.models import SwingPlaybooksRun, SwingPlaybooksSettings
 from app.domains.zerodha.audit import ZerodhaAuditLog
 from app.domains.zerodha.models import ZerodhaCredential, ZerodhaPortfolioSnapshot
 from app.domains.trading_bots.models import UniversalScanSettingsRecord, UniversalScanStateRecord
@@ -148,6 +149,8 @@ __all__ = [
     "MarketDailyBar",
     "MarketInstrumentIdentity",
     "TechnicalOutcomeBatch",
+    "SwingPlaybooksRun",
+    "SwingPlaybooksSettings",
     "OutboxMessage",
     "PolymarketAutoLiveDecisionRecord",
     "PolymarketAutoLiveOrderAttemptRecord",

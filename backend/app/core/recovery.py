@@ -18,6 +18,7 @@ THREATS_TASK = "app.domains.scorecards.tasks.process_threat_work"
 TECHNICAL_OUTCOMES_TASK = "app.domains.scorecards.tasks.backfill_technical_outcomes"
 INDIA_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_india_bottom_scorecard"
 US_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_us_bottom_scorecard"
+SWING_PLAYBOOKS_TASK = "app.domains.swing_playbooks.tasks.execute_run"
 PAPER_TASK = "app.domains.bottom_fishing.tasks.advance_paper"
 DISTRIBUTION_TASK = "app.domains.dashboard.tasks.collect_distribution_evidence"
 BENCHMARK_TASK = "app.domains.dashboard.tasks.collect_benchmark_history"
@@ -25,7 +26,7 @@ SCORECARD_WAKEUP_TASK = "app.domains.mails.tasks.deliver_scorecard_wakeup"
 RECOVERY_TASKS = frozenset({
     ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK,
     US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
-    SCORECARD_WAKEUP_TASK,
+    SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK,
 })
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
@@ -193,6 +194,13 @@ def recovery_http_allowed(method, path):
         r"/runs/scorecards/india/bottom-fishing/gpt-output/publish/(scheduled|manual)/[0-9]{12}", path
     ):
         # Repository-authorized projection of a saved read-only screen.
+        return True
+    if (method in {"GET", "HEAD"} and re.fullmatch(
+        r"/swing-playbooks(?:/runs(?:/[0-9a-f]{32})?)?", path,
+    )) or (method, path) in {
+        ("POST", "/swing-playbooks/runs"), ("PUT", "/swing-playbooks/settings"),
+    }:
+        # The isolated Swing task reads market/broker evidence and saves analysis only.
         return True
     if path == "/dashboard/preferences" and method in {"GET", "HEAD", "PUT"}:
         return True

@@ -17,7 +17,9 @@ BOTTOM_FISHING_REVISION = 'bottom_fishing_inputs_001'
 TRADES_REVISION = 'portfolio_trades_001'
 BUY_HISTORY_REVISION = 'portfolio_trade_order_ref_001'
 PORTFOLIO_SESSION_REVISION = 'portfolio_market_session_001'
+SWING_PLAYBOOKS_REVISION = 'swing_playbooks_001'
 PORTFOLIO_SNAPSHOT_TABLES = ('zerodha_portfolio_snapshots', 'indmoney_us_portfolio_snapshots')
+SWING_PLAYBOOKS_TABLES = ('swing_playbooks_runs', 'swing_playbooks_settings')
 
 def config():
     value = Config(str(BACKEND / 'alembic.ini'))
@@ -34,22 +36,25 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert [revision.revision for revision in roadmap] == [OUTCOME_REVISION, ARCHIVE_REVISION]
     assert graph.get_revision(BOTTOM_FISHING_REVISION).down_revision == OUTCOME_REVISION
     assert graph.get_revision(PORTFOLIO_SESSION_REVISION).down_revision == BUY_HISTORY_REVISION
+    assert graph.get_revision(SWING_PLAYBOOKS_REVISION).down_revision == PORTFOLIO_SESSION_REVISION
     from app.domains.scorecards.recovery_schema import APPROVED_UPGRADES
-    assert APPROVED_UPGRADES[BUY_HISTORY_REVISION] == (PORTFOLIO_SESSION_REVISION,)
+    assert APPROVED_UPGRADES[BUY_HISTORY_REVISION] == (SWING_PLAYBOOKS_REVISION, PORTFOLIO_SESSION_REVISION)
+    assert APPROVED_UPGRADES[PORTFOLIO_SESSION_REVISION] == (SWING_PLAYBOOKS_REVISION,)
     for revision, expected in APPROVED_UPGRADES.items():
-        assert tuple(step.revision for step in graph.iterate_revisions(PORTFOLIO_SESSION_REVISION, revision)) == expected
+        assert tuple(step.revision for step in graph.iterate_revisions(SWING_PLAYBOOKS_REVISION, revision)) == expected
     forward = graph.iterate_revisions(graph.get_current_head(), A11_REVISION)
     assert {OUTCOME_REVISION, BOTTOM_FISHING_REVISION} <= {revision.revision for revision in forward}
 
 
 def assert_roadmap_schema(db, baseline_tables):
     from app.models import (BottomFishingIssuerInput, BottomFishingSessionInput, MarketActionWindow, MarketDailyBar,
-                            MarketInstrumentIdentity, PortfolioTrade, TechnicalOutcomeBatch)
+                            MarketInstrumentIdentity, PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
+                            TechnicalOutcomeBatch)
 
     inspector = inspect(db)
     tables = [model.__table__ for model in (MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity,
                                             TechnicalOutcomeBatch, BottomFishingSessionInput, BottomFishingIssuerInput,
-                                            PortfolioTrade)]
+                                            PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings)]
     assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables}
     for table in tables:
         assert [(col['name'], col['nullable']) for col in inspector.get_columns(table.name)] == [
@@ -64,6 +69,14 @@ def assert_roadmap_schema(db, baseline_tables):
     assert foreign_key['referred_table'] == 'auto_rebalance_workflow_stages'
     assert foreign_key['referred_columns'] == ['id']
     assert foreign_key['options'].get('ondelete') == 'CASCADE'
+    for table in SWING_PLAYBOOKS_TABLES:
+        foreign_key, = inspector.get_foreign_keys(table)
+        assert foreign_key['constrained_columns'] == ['owner_id']
+        assert foreign_key['referred_table'] == 'users'
+        assert foreign_key['referred_columns'] == ['id']
+        assert foreign_key['options'].get('ondelete') == 'CASCADE'
+    check, = inspector.get_check_constraints(SwingPlaybooksRun.__tablename__)
+    assert check['name'] == 'swing_playbooks_valid_status'
     for name in PORTFOLIO_SNAPSHOT_TABLES:
         session_column, = [col for col in inspector.get_columns(name) if col['name'] == 'market_session_date']
         assert isinstance(session_column['type'], Date) and session_column['nullable']
@@ -114,14 +127,21 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_SESSION_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == SWING_PLAYBOOKS_REVISION
+            assert_roadmap_schema(db, baseline_tables)
+        command.downgrade(config(), PORTFOLIO_SESSION_REVISION)
+        with isolated.begin() as db:
+            assert set(SWING_PLAYBOOKS_TABLES).isdisjoint(inspect(db).get_table_names())
+            apply_recovery_schema(db, config())
+            apply_recovery_schema(db, config())
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == SWING_PLAYBOOKS_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), BUY_HISTORY_REVISION)
         with isolated.begin() as db:
             for table in PORTFOLIO_SNAPSHOT_TABLES:
                 assert 'market_session_date' not in {col['name'] for col in inspect(db).get_columns(table)}
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_SESSION_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == SWING_PLAYBOOKS_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), A11_REVISION)
         with isolated.connect() as db:
@@ -145,7 +165,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_SESSION_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == SWING_PLAYBOOKS_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:

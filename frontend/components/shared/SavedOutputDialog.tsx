@@ -9,7 +9,7 @@ export function SavedOutputDialog({ title, savedAt, provenance, sectionLabel, ro
   savedAt?: string | null;
   provenance?: string | null;
   sectionLabel?: string;
-  routeUrl: string;
+  routeUrl?: string;
   onClose: () => void;
   onRetry: () => void;
   loading: boolean;
@@ -59,7 +59,7 @@ export function SavedOutputDialog({ title, savedAt, provenance, sectionLabel, ro
             {provenance ? <p className="mt-1 text-xs text-slate-500">{provenance}</p> : null}
             <div className="mt-3 flex flex-wrap gap-4 text-sm">
               <button type="button" onClick={onRetry} disabled={loading} className="underline disabled:opacity-50">{!sectionLabel || sectionLabel === "Saved output" ? "Retry saved output" : "Refresh " + sectionLabel.toLowerCase()}</button>
-              <a href={routeUrl} target="_blank" rel="noopener noreferrer" className="underline">Open stage page in new tab</a>
+              {routeUrl && <a href={routeUrl} target="_blank" rel="noopener noreferrer" className="underline">Open stage page in new tab</a>}
             </div>
           </div>
           <button ref={closeRef} type="button" onClick={onClose} aria-label="Close output view" className="rounded-full px-3 py-1 hover:bg-slate-100">Close</button>

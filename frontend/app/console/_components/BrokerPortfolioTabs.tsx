@@ -3,6 +3,7 @@
 import { type ReactNode, useContext, useEffect, useSyncExternalStore } from 'react';
 import { portfolioStrategies } from "@/lib/portfolioStrategies";
 import { AuthContext } from '@/hooks/useAuth';
+import { SwingPlaybooksBoard } from '@/components/scorecards/swingPlaybooks/SwingPlaybooksBoard';
 import { BottomFishingBoard } from '@/components/scorecards/BottomFishingBoard';
 import { UsBottomFishingBoard } from '@/components/scorecards/bottomFishing/UsBottomFishingStrategy';
 import { PortfolioWorkflowSlot, type WorkflowMarket } from './WorkflowSurfaceSlots';
@@ -37,7 +38,7 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       return null;
     }
   }, () => null);
-  const workflowAnchor = hash === workflowHash || (market === 'zerodha' && ['#og-screeners', '#bfs-screeners'].includes(hash)) ||
+  const workflowAnchor = hash === workflowHash || (market === 'zerodha' && ['#og-screeners', '#swing-playbooks', '#bfs-screeners'].includes(hash)) ||
     (market === 'indmoneyUs' && ['#us-screeners', '#us-bottom-fishing'].includes(hash));
   const showWorkflow = hash ? workflowAnchor : rememberedTab === 'rebalance';
   const showCsvOutput = hash ? hash === csvOutputHash : rememberedTab === 'others-csv';
@@ -87,6 +88,7 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       </div>
       <div hidden={!showWorkflow}>
         <PortfolioWorkflowSlot market={market} />
+        {showWorkflow && market === "zerodha" && userId && <SwingPlaybooksBoard key={userId} userId={userId} />}
         {portfolioStrategies[market === "zerodha" ? "india" : "us"].includes("bfs") && showWorkflow &&
           (market === "zerodha" ? <BottomFishingBoard /> : <UsBottomFishingBoard />)}
       </div>

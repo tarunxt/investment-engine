@@ -29,7 +29,30 @@ production=production.replace(/from "(\.\.?\/[^"]+)"/g,(_,relative)=>'from '+JSO
 production=production.replace('function getIndiaMarketStatus(now = new Date()) {','function realIndiaMarketStatus(now = new Date()) {')+'\nfunction getIndiaMarketStatus(){return {open:true,label:"Synthetic open market"};}\n';
 production=production.replace('StockDetailsButton,','FixtureUnusedStockDetailsButton,').replace('ScoreMatrixButton,','FixtureUnusedScoreMatrixButton,').replace('ConsensusBreakupButton,','FixtureUnusedConsensusBreakupButton,');
 const entry=production+"import React from 'react'; import {createRoot} from 'react-dom/client';\nconst params=new URL(location.href).searchParams, mode=params.get('mode')??'never-sent';\nconst captured=new Date().toISOString();\nconst stock={key:'NSE:ADD',symbol:'ADD',exchange:'NSE',rows:[]};\nconst detail={calculatedScore:3,technicalScanSourceRunId:null};\nconst order={id:'add',symbol:'ADD',exchange:'NSE',side:'BUY',action:'Add more',units:5,baseUnits:5,currentUnits:1,price:100,lastPrice:100,amount:500,availableBalance:9900,percent:100,orderKind:'Market',stock,detail,technicalScan:null};\nconst snapshot={captured_at:captured,snapshot_date:captured.slice(0,10),holdings_count:1,available_margin:mode==='budget'?1:9900,holdings:[{exchange:'NSE',tradingsymbol:'ADD',quantity:1,t1_quantity:0,last_price:100}],holdings_market_value:100};\nif(mode==='budget'||mode==='stale'){snapshot.holdings_count=2;snapshot.holdings.push({exchange:'NSE',tradingsymbol:'OTHER',quantity:100,t1_quantity:0,last_price:100});}\n\nfunction Fixture(){\nconst [zerodhaBasketOrders]=useState([order]),[selectedZerodhaBasketIds,setSelected]=useState(new Set(['add']));\nconst [zerodhaBasketError,setZerodhaBasketError]=useState(null),[zerodhaBasketPlacing,setZerodhaBasketPlacing]=useState(false),[zerodhaBasketSubmission,setZerodhaBasketSubmission]=useState(null);\nconst zerodhaOrderSubmissionBlockedReason=null,zerodhaExecutionMode='direct_market';\nconst basketSafety=useBasketSubmissionSafety(71),zerodhaBasketLtpRefreshing=false,zerodhaBasketDetailsData={portfolioSnapshot:snapshot},setSelectedZerodhaBasketIds=setSelected;\nconst [open,setOpen]=useState(true);\nconst cancelRequestedRef={current:false},setZerodhaBasketDetailsData=()=>{},waitForZerodhaPortfolioSync=async()=>({latest:snapshot});\nconst placeSelectedZerodhaBasketOrders=__CALLBACK__;\nwindow.fixtureSubmit=()=>placeSelectedZerodhaBasketOrders([{...order,units:9,amount:900,draftContext:{action:'Add More',source:'Upstox race fixture',asOf:new Date().toISOString()}}]);\nwindow.fixtureState={error:zerodhaBasketError,placing:zerodhaBasketPlacing,selected:[...selectedZerodhaBasketIds],blocked:basketSafety.blockedReason};\nreturn <><button onClick={()=>setOpen(true)}>Reopen fixture</button>{open&&<ScopedZerodhaBasketPreviewDialog open={true} loading={false} error={zerodhaBasketError} orders={zerodhaBasketOrders} allocationUniverse={[{stock,detail,formulaScore:3,formulaAction:'Add more'}]} scoreSourceRuns={[]} selectedIds={selectedZerodhaBasketIds} onClose={()=>setOpen(false)} onToggle={id=>setSelected(s=>s.has(id)?new Set():new Set([id]))} onToggleAll={()=>{}} onToggleSection={()=>{}} onOrderKindChange={()=>{}} onPercentChange={()=>{}} onUnitsChange={()=>{}} onPlaceOrder={placeSelectedZerodhaBasketOrders} placing={zerodhaBasketPlacing} directMarketAvailable={true} orderSubmissionBlockedReason={basketSafety.blockedReason} executionMode='direct_market' onExecutionModeChange={()=>{}} onRefreshLtp={()=>{}} ltpRefreshing={false} ltpRefreshedAt={captured} submission={zerodhaBasketSubmission} detailsData={{portfolioSnapshot:snapshot}} historicalRows={[]} formulaConfig={{}} onFormulaConfigChange={()=>{}} buyThreshold={1.5} buyThresholdDraft='1.5' onBuyThresholdDraftChange={()=>{}} />}</>;\n}\ncreateRoot(document.getElementById('root')).render(<Fixture/>);\n\nfunction StockDetailsButton(){return null} function ScoreMatrixButton(){return null} function ConsensusBreakupButton(){return null}\n".replace('__CALLBACK__',callbackSource);
-await writeFile(path.join(temporary,'entry.tsx'),entry);
+const swingFixture = `
+function SwingFixture() {
+  const [open, setOpen] = useState(true);
+  const run = {
+    id: 'swing-test-31', capturedAt: captured, snapshotAt: captured, riskAppetite: 'Moderately aggressive', holdingHorizon: '1–3 months',
+    availableCash: 1000, portfolioValue: 3000, limits: {maximumStocks: 10, maxStockWeightPct: 8, cashReserve: 500},
+    rows: [
+      {listing: 'NSE:SWING', exchange: 'NSE', symbol: 'SWING', name: 'Swing fixture', playbook: 'Momentum', status: 'Ready to plan',
+        rank: 1, score: 84.6, action: 'Buy New', price: 75, quoteAt: captured, quoteSource: 'Saved fixture quote',
+        evidenceStatus: 'Reviewed · no blocker', reason: 'Cleared saved gates', currentValue: 500, targetWeight: 8,
+        draft: {units: 3, price: 75, amount: 225, side: 'BUY'}},
+      {listing: 'NSE:WAIT', exchange: 'NSE', symbol: 'WAIT', name: 'Wait fixture', playbook: 'Base Breakout', status: 'Watch',
+        rank: 2, score: 80, action: 'Wait', reason: 'Entry trigger pending', evidenceStatus: 'Needs review'},
+    ],
+  };
+  return <AuthContext.Provider value={{user: {id: 71}}}>
+    <button onClick={() => setOpen(true)}>Reopen Swing fixture</button>
+    <SwingPlaybooksBasketDialog open={open} onClose={() => setOpen(false)} run={run} />
+  </AuthContext.Provider>;
+}
+`;
+await writeFile(path.join(temporary,'entry.tsx'),entry
+  .replace("import React from 'react';", "import React from 'react'; import {AuthContext} from '@/hooks/useAuth';")
+  .replace('<Fixture/>', "mode === 'swing' ? <SwingFixture/> : <Fixture/>") + swingFixture);
 await writeFile(path.join(temporary,'api.ts'),"export class APIError extends Error{constructor(status,message){super(message);this.status=status}};export class NetworkError extends Error{};export const apiService={zerodhaDisplayQuotes:async keys=>({quotes:[],missing:[],upstox_quotes:(new URL(location.href).searchParams.get('mode')==='missing'?[]:keys).map(instrument=>({instrument,isin:'IN0000000001',price:100,as_of:new Date(Date.now()-(new URL(location.href).searchParams.get('mode')==='stale'?180000:0)).toISOString(),source:'Upstox offline fixture'}))}),zerodhaQuoteCapabilities:async()=>({upstox_ltp_enabled:true}),getBasketScoreHistory:async p=>({market:'india',symbols:p.symbols,days:p.days,as_of:new Date().toISOString(),window_start:new Date(Date.now()-5*86400000).toISOString(),timezone:'Asia/Kolkata',truncated:false,notes:[],observations:[{id:1,run_id:1,symbol:'ADD',exchange:'NSE',score:3,covered_at:new Date().toISOString(),completed:true,coverage_status:'suggested'}]}),zerodhaPortfolioOverview:async()=>({latest:{captured_at:'mock-before-sync'}}),zerodhaSyncPortfolio:async()=>{},zerodhaPlaceProtectedMarketOrdersSequenced:async()=>{window.mockCalls=(window.mockCalls??0)+1;const mode=new URL(location.href).searchParams.get('mode');if(mode==='race')await new Promise(resolve=>setTimeout(resolve,100));window.mockDispatched=mode==='response-lost';const base={sell_results:[],buy_results:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',quantity:9,status:'placed',order_id:'mock-receipt'}],skipped_buy_results:[],messages:[],placed_count:1,failed_count:0,skipped_count:0};if(mode==='placed')return base;if(mode==='reduced')return {...base,buy_results:[{...base.buy_results[0],quantity:3}],skipped_buy_results:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',quantity:6,status:'skipped',error:'Synthetic explicit reduction'}],skipped_count:1};if(mode==='empty-id')return {...base,buy_results:[{...base.buy_results[0],order_id:''}]};if(mode==='omitted')return {...base,buy_results:[],placed_count:0};if(mode==='counts')return {...base,placed_count:0};if(mode==='partial')return {...base,buy_results:[{...base.buy_results[0],quantity:3}]};if(mode==='definitive')throw new APIError(422,'Synthetic validation rejection');if(mode==='resolved')return {sell_results:[],buy_results:[],skipped_buy_results:[{exchange:'NSE',tradingsymbol:'ADD',transaction_type:'BUY',quantity:9,status:'skipped',error:'Synthetic affordable quantity is zero'}],messages:[],placed_count:0,failed_count:0,skipped_count:1};throw new Error(window.mockDispatched?'Synthetic response lost after mock dispatch':'Synthetic timeout before mock dispatch');}};");
 await writeFile(path.join(temporary,'loader.cjs'),`const ts=require(${JSON.stringify(require.resolve('typescript'))});module.exports=function(s){return ts.transpileModule(s,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2020},fileName:this.resourcePath}).outputText;};`);
 await writeFile(path.join(temporary,'css-loader.cjs'),`module.exports=function(s){const names=[...s.matchAll(/\\.([a-zA-Z_][\\w-]*)/g)].map(m=>m[1]);return 'module.exports='+JSON.stringify(Object.fromEntries(names.map(n=>[n,n])))+';';};`);
@@ -48,6 +71,35 @@ try{
  const context=await browser.newContext({viewport:{width:1800,height:1100},serviceWorkers:'block'}),denied=[];
  await context.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin!==origin){denied.push(url.origin);return route.abort('blockedbyclient');}return route.continue();});
  const results=[];
+ const swing=await context.newPage(), swingErrors=[];
+ swing.on('pageerror',error=>swingErrors.push(error.message));
+ await swing.goto(origin+'/?mode=swing');
+ const swingBasket=swing.getByRole('dialog',{name:'Zerodha India Place Order Basket',exact:true});
+ await swingBasket.getByRole('status').filter({hasText:'0 selected'}).waitFor();
+ const swingBuy=swingBasket.getByRole('row').filter({has:swingBasket.getByLabel('Select NSE SWING',{exact:true})});
+ const swingWait=swingBasket.getByRole('row').filter({has:swingBasket.getByLabel('Select NSE WAIT',{exact:true})});
+ assert.equal(await swingBuy.locator('[data-basket-column="Units"]').textContent(),'3');
+ assert.equal(await swingBuy.locator('[data-basket-column="Action Zerodha Amount"]').textContent(),'₹225.00');
+ assert.equal(await swingBuy.locator('[data-basket-column="Weight Difference"]').textContent(),'-4.5%');
+ assert.equal(await swingWait.locator('[data-basket-column="Action"]').textContent(),'Wait');
+ assert.equal(await swingWait.getByRole('checkbox').isDisabled(),true);
+ await swingBuy.getByRole('checkbox').check();
+ await swingBasket.getByRole('status').filter({hasText:'1 selected'}).waitFor();
+ assert.equal(await swingBasket.getByRole('button',{name:'Place Order',exact:true}).isDisabled(),true);
+ await swingBasket.getByRole('button',{name:'Open saved Swing details for NSE:SWING'}).click();
+ const swingDetails=swing.getByRole('dialog',{name:'NSE:SWING',exact:true});
+ assert.match(await swingDetails.textContent(),/Saved fixture quote/);
+ await swingDetails.getByRole('button',{name:'Done',exact:true}).click();
+ await swingBasket.getByRole('button',{name:'Portfolio Parameters',exact:true}).click();
+ const swingLimits=swing.getByRole('dialog',{name:'Portfolio Parameters',exact:true});
+ assert.match(await swingLimits.textContent(),/Cash reserve₹500.00/);
+ await swingLimits.getByRole('button',{name:'Done',exact:true}).click();
+ await swingBuy.getByRole('checkbox').uncheck();
+ await swingBasket.getByRole('status').filter({hasText:'0 selected'}).waitFor();
+ assert.equal(await swing.evaluate(()=>window.mockCalls??0),0);
+ assert.deepEqual(swingErrors,[]);
+ results.push({mode:'swing', frozenDraft:true, unrelatedReviewRowUnselectable:true, brokerDisabled:true, errors:swingErrors});
+ await swing.close();
  for(const mode of ['never-sent','response-lost','budget','stale','missing','definitive','resolved','empty-id','omitted','counts','partial','placed','reduced']){
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('PAGEERROR',e.message)});let confirmations=0;
  page.on('dialog',async d=>{confirmations++;await d.accept();});
