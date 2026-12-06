@@ -267,11 +267,21 @@ class ExecutionHarness:
     def test_celery_renewal_loss_during_generation_discards_terminal_write(self):
         task, modules, lifecycle, technical, owner = self.task(None)
         generate = modules['app.domains.ai_providers.factory'].ProviderFactory.create('synthetic')
+        generating = Event()
+        original_checkpoint = claim.checkpoint
+
+        def fail_during_generation(*args, **kwargs):
+            if generating.is_set():
+                raise RuntimeError('synthetic renewal lost')
+            return original_checkpoint(*args, **kwargs)
+
         def finish_after_loss(**kwargs):
+            generating.set()
             self.assertTrue(lifecycle[0].lost_event.wait(3))
             return self.response()
+
         generate.generate = finish_after_loss
-        with patch.dict(sys.modules, modules), patch.object(claim, 'ExecutionOwnership', owner), patch.object(claim, 'checkpoint', side_effect=RuntimeError('synthetic renewal lost')):
+        with patch.dict(sys.modules, modules), patch.object(claim, 'ExecutionOwnership', owner), patch.object(claim, 'checkpoint', side_effect=fail_during_generation):
             task.apply(args=[1], task_id='synthetic-delivery').get()
         self.assertFalse(lifecycle[0].thread.is_alive())
         row = self.row()
