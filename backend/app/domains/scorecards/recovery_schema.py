@@ -1,4 +1,4 @@
-"""Promote the reviewed additive equity-analysis schema in the contained release."""
+"""Promote reviewed additive schema changes in the contained release."""
 from alembic import command
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
@@ -7,7 +7,9 @@ from alembic.util import CommandError
 from sqlalchemy import select, text
 
 from app.domains.bottom_fishing.evidence_models import BottomFishingIssuerInput, BottomFishingSessionInput
+from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.portfolio_trades.models import PortfolioTrade
+from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 
 from .market_archive_models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity
 from .technical_outcome_models import TechnicalOutcomeBatch
@@ -17,18 +19,21 @@ OUTCOMES = "technical_outcome_labels_001"
 BOTTOM_FISHING = "bottom_fishing_inputs_001"
 PORTFOLIO_TRADES = "portfolio_trades_001"
 BUY_HISTORY = "portfolio_trade_order_ref_001"
+PORTFOLIO_SESSION = "portfolio_market_session_001"
 APPROVED_UPGRADES = {
-    "jobs_admission_dispatch_001": (BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES, ARCHIVE),
-    ARCHIVE: (BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES),
-    OUTCOMES: (BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING),
-    BOTTOM_FISHING: (BUY_HISTORY, PORTFOLIO_TRADES),
-    PORTFOLIO_TRADES: (BUY_HISTORY,),
+    "jobs_admission_dispatch_001": (PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES, ARCHIVE),
+    ARCHIVE: (PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES),
+    OUTCOMES: (PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING),
+    BOTTOM_FISHING: (PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES),
+    PORTFOLIO_TRADES: (PORTFOLIO_SESSION, BUY_HISTORY),
+    BUY_HISTORY: (PORTFOLIO_SESSION,),
 }
 
 
 def verify_tables(connection):
     for model in (MarketDailyBar, MarketActionWindow, MarketInstrumentIdentity, TechnicalOutcomeBatch,
-                  BottomFishingSessionInput, BottomFishingIssuerInput, PortfolioTrade):
+                  BottomFishingSessionInput, BottomFishingIssuerInput, PortfolioTrade,
+                  ZerodhaPortfolioSnapshot, IndMoneyUsPortfolioSnapshot):
         connection.execute(select(model.__table__).limit(0))
 
 
@@ -43,22 +48,22 @@ def apply(connection, config):
     current = heads[0]
     graph = ScriptDirectory.from_config(config)
     if current in APPROVED_UPGRADES:
-        path = tuple(revision.revision for revision in graph.iterate_revisions(BUY_HISTORY, current))
+        path = tuple(revision.revision for revision in graph.iterate_revisions(PORTFOLIO_SESSION, current))
         if path != APPROVED_UPGRADES[current]:
             raise RuntimeError("Unexpected revision in the contained schema promotion path")
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
         connection.execute(text("SET LOCAL statement_timeout = '45s'"))
         config.attributes["connection"] = connection
         try:
-            command.upgrade(config, BUY_HISTORY)
+            command.upgrade(config, PORTFOLIO_SESSION)
         finally:
             config.attributes.pop("connection", None)
-        if context.get_current_heads() != (BUY_HISTORY,):
+        if context.get_current_heads() != (PORTFOLIO_SESSION,):
             raise RuntimeError("Contained schema revision was not recorded")
-    elif current != BUY_HISTORY:
+    elif current != PORTFOLIO_SESSION:
         # A later compatible release can use these tables without changing its schema.
         try:
-            list(graph.iterate_revisions(current, BUY_HISTORY))
+            list(graph.iterate_revisions(current, PORTFOLIO_SESSION))
         except (CommandError, RevisionError) as exc:
             raise RuntimeError("Database revision is outside the approved contained schema upgrade path") from exc
     verify_tables(connection)

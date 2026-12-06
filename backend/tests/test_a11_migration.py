@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import Date, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -16,6 +16,8 @@ OUTCOME_REVISION = 'technical_outcome_labels_001'
 BOTTOM_FISHING_REVISION = 'bottom_fishing_inputs_001'
 TRADES_REVISION = 'portfolio_trades_001'
 BUY_HISTORY_REVISION = 'portfolio_trade_order_ref_001'
+PORTFOLIO_SESSION_REVISION = 'portfolio_market_session_001'
+PORTFOLIO_SNAPSHOT_TABLES = ('zerodha_portfolio_snapshots', 'indmoney_us_portfolio_snapshots')
 
 def config():
     value = Config(str(BACKEND / 'alembic.ini'))
@@ -31,9 +33,11 @@ def test_a11_migration_adds_one_revision_to_main_head():
     roadmap = graph.iterate_revisions(OUTCOME_REVISION, A11_REVISION)
     assert [revision.revision for revision in roadmap] == [OUTCOME_REVISION, ARCHIVE_REVISION]
     assert graph.get_revision(BOTTOM_FISHING_REVISION).down_revision == OUTCOME_REVISION
+    assert graph.get_revision(PORTFOLIO_SESSION_REVISION).down_revision == BUY_HISTORY_REVISION
     from app.domains.scorecards.recovery_schema import APPROVED_UPGRADES
+    assert APPROVED_UPGRADES[BUY_HISTORY_REVISION] == (PORTFOLIO_SESSION_REVISION,)
     for revision, expected in APPROVED_UPGRADES.items():
-        assert tuple(step.revision for step in graph.iterate_revisions(BUY_HISTORY_REVISION, revision)) == expected
+        assert tuple(step.revision for step in graph.iterate_revisions(PORTFOLIO_SESSION_REVISION, revision)) == expected
     forward = graph.iterate_revisions(graph.get_current_head(), A11_REVISION)
     assert {OUTCOME_REVISION, BOTTOM_FISHING_REVISION} <= {revision.revision for revision in forward}
 
@@ -60,6 +64,9 @@ def assert_roadmap_schema(db, baseline_tables):
     assert foreign_key['referred_table'] == 'auto_rebalance_workflow_stages'
     assert foreign_key['referred_columns'] == ['id']
     assert foreign_key['options'].get('ondelete') == 'CASCADE'
+    for name in PORTFOLIO_SNAPSHOT_TABLES:
+        session_column, = [col for col in inspector.get_columns(name) if col['name'] == 'market_session_date']
+        assert isinstance(session_column['type'], Date) and session_column['nullable']
 
 @pytest.mark.skipif(not os.getenv('CREDX_AUDIT_TEST_POSTGRES_URL')
                    or os.getenv('CREDX_AUDIT_DISPOSABLE_DB') != '1'
@@ -103,11 +110,18 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         # Idempotent targeted upgrade must preserve the ledger.
         command.upgrade(config(), A11_REVISION)
 
-        # Test only the reviewed additive scorecard revisions in the downgrade path.
+        # Test only the reviewed additive schema revisions in the downgrade path.
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BUY_HISTORY_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_SESSION_REVISION
+            assert_roadmap_schema(db, baseline_tables)
+        command.downgrade(config(), BUY_HISTORY_REVISION)
+        with isolated.begin() as db:
+            for table in PORTFOLIO_SNAPSHOT_TABLES:
+                assert 'market_session_date' not in {col['name'] for col in inspect(db).get_columns(table)}
+            apply_recovery_schema(db, config())
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_SESSION_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), A11_REVISION)
         with isolated.connect() as db:
@@ -131,7 +145,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BUY_HISTORY_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_SESSION_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:
