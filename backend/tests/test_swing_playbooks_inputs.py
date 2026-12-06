@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.domains.scorecards.csv_scorecard_schema import INPUTS
+from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, INPUTS
 from app.domains.swing_playbooks import inputs
 
 CUTOFF = datetime.fromisoformat("2026-12-07T15:45:00+05:30")
@@ -70,7 +70,7 @@ async def test_owned_run_without_verified_sources_exposes_fail_closed_results(mo
     history = AsyncMock()
     monkeypatch.setattr(inputs, "execution_quotes", quote)
     monkeypatch.setattr(inputs.technical_sources, "collect", history)
-    db = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    db = SimpleNamespace(scalar=AsyncMock(return_value=None), scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
     payload = await inputs.collect_inputs(db, owner_id=12, username="viewer", cutoff=CUTOFF, settings={})
     assert payload["sourceLineage"]["listingsAttempted"] == 0
     assert payload["portfolio"]["holdings"] == []
@@ -81,8 +81,6 @@ async def test_owned_run_without_verified_sources_exposes_fail_closed_results(mo
 
 @pytest.mark.asyncio
 async def test_live_adapter_assembles_the_owner_cash_filing_and_verified_history(monkeypatch):
-    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS
-
     market = "NSE:DIVISLAB"
     as_of = CUTOFF - timedelta(minutes=3)
     snapshot = SimpleNamespace(id=23, holdings_count=1, captured_at=as_of, net_positions_count=0, net_positions=[],
@@ -101,6 +99,8 @@ async def test_live_adapter_assembles_the_owner_cash_filing_and_verified_history
     )))
     prior = AsyncMock(return_value={})
     monkeypatch.setattr(inputs.technical_history, "prior_bars", prior)
+    inherited = {"instrument": "INF204KB14I2", "bars": [], "stock": {}, "packetIds": [39]}
+    monkeypatch.setattr(inputs, "prior_benchmark", AsyncMock(return_value=inherited))
     calendar = {(CUTOFF.date() - timedelta(days=60 - offset)).isoformat():
                 (CUTOFF - timedelta(days=60 - offset, minutes=15)).isoformat() for offset in range(61)}
 
@@ -119,13 +119,18 @@ async def test_live_adapter_assembles_the_owner_cash_filing_and_verified_history
     monkeypatch.setattr(inputs.technical_sources, "collect", history)
     monkeypatch.setattr(inputs, "industries", AsyncMock(return_value=({ISIN: "Healthcare"}, {(market, ISIN)}, as_of.isoformat())))
     monkeypatch.setattr(inputs, "execution_quotes", AsyncMock(return_value=([], CUTOFF)))
-    db = SimpleNamespace(scalar=AsyncMock(side_effect=[snapshot, entry, None]))
+    db = SimpleNamespace(scalar=AsyncMock(return_value=snapshot), scalars=AsyncMock(side_effect=[
+        SimpleNamespace(all=lambda: [entry]), SimpleNamespace(all=lambda: []),
+    ]))
     result = await inputs.collect_inputs(db, owner_id=12, username="viewer", cutoff=CUTOFF,
                                          settings={"holdingStops": {market: 120}})
     assert prior.await_args.args[1]["owner_id"] == 12
     assert history.await_args.kwargs["durable"] is True
+    assert history.await_args.args[2]["prior_bars"][inputs.BENCHMARK] == inherited
     assert result["dailySession"] == CUTOFF.date().isoformat()
     assert result["sourceLineage"]["publications"][0]["uploadId"] == 42
+    assert result["sourceLineage"]["benchmarkPriorPackets"] == [39]
+    assert result["sourceLineage"]["benchmarkRecordsKnownAtCutoff"] == 61
     assert result["universe"][0]["lotSize"] == 1
     assert result["universe"][0]["sector"] == "Healthcare"
     assert len(result["prices"][0]["bars"]) == 61
@@ -134,3 +139,36 @@ async def test_live_adapter_assembles_the_owner_cash_filing_and_verified_history
     assert result["portfolio"]["availableCash"] == 40000
     assert result["portfolio"]["holdings"][0]["openRisk"] is None
     assert result["portfolio"]["holdings"][0]["stopStatus"] == "Stop breached"
+
+
+@pytest.mark.asyncio
+async def test_legacy_33_column_archive_is_verified_despite_newer_generic_upload(monkeypatch):
+    captured = "2026-12-04T19:20:57+05:30"
+    upload = "2026-12-04T20:18:00+05:30"
+    cells = ["Divi's Laboratories", "DIVISLAB", "", captured] + ["12"] * len(INPUTS)
+    content = (",".join(CSV_HEADERS) + "\n" + ",".join(cells)).encode()
+    archive = {"content": base64.b64encode(content).decode()}
+    malformed = (archive, ("Name", "NSE Code"), [(2, cells[:2])], [])
+    mismatched = SimpleNamespace(id=55, details=json.dumps({"uploaded_at": upload, "content_sha256": "wrong"}))
+    newer = SimpleNamespace(id=54, details=json.dumps({"uploaded_at": upload}))
+    canonical = SimpleNamespace(id=53, details=json.dumps({"uploaded_at": upload}))
+    files = AsyncMock(side_effect=[(archive, CSV_HEADERS, [(2, cells)], []), malformed,
+                                  (archive, CSV_HEADERS, [(2, cells)], [])])
+    monkeypatch.setattr(inputs.gpt_csv_output, "load_upload", files)
+    exact_listing = {"exchange": "NSE", "symbol": "DIVISLAB", "isin": ISIN, "name": "Divi's Laboratories"}
+    directory = AsyncMock(return_value=([exact_listing], []))
+    monkeypatch.setattr(inputs.gpt_csv_output, "directory_for", directory)
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [mismatched, newer, canonical])))
+    issues = []
+
+    rows = await inputs.import_revision(db, 12, CUTOFF, inputs.gpt_csv_output.SCOPE, issues)
+
+    assert len(rows) == 1
+    listing, meta, _, receipt = rows[0]
+    assert listing == "NSE:DIVISLAB" and meta["isin"] == ISIN
+    assert receipt["uploadId"] == 53
+    assert receipt["metadataBasis"] == "Archive validated"
+    assert receipt["asOf"] == "2026-12-04T13:50:57+00:00"
+    assert receipt["contentSha256"] == sha256(content).hexdigest()
+    assert "newer uploads did not pass validation" in issues[0]
+    assert directory.await_count == 1
