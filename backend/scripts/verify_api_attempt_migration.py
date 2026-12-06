@@ -104,7 +104,7 @@ def baseline_snapshot(engine: sa.Engine, *, exclude_tables=frozenset({EVENT_TABL
 
 
 def verify_forward_baseline(before: dict, after: dict) -> None:
-    """Permit exact registered additive policy/dispatch changes; preserve old facts."""
+    """Permit exact registered schema additions and preserve prior data."""
     observed = deepcopy(after)
     workflow = observed.get("auto_rebalance_workflows")
     prior = before.get("auto_rebalance_workflows")
@@ -172,6 +172,25 @@ def verify_forward_baseline(before: dict, after: dict) -> None:
         remove_exact("indexes", {"name": "ix_outbox_state", "unique": False, "column_names": ["state"]})
         remove_exact("indexes", {"name": "uq_outbox_job_id", "unique": True,
                                  "column_names": ["job_id"], "duplicates_constraint": "uq_outbox_job_id"})
+    session_column = ("market_session_date", "DATE", True, None)
+    for name in ("zerodha_portfolio_snapshots", "indmoney_us_portfolio_snapshots"):
+        if name not in before:
+            continue
+        require(name in observed, f"Forward upgrade removed {name}")
+        prior_columns = before[name]["columns"]
+        snapshot = observed[name]
+        require(not any(col[0] == session_column[0] for col in prior_columns),
+                f"Baseline unexpectedly contains a market session column in {name}")
+        require([col for col in snapshot["columns"] if col[0] == session_column[0]] == [session_column],
+                f"Forward market session column contract changed in {name}")
+        snapshot["columns"].remove(session_column)
+        rows = []
+        for raw in snapshot["rows"]:
+            row = json.loads(raw)
+            require(session_column[0] in row and row.pop(session_column[0]) is None,
+                    f"Forward upgrade altered a legacy market session in {name}")
+            rows.append(json.dumps(row, sort_keys=True, default=str))
+        snapshot["rows"] = sorted(rows)
     require(observed == before, "Forward head upgrade changed existing schema/data")
 
 

@@ -91,6 +91,24 @@ class MigrationSafetyTests(unittest.TestCase):
             with self.subTest(mutation=name), self.assertRaises(AssertionError):
                 verifier.verify_forward_baseline(prior, changed)
 
+    def test_forward_portfolio_dates_are_nullable_and_leave_existing_rows_intact(self):
+        tables = ("zerodha_portfolio_snapshots", "indmoney_us_portfolio_snapshots")
+        prior = {
+            table: {"columns": [("id", "INTEGER", False, None)],
+                    "rows": [json.dumps({"id": 1}, sort_keys=True)]}
+            for table in tables
+        }
+        valid = deepcopy(prior)
+        for table in tables:
+            valid[table]["columns"].append(("market_session_date", "DATE", True, None))
+            valid[table]["rows"] = [json.dumps({"id": 1, "market_session_date": None}, sort_keys=True)]
+        verifier.verify_forward_baseline(prior, valid)
+        for table in tables:
+            changed = deepcopy(valid)
+            changed[table]["rows"] = [json.dumps({"id": 1, "market_session_date": "2026-01-02"}, sort_keys=True)]
+            with self.subTest(table=table), self.assertRaisesRegex(AssertionError, "legacy market session"):
+                verifier.verify_forward_baseline(prior, changed)
+
     def environment(self):
         return {**verifier.TEST_ENVIRONMENT, "PATH": "/usr/local/bin:/usr/bin"}
 
