@@ -267,7 +267,7 @@ try {
         await input.evaluate(el => {
           const clipboard = new DataTransfer();
           clipboard.setData("text/plain", "Current Holdings (1)\nFictional Co\nDEMO\n$10.00\n▲1.75%");
-          clipboard.setData("text/html", '<table><tr><td><span>DEMO</span></td><td>$10.00<img alt="Decreased">1.75%</td></tr></table>');
+          clipboard.setData("text/html", '<table><tr><td><span>DEMO</span></td><td>$10.00<svg role="img" aria-label="Decreased"></svg>1.75%</td></tr></table>');
           el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }));
         });
         assert.match(await input.inputValue(), /Decreased ▲1.75%/);

@@ -19,7 +19,10 @@ export function withIndmoneyDirections(text: string, html: string) {
     const name = row.cells[0];
     const quote = row.cells[1];
     if (!name || !quote) continue;
-    const direction = quote.querySelector<HTMLImageElement>('img[alt="Decreased" i], img[alt="Increased" i]')?.alt;
+    const indicator = quote.querySelector(
+      '[aria-label="Decreased" i], [aria-label="Increased" i], img[alt="Decreased" i], img[alt="Increased" i]',
+    );
+    const direction = indicator?.getAttribute("aria-label") ?? indicator?.getAttribute("alt");
     const symbols = Array.from(name.querySelectorAll("span, p, div"), el => el.textContent?.trim() ?? "");
     const textNodes = document.createNodeIterator(quote, NodeFilter.SHOW_TEXT);
     const parts: string[] = [];
