@@ -187,7 +187,7 @@ export function RunScreenerParameters({ market }: { market: CsvScope["market"] }
   const invalid = Boolean(anchor && (!/^(?:run-)?[1-9]\d*$/.test(anchor) ||
     !Number.isSafeInteger(Number(anchor.replace(/^run-/, "")))));
   const broker = market === "india" ? "zerodha#india-workflow" : "indmoney-us#us-workflow";
-  return <main className="min-w-0 space-y-4">
+  return <div className="min-w-0 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-xl font-semibold text-slate-950">Get Technical and Fundamental parameters</h1>
       <Link className={scorecardButton} href={`/console/${broker}`}>Back to workflow</Link>
@@ -215,5 +215,5 @@ export function RunScreenerParameters({ market }: { market: CsvScope["market"] }
     </p>}
     {current?.data && <ParameterTable key={current.data.base_revision_id} initial={current.data}
       market={market} waitingOnly={waitingOnly} />}
-  </main>;
+  </div>;
 }
