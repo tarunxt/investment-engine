@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import { WorkflowBasketButton } from "@/components/shared/WorkflowBasketButton";
+import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import type { TileAction } from "@/components/shared/WorkflowTileMenu";
 import { Status, scorecardButton } from "@/components/scorecards/ScorecardPresentation";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
@@ -11,6 +12,7 @@ import {
 } from "@/app/console/dashboard/_components/RebalanceWorkflowSections";
 import { capFields, horizon, scorecardName, screens, value, type Run, type Stage } from "./model";
 import { detailSections, sectionName, SwingPlaybooksDetails, time, type Selection } from "./SwingPlaybooksDetails";
+import { swingStageProgress } from "./stageProgress";
 import { useSwingPlaybooks } from "./useSwingPlaybooks";
 
 const portfolio = "Portfolio & Risk";
@@ -18,7 +20,6 @@ const evidence = "AI Evidence Review";
 const final = "Final Actionables";
 const panels = ["1 · Portfolio", "2 · Screeners", "3 · Scorecards", "4 · Final Actionables"];
 const shell = "min-w-0 space-y-2 rounded-xl border border-slate-200 bg-white p-2.5";
-const tile = "rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm";
 const money = (amount?: number | null) => amount == null ? "—" : "₹" + amount.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
 function basketRun(run: Run | null): SwingPlaybooksBasketRun {
@@ -73,15 +74,22 @@ function Metrics({ rows }: { rows: [string, ReactNode][] }) {
   </dl>;
 }
 
+function SwingStageTile({ info, ...props }: Omit<ComponentProps<typeof WorkflowDetailTile>, "className" | "status"> & { info: StageInfo }) {
+  return <WorkflowDetailTile {...props} status={<StageStatusIcon info={info} />}
+    className={`rounded-lg p-3 text-sm ${stageTileBorder(info, "border border-slate-200")} ${getStageLedgerTone(info)}`} />;
+}
+
 function SwingPlaybooksForOwner({ owner }: { owner: WorkflowOwner }) {
   const api = useSwingPlaybooks(owner);
   const { board, active, sending } = api;
   const run = board?.latestRun ?? null;
-  const result = run?.result;
-  const summary = result?.summary;
+  const result = sending ? undefined : run?.result;
+  const progress = swingStageProgress(run, sending);
+  const { summary } = progress;
   const [view, setView] = useState<Selection | null>(null);
   const [basket, setBasket] = useState<SwingPlaybooksBasketRun | null>(null);
   const busy = active || sending;
+  const runStatus = sending ? "queued" : run?.status;
   const commonDetails = [["Decision cutoff", time(run?.cutoff)], ["Saved run", run ? "#" + run.id : "—"]] satisfies [string, ReactNode][];
 
   function menu(stage: Stage): TileAction[] {
@@ -98,7 +106,9 @@ function SwingPlaybooksForOwner({ owner }: { owner: WorkflowOwner }) {
       <div className="flex flex-wrap items-center gap-3">
         <h2 id="swing-playbooks-title" className="text-lg font-semibold text-slate-950">Swing Playbooks Strategy</h2>
         <span className="text-sm text-slate-600">{horizon}</span>
-        {run && <Status value={run.status} />}
+        {runStatus === "completed" && progress.final.partialNotice
+          ? <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">Completed · data incomplete</span>
+          : runStatus && <Status value={runStatus} />}
       </div>
       <button type="button" className={scorecardButton} disabled={!board || busy} onClick={() => void api.run()}>
         {busy ? "Swing Playbooks running…" : "Run Swing Playbooks"}
@@ -111,7 +121,7 @@ function SwingPlaybooksForOwner({ owner }: { owner: WorkflowOwner }) {
     <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
       <div className={shell}>
         <h3 className="text-sm font-semibold">{panels[0]}</h3>
-        <WorkflowDetailTile className={tile} title={portfolio} actions={menu(portfolio)}
+        <SwingStageTile info={progress.portfolio} title={portfolio} actions={menu(portfolio)}
           summary={<Metrics rows={[["Holdings", value(summary?.holdings)], ["Risk settings", board?.settings.riskBudget ? "Saved" : "Required"]]} />}
           details={<Metrics rows={[
             ["Snapshot", time(result?.portfolio.asOf)], ["Available cash", money(result?.portfolio.availableCash)],
@@ -122,29 +132,36 @@ function SwingPlaybooksForOwner({ owner }: { owner: WorkflowOwner }) {
       </div>
       <div className={shell}>
         <h3 className="text-sm font-semibold">{panels[1]}</h3>
+        {(progress.fresh != null || Boolean(summary?.needsData)) && <p className="text-xs text-slate-700">
+          {[
+            progress.fresh != null && `${progress.fresh} CSV candidates imported`,
+            Boolean(summary?.needsData) && `${summary?.needsData} listings need data`,
+          ].filter(Boolean).join(" · ")}
+        </p>}
         {screens.map(stage => {
           const scan = result?.screeners[stage];
-          return <WorkflowDetailTile key={stage} className={tile} title={stage} actions={menu(stage)}
-            summary={<Metrics rows={[["Candidates", value(scan?.candidates.length)], ["Data ready", value(scan?.dataReady)]]} />}
+          return <SwingStageTile key={stage} info={progress.screen(stage)} title={stage} actions={menu(stage)}
+            summary={<Metrics rows={[["Matched setups", value(scan?.candidates.length)], ["Data ready", value(scan?.dataReady)]]} />}
             details={<Metrics rows={[
-              ["Needs data", value(scan?.needsData)], ["Unique routed listings", value(summary?.uniqueListings)], ...commonDetails,
+              ["Matched setups needing data", value(scan?.needsData)], ["Unique routed listings", value(summary?.uniqueListings)], ...commonDetails,
             ]} />} />;
         })}
       </div>
       <div className={shell}>
         <h3 className="text-sm font-semibold">{panels[2]}</h3>
-        <WorkflowDetailTile className={tile} title={scorecardName} actions={menu(scorecardName)}
+        <SwingStageTile info={progress.rank} title={scorecardName} actions={menu(scorecardName)}
           summary={<Metrics rows={[["Weight", "100%"], ["Scored", value(summary?.scored)]]} />}
           details={<Metrics rows={[["Needs data", value(summary?.needsData)], ["Shortlisted", value(summary?.shortlist)], ...commonDetails]} />} />
-        <WorkflowDetailTile className={tile} title={evidence} actions={menu(evidence)}
-          summary={<Metrics rows={[["Rank weight", "0%"], ["Reviewed", value(summary?.reviewed)]]} />}
+        <SwingStageTile info={progress.evidence} title={evidence} actions={menu(evidence)}
+          summary={<Metrics rows={[["Rank weight", "0%"], progress.evidenceNote
+            ? ["Review status", progress.evidenceNote] : ["Reviewed", value(summary?.reviewed)]]} />}
           details={<Metrics rows={[
             ["Role", "Draft eligibility"], ["Material risks", value(summary?.materialRisks)], ["Shortlisted", value(summary?.shortlist)], ...commonDetails,
           ]} />} />
       </div>
       <div className={shell}>
         <h3 className="text-sm font-semibold">{panels[3]}</h3>
-        <WorkflowDetailTile className={tile} title={final} actions={menu(final)}
+        <SwingStageTile info={progress.final} title={final} actions={menu(final)}
           summary={<Metrics rows={[["Buy drafts", value(summary?.buyNew)], ["Wait / review", summary ? summary.wait + " / " + summary.review : "—"]]} />}
           details={<Metrics rows={[
             ["Allocated cash", money(summary?.allocatedCash)], ["Total risk", money(summary?.totalRisk)],
