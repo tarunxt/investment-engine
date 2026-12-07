@@ -251,6 +251,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const screenerRequests = [];
   const parameterReads = [];
   const parameterRequests = [];
+  const parameterProgress = [];
   const generatedSwing = swingResult ?? run();
   const generatedRebalance = run(60, [601, 602], 'rebalance');
   generatedRebalance.status = rebalanceStatus;
@@ -356,7 +357,10 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     getCompatibleTargets: () => targets, targetKey: target => `${target.provider}::${target.model}`,
     loadModelPreferences: async () => ({}), resolveStageModelKeys: () => targets.map(target => `${target.provider}::${target.model}`),
     setRunningPortfolio: noop, resetPortfolio: noop, setWorkflowPaused: noop, setActiveAutoRebalanceMetadata: noop, setStates: noop,
-    updateStage: (_portfolio, stage, info) => { if (info.error) errors.push({ stage, error: info.error }); },
+    updateStage: (_portfolio, stage, info) => {
+      if (info.error) errors.push({ stage, error: info.error });
+      if (stage === "swing" && info.parameterCsv) parameterProgress.push(info.parameterCsv);
+    },
     markRunning: noop, markCompleted: (_portfolio, stage) => { completed.push(stage); },
     completeSkippedStage: noop, onDashboardRefresh: async () => {}, recordAutoRebalanceStage: async () => {},
     reserveAutoRebalanceRunMetadata: async () => { reservations++; return { auto_rebalance_portfolio: 'indmoney_us', auto_rebalance_sequence: 100, auto_rebalance_label: 'IndMoney US Run #100' }; },
@@ -377,7 +381,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests };
+  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterProgress };
 }
 
 test("selected parameters gate Stage 3 until the enriched revision for the same run is ready", async () => {
@@ -385,6 +389,11 @@ test("selected parameters gate Stage 3 until the enriched revision for the same 
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.parameterRequests, [77]);
   assert.deepEqual(result.parameterReads, [77, 77]);
+  assert.deepEqual(result.parameterProgress, [
+    {sequence:100,status:"requesting"},
+    {sequence:100,status:"waiting"},
+    {sequence:100,status:"accepted",revision:78},
+  ]);
   assert.equal(result.publications[0].include_run_parameters, true);
   assert.ok(result.created.slice(1).every(card => card.revision === 78));
   assert.equal(result.bottomStarts[0].revision, 78);

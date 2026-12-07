@@ -193,10 +193,16 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {useState} from "react";
  function RunBoard({us=false}) {
    const [sync,setSync]=useState(!us);
+   const handoff = new URLSearchParams(location.search).get("handoff");
+   const [sequence, setSequence] = useState(42);
    const state=us?"completed":sync?"queued":"running";
    return <>{!us && <button onClick={()=>{window.screenStatus="running";setSync(false)}}>Complete sync</button>}
-    <WorkflowStageLedger workflowSequence={42} market={us?"indmoneyUs":"zerodha"} active={!us} board enabled historyHref="/" onStockFlowClick={()=>{}}>
-      {["sync","swing"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={0} info={{state:stage==="sync"?(sync?"running":"completed"):state}}/>)}
+    {handoff && <button onClick={()=>setSequence(43)}>Open next workflow</button>}
+    <WorkflowStageLedger workflowSequence={sequence} market={us?"indmoneyUs":"zerodha"} active={!us} board enabled historyHref="/" onStockFlowClick={()=>{}}>
+      {["sync","swing"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={0} info={{
+        state:stage==="sync"?(sync?"running":"completed"):state,
+        ...(stage==="swing" && handoff ? {sourceListingCount:72, parameterCsv:{sequence:42,status:handoff,revision:71}} : {}),
+      }}/>)}
     </WorkflowStageLedger></>;
  }
  function SelectionBoard({us}) {
@@ -243,6 +249,23 @@ try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined),args:["--no-sandbox"]});
   const page=await browser.newPage();
   const originForSelection = "http://127.0.0.1:"+server.address().port;
+  for (const start of ["/og-run", "/console/indmoney-us"]) {
+    for (const [status, message, fill] of [
+      ["requesting", "Requesting run CSV… · 72 listings", "bg-yellow-50"],
+      ["waiting", "CSV requested · Waiting for run file · 72 listings", "bg-yellow-50"],
+      ["accepted", "CSV accepted · Revision #71 · 72 listings", "bg-emerald-50"],
+      ["failed", "Could not request or check the run CSV.", "bg-red-100"],
+    ]) {
+      await page.goto(originForSelection+start+"?handoff="+status);
+      const tile = page.locator("article").filter({has:page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true})});
+      await tile.getByText(message,{exact:true}).waitFor();
+      assert.equal(await tile.count(),1);
+      assert.ok((await tile.getAttribute("class")).split(" ").includes(fill));
+      await page.getByRole("button",{name:"Open next workflow"}).click();
+      await tile.getByText("Select to wait for the 33-input CSV before Stage 3.",{exact:true}).waitFor();
+      assert.ok((await tile.getAttribute("class")).split(" ").includes("bg-indigo-50"));
+    }
+  }
   for (const [start, broker] of [["/og-run", "zerodha"], ["/console/indmoney-us", "indmoney-us"]]) {
     await page.goto(originForSelection+start);
     await page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true}).click();
