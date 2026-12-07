@@ -26,11 +26,13 @@ export function swingStageProgress(run: Run | null, submitting = false) {
   const evidenceOff = run?.settings.evidenceReview === false;
   const evidenceIssue = result && summary && summary.reviewed < summary.shortlist
     ? "Issuer evidence incomplete" : undefined;
+  const evidencePending = !result && run?.stage === "preparing_actionables" ? "Evidence outcome pending" : undefined;
   const quoteIssue = result?.actionables.some(row => row.action === "Wait" &&
     /^(Executable price unavailable|Cash-equity market is closed|Last exchange trade unavailable|Executable quote liquidity unavailable)/.test(row.reason))
     ? "Executable quotes unavailable" : undefined;
 
   const active = run?.status === "running" || run?.status === "failed";
+  const failed: StageInfo = { state: "failed", error: run?.error };
   const phase = run?.stage === "collecting_inputs" ? 0 : run?.stage === "reviewing_evidence" ? 1
     : run?.stage === "preparing_actionables" ? 2 : undefined;
   function progress(index: number, issue?: string, skip = false): StageInfo {
@@ -39,18 +41,19 @@ export function swingStageProgress(run: Run | null, submitting = false) {
     if (!active || phase === undefined) return idle;
     if (index < phase) return skip ? skipped : finished(issue);
     if (index > phase) return run?.status === "failed" ? idle : queued;
-    if (run?.status === "failed") return { state: "failed" };
+    if (run?.status === "failed") return failed;
     return skip ? skipped : running;
   }
 
   return {
     summary,
     fresh: typeof fresh === "number" ? fresh : undefined,
-    portfolio: progress(0, portfolioIssue),
+    portfolio: !submitting && run?.status === "failed" && run.stage === "queued"
+      ? failed : progress(0, portfolioIssue),
     screen: (name: Screen) => progress(0, inputIssue ??
       (unclassified || result?.screeners[name]?.needsData ? "Screen coverage incomplete" : undefined)),
     rank: progress(0, rankIssue),
-    evidence: progress(1, evidenceIssue, noShortlist || evidenceOff),
+    evidence: progress(1, evidenceIssue ?? evidencePending, noShortlist || evidenceOff),
     evidenceNote: noShortlist ? "No shortlist" : evidenceOff ? "Off" : undefined,
     final: progress(2, rankIssue ?? portfolioIssue ?? evidenceIssue ?? quoteIssue),
   };

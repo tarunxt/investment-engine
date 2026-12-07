@@ -32,10 +32,13 @@ test("Swing tile states follow the persisted worker phase and a submission hides
     ["running", "running", "running", "queued", "queued"]);
   assert.deepEqual(states(swingStageProgress({ ...running, stage: "reviewing_evidence" })),
     ["completed", "completed", "completed", "running", "queued"]);
-  assert.deepEqual(states(swingStageProgress({ ...running, stage: "preparing_actionables" })),
-    ["completed", "completed", "completed", "completed", "running"]);
+  const preparing = swingStageProgress({ ...running, stage: "preparing_actionables" });
+  assert.deepEqual(states(preparing), ["completed", "completed", "completed", "completed", "running"]);
+  assert.equal(preparing.evidence.partialNotice, "Evidence outcome pending");
   assert.deepEqual(states(swingStageProgress({ ...running, status: "failed", stage: "reviewing_evidence" })),
     ["completed", "completed", "completed", "failed", "idle"]);
+  assert.deepEqual(states(swingStageProgress({ ...running, status: "failed", stage: "queued" })),
+    ["failed", "idle", "idle", "idle", "idle"]);
 });
 
 test("the audited benchmark outage leaves coverage amber even when every screener matched zero", () => {

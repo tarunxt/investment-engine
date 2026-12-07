@@ -132,7 +132,7 @@ function SwingPlaybooksForOwner({ owner }: { owner: WorkflowOwner }) {
       </div>
       <div className={shell}>
         <h3 className="text-sm font-semibold">{panels[1]}</h3>
-        {(progress.fresh != null || summary?.needsData) && <p className="text-xs text-slate-700">
+        {(progress.fresh != null || Boolean(summary?.needsData)) && <p className="text-xs text-slate-700">
           {[
             progress.fresh != null && `${progress.fresh} CSV candidates imported`,
             Boolean(summary?.needsData) && `${summary?.needsData} listings need data`,
