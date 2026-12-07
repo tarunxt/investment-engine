@@ -104,6 +104,10 @@ const mocks = {
     }
     const archivedCsv={columns:["Name","NSE Code","Custom Signal"],name_column:0,warnings:[],rows:[
       {line:2,cells:["Example","HAL","Watch"],listing:"NSE:HAL"},{line:3,cells:["Unmatched row","","Preserve this cell"],listing:null}]};
+    const publishedCsv={...archivedCsv,rows:[
+      {line:2,cells:["Latest example","HAL","Fresh data"],listing:"NSE:HAL"},archivedCsv.rows[1]]};
+    const firstUpload={id:72,filename:"workflow.csv",source:"Screener.in",records:2,uploaded_at:"2026-12-03T21:00:00Z"};
+    const latestUpload={...firstUpload,id:73,filename:"fresh.csv",data_as_of:"2026-12-04T09:01:00Z",uploaded_at:"2026-12-04T09:02:00Z"};
     function readParameters(path) {
       const query = new URL(path, location.origin).searchParams;
       if (query.get("sequence") !== "42") throw Error("Wrong run");
@@ -130,8 +134,11 @@ const mocks = {
       {columns:archivedCsv.columns,name_column:0,warnings:[],upload:null,holdings_as_of:"2026-12-03T09:30:00Z",rows:[
         {line:2,cells:["Active HAL","HAL","Held data"],listing:"NSE:HAL",holding:true},
         {line:3,cells:["Active RELIANCE","RELIANCE","More held data"],listing:"NSE:RELIANCE",holding:true}]}:
-      path.endsWith("/gpt-output-2")?[{id:72,filename:"workflow.csv",source:"Screener.in",records:2,uploaded_at:"2026-12-03T21:00:00Z"}]:
+      path.endsWith("/gpt-output-2/fresh-scan-requests")?(sessionStorage.freshScanPublished?[]:[
+        {sequence:42,requested_at:"2026-12-04T09:00:00Z"}]):
+      path.endsWith("/gpt-output-2")?(sessionStorage.freshScanPublished?[latestUpload,firstUpload]:[firstUpload]):
       path.endsWith("/gpt-output-2/72")?archivedCsv:
+      path.endsWith("/gpt-output-2/73")?publishedCsv:
       path.includes("/csv-screeners/")?csvRead(path):path.includes("/bottom-bulk/history")?{items:sessionStorage[market(path)+"privateBulk"]?
       (sessionStorage[market(path)+"privateRun"]?[{id:71,status:"completed",total:1,unknown:0,private:true}]:[]):sessionStorage[market(path)+"bulkRun"]?
       [{id:61,status:"completed",total:1,unknown:0,market_as_of:"2026-12-02T21:00:00Z"}]:[]}:
@@ -384,6 +391,16 @@ try {
   const freshTab = page.getByRole("button",{name:"Fresh Scan",exact:true});
   const heldTab = page.getByRole("button",{name:"Current Portfolio",exact:true});
   await page.getByRole("link",{name:"Example",exact:true}).waitFor();
+  const freshScanWait = page.getByText(/Run #42 is waiting for a new Screener.in capture/);
+  await freshScanWait.waitFor();
+  await page.evaluate(() => {
+    sessionStorage.freshScanPublished = "true";
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.getByRole("link",{name:"Latest example",exact:true}).waitFor();
+  await freshScanWait.waitFor({state:"hidden"});
+  assert.equal(await page.getByLabel("Saved CSV").inputValue(),"");
+  await page.getByText(/Data as of 4 Dec 2026/).waitFor();
   await heldTab.click();
   const table = page.getByRole("table");
   await table.getByRole("link",{name:"Active HAL",exact:true}).waitFor();

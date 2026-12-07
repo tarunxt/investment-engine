@@ -50,13 +50,13 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
       if (loading) return;
       loading = true;
       const history = apiService.get<PortfolioCsvUpload[]>(endpoint, options).then(items => {
-          if (controller.signal.aborted) return;
-          setUploads(items);
-          setLoadError(false);
-        }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
+        if (controller.signal.aborted) return;
+        setUploads(items);
+        setLoadError(false);
+      }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
       const requests = market === "india" && feeds.fresh
         ? apiService.get<FreshScanRequest[]>(endpoint + "/fresh-scan-requests", options)
-            .then(items => { if (!controller.signal.aborted) setFreshScanRequests(items); })
+            .then(items => { if (!controller.signal.aborted) setFreshScanRequests(Array.isArray(items) ? items : []); })
             .catch(() => { if (!controller.signal.aborted) setFreshScanRequests([]); })
         : Promise.resolve();
       await Promise.all([history, requests]);
