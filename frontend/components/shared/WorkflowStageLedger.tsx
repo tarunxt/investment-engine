@@ -1,6 +1,7 @@
 "use client";
 
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
+import { LoaderCircle } from "lucide-react";
 import { useId, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import type { RankedListing } from "@/lib/workflowScorecardRanking";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
@@ -9,7 +10,7 @@ import { WorkflowTileGroup } from "./WorkflowTileGroup";
 import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction, type TileRemoval } from "./WorkflowTileMenu";
 import { compactAiTileRows } from "./aiTileMetrics";
 import { StageErrorDetails } from "./StageErrorDetails";
-import { StageStatusIcon, stageTileBorder, getStageClasses, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
+import { StageStatusIcon, stageTileBorder, formatDuration, parseTimestampMs, getStageClasses, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
 
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import { screenerParametersHref } from "@/components/screeners/csvScreener";
@@ -59,10 +60,12 @@ function evidenceLabel(item: Stage) {
   return item.info.state === "idle" ? "Source unavailable" : null;
 }
 
-function RunParametersTile({ info, sequence, destination }: { info: Stage["info"]; sequence?: number | null; destination: StageDestination }) {
+function RunParametersTile({ info, sequence, now, destination }: { info: Stage["info"]; sequence?: number | null; now: number; destination: StageDestination }) {
   const csv = info.parameterCsv?.sequence === sequence ? info.parameterCsv : undefined;
   const tone = csv?.status === "requesting" || csv?.status === "waiting" ? "running"
     : csv?.status === "accepted" ? "completed" : csv?.status === "failed" ? "failed" : "idle";
+  const duration = formatDuration(csv?.startedAt, csv?.endedAt,
+    tone === "running" ? Math.max(now, parseTimestampMs(csv?.startedAt)) : 0);
   const listings = info.sourceListingCount;
   const detail = csv?.status === "requesting" ? "Requesting run CSV…"
     : csv?.status === "waiting" ? "CSV requested · Waiting for run file"
@@ -70,10 +73,14 @@ function RunParametersTile({ info, sequence, destination }: { info: Stage["info"
     : csv?.status === "failed" ? "Could not request or check the run CSV."
     : "Select to wait for the 33-input CSV before Stage 3.";
   return <article className={`mt-2 rounded-lg border p-3 text-sm ${tone === "idle" ? "border-indigo-200 bg-indigo-50" : getStageClasses(tone)}`}>
-    <WorkflowTileHeader tileId="parameters" title="Get Technical and Fundamental parameters" openStage={destination} actions={[]} />
+    <WorkflowTileHeader tileId="parameters" title="Get Technical and Fundamental parameters" openStage={destination}
+      status={tone === "running" && <LoaderCircle aria-hidden="true" className="ml-1 inline-block size-4 align-middle motion-safe:animate-spin" />} />
     <p role="status" className={`mt-1 text-xs ${tone === "idle" ? "text-slate-600" : ""}`}>
       {detail}{listings != null && (tone === "running" || tone === "completed") ? ` · ${listings} listings` : ""}
     </p>
+    <dl className="mt-1 flex justify-between gap-2 text-xs">
+      <dt>Duration</dt><dd className="tabular-nums">{duration ?? "—"}</dd>
+    </dl>
   </article>;
 }
 
@@ -178,7 +185,10 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   if (board && view === "ledger") {
     const rebalance = stages.find(item => item.stage === "rebalance")?.info;
     const swing = stages.find(item => item.stage === "swing");
-    const parameterInfo = children.find(child => child.props.stage === "swing")?.props.info;
+    const parameterStage = children.find(child => child.props.stage === "swing")?.props;
+    const mergeInfo = active && workflowSequence != null && parameterStage?.info.workflowSequence === workflowSequence
+      ? parameterStage.info : swing?.info;
+    const merged = mergeInfo?.sourceRevision != null;
     const parametersLink = market
       ? { href: screenerParametersHref(market === "zerodha" ? "india" : "us", workflowSequence) } : undefined;
     const lanes = [
@@ -258,20 +268,20 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           <h3 className="mb-3 font-semibold">{index + 1} · {lane.title === "Scorecards" && market ? <Link className="text-indigo-800 underline-offset-4 hover:underline" href={scorecardHref(market)}>Scorecards</Link> : lane.title}</h3>
           {lane.title === "Screeners" && market ? <WorkflowTileGroup title="AI based Screeners" ids={swing && swingAssigned !== false ? ["swing"] : []}>{tiles}</WorkflowTileGroup>
             : lane.title === "Scorecards" && renderScorecards ? renderScorecards(tiles) : tiles}
-          {lane.title === "Screeners" && swing && <>
+          {lane.title === "Screeners" && swing && mergeInfo && <>
             {market && <ScreenerLane strategy="og" groupLabel="Rule based Screeners" market={market === "indmoneyUs" ? "us" : "india"} sequence={workflowSequence}
               active={active || swing.info.state === "running"}
               waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
                 ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
-            <div className="mt-4 rounded-lg border-t-2 border-indigo-300 bg-indigo-50 p-3 text-sm">
-              <p className="mb-1 text-xs font-semibold text-indigo-700">Stage 2 output</p>
-              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], swing.info.sourceRevision != null ? {state:"completed"} : { state: "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
+            <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${merged ? getStageClasses("completed") : "border-indigo-300 bg-indigo-50"}`}>
+              <p className={`mb-1 text-xs font-semibold ${merged ? "text-emerald-800" : "text-indigo-700"}`}>Stage 2 output</p>
+              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: merged ? "completed" : "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
-                <p>{mergeSummary(swing.info, true, Boolean(expandedTiles.merge))}</p>
-                {expandedTiles.merge && <p className="text-xs">Swing listings · {swing.info.recommendedStocks ?? "Not available"}</p>}
+                <p>{mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
+                {expandedTiles.merge && <p className="text-xs">Swing listings · {mergeInfo.recommendedStocks ?? "Not available"}</p>}
               </div>
             </div>
-            {parametersLink && parameterInfo && <RunParametersTile info={parameterInfo} sequence={workflowSequence} destination={parametersLink} />}
+            {parametersLink && parameterStage && <RunParametersTile info={parameterStage.info} sequence={workflowSequence} now={parameterStage.now} destination={parametersLink} />}
           </>}
           {lane.title === "Scorecards" && market && <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>}
         </section>;
