@@ -92,6 +92,22 @@ def present(base, revision):
             **parameters.dataset(revision.manifest)}
 
 
+async def find_request(db, revision):
+    base_id = revision.data.get("parameters_base_revision_id") or revision.id
+    return await storage.by_key(db, "parameters_request", str(base_id),
+                                workflow_id=revision.row.workflow_id, revision_id=base_id)
+
+
+def handoff_status(revision, request):
+    csv = revision.manifest.get("run_parameters", {}).get("csv")
+    result = {"revision_id": revision.id, "uploaded": bool(csv)}
+    if request:
+        result["requested_at"] = request.row.created_at.replace(tzinfo=timezone.utc).isoformat()
+    if csv and csv.get("uploaded_at"):
+        result["uploaded_at"] = csv["uploaded_at"]
+    return result
+
+
 @router.get("/pending")
 async def pending_runs(portfolio: Portfolio, response: Response, db=Depends(get_async_db),
                        user=Depends(get_current_user)):
@@ -129,18 +145,19 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
     if not base.manifest.get("run_parameters", {}).get("eligible"):
         raise HTTPException(422, "This run has no merged parameter rows.")
     enriched = await latest_for_source(db, base)
+    request = await find_request(db, base)
     if enriched.manifest["run_parameters"].get("csv"):
-        return {"revision_id": enriched.id, "uploaded": True}
-    key = str(base.id)
-    if not await storage.by_key(db, "parameters_request", key, workflow_id=parent.id, revision_id=base.id):
-        await storage.append(db, parent.id, "parameters_request", key, {}, revision_id=base.id)
+        return handoff_status(enriched, request)
+    if request is None:
+        request = await storage.append(db, parent.id, "parameters_request", str(base.id), {}, revision_id=base.id)
         if scorecard_wakeup.recipient(user) and await db.run_sync(
             lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
         ):
             add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
                                  payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
+    result = handoff_status(base, request)
     await db.commit()
-    return {"revision_id": base.id, "uploaded": False}
+    return result
 
 
 @router.get("")
@@ -159,8 +176,7 @@ async def readiness(portfolio: Portfolio, revision_id: Sequence, response: Respo
     if not base:
         raise HTTPException(404, "This Stage 2 revision is unavailable.")
     selected = await latest_for_source(db, base)
-    parameters = selected.manifest.get("run_parameters", {})
-    return {"revision_id": selected.id, "uploaded": bool(parameters.get("csv"))}
+    return handoff_status(selected, await find_request(db, base))
 
 
 @router.post("", status_code=201)

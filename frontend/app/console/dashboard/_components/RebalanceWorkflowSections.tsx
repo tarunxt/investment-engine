@@ -6403,9 +6403,10 @@ ${zerodhaExecutionMode === "direct_market"
               : [],
           ]);
           if (readiness?.uploaded) {
-            swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id };
+            swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id,
+              startedAt: readiness.requested_at, endedAt: readiness.uploaded_at };
           } else if (pending.some(run => run.sequence === sequence && run.base_revision_id === saved.revision_id)) {
-            swing.parameterCsv = { sequence, status: "waiting" };
+            swing.parameterCsv = { sequence, status: "waiting", startedAt: readiness?.requested_at };
           }
         }
       }
@@ -8124,27 +8125,38 @@ ${zerodhaExecutionMode === "direct_market"
             sourceListingCount: source.manifest.stocks.length,
             parameterCsv: parameters?.csv ? {sequence, status: "accepted", revision: source.id} : undefined,
           });
-          if (waitForParameters && (selectedCards.length || customToRun.length) && parameters?.eligible && !parameters.csv) {
-            updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "requesting"}});
+          if (parameters?.csv && source.manifest.sequence === sequence) {
+            const ready = await api.parameterReadiness(source.id).catch(() => null);
+            if (ready?.uploaded) updateStage(portfolio, "swing", { parameterCsv: {
+              sequence, status: "accepted", revision: ready.revision_id,
+              startedAt: ready.requested_at, endedAt: ready.uploaded_at,
+            } });
+          } else if (waitForParameters && (selectedCards.length || customToRun.length) && parameters?.eligible && !parameters.csv) {
+            let startedAt = new Date().toISOString();
+            updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "requesting", startedAt}});
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             let parameterCsv: StageInfo["parameterCsv"];
             try {
               let ready = await retryWorkflowRead(() => api.requestParameters(source.id), "Request run parameters", stopped);
-              if (!ready.uploaded) updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "waiting"}});
+              startedAt = ready.requested_at ?? startedAt;
+              if (!ready.uploaded) updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "waiting", startedAt}});
               while (!ready.uploaded) {
                 if (await stopIfRequested()) return;
                 await sleep(10_000);
                 if (await stopIfRequested()) return;
                 ready = await retryWorkflowRead(() => api.parameterReadiness(source.id), "Run parameters CSV", stopped);
               }
-              parameterCsv = {sequence, status: "accepted", revision: ready.revision_id};
-              source = await api.read(ready.revision_id);
+              parameterCsv = {sequence, status: "accepted", revision: ready.revision_id,
+                startedAt: ready.requested_at ?? (ready.uploaded_at ? undefined : startedAt),
+                endedAt: ready.uploaded_at ?? new Date().toISOString()};
             } catch (error) {
-              if (!parameterCsv && !stopped()) parameterCsv = {sequence, status: "failed"};
+              if (!parameterCsv && !stopped()) parameterCsv = {sequence, status: "failed",
+                startedAt, endedAt: new Date().toISOString()};
               throw error;
             } finally {
               updateStage(portfolio, "swing", {parameterCsv});
             }
+            source = await api.read(parameterCsv.revision);
           }
           if (await stopIfRequested()) return;
           if (checkpoint) { checkpoint.scoringRevision = source.id; saveIndiaCheckpoint(checkpoint); }

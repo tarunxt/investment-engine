@@ -481,7 +481,16 @@ function ZerodhaPortfolioPage() {
 
   </>;
   return (
-    <BrokerPortfolioTabs market="zerodha">
+    <BrokerPortfolioTabs market="zerodha" strategySync={{
+      latest: portfolioOverview?.latest ?? null,
+      running: syncingPortfolio,
+      error: portfolioError ?? (status?.connected ? null : error),
+      action: {
+        label: status?.connected ? 'Sync Now' : 'Connect Kite',
+        onSelect: status?.connected ? handleSyncPortfolio : handlePopupConnect,
+        disabled: loadingStatus || syncingPortfolio || connectingPopup || (!status?.connected && !loginUrl),
+      },
+    }}>
       <div className="mx-auto flex flex-col gap-6">
         {/* Header */}
         <header id="portfolio-top" tabIndex={-1} className="flex scroll-mt-6 flex-col gap-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950">

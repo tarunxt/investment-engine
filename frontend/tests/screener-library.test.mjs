@@ -8,7 +8,13 @@ const frontend = new URL("../", import.meta.url).pathname;
 const mocks = {
   "next/link": 'export default function Link(props){return <a {...props}/>;}',
   "next/navigation": 'export const useRouter=()=>({push:path=>location.assign(path)});',
-  "@/hooks/useAuth": 'export const useAuth=()=>({user:{id:7}});',
+  "@/hooks/useAuth": `import {createContext} from "react";
+    const session={user:{id:Number(new URLSearchParams(location.search).get("owner"))||7}};
+    export const AuthContext=createContext(session);
+    export const useAuth=()=>session;`,
+  "./WorkflowSurfaceSlots": 'export const PortfolioWorkflowSlot=()=> <h2>OG Strategy</h2>;',
+  "@/components/scorecards/swingPlaybooks/SwingPlaybooksBoard": 'export const SwingPlaybooksBoard=()=> <h2>Swing Playbooks Strategy</h2>;',
+  "@/components/scorecards/BottomFishingBoard": 'export const BottomFishingBoard=()=> <h2>Bottom Fishing Strategy</h2>;',
   "@/services/api": `export class APIError extends Error {}
     const key="custom-"+"a".repeat(32);
     const bulkCard={id:"bottom-bulk",name:"Bottom Fishing Screener 2",summary:"Verified bulk closing data"};
@@ -117,7 +123,9 @@ const mocks = {
         name_column:0, rows, warnings:[], blank_values:0, holdings_as_of:"2026-12-03T21:00:00Z",
         upload:saved?{filename:saved,uploaded_at:"2026-12-03T21:30:00Z",records:4}:null};
     }
-    export const apiService={get:async path=>path.includes("/screener-parameters")?readParameters(path):path.endsWith("/workflow-selection")?
+    export const apiService={get:async path=>path.endsWith("/board") && location.pathname.endsWith("/test-strategies")?
+      {catalog:[{id:"csv-scorecard",name:"CSV Scorecard"}],custom:[]}:
+      path.includes("/screener-parameters")?readParameters(path):path.endsWith("/workflow-selection")?
       JSON.parse(localStorage[path] || '{"excluded":[]}') : path.endsWith("/gpt-output-2/holdings")?
       {columns:archivedCsv.columns,name_column:0,warnings:[],upload:null,holdings_as_of:"2026-12-03T09:30:00Z",rows:[
         {line:2,cells:["Active HAL","HAL","Held data"],listing:"NSE:HAL",holding:true},
@@ -177,6 +185,7 @@ const mocks = {
 };
 const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {createRoot} from "react-dom/client";
+ import {BrokerPortfolioTabs} from "@/app/console/_components/BrokerPortfolioTabs";
  import {GptCsvScreenerOutput} from "@/app/console/_components/GptCsvScreenerOutput";
  import {RunScreenerParameters} from "@/components/screeners/RunScreenerParameters";
  import {ScreenerLibrary} from "@/components/screeners/ScreenerLibrary";
@@ -191,17 +200,27 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {WorkflowStageTile} from "@/components/shared/WorkflowStageTile";
  import {UsBottomFishingBoard} from "@/components/scorecards/bottomFishing/UsBottomFishingStrategy";
  import {useState} from "react";
+ function StrategyBoard({us}) {
+   const [count,setCount]=useState(20);
+   return us ? <BrokerPortfolioTabs market="indmoneyUs">US Portfolio</BrokerPortfolioTabs>
+     : <BrokerPortfolioTabs market="zerodha" strategySync={{latest:{captured_at:"2026-12-07T17:00:00Z",holdings_count:count},
+       running:false,error:null,action:{label:"Sync Now",onSelect:()=>setCount(21)}}}>Zerodha Portfolio</BrokerPortfolioTabs>;
+ }
  function RunBoard({us=false}) {
    const [sync,setSync]=useState(!us);
    const handoff = new URLSearchParams(location.search).get("handoff");
    const [sequence, setSequence] = useState(42);
+   const [now,setNow]=useState(Date.parse("2026-12-07T17:01:46Z"));
    const state=us?"completed":sync?"queued":"running";
    return <>{!us && <button onClick={()=>{window.screenStatus="running";setSync(false)}}>Complete sync</button>}
-    {handoff && <button onClick={()=>setSequence(43)}>Open next workflow</button>}
+    {handoff && <><button onClick={()=>setSequence(43)}>Open next workflow</button>
+      <button onClick={()=>setNow(value=>value+1000)}>Advance a second</button></>}
     <WorkflowStageLedger workflowSequence={sequence} market={us?"indmoneyUs":"zerodha"} active={!us} board enabled historyHref="/" onStockFlowClick={()=>{}}>
-      {["sync","swing"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={0} info={{
+      {["sync","swing"].map(stage=><WorkflowStageTile key={stage} stage={stage} now={now} info={{
         state:stage==="sync"?(sync?"running":"completed"):state,
-        ...(stage==="swing" && handoff ? {sourceListingCount:72, parameterCsv:{sequence:42,status:handoff,revision:71}} : {}),
+        ...(stage==="swing" && handoff ? {workflowSequence:42,sourceRevision:70,sourceListingCount:72,
+          parameterCsv:{sequence:42,status:handoff,revision:71,startedAt:"2026-12-07T17:00:00Z",
+            endedAt:["accepted","failed"].includes(handoff)?"2026-12-07T17:01:42Z":undefined}} : {}),
       }}/>)}
     </WorkflowStageLedger></>;
  }
@@ -223,20 +242,20 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
    </TileRunSelection.Provider>;
  }
  import {setWorkflowOwner} from "@/lib/workflowOwnerLifetime";
- setWorkflowOwner(7);
+ setWorkflowOwner(Number(new URLSearchParams(location.search).get("owner"))||7);
  const market=location.pathname.startsWith("/console/indmoney-us")?"us":"india";
  const route=(market==="us"?"/console/indmoney-us":"/console/zerodha")+"/screener-library";
  const screen=location.pathname.slice(route.length+1)||"explore";
  const query=new URLSearchParams(location.search);
  const strategy=query.get("strategy")||"og";
  if(market==="us")window.screenStatus="completed";
- createRoot(document.querySelector("main")).render(location.pathname.endsWith("/screener-parameters")?<RunScreenerParameters market={market}/>:location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
+ createRoot(document.querySelector("main")).render(location.pathname.endsWith("/test-strategies")?<StrategyBoard us={market==="us"}/>:location.pathname.endsWith("/screener-parameters")?<RunScreenerParameters market={market}/>:location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
    manifest={{stocks:[],screener_runs:{"csv:42":{csv:{portfolio_upload_id:72,filename:"frozen.csv",records:2}}}}}/>:location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
  `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"mock-api",setup(b) {
-    b.onResolve({filter:/^(next\/(link|navigation)|@\/(services\/api|hooks\/useAuth))$/}, args=>({path:args.path,namespace:"fixture"}));
+    b.onResolve({filter:/^(next\/|@\/|\.\/WorkflowSurfaceSlots$)/}, args=>args.path in mocks ? {path:args.path,namespace:"fixture"} : undefined);
     b.onLoad({filter:/.*/,namespace:"fixture"}, args=>({contents:mocks[args.path],loader:"tsx",resolveDir:frontend}));
   }}]});
 const server = createServer((req,res) => {
@@ -261,11 +280,63 @@ try {
       await tile.getByText(message,{exact:true}).waitFor();
       assert.equal(await tile.count(),1);
       assert.ok((await tile.getAttribute("class")).split(" ").includes(fill));
+      const running = status === "requesting" || status === "waiting";
+      assert.equal(await tile.locator('svg[class*="animate-spin"]').count(), Number(running));
+      assert.equal(await tile.locator("dd").innerText(), running ? "00:01:46" : "00:01:42");
+      await page.getByRole("button",{name:"Advance a second"}).click();
+      await tile.getByText(running ? "00:01:47" : "00:01:42", { exact:true }).waitFor();
+      const merge = page.getByText("Stage 2 output",{exact:true}).locator("..");
+      await merge.getByText("72 unique listings").waitFor();
+      assert.match(await merge.getAttribute("class"), /bg-emerald-50/);
       await page.getByRole("button",{name:"Open next workflow"}).click();
       await tile.getByText("Select to wait for the 33-input CSV before Stage 3.",{exact:true}).waitFor();
       assert.ok((await tile.getAttribute("class")).split(" ").includes("bg-indigo-50"));
+      assert.equal(await tile.locator("dd").innerText(), "—");
     }
   }
+  const strategiesUrl = originForSelection + "/console/zerodha/test-strategies";
+  await page.goto(strategiesUrl + "#india-workflow");
+  const strategies = page.getByRole("button", { name:"Strategies", exact:true });
+  await strategies.click();
+  const visibility = label => page.getByRole("menuitemcheckbox", { name:label, exact:true });
+  for (const title of ["OG Strategy", "Swing Playbooks Strategy", "Bottom Fishing Strategy"]) {
+    assert.equal(await visibility(title).getAttribute("aria-checked"), "true");
+    await visibility(title).click();
+    await page.getByRole("heading", { name:title, exact:true }).waitFor({ state:"hidden" });
+  }
+  await page.getByText("Select a strategy from the Strategies menu to show it here.").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name:"My Zerodha Portfolio" }).click();
+  await page.getByRole("button", { name:"Add strategy", exact:true }).click();
+  const template = page.getByRole("region", { name:"New Strategy", exact:true });
+  await template.getByRole("heading", { name:"1 · Sync portfolio" }).waitFor();
+  assert.equal(await template.getByRole("heading", { name:"Swing Scan", exact:true }).count(), 0);
+  await template.getByRole("button", { name:"Sync Kite Portfolio actions" }).click();
+  await page.getByRole("menuitem", { name:"Sync Now" }).click();
+  await template.getByText("21", { exact:true }).waitFor();
+  for (const [label, choice] of [["Add Screeners", "Swing Scan"], ["Add Scorecards", "CSV Scorecard"]]) {
+    await template.getByRole("button", { name:label }).click();
+    const dialog = page.getByRole("dialog", { name:label });
+    await dialog.getByRole("checkbox", { name:choice }).check();
+    await dialog.getByRole("button", { name:"Close" }).click();
+    await template.getByRole("heading", { name:choice, exact:true }).waitFor();
+  }
+  await template.getByRole("button", { name:"View Final Basket" }).click();
+  await page.getByRole("dialog", { name:/New Strategy.*Final Basket/ }).getByText("This strategy template has no saved basket.").waitFor();
+  await page.reload();
+  await template.getByRole("heading", { name:"CSV Scorecard", exact:true }).waitFor();
+  await strategies.click();
+  assert.equal(await visibility("New Strategy").getAttribute("aria-checked"), "true");
+  assert.equal(await visibility("OG Strategy").getAttribute("aria-checked"), "false");
+  await visibility("OG Strategy").click();
+  await page.getByRole("heading", { name:"OG Strategy", exact:true }).waitFor();
+  await page.goto(strategiesUrl + "?owner=8#india-workflow");
+  await page.getByRole("heading", { name:"Swing Playbooks Strategy", exact:true }).waitFor();
+  assert.equal(await template.count(), 0);
+  await page.goto(originForSelection + "/console/indmoney-us/test-strategies");
+  await page.getByRole("link", { name:"My IndMoney Portfolio" }).waitFor();
+  assert.equal(await strategies.count(), 0);
+  console.log("PASS Zerodha strategy visibility, template configuration, account isolation, and empty basket.");
   for (const [start, broker] of [["/og-run", "zerodha"], ["/console/indmoney-us", "indmoney-us"]]) {
     await page.goto(originForSelection+start);
     await page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true}).click();

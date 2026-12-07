@@ -108,7 +108,7 @@ async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(
         assert saved == await routes.publish_run(portfolio, 46, payload, Response(), db, OWNER)
         assert saved == await routes.read_run(portfolio, Response(), 46, db, OWNER)
         assert await routes.readiness(portfolio, original_id, Response(), db, OWNER) == {
-            "revision_id": saved["revision_id"], "uploaded": True,
+            "revision_id": saved["revision_id"], "uploaded": True, "uploaded_at": saved["upload"]["uploaded_at"],
         }
         assert (await router.detail(portfolio, original_id, db, OWNER))["manifest"]["run_parameters"]["rows"] == {}
 
@@ -146,10 +146,11 @@ async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, 
         original = await storage.append(db, parent.id, "revision", "initial", {"manifest": manifest, "digest": "base"})
         await db.commit()
         assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
-        for _ in range(2):
-            assert await routes.request_run(portfolio, original.id, Response(), db, OWNER) == {
-                "revision_id": original.id, "uploaded": False,
-            }
+        requested = await routes.request_run(portfolio, original.id, Response(), db, OWNER)
+        assert requested["revision_id"] == original.id and requested["uploaded"] is False
+        assert datetime.fromisoformat(requested["requested_at"]).tzinfo is not None
+        assert await routes.request_run(portfolio, original.id, Response(), db, OWNER) == requested
+        assert await routes.readiness(portfolio, original.id, Response(), db, OWNER) == requested
         assert await routes.pending_runs(portfolio, Response(), db, OTHER) == []
         assert await routes.pending_runs(portfolio, Response(), db, OWNER) == [
             {"sequence": 46, "base_revision_id": original.id},
@@ -158,7 +159,8 @@ async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, 
         new_base = await storage.append(db, parent.id, "revision", "replacement", {"manifest": manifest, "digest": "new"})
         await db.commit()
         assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
-        await routes.request_run(portfolio, new_base.id, Response(), db, OWNER)
+        assert "requested_at" not in await routes.readiness(portfolio, new_base.id, Response(), db, OWNER)
+        replacement_request = await routes.request_run(portfolio, new_base.id, Response(), db, OWNER)
         cells = ["Hold", "HOLD", exchange if market == "us" else "", as_of, *(["10"] * 33)]
         payload = upload(new_base.id, market, [cells]).model_copy(update={"waiting_run_only": True})
         parent.status = "cancelled"
@@ -172,6 +174,11 @@ async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, 
         enriched = await routes.publish_run(portfolio, 46, payload, Response(), db, OWNER)
         assert enriched["revision_id"] != enriched["base_revision_id"]
         assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
+        for revision in (new_base.id, enriched["revision_id"]):
+            assert await routes.readiness(portfolio, revision, Response(), db, OWNER) == {
+                "revision_id": enriched["revision_id"], "uploaded": True,
+                "requested_at": replacement_request["requested_at"], "uploaded_at": enriched["upload"]["uploaded_at"],
+            }
 
 
 @pytest.mark.anyio

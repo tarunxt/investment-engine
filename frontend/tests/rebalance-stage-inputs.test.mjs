@@ -294,12 +294,13 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     requestParameters:async id=>{
       assert.deepEqual(created.map(item=>item.stage), ["swing"]);
       parameterRequests.push(id);
-      return {revision_id:id,uploaded:false};
+      return {revision_id:id,uploaded:false,requested_at:"2026-12-07T17:00:00Z"};
     },
     parameterReadiness:async id=>{
       assert.deepEqual(created.map(item=>item.stage), ["swing"]);
       parameterReads.push(id);
-      return parameterReads.length===1 ? {revision_id:77,uploaded:false} : {revision_id:78,uploaded:true};
+      return parameterReads.length===1 ? {revision_id:77,uploaded:false}
+        : {revision_id:78,uploaded:true,requested_at:"2026-12-07T17:00:00Z",uploaded_at:"2026-12-07T17:01:46Z"};
     },
     start:async(id,card,body)=>{created.push({revision:id,stage:card,...body});if(failCard===card)throw Error("offline fixture failure");return {id:created.length,run_id:card==="technical"&&body.technical_mode==="auto" ? null : created.length};},
     result:async id=>{
@@ -389,10 +390,11 @@ test("selected parameters gate Stage 3 until the enriched revision for the same 
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.parameterRequests, [77]);
   assert.deepEqual(result.parameterReads, [77, 77]);
-  assert.deepEqual(result.parameterProgress, [
-    {sequence:100,status:"requesting"},
-    {sequence:100,status:"waiting"},
-    {sequence:100,status:"accepted",revision:78},
+  const [requesting, ...savedProgress] = result.parameterProgress;
+  assert.deepEqual(requesting, {sequence:100,status:"requesting",startedAt:new Date(requesting.startedAt).toISOString()});
+  assert.deepEqual(savedProgress, [
+    {sequence:100,status:"waiting",startedAt:"2026-12-07T17:00:00Z"},
+    {sequence:100,status:"accepted",revision:78,startedAt:"2026-12-07T17:00:00Z",endedAt:"2026-12-07T17:01:46Z"},
   ]);
   assert.equal(result.publications[0].include_run_parameters, true);
   assert.ok(result.created.slice(1).every(card => card.revision === 78));

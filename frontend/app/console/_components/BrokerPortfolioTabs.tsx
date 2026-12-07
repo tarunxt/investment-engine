@@ -6,10 +6,13 @@ import { AuthContext } from '@/hooks/useAuth';
 import { SwingPlaybooksBoard } from '@/components/scorecards/swingPlaybooks/SwingPlaybooksBoard';
 import { BottomFishingBoard } from '@/components/scorecards/BottomFishingBoard';
 import { UsBottomFishingBoard } from '@/components/scorecards/bottomFishing/UsBottomFishingStrategy';
-import { PortfolioWorkflowSlot, type WorkflowMarket } from './WorkflowSurfaceSlots';
+import { PortfolioWorkflowSlot } from './WorkflowSurfaceSlots';
 import { GptScreenerOutput } from './GptScreenerOutput';
 import { GptCsvScreenerOutput } from './GptCsvScreenerOutput';
 import { scorecardTab } from '@/components/scorecards/ScorecardPresentation';
+import { ZerodhaStrategyMenu } from './ZerodhaStrategyMenu';
+import { ZerodhaStrategyTemplate, type ZerodhaTemplateSync } from './ZerodhaStrategyTemplate';
+import { useZerodhaStrategyPreferences, zerodhaStrategies } from './zerodhaStrategyPreferences';
 
 const othersHash = '#gpt-screener-output';
 const csvOutputHash = '#gpt-screener-output-2';
@@ -25,10 +28,16 @@ function subscribe(onChange: () => void) {
   };
 }
 
-export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMarket; children: ReactNode }) {
+type Props = { children: ReactNode } & (
+  { market: 'zerodha'; strategySync: ZerodhaTemplateSync } | { market: 'indmoneyUs'; strategySync?: never }
+);
+
+export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
   const broker = market === 'zerodha' ? 'Zerodha' : 'IndMoney';
   const workflowHash = market === 'zerodha' ? '#india-workflow' : '#us-workflow';
   const userId = useContext(AuthContext)?.user?.id;
+  const strategies = useZerodhaStrategyPreferences(market === 'zerodha' ? userId : undefined);
+  const visible = (id: string) => !strategies.hidden.includes(id);
   const preferenceKey = userId ? `credx:broker-tab:${userId}:${market}` : null;
   const hash = useSyncExternalStore(subscribe, () => window.location.hash, () => '');
   const rememberedTab = useSyncExternalStore(subscribe, () => {
@@ -38,7 +47,8 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
       return null;
     }
   }, () => null);
-  const workflowAnchor = hash === workflowHash || (market === 'zerodha' && ['#og-screeners', '#swing-playbooks', '#bfs-screeners'].includes(hash)) ||
+  const workflowAnchor = hash === workflowHash || (market === 'zerodha' &&
+    (['#og-screeners', '#swing-playbooks', '#bfs-screeners'].includes(hash) || hash.startsWith('#strategy-template-'))) ||
     (market === 'indmoneyUs' && ['#us-screeners', '#us-bottom-fishing'].includes(hash));
   const showWorkflow = hash ? workflowAnchor : rememberedTab === 'rebalance';
   const showCsvOutput = hash ? hash === csvOutputHash : rememberedTab === 'others-csv';
@@ -60,13 +70,17 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
 
   return (
     <>
-      <nav aria-label={`${broker} views`} className="fixed inset-x-0 top-0 z-[9] flex h-14 items-stretch overflow-x-auto border-b border-gray-200 bg-background pl-16 pr-4 lg:left-[var(--console-sidebar-width)] lg:px-6">
-        {tabs.map(({ label, href, current }) => (
-          <a key={href} href={href} aria-current={current ? 'page' : undefined}
-            className={`inline-flex items-center border-b-[3px] px-3 py-3 text-sm font-medium whitespace-nowrap focus-visible:outline-offset-2 ${current ? 'border-emerald-600 text-gray-950' : 'border-transparent text-gray-600 hover:text-gray-950'}`}>
-            {label}
-          </a>
-        ))}
+      <nav aria-label={`${broker} views`} className="fixed inset-x-0 top-0 z-[9] flex h-14 items-stretch border-b border-gray-200 bg-background pl-16 pr-4 lg:left-[var(--console-sidebar-width)] lg:px-6">
+        <div className="flex min-w-0 items-stretch overflow-x-auto">
+          {tabs.map(({ label, href, current }) => (
+            <a key={href} href={href} aria-current={current ? 'page' : undefined}
+              className={`inline-flex items-center border-b-[3px] px-3 py-3 text-sm font-medium whitespace-nowrap focus-visible:outline-offset-2 ${current ? 'border-emerald-600 text-gray-950' : 'border-transparent text-gray-600 hover:text-gray-950'}`}>
+              {label}
+            </a>
+          ))}
+        </div>
+        {market === 'zerodha' && userId && <ZerodhaStrategyMenu hidden={strategies.hidden} templates={strategies.templates}
+          setVisible={strategies.setVisible} onAdd={() => { window.location.hash = strategies.addTemplate(); }} />}
       </nav>
       <div aria-hidden="true" className="h-12" />
       <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers}>{children}</div>
@@ -87,10 +101,17 @@ export function BrokerPortfolioTabs({ market, children }: { market: WorkflowMark
         </div>
       </div>
       <div hidden={!showWorkflow}>
-        <PortfolioWorkflowSlot market={market} />
-        {showWorkflow && market === "zerodha" && userId && <SwingPlaybooksBoard key={userId} userId={userId} />}
+        <div hidden={!visible('ogs')}><PortfolioWorkflowSlot market={market} /></div>
+        {showWorkflow && market === "zerodha" && userId && <div hidden={!visible('swing')}>
+          <SwingPlaybooksBoard key={userId} userId={userId} />
+        </div>}
         {portfolioStrategies[market === "zerodha" ? "india" : "us"].includes("bfs") && showWorkflow &&
-          (market === "zerodha" ? <BottomFishingBoard /> : <UsBottomFishingBoard />)}
+          (market === "zerodha" ? <div hidden={!visible('bfs')}><BottomFishingBoard /></div> : <UsBottomFishingBoard />)}
+        {showWorkflow && strategySync && userId && strategies.templates.filter(({ id }) => visible(id)).map(template =>
+          <ZerodhaStrategyTemplate key={`${userId}:${template.id}`} template={template} userId={userId} sync={strategySync}
+            onSelect={(stage, choice, checked) => strategies.select(template.id, stage, choice, checked)} />)}
+        {showWorkflow && market === 'zerodha' && ![...zerodhaStrategies, ...strategies.templates].some(({ id }) => visible(id)) &&
+          <p className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">Select a strategy from the Strategies menu to show it here.</p>}
       </div>
     </>
   );
