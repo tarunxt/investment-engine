@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {webcrypto} from 'node:crypto';
 import ts from 'typescript';
 const require=createRequire(import.meta.url);
 function load(file,bindings={}){const ast=ts.createSourceFile(file,readFileSync(new URL(file,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);const text=ast.statements.filter(n=>!ts.isImportDeclaration(n)).map(n=>n.getText(ast)).join('\n');const js=ts.transpileModule(text,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const module={exports:{}};new Function('module','exports','require',...Object.keys(bindings),js)(module,module.exports,require,...Object.values(bindings));return module.exports;}
@@ -24,22 +25,31 @@ test('only known pre-execution HTTP failures are definitive; timeouts and 5xx re
 function harness(storage=new Map()){
  let slots=[],cursor=0,effects=[];const listeners=new Map();
  const localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
- const bindings={...safety,navigator:{locks:{request:async(_,__,fn)=>fn({})}},localStorage,window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)},useState(initial){const i=cursor++;if(!(i in slots))slots[i]=initial;return[slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];},useEffect(fn,deps){const i=cursor++;if(!slots[i]||deps.some((v,j)=>v!==slots[i][j])){slots[i]=deps;effects.push(fn);}}};
+ const bindings={...safety,crypto:webcrypto,useCallback:fn=>fn,navigator:{locks:{request:async(_,__,fn)=>fn({})}},localStorage,window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)},useState(initial){const i=cursor++;if(!(i in slots))slots[i]=initial;return[slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];},useEffect(fn,deps){const i=cursor++;if(!slots[i]||deps.some((v,j)=>v!==slots[i][j])){slots[i]=deps;effects.push(fn);}}};
  const {useBasketSubmissionSafety}=load('../hooks/useBasketSubmissionSafety.ts',bindings);
  const render=(owner=71)=>{cursor=0;const value=useBasketSubmissionSafety(owner);for(const fn of effects.splice(0))fn();return value;};
  render();return {render,storage,localStorage,listeners,navigator:bindings.navigator};
 }
 test('attempt lock survives component remount and user-scoped reload; second attempt cannot start',async()=>{
- const h=harness();assert.equal(h.render().blockedReason,null);await h.render().begin();
+ const h=harness();assert.equal(h.render().blockedReason,null);const tag=await h.render().begin();
  assert.ok(h.render().blockedReason);await assert.rejects(()=>h.render().begin());
- h.render().uncertain();assert.equal(JSON.parse(h.storage.get(safety.basketAttemptKey(71))).state,'uncertain');
+ h.render().uncertain(tag);assert.equal(JSON.parse(h.storage.get(safety.basketAttemptKey(71))).state,'uncertain');
  const remount=harness(h.storage);assert.ok(remount.render().blockedReason);
  remount.render(72);assert.equal(remount.render(72).blockedReason,null);
  assert.ok(h.storage.get(safety.basketAttemptKey(71)));
 });
 test('resolved response clears persisted lock; failed storage prevents dispatch admission',async()=>{
- const h=harness();await h.render().begin();h.render().complete();assert.equal(h.render().blockedReason,null);assert.equal(h.storage.size,0);
+ const h=harness();const tag=await h.render().begin();assert.equal(await h.render().complete('cx000000000000000000'),false);
+ await h.render().complete(tag);assert.equal(h.render().blockedReason,null);assert.equal(h.storage.size,0);
  h.localStorage.setItem=()=>{throw Error('storage unavailable')};await assert.rejects(()=>h.render().begin(),/storage unavailable/);assert.ok(h.render().blockedReason);
+});
+test('reconciliation accepts a later portfolio snapshot and blocks a stale draft across reload',async()=>{
+ const h=harness(),tag=await h.render().begin();assert.equal(await h.render().complete(tag,true),true);
+ const remount=harness(h.storage),receipt=remount.render().attempt;
+ assert.equal(remount.render().blockedReason,null);assert.equal(receipt.state,'reconciled');
+ await assert.rejects(()=>remount.render().begin(new Date(receipt.reconciledAt-1).toISOString()));
+ const newer=await remount.render().begin(new Date(receipt.reconciledAt+1).toISOString());
+ assert.notEqual(newer,tag);
 });
 test('other-tab storage change updates the blocker',()=>{
  const h=harness();h.storage.set(safety.basketAttemptKey(71),'pending');h.listeners.get('storage')({key:safety.basketAttemptKey(71)});assert.ok(h.render().blockedReason);
@@ -77,11 +87,34 @@ test('explicit fully-accounted reduction/skips and mixed sell-first receipts rem
  assert.equal(safety.basketResponseIssue(response({sell_results:[sell],placed_count:2}),[sellDraft,...reviewed]),null);
 });
 test('persisted attempts contain no trading symbols, quantities or legacy listing fields',async()=>{
- const h=harness();await h.render().begin();const record=JSON.parse(h.storage.get(safety.basketAttemptKey(71)));assert.deepEqual(Object.keys(record).sort(),['startedAt','state']);
- h.storage.set(safety.basketAttemptKey(71),JSON.stringify({...record,listings:['NSE:PRIVATE:BUY:5']}));h.render().uncertain();assert.deepEqual(Object.keys(JSON.parse(h.storage.get(safety.basketAttemptKey(71)))).sort(),['startedAt','state']);
+ const h=harness();const tag=await h.render().begin();const record=JSON.parse(h.storage.get(safety.basketAttemptKey(71)));assert.deepEqual(Object.keys(record).sort(),['startedAt','state','tag']);
+ h.storage.set(safety.basketAttemptKey(71),JSON.stringify({...record,listings:['NSE:PRIVATE:BUY:5']}));h.render().uncertain(tag);assert.deepEqual(Object.keys(JSON.parse(h.storage.get(safety.basketAttemptKey(71)))).sort(),['startedAt','state','tag']);
 });
 
 test('hydration strips legacy listings while retaining the account lock',()=>{
  const storage=new Map([[safety.basketAttemptKey(71),JSON.stringify({startedAt:new Date().toISOString(),state:'uncertain',listings:['NSE:PRIVATE:BUY:5']})]]);
  const h=harness(storage);assert.ok(h.render().blockedReason);assert.deepEqual(Object.keys(JSON.parse(storage.get(safety.basketAttemptKey(71)))).sort(),['startedAt','state']);
+});
+
+test('the receipt check polls using the same tag and stops after a verified result',async()=>{
+ const tag='cx1234567890abcdef12', polls=[], timers=[];
+ let result, cleanup;
+ const hook=load('../hooks/useKiteBasketReconciliation.ts',{
+   useState:()=>[null,value=>{result=value;}],
+   useEffect:fn=>{cleanup=fn();},
+   window:{setTimeout:fn=>(timers.push(fn),timers.length),clearTimeout:()=>{}},
+ }).useKiteBasketReconciliation;
+ hook(tag,true,async key=>{
+   polls.push(key);
+   return {resolved:polls.length>1,expected:2,unresolved:polls.length>1?0:1,orders:[]};
+ });
+ await Promise.resolve();
+ assert.equal(result.result.resolved,false);
+ assert.equal(timers.length,1);
+ timers.shift()();
+ await Promise.resolve();
+ assert.equal(result.result.resolved,true);
+ assert.deepEqual(polls,[tag,tag]);
+ assert.equal(timers.length,0);
+ cleanup();
 });

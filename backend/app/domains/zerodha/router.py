@@ -11,10 +11,13 @@ from app.core.recovery import manual_zerodha_order_scope
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
 from app.domains.dashboard.market_sessions import kite_capture_session
-from app.domains.zerodha.audit import ZerodhaAuditRepository
+from app.domains.zerodha.audit import ZerodhaAuditLog, ZerodhaAuditRepository
 from app.domains.zerodha.basket import (
     is_kite_quote_permission_error_message,
     prepare_basket_order_from_request,
+)
+from app.domains.zerodha.basket_reconciliation import (
+    BASKET_TAG_PATTERN, FINISH, RECONCILED, START, basket_event, order_key, reconcile_basket,
 )
 from app.domains.zerodha.connections import (
     PROFILE_EVENT, broker_profile, check_revision, lock_connection, read_connection, readable_token, save_profile,
@@ -540,6 +543,7 @@ async def get_portfolio_snapshot(
 @router.get("/orders")
 async def get_orders(
     request: Request,
+    basket_attempt: str | None = Query(default=None, pattern=BASKET_TAG_PATTERN),
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -548,11 +552,21 @@ async def get_orders(
     repo = ZerodhaCredentialRepository(db)
     audit = ZerodhaAuditRepository(db)
 
+    if basket_attempt:
+        saved = await basket_event(db, current_user.id, RECONCILED, basket_attempt)
+        if saved:
+            return saved.details["result"]
+        started = await basket_event(db, current_user.id, START, basket_attempt)
+        if started is None:
+            raise HTTPException(404, detail="No saved receipt for this basket attempt.")
+        finished = await basket_event(db, current_user.id, FINISH, basket_attempt)
+
     token = await repo.get_plaintext_token(current_user.id)
     if not token:
         raise HTTPException(401, detail="Not connected to Zerodha. Please login first.")
 
-    await audit.log(current_user.id, "token_used", ip, {"operation": "get_orders"})
+    if not basket_attempt:
+        await audit.log(current_user.id, "token_used", ip, {"operation": "get_orders"})
 
     try:
         orders = await svc.get_orders(token)
@@ -570,6 +584,19 @@ async def get_orders(
         await db.commit()
         raise HTTPException(502, detail="Failed to fetch orders from Zerodha")
 
+    if basket_attempt:
+        result = reconcile_basket(basket_attempt, started.details["orders"], orders, finished.details if finished else {})
+        if result["resolved"]:
+            await lock_connection(db, current_user.id)
+            saved = await basket_event(db, current_user.id, RECONCILED, basket_attempt)
+            if saved:
+                result = saved.details["result"]
+            else:
+                db.add(ZerodhaAuditLog(user_id=current_user.id, action=RECONCILED, details={
+                    "tag": basket_attempt, "result": result,
+                }))
+        await db.commit()
+        return result
     await audit.log(current_user.id, "get_orders", ip, {"count": len(orders)})
     await db.commit()
     return {"data": orders}
@@ -834,6 +861,22 @@ async def place_protected_market_orders_sequenced(
             placed_count=0, failed_count=0, skipped_count=0, sell_phase_complete=True, buy_phase_attempted=False
         )
 
+    attempt = body.basket_attempt
+    tag_data = {"tag": attempt} if attempt else {}
+    if attempt:
+        reviewed = [order.model_dump(include={"exchange", "tradingsymbol", "transaction_type", "quantity"}) for order in body.orders]
+        for row in reviewed:
+            row["tradingsymbol"] = row["tradingsymbol"].upper()
+        if len({order_key(row) for row in reviewed}) != len(reviewed):
+            raise HTTPException(422, detail="A protected basket may have only one row per listing and side.")
+        token = readable_token(await lock_connection(db, current_user.id))
+        if not token:
+            raise HTTPException(401, detail="Not connected to Zerodha. Please login first.")
+        if await basket_event(db, current_user.id, START, attempt):
+            raise HTTPException(409, detail="This basket attempt is already recorded. Check its Kite status.")
+        db.add(ZerodhaAuditLog(user_id=current_user.id, action=START, details={"tag": attempt, "orders": reviewed}))
+        await db.commit()
+
     await audit.log(current_user.id, "token_used", ip, {"operation": "place_protected_market_sequenced", "count": len(body.orders)})
 
     messages: list[str] = []
@@ -845,7 +888,7 @@ async def place_protected_market_orders_sequenced(
     for order in sell_orders:
         try:
             with manual_zerodha_order_scope():
-                result = await svc.place_order(token, _build_protected_market_order_data(order), variety="regular")
+                result = await svc.place_order(token, {**_build_protected_market_order_data(order), **tag_data}, variety="regular")
             order_id = result.get("order_id", "")
             if order_id:
                 sell_order_ids.add(str(order_id))
@@ -923,7 +966,7 @@ async def place_protected_market_orders_sequenced(
             buy_order = order.model_copy(update={"quantity": affordable_qty})
             try:
                 with manual_zerodha_order_scope():
-                    result = await svc.place_order(token, _build_protected_market_order_data(buy_order), variety="regular")
+                    result = await svc.place_order(token, {**_build_protected_market_order_data(buy_order), **tag_data}, variety="regular")
                 buy_results.append(_order_result_from_request(buy_order, "placed", order_id=str(result.get("order_id", ""))))
                 remaining -= affordable_qty * unit_price
                 if affordable_qty < order.quantity:
@@ -948,6 +991,13 @@ async def place_protected_market_orders_sequenced(
     failed_count = sum(1 for r in sell_results + buy_results if r.status == "failed")
     skipped_count = len(skipped_buy_results)
     await audit.log(current_user.id, "place_protected_market_sequenced", ip, {"placed_count": placed_count, "failed_count": failed_count, "skipped_count": skipped_count, "sell_phase_complete": sell_phase_complete, "buy_phase_attempted": buy_phase_attempted})
+    if attempt:
+        identity_fields = {"exchange", "tradingsymbol", "transaction_type", "quantity"}
+        db.add(ZerodhaAuditLog(user_id=current_user.id, action=FINISH, details={
+            "tag": attempt,
+            "placed": [row.model_dump(include=identity_fields | {"order_id"}) for row in sell_results + buy_results if row.status == "placed"],
+            "skipped": [row.model_dump(include=identity_fields) for row in skipped_buy_results],
+        }))
     await db.commit()
     return ZerodhaSequencedProtectedMarketResponse(
         sell_results=sell_results, buy_results=buy_results, skipped_buy_results=skipped_buy_results,

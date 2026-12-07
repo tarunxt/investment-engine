@@ -219,6 +219,7 @@ export interface IApiService {
     zerodhaPortfolioSnapshot(snapshotDate: string): Promise<ZerodhaPortfolioSnapshotDetail>;
     zerodhaSyncPortfolio(): Promise<ZerodhaPortfolioSyncResponse>;
     zerodhaOrders(): Promise<{ data: ZerodhaOrder[] }>;
+    zerodhaBasketReconciliation(tag: string): Promise<import('@/types/api').ZerodhaBasketReconciliation>;
     zerodhaPrepareBasketOrders(data: ZerodhaPrepareBasketRequest): Promise<ZerodhaPrepareBasketResponse>;
     zerodhaPlaceOrder(data: ZerodhaPlaceOrderRequest): Promise<ZerodhaPlaceOrderResponse>;
     zerodhaPlaceProtectedMarketOrders(data: ZerodhaProtectedMarketRequest): Promise<ZerodhaProtectedMarketResponse>;

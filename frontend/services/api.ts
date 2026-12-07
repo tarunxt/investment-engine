@@ -133,6 +133,7 @@ import {
   ZerodhaPortfolioSnapshotDetail,
   ZerodhaPortfolioSyncResponse,
   ZerodhaOrder,
+  ZerodhaBasketReconciliation,
   ZerodhaPrepareBasketRequest,
   ZerodhaPrepareBasketResponse,
   ZerodhaPlaceOrderRequest,
@@ -1401,6 +1402,11 @@ class apiServiceClass implements IApiService {
 
   zerodhaOrders(): Promise<{ data: ZerodhaOrder[] }> {
     return this.get<{ data: ZerodhaOrder[] }>(URLs.zerodha.orders());
+  }
+
+  zerodhaBasketReconciliation(tag: string): Promise<ZerodhaBasketReconciliation> {
+    return this.get<ZerodhaBasketReconciliation>(`${URLs.zerodha.orders()}?${new URLSearchParams({basket_attempt: tag})}`,
+      {timeoutMs: 35_000});
   }
 
   zerodhaPrepareBasketOrders(data: ZerodhaPrepareBasketRequest): Promise<ZerodhaPrepareBasketResponse> {

@@ -1,32 +1,38 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { basketAttemptKey, UNCERTAIN_BASKET_MESSAGE, type BasketAttempt } from '@/lib/basketSubmissionSafety';
 
 export function useBasketSubmissionSafety(owner: number | null) {
   const [version, setVersion] = useState(0);
   const [readyOwner, setReadyOwner] = useState<number | null>(null);
   const [reason, setReason] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState<BasketAttempt | null>(null);
   useEffect(() => {
     if (owner === null) return;
     const read = () => {
       try {
         const key = basketAttemptKey(owner), text = localStorage.getItem(key);
+        let current: BasketAttempt | null = null;
         if (text) {
           // Retain the lock while removing legacy trading details on hydration.
           try {
             const saved = JSON.parse(text);
-            if (saved && typeof saved === 'object' && 'listings' in saved) {
-              const minimal: BasketAttempt = {
-                startedAt: typeof saved.startedAt === 'string' && Number.isFinite(Date.parse(saved.startedAt)) ? saved.startedAt : new Date().toISOString(),
-                state: saved.state === 'in_flight' ? 'in_flight' : 'uncertain',
+            if (saved && typeof saved.startedAt === 'string' && Number.isFinite(Date.parse(saved.startedAt))) {
+              current = {
+                startedAt: saved.startedAt,
+                state: saved.state === 'reconciled' && Number.isFinite(saved.reconciledAt) ? 'reconciled'
+                  : saved.state === 'in_flight' ? 'in_flight' : 'uncertain',
+                ...(typeof saved.tag === 'string' && /^cx[0-9a-f]{18}$/.test(saved.tag) ? {tag: saved.tag} : {}),
+                ...(Number.isFinite(saved.reconciledAt) ? {reconciledAt: saved.reconciledAt} : {}),
               };
-              localStorage.setItem(key, JSON.stringify(minimal));
+              if ('listings' in saved) localStorage.setItem(key, JSON.stringify(current));
             }
           } catch { /* A malformed record still blocks submission. */ }
         }
-        setReason(text ? UNCERTAIN_BASKET_MESSAGE : null);
+        setAttempt(current);
+        setReason(text && current?.state !== 'reconciled' ? UNCERTAIN_BASKET_MESSAGE : null);
       }
-      catch { setReason('Order attempt storage is unavailable. Submission is blocked to preserve retry safety.'); }
+      catch { setAttempt(null); setReason('Order attempt storage is unavailable. Submission is blocked to preserve retry safety.'); }
       setReadyOwner(owner);
     };
     read();
@@ -35,7 +41,7 @@ export function useBasketSubmissionSafety(owner: number | null) {
     return () => window.removeEventListener('storage', changed);
   }, [owner, version]);
   const blockedReason = owner === null || readyOwner !== owner ? 'Loading order attempt safety state.' : reason;
-  const begin = async () => {
+  const begin = async (snapshotCapturedAt?: string | null) => {
     if (owner === null || readyOwner !== owner) throw new Error('Order attempt safety state is unavailable.');
     if (!navigator.locks) {
       setReason('Browser order attempt locking is unavailable. Submission is blocked.');
@@ -44,25 +50,54 @@ export function useBasketSubmissionSafety(owner: number | null) {
     return navigator.locks.request(basketAttemptKey(owner), { ifAvailable: true }, lock => {
       try {
         if (!lock) throw new Error('Another tab is recording an order attempt.');
-        if (localStorage.getItem(basketAttemptKey(owner))) throw new Error(UNCERTAIN_BASKET_MESSAGE);
-        const attempt: BasketAttempt = { startedAt: new Date().toISOString(), state: 'in_flight' };
+        const stored = localStorage.getItem(basketAttemptKey(owner));
+        if (stored) {
+          const previous = JSON.parse(stored);
+          if (previous?.state !== 'reconciled' || !Number.isFinite(previous.reconciledAt)
+            || !(Date.parse(snapshotCapturedAt ?? '') > previous.reconciledAt)) {
+            throw new Error(UNCERTAIN_BASKET_MESSAGE);
+          }
+        }
+        const tag = 'cx' + Array.from(crypto.getRandomValues(new Uint8Array(9)), byte => byte.toString(16).padStart(2, '0')).join('');
+        const attempt: BasketAttempt = { startedAt: new Date().toISOString(), state: 'in_flight', tag };
         localStorage.setItem(basketAttemptKey(owner), JSON.stringify(attempt));
+        setAttempt(attempt);
         setReason(UNCERTAIN_BASKET_MESSAGE);
+        return tag;
       } catch (error) { setReason(error instanceof Error ? error.message : UNCERTAIN_BASKET_MESSAGE); throw error; }
     });
   };
-  const complete = () => {
-    if (owner === null) return;
-    localStorage.removeItem(basketAttemptKey(owner));
-    setReason(null);setVersion(value => value + 1);
-  };
-  const uncertain = () => {
+  const complete = useCallback(async (tag: string, filled = false) => {
+    if (owner === null || !navigator.locks) return false;
+    const key = basketAttemptKey(owner);
+    return navigator.locks.request(key, {}, () => {
+      const stored = localStorage.getItem(key);
+      if (!stored) return false;
+      const current: BasketAttempt = JSON.parse(stored);
+      if (current.tag !== tag || current.state === 'reconciled') return false;
+      const settled: BasketAttempt | null = filled
+        ? {startedAt: current.startedAt, tag, state: 'reconciled', reconciledAt: Date.now()} : null;
+      if (settled) localStorage.setItem(key, JSON.stringify(settled));
+      else localStorage.removeItem(key);
+      setAttempt(settled);
+      setReason(null);
+      setVersion(value => value + 1);
+      return true;
+    });
+  }, [owner]);
+  const uncertain = (tag: string) => {
     if (owner === null) return;
     try {
       const text = localStorage.getItem(basketAttemptKey(owner));
-      if (text) localStorage.setItem(basketAttemptKey(owner), JSON.stringify({ startedAt: JSON.parse(text).startedAt, state: 'uncertain' }));
-    } catch { /* Preserve the existing lock even if its diagnostic update fails. */ }
-    finally { setReason(UNCERTAIN_BASKET_MESSAGE); }
+      if (text) {
+        const current = JSON.parse(text);
+        if (current.tag !== tag || current.state === 'reconciled') return;
+        const next: BasketAttempt = { startedAt: current.startedAt, state: 'uncertain', tag };
+        localStorage.setItem(basketAttemptKey(owner), JSON.stringify(next));
+        setAttempt(next);
+        setReason(UNCERTAIN_BASKET_MESSAGE);
+      }
+    } catch { setReason(UNCERTAIN_BASKET_MESSAGE); }
   };
-  return { blockedReason, begin, complete, uncertain };
+  return { blockedReason, attempt: owner !== null && readyOwner === owner ? attempt : null, begin, complete, uncertain };
 }

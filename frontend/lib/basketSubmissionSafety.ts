@@ -10,7 +10,7 @@ export function basketAffordabilityIssue(orders: { side: string; amount: number 
     ? 'Selected buys exceed available margin plus estimated selected sales after the safety buffer. Reduce buy Units or review the sell-first basket.' : null;
 }
 export const UNCERTAIN_BASKET_MESSAGE = 'A previous order attempt may have reached Kite. Submission is blocked until that attempt is reconciled; a timeout does not cancel an order. Check the Kite order book and contact the operator to reconcile this attempt.';
-export type BasketAttempt = { startedAt: string; state: 'in_flight' | 'uncertain' };
+export type BasketAttempt = { startedAt: string; state: 'in_flight' | 'uncertain' | 'reconciled'; tag?: string; reconciledAt?: number };
 export function basketAttemptKey(owner: number) { return `credx:zerodha:basket-attempt:v1:${owner}`; }
 /** These responses precede this endpoint's order execution. Network/5xx/invalid responses are uncertain. */
 export function definitiveBasketRejection(error: unknown): boolean {

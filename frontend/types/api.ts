@@ -1572,6 +1572,15 @@ export interface ZerodhaOrder {
   pending_quantity: number;
 }
 
+export interface ZerodhaBasketReconciliation {
+  resolved: boolean;
+  expected: number;
+  unresolved: number;
+  conflict: boolean;
+  skipped: number;
+  orders: Pick<ZerodhaOrder, 'order_id' | 'exchange' | 'tradingsymbol' | 'transaction_type' | 'quantity' | 'filled_quantity' | 'status' | 'average_price'>[];
+}
+
 
 export interface ZerodhaPrepareBasketOrderRequest {
   tradingsymbol: string;
@@ -1663,6 +1672,7 @@ export interface ZerodhaProtectedMarketResponse {
 }
 
 export interface ZerodhaSequencedProtectedMarketRequest extends ZerodhaProtectedMarketRequest {
+  basket_attempt?: string;
   sell_first?: boolean;
   wait_for_sell_completion?: boolean;
   sell_wait_timeout_seconds?: number;
