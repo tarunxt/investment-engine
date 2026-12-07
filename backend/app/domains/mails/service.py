@@ -21,7 +21,9 @@ from app.services.email import EmailSendResult, EmailService
 from app.domains.mails.completion_preferences import (
     COMPLETION_CATALOG, COMPLETION_DEFAULTS, inherit_legacy_preferences,
 )
-from app.domains.mails.scorecard_wakeup import ACTION as SCORECARD_WAKEUP_ACTION, PREFERENCE as SCORECARD_WAKEUP_PREFERENCE
+from app.domains.mails.scorecard_wakeup import (
+    ACTION as SCORECARD_WAKEUP_ACTION, FRESH_SCAN_ACTION, PREFERENCE as SCORECARD_WAKEUP_PREFERENCE,
+)
 
 MAIL_ACTION_PREFIX = "mail."
 MAIL_RESOURCE_TYPE = "cred_x_mail"
@@ -66,7 +68,7 @@ MAIL_PREFERENCE_CATALOG: tuple[dict[str, object], ...] = (
     {
         "key": SCORECARD_WAKEUP_PREFERENCE,
         "label": "GPT Stage 3 inputs",
-        "description": "Trigger the connected GPT task after Merge contenders for Zerodha and IndMoney.",
+        "description": "Request Zerodha Fresh Scan before screening and run parameters after Merge contenders for Zerodha and IndMoney.",
         "category": MAIL_CATEGORY_RUNS,
         "segments": ("Zerodha", "IndMoney"),
     },
@@ -110,6 +112,7 @@ DEFAULT_MAIL_PREFERENCES: dict[str, bool] = {
 }
 MAIL_PREFERENCE_BY_ACTION: dict[str, str] = {
     SCORECARD_WAKEUP_ACTION: SCORECARD_WAKEUP_PREFERENCE,
+    FRESH_SCAN_ACTION: SCORECARD_WAKEUP_PREFERENCE,
     "mail.run_completion": "run_completion",
     "mail.auto_rebalance_success": "auto_rebalance_success",
     STAGE2_WARNING_ACTION: "stage2_position_warning",

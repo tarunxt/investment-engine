@@ -207,14 +207,15 @@ async def save_analysis(db, owner, market, strategy, upload_id, info, data):
     return {**data["summary"], "id": record.id}
 
 
-async def freeze_portfolio_csv(db, owner, market, strategy, saved=None):
-    """Pin the latest portfolio file in the caller's Stage 2 transaction."""
+async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, source=None):
+    """Pin the selected portfolio file in the caller's Stage 2 transaction."""
     from .gpt_csv_output import archived_file, latest_upload
 
     started = perf_counter()
     if not await assigned(db, owner, market, strategy):
         return None
-    source = await latest_upload(db, owner, market)
+    if source is None:
+        source = await latest_upload(db, owner, market)
     if source is None:
         return None
     upload_id = source["id"]

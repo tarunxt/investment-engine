@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 
 
 def build_completion_email(data):
-    if data.get("kind") == scorecard_wakeup.KIND:
-        return scorecard_wakeup.SUBJECT, "<html><body></body></html>", ""
+    if subject := scorecard_wakeup.SUBJECTS.get(data.get("kind")):
+        return subject, "<html><body></body></html>", ""
     if data.get("kind") == "auto_rebalance_success":
         from app.domains.runs.tasks import _build_auto_rebalance_success_email
 
@@ -71,9 +71,19 @@ def deliver_scorecard_wakeup(self, event_id):
 
 
 def completion_delivery_task(details):
-    if json.loads(details or "{}").get("kind") == scorecard_wakeup.KIND:
+    if json.loads(details or "{}").get("kind") in scorecard_wakeup.SUBJECTS:
         return deliver_scorecard_wakeup
     return deliver_completion_email
+
+
+def wakeup_details(session, row, data):
+    if data["kind"] == scorecard_wakeup.FRESH_SCAN_KIND:
+        from app.domains.scorecards import fresh_scan
+
+        waiting = fresh_scan.still_waiting(session, row.user_id, row.resource_id, data["request_id"])
+        return waiting, scorecard_wakeup.FRESH_SCAN_ACTION, "Stage 2 Fresh Scan request"
+    waiting = scorecard_wakeup.still_waiting(session, row.user_id, row.resource_id, data["base_revision_id"])
+    return waiting, scorecard_wakeup.ACTION, "Stage 3 input request"
 
 
 def deliver_event(task, event_id, *, subject_only):
@@ -90,7 +100,7 @@ def deliver_event(task, event_id, *, subject_only):
             if not row or row.action != PENDING_ACTION or row.resource_type != RESOURCE:
                 return
             data = json.loads(row.details)
-            if (data.get("kind") == scorecard_wakeup.KIND) != subject_only:
+            if (data.get("kind") in scorecard_wakeup.SUBJECTS) != subject_only:
                 return
             user = session.get(User, row.user_id)
             if not user or not user.email:
@@ -101,18 +111,15 @@ def deliver_event(task, event_id, *, subject_only):
                 logger.error("Completion %s has no recipient", event_id)
                 return
             subject, html, text = build_completion_email(data)
-            if data.get("kind") == scorecard_wakeup.KIND:
+            if subject_only:
                 inbox = scorecard_wakeup.recipient(user)
-                if not inbox or not scorecard_wakeup.still_waiting(
-                    session, user.id, row.resource_id, data["base_revision_id"],
-                ):
+                waiting, action, trigger = wakeup_details(session, row, data)
+                if not inbox or not waiting:
                     row.action = "completion.processed"
                     data["delivery_status"] = "skipped"
                     row.details = json.dumps(data)
                     session.commit()
                     return
-                action = scorecard_wakeup.ACTION
-                trigger = "Stage 3 input request"
                 preference = scorecard_wakeup.PREFERENCE
                 recipients = (inbox,)
                 run_id = None

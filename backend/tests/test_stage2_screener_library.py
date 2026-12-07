@@ -328,6 +328,84 @@ def csv_upload(name, body=None, version=0):
 
 
 @pytest.mark.anyio
+async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monkeypatch):
+    import csv
+    import io
+    from datetime import timedelta, timezone
+
+    from fastapi import Response
+    from sqlalchemy import select
+
+    from app.domains.auth.models import ActivityLog
+    from app.domains.mails import scorecard_wakeup, tasks
+    from app.domains.mails.service import MAIL_PREFERENCES_ACTION, MAIL_PREFERENCES_RESOURCE_TYPE
+    from app.domains.runs.models import AutoRebalanceWorkflow
+    from app.domains.scorecards import fresh_scan, gpt_csv_output, workflow_screeners
+    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX, INPUTS
+
+    def snapshot(name, code, captured):
+        data = io.StringIO(newline="")
+        csv.writer(data).writerows([CSV_HEADERS, [name, code, "", captured.isoformat(), *(["10"] * len(INPUTS))]])
+        return csv_upload(f"{EDITION_PREFIX}{captured:%Y-%m-%d-%H%M%S}.csv", data.getvalue())
+
+    calls = []
+    monkeypatch.setattr(tasks.deliver_scorecard_wakeup, "delay", calls.append)
+    monkeypatch.setattr(scorecard_wakeup, "recipient", lambda user: "private-inbox@example.test" if user.id == OWNER.id else None)
+    monkeypatch.setattr(gpt_csv_output, "directory_for", AsyncMock(return_value=(csv_directory("india"), [])))
+    workflow_req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    selected = workflow_screeners.ScreenSelection(screen_ids=["csv"])
+    portfolio = "india"
+    async with audit_db.sessions() as db:
+        db.add(ActivityLog(user_id=OWNER.id, action=MAIL_PREFERENCES_ACTION, resource_type=MAIL_PREFERENCES_RESOURCE_TYPE,
+                           details=json.dumps({"preferences": {scorecard_wakeup.PREFERENCE: True}})))
+        await db.commit()
+        now = datetime.now(timezone.utc)
+        old_payload = snapshot("Reliance", "RELIANCE", now - timedelta(days=3))
+        old = await gpt_csv_output.publish(portfolio, old_payload, Response(), db, OWNER)
+
+        waiting = await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected)
+        assert waiting["csv"]["waiting_for_fresh_scan"]
+        assert await workflow_screeners.read_runs(42, db, OWNER) == waiting
+        pending, = await gpt_csv_output.fresh_scan_requests(portfolio, Response(), db, OWNER)
+        assert pending["sequence"] == 42
+        assert await gpt_csv_output.fresh_scan_requests(portfolio, Response(), db, OTHER) == []
+        assert await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected) == waiting
+        assert len(calls) == 1
+        event = await db.scalar(select(ActivityLog).where(ActivityLog.id == calls[0]))
+        message = json.loads(event.details)
+        assert message == {"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": waiting["csv"]["id"]}
+        assert tasks.build_completion_email(message)[0] == scorecard_wakeup.FRESH_SCAN_SUBJECT
+        assert await db.run_sync(
+            lambda session: fresh_scan.still_waiting(session, OWNER.id, event.resource_id, message["request_id"])
+        )
+        assert await gpt_csv_output.publish(portfolio, old_payload, Response(), db, OWNER) == old
+        assert await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected) == waiting
+
+        new_payload = snapshot("Hindustan Aeronautics", "HAL", datetime.now(timezone.utc))
+        new = await gpt_csv_output.publish(portfolio, new_payload, Response(), db, OWNER)
+        assert new["id"] != old["id"]
+        assert await gpt_csv_output.fresh_scan_requests(portfolio, Response(), db, OWNER) == []
+        accepted = await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected)
+        assert accepted["csv"]["status"] == "completed"
+        assert accepted["csv"]["portfolio_upload_id"] == new["id"]
+        assert accepted["csv"]["market_as_of"] == new["data_as_of"]
+        assert not await db.run_sync(
+            lambda session: fresh_scan.still_waiting(session, OWNER.id, event.resource_id, message["request_id"])
+        )
+
+        next_run = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio=portfolio, sequence=43, label="India Run #43")
+        db.add(next_run)
+        await db.commit()
+        assert (await workflow_screeners.start_runs(43, workflow_req, db, OWNER, selected))["csv"]["waiting_for_fresh_scan"]
+        assert await workflow_screeners.read_runs(42, db, OWNER) == accepted
+        assert len(calls) == 2
+        next_run.status = "cancelled"
+        await db.commit()
+        assert await gpt_csv_output.fresh_scan_requests(portfolio, Response(), db, OWNER) == []
+        assert await workflow_screeners.read_runs(43, db, OWNER) == {}
+
+
+@pytest.mark.anyio
 async def test_portfolio_csv_archive_preserves_every_row_and_is_isolated(audit_db, monkeypatch):
     import httpx
     from fastapi import FastAPI

@@ -98,6 +98,15 @@ async def current_portfolio(portfolio: Portfolio, response: Response,
             "holdings_as_of": utc(snapshot.captured_at).isoformat() if snapshot else None}
 
 
+@router.get("/fresh-scan-requests")
+async def fresh_scan_requests(portfolio: Portfolio, response: Response, db=Depends(get_async_db),
+                              user=Depends(get_current_user)):
+    from .fresh_scan import pending
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await pending(db, user.id) if market_for(portfolio) == "india" else []
+
+
 @router.get("/{upload_id}")
 async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
                   db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh"):

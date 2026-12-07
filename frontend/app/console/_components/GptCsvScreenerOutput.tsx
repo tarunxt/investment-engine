@@ -7,6 +7,7 @@ import { APIError, apiService } from '@/services/api';
 
 const feedNames = { fresh: "Fresh Scan", holdings: "Current Portfolio" } as const;
 type Feed = keyof typeof feedNames;
+type FreshScanRequest = { sequence: number; requested_at: string };
 
 function combineFeeds(holdings: PortfolioHoldingsCsv, fresh: PortfolioCsvDataset): PortfolioCsvDataset {
   const occupied = new Set(holdings.rows.flatMap(row => [row.identity, row.listing].filter(Boolean)));
@@ -23,6 +24,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   const [uploads, setUploads] = useState<PortfolioCsvUpload[] | null>(null);
   const [selected, setSelected] = useState('');
   const [feeds, setFeeds] = useState<Record<Feed, boolean>>({ fresh: true, holdings: false });
+  const [freshScanRequests, setFreshScanRequests] = useState<FreshScanRequest[]>([]);
   const [destination, setDestination] = useState<Feed>("fresh");
   const [holdings, setHoldings] = useState<PortfolioHoldingsCsv>();
   const [holdingsError, setHoldingsError] = useState(false);
@@ -42,15 +44,36 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiService.get<PortfolioCsvUpload[]>(endpoint, { signal: controller.signal })
-      .then(items => {
+    const options = { signal: controller.signal };
+    let loading = false;
+    const read = async () => {
+      if (loading) return;
+      loading = true;
+      const history = apiService.get<PortfolioCsvUpload[]>(endpoint, options).then(items => {
         if (controller.signal.aborted) return;
         setUploads(items);
         setLoadError(false);
-      })
-      .catch(() => { if (!controller.signal.aborted) setLoadError(true); });
-    return () => controller.abort();
-  }, [endpoint, retry]);
+      }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
+      const requests = market === "india" && feeds.fresh
+        ? apiService.get<FreshScanRequest[]>(endpoint + "/fresh-scan-requests", options)
+            .then(items => { if (!controller.signal.aborted) setFreshScanRequests(Array.isArray(items) ? items : []); })
+            .catch(() => { if (!controller.signal.aborted) setFreshScanRequests([]); })
+        : Promise.resolve();
+      await Promise.all([history, requests]);
+      loading = false;
+    };
+    const refreshVisible = () => {
+      if (!document.hidden && feeds.fresh && !selected) void read();
+    };
+    void read();
+    const timer = window.setInterval(refreshVisible, 12_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [endpoint, feeds.fresh, market, retry, selected]);
 
   useEffect(() => {
     if (!uploadId) return;
@@ -87,6 +110,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
       } else {
         setUploads(items => [result, ...(items ?? []).filter(item => item.id !== result.id)]);
         setSelected('');
+        setRetry(value => value + 1);
       }
       setPasteOpen(false);
       window.dispatchEvent(new CustomEvent(portfolioCsvChanged, { detail: market }));
@@ -152,6 +176,11 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
             setUploadError("");
           }}>{feedNames[feed]}</button>)}
       </div>
+      {market === "india" && feeds.fresh && freshScanRequests.map(item => <p key={item.sequence} role="status"
+        className="text-sm text-slate-700">
+        Run #{item.sequence} is waiting for a new Screener.in capture · Requested{" "}
+        <time dateTime={item.requested_at}>{csvDate(item.requested_at, timezone)}</time>
+      </p>)}
       {pasteOpen && <form onSubmit={publishText} className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
         <label className="grid gap-1 font-medium">
           CSV filename
@@ -185,7 +214,8 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
           </select>
         </label>
         <span className="break-all font-medium">{upload.filename}</span>
-        <span><time dateTime={upload.uploaded_at}>{csvDate(upload.uploaded_at, timezone)}</time> · {upload.source}</span>
+        <span>{upload.source} · Saved <time dateTime={upload.uploaded_at}>{csvDate(upload.uploaded_at, timezone)}</time></span>
+        {upload.data_as_of && <span>Data as of <time dateTime={upload.data_as_of}>{csvDate(upload.data_as_of, timezone)}</time></span>}
         <span className="font-medium">{upload.records.toLocaleString()} records</span>
       </div>}
       {feeds.holdings && holdings && <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
