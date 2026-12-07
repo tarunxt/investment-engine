@@ -10,6 +10,10 @@ KIND = "scorecard_parameters_waiting"
 ACTION = "mail.scorecard_parameters_waiting"
 PREFERENCE = "gpt_scorecard_parameters"
 SUBJECT = "Cred-X: Stage 3 inputs ready"
+FRESH_SCAN_KIND = "screener_fresh_scan_waiting"
+FRESH_SCAN_ACTION = "mail.screener_fresh_scan_waiting"
+FRESH_SCAN_SUBJECT = "Cred-X: Fresh Scan requested"
+SUBJECTS = {KIND: SUBJECT, FRESH_SCAN_KIND: FRESH_SCAN_SUBJECT}
 
 
 def recipient(user):

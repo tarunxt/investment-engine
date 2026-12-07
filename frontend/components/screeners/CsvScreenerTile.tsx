@@ -130,6 +130,7 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
   const empty = model.value && !model.value.active && !model.value.portfolio_csv;
   const status: StageInfo = !workflow && empty && info?.state === "queued"
     ? { state: "idle", runStatus: "skipped" } : info ?? { state: "idle" };
+  const waiting = workflow?.waiting_for_fresh_scan;
   const { active, output, portfolio_csv: portfolio } = model.value ?? {};
   const matchingAnalysis = workflow ? [output, active].find(item => item?.id === workflow.id) : undefined;
   const saved = output ?? active;
@@ -139,16 +140,24 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
   const source = workflow ? matchingAnalysis ?? matchingPortfolio
     : saved?.portfolio_upload_id === portfolio?.id ? saved : portfolio ?? saved;
   const at = workflow ? workflow.last_run_at : portfolio?.uploaded_at ?? output?.run_at ?? active?.uploaded_at;
+  const captured = workflow?.market_as_of ?? source?.data_as_of;
+  const timezone = scope.market === "india" ? "Asia/Kolkata" : "America/New_York";
   return <WorkflowDetailTile
     className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}
     tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
     title="CSV Screener" status={info && <StageStatusIcon info={status}/>}
-    navigation={{kind:"rule-screener",href:csvHref(scope,undefined,workflow?.id),parameter:"view"}} remove={remove}
-    summary={<RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
-      stocks={workflow ? workflow.count : source?.valid} parameters={workflow?.parameters ?? source?.parameters}
-      seconds={workflow?.duration_seconds ?? source?.duration_seconds ?? matchingPortfolio?.duration_seconds}/>}
+    navigation={{kind:"rule-screener",href:csvHref(scope,undefined,waiting ? undefined : workflow?.id),parameter:"view"}} remove={remove}
+    summary={waiting ? <p role="status" className="mt-2 text-xs text-slate-600">Waiting for a fresh Screener.in snapshot…</p>
+      : <>
+        <RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
+          stocks={workflow ? workflow.count : source?.valid} parameters={workflow?.parameters ?? source?.parameters}
+          seconds={workflow?.duration_seconds ?? source?.duration_seconds ?? matchingPortfolio?.duration_seconds}/>
+        {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
+          <span>Data as of</span><time dateTime={captured}>{csvDate(captured, timezone)}</time>
+        </p>}
+      </>}
     details={<>
       {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}
-      <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={workflow?.id}/>
+      <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={waiting ? undefined : workflow?.id}/>
     </>}/>;
 }
