@@ -1,9 +1,10 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import format_datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -192,6 +193,34 @@ async def test_us_recheck_returns_complete_revised_window_without_changing_old_v
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target_kind", ["official", "other_host", "different_dates", "malformed_url"])
+async def test_nse_action_redirect_preserves_official_source_and_exact_window(target_kind):
+    start, end = date(2026, 7, 30), date(2026, 12, 7)
+    official = market_archive.nse_action_url(start, end)
+    legacy = official.replace("nseindia.in", "nseindia.com")
+    targets = {"official": official, "other_host": official.replace("nseindia.in", "example.com"),
+               "different_dates": official.replace("07-12-2026", "08-12-2026"),
+               "malformed_url": official.replace("nseindia.in", "nseindia.in:bad")}
+    requests = []
+    rows = [{"exDate": "18-Nov-2026", "subject": "Dividend", "isin": ISIN}]
+
+    def respond(request):
+        requests.append(str(request.url))
+        if str(request.url) == legacy:
+            return httpx.Response(302, headers={"Location": targets[target_kind]})
+        return httpx.Response(200, json=rows)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        if target_kind == "official":
+            assert await technical_sources.fetch_nse_action_window(client, legacy, start, end) == (rows, official)
+            assert requests == [legacy, official]
+        else:
+            with pytest.raises(httpx.HTTPError):
+                await technical_sources.fetch_nse_action_window(client, legacy, start, end)
+            assert requests == [legacy]
+
+
+@pytest.mark.asyncio
 async def test_india_technical_warm_replay_needs_no_exchange_file_or_actions_download(db_factory, monkeypatch):
     bse = "BSE:1451"
     benchmark_isin = "INF204KB14I2"
@@ -250,6 +279,7 @@ async def test_india_technical_warm_replay_needs_no_exchange_file_or_actions_dow
     cold = await technical_sources.collect(manifest, "test", sessions=2, durable=True)
     assert len(files) == 4
     assert actions.await_count == 1
+    assert actions.call_args.args[1] == market_archive.nse_action_url(date(2026, 8, 10), date(2026, 11, 23))
     assert cold["market_archive"]["bars_written"] == 6
     assert cold["market_archive"]["action_windows_written"] == 2
     assert cold["market_archive"]["identities_written"] == 3

@@ -249,15 +249,21 @@ async def read_bars(db, market, identities, schedule, known_at):
     return result
 
 
+def nse_action_url(start, end):
+    return ("https://www.nseindia.in/api/corporates-corporateActions?index=equities"
+            f"&from_date={start:%d-%m-%Y}&to_date={end:%d-%m-%Y}")
+
+
 def verified_action_source(url, start, end):
     if not isinstance(url, str) or len(url) > 2048:
         return False
     try:
         source = urlsplit(url)
-        return (source.scheme == "https" and source.netloc == "www.nseindia.com" and not source.fragment
+        return (source.scheme == "https" and source.netloc in {"www.nseindia.com", "www.nseindia.in"} and not source.fragment
                 and source.path == "/api/corporates-corporateActions"
-                and parse_qs(source.query) == {"index": ["equities"], "from_date": [start.strftime("%d-%m-%Y")],
-                                                "to_date": [end.strftime("%d-%m-%Y")]})
+                and parse_qs(source.query, keep_blank_values=True) == {
+                    "index": ["equities"], "from_date": [start.strftime("%d-%m-%Y")],
+                    "to_date": [end.strftime("%d-%m-%Y")]})
     except ValueError:
         return False
 
