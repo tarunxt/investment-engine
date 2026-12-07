@@ -9,7 +9,7 @@ import { WorkflowTileGroup } from "./WorkflowTileGroup";
 import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction, type TileRemoval } from "./WorkflowTileMenu";
 import { compactAiTileRows } from "./aiTileMetrics";
 import { StageErrorDetails } from "./StageErrorDetails";
-import { StageStatusIcon, stageTileBorder, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
+import { StageStatusIcon, stageTileBorder, getStageClasses, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
 
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import { screenerParametersHref } from "@/components/screeners/csvScreener";
@@ -58,6 +58,25 @@ function evidenceLabel(item: Stage) {
   if (item.info.evidence?.kind === "saved") return null;
   return item.info.state === "idle" ? "Source unavailable" : null;
 }
+
+function RunParametersTile({ info, sequence, destination }: { info: Stage["info"]; sequence?: number | null; destination: StageDestination }) {
+  const csv = info.parameterCsv?.sequence === sequence ? info.parameterCsv : undefined;
+  const tone = csv?.status === "requesting" || csv?.status === "waiting" ? "running"
+    : csv?.status === "accepted" ? "completed" : csv?.status === "failed" ? "failed" : "idle";
+  const listings = info.sourceListingCount;
+  const detail = csv?.status === "requesting" ? "Requesting run CSV…"
+    : csv?.status === "waiting" ? "CSV requested · Waiting for run file"
+    : csv?.status === "accepted" ? `CSV accepted · Revision #${csv.revision}`
+    : csv?.status === "failed" ? "Could not request or check the run CSV."
+    : "Select to wait for the 33-input CSV before Stage 3.";
+  return <article className={`mt-2 rounded-lg border p-3 text-sm ${tone === "idle" ? "border-indigo-200 bg-indigo-50" : getStageClasses(tone)}`}>
+    <WorkflowTileHeader tileId="parameters" title="Get Technical and Fundamental parameters" openStage={destination} actions={[]} />
+    <p role="status" className={`mt-1 text-xs ${tone === "idle" ? "text-slate-600" : ""}`}>
+      {detail}{listings != null && (tone === "running" || tone === "completed") ? ` · ${listings} listings` : ""}
+    </p>
+  </article>;
+}
+
 export type WorkflowLedgerView = "ledger" | "evidence" | "execution";
 export function WorkflowStageLedgerViews({ market, view, onChange, portfolioOnly = false }: {
   market: "zerodha" | "indmoneyUs";
@@ -159,6 +178,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   if (board && view === "ledger") {
     const rebalance = stages.find(item => item.stage === "rebalance")?.info;
     const swing = stages.find(item => item.stage === "swing");
+    const parameterInfo = children.find(child => child.props.stage === "swing")?.props.info;
     const parametersLink = market
       ? { href: screenerParametersHref(market === "zerodha" ? "india" : "us", workflowSequence) } : undefined;
     const lanes = [
@@ -251,12 +271,7 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
                 {expandedTiles.merge && <p className="text-xs">Swing listings · {swing.info.recommendedStocks ?? "Not available"}</p>}
               </div>
             </div>
-            {parametersLink && <article className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm">
-              <WorkflowTileHeader tileId="parameters" title="Get Technical and Fundamental parameters" openStage={parametersLink} actions={[]} />
-              <p className="mt-1 text-xs text-slate-600">
-                {swing.info.parametersPending ? "Stage 3 is waiting for this run’s CSV." : "Select to wait for the 33-input CSV before Stage 3."}
-              </p>
-            </article>}
+            {parametersLink && parameterInfo && <RunParametersTile info={parameterInfo} sequence={workflowSequence} destination={parametersLink} />}
           </>}
           {lane.title === "Scorecards" && market && <Link href={market === "zerodha" ? libraryPath : usLibraryPath} className={control+" self-start"}>Add Scorecard</Link>}
         </section>;

@@ -6365,6 +6365,7 @@ ${zerodhaExecutionMode === "direct_market"
       const sequence = Math.max(0,...historyByPortfolio[portfolio].map(item=>item.sequence));
       if (!sequence) return;
       const api = scorecardApi(apiService, portfolio === "zerodha" ? "india" : "indmoney_us");
+      const latest = portfolio === "zerodha" ? latestIndia : latestUs;
       const [saved, savedTechnical] = await Promise.all([
         api.coverage(sequence).catch(() => null), technicalReads[portfolio],
       ]);
@@ -6380,7 +6381,21 @@ ${zerodhaExecutionMode === "direct_market"
         }
       }
       if (saved?.revision_id) {
-        Object.assign(nextByPortfolio[portfolio].swing, {sourceRevision:saved.revision_id, sourceListingCount:saved.listing_count});
+        const swing = nextByPortfolio[portfolio].swing;
+        Object.assign(swing, {sourceRevision:saved.revision_id, sourceListingCount:saved.listing_count});
+        if (!workflowExecution.current[portfolio].executing && !runningPortfolios[portfolio]) {
+          const [readiness, pending] = await Promise.all([
+            api.parameterReadiness(saved.revision_id).catch(() => null),
+            latest?.sequence === sequence && activeExecution(latest.status)
+              ? api.pendingParameterRuns().catch(() => [])
+              : [],
+          ]);
+          if (readiness?.uploaded) {
+            swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id };
+          } else if (pending.some(run => run.sequence === sequence && run.base_revision_id === saved.revision_id)) {
+            swing.parameterCsv = { sequence, status: "waiting" };
+          }
+        }
       }
       if(saved?.final_summary){
         const f=saved.final_summary;
@@ -8091,22 +8106,32 @@ ${zerodhaExecutionMode === "direct_market"
           let source = await api.read(checkpoint?.scoringRevision ?? revision, undefined,
             !checkpoint?.scoringRevision && !resume?.publishedRevision && !recovery);
           if (await stopIfRequested()) return;
-          updateStage(portfolio, "swing", {sourceRevision: source.id, sourceListingCount: source.manifest.stocks.length});
           const parameters = source.manifest.run_parameters;
+          updateStage(portfolio, "swing", {
+            sourceRevision: source.id,
+            sourceListingCount: source.manifest.stocks.length,
+            parameterCsv: parameters?.csv ? {sequence, status: "accepted", revision: source.id} : undefined,
+          });
           if (waitForParameters && (selectedCards.length || customToRun.length) && parameters?.eligible && !parameters.csv) {
-            updateStage(portfolio, "swing", {parametersPending: true});
+            updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "requesting"}});
+            const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
+            let parameterCsv: StageInfo["parameterCsv"];
             try {
-              const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
               let ready = await retryWorkflowRead(() => api.requestParameters(source.id), "Request run parameters", stopped);
+              if (!ready.uploaded) updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "waiting"}});
               while (!ready.uploaded) {
                 if (await stopIfRequested()) return;
                 await sleep(10_000);
                 if (await stopIfRequested()) return;
                 ready = await retryWorkflowRead(() => api.parameterReadiness(source.id), "Run parameters CSV", stopped);
               }
+              parameterCsv = {sequence, status: "accepted", revision: ready.revision_id};
               source = await api.read(ready.revision_id);
+            } catch (error) {
+              if (!parameterCsv && !stopped()) parameterCsv = {sequence, status: "failed"};
+              throw error;
             } finally {
-              updateStage(portfolio, "swing", {parametersPending: false});
+              updateStage(portfolio, "swing", {parameterCsv});
             }
           }
           if (await stopIfRequested()) return;
