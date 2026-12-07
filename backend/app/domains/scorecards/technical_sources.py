@@ -198,7 +198,11 @@ def action_ledger(rows, start, end):
         kind=str(r["name"]).lower()
         if "dividend" in kind or "interest" in kind:
             continue
-        day=datetime.strptime(r["expiry_date"],"%d %b %Y").date().isoformat()
+        effective = r["expiry_date"]
+        try:
+            day = date.fromisoformat(effective).isoformat()
+        except ValueError:
+            day = datetime.strptime(effective, "%d %b %Y").date().isoformat()
         if not start < day <= end:
             continue
         factor=None
@@ -242,6 +246,35 @@ def nse_actions(raw, wanted):
             if event not in result[isin]:
                 result[isin].append(event)
     return result
+
+
+async def fetch_nse_action_window(client, url, start, end):
+    """Follow a redirect only to an official NSE URL for the identical action window."""
+    try:
+        response = await download(client, url, follow_redirects=False)
+    except httpx.HTTPStatusError as exc:
+        location = exc.response.headers.get("location")
+        if not exc.response.is_redirect or not location:
+            raise
+        try:
+            target = str(exc.request.url.join(location))
+        except httpx.InvalidURL:
+            raise exc from None
+        if not market_archive.verified_action_source(target, start, end):
+            raise
+        url = target
+        response = await download(client, url, follow_redirects=False)
+    return json.loads(response), url
+
+
+def action_failure_reason(exc):
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "request timed out"
+    if isinstance(exc, (ValueError, KeyError, TypeError)):
+        return "response could not be verified"
+    return "request failed"
 
 
 def resolve_history_instruments(stocks, master, previous):
@@ -588,8 +621,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 records[key]=[r for r in records[key] if r["as_of"][:10] not in by_day]+rows
         start_day=cutoff.astimezone(INDIA).date()-timedelta(days=max(105, sessions * 2))
         end_day=cutoff.astimezone(INDIA).date()
-        exchange_actions=("https://www.nseindia.com/api/corporates-corporateActions?index=equities"
-                          +f"&from_date={start_day:%d-%m-%Y}&to_date={end_day:%d-%m-%Y}")
+        exchange_actions = market_archive.nse_action_url(start_day, end_day)
         isins={master[k]["isin"] for k in keys if k in master}
         dual_listed=isins & {i["isin"] for k,i in master.items() if k.startswith("NSE:") or i.get("nse_listed")}
         if durable:
@@ -603,37 +635,54 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 actions[action_keys[key]] = window["actions"]
                 action_urls[action_keys[key]] = window["url"]
                 action_obs[action_keys[key]] = window["observed_at"]
-        try:
-            wanted_actions = dual_listed - actions.keys()
-            bulk=await cached(f"nse-actions:{start_day}:{end_day}") if wanted_actions else []
-            if bulk is None:
-                archive_stats["public_action_http_requests"] += 1
-                bulk=json.loads(await download(client,exchange_actions))
-                if isinstance(bulk,list) and bulk:
-                    await cache(f"nse-actions:{start_day}:{end_day}",bulk,3600)
-            if wanted_actions:
-                new_actions = nse_actions(bulk, wanted_actions)
-                actions_observed = datetime.now(timezone.utc)
+        wanted_actions = dual_listed - actions.keys()
+        if wanted_actions:
+            try:
+                action_cache_key = f"nse-actions:v2:{start_day}:{end_day}"
+                saved = await cached(action_cache_key)
+                if isinstance(saved, dict) and market_archive.verified_action_source(saved.get("url"), start_day, end_day):
+                    try:
+                        actions_observed = market_archive.timestamp(saved.get("observed_at"))
+                        if actions_observed is not None and actions_observed <= receipt:
+                            new_actions = nse_actions(saved.get("rows"), wanted_actions)
+                            exchange_actions = saved["url"]
+                    except (ValueError, KeyError, TypeError):
+                        new_actions = {}
+                if not new_actions:
+                    archive_stats["public_action_http_requests"] += 1
+                    bulk, exchange_actions = await fetch_nse_action_window(client, exchange_actions, start_day, end_day)
+                    new_actions = nse_actions(bulk, wanted_actions)
+                    actions_observed = datetime.now(timezone.utc)
+                    await cache(action_cache_key, {"rows": bulk, "url": exchange_actions,
+                                                   "observed_at": actions_observed.isoformat()}, 3600)
                 actions.update(new_actions)
                 action_urls.update({isin:exchange_actions for isin in wanted_actions})
                 action_obs.update({isin: actions_observed.isoformat() for isin in wanted_actions})
-        except ERRORS:
-            notices.append("NSE corporate-action ledger unavailable")
+            except (*ERRORS, TimeoutError) as exc:
+                notices.append(f"NSE corporate-action ledger unavailable ({action_failure_reason(exc)})")
+
+        benchmark_isin = master.get(BENCHMARK, {}).get("isin")
         async def ledger(isin):
             key=f"actions:{isin}:{start_day}:{end_day}"
             data=await cached(key)
             url=f"https://api.upstox.com/v2/fundamentals/{isin}/corporate-actions"
             if data is None:
+                if not eligible_token:
+                    if isin == benchmark_isin:
+                        notices.append("NIFTYBEES Upstox corporate actions unavailable (connection not configured)")
+                    return
                 async with semaphore:
                     try:
                         response=await client.get(url,headers=auth)
                         response.raise_for_status()
                         body=response.json()
-                        if body.get("status")!="success" or not isinstance(body.get("data"),list):
+                        if not isinstance(body, dict) or body.get("status")!="success" or not isinstance(body.get("data"),list):
                             raise ValueError("Malformed action ledger")
                         data=action_ledger(body["data"],(cutoff.date()-timedelta(days=max(110, sessions * 2))).isoformat(),cutoff.astimezone(INDIA).date().isoformat())
                         await cache(key,data,3600)
-                    except ERRORS:
+                    except (*ERRORS, TimeoutError) as exc:
+                        if isin == benchmark_isin:
+                            notices.append(f"NIFTYBEES Upstox corporate actions unavailable ({action_failure_reason(exc)})")
                         return
             actions[isin]=data
             action_urls[isin]=url
@@ -644,7 +693,9 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                 if prior.get("as_of")==manifest["as_of"] and isin in isins and isin not in actions and source.get("action_url"):
                     actions[isin]=source["actions"]
                     action_urls[isin]=source["action_url"]
-        tasks=[asyncio.create_task(ledger(i)) for i in isins-actions.keys()]
+        remaining_isins = isins - actions.keys()
+        tasks = [asyncio.create_task(ledger(isin)) for isin in
+                 sorted(remaining_isins, key=lambda isin: (isin != benchmark_isin, isin))]
         # Start with newest sessions. A bounded cold fetch retains all completed days.
         for days_ago in range(sessions):
             for venue,cal in calendars.items():

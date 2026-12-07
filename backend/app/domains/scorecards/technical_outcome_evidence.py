@@ -1,7 +1,6 @@
 """Verify independent forward prices on the original instrument and comparable share basis."""
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -83,7 +82,8 @@ def freeze(row, *, us):
     elif (bar.get("basis") != "venue-raw" or bar.get("isin") != identity or not source.get("action_url")):
         return None
     return FrozenDecision(listing, source_listing, identity, day, fingerprint, bar, observed,
-                          str(source.get("action_url") or "").startswith("https://www.nseindia.com/"))
+                          str(source.get("action_url") or "").startswith(("https://www.nseindia.com/",
+                                                                       "https://www.nseindia.in/")))
 
 
 def horizon(decision, schedule):
@@ -252,12 +252,11 @@ async def india_prices(client, venue, days, wanted):
 async def india_actions(client, start, end, identities):
     if not identities:
         return {}
-    url = (
-        "https://www.nseindia.com/api/corporates-corporateActions?index=equities"
-        f"&from_date={date.fromisoformat(start):%d-%m-%Y}&to_date={date.fromisoformat(end):%d-%m-%Y}"
-    )
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    url = market_archive.nse_action_url(first, last)
     try:
-        actions = technical_sources.nse_actions(json.loads(await download(client, url)), set(identities))
+        rows, url = await technical_sources.fetch_nse_action_window(client, url, first, last)
+        actions = technical_sources.nse_actions(rows, set(identities))
     except technical_sources.ERRORS:
         return {}
     receipt = datetime.now(timezone.utc).isoformat()
