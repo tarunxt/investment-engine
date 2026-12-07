@@ -252,6 +252,7 @@ class ZerodhaProtectedMarketResponse(BaseModel):
 
 
 class ZerodhaSequencedProtectedMarketRequest(ZerodhaProtectedMarketRequest):
+    basket_attempt: str | None = Field(default=None, pattern=r"^cx[0-9a-f]{18}$")
     sell_first: bool = True
     wait_for_sell_completion: bool = True
     sell_wait_timeout_seconds: int = Field(default=60, ge=1, le=300)

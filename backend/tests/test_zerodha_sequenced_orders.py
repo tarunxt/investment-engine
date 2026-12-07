@@ -31,6 +31,42 @@ class FakeDb:
         pass
 
 
+@pytest.mark.anyio
+async def test_tagged_basket_reserves_the_attempt_and_does_not_submit_it_twice(monkeypatch):
+    tag = "cx1234567890abcdef12"
+    rows = []
+
+    class TaggedDb(FakeDb):
+        def add(self, event):
+            rows.append(event)
+
+    async def connection(*_):
+        return object()
+
+    async def event(_db, owner, action, reference):
+        return next((row for row in rows if row.user_id == owner and row.action == action
+                     and row.details["tag"] == reference), None)
+
+    svc = FakeSvc()
+    monkeypatch.setattr(zerodha_router, "_svc", svc)
+    monkeypatch.setattr(zerodha_router, "lock_connection", connection)
+    monkeypatch.setattr(zerodha_router, "readable_token", lambda _: "token")
+    monkeypatch.setattr(zerodha_router, "basket_event", event)
+    monkeypatch.setattr(zerodha_router, "ZerodhaAuditLog", SimpleNamespace)
+    body = req(order("SELLME", "SELL"), order("BUYME", "BUY", 5), basket_attempt=tag)
+    user = SimpleNamespace(id=1)
+    db = TaggedDb()
+    response = await zerodha_router.place_protected_market_orders_sequenced(FakeRequest(), body, db, user)
+    assert response.placed_count == 2
+    assert [order["tag"] for order in svc.placed] == [tag, tag]
+    assert rows[0].action == zerodha_router.START
+    assert rows[-1].action == zerodha_router.FINISH
+    with pytest.raises(HTTPException) as error:
+        await zerodha_router.place_protected_market_orders_sequenced(FakeRequest(), body, db, user)
+    assert error.value.status_code == 409
+    assert len(svc.placed) == 2
+
+
 class FakeRequest:
     headers = {}
     client = SimpleNamespace(host="127.0.0.1")

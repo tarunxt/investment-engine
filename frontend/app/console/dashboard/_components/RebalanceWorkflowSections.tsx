@@ -51,6 +51,7 @@ import { SavedOutputDialog } from "@/components/shared/SavedOutputDialog";
 import { BasketResizeHandles } from "@/components/BasketResizeHandles";
 import { ZerodhaBasketLoading } from "@/components/ZerodhaBasketLoading";
 import { basketAffordabilityIssue, basketResponseIssue, definitiveBasketRejection } from "@/lib/basketSubmissionSafety";
+import { useKiteBasketReconciliation } from "@/hooks/useKiteBasketReconciliation";
 import { useBasketSubmissionSafety } from "@/hooks/useBasketSubmissionSafety";
 import { chunkKitePublisherBasket as chunkZerodhaBasketOrders, getZerodhaPublisherApiKey, postKitePublisherBasket, ZERODHA_KITE_PUBLISHER_BATCH_SIZE } from "@/lib/kitePublisherBasket";
 import { BasketDraftUnits } from "@/components/BasketDraftUnits";
@@ -192,6 +193,7 @@ import type {
   PortfolioAnalysisHistoryItem,
   ZerodhaPortfolioSnapshotDetail,
   ZerodhaPortfolioOverviewResponse,
+  ZerodhaBasketReconciliation,
   IndMoneyUsThreatAnalysis,
   IndMoneyUsPortfolioSnapshotDetail,
   ProviderInfo,
@@ -288,12 +290,39 @@ type ZerodhaBasketSubmission = {
   orders: ZerodhaBasketPreviewOrder[];
   placedOrderIds?: string[];
   executionPricesByOrderId?: Record<string, number>;
-  failedMessages?: string[];
-  portfolioRefreshedAt?: string | null;
+  brokerOutcome?: string;
+  brokerOutcomeHasExceptions?: boolean;
   phase?: "sell_first" | "buy_after_sell" | "single_side";
   skippedOrderIds?: string[];
   messages?: string[];
 };
+function kiteBasketSubmission(receipt: ZerodhaBasketReconciliation, preview: ZerodhaBasketPreviewOrder[]): ZerodhaBasketSubmission {
+  const fills = receipt.orders.filter(row => row.filled_quantity > 0);
+  const matched = preview.flatMap(order => {
+    const receipt = fills.find(row => row.exchange === order.exchange && row.tradingsymbol === order.symbol && row.transaction_type === order.side);
+    return receipt ? [{order,receipt}] : [];
+  });
+  const filled = receipt.orders.filter(row => row.status === "COMPLETE").length;
+  const rejected = receipt.orders.filter(row => row.status === "REJECTED").length;
+  const cancelled = receipt.orders.filter(row => row.status === "CANCELLED").length;
+  const partial = fills.length - filled;
+  const outcomes = [
+    `${filled} filled`,
+    ...(partial ? [`${partial} partially filled`] : []),
+    ...(rejected ? [`${rejected} rejected`] : []),
+    ...(cancelled ? [`${cancelled} cancelled`] : []),
+    ...(receipt.skipped ? [`${receipt.skipped} skipped or reduced`] : []),
+  ];
+  return {
+    executionMode: "direct_market", redirected: fills.length, basketCount: 0, clipboardCopied: false,
+    orders: matched.map(({order}) => order),
+    placedOrderIds: matched.map(({order}) => order.id),
+    executionPricesByOrderId: Object.fromEntries(matched.flatMap(({order,receipt}) =>
+      receipt.average_price > 0 ? [[order.id, receipt.average_price]] : [])),
+    brokerOutcome: `Reconciled with Kite · ${outcomes.join(" · ")}`,
+    brokerOutcomeHasExceptions: Boolean(rejected || cancelled || receipt.skipped),
+  };
+}
 type ZerodhaBasketPreviewOrder = {
   draftContext?: BasketDraftContext;
   id: string;
@@ -3576,17 +3605,12 @@ function ScopedZerodhaBasketPreviewDialog({
                 {!isZerodhaPreview ? <p className="mb-5 text-sm font-semibold text-slate-700">IndMoney US basket review · USD</p> : null}
 
                 {submission ? (
-                  <div className={cn("mb-5 rounded-2xl border px-4 py-3 text-sm", submission.executionMode === "direct_market" ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-blue-200 bg-blue-50 text-blue-800")}>
+                  <div className={cn("mb-5 rounded-2xl border px-4 py-3 text-sm", submission.executionMode === "direct_market"
+                    ? submission.brokerOutcomeHasExceptions ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    : "border-blue-200 bg-blue-50 text-blue-800")}>
                     {submission.executionMode === "direct_market" ? (
                       <div className="flex flex-col gap-1">
-                        <div className="font-bold">Success: {submission.redirected} protected MARKET order{submission.redirected === 1 ? "" : "s"} completed in Kite.</div>
-                        <div>Executed rows are highlighted green below so you can see which Trim/Sell/Buy transactions finished.</div>
-                        {submission.portfolioRefreshedAt ? (
-                          <div>Portfolio snapshot refreshed after execution; the latest holdings are available for the next Trim calculation.</div>
-                        ) : null}
-                        {submission.failedMessages?.length ? (
-                          <div className="font-semibold text-amber-800">Failed: {submission.failedMessages.join("; ")}</div>
-                        ) : null}
+                        <div className="font-bold">{submission.brokerOutcome}</div>
                       </div>
                     ) : (
                       <>
@@ -5193,6 +5217,41 @@ export function RebalanceWorkflowSections({
   const zerodhaOrderSubmissionBlockedReason = [brokerOrderBlock, verifiedBasketFormula === canonicalBasketInputs(basketFormula) ? null :
     (verifiedBasketFormula ? "The scoring formula changed after verification." : verificationIssue ?? "Basket inputs await verification.")].filter(Boolean).join(" ") || null;
   const [selectedZerodhaBasketIds, setSelectedZerodhaBasketIds] = useState<Set<string>>(new Set());
+  const reconcileAttempt = basketSafety.attempt;
+  const basketReconciledAt = reconcileAttempt?.state === "reconciled" ? reconcileAttempt.reconciledAt : undefined;
+  const staleAfterBasketReconciliation = basketReconciledAt != null &&
+    !(parseTimestampMs(zerodhaBasketDetailsData.portfolioSnapshot?.captured_at) > basketReconciledAt);
+  const openAttemptTag = reconcileAttempt?.state === "reconciled" ? undefined : reconcileAttempt?.tag;
+  const completeBasketAttempt = basketSafety.complete;
+  const readBasketReceipt = useCallback((tag: string) => apiService.zerodhaBasketReconciliation(tag), [apiService]);
+  const brokerReceipt = useKiteBasketReconciliation(
+    reconcileAttempt?.tag, zerodhaBasketOpen && !zerodhaBasketPlacing, readBasketReceipt,
+  );
+  const basketAttemptNotice = basketSafety.blockedReason && reconcileAttempt
+    ? !reconcileAttempt.tag
+      ? "This older attempt has no Kite reference. Review it in Kite before placing another basket."
+      : brokerReceipt
+        ? `${brokerReceipt.orders.length} terminal Kite orders verified. ${brokerReceipt.conflict
+          ? "Kite receipts conflict with the reviewed basket."
+          : `${brokerReceipt.unresolved} basket rows still need verification.`}`
+        : "Checking this basket against the Kite order book. Order placement is paused."
+    : basketSafety.blockedReason;
+  useEffect(() => {
+    const tag = openAttemptTag;
+    if (!tag || !brokerReceipt?.resolved || !isCurrentWorkflowOwner(runtimeOwner)) return;
+    let closed = false;
+    void (async () => {
+      // Clear selection before releasing the lock, so the old draft cannot be sent again.
+      setSelectedZerodhaBasketIds(new Set());
+      const filled = brokerReceipt.orders.some(order => order.filled_quantity > 0);
+      setZerodhaBasketSubmission(kiteBasketSubmission(brokerReceipt, zerodhaBasketOrders));
+      if (await completeBasketAttempt(tag, filled) && !closed && isCurrentWorkflowOwner(runtimeOwner) && filled) {
+        void apiService.zerodhaSyncPortfolio().catch(() => {});
+      }
+    })().catch(() => {});
+    return () => { closed = true; };
+  }, [openAttemptTag, brokerReceipt, completeBasketAttempt, apiService, runtimeOwner, zerodhaBasketOrders]);
+
   const [indmoneyBasketOpen, setIndmoneyBasketOpen] = useState(false);
   const [indmoneyBasketLoading, setIndmoneyBasketLoading] = useState(false);
   const [indmoneyBasketError, setIndmoneyBasketError] = useState<string | null>(null);
@@ -5817,8 +5876,9 @@ export function RebalanceWorkflowSections({
   }, []);
 
   const placeSelectedZerodhaBasketOrders = useCallback(async (previewDrafts?: ZerodhaBasketPreviewOrder[]) => {
-    if (basketSafety.blockedReason || zerodhaBasketPlacing || zerodhaBasketLtpRefreshing || zerodhaOrderSubmissionBlockedReason) {
-      setZerodhaBasketError(basketSafety.blockedReason ?? zerodhaOrderSubmissionBlockedReason ?? "Order placement or quote refresh is in progress.");
+    if (basketSafety.blockedReason) return;
+    if (staleAfterBasketReconciliation || zerodhaBasketPlacing || zerodhaBasketLtpRefreshing || zerodhaOrderSubmissionBlockedReason) {
+      setZerodhaBasketError(zerodhaOrderSubmissionBlockedReason ?? "Refresh the basket before placing new orders.");
       return;
     }
     const sourceDrafts = previewDrafts ?? zerodhaBasketOrders;
@@ -5867,11 +5927,11 @@ ${zerodhaExecutionMode === "direct_market"
         setZerodhaBasketError("Protected MARKET orders are available only during regular NSE/BSE trading hours. Switch back to the protected LIMIT basket after market close.");
         return;
       }
-      let attemptStarted = false;
+      let tag: string | undefined;
       try {
-        await basketSafety.begin();
-        attemptStarted = true;
+        tag = await basketSafety.begin(zerodhaBasketDetailsData.portfolioSnapshot?.captured_at);
         const response = await apiService.zerodhaPlaceProtectedMarketOrdersSequenced({
+          basket_attempt: tag,
           ...(scoreRevision?.finalId ? {buy_history_final_id: scoreRevision.finalId} : {}),
           orders: selectedOrders.map((order) => ({
             tradingsymbol: order.symbol.toUpperCase(),
@@ -5888,64 +5948,16 @@ ${zerodhaExecutionMode === "direct_market"
           wait_for_sell_completion: true,
           safety_buffer_amount: Math.max(50, selectedOrders.filter((order) => order.side === "BUY").reduce((sum, order) => sum + (order.amount ?? 0), 0) * 0.01),
         });
-        const responseIssue = basketResponseIssue(response, selectedOrders);
-        if (responseIssue) throw new Error(`Order response cannot be safely reconciled: ${responseIssue}`);
-        const allResults = [...response.sell_results, ...response.buy_results];
-        const failed = allResults.filter((result) => result.status === "failed");
-        const placedResultKeys = new Set(
-          allResults
-            .filter((result) => result.status === "placed")
-            .map((result) => `${result.exchange.toUpperCase()}:${result.tradingsymbol.toUpperCase()}:${result.transaction_type}`),
-        );
-        const placedOrders = selectedOrders.filter((order) =>
-          placedResultKeys.has(`${order.exchange.toUpperCase()}:${order.symbol.toUpperCase()}:${order.side}`),
-        );
-        setSelectedZerodhaBasketIds(current => new Set([...current].filter(id => !placedOrders.some(order => order.id === id))));
-        const failedMessages = [...failed.map((result) => `${result.tradingsymbol}: ${result.error || "unknown error"}`), ...response.skipped_buy_results.map((result) => `${result.tradingsymbol}: ${result.error || "buy skipped"}`), ...response.messages];
-        let portfolioRefreshedAt: string | null = null;
-
-        if (response.placed_count > 0) {
-          try {
-            const previousOverview = await retryWorkflowRead(
-              () => apiService.zerodhaPortfolioOverview(),
-              "Zerodha portfolio overview before sync",
-              () => !isCurrentWorkflowOwner(runtimeOwner),
-            );
-            await apiService.zerodhaSyncPortfolio();
-            const overview = await waitForZerodhaPortfolioSync(previousOverview.latest?.captured_at, () => !isCurrentWorkflowOwner(runtimeOwner), runtimeOwner);
-            portfolioRefreshedAt = overview.latest?.captured_at ?? null;
-            setZerodhaBasketDetailsData((current) => ({
-              ...current,
-              portfolioSnapshot: overview.latest,
-            }));
-          } catch (syncError) {
-            failedMessages.push(`Portfolio refresh after order placement did not complete: ${normalizeError(syncError)}`);
-          }
-        }
-
-        setZerodhaBasketSubmission({
-          executionMode: "direct_market",
-          redirected: response.placed_count,
-          basketCount: 0,
-          clipboardCopied: false,
-          orders: selectedOrders,
-          placedOrderIds: placedOrders.map((order) => order.id),
-          skippedOrderIds: selectedOrders.filter((order) => response.skipped_buy_results.some((result) => result.tradingsymbol.toUpperCase() === order.symbol.toUpperCase() && result.exchange.toUpperCase() === order.exchange.toUpperCase())).map((order) => order.id),
-          failedMessages,
-          messages: response.messages,
-          portfolioRefreshedAt,
-        });
-        if (failed.length) basketSafety.uncertain();
-        else basketSafety.complete();
-        if (failed.length || response.skipped_count) {
-          setZerodhaBasketError(`Placed ${response.placed_count} protected MARKET order${response.placed_count === 1 ? "" : "s"}; ${response.failed_count} failed; ${response.skipped_count} buy order${response.skipped_count === 1 ? "" : "s"} skipped/reduced: ${failedMessages.join("; ")}`);
-        }
+        if (basketResponseIssue(response, selectedOrders)) basketSafety.uncertain(tag);
       } catch (error) {
-        if (attemptStarted) {
-          if (error instanceof APIError && definitiveBasketRejection(error)) basketSafety.complete();
-          else basketSafety.uncertain();
+        if (tag && error instanceof APIError && definitiveBasketRejection(error)) {
+          await basketSafety.complete(tag);
+          setZerodhaBasketError(normalizeError(error));
+        } else if (tag) {
+          basketSafety.uncertain(tag);
+        } else {
+          setZerodhaBasketError(normalizeError(error));
         }
-        setZerodhaBasketError(`Could not place protected MARKET orders: ${normalizeError(error)}. Check the Kite order book before retrying: a failed response does not prove that no orders were placed.`);
       } finally {
         setZerodhaBasketPlacing(false);
       }
@@ -6033,7 +6045,7 @@ ${zerodhaExecutionMode === "direct_market"
     } finally {
       setZerodhaBasketPlacing(false);
     }
-  }, [runtimeOwner, apiService, basketSafety, zerodhaBasketPlacing, zerodhaBasketLtpRefreshing, zerodhaBasketDetailsData.portfolioSnapshot, zerodhaOrderSubmissionBlockedReason, selectedZerodhaBasketIds, zerodhaBasketOrders, zerodhaBasketSubmission?.phase, zerodhaExecutionMode, scoreRevision?.finalId]);
+  }, [runtimeOwner, apiService, basketSafety, zerodhaBasketPlacing, zerodhaBasketLtpRefreshing, zerodhaBasketDetailsData.portfolioSnapshot, zerodhaOrderSubmissionBlockedReason, selectedZerodhaBasketIds, zerodhaBasketOrders, zerodhaBasketSubmission?.phase, zerodhaExecutionMode, scoreRevision?.finalId, staleAfterBasketReconciliation]);
 
   const savedStageReadGeneration = useRef(0);
   const technicalReadScope = useRef<Partial<Record<WorkflowPortfolio, { sequence: number; resultGeneration: number }>>>({});
@@ -9435,8 +9447,10 @@ ${zerodhaExecutionMode === "direct_market"
         onWholeShareChoice={reviewZerodhaWholeShareChoice}
         onPlaceOrder={placeSelectedZerodhaBasketOrders}
         placing={zerodhaBasketPlacing}
-        showSubmissionNotice={Boolean(basketSafety.blockedReason || brokerOrderBlock || verificationIssue || verifiedBasketFormula || scoreRevision?.differences.length)}
-        orderSubmissionBlockedReason={basketSafety.blockedReason ?? zerodhaOrderSubmissionBlockedReason}
+        showSubmissionNotice={Boolean(basketAttemptNotice || brokerOrderBlock || verificationIssue || verifiedBasketFormula || scoreRevision?.differences.length)}
+        orderSubmissionBlockedReason={basketAttemptNotice ?? (staleAfterBasketReconciliation
+          ? "Kite orders were reconciled. Reopen the basket after the portfolio refresh to review new trades."
+          : zerodhaOrderSubmissionBlockedReason)}
         directMarketAvailable={zerodhaDirectMarketAvailable}
         executionMode={zerodhaExecutionMode}
         onExecutionModeChange={changeZerodhaExecutionMode}
@@ -9478,7 +9492,8 @@ ${zerodhaExecutionMode === "direct_market"
         openSavedBasket={scoreRevision?.formula && canonicalBasketInputs(scoreRevision.formula) !== canonicalBasketInputs(basketFormula)
           ? () => void openZerodhaBasketPreview({sequence: scoreRevision.sequence, formula: scoreRevision.formula!}) : undefined}
         scoreScanCompletedAt={zerodhaBasketScoreScanCompletedAt}
-        submission={zerodhaBasketSubmission}
+        submission={zerodhaBasketSubmission ?? (brokerReceipt?.resolved && zerodhaExecutionMode === "direct_market"
+          ? kiteBasketSubmission(brokerReceipt, zerodhaBasketOrders) : null)}
         detailsData={zerodhaBasketDetailsData}
         historicalRows={zerodhaBasketHistoricalRows}
         formulaConfig={basketFormula}
