@@ -87,7 +87,8 @@ async def test_live_merge_uses_current_holdings_and_accepts_parameter_request(au
             db.add(snapshot(OWNER.id, later, "CURRENT", 2))
         await db.commit()
         request = router.Publication(sequence=46, request_key="workflow-46", swing_job_ids=[],
-                                     captured_at=start, snapshot_id=original_id, workflow_screen_batch=True,
+                                     **({"captured_at": start, "snapshot_id": original_id} if india else {}),
+                                     workflow_screen_batch=True,
                                      use_screeners=True, include_run_parameters=True, strategy="og")
         first = await router.publish(portfolio, request, db, OWNER)
         assert first["manifest"]["snapshot_at"] == later.isoformat()
@@ -108,7 +109,8 @@ async def test_live_merge_uses_current_holdings_and_accepts_parameter_request(au
         assert current["manifest"]["snapshot_at"] == newest.isoformat()
         assert current["manifest"]["stocks"][0]["units"] == 3
         reviewed = router.Publication(sequence=46, request_key="reviewed", swing_job_ids=[],
-                                      snapshot_id=original_id, captured_at=start)
+                                      snapshot_id=original_id, captured_at=start,
+                                      workflow_screen_batch=not india, use_screeners=not india)
         if india:
             with pytest.raises(HTTPException, match="Portfolio snapshot changed"):
                 await router.publish(portfolio, reviewed, db, OWNER)
@@ -116,6 +118,7 @@ async def test_live_merge_uses_current_holdings_and_accepts_parameter_request(au
             historical = await router.publish(portfolio, reviewed, db, OWNER)
             assert historical["manifest"]["snapshot_at"] == start.isoformat()
             assert historical["manifest"]["stocks"][0]["units"] == 1
+            assert await router.publish(portfolio, reviewed, db, OWNER) == historical
 
 
 @pytest.mark.anyio

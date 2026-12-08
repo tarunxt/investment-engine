@@ -31,10 +31,9 @@ def finite(value):
     return value if type(value) in (float, int) and math.isfinite(value) and value >= 0 else None
 
 
-def uses_latest_snapshot(body):
-    # Existing workflow clients send their Stage 1 receipt along with the live
-    # screener batch. The merge resolves the holdings that are current now.
-    return body.captured_at is None or getattr(body, "workflow_screen_batch", False)
+def uses_latest_snapshot(body, portfolio):
+    # Older Kite clients send a mutable Stage 1 receipt with the live merge.
+    return body.captured_at is None or (portfolio == "india" and getattr(body, "workflow_screen_batch", False))
 
 
 async def latest_broker_snapshot(db, owner, market):
@@ -69,7 +68,7 @@ async def publication_snapshot(db, owner, workflow, body, *, latest):
 async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
-    latest = uses_latest_snapshot(body)
+    latest = uses_latest_snapshot(body, workflow.portfolio)
     snap = await publication_snapshot(db, owner, workflow, body, latest=latest)
     if not isinstance(snap.holdings, list) or len(snap.holdings) != snap.holdings_count or (not india and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings)))):
         raise HTTPException(422, "Incomplete holdings snapshot")

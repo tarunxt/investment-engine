@@ -8147,8 +8147,10 @@ ${zerodhaExecutionMode === "direct_market"
             if (generatedSwingRun && !selectedIds.length) {
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
             }
+            const snapshot = portfolio === "indmoneyUs" ? savedSnapshot : undefined;
             const publication = await retryWorkflowRead(
               () => api.publish({sequence, request_key:"workflow-"+sequence, strategy:"og",
+                ...(snapshot ? {snapshot_id:snapshot.id, captured_at:snapshot.captured_at} : {}),
                 workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id, include_run_parameters:true,
                 swing_job_ids:selectedIds}),
               "Merge contenders", () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),

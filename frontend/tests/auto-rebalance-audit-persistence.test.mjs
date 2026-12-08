@@ -849,6 +849,13 @@ test("each live merge delegates holdings selection while sync stays audited",asy
   assert.ok(h.publications.every(p=>p.workflow_screen_batch && p.snapshot_id===undefined && p.captured_at===undefined));
   assert.equal(h.durable.get("indmoney_us:42:sync").summary.portfolio_stock_count,holdingsSnapshot.holdings_count);
 });
+test("explicitly reviewed INDmoney holdings remain the source for that merge",async()=>{
+  const h=harness({snapshot:holdingsSnapshot,selection:["sync","swing","rebalance","technical","actionables"]});
+  await h.runWorkflow("indmoneyUs",undefined,holdingsSnapshot);
+  assert.equal(h.publications.length,1);
+  assert.equal(h.publications[0].snapshot_id,holdingsSnapshot.id);
+  assert.equal(h.publications[0].captured_at,holdingsSnapshot.captured_at);
+});
 for (const analysisOnly of [false, true]) {
   test(`actual workflow freezes analysis-only selection=${analysisOnly} in reservation`, async () => {
     const reservations = [];

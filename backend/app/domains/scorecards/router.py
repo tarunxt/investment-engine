@@ -480,8 +480,10 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         m=previous.manifest
         if m.get("strategy") and body.strategy and m["strategy"] != body.strategy:
             raise HTTPException(409, "Publication key already names a different strategy")
-        latest = uses_latest_snapshot(body)
-        saved_as_latest = m.get("snapshot_selection") == "latest" or bool(m.get("workflow_screen_batch"))
+        latest = uses_latest_snapshot(body, portfolio)
+        saved_as_latest = m.get("snapshot_selection") == "latest" or (
+            portfolio == "india" and bool(m.get("workflow_screen_batch"))
+        )
         snapshot_matches = latest == saved_as_latest and (
             latest or (body.snapshot_id in (None, m["snapshot_id"]) and
                        utc(datetime.fromisoformat(m["snapshot_at"])) == utc(body.captured_at))
