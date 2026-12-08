@@ -17,6 +17,18 @@ window.fail = scenario === "cached";
 window.kiteConnected = scenario === "kite-connected";
 window.kiteEvents = [];
 window.kitePopups = [];
+let kiteRevision = 0;
+window.saveKiteSnapshot = () => {
+  kiteRevision++;
+  india.captured_at = new Date(Math.max(Date.now(), Date.parse(india.captured_at) + 1)).toISOString();
+  india.kite_holdings.market_value += 20000;
+  return india.captured_at;
+};
+window.readKiteStatus = async () => {
+  window.reads.push("kite-status");
+  if (window.fail) throw new Error("Fixture source offline");
+  return { last_portfolio_sync_at: scenario === "empty" ? null : india.captured_at };
+};
 const openWindow = window.open.bind(window);
 window.open = (...args) => {
   if (args[0] !== "about:blank") return openWindow(...args);
@@ -30,7 +42,7 @@ window.queueKiteSync = async () => {
   await new Promise(resolve => setTimeout(resolve, 100));
   window.kiteEvents.push("sync");
   if (!window.kiteConnected) return false;
-  india.captured_at = new Date().toISOString();
+  window.saveKiteSnapshot();
   return true;
 };
 if (window.fail) localStorage.setItem("investment-engine:dashboard-overview-cache:v5:user:9001:zerodha", JSON.stringify({
@@ -47,6 +59,7 @@ window.readSource = async source => {
   return fx;
 };
 window.fetch = async input => {
+  if (input === "/backend-api/auth/websocket-ticket") return Response.json({ ticket: "dashboard-fixture" });
   if (!String(input).startsWith("/api/bullpen-ai/positions?")) throw new Error("Unexpected request");
   window.reads.push("bullpen");
   return Response.json({positionsSource:"redis-cache",fetchedAt:stamp,summary:{walletValue:120,cashBalance:20}});
@@ -62,6 +75,11 @@ window.readDashboard=async url=>{
   if(url.includes("/dashboard/performance/")){
     const market=url.split("/").pop();
     const domestic=market==="india";
+    window.reads.push(`performance-${market}`);
+    if (domestic && window.failKitePerformanceOnce) {
+      window.failKitePerformanceOnce = false;
+      throw new Error("Fixture performance offline");
+    }
     const stocks=Array.from({length: 10}, (_, i) => ({
       symbol: (domestic ? "IN" : "US") + i,
       name: (domestic ? "Indian" : "American") + " Company " + i,
@@ -70,6 +88,7 @@ window.readDashboard=async url=>{
     }));
     if (domestic) {
       stocks[9].exchange = "BSE";
+      if (kiteRevision) stocks[0].name = `Kite capture ${kiteRevision}`;
     } else {
       stocks[0].exchange = "";
       stocks[9].exchange = "NYSE";
@@ -77,7 +96,7 @@ window.readDashboard=async url=>{
     return {
       market,
       movers: scenario === "empty" ? null : {
-        captured_at: stamp, gainers: stocks.slice(0, 5), losers: stocks.slice(5).reverse(),
+        captured_at: domestic ? india.captured_at : stamp, gainers: stocks.slice(0, 5), losers: stocks.slice(5).reverse(),
         missing_changes: 0, partial_holdings: false,
       },
       benchmark_status: "ready",
@@ -87,8 +106,8 @@ window.readDashboard=async url=>{
           portfolio_captured_at: null, benchmarks: {nasdaq: 0.67},
         }] : []),
         {day: "2026-12-01", basis: domestic ? "close" : "intraday",
-          portfolio_pct: domestic ? 1.36 : -0.97, portfolio_day_pnl: domestic ? 58.10 : -42.34,
-          portfolio_captured_at: stamp,
+          portfolio_pct: domestic ? 1.36 + kiteRevision : -0.97, portfolio_day_pnl: domestic ? 58.10 + 100 * kiteRevision : -42.34,
+          portfolio_captured_at: domestic ? india.captured_at : stamp,
           benchmarks: domestic ? {nifty: 0.71, sensex: -0.51} : {nasdaq: -0.33}},
         {day: "2026-11-30", basis: "close", portfolio_pct: null, portfolio_captured_at: null,
           benchmarks: domestic ? {nifty: 1.72, sensex: 1.23} : {nasdaq: 0.68}},
@@ -97,7 +116,10 @@ window.readDashboard=async url=>{
   }
   if(url.includes("/distributions/")){
     const market=url.split("/").pop();
-    return {market,snapshot:1,complete:true,at:stamp,cash_at:stamp,cash:0,evidence_state:"ready",rows:[{listing:"TEST:X",symbol:"X",cost:10,value:20,facts:{industry:"Banks"}}]};
+    window.reads.push(`distributions-${market}`);
+    const at = market === "india" ? india.captured_at : stamp;
+    const value = market === "india" && kiteRevision ? kiteRevision * 100000 : 20;
+    return {market,snapshot:1,complete:true,at,cash_at:at,cash:0,evidence_state:"ready",rows:[{listing:"TEST:X",symbol:"X",cost:10,value,facts:{industry:"Banks"}}]};
   }
   return window.readSource("fx");
 };

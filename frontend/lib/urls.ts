@@ -472,6 +472,7 @@ export const URLs = {
     status: () => `${resolveApiBaseUrl()}/zerodha/status`,
     connection: () => `${resolveApiBaseUrl()}/zerodha/connection`,
     portfolio: () => `${resolveApiBaseUrl()}/zerodha/portfolio`,
+    portfolioUpdates: () => `${resolveWebSocketBaseUrl()}/ws/zerodha/portfolio`,
     portfolioSync: () => `${resolveApiBaseUrl()}/zerodha/portfolio/sync`,
     portfolioSnapshot: (snapshotDate: string) => `${resolveApiBaseUrl()}/zerodha/portfolio/${snapshotDate}`,
     orders: () => `${resolveApiBaseUrl()}/zerodha/orders`,

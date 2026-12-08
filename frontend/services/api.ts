@@ -1363,8 +1363,10 @@ class apiServiceClass implements IApiService {
     return this.get<KiteBrokerConnection>(URLs.zerodha.connection());
   }
 
-  zerodhaStatus(): Promise<ZerodhaStatusResponse> {
+  zerodhaStatus(signal?: AbortSignal): Promise<ZerodhaStatusResponse> {
     return this.get<ZerodhaStatusResponse>(URLs.zerodha.status(), {
+      cache: "no-store",
+      signal,
       validate: isZerodhaStatusResponse,
       timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
     });

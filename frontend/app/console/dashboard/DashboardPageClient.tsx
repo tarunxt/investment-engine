@@ -17,6 +17,7 @@ import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { formatUsd, formatTs } from "./_components/dashboardOverviewUtils";
 import { dataAge } from "./_components/TotalDataStatus";
+import { useKiteSnapshotUpdates } from "./_components/useKiteSnapshotUpdates";
 import {
   balanceTotal,
   bullpenBalance,
@@ -79,14 +80,19 @@ const explanations = {
     "Portfolio includes active and claimable positions. The wallet total includes cash once.",
 };
 
-function loadBalance(source: Source, forceFresh: boolean) {
+async function loadBalance(
+  source: Source,
+  forceFresh: boolean,
+): Promise<{ balance: Balance; capturedAt?: string }> {
   switch (source) {
-    case "zerodha":
-      return apiService.zerodhaPortfolioOverview().then(indiaBalance);
+    case "zerodha": {
+      const overview = await apiService.zerodhaPortfolioOverview();
+      return { balance: indiaBalance(overview), capturedAt: overview.latest?.captured_at };
+    }
     case "indmoney":
-      return apiService.indmoneyUsPortfolioOverview().then(usBalance);
+      return { balance: usBalance(await apiService.indmoneyUsPortfolioOverview()) };
     case "bullpen":
-      return fetchBullpenPositions(forceFresh).then(bullpenBalance);
+      return { balance: bullpenBalance(await fetchBullpenPositions(forceFresh)) };
   }
 }
 
@@ -136,6 +142,9 @@ function Board({
     return () => window.removeEventListener("popstate", sync);
   }, [setTab]);
   const tab = urlTab ?? savedTab;
+  const watchKite = tab === "overview" && sources.includes("zerodha");
+  const { snapshotAt: kiteSnapshotAt, observeSnapshot: observeKiteSnapshot } =
+    useKiteSnapshotUpdates(watchKite);
   const changeTab = (value: string) => {
     setUrlTab(value);
     setTab(value);
@@ -172,19 +181,27 @@ function Board({
   const [column, direction] = sortKey.split("-");
   const inFlight = useRef(new Set<Source | "fx">());
   const mounted = useRef(false);
+  const kiteBalanceCapturedAt = useRef(-Infinity);
   const needsFx = sources.some((source) => source !== "zerodha");
 
   const refreshRow = useCallback(
-    async (source: Source, forceFresh = false) => {
+    async (source: Source, forceFresh = false, requiredCapture?: string) => {
+      const minimumCapture = requiredCapture ? Date.parse(requiredCapture) : null;
+      if (minimumCapture !== null && kiteBalanceCapturedAt.current >= minimumCapture) return true;
       if (inFlight.current.has(source)) return;
       inFlight.current.add(source);
-      setRows((current) => ({
-        ...current,
-        [source]: { ...current[source]!, status: "loading" },
-      }));
+      if (!requiredCapture) {
+        setRows((current) => ({
+          ...current,
+          [source]: { ...current[source]!, status: "loading" },
+        }));
+      }
       try {
-        const incoming = await loadBalance(source, forceFresh);
+        const { balance: incoming, capturedAt } = await loadBalance(source, forceFresh);
         if (!mounted.current) return;
+        const captured = Date.parse(capturedAt ?? "");
+        if (minimumCapture !== null && !(captured >= minimumCapture)) return false;
+        if (Number.isFinite(captured)) kiteBalanceCapturedAt.current = captured;
         const hasValues = Object.values(incoming).some(Boolean);
         if (hasValues) saveBalance(userId, source, incoming);
         setRows((current) => ({
@@ -196,7 +213,7 @@ function Board({
         }));
         return true;
       } catch {
-        if (mounted.current)
+        if (mounted.current && !requiredCapture)
           setRows((current) => ({
             ...current,
             [source]: { ...current[source]!, status: "failed" },
@@ -257,6 +274,29 @@ function Board({
       mounted.current = false;
     };
   }, [refreshRow, refreshFx, initialFx]);
+
+  useEffect(() => {
+    if (!watchKite || !kiteSnapshotAt) return;
+    const requiredCapture = kiteSnapshotAt;
+    let stopped = false;
+    let timer: number | undefined;
+
+    async function refreshKiteBalance(attempt = 0) {
+      const refreshed = await refreshRow("zerodha", false, requiredCapture);
+      if (!stopped && !refreshed) {
+        timer = window.setTimeout(
+          () => void refreshKiteBalance(attempt + 1),
+          1_000 * 2 ** Math.min(attempt, 5),
+        );
+      }
+    }
+
+    void refreshKiteBalance();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [kiteSnapshotAt, refreshRow, watchKite]);
 
   const fxRate = validDashboardFxRate(fx);
   const stale =
@@ -375,6 +415,7 @@ function Board({
             {showNumbers ? <EyeOff /> : <Eye />}
           </Button>
           <RefreshBoard india={sources.includes("zerodha")} us={sources.includes("indmoney")}
+            onKiteSnapshotSaved={observeKiteSnapshot}
             disabled={busy || !sources.length} reload={async () => {
               const results = await Promise.all([...sources.map(source => refreshRow(source, true)), refreshFx()]);
               if (mounted.current) setDistributionRefresh(n => n + 1);
@@ -419,6 +460,7 @@ function Board({
               us={sources.includes("indmoney")}
               visible={showNumbers}
               refresh={distributionRefresh}
+              kiteSnapshotAt={kiteSnapshotAt}
             />
           )}
           {hasDistributions && (
@@ -430,6 +472,7 @@ function Board({
                 fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
                 visible={showNumbers}
                 refresh={distributionRefresh}
+                kiteSnapshotAt={kiteSnapshotAt}
                 cash={cash}
                 setCash={setCash}
               />

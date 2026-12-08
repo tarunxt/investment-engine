@@ -33,6 +33,52 @@ import s from "./distribution.module.css";
 
 const ActionAllocation = dynamic(() => import("./ActionAllocation"));
 
+function usePortfolioDistribution(market: Market, enabled: boolean, refresh: number, snapshotAt?: string | null) {
+  const [state, setState] = useState<{ data?: Snapshot; failed: boolean }>({ failed: false });
+  useEffect(() => {
+    if (!enabled) return;
+
+    const controller = new AbortController();
+    const minimumCapture = snapshotAt ? Date.parse(snapshotAt) : -Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function schedule(delay: number, attempt = 0) {
+      timer = setTimeout(() => void read(attempt), delay);
+    }
+    async function read(attempt = 0) {
+      try {
+        const data = await apiService.get<Snapshot>(URLs.dashboard.distributions(market), {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (snapshotAt && !(Date.parse(data.at ?? "") >= minimumCapture)) {
+          schedule(evidencePollInterval);
+          return;
+        }
+        setState({ data, failed: false });
+        if (data.snapshot) {
+          schedule(data.evidence_state === "pending" ? evidencePollInterval : evidenceRefreshInterval);
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const transient = !(error instanceof APIError) || error.status >= 500 || error.status === 429;
+        if (transient && attempt < 3) {
+          schedule(3_000 * 2 ** attempt, attempt + 1);
+          return;
+        }
+        setState(previous => ({ ...previous, failed: true }));
+        if (transient) schedule(evidenceRefreshInterval);
+      }
+    }
+    void read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [enabled, market, refresh, snapshotAt]);
+  return state;
+}
+
 type Props = {
   india: boolean;
   us: boolean;
@@ -40,6 +86,7 @@ type Props = {
   fxAt: string | null;
   visible: boolean;
   refresh: number;
+  kiteSnapshotAt: string | null;
   cash: boolean;
   setCash: (value: boolean) => void;
 };
@@ -50,11 +97,14 @@ export default function PortfolioDistributions({
   fxAt,
   visible,
   refresh,
+  kiteSnapshotAt,
   cash,
   setCash,
 }: Props) {
-  const [data, setData] = useState<Partial<Record<Market, Snapshot>>>({}),
-    [failed, setFailed] = useState<Market[]>([]);
+  const indiaDistribution = usePortfolioDistribution("india", india, refresh, kiteSnapshotAt);
+  const usDistribution = usePortfolioDistribution("us", us, refresh);
+  const data = { india: indiaDistribution.data, us: usDistribution.data };
+  const failed = { india: indiaDistribution.failed, us: usDistribution.failed };
   const [allocations, setAllocations] = useState<Partial<Record<Market, AllocationResult>>>({});
   const acceptAllocation = useCallback((result: AllocationResult) => {
     setAllocations(old => ({...old, [result.market]: result}));
@@ -83,49 +133,13 @@ export default function PortfolioDistributions({
     ...(india ? ["india" as const] : []),
     ...(us ? ["us" as const] : []),
   ];
-  useEffect(() => {
-    let stopped = false;
-    const timers = new Map<Market, ReturnType<typeof setTimeout>>();
-    function schedule(m: Market, delay: number, attempt = 0) {
-      timers.set(m, setTimeout(() => void read(m, attempt), delay));
-    }
-    async function read(m: Market, attempt = 0) {
-      try {
-        const d = await apiService.get<Snapshot>(
-          URLs.dashboard.distributions(m),
-          { cache: "no-store" },
-        );
-        if (stopped) return;
-        setData((prev) => ({ ...prev, [m]: d }));
-        setFailed((prev) => prev.filter((k) => k !== m));
-        if (d.snapshot)
-          schedule(m, d.evidence_state === "pending" ? evidencePollInterval : evidenceRefreshInterval);
-      } catch (err) {
-        if (stopped) return;
-        const transient =
-          !(err instanceof APIError) || err.status >= 500 || err.status === 429;
-        if (transient && attempt < 3) {
-          schedule(m, 3000 * 2 ** attempt, attempt + 1);
-          return;
-        }
-        setFailed((prev) => (prev.includes(m) ? prev : [...prev, m]));
-        if (transient) schedule(m, evidenceRefreshInterval);
-      }
-    }
-    if (india) void read("india");
-    if (us) void read("us");
-    return () => {
-      stopped = true;
-      timers.forEach(clearTimeout);
-    };
-  }, [india, us, refresh]);
   const scopes: Scope[] = ["combined", ...markets];
   const perMarket = {
     india: pieces(data.india, basis, cash, fx),
     us: pieces(data.us, basis, cash, fx),
   };
   const error = (m: Market) =>
-    failed.includes(m)
+    failed[m]
       ? "Snapshot unavailable. Use Refresh board to retry."
       : !data[m]
         ? "Loading saved snapshot…"
@@ -163,7 +177,7 @@ export default function PortfolioDistributions({
   });
   const basketIssues = (scope: Scope) => scopeMarkets(scope).flatMap(m => {
     const allocation = allocations[m];
-    const issue = failed.includes(m) ? error(m)
+    const issue = failed[m] ? error(m)
       : data[m] && !data[m]?.at ? "Broker snapshot unavailable."
       : allocation?.error || (!allocation || allocation.snapshotAt !== data[m]?.at || allocation.loading
         ? "Loading OG Strategy order basket…" : null);

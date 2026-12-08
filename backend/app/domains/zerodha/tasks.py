@@ -14,6 +14,7 @@ from app.domains.zerodha.repository import (
     SyncZerodhaPortfolioSnapshotRepository,
 )
 from app.domains.zerodha.service import KiteError, ZerodhaService, service_for_user
+from app.domains.zerodha.snapshot_updates import publish_saved_snapshot
 from app.infrastructure.database.sync_session import SyncSessionLocal
 from app.infrastructure.messaging.celery_app import celery
 
@@ -130,6 +131,8 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                 },
             )
             db.commit()
+            if not superseded:
+                publish_saved_snapshot(user_id, saved_at)
             if source in {"login", "manual", "scheduled"}:
                 # An unavailable day tradebook must not invalidate a fresh holdings snapshot.
                 try:

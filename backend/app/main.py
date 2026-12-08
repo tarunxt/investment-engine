@@ -63,6 +63,7 @@ from app.domains.runs.ws_router import router as runs_ws_router
 from app.domains.trading_bots.router import router as trading_bots_router
 from app.domains.zerodha.router import router as zerodha_router
 from app.domains.zerodha.events_router import router as zerodha_events_router
+from app.domains.zerodha.snapshot_updates import router as zerodha_snapshot_updates_router
 from app.domains.zerodha.threats_router import router as zerodha_threats_router
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
 from app.infrastructure.database.errors import database_is_unavailable
@@ -420,6 +421,7 @@ app.include_router(runs_ws_router)
 app.include_router(trading_bots_router)
 app.include_router(zerodha_events_router)
 app.include_router(zerodha_router)
+app.include_router(zerodha_snapshot_updates_router)
 app.include_router(zerodha_threats_router)
 
 
