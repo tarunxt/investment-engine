@@ -255,6 +255,9 @@ def recovery_http_allowed(method, path):
         # Recalculate a preview from the owner's saved scorecards without persisting it.
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/finals/[1-9][0-9]*/profile-preview", path):
             return True
+        if re.fullmatch(r"/runs/scorecards/india/screeners/query/(?:csv|trend-pullback|tight-base|base-reclaim)", path):
+            # Save the authenticated owner's query for a later analysis run.
+            return True
         if re.fullmatch(r"/runs/scorecards/india/screeners/(?:workflow/[1-9][0-9]*|bfs/(?:custom-[a-f0-9]{32}|bottom-upstox)/run)", path):
             # Queue the authenticated workflow’s assigned market-data scans alongside Swing.
             return True
