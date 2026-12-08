@@ -7,12 +7,14 @@ import { Check, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerHref, bulkScreenerId, csvScreenerId, nativeScreen, screenerApi, screenerHref, screenerOnBoard, strategies, upstoxScreenerId, upstoxScreenerRoute, usBottomFishingPath, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerHref, bulkScreenerId, csvScreenerId, isPlaybookScan, nativeScreen, screenerApi, screenerHref, screenerOnBoard, strategies, upstoxScreenerId, upstoxScreenerRoute, usBottomFishingPath, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { UsBottomFishingStage } from "./UsBottomFishingStage";
 import { ScreenerResults } from "./ScreenerResults";
 import { BulkScreenerStage } from "./BulkScreenerStage";
 import { CsvScreenerStage } from "./CsvScreenerStage";
+import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
+import { PlaybookScanResults } from "./PlaybookScanResults";
 
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50";
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
@@ -34,6 +36,7 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
+  const [queryOpen, setQueryOpen] = useState(false);
   const card = library?.screeners.find(item => item.id === screen);
   const boardName = market === "us" ? strategy === "bfs" ? "US Bottom Fishing" : "IndMoney US" : strategies[strategy];
   const back = market === "us" ? "/console/indmoney-us#" + (strategy === "bfs" ? "us-bottom-fishing" : "us-screeners")
@@ -102,7 +105,8 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-900">{notice}</p>}
     {!library && !error && <p role="status">Loading your screeners…</p>}
     {library && screen === "explore" && <div className="grid gap-4 sm:grid-cols-2">{library.screeners.filter(item =>
-      market === "india" || strategy === "og" || ["bottom", csvScreenerId, bulkScreenerId].includes(item.id)).map(item => {
+      market === "india" ? strategy === "og" || !isPlaybookScan(item.id)
+        : strategy === "og" || ["bottom", csvScreenerId, bulkScreenerId].includes(item.id)).map(item => {
       const onBoard = screenerOnBoard(library, market, strategy, item.id);
       const usBulk = market === "us" && item.id === bulkScreenerId;
       const href = market === "us" && strategy === "bfs" && item.id === "bottom"
@@ -126,7 +130,12 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
       {card.query && !card.id.startsWith("custom-") && <div><h2 className="font-semibold">Screening query</h2>
         <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm">{card.query}</pre>
         {card.latest_results && <p className="mt-2 text-sm">Requires the latest completed quarter’s results.</p>}</div>}
-      <div className="flex flex-wrap items-center gap-4">{assign(card)}
+      {isPlaybookScan(card.id) && <>
+        <button type="button" className={button} onClick={() => setQueryOpen(true)}>Query</button>
+        <ScreenerQueryEditor scan={card.id} client={client} open={queryOpen} onOpenChange={setQueryOpen}/>
+        <PlaybookScanResults key={card.id + "/" + record} client={client} scan={card.id} record={record}/>
+      </>}
+      <div className="flex flex-wrap items-center gap-4">{(!isPlaybookScan(card.id) || strategy === "og") && assign(card)}
         {nativeScreen(card.id, market) && <Link href={nativeScreen(card.id, market)!} className={button}>Open {card.name}</Link>}
       </div>
       {card.query && <ScreenerResults key={card.id} id={card.id} client={client} market={market} strategy={strategy}

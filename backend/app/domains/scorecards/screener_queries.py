@@ -1,0 +1,92 @@
+"""Account-owned Screener.in queries shared by the scheduler and Stage 2."""
+
+from typing import Literal
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.domains.auth.dependencies import get_current_user
+from app.domains.bottom_fishing import store
+from app.infrastructure.database.session import get_async_db
+from .csv_import_format import CSV_NAME, CSV_SCREENER
+
+ScanId = Literal["csv", "trend-pullback", "tight-base", "base-reclaim"]
+PLAYBOOKS = {
+    "trend-pullback": ("Trend & Pullback Scan", "Established trends and controlled pullbacks."),
+    "tight-base": ("Tight Base Scan", "Tight price action on contracting volume."),
+    "base-reclaim": ("Base & Reclaim Scan", "Recovering shares after an extended decline."),
+}
+NAMES = {CSV_SCREENER: CSV_NAME, **{key: card[0] for key, card in PLAYBOOKS.items()}}
+DEFAULTS = {
+    CSV_SCREENER: """Market Capitalization > 300 AND
+Return on capital employed > 10 AND
+Debt to equity < 1 AND
+Sales growth 3Years > 0 AND
+Profit growth 3Years > 0 AND
+Cash from operations last year > 0 AND
+Current price <= Low price + 0.15 * (High price - Low price) AND
+Current price <= 1.10 * Low price AND
+Return over 1day > -1 AND
+MACD > MACD Previous Day""",
+    "trend-pullback": """Market Capitalization > 300 AND
+Volume 1month average > 50000 AND
+DMA 50 > DMA 200 AND
+Current price >= 0.98 * DMA 50 AND
+Current price <= 1.12 * DMA 50 AND
+Return over 1month > 0 AND
+Return over 1week < 5 AND
+RSI >= 48 AND RSI <= 65 AND
+MACD > MACD Previous Day""",
+    "tight-base": """Market Capitalization > 300 AND
+Volume 1month average > 50000 AND
+Current price >= DMA 50 AND
+DMA 50 >= DMA 200 AND
+Return over 1week >= -3 AND Return over 1week <= 3 AND
+Return over 1month >= -5 AND Return over 1month <= 8 AND
+Volume 1week average < Volume 1month average AND
+RSI >= 48 AND RSI <= 65""",
+    "base-reclaim": """Market Capitalization > 300 AND
+Volume 1month average > 50000 AND
+Current price < 0.85 * High price AND
+Current price > Low price AND
+Current price <= 1.35 * Low price AND
+Current price >= 0.95 * DMA 50 AND
+Return over 1week > 0 AND
+RSI >= 43 AND RSI <= 62 AND
+MACD > MACD Previous Day""",
+}
+
+
+class QueryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    version: int = Field(ge=0)
+    query: str = Field(min_length=1, max_length=4000)
+
+
+def action(scan):
+    return f"screeners.screener-in.query.{scan}"
+
+
+async def configuration(db, owner, scan):
+    version, data = await store.latest(db, owner, action(scan), {"query": DEFAULTS[scan]})
+    return {"version": version, "query": data["query"], "name": NAMES[scan]}
+
+
+def register(router):
+    @router.get("/query/{scan}")
+    async def read(scan: ScanId, db=Depends(get_async_db), user=Depends(get_current_user)):
+        return await configuration(db, user.id, scan)
+
+    @router.post("/query/{scan}")
+    async def save(scan: ScanId, body: QueryUpdate, db=Depends(get_async_db), user=Depends(get_current_user)):
+        await store.lock(db, user.id)
+        current = await configuration(db, user.id, scan)
+        if current["version"] != body.version:
+            raise HTTPException(409, "The query changed. Reload it before saving.")
+        if current["query"] == body.query:
+            return current
+        entry = store.append(db, user.id, action(scan), {"query": body.query})
+        await db.flush()
+        updated = {**current, "query": body.query, "version": entry.id}
+        await db.commit()
+        return updated

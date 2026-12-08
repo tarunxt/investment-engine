@@ -37,6 +37,7 @@ export function WorkflowTileHeader({ tileId, title, status, openStage, actions =
     ...stageSections[navigation.kind].map(section => ({
       label: stageSectionLabels[section], href: stageSectionHref(navigation, section),
     })),
+    ...actions,
     { label: "Run This Stage", href: stageRunHref(navigation) },
   ] : stageMenuActions(actions, openStage);
   if (destination) {

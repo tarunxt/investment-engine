@@ -1,0 +1,50 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { RuleTileMetrics } from "@/components/shared/RuleTileMetrics";
+import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
+import type { TileRemoval } from "@/components/shared/WorkflowTileMenu";
+import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
+import { playbookScans, screenerHref, type PlaybookScan, type WorkflowScreens } from "@/lib/screenerLibrary";
+import { csvDate, portfolioCsvApi, portfolioCsvChanged, portfolioCsvHref, scanCsvPath, type CsvClient, type PortfolioCsvUpload } from "./csvScreener";
+import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
+
+export function PlaybookScanTile({ scan, client, workflow, info, remove }: {
+  scan: PlaybookScan; client: CsvClient; workflow?: WorkflowScreens[string]; info: StageInfo | null; remove: TileRemoval;
+}) {
+  const [queryOpen, setQueryOpen] = useState(false);
+  const [latest, setLatest] = useState<PortfolioCsvUpload>();
+  useEffect(() => {
+    if (workflow) return;
+    let active = true;
+    const read = () => void client.get<PortfolioCsvUpload[]>(scanCsvPath(portfolioCsvApi("india"), scan))
+      .then(items => { if (active) setLatest(items[0]); })
+      .catch(() => { if (active) setLatest(undefined); });
+    read();
+    window.addEventListener(portfolioCsvChanged, read);
+    return () => { active = false; window.removeEventListener(portfolioCsvChanged, read); };
+  }, [client, scan, workflow]);
+  const status = info ?? { state: "idle" };
+  const waiting = workflow?.waiting_for_fresh_scan;
+  const at = workflow ? workflow.last_run_at : latest?.uploaded_at;
+  const captured = workflow ? workflow.market_as_of : latest?.data_as_of;
+  const href = screenerHref("og", scan) + (workflow?.portfolio_upload_id ? "&record=" + workflow.portfolio_upload_id : "");
+  return <WorkflowDetailTile
+    className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}
+    tileId={"screen/" + scan} title={playbookScans[scan]} status={info && <StageStatusIcon info={status}/>}
+    openStage={{ href }} actions={[{ label: "Query", onSelect: () => setQueryOpen(true) }]} remove={remove}
+    summary={waiting ? <p role="status" className="mt-2 text-xs text-slate-600">Waiting for a fresh Screener.in snapshot…</p> : <>
+      <RuleTileMetrics kind="screener" at={at} llms="GPT Scheduler" stocks={workflow ? workflow.count : latest?.valid}
+        parameters={workflow?.parameters ?? latest?.parameters} seconds={workflow?.duration_seconds ?? latest?.duration_seconds}/>
+      {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
+        <span>Data as of</span><time dateTime={captured}>{csvDate(captured, "Asia/Kolkata")}</time>
+      </p>}
+    </>}
+    details={<>
+      {status.error && <p role="alert" className="text-xs text-rose-800">{status.error}</p>}
+      <Link href={portfolioCsvHref("india")} className="text-xs font-medium text-indigo-700 hover:underline">GPT inject Screener output 2</Link>
+    </>}>
+    <ScreenerQueryEditor scan={scan} client={client} open={queryOpen} onOpenChange={setQueryOpen}/>
+  </WorkflowDetailTile>;
+}

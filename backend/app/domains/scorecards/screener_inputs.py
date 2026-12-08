@@ -21,6 +21,7 @@ from .csv_scorecard import CARD as CSV_CARD
 from .screener_library import BUILTINS, BULK_SCREENER, CSV_SCREENER, CustomId, ScreenerId, Strategy, read_library, router
 from .screener_runs import FINISHED, WORKFLOW_ACTIONS, bulk_candidates_ready
 from .universe import utc
+from .screener_queries import PLAYBOOKS
 
 Card = Literal["bottom", "technical", "rebalance", "threats", "pairwise"] | CustomId
 Id = Annotated[int, Field(gt=0)]
@@ -244,6 +245,19 @@ async def selections(db, owner, strategy, cards, *, live_bottom=False, workflow_
     choices = {card:{} for card in cards}
     outputs = {}
     for source in assigned:
+        if source in PLAYBOOKS:
+            from .csv_imports import output, state
+
+            if workflow_outputs is not None:
+                scan_id = workflow_outputs[source]
+            else:
+                _, saved_scan = await state(db, owner, "india", source)
+                scan_id = (saved_scan["output"] or {}).get("id")
+            if scan_id:
+                for card in cards:
+                    choices[card][source] = [scan_id]
+                outputs[source] = {scan_id: await output(db, owner, "india", source, scan_id)}
+            continue
         if source == CSV_SCREENER:
             if csv_allowed:
                 from .csv_imports import current, output

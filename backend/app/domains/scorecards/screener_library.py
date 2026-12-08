@@ -11,9 +11,11 @@ from app.domains.bottom_fishing.upstox_runs import owner_access as upstox_owner_
 from app.domains.bottom_fishing.query import FIELDS, compile_query
 from app.infrastructure.database.session import get_async_db
 from .csv_import_format import CSV_NAME, CSV_SCREENER
+from . import screener_queries
 
 router = APIRouter(prefix="/runs/scorecards/india/screeners", tags=["equity-screeners"])
 us_router = APIRouter(prefix="/runs/scorecards/indmoney_us/screeners", tags=["equity-screeners"])
+screener_queries.register(router)
 ACTION = "india.screener_library.v1"
 US_ACTION = "indmoney_us.screener_library.v1"
 BULK_SCREENER = "bottom-bulk"
@@ -27,12 +29,13 @@ BUILTINS = [
     dict(id=UPSTOX_SCREENER, name="Bottom Fishing (Upstox)",
          summary="Run your saved Bottom Fishing query on demand using Upstox data."),
     dict(**CSV_CARD, summary="Import NSE and BSE candidates and their parameters from Screener.in, Chartink or another CSV export."),
+    *(dict(id=key, name=name, summary=summary) for key, (name, summary) in screener_queries.PLAYBOOKS.items()),
 ]
 Strategy = Literal["og", "bfs"]
 STRATEGIES = ("og", "bfs")
 CustomId = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
 RunnableScreener = Literal["bottom-upstox"] | CustomId
-ScreenerId = Literal["swing", "bottom", "bottom-bulk", "csv"] | RunnableScreener
+ScreenerId = Literal["swing", "bottom", "bottom-bulk"] | screener_queries.ScanId | RunnableScreener
 
 
 class Definition(BaseModel):
@@ -190,6 +193,8 @@ async def add(body: AddScreener, db=Depends(get_async_db), user=Depends(get_curr
         key = body.existing
         if not any(card["id"] == key for card in cards):
             raise HTTPException(404, "This screener is unavailable.")
+    if body.strategy != "og" and key in screener_queries.PLAYBOOKS:
+        raise HTTPException(422, "Add this Screener.in scan to the India OG Strategy.")
     assigned = data["assigned"][body.strategy]
     if key in assigned:
         return present(version, data, user)

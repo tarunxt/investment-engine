@@ -909,3 +909,97 @@ async def test_next_run_selections_are_private_and_independent_by_market(audit_d
         assert await router.read_workflow_selection("india", db, OWNER) == {"excluded": ["card/csv-scorecard", "swing"]}
         assert await router.read_workflow_selection("indmoney_us", db, OWNER) == {"excluded": ["rebalance"]}
         assert await router.read_workflow_selection("india", db, OTHER) == {"excluded": []}
+
+
+@pytest.mark.anyio
+async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, monkeypatch):
+    import csv
+    import io
+    from datetime import timezone
+
+    import httpx
+    from fastapi import FastAPI, Response
+
+    from app.domains.auth.dependencies import get_current_user
+    from app.domains.scorecards import gpt_csv_output, router, screener_manifest, screener_parameters, workflow_screeners
+    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX, INPUTS
+    from app.domains.zerodha.audit import ZerodhaAuditLog
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+    from app.infrastructure.database.session import get_async_db
+
+    app = FastAPI()
+    app.include_router(library.router)
+
+    async def db_session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = db_session
+    app.dependency_overrides[get_current_user] = lambda: OWNER
+    monkeypatch.setattr(gpt_csv_output, "directory_for", AsyncMock(return_value=(csv_directory("india"), [])))
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(ZerodhaPortfolioSnapshot.__table__.create)
+        await conn.run_sync(ZerodhaAuditLog.__table__.create)
+
+    selected = ["csv", "trend-pullback", "tight-base", "base-reclaim"]
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    path = "/runs/scorecards/india/screeners/query/trend-pullback"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        initial = (await client.get(path)).json()
+        assert initial["name"] == "Trend & Pullback Scan" and initial["version"] == 0
+        assert (await client.post(path, json={"query": "Current price > 60", "version": 0})).status_code == 200
+        assert (await client.post(path, json={"query": "Current price > 80", "version": 0})).status_code == 409
+        version = (await client.get(path)).json()["version"]
+        async with audit_db.sessions() as db:
+            catalog = await library.library(db, OWNER)
+            assert set(selected) <= {card["id"] for card in catalog["screeners"]}
+            for scan in selected[1:]:
+                catalog = await library.add(library.AddScreener(strategy="og", version=catalog["version"], existing=scan), db, OWNER)
+            stamp = datetime.now(timezone.utc)
+            snap = ZerodhaPortfolioSnapshot(user_id=OWNER.id, captured_at=stamp, snapshot_date=stamp.date(),
+                                            holdings_count=0, holdings=[])
+            db.add(snap)
+            await db.commit()
+            selection = workflow_screeners.ScreenSelection(screen_ids=selected)
+            waits = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
+            assert set(waits) == set(selected)
+            assert all(row["waiting_for_fresh_scan"] for row in waits.values())
+            assert await workflow_screeners.read_runs(42, db, OWNER) == waits
+
+        assert (await client.post(path, json={"query": "Current price > 80", "version": version})).status_code == 200
+        async with audit_db.sessions() as db:
+            waiting = {row["scan"]: row for row in await gpt_csv_output.fresh_scan_requests("india", Response(), db, OWNER)}
+            assert waiting["trend-pullback"]["query"] == "Current price > 60"
+            assert await gpt_csv_output.fresh_scan_requests("india", Response(), db, OTHER) == []
+            for scan, symbols in zip(selected, [("HAL",), ("HAL", "RELIANCE"), ("RELIANCE",), ()], strict=True):
+                captured = datetime.now(timezone.utc)
+                data = io.StringIO(newline="")
+                csv.writer(data).writerows([CSV_HEADERS, *[[code, code, "", captured.isoformat(),
+                        *(["10"] * len(INPUTS))] for code in symbols]])
+                payload = gpt_csv_output.PublishedCsv(
+                    filename=f"{EDITION_PREFIX}{captured:%Y-%m-%d-%H%M%S}.csv",
+                    content=base64.b64encode(data.getvalue().encode()).decode(),
+                    request_id=waiting[scan]["request_id"], empty_as_of=None if symbols else captured.isoformat(),
+                )
+                if scan == "trend-pullback":
+                    with pytest.raises(HTTPException, match="unavailable"):
+                        await gpt_csv_output.publish("india", payload, Response(), db, OWNER, scan="tight-base")
+                    await db.rollback()
+                saved = await gpt_csv_output.publish("india", payload, Response(), db, OWNER, scan=scan)
+                assert saved["query"] == waiting[scan]["query"] and saved["records"] == len(symbols)
+                dataset = await gpt_csv_output.dataset(saved["id"], "india", Response(), db, OWNER, scan=scan)
+                assert dataset["columns"] == list(CSV_HEADERS) and len(dataset["rows"]) == len(symbols)
+
+            assert await gpt_csv_output.fresh_scan_requests("india", Response(), db, OWNER) == []
+            outputs = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
+            assert {scan: row["count"] for scan, row in outputs.items()} == dict(zip(selected, [1, 2, 1, 0]))
+            assert await workflow_screeners.start_runs(42, req, db, OWNER, selection) == outputs
+            workflow = await router.workflow(db, OWNER.id, "india", 42)
+            body = router.Publication(sequence=42, request_key="scan-publication", captured_at=stamp, snapshot_id=snap.id,
+                                      swing_job_ids=[], use_screeners=True, strategy="og", workflow_screen_batch=True,
+                                      include_run_parameters=True)
+            manifest = await screener_manifest.publish_with_screeners(db, OWNER.id, workflow, body)
+            sources = screener_parameters.selected_sources(manifest)
+            assert set(sources) == set(selected)
+            rows = {stock["listing"]: set(tabs) for stock, tabs in screener_parameters.roster(manifest, sources)}
+            assert rows == {"NSE:HAL": {"csv", "trend-pullback"}, "NSE:RELIANCE": {"trend-pullback", "tight-base"}}

@@ -10,6 +10,8 @@ import { csvScreenerId, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { csvApi, csvDate, csvHref, encodeCsv, portfolioCsvChanged, portfolioCsvHref, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
 
 export const csvButton = "inline-flex items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50";
+import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
+
 const eventName = "csv-screener-changed";
 
 export function useCsvScreener(client: CsvClient, scope: CsvScope) {
@@ -127,6 +129,7 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
   scope: CsvScope; client: CsvClient; workflow?: WorkflowScreens[string]; info: StageInfo | null; remove: TileRemoval;
 }) {
   const model = useCsvScreener(client, scope);
+  const [queryOpen, setQueryOpen] = useState(false);
   const empty = model.value && !model.value.active && !model.value.portfolio_csv;
   const status: StageInfo = !workflow && empty && info?.state === "queued"
     ? { state: "idle", runStatus: "skipped" } : info ?? { state: "idle" };
@@ -147,6 +150,7 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
     tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
     title="CSV Screener" status={info && <StageStatusIcon info={status}/>}
     navigation={{kind:"rule-screener",href:csvHref(scope,undefined,waiting ? undefined : workflow?.id),parameter:"view"}} remove={remove}
+    actions={scope.market === "india" ? [{ label: "Query", onSelect: () => setQueryOpen(true) }] : []}
     summary={waiting ? <p role="status" className="mt-2 text-xs text-slate-600">Waiting for a fresh Screener.in snapshot…</p>
       : <>
         <RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
@@ -159,5 +163,7 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
     details={<>
       {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}
       <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={waiting ? undefined : workflow?.id}/>
-    </>}/>;
+    </>}>
+    {scope.market === "india" && <ScreenerQueryEditor scan={csvScreenerId} client={client} open={queryOpen} onOpenChange={setQueryOpen}/>}
+  </WorkflowDetailTile>;
 }

@@ -24,6 +24,16 @@ export const nativeScreeners = { og: "swing", bfs: "bottom" };
 export const bulkScreenerId = "bottom-bulk";
 export const bulkScreenerName = "Bottom Fishing Screener 2";
 export const csvScreenerId = "csv";
+export const playbookScans = {
+  "trend-pullback": "Trend & Pullback Scan",
+  "tight-base": "Tight Base Scan",
+  "base-reclaim": "Base & Reclaim Scan",
+} as const;
+export type PlaybookScan = keyof typeof playbookScans;
+export type ScreenerInScan = typeof csvScreenerId | PlaybookScan;
+export function isPlaybookScan(id: string): id is PlaybookScan {
+  return Object.hasOwn(playbookScans, id);
+}
 export const upstoxScreenerId = "bottom-upstox";
 export const upstoxScreenerName = "Bottom Fishing (Upstox)";
 export const upstoxScreenerRoute = "/console/zerodha/bottom-fishing/upstox";

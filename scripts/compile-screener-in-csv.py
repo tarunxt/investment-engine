@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the India Output 2 CSV from browser captures of the same saved Screener.in screen."""
+"""Build an India Output 2 CSV from browser captures of the same Screener.in query."""
 
 import argparse
 import csv
@@ -32,8 +32,9 @@ def compile_views(views):
         if view["query"] != views[0]["query"] or head[:2] != ["screen row", "name"] or len(set(head)) != len(head):
             raise ValueError("Use the same saved query and unique column headers in every view.")
         count = re.match(r"^(\d+) results? found", view["result"] or "")
-        if not count or int(count[1]) != len(view["rows"]) or not view["rows"]:
-            raise ValueError("Capture every page of a nonempty result set.")
+        zero = view["result"] in ("0 results found", "No results found", "No companies found")
+        if (not count and not zero) or (int(count[1]) if count else 0) != len(view["rows"]):
+            raise ValueError("Capture every result page or record the verified zero result.")
         current = set()
         for number, name, url, *cells in view["rows"]:
             parsed = urlsplit(url)

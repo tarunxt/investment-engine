@@ -1,11 +1,11 @@
 import { URLs } from "@/lib/urls";
-import { csvScreenerId, screenerHref, type Strategy } from "@/lib/screenerLibrary";
+import { csvScreenerId, screenerHref, type ScreenerInScan, type Strategy } from "@/lib/screenerLibrary";
 import type { apiService } from "@/services/api";
 
 export type CsvScope = { market: "india" | "us"; strategy: Strategy };
 export type CsvClient = Pick<typeof apiService, "get" | "post">;
 export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: string; source: string; records: number;
-  valid?: number; parameters?: number; data_as_of?: string; duration_seconds?: number };
+  request_id?: number; query?: string; valid?: number; parameters?: number; data_as_of?: string; duration_seconds?: number };
 export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "records"> & { portfolio_upload_id?: number };
 export type PortfolioCsvDataset = {
   columns: string[]; name_column: number | null; warnings: string[];
@@ -51,6 +51,10 @@ export function csvApi({ market, strategy }: CsvScope) {
 
 export function portfolioCsvApi(market: CsvScope["market"]) {
   return `${URLs.runs.list()}/scorecards/${market === "india" ? "india" : "indmoney_us"}/gpt-output-2`;
+}
+
+export function scanCsvPath(path: string, scan: ScreenerInScan) {
+  return scan === csvScreenerId ? path : `${path}?scan=${scan}`;
 }
 
 export function portfolioCsvHref(market: CsvScope["market"]) {
