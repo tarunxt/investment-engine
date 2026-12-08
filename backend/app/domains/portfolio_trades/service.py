@@ -1,14 +1,11 @@
 from collections import defaultdict
-from datetime import timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.domains.runs.workflow_final_history import workflow_final_history
-
 from .imports import VENUES
 from .models import PortfolioTrade
-from .provenance import buy_screener_evidence, linked_buy_contexts, purchase_cutoff, utc
+from .provenance import linked_buy_contexts, purchase_cutoff, purchase_fields, purchase_observations, utc
 from .schemas import HistoryFill, HoldingListing, Portfolio
 
 
@@ -57,40 +54,33 @@ def read_history(
         matches[listing] = [
             trade for trade in candidates.values() if _same_holding(trade, row, market, len(us_venues[row.symbol]) == 1)
         ]
-        for trade in matches[listing]:
-            if trade.side == "BUY":
+    linked, snapshots = linked_buy_contexts(db, user_id, list({
+        trade.trade_key: trade for fills in matches.values() for trade in fills
+    }.values()))
+    for listing, fills in matches.items():
+        row = requested[listing]
+        for trade in fills:
+            if trade.side == "BUY" and trade.trade_key not in snapshots:
                 cutoffs[purchase_cutoff(trade)].update(
                     (trade.symbol, row.symbol, *(alias.split(":", 1)[1] for alias in row.aliases)),
                 )
-    linked = linked_buy_contexts(db, user_id, list({trade.trade_key: trade for fills in matches.values() for trade in fills}.values()))
     scores = {}
     payload_cache, manifests = {}, {}
     for end, score_symbols in sorted(cutoffs.items()):
-        observations, truncated = workflow_final_history(
-            db, user_id, score_symbols, end - timedelta(days=5), end, portfolio=portfolio,
-            include_buy_context=True, payload_cache=payload_cache,
-        )
-        by_listing = defaultdict(list)
-        if not truncated:
-            for observation in observations:
-                by_listing[f'{observation["exchange"]}:{observation["symbol"]}'].append(observation)
-        scores[end] = by_listing
+        scores[end] = purchase_observations(db, user_id, portfolio, score_symbols, end, payload_cache)
     result = {}
     for listing, fills in matches.items():
         result[listing] = []
         for fill in sorted(fills, key=lambda trade: (
             trade.trade_date, trade.executed_at is not None, purchase_cutoff(trade), trade.trade_key,
         ), reverse=True):
-            observations = scores.get(purchase_cutoff(fill), {}) if fill.side == "BUY" else {}
             identities = (f"{fill.exchange}:{fill.symbol}", listing, *requested[listing].aliases)
-            history = next((observations[identity] for identity in identities if observations.get(identity)), [])
-            context = buy_screener_evidence(
-                db, linked.get(fill.trade_key), history[-1].get("buy_context") if history else None, manifests,
-            )
+            evidence = snapshots.get(fill.trade_key)
+            if evidence is None and fill.side == "BUY":
+                evidence = purchase_fields(db, identities, scores[purchase_cutoff(fill)], linked.get(fill.trade_key), manifests)
             result[listing].append(HistoryFill(
                 id=fill.trade_key, symbol=fill.symbol, exchange=fill.exchange, trade_date=fill.trade_date,
                 executed_at=utc(fill.executed_at) if fill.executed_at else None, side=fill.side, quantity=float(fill.quantity),
-                price=float(fill.price), purchase_score=sum(row["score"] for row in history) / len(history) if history else None,
-                purchase_score_count=len(history), **context,
+                price=float(fill.price), **(evidence or {}),
             ))
     return result

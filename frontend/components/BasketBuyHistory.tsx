@@ -84,33 +84,56 @@ function formatDate(date: string) {
 
 export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: BuyHistoryMetrics,
   transaction?: Transaction, aggregate = false) {
-  const fill = transaction?.fill;
-  const date = fill ? <time dateTime={fill.trade_date}
-    title={fill.executed_at ? new Intl.DateTimeFormat("en-GB", {
-      timeZone: currency === "INR" ? "Asia/Kolkata" : "America/New_York", timeStyle: "medium",
-    }).format(new Date(fill.executed_at)) : undefined}>{formatDate(fill.trade_date)}</time> : transaction ? "—" : null;
-  const score = fill?.purchase_score != null ? fill.purchase_score.toFixed(5) : transaction ? "—" : null;
-  const screeners = [...new Set(fill?.buy_screeners ?? [])];
-  const source = fill?.buy_screener_source === "linked_order" ? "Linked Cred-X order" : "Prior saved buy signal";
-  const day = fill?.buy_signal_at ? ` · ${formatDate(fill.buy_signal_at)}` : "";
-  const screenerTitle = fill && screeners.length
-    ? `${source} · Workflow #${fill.buy_signal_sequence}${day}`
-    : transaction ? "Purchase-time screener evidence is unavailable" : undefined;
-  const scoreTitle = fill
-    ? `${formatDate(fill.trade_date)} · ${fill.purchase_score_count} saved workflow final(s)${fill.executed_at ? "" : " · as of start of trade date"}`
-    : undefined;
+  const lots = transaction?.lots ?? [];
+  const fill = lots[0]?.fill;
+  const tradeTime = (stamp: string) => new Intl.DateTimeFormat("en-GB", {
+    timeZone: currency === "INR" ? "Asia/Kolkata" : "America/New_York", timeStyle: "medium",
+  }).format(new Date(stamp));
+  const dateTitle = lots.length > 1 ? `${lots.length} open fills`
+    : fill?.executed_at ? tradeTime(fill.executed_at) : undefined;
+  const date = fill ? <time dateTime={fill.trade_date} title={dateTitle}>{formatDate(fill.trade_date)}</time>
+    : transaction ? "—" : null;
+  const scored = lots.filter(({fill}) => fill.purchase_score !== null);
+  const scoredUnits = scored.reduce((sum, lot) => sum + lot.quantity, 0);
+  const score = scoredUnits > 0
+    ? (scored.reduce((sum, lot) => sum + lot.fill.purchase_score! * lot.quantity, 0) / scoredUnits).toFixed(5)
+    : transaction ? "—" : null;
+  const scoreNotes = scored.map(({fill}) => {
+    const cutoff = fill.purchase_score_at ? ` · saved at order time ${tradeTime(fill.purchase_score_at)}`
+      : fill.executed_at ? ` · as of ${tradeTime(fill.executed_at)}` : " · as of start of trade date";
+    return `${fill.purchase_score_count} saved workflow final(s)${cutoff}`;
+  });
+  const scoreTitle = [
+    ...(lots.length > 1 && scored.length ? ["Weighted by remaining units with saved scores"] : []),
+    ...(scored.length < lots.length ? ["Some purchase scores are unavailable"] : []),
+    ...new Set(scoreNotes),
+  ].join("\n") || undefined;
+  const screenerNotes = new Map<string, Set<string>>();
+  for (const {fill} of lots) {
+    const source = fill.buy_screener_source === "linked_order" ? "Linked Cred-X order"
+      : fill.buy_screener_source === "prior_screener" ? "Pre-buy screener" : "Prior saved buy signal";
+    const day = fill.buy_signal_at ? ` · ${formatDate(fill.buy_signal_at)}` : "";
+    for (const label of fill.buy_screeners ?? []) {
+      const notes = screenerNotes.get(label) ?? new Set<string>();
+      notes.add(`${source} · Workflow #${fill.buy_signal_sequence}${day}`);
+      screenerNotes.set(label, notes);
+    }
+  }
   const cells: Partial<Record<typeof columns[number], {value: ReactNode; title?: string; tone?: string}>> = metrics ? {
     "Buy Date": {value: date},
-    "Buy Screener": {value: screeners.length ? <>
-      {screeners.map(label => <div key={label}>{label}</div>)}
-      {fill?.buy_screener_source === "saved_buy_signal"
+    "Buy Screener": {value: screenerNotes.size ? <>
+      {[...screenerNotes.keys()].map(label => <div key={label}>{label}</div>)}
+      {lots.some(({fill}) => fill.buy_screener_source === "saved_buy_signal")
         && <div className="text-xs text-slate-500">Prior buy signal</div>}
+      {lots.some(({fill}) => fill.buy_screener_source === "prior_screener")
+        && <div className="text-xs text-slate-500">Pre-buy screener</div>}
     </> : transaction ? "—" : null,
-      title: screenerTitle},
+      title: screenerNotes.size ? [...new Set([...screenerNotes.values()].flatMap(notes => [...notes]))].join("\n")
+        : transaction ? "Purchase-time screener evidence is unavailable" : undefined},
     "Buy Qty": {value: new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
       {maximumFractionDigits: 12}).format(metrics.quantity), title: fill ? "Shares still held from this purchase" : undefined},
     "Buy Price": {value: metrics.price === null ? "—" : new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
-      {style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 6}).format(metrics.price)},
+      {style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2}).format(metrics.price)},
     "Buy Amount": {value: formatBasketDisplayCurrency(metrics.buyAmount, currency)},
     "Current Value": {value: formatBasketDisplayCurrency(metrics.currentValue, currency),
       title: transaction ? "Shares still held × latest available price" : undefined},
@@ -128,16 +151,19 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
 }
 
 export function buyHistoryTransactionRows(history: History | null, currency: Currency, screeners: string[]) {
-  return history?.transactions.map(transaction => <tr key={transaction.fill?.id ?? "unattributed"} data-basket-detail="true" className="bg-slate-50/70">
-    <td data-column-label="Stock" className={`${cellClass} pl-7 text-xs text-slate-700`}>
-      {transaction.fill ? "Buy" : "Buy details unavailable"}
-      {transaction.fill && transaction.fill.exchange !== "US" && <span className="ml-1 text-slate-500">{transaction.fill.exchange}</span>}
-    </td>
-    {buyHistoryCells(true, currency, transaction.metrics, transaction)}
-    <td data-column-label="Screener" className={cellClass} title="Screeners in this basket">
-      {screeners.length ? screeners.map(label => <div key={label}>{label}</div>) : "—"}
-    </td>
-  </tr>);
+  return history?.transactions.map(transaction => {
+    const venues = [...new Set(transaction.lots.map(({fill}) => fill.exchange).filter(exchange => exchange !== "US"))].sort();
+    return <tr key={transaction.lots[0]?.fill.trade_date ?? "unattributed"} data-basket-detail="true" className="bg-slate-50/70">
+      <td data-column-label="Stock" className={`${cellClass} pl-7 text-xs text-slate-700`}>
+        {transaction.lots.length ? "Buy" : "Buy details unavailable"}
+        {venues.length > 0 && <span className="ml-1 text-slate-500">{venues.join(" / ")}</span>}
+      </td>
+      {buyHistoryCells(true, currency, transaction.metrics, transaction)}
+      <td data-column-label="Screener" className={cellClass} title="Screeners in this basket">
+        {screeners.length ? screeners.map(label => <div key={label}>{label}</div>) : "—"}
+      </td>
+    </tr>;
+  });
 }
 
 async function workbookBase64(file: File) {

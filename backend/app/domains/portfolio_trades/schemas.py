@@ -40,7 +40,17 @@ class HistoryQuery(BaseModel):
     listings: list[HoldingListing] = Field(min_length=1, max_length=500)
 
 
-class HistoryFill(BaseModel):
+class PurchaseEvidence(BaseModel):
+    purchase_score: float | None = Field(default=None, ge=0, le=100)
+    purchase_score_count: int = Field(default=0, ge=0)
+    purchase_score_at: datetime | None = None
+    buy_screeners: list[str] = Field(default_factory=list)
+    buy_signal_sequence: int | None = None
+    buy_signal_at: datetime | None = None
+    buy_screener_source: Literal["linked_order", "saved_buy_signal", "prior_screener"] | None = None
+
+
+class HistoryFill(PurchaseEvidence):
     id: str
     symbol: str
     exchange: str
@@ -49,12 +59,6 @@ class HistoryFill(BaseModel):
     side: Literal["BUY", "SELL"]
     quantity: float
     price: float
-    purchase_score: float | None
-    purchase_score_count: int
-    buy_screeners: list[str] = Field(default_factory=list)
-    buy_signal_sequence: int | None = None
-    buy_signal_at: datetime | None = None
-    buy_screener_source: Literal["linked_order", "saved_buy_signal"] | None = None
 
 
 class TradeImport(BaseModel):

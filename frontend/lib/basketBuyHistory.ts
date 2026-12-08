@@ -7,10 +7,11 @@ export type BuyHistoryFill = {
   id: string; symbol: string; exchange: string; trade_date: string; executed_at: string | null;
   side: "BUY" | "SELL"; quantity: number; price: number;
   purchase_score: number | null; purchase_score_count: number;
+  purchase_score_at?: string | null;
   buy_screeners?: string[];
   buy_signal_sequence?: number | null;
   buy_signal_at?: string | null;
-  buy_screener_source?: "linked_order" | "saved_buy_signal" | null;
+  buy_screener_source?: "linked_order" | "saved_buy_signal" | "prior_screener" | null;
 };
 export type BuyHistoryResponse = Record<string, BuyHistoryFill[]>;
 type BasketListing = BuyHistoryListing & {
@@ -99,7 +100,8 @@ function metrics(quantity: number, price: number | null, ltp: number | null, day
     ? 100 * profit / buyAmount : null, dayChange};
 }
 
-type OpenBuyRow = {fill: BuyHistoryFill | null; metrics: BuyHistoryMetrics};
+type OpenBuyLot = {fill: BuyHistoryFill; quantity: number};
+type OpenBuyRow = {lots: OpenBuyLot[]; metrics: BuyHistoryMetrics};
 
 // Trade reports support up to 12 fractional share digits.
 const shareQuantity = (quantity: number) => Number(quantity.toFixed(12));
@@ -141,16 +143,23 @@ export function basketBuyHistory(holding: Holding, ltp: number | null, fills: Bu
     holding.averagePrice !== null && Math.abs(openCost / openQuantity - holding.averagePrice) <= 0.02;
 
   // An excess in the imported history can only reduce the oldest open lots under FIFO.
-  const transactions: OpenBuyRow[] = [];
+  const days = new Map<string, OpenBuyLot[]>();
   let unitsToDisplay = shareQuantity(holding.quantity);
   for (let index = openLots.length - 1; index >= 0 && unitsToDisplay > 0; index -= 1) {
     const {fill, remaining} = openLots[index];
     const quantity = Math.min(remaining, unitsToDisplay);
-    transactions.push({fill, metrics: metrics(quantity, fill.price, lastPrice, holding.dayChange)});
+    const day = days.get(fill.trade_date) ?? [];
+    day.push({fill, quantity});
+    days.set(fill.trade_date, day);
     unitsToDisplay = shareQuantity(unitsToDisplay - quantity);
   }
+  const transactions: OpenBuyRow[] = [...days.values()].map(lots => {
+    const quantity = lots.reduce((sum, lot) => shareQuantity(sum + lot.quantity), 0);
+    const buyAmount = lots.reduce((sum, lot) => sum + lot.quantity * lot.fill.price, 0);
+    return {lots, metrics: metrics(quantity, buyAmount / quantity, lastPrice, holding.dayChange)};
+  });
   if (fills !== undefined && unitsToDisplay > 0) {
-    transactions.push({fill: null, metrics: metrics(unitsToDisplay, null, lastPrice, holding.dayChange)});
+    transactions.push({lots: [], metrics: metrics(unitsToDisplay, null, lastPrice, holding.dayChange)});
   }
   const single = ordered.length === 1 && transactions.length === 1 && reconciled;
   return {
