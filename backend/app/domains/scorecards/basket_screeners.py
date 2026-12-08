@@ -5,6 +5,7 @@ from app.domains.jobs.models import Job
 from app.domains.runs.models import AutoRebalanceWorkflowStage as Stage, RunJob
 from .screener_library import BULK_NAME, BULK_SCREENER, CSV_NAME, CSV_SCREENER, read_library
 from .storage import Workflow, of_kind
+from .screener_queries import NAMES as CSV_SCAN_NAMES
 
 
 def row_labels(row, jobs_run, names):
@@ -46,10 +47,10 @@ async def final_response(db, item, owner, portfolio):
     if portfolio == "indmoney_us":
         return {**result, "snapshot_id": revision[3], "snapshot_at": revision[4],
                 "rows": [{**row, "screeners": row_labels(row, jobs_run, {})} for row in result["rows"]]}
-    names = {}
+    names = dict(CSV_SCAN_NAMES)
     if any(ref.startswith("custom-") for ref in refs or {}):
         _, library = await read_library(db, owner)
-        names = {r["id"]: r["name"] for r in library["custom"]}
+        names.update({r["id"]: r["name"] for r in library["custom"]})
     from .rebalance_identity import verified_dual_venues
     groups = {r["listing"]: {"isin": r["isin"], "listings": r["venue_listings"]}
               for r in result["rows"] if r.get("venue_listings")}

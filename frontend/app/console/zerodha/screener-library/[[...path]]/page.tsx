@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { ScreenerLibrary } from "@/components/screeners/ScreenerLibrary";
-import { screenerRecordId } from "@/lib/screenerLibrary";
+import { isPlaybookScan, screenerRecordId } from "@/lib/screenerLibrary";
 
 export default async function Page({ params, searchParams }: {
   params: Promise<{ path?: string[] }>;
@@ -8,7 +8,7 @@ export default async function Page({ params, searchParams }: {
 }) {
   const [{ path = [] }, { strategy = "og", sequence, record, view }] = await Promise.all([params, searchParams]);
   if (strategy !== "og" && strategy !== "bfs") notFound();
-  if (path.length > 1 || (path[0] && !/^(create|swing|bottom|bottom-bulk|csv|custom-[a-f0-9]{32})$/.test(path[0]))) notFound();
+  if (path.length > 1 || (path[0] && !isPlaybookScan(path[0]) && !/^(create|swing|bottom|bottom-bulk|csv|custom-[a-f0-9]{32})$/.test(path[0]))) notFound();
   return <ScreenerLibrary screen={path[0] ?? "explore"} strategy={strategy}
     sequence={screenerRecordId(sequence)} record={screenerRecordId(record)} view={typeof view === "string" ? view : undefined}/>;
 }

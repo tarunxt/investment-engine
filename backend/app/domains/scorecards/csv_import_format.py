@@ -140,7 +140,7 @@ def definitions(market):
     return {**IDENTIFIERS, **(INDIA_IDENTIFIERS if market == "india" else {})}, {**METRICS, **MARKET_METRICS[market]}
 
 
-def read_csv(raw, *, max_bytes=MAX_BYTES, max_rows=MAX_ROWS):
+def read_csv(raw, *, max_bytes=MAX_BYTES, max_rows=MAX_ROWS, allow_empty=False):
     if not raw or len(raw) > max_bytes:
         raise ValueError(f"Choose a CSV file between 1 byte and {max_bytes // 1024:,} KiB.")
     try:
@@ -185,11 +185,11 @@ def read_csv(raw, *, max_bytes=MAX_BYTES, max_rows=MAX_ROWS):
                    if any(label(cell) in identity_names for cell in cells)), 0)
     headers = records[header][1]
     body = records[header + 1:]
-    if not body:
+    if not body and not allow_empty:
         raise ValueError("The CSV contains a header and needs at least one data row.")
     if len(body) > max_rows:
         raise ValueError(f"Upload at most {max_rows:,} stock records per file.")
-    width = max(len(cells) for _, cells in body)
+    width = max((len(cells) for _, cells in body), default=len(headers))
     warnings = [f"The header was detected on row {records[header][0]}."] if header else []
     if width > len(headers):
         warnings.append("Some rows extend beyond the header. Extra values are shown in unnamed columns.")

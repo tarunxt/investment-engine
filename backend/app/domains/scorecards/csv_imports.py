@@ -207,15 +207,18 @@ async def save_analysis(db, owner, market, strategy, upload_id, info, data):
     return {**data["summary"], "id": record.id}
 
 
-async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, source=None):
+async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, source=None, scan=CSV_SCREENER):
     """Pin the selected portfolio file in the caller's Stage 2 transaction."""
-    from .gpt_csv_output import archived_file, latest_upload
+    from .gpt_csv_output import archived_file, latest_upload, scan_scope
 
     started = perf_counter()
-    if not await assigned(db, owner, market, strategy):
+    if scan == CSV_SCREENER and not await assigned(db, owner, market, strategy):
         return None
+    scope = scan_scope(scan)
+    if scan != CSV_SCREENER:
+        strategy = scan
     if source is None:
-        source = await latest_upload(db, owner, market)
+        source = await latest_upload(db, owner, market, scope=scope)
     if source is None:
         return None
     upload_id = source["id"]
@@ -225,18 +228,22 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
     if existing and not existing.get("directory_unavailable"):
         active = {**existing["summary"], "id": previous.id}
     else:
-        file = await archived_file(db, owner, market, upload_id)
+        file = await archived_file(db, owner, market, upload_id, scope=scope)
         raw = base64.b64decode(file["content"])
         mapping = Mapping.model_validate(existing["mapping"]) if existing else Mapping()
         resolutions = file.get("resolutions")
         if resolutions is not None and not file.get("directory_warnings") and not existing:
-            parsed = await asyncio.to_thread(read_csv, raw)
+            parsed = await asyncio.to_thread(read_csv, raw, allow_empty=file.get("verified_empty", False))
             data = await asyncio.to_thread(analyze, parsed, [], [], market, mapping, source["source"],
                                            datetime.now(timezone.utc), resolutions=resolutions)
         else:
             # Older portfolio files predate saved listing identities.
             data = await prepare(raw, owner, market, source["filename"], mapping)
         info = {"filename": source["filename"], "uploaded_at": source["uploaded_at"], "portfolio_upload_id": upload_id}
+        if file.get("verified_empty"):
+            info["data_as_of"] = source["data_as_of"]
+        if source.get("query"):
+            info.update(query=source["query"], request_id=source["request_id"])
         active = await save_analysis(db, owner, market, strategy, upload_id, info, data)
     if saved is None:
         _, saved = await state(db, owner, market, strategy)

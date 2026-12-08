@@ -10,13 +10,14 @@ import {ClosingProgress} from "@/components/scorecards/bottomFishing/ClosingProg
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerId, csvScreenerId, nativeScreen, nativeScreeners, screenerHref, screenerApi, screenerOnBoard, upstoxScreenerId, upstoxScreenerRoute, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerId, csvScreenerId, isPlaybookScan, nativeScreen, nativeScreeners, screenerHref, screenerApi, screenerOnBoard, upstoxScreenerId, upstoxScreenerRoute, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
 import { getIdleStageRows, getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
 import { BulkScreenerTile } from "./BulkScreenerTile";
 import { CsvScreenerTile } from "./CsvScreenerTile";
+import { PlaybookScanTile } from "./PlaybookScanTile";
 import type { BfsScreenerResult } from "./runBfsScreeners";
 
 type LaneProps = {
@@ -80,6 +81,8 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       : workflowActive ? { state: "queued" as const } : null;
     if (id === csvScreenerId) return <CsvScreenerTile key={id} scope={{ market, strategy }} client={client}
       remove={removal(id)} workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
+    if (isPlaybookScan(id)) return <PlaybookScanTile key={id} scan={id} client={client} remove={removal(id)}
+      workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
     const detail = skipped ? "Skipped for this run" : local ? [local.status, local.error].filter(Boolean).join(" · ") : (waitingState ? null : readFailed ? "Couldn’t refresh screener status."
       : output ? [output.status, output.count != null ? output.count + " matches" : null, output.error].filter(Boolean).join(" · ")
       : workflowActive ? "Waiting for screener launch" : card.summary);

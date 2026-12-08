@@ -5,6 +5,7 @@ from . import board, csv_evidence, csv_scorecard, portfolio_csv_holdings
 from .screener_inputs import selections, swing_runs
 from .screener_library import BULK_SCREENER, CSV_SCREENER
 from .universe import publish_manifest
+from .screener_queries import NAMES as CSV_SCAN_NAMES
 
 
 async def publish_with_screeners(db, owner, workflow, body):
@@ -46,7 +47,7 @@ async def publish_with_screeners(db, owner, workflow, body):
         for run_id, output in runs.items():
             key = f"{screener}:{run_id}"
             refs[key] = {name: value for name, value in output.items() if name not in {"rows", "unmatched"}}
-            if screener == CSV_SCREENER:
+            if screener in CSV_SCAN_NAMES:
                 manifest["unresolved"].extend(csv_evidence.unresolved(key, output))
             for row in output["rows"]:
                 symbol = row["exchange"] + ":" + row["symbol"]

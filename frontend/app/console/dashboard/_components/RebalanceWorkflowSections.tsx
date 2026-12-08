@@ -4,7 +4,7 @@ import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useWorkflowRunSelection } from "@/lib/useWorkflowRunSelection";
 import {TileRunSelection} from "@/components/shared/TileRunSelection";
 import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
-import { csvScreenerId, screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
+import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { WeightDialog, type WeightReceipt } from "@/components/scorecards/WeightDialog";
 import type {PackageEdit} from "@/lib/scorecardBoard";
 import { InvestorProfile } from "@/components/scorecards/InvestorProfile";
@@ -8069,7 +8069,7 @@ ${zerodhaExecutionMode === "direct_market"
               let outputs = await start();
               showScreens(outputs);
               while (Object.values(outputs).some(screen => ["queued", "running"].includes(screen.status))) {
-                const waitingForFreshScan = outputs[csvScreenerId]?.waiting_for_fresh_scan;
+                const waitingForFreshScan = Object.values(outputs).some(screen => screen.waiting_for_fresh_scan);
                 await sleep(waitingForFreshScan ? 10_000 : POLL_INTERVAL_MS);
                 if (stopped()) return;
                 outputs = waitingForFreshScan ? await start()

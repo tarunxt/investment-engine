@@ -21,6 +21,8 @@ from app.domains.scorecards.csv_imports import CsvFile, Portfolio, add, decode_u
 from app.infrastructure.database.session import get_async_db
 from . import portfolio_csv_holdings as holdings
 from .universe import utc
+from .screener_queries import ScanId
+from .csv_import_format import CSV_SCREENER
 
 router = APIRouter(prefix="/runs/scorecards/{portfolio}/gpt-output-2", tags=["portfolio-screener-output"])
 SCOPE = "gpt-output-2"
@@ -30,6 +32,18 @@ HISTORY_LIMIT = 35
 
 class PublishedCsv(CsvFile):
     duration_seconds: int | None = Field(default=None, ge=0)
+    request_id: int | None = Field(default=None, gt=0)
+    empty_as_of: str | None = Field(default=None, max_length=40)
+
+
+def scan_scope(scan):
+    return SCOPE if scan == CSV_SCREENER else f"{SCOPE}-{scan}"
+
+
+def feed_scope(market, feed, scan):
+    if scan != CSV_SCREENER and (market != "india" or feed != "fresh"):
+        raise HTTPException(404, "This Screener.in scan is available for India only.")
+    return HOLDINGS_SCOPE if feed == "holdings" else scan_scope(scan)
 
 
 def resolve_rows(columns, body, listings, market):
@@ -39,7 +53,11 @@ def resolve_rows(columns, body, listings, market):
             for _, cells in body]
 
 
-async def latest_upload(db, owner, market, *, scope=SCOPE):
+async def latest_upload(db, owner, market, *, scope=SCOPE, request_id=None):
+    if request_id is not None:
+        query = records(owner, market, scope, "upload").where(ActivityLog.resource_id == request_id)
+        entry = await db.scalar(query.order_by(ActivityLog.id.desc()).limit(1))
+        return {**json.loads(entry.details), "id": entry.id} if entry else None
     upload_id, summary = await store.latest(db, owner, kind(market, scope, "upload"), {})
     return {**summary, "id": upload_id} if upload_id else None
 
@@ -53,16 +71,19 @@ async def archived_file(db, owner, market, upload_id, *, scope=SCOPE):
 
 
 @router.get("")
-async def history(portfolio: Portfolio, response: Response, db=Depends(get_async_db), user=Depends(get_current_user)):
+async def history(portfolio: Portfolio, response: Response, db=Depends(get_async_db), user=Depends(get_current_user),
+                  scan: ScanId = CSV_SCREENER):
     response.headers["Cache-Control"] = "private, no-store"
-    query = records(user.id, market_for(portfolio), SCOPE, "upload")
+    market = market_for(portfolio)
+    query = records(user.id, market, feed_scope(market, "fresh", scan), "upload")
     entries = await db.scalars(query.order_by(ActivityLog.id.desc()).limit(HISTORY_LIMIT))
     return [{**json.loads(entry.details), "id": entry.id} for entry in entries]
 
 
 async def load_upload(db, owner, market, upload_id, *, scope=SCOPE):
     data = await archived_file(db, owner, market, upload_id, scope=scope)
-    headers, rows, warnings = await asyncio.to_thread(read_csv, base64.b64decode(data["content"]))
+    headers, rows, warnings = await asyncio.to_thread(read_csv, base64.b64decode(data["content"]),
+                                                        allow_empty=data.get("verified_empty", False))
     return data, headers, rows, warnings
 
 
@@ -109,10 +130,11 @@ async def fresh_scan_requests(portfolio: Portfolio, response: Response, db=Depen
 
 @router.get("/{upload_id}")
 async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
-                  db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh"):
+                  db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh",
+                  scan: ScanId = CSV_SCREENER):
     response.headers["Cache-Control"] = "private, no-store"
     market = market_for(portfolio)
-    scope = HOLDINGS_SCOPE if feed == "holdings" else SCOPE
+    scope = feed_scope(market, feed, scan)
     data, headers, body, warnings = await load_upload(db, user.id, market, upload_id, scope=scope)
     resolutions = data.get("resolutions", ())
     return {"columns": [header or f"Column {index + 1}" for index, header in enumerate(headers)],
@@ -124,21 +146,33 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
 
 @router.post("", status_code=201)
 async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
-                  db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh"):
+                  db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh",
+                  scan: ScanId = CSV_SCREENER):
     started = perf_counter()
     response.headers["Cache-Control"] = "private, no-store"
     market, owner = market_for(portfolio), user.id
-    scope = HOLDINGS_SCOPE if feed == "holdings" else SCOPE
+    scope = feed_scope(market, feed, scan)
+    request_id = getattr(body, "request_id", None)
+    empty_as_of = getattr(body, "empty_as_of", None)
+    if ((request_id is not None and (market != "india" or feed != "fresh"))
+            or (scan != CSV_SCREENER and request_id is None)
+            or (empty_as_of and request_id is None)):
+        raise HTTPException(422, "Select the pending India scan request for this capture.")
     filename, raw = decode_upload(body)
+    if request_id and not filename.startswith(csv_scorecard_schema.EDITION_PREFIX):
+        raise HTTPException(422, "Use the Screener.in capture filename for the requested scan.")
     try:
-        headers, rows, _ = await asyncio.to_thread(read_csv, raw)
+        headers, rows, _ = await asyncio.to_thread(read_csv, raw, allow_empty=bool(empty_as_of))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if empty_as_of and rows:
+        raise HTTPException(422, "A zero-match CSV must contain only the header.")
     as_of = digest = None
     if scope == HOLDINGS_SCOPE or filename.startswith(csv_scorecard_schema.EDITION_PREFIX) or tuple(headers) == csv_scorecard_schema.headers_for(market):
         if tuple(headers) != csv_scorecard_schema.headers_for(market) or any(len(cells) != len(headers) for _, cells in rows):
             raise HTTPException(422, "Use the 33 input columns and four metadata columns for this market.")
-        dates = {timestamp(cells[3], market) for _, cells in rows}
+        dates = ({timestamp(cells[3], market) for _, cells in rows} if rows
+                 else {timestamp(empty_as_of, market)})
         if len(dates) != 1 or None in dates or next(iter(dates)) > datetime.now(timezone.utc):
             raise HTTPException(422, "Use one valid capture timestamp at or before now for the entire CSV.")
         as_of, = dates
@@ -148,7 +182,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     labels = {column["field"]: column["index"] for column in columns if column["kind"] == "identity"}
     name_column = next((labels[key] for key in ("name", "symbol", "nse", "bse", "isin") if key in labels), None)
     listings, directory_warnings, warnings = [], [], []
-    if name_column is not None:
+    if name_column is not None and rows:
         await db.rollback()
         listings, directory_warnings = await directory_for(market, owner, datetime.now(timezone.utc))
     resolutions = await asyncio.to_thread(resolve_rows, columns, rows, listings, market)
@@ -168,23 +202,28 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     summary["duration_seconds"] = duration_seconds if duration_seconds is not None else round(perf_counter() - started)
     if as_of is not None:
         await store.lock(db, owner)
-        latest = await latest_upload(db, owner, market, scope=scope)
+        latest = await latest_upload(db, owner, market, scope=scope, request_id=request_id)
+        if latest and latest.get("content_sha256") == digest and latest.get("request_id") == request_id and latest.get("data_as_of") == as_of.isoformat():
+            await db.commit()
+            return latest
+        if request_id:
+            from .fresh_scan import validate_publication
+
+            query = await validate_publication(db, owner, scan, request_id, as_of)
+            summary.update(request_id=request_id, scan=scan, query=query)
         if scope == HOLDINGS_SCOPE:
             active = holdings.broker_holdings(await holdings.latest_snapshot(db, owner, market), market)
             keys = [holdings.matched_key(security, active, market, reported) for security, reported, _ in resolutions]
             if None in keys or len(keys) != len(set(keys)):
                 raise HTTPException(422, "Each row must identify one distinct active holding in the latest Stage 1 snapshot.")
-        if latest and latest.get("content_sha256") == digest:
-            await db.commit()
-            return latest
         if latest and latest.get("data_as_of") and datetime.fromisoformat(latest["data_as_of"]) > as_of:
             raise HTTPException(409, "A newer 33-input snapshot is already published.")
         summary.update(data_as_of=as_of.isoformat(), parameters=len(csv_scorecard_schema.INPUTS), content_sha256=digest)
-    record = add(db, owner, market, scope, "upload", summary)
+    record = add(db, owner, market, scope, "upload", summary, request_id)
     await db.flush()
     add(db, owner, market, scope, "raw", {
         "content": body.content, "name_column": name_column, "charts": charts, "warnings": warnings,
-        "resolutions": resolutions, "directory_warnings": directory_warnings,
+        "resolutions": resolutions, "directory_warnings": directory_warnings, "verified_empty": not rows,
     }, record.id)
     result = {**summary, "id": record.id}
     await db.commit()
