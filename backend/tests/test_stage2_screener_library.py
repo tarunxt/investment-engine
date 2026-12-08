@@ -920,6 +920,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
     import httpx
     from fastapi import FastAPI, Response
 
+    from app.core.recovery import RecoveryMiddleware
     from app.domains.auth.dependencies import get_current_user
     from app.domains.scorecards import gpt_csv_output, router, screener_manifest, screener_parameters, workflow_screeners
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX, INPUTS
@@ -927,7 +928,9 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
     from app.infrastructure.database.session import get_async_db
 
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     app = FastAPI()
+    app.add_middleware(RecoveryMiddleware)
     app.include_router(library.router)
 
     async def db_session():
@@ -945,6 +948,13 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
     req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
     path = "/runs/scorecards/india/screeners/query/trend-pullback"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for scan in selected:
+            scan_path = f"/runs/scorecards/india/screeners/query/{scan}"
+            saved = await client.get(scan_path)
+            assert saved.status_code == 200
+            assert (await client.post(scan_path, json={"query": saved.json()["query"], "version": 0})).status_code == 200
+        assert (await client.post("/runs/scorecards/india/screeners/query/unknown",
+                                  json={"query": "Current price > 60", "version": 0})).status_code == 503
         initial = (await client.get(path)).json()
         assert initial["name"] == "Trend & Pullback Scan" and initial["version"] == 0
         assert (await client.post(path, json={"query": "Current price > 60", "version": 0})).status_code == 200
