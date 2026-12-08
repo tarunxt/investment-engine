@@ -19,6 +19,7 @@ def test_late_kite_sync_retains_newest_capture_and_its_holdings():
     from app.domains.auth.models import User
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
     from app.domains.zerodha.repository import SyncZerodhaPortfolioSnapshotRepository
+    from app.infrastructure.database import all_models  # noqa: F401
     from app.infrastructure.database.base import Base
 
     engine = create_engine("sqlite://")
