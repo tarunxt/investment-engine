@@ -1,4 +1,4 @@
-"""Build Stage 2 only from the authenticated user's pinned broker and Swing sources."""
+"""Build a Stage 2 revision from the authenticated user's portfolio and Swing sources."""
 import hashlib
 import json
 import math
@@ -9,12 +9,14 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.domains.indmoney_us.alpaca_quotes import read_verified_listings
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_contracts.normalize import normalize_output
 from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.runs.models import Run, RunJob
 from app.domains.runs.run_identity import analysis_run_identity
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+from app.domains.zerodha.repository import ZerodhaPortfolioSnapshotRepository
 
 
 def digest(data):
@@ -29,9 +31,24 @@ def finite(value):
     return value if type(value) in (float, int) and math.isfinite(value) and value >= 0 else None
 
 
-async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
+def uses_latest_snapshot(body, portfolio):
+    # Older Kite clients send a mutable Stage 1 receipt with the live merge.
+    return body.captured_at is None or (portfolio == "india" and getattr(body, "workflow_screen_batch", False))
+
+
+async def latest_broker_snapshot(db, owner, market):
+    repository = ZerodhaPortfolioSnapshotRepository if market == "india" else IndMoneyUsPortfolioSnapshotRepository
+    return await repository(db).get_latest_by_user(owner)
+
+
+async def publication_snapshot(db, owner, workflow, body, *, latest):
     india = workflow.portfolio == "india"
-    market = "india" if india else "us"
+    if latest:
+        snap = await latest_broker_snapshot(db, owner, "india" if india else "us")
+        if snap is None:
+            raise HTTPException(409, "Sync the portfolio before preparing Stage 2.")
+        return snap
+
     model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
     snap = None
     if india:
@@ -45,7 +62,15 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
             *([model.id == body.snapshot_id] if body.snapshot_id is not None else [])))
     if not snap or utc(snap.captured_at) != utc(body.captured_at):
         raise HTTPException(409, "Portfolio snapshot changed. Select the reviewed snapshot again.")
-    if len(snap.holdings) != snap.holdings_count or (not india and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings)))):
+    return snap
+
+
+async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
+    india = workflow.portfolio == "india"
+    market = "india" if india else "us"
+    latest = uses_latest_snapshot(body, workflow.portfolio)
+    snap = await publication_snapshot(db, owner, workflow, body, latest=latest)
+    if not isinstance(snap.holdings, list) or len(snap.holdings) != snap.holdings_count or (not india and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings)))):
         raise HTTPException(422, "Incomplete holdings snapshot")
     selected = sorted(set(body.swing_job_ids))
     jobs = (await db.execute(select(Run, Job).join(RunJob, RunJob.run_id == Run.id).join(Job, Job.id == RunJob.job_id)
@@ -179,6 +204,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
     return {"version": 1, **({"listing_aliases": aliases} if aliases else {}), "owner_id":owner,"research_horizon_weeks": [2,12], "portfolio": workflow.portfolio, "sequence": workflow.sequence, "market": market,
             "currency": "INR" if india else "USD", "as_of": datetime.now(timezone.utc).isoformat(),
             "verified_listings":corrections, "snapshot_id": snap.id, "snapshot_at": captured.isoformat(), "swing_job_ids": selected,
+            **({"snapshot_selection": "latest"} if latest else {}),
             "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else snap.wallet_balance,"captured_at":captured.isoformat()},
             **({"spendable_cash": cash} if cash else {}),
             "stocks": sorted(listings.values(), key=lambda row: row["listing"]), "evidence": evidence, "unresolved": unresolved}

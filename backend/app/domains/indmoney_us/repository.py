@@ -25,6 +25,7 @@ class IndMoneyUsPortfolioSnapshotRepository:
                 IndMoneyUsPortfolioSnapshot.id.desc(),
             )
             .limit(1)
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 

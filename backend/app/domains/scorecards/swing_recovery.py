@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.domains.auth.models import ActivityLog
 from app.domains.jobs.models import Job
 from app.domains.runs.models import Run, RunJob
 from app.domains.runs.run_identity import analysis_run_identity
@@ -14,7 +15,7 @@ from .universe import digest, publish_manifest
 from .workflow_holdings import frozen_snapshot
 
 
-async def prepare_swing_source(db, owner, workflow):
+async def prepare_swing_source(db, owner, workflow, *, use_latest=False):
     # The caller holds the same parent lock as the normal publication endpoint.
     key = f"workflow-{workflow.sequence}"
     revision = await storage.by_key(db, "revision", key, workflow_id=workflow.id)
@@ -51,6 +52,10 @@ async def prepare_swing_source(db, owner, workflow):
     ).order_by(Job.id))).all())
     if not jobs:
         raise HTTPException(409, "The saved Swing run has no usable model responses.")
+    if use_latest:
+        manifest = await current_swing_manifest(db, owner, workflow, run, jobs)
+        return await storage.append(db, workflow.id, "revision", key, {"digest": digest(manifest), "manifest": manifest})
+
     receipt = (sync.summary_json or {}).get("final_inputs") or {}
     query = select(Snapshot).where(Snapshot.user_id == owner)
     if receipt.get("snapshot_at"):
@@ -73,3 +78,25 @@ async def prepare_swing_source(db, owner, workflow):
     from .rebalance_identity import merge_dual_venues
     manifest = await merge_dual_venues(await publish_manifest(db, owner, workflow, inputs))
     return await storage.append(db, workflow.id, "revision", key, {"digest": digest(manifest), "manifest": manifest})
+
+
+async def current_swing_manifest(db, owner, workflow, run, jobs):
+    from .rebalance_identity import merge_dual_venues
+    from .router import Publication
+    from .screener_manifest import publish_with_screeners
+    from .screener_parameters import initialize
+    from .workflow_screeners import BATCH
+
+    batch = await db.scalar(select(ActivityLog.id).where(
+        ActivityLog.action == BATCH, ActivityLog.user_id == owner, ActivityLog.resource_id == workflow.id,
+    ).order_by(ActivityLog.id.desc()).limit(1))
+    inputs = Publication(sequence=workflow.sequence, request_key=f"workflow-{workflow.sequence}",
+                         swing_job_ids=jobs, strategy="og", include_run_parameters=True,
+                         workflow_screen_batch=batch is not None, workflow_swing_id=run.id if batch else None)
+    if batch is not None:
+        manifest = await publish_with_screeners(db, owner, workflow, inputs)
+    else:
+        manifest = await merge_dual_venues(await publish_manifest(db, owner, workflow, inputs))
+    manifest["strategy"] = "og"
+    await initialize(db, owner, workflow, manifest)
+    return manifest

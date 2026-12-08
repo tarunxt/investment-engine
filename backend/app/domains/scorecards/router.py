@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .basket_screeners import final_response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,7 +37,7 @@ from .final import (
     pin_rebalance_policy, policy,
 )
 from .investor_profiles import VERSION
-from .universe import digest, publish_manifest
+from .universe import digest, publish_manifest, uses_latest_snapshot, utc
 from .research import collect as collect_research
 
 from . import rebalance_observation
@@ -84,10 +84,16 @@ class Publication(Request):
     request_key: str = Field(min_length=1,max_length=80)
     sequence: int = Field(gt=0)
     snapshot_id: int | None = Field(default=None,gt=0)
-    captured_at: datetime
+    captured_at: datetime | None = None
     swing_job_ids: list[int] = Field(max_length=500)
     verified_listings: list[VerifiedListing] = Field(default_factory=list,max_length=1000)
     strategy: Literal["og", "bfs"] | None = None
+
+    @model_validator(mode="after")
+    def validate_snapshot_reference(self):
+        if self.snapshot_id is not None and self.captured_at is None:
+            raise ValueError("A reviewed snapshot ID requires its capture timestamp.")
+        return self
 
 
 class Start(Request):
@@ -454,10 +460,11 @@ async def workflow_technical_coverage(portfolio:Portfolio, sequence:int, db:Asyn
 
 
 @router.post("/india/workflows/{sequence}/prepare-swing-source")
-async def prepare_saved_swing(sequence: int, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+async def prepare_saved_swing(sequence: int, db: AsyncSession = Depends(get_async_db),
+                              user: User = Depends(get_current_user), use_latest: bool = False):
     from .swing_recovery import prepare_swing_source
     parent = await workflow(db, user.id, "india", sequence)
-    revision = await prepare_swing_source(db, user.id, parent)
+    revision = await prepare_swing_source(db, user.id, parent, use_latest=use_latest)
     manifest = revision.manifest
     result = {"id": revision.id, "sequence": sequence, "listings": len(manifest["stocks"]),
               "snapshot_id": manifest["snapshot_id"], "swing_job_ids": manifest["swing_job_ids"]}
@@ -473,7 +480,19 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
         m=previous.manifest
         if m.get("strategy") and body.strategy and m["strategy"] != body.strategy:
             raise HTTPException(409, "Publication key already names a different strategy")
-        if bool(m.get("workflow_screen_batch")) != body.workflow_screen_batch or m.get("workflow_swing_id") != body.workflow_swing_id or m.get("verified_listings",[]) != [v.model_dump() for v in body.verified_listings] or body.snapshot_id is not None and m["snapshot_id"]!=body.snapshot_id or m.get("requested_swing_jobs", m["swing_job_ids"])!=sorted(set(body.swing_job_ids)) or datetime.fromisoformat(m["snapshot_at"])!=body.captured_at:
+        latest = uses_latest_snapshot(body, portfolio)
+        saved_as_latest = m.get("snapshot_selection") == "latest" or (
+            portfolio == "india" and bool(m.get("workflow_screen_batch"))
+        )
+        snapshot_matches = latest == saved_as_latest and (
+            latest or (body.snapshot_id in (None, m["snapshot_id"]) and
+                       utc(datetime.fromisoformat(m["snapshot_at"])) == utc(body.captured_at))
+        )
+        if (not snapshot_matches
+                or bool(m.get("workflow_screen_batch")) != body.workflow_screen_batch
+                or m.get("workflow_swing_id") != body.workflow_swing_id
+                or m.get("verified_listings", []) != [v.model_dump() for v in body.verified_listings]
+                or m.get("requested_swing_jobs", m["swing_job_ids"]) != sorted(set(body.swing_job_ids))):
             raise HTTPException(409,"Publication key already names different source inputs")
         return {"id":previous.id,"manifest":m,"digest":previous.digest}
     if portfolio == "india" and body.use_screeners:

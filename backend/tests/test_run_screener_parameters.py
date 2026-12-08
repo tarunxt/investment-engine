@@ -41,6 +41,87 @@ def upload(base_id, market, rows):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_live_merge_uses_current_holdings_and_accepts_parameter_request(audit_db, monkeypatch, portfolio):
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.domains.scorecards import tasks, universe, workflow_screeners
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    india = portfolio == "india"
+    exchange = "NSE" if india else "NASDAQ"
+    model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
+    monkeypatch.setattr(tasks.warm_rebalance_sources, "delay", lambda *args: None)
+    monkeypatch.setattr(scorecard_wakeup, "recipient", lambda user: None)
+    monkeypatch.setattr(universe, "read_verified_listings", lambda owner: {"listings": [
+        {"symbol": symbol, "instrument": f"NASDAQ:{symbol}", "security_id": symbol, "listing_mic": "XNAS", "share_class": "Common"}
+        for symbol in ("OLD", "CURRENT", "NEXT")
+    ]})
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(model.__table__.create)
+    start = datetime(2026, 12, 8, 3, 29, tzinfo=timezone.utc)
+    later = start + timedelta(minutes=3)
+    newest = start + timedelta(minutes=6)
+
+    def holding(symbol, quantity):
+        if india:
+            return {"exchange": exchange, "tradingsymbol": symbol, "quantity": quantity, "last_price": 50}
+        return {"symbol": f"{exchange}:{symbol}", "quantity": quantity, "market_price": 50, "current_value": 50 * quantity}
+
+    def snapshot(owner, at, symbol, quantity):
+        return model(user_id=owner, snapshot_date=at.date(), captured_at=at, holdings_count=1,
+                     holdings=[holding(symbol, quantity)], **({} if india else {"raw_text": "fixture"}))
+
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio=portfolio, sequence=46,
+                                       label="Active workflow #46", status="running")
+        original = snapshot(OWNER.id, start, "OLD", 1)
+        db.add_all([parent, original, snapshot(OTHER.id, newest, "OTHER", 9)])
+        await db.flush()
+        original_id = original.id
+        db.add(ActivityLog(user_id=OWNER.id, resource_id=parent.id, action=workflow_screeners.BATCH,
+                           resource_type=portfolio, details=json.dumps({"screen_ids": []})))
+        if india:
+            # The daily Kite refresh replaces the original row in place.
+            original.captured_at, original.holdings = later, [holding("CURRENT", 2)]
+        else:
+            db.add(snapshot(OWNER.id, later, "CURRENT", 2))
+        await db.commit()
+        request = router.Publication(sequence=46, request_key="workflow-46", swing_job_ids=[],
+                                     **({"captured_at": start, "snapshot_id": original_id} if india else {}),
+                                     workflow_screen_batch=True,
+                                     use_screeners=True, include_run_parameters=True, strategy="og")
+        first = await router.publish(portfolio, request, db, OWNER)
+        assert first["manifest"]["snapshot_at"] == later.isoformat()
+        assert first["manifest"]["stocks"][0]["units"] == 2
+        table = await routes.read_run(portfolio, Response(), 46, db, OWNER)
+        assert table["holdings_as_of"] == later.isoformat()
+        assert [row["listing"] for row in table["rows"]] == [f"{exchange}:CURRENT"]
+        assert (await routes.request_run(portfolio, first["id"], Response(), db, OWNER))["requested_at"]
+
+        if india:
+            original.captured_at, original.holdings = newest, [holding("NEXT", 3)]
+        else:
+            db.add(snapshot(OWNER.id, newest, "NEXT", 3))
+        await db.commit()
+        assert await router.publish(portfolio, request, db, OWNER) == first
+        current = await router.publish(portfolio, router.Publication(sequence=46, request_key="new-calculation",
+                                                                     swing_job_ids=[]), db, OWNER)
+        assert current["manifest"]["snapshot_at"] == newest.isoformat()
+        assert current["manifest"]["stocks"][0]["units"] == 3
+        reviewed = router.Publication(sequence=46, request_key="reviewed", swing_job_ids=[],
+                                      snapshot_id=original_id, captured_at=start,
+                                      workflow_screen_batch=not india, use_screeners=not india)
+        if india:
+            with pytest.raises(HTTPException, match="Portfolio snapshot changed"):
+                await router.publish(portfolio, reviewed, db, OWNER)
+        else:
+            historical = await router.publish(portfolio, reviewed, db, OWNER)
+            assert historical["manifest"]["snapshot_at"] == start.isoformat()
+            assert historical["manifest"]["stocks"][0]["units"] == 1
+            assert await router.publish(portfolio, reviewed, db, OWNER) == historical
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("market,portfolio,exchange", [
     ("india", "india", "NSE"), ("us", "indmoney_us", "NASDAQ"),
 ])

@@ -142,16 +142,8 @@ class ZerodhaPortfolioSnapshotRepository:
         self._db = db
 
     async def get_latest_by_user(self, user_id: int) -> ZerodhaPortfolioSnapshot | None:
-        result = await self._db.execute(
-            select(ZerodhaPortfolioSnapshot)
-            .where(ZerodhaPortfolioSnapshot.user_id == user_id)
-            .order_by(
-                ZerodhaPortfolioSnapshot.snapshot_date.desc(),
-                ZerodhaPortfolioSnapshot.captured_at.desc(),
-            )
-            .limit(1)
-        )
-        return result.scalar_one_or_none()
+        snapshots = await self.list_by_user(user_id, limit=1)
+        return snapshots[0] if snapshots else None
 
     async def get_by_user_and_capture(
         self, user_id: int, captured_at: datetime,
@@ -187,10 +179,11 @@ class ZerodhaPortfolioSnapshotRepository:
             select(ZerodhaPortfolioSnapshot)
             .where(ZerodhaPortfolioSnapshot.user_id == user_id)
             .order_by(
-                ZerodhaPortfolioSnapshot.snapshot_date.desc(),
                 ZerodhaPortfolioSnapshot.captured_at.desc(),
+                ZerodhaPortfolioSnapshot.id.desc(),
             )
             .limit(limit)
+            .execution_options(populate_existing=True)
         )
         return list(result.scalars().all())
 
@@ -203,13 +196,16 @@ class SyncZerodhaPortfolioSnapshotRepository:
         self,
         user_id: int,
         snapshot_date: date,
+        *,
+        lock: bool = False,
     ) -> ZerodhaPortfolioSnapshot | None:
-        return self._db.execute(
-            select(ZerodhaPortfolioSnapshot).where(
-                ZerodhaPortfolioSnapshot.user_id == user_id,
-                ZerodhaPortfolioSnapshot.snapshot_date == snapshot_date,
-            )
-        ).scalar_one_or_none()
+        query = select(ZerodhaPortfolioSnapshot).where(
+            ZerodhaPortfolioSnapshot.user_id == user_id,
+            ZerodhaPortfolioSnapshot.snapshot_date == snapshot_date,
+        )
+        if lock:
+            query = query.with_for_update()
+        return self._db.execute(query.execution_options(populate_existing=True)).scalar_one_or_none()
 
     def upsert_snapshot(
         self,
@@ -217,26 +213,31 @@ class SyncZerodhaPortfolioSnapshotRepository:
         snapshot_data: dict,
     ) -> ZerodhaPortfolioSnapshot:
         snapshot_date = snapshot_data["snapshot_date"]
-        snapshot = self.get_by_user_and_date(user_id, snapshot_date)
+        snapshot = self.get_by_user_and_date(user_id, snapshot_date, lock=True)
         if snapshot is None:
             snapshot = ZerodhaPortfolioSnapshot(
                 user_id=user_id,
                 snapshot_date=snapshot_date,
             )
-            self._db.add(snapshot)
+            try:
+                with self._db.begin_nested():
+                    self._apply_snapshot(snapshot, snapshot_data)
+                    self._db.add(snapshot)
+                    self._db.flush()
+                return snapshot
+            except IntegrityError:
+                snapshot = self.get_by_user_and_date(user_id, snapshot_date, lock=True)
+                if snapshot is None:
+                    raise
 
-        self._apply_snapshot(snapshot, snapshot_data)
-
-        try:
-            self._db.flush()
-        except IntegrityError:
-            self._db.rollback()
-            snapshot = self.get_by_user_and_date(user_id, snapshot_date)
-            if snapshot is None:
-                raise
+        # Multiple strategy syncs can finish out of order. Compare under the
+        # row lock so the daily record always retains the newer capture.
+        saved_at = snapshot.captured_at
+        if saved_at.tzinfo is None:
+            saved_at = saved_at.replace(tzinfo=timezone.utc)
+        if snapshot_data["captured_at"] > saved_at:
             self._apply_snapshot(snapshot, snapshot_data)
             self._db.flush()
-
         return snapshot
 
     @staticmethod

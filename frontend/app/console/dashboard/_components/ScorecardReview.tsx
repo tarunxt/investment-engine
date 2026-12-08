@@ -144,10 +144,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const [rebalanceCheck,setRebalanceCheck]=useState<{revision:number;data:Awaited<ReturnType<typeof api.rebalanceReadiness>>}|null>(null);
   async function perform(action:()=>Promise<void>){if(requestGuard.current||!isCurrentWorkflowOwner(owner))return;requestGuard.current=true;setBusy(true);setError("");try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{requestGuard.current=false;setBusy(false);}}
   async function publish(){
-    const snapshot=(broker==="india"?await client.zerodhaPortfolioOverview():await client.indmoneyUsPortfolioOverview()).latest;
-    if(!snapshot)throw Error("Sync the portfolio before publishing Stage 2.");
     const {sequence}=await client.reserveAutoRebalanceRunLabel(broker);
-    const p=await api.publish({sequence,request_key:crypto.randomUUID(),captured_at:snapshot.captured_at,...("id" in snapshot?{snapshot_id:snapshot.id}:{}),swing_job_ids:jobs});
+    const p=await api.publish({sequence,request_key:crypto.randomUUID(),swing_job_ids:jobs});
     setId(p.id);onRevision(p.id);setVersion(n=>n+1);
   }
   function keys(c:CardKey){return resolveStageModelKeys(c,models,portfolio);}
