@@ -33,6 +33,7 @@ export type BulkResult = {
   status: BulkStatus;
   id?: number;
   market_as_of?: string;
+  started_at?: string;
   finished_at?: string;
   duration_seconds?: number;
   enabled?: boolean;

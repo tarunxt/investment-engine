@@ -973,7 +973,9 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             selection = workflow_screeners.ScreenSelection(screen_ids=selected)
             waits = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
             assert set(waits) == set(selected)
-            assert all(row["waiting_for_fresh_scan"] for row in waits.values())
+            assert all(row["status"] == "running" and row["waiting_for_fresh_scan"] for row in waits.values())
+            assert all(row["captures_received"] == 0 and row["captures_total"] == 4 for row in waits.values())
+            assert len({row["started_at"] for row in waits.values()}) == 1
             assert await workflow_screeners.read_runs(42, db, OWNER) == waits
 
         assert (await client.post(path, json={"query": "Current price > 80", "version": version})).status_code == 200
@@ -999,10 +1001,20 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                 assert saved["query"] == waiting[scan]["query"] and saved["records"] == len(symbols)
                 dataset = await gpt_csv_output.dataset(saved["id"], "india", Response(), db, OWNER, scan=scan)
                 assert dataset["columns"] == list(CSV_HEADERS) and len(dataset["rows"]) == len(symbols)
+                if scan == "csv":
+                    progress = await workflow_screeners.read_runs(42, db, OWNER)
+                    assert progress == await workflow_screeners.start_runs(42, req, db, OWNER, selection)
+                    assert all(row["captures_received"] == 1 for row in progress.values())
+                    assert progress["csv"]["capture_received_at"] == saved["uploaded_at"]
+                    assert progress["csv"]["count"] == 1
+                    assert "capture_received_at" not in progress["tight-base"]
+                    assert progress["csv"]["started_at"] == waits["csv"]["started_at"]
 
             assert await gpt_csv_output.fresh_scan_requests("india", Response(), db, OWNER) == []
             outputs = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
             assert {scan: row["count"] for scan, row in outputs.items()} == dict(zip(selected, [1, 2, 1, 0]))
+            assert all(row["status"] == "completed" and row["finished_at"] > row["started_at"]
+                       and "waiting_for_fresh_scan" not in row for row in outputs.values())
             assert await workflow_screeners.start_runs(42, req, db, OWNER, selection) == outputs
             workflow = await router.workflow(db, OWNER.id, "india", 42)
             body = router.Publication(sequence=42, request_key="scan-publication", captured_at=stamp, snapshot_id=snap.id,

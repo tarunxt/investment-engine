@@ -80,9 +80,20 @@ async def resolve(db, user, workflow_id, chosen):
             for scan, request in requests.items() if request}
 
 
-def waiting_output(request):
-    return {"id": request.id, "status": "queued", "waiting_for_fresh_scan": True,
-            "count": None, "error": None}
+def workflow_progress(captures):
+    received = sum(upload is not None for _, upload in captures.values())
+    progress = {}
+    for scan, (request, upload) in captures.items():
+        progress[scan] = {
+            "id": request.id, "status": "running",
+            "waiting_for_fresh_scan": True, "started_at": request.data["requested_at"],
+            "captures_received": received, "captures_total": len(captures),
+            "count": None, "error": None,
+        }
+        if upload:
+            progress[scan].update(capture_received_at=upload["uploaded_at"],
+                                  count=upload.get("records"), parameters=upload["parameters"])
+    return progress
 
 
 def record_upload(db, request, upload):

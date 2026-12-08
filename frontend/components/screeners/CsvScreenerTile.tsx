@@ -10,6 +10,7 @@ import { csvScreenerId, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { csvApi, csvDate, csvHref, encodeCsv, portfolioCsvChanged, portfolioCsvHref, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
 
 export const csvButton = "inline-flex items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50";
+import { captureTileStatus, FreshScanActivity, UnmatchedScanRows } from "./FreshScanActivity";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 
 const eventName = "csv-screener-changed";
@@ -134,6 +135,7 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
   const status: StageInfo = !workflow && empty && info?.state === "queued"
     ? { state: "idle", runStatus: "skipped" } : info ?? { state: "idle" };
   const waiting = workflow?.waiting_for_fresh_scan;
+  const tileStatus = captureTileStatus(status, workflow);
   const { active, output, portfolio_csv: portfolio } = model.value ?? {};
   const matchingAnalysis = workflow ? [output, active].find(item => item?.id === workflow.id) : undefined;
   const saved = output ?? active;
@@ -142,20 +144,22 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
   const matchingPortfolio = portfolio && (workflow ? portfolio.id === fromWorkflowPortfolio : true) ? portfolio : undefined;
   const source = workflow ? matchingAnalysis ?? matchingPortfolio
     : saved?.portfolio_upload_id === portfolio?.id ? saved : portfolio ?? saved;
-  const at = workflow ? workflow.last_run_at : portfolio?.uploaded_at ?? output?.run_at ?? active?.uploaded_at;
+  const at = workflow ? workflow.finished_at ?? workflow.last_run_at : portfolio?.uploaded_at ?? output?.run_at ?? active?.uploaded_at;
   const captured = workflow?.market_as_of ?? source?.data_as_of;
   const timezone = scope.market === "india" ? "Asia/Kolkata" : "America/New_York";
   return <WorkflowDetailTile
-    className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}
+    className={`mt-2 rounded-lg p-3 ${stageTileBorder(tileStatus, "border border-slate-200")} ${getStageLedgerTone(tileStatus)}`}
     tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
-    title="CSV Screener" status={info && <StageStatusIcon info={status}/>}
+    title="CSV Screener" status={info && <StageStatusIcon info={tileStatus}/>}
     navigation={{kind:"rule-screener",href:csvHref(scope,undefined,waiting ? undefined : workflow?.id),parameter:"view"}} remove={remove}
     actions={scope.market === "india" ? [{ label: "Query", onSelect: () => setQueryOpen(true) }] : []}
-    summary={waiting ? <p role="status" className="mt-2 text-xs text-slate-600">Waiting for a fresh Screener.in snapshot…</p>
+    summary={waiting && workflow ? <FreshScanActivity workflow={workflow}/>
       : <>
         <RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
           stocks={workflow ? workflow.count : source?.valid} parameters={workflow?.parameters ?? source?.parameters}
-          seconds={workflow?.duration_seconds ?? source?.duration_seconds ?? matchingPortfolio?.duration_seconds}/>
+          startedAt={workflow?.started_at} finishedAt={workflow?.finished_at}
+          seconds={workflow?.started_at ? undefined : workflow?.duration_seconds ?? source?.duration_seconds ?? matchingPortfolio?.duration_seconds}/>
+        <UnmatchedScanRows count={workflow?.unmatched}/>
         {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
           <span>Data as of</span><time dateTime={captured}>{csvDate(captured, timezone)}</time>
         </p>}
