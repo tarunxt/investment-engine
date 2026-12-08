@@ -3238,7 +3238,7 @@ function ScopedZerodhaBasketPreviewDialog({
     if (!buyHistory.shown || !holding) return null;
     const quote = verifiedFetchedDisplayQuote(quoteRead.quotes, symbol, exchange)
       ?? verifiedFetchedDisplayQuote(quoteRead.upstoxQuotes ?? [], symbol, exchange);
-    return basketBuyHistory(holding, quote?.price ?? null, buyHistory.rows[key] ?? []);
+    return basketBuyHistory(holding, quote?.price ?? null, buyHistory.rows[key]);
   };
   const historyCells = (history: ReturnType<typeof stockHistory>) => buyHistoryCells(
     buyHistory.shown, basketCurrency, history?.primary?.metrics ?? history?.summary, history?.primary ?? undefined,
@@ -3246,7 +3246,7 @@ function ScopedZerodhaBasketPreviewDialog({
   );
   const aggregateLabel = (history: ReturnType<typeof stockHistory>) => history?.transactions.length
     ? <span className="ml-2 text-xs font-normal text-slate-600" title={history.reconciled
-      ? "Current position and weighted average purchase cost" : "Current broker holding. The imported fills do not reconcile to its quantity and cost."}>Aggregate</span>
+      ? "Current position and weighted average purchase cost" : "Current broker holding. The saved trades could not fully verify its open purchase lots."}>Aggregate</span>
     : null;
   const indiaSource = (order: ZerodhaBasketPreviewOrder) => calculationStocks.find(stock => stockIdentity(stock.symbol, stock.exchange) === stockIdentity(order.symbol, order.exchange));
   const priceReviewKey = (order: ZerodhaBasketPreviewOrder) => JSON.stringify([order.exchange, order.symbol, order.price, order.draftContext?.asOf, indiaSource(order)?.modelPrices]);
