@@ -106,7 +106,7 @@ def public_run(record):
     if not record:
         return None
     data = json.loads(record.details)
-    return {k: data[k] for k in ("status", "market_as_of", "report", "error", "finished_at") if k in data}
+    return {k: data[k] for k in ("status", "market_as_of", "report", "error", "started_at", "finished_at") if k in data}
 
 
 @router.get("/{key}/result")
@@ -265,6 +265,7 @@ async def claim(sessions):
         bulk = row.action in (BULK_PENDING, BULK_RUNNING)
         if bulk:
             data["bulk"] = True
+        data.setdefault("started_at", now.isoformat())
         data.update(status="running", token=uuid4().hex, attempts=data.get("attempts", 0) + 1,
                     lease_until=(now + timedelta(minutes=5)).isoformat())
         row.action, row.details = BULK_RUNNING if bulk else RUNNING, json.dumps(data)
@@ -381,6 +382,8 @@ async def execute(sessions, record_id, owner, data):
         else:
             output = dict(status="failed", error=error + ("" if isinstance(exc, ValueError) else " Run it again."))
     async with sessions() as db:
+        if started_at := data.get("started_at"):
+            output["started_at"] = started_at
         output["finished_at"] = datetime.now(timezone.utc).isoformat()
         if "csv_import" in data:
             output["csv_import"] = data["csv_import"]

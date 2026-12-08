@@ -8,6 +8,7 @@ import type { TileRemoval } from "@/components/shared/WorkflowTileMenu";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { playbookScans, screenerHref, type PlaybookScan, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { csvDate, portfolioCsvApi, portfolioCsvChanged, portfolioCsvHref, scanCsvPath, type CsvClient, type PortfolioCsvUpload } from "./csvScreener";
+import { captureTileStatus, FreshScanActivity, UnmatchedScanRows } from "./FreshScanActivity";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 
 export function PlaybookScanTile({ scan, client, workflow, info, remove }: {
@@ -27,16 +28,20 @@ export function PlaybookScanTile({ scan, client, workflow, info, remove }: {
   }, [client, scan, workflow]);
   const status = info ?? { state: "idle" };
   const waiting = workflow?.waiting_for_fresh_scan;
-  const at = workflow ? workflow.last_run_at : latest?.uploaded_at;
+  const tileStatus = captureTileStatus(status, workflow);
+  const at = workflow ? workflow.finished_at ?? workflow.last_run_at : latest?.uploaded_at;
   const captured = workflow ? workflow.market_as_of : latest?.data_as_of;
   const href = screenerHref("og", scan) + (workflow?.portfolio_upload_id ? "&record=" + workflow.portfolio_upload_id : "");
   return <WorkflowDetailTile
-    className={`mt-2 rounded-lg p-3 ${stageTileBorder(status, "border border-slate-200")} ${getStageLedgerTone(status)}`}
-    tileId={"screen/" + scan} title={playbookScans[scan]} status={info && <StageStatusIcon info={status}/>}
+    className={`mt-2 rounded-lg p-3 ${stageTileBorder(tileStatus, "border border-slate-200")} ${getStageLedgerTone(tileStatus)}`}
+    tileId={"screen/" + scan} title={playbookScans[scan]} status={info && <StageStatusIcon info={tileStatus}/>}
     openStage={{ href }} actions={[{ label: "Query", onSelect: () => setQueryOpen(true) }]} remove={remove}
-    summary={waiting ? <p role="status" className="mt-2 text-xs text-slate-600">Waiting for a fresh Screener.in snapshot…</p> : <>
+    summary={waiting && workflow ? <FreshScanActivity workflow={workflow}/> : <>
       <RuleTileMetrics kind="screener" at={at} llms="GPT Scheduler" stocks={workflow ? workflow.count : latest?.valid}
-        parameters={workflow?.parameters ?? latest?.parameters} seconds={workflow?.duration_seconds ?? latest?.duration_seconds}/>
+        parameters={workflow?.parameters ?? latest?.parameters}
+        startedAt={workflow?.started_at} finishedAt={workflow?.finished_at}
+        seconds={workflow?.started_at ? undefined : workflow?.duration_seconds ?? latest?.duration_seconds}/>
+      <UnmatchedScanRows count={workflow?.unmatched}/>
       {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
         <span>Data as of</span><time dateTime={captured}>{csvDate(captured, "Asia/Kolkata")}</time>
       </p>}

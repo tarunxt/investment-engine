@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
 import { formatCompactStageTime } from "@/lib/datetime";
-import { formatDuration } from "./WorkflowStageTile";
+import { formatDuration, parseTimestampMs } from "./WorkflowStageTile";
 
 export type TileMetric = [label: string, value: ReactNode];
 export function TileMetrics({ rows }: { rows: TileMetric[] }) {
@@ -17,7 +19,22 @@ function elapsed(seconds?: number | null) {
     .map(part => String(part).padStart(2, "0")).join(":");
 }
 
-export function RuleTileMetrics({ kind, at, llms, stocks, parameters, quality, seconds, startedAt, finishedAt }: {
+export function RuleTileDuration({ seconds, startedAt, finishedAt, live = false }: {
+  seconds?: number | null; startedAt?: string | null; finishedAt?: string | null; live?: boolean;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live || !startedAt || finishedAt) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [live, startedAt, finishedAt]);
+  const start = parseTimestampMs(startedAt);
+  if (start && finishedAt) return elapsed(seconds) ?? formatDuration(startedAt, finishedAt) ?? "—";
+  if (live && start) return formatDuration(startedAt, null, Math.max(now, start));
+  return elapsed(seconds) ?? "—";
+}
+
+export function RuleTileMetrics({ kind, at, llms, stocks, parameters, quality, seconds, startedAt, finishedAt, live }: {
   kind: "screener" | "scorecard";
   at?: string | null;
   llms?: ReactNode;
@@ -27,6 +44,7 @@ export function RuleTileMetrics({ kind, at, llms, stocks, parameters, quality, s
   seconds?: number | null;
   startedAt?: string | null;
   finishedAt?: string | null;
+  live?: boolean;
 }) {
   const score = kind === "scorecard";
   return <TileMetrics rows={[
@@ -34,6 +52,6 @@ export function RuleTileMetrics({ kind, at, llms, stocks, parameters, quality, s
     ["LLMs Used", llms],
     [score ? "Stocks Scored" : "Stocks recommended", stocks?.toLocaleString("en-IN")],
     score ? ["Score Quality", quality] : ["Input Parameters", parameters],
-    ["Duration", elapsed(seconds) ?? (startedAt && finishedAt ? formatDuration(startedAt, finishedAt) : null)],
+    ["Duration", <RuleTileDuration seconds={seconds} startedAt={startedAt} finishedAt={finishedAt} live={live}/>],
   ]}/>;
 }

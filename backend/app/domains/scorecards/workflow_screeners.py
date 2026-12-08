@@ -49,10 +49,14 @@ async def outputs(db, owner, key):
                 scans[CSV_SCREENER] = csv
             for scan, csv in scans.items():
                 result[scan] = dict(id=csv["id"], status="partial" if csv["unmatched"] else "completed",
-                                    count=csv["valid"], error=None, market_as_of=csv["data_as_of"],
+                                    count=csv["valid"], unmatched=csv["unmatched"], error=None, market_as_of=csv["data_as_of"],
                                     last_run_at=utc(record.created_at).isoformat())
                 result[scan].update({field: csv[field] for field in
-                    ("parameters", "portfolio_upload_id", "duration_seconds") if field in csv})
+                    ("parameters", "portfolio_upload_id", "duration_seconds", "started_at", "finished_at") if field in csv})
+                if csv.get("portfolio_upload_id") and csv.get("uploaded_at") and not csv.get("started_at"):
+                    saved_request = await fresh_scan.request_for(db, key, scan)
+                    if saved_request and saved_request.data.get("upload_id") == csv["portfolio_upload_id"]:
+                        result[scan].update(started_at=saved_request.data["requested_at"], finished_at=csv["uploaded_at"])
             continue
         report = data.get("report") or {}
         bulk = record.resource_type == BULK_SCREENER
@@ -62,11 +66,14 @@ async def outputs(db, owner, key):
         result[record.resource_type] = dict(id=record.id, status=data["status"],
             count=0 if review_only else report.get("total"),
             error=screen_diagnostic(data),
+            started_at=data.get("started_at") or utc(record.created_at).isoformat(),
+            finished_at=data.get("finished_at"),
             market_as_of=data.get("market_as_of"), last_run_at=data.get("finished_at") or
             utc(record.created_at).isoformat())
         if data.get("finished_at"):
-            result[record.resource_type]["duration_seconds"] = max(0, round(
-                (utc(datetime.fromisoformat(data["finished_at"])) - utc(record.created_at)).total_seconds()))
+            started = utc(datetime.fromisoformat(result[record.resource_type]["started_at"]))
+            finished = utc(datetime.fromisoformat(data["finished_at"]))
+            result[record.resource_type]["duration_seconds"] = max(0, round((finished - started).total_seconds()))
         if record.resource_type in ("bottom", BULK_SCREENER) and not report.get("stale"):
             result[record.resource_type].update({
                 field: report[field] for field in ("edition", "last_verified", "query_coverage", "discovery_coverage",
@@ -78,10 +85,13 @@ async def outputs(db, owner, key):
     if not records:
         parent = await db.get(AutoRebalanceWorkflow, key)
         if parent.portfolio == "india" and parent.status in fresh_scan.AUTO_REBALANCE_ACTIVE_STATUSES:
+            pending = {}
             for scan in screener_queries.NAMES:
                 scan_request = await fresh_scan.request_for(db, key, scan)
                 if scan_request and not scan_request.data.get("upload_id"):
-                    result[scan] = fresh_scan.waiting_output(scan_request)
+                    upload = await fresh_scan.accepted_capture(db, owner, scan_request.id, scan_request.data)
+                    pending[scan] = (scan_request, upload)
+            result.update(fresh_scan.workflow_progress(pending))
     return result
 
 
@@ -125,8 +135,9 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         market = "us" if portfolio == "indmoney_us" else "india"
         captures = await fresh_scan.resolve(db, user, key, chosen) if market == "india" else {}
         if any(upload is None for _, upload in captures.values()):
+            response = fresh_scan.workflow_progress(captures)
             await db.commit()
-            return {scan: fresh_scan.waiting_output(item) for scan, (item, _) in captures.items()}
+            return response
         if captures or CSV_SCREENER in chosen:
             from .csv_imports import current, freeze_portfolio_csv
 
@@ -134,6 +145,7 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 receipt = await freeze_portfolio_csv(db, user.id, market, "og", source=upload, scan=scan)
                 if receipt is None:
                     raise HTTPException(409, "The requested Screener.in snapshot could not be pinned for this run.")
+                receipt = {**receipt, "started_at": item.data["requested_at"], "finished_at": upload["uploaded_at"]}
                 if scan == CSV_SCREENER:
                     batch["csv_import"] = receipt
                 else:

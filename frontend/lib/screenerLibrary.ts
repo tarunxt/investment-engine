@@ -76,6 +76,7 @@ export function bulkScreenerHref(market: "india" | "us", strategy: Strategy, opt
 
 export type WorkflowScreens = Record<string, ClosingStatus & {
   id: number; status: string; market_as_of?: string; last_run_at?: string; count: number | null; error: string | null;
-  parameters?: number; portfolio_upload_id?: number; duration_seconds?: number;
-  waiting_for_fresh_scan?: boolean;
+  parameters?: number; portfolio_upload_id?: number; duration_seconds?: number; unmatched?: number;
+  started_at?: string; finished_at?: string; waiting_for_fresh_scan?: boolean;
+  capture_received_at?: string; captures_received?: number; captures_total?: number;
 }>;

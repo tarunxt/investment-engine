@@ -53,7 +53,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
         setOutputs(data);
         setReadFailed(false);
         const rows = Object.values(data);
-        if (rows.length && rows.every(row => ["completed", "partial", "failed"].includes(row.status))) return;
+        if (rows.length && rows.every(row => ["completed", "partial", "failed", "cancelled"].includes(row.status))) return;
         if (!workflowActive && !rows.length) return;
       } catch {
         if (!active) return;
@@ -104,12 +104,22 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       href += query + "record=" + output.id;
     }
     const aiInfo = info ?? { state: "idle" as const };
+    const running = info?.state === "running";
+    const queued = info?.state === "queued";
+    const activeRule = id !== "swing" && (running || queued);
     return <WorkflowDetailTile key={id} className={`mt-2 rounded-lg p-3 ${border} ${tone}`}
       tileId={"screen/" + id} title={card.name} status={info && <StageStatusIcon info={info}/>}
       navigation={id === "swing" ? {kind:"ai-screener",href} : {kind:"rule-screener",href,parameter:"view"}} remove={removal(id)}
       summary={id === "swing" ? <TileMetrics rows={compactAiTileRows(getIdleStageRows("swing", aiInfo, 0), aiInfo, false)
-        .map(row => [row.label, row.value])}/> : <RuleTileMetrics kind="screener" at={output?.last_run_at ?? local?.at}
-        llms={output || local ? "0" : null} stocks={output?.count ?? local?.count} parameters={output?.parameters} seconds={output?.duration_seconds}/>}
+        .map(row => [row.label, row.value])}/> : <>
+        {activeRule && <p role="status" className="mt-2 text-xs text-slate-700">
+          {readFailed ? "Couldn’t refresh screener status." : running ? "Evaluating screener rules…" : "Waiting for screener launch…"}
+        </p>}
+        <RuleTileMetrics kind="screener" at={output?.last_run_at ?? local?.at}
+          llms={output || local ? "0" : null} stocks={output?.count ?? local?.count} parameters={output?.parameters}
+          seconds={output?.duration_seconds} startedAt={output?.started_at ?? local?.info?.startedAt}
+          finishedAt={output?.finished_at ?? local?.info?.completedAt} live={activeRule}/>
+      </>}
       details={<>
         {output && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output.market_as_of} runAt={output.last_run_at} count={output.count}/></dl>}
         {id === "bottom" && output && <ClosingProgress report={output} compact/>}
