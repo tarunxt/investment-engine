@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.domains.portfolio_trades.imports import parse_kite_fills, parse_tradebook
 from app.domains.portfolio_trades.indmoney_workbook import parse_indmoney_workbook
 from app.domains.portfolio_trades.models import PortfolioTrade
+from app.domains.portfolio_trades.provenance import capture_order_buy_snapshots
 from app.domains.portfolio_trades.repository import save_fills
 from app.domains.portfolio_trades.schemas import HoldingListing
 from app.domains.portfolio_trades.service import read_history
@@ -26,7 +27,7 @@ def history_db(db):
     return db
 
 
-def publish(db, owner, market, sequence, listing, at, score, *, action=None, screener=None):
+def publish(db, owner, market, sequence, listing, at, score, *, action=None, screener=None, venues=None):
     workflow = db.scalar(select(Workflow).where(
         Workflow.sequence == sequence, Workflow.user_id == owner, Workflow.portfolio == market,
     ))
@@ -35,6 +36,8 @@ def publish(db, owner, market, sequence, listing, at, score, *, action=None, scr
         db.add(workflow)
         db.flush()
     result = {"rows": [{"listing": listing, "final": score, "action": action}]}
+    if venues:
+        result["rows"][0]["venue_listings"] = venues
     if screener:
         revision = Stage(workflow_id=workflow.id, stage=f"sc1.r.{at.timestamp()}", status="completed",
                          summary_json={"manifest": {"screener_runs": {screener: {}}, "swing_job_ids": []}})
@@ -130,10 +133,57 @@ def test_linked_order_preserves_the_original_screener_for_each_partial_fill(hist
     db.commit()
     rows = read_history(db, 1, "india", [HoldingListing(symbol="EXAMPLE", exchange="BSE")])["BSE:EXAMPLE"]
     assert [(row.quantity, row.purchase_score, row.buy_screeners, row.buy_screener_source) for row in rows] == [
-        (3, 69, [], None),
+        (3, 69, ["Bottom Fishing"], "saved_buy_signal"),
         (2, 69, ["Bottom Fishing"], "linked_order"),
         (1, 69, ["Bottom Fishing"], "linked_order"),
     ]
+
+
+def test_order_buy_snapshot_freezes_score_and_tags_across_broker_venues(history_db):
+    db = history_db
+    ordered = datetime(2026, 12, 7, 4, 30, tzinfo=timezone.utc)
+    prior = ordered - timedelta(hours=1)
+    final_id = publish(db, 1, "india", 1, "NSE:EXAMPLE", prior, 80, action="Add More", screener="swing:1",
+                       venues=["NSE:EXAMPLE", "BSE:EXAMPLE"])
+    publish(db, 1, "india", 2, "NSE:EXAMPLE", prior + timedelta(minutes=1), 60)
+    snapshot = capture_order_buy_snapshots(db, 1, final_id, {"BSE:EXAMPLE"}, ordered)["BSE:EXAMPLE"]
+    assert snapshot["buy_screeners"] == ["Swing Scan"]
+    assert snapshot["buy_screener_source"] == "linked_order"
+    assert (snapshot["purchase_score"], snapshot["purchase_score_count"]) == (70, 2)
+    db.add(ZerodhaAuditLog(user_id=1, action="place_protected_market_buy_phase", created_at=ordered,
+        details={"buy_history": {"final_id": final_id, "orders": [
+            {"listing": "BSE:EXAMPLE", "order_id": "O1", "snapshot": snapshot},
+        ]}}))
+    publish(db, 1, "india", 3, "NSE:EXAMPLE", ordered + timedelta(minutes=1), 40, action="Hold", screener="bottom:2")
+    fills, _ = parse_tradebook(
+        "trade_id,symbol,exchange,trade_date,side,quantity,price,executed_at,order_id,isin\n"
+        "order1,EXAMPLE,BSE,2026-12-07,BUY,5,100,10:05:00,O1,INE001A01013\n"
+        "order2,EXAMPLE,NSE,2026-12-07,BUY,2,100,10:10:00,O2,INE001A01013\n",
+        "india",
+    )
+    save_fills(db, 1, "india", fills)
+    db.commit()
+    manual, linked = read_history(db, 1, "india", [
+        HoldingListing(symbol="EXAMPLE", exchange="NSE", isin="INE001A01013"),
+    ])["NSE:EXAMPLE"]
+    assert (linked.purchase_score, linked.purchase_score_count, linked.purchase_score_at) == (70, 2, ordered)
+    assert (linked.buy_screeners, linked.buy_screener_source) == (["Swing Scan"], "linked_order")
+    assert (manual.purchase_score, manual.purchase_score_at, manual.buy_screener_source) == (60, None, "saved_buy_signal")
+
+
+def test_manual_purchase_can_show_prior_screener_from_non_buy_workflow(history_db):
+    db = history_db
+    at = datetime(2026, 12, 7, 4, 30, tzinfo=timezone.utc)
+    publish(db, 1, "india", 1, "NSE:EXAMPLE", at - timedelta(minutes=1), 55, action="Hold", screener="bottom:2")
+    publish(db, 1, "india", 2, "NSE:EXAMPLE", at + timedelta(minutes=1), 95, action="Buy New", screener="swing:4")
+    fills, _ = parse_tradebook(
+        "trade_id,symbol,exchange,trade_date,side,quantity,price,executed_at\n"
+        "manual,EXAMPLE,NSE,2026-12-07,BUY,1,100,10:00:00\n", "india",
+    )
+    save_fills(db, 1, "india", fills)
+    db.commit()
+    row, = read_history(db, 1, "india", [HoldingListing(symbol="EXAMPLE", exchange="NSE")])["NSE:EXAMPLE"]
+    assert (row.purchase_score, row.buy_screeners, row.buy_screener_source) == (55, ["Bottom Fishing"], "prior_screener")
 
 
 def test_csv_reports_invalid_rows_before_any_write():

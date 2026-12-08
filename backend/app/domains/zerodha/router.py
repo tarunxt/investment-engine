@@ -11,6 +11,7 @@ from app.core.recovery import manual_zerodha_order_scope
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
 from app.domains.dashboard.market_sessions import kite_capture_session
+from app.domains.portfolio_trades.provenance import capture_order_buy_snapshots
 from app.domains.zerodha.audit import ZerodhaAuditLog, ZerodhaAuditRepository
 from app.domains.zerodha.basket import (
     is_kite_quote_permission_error_message,
@@ -192,14 +193,26 @@ def _order_result_from_request(order, status: str, order_id: str | None = None, 
     )
 
 
-def _buy_history_receipt(final_id: int | None, results: list[ZerodhaProtectedMarketOrderResult]) -> dict:
-    if final_id is None:
-        return {}
+async def _buy_history_receipt(db: AsyncSession, user_id: int, final_id: int | None,
+                               results: list[ZerodhaProtectedMarketOrderResult], as_of: datetime) -> dict:
     orders = [
         {"order_id": row.order_id, "listing": f"{row.exchange}:{row.tradingsymbol}"}
         for row in results if row.status == "placed" and row.transaction_type == "BUY" and row.order_id
     ]
-    return {"buy_history": {"final_id": final_id, "orders": orders}} if orders else {}
+    if not orders:
+        return {}
+    try:
+        # A metadata query failure must not invalidate a successfully placed order.
+        async with db.begin_nested():
+            snapshots = await db.run_sync(
+                capture_order_buy_snapshots, user_id, final_id, {row["listing"] for row in orders}, as_of,
+            )
+    except Exception:
+        logger.exception("Failed to capture Zerodha buy snapshots for user %s", user_id)
+    else:
+        for order in orders:
+            order["snapshot"] = snapshots[order["listing"]]
+    return {"buy_history": {"final_id": final_id, "orders": orders}}
 
 
 def _kite_order_terminal(order: dict) -> bool:
@@ -763,6 +776,7 @@ async def place_protected_market_orders(
     )
 
     results: list[ZerodhaProtectedMarketOrderResult] = []
+    buy_snapshot_at = datetime.now(timezone.utc)
     for order in body.orders:
         order_data: dict[str, str] = {
             "variety": "regular",
@@ -823,7 +837,7 @@ async def place_protected_market_orders(
         "place_protected_market_orders",
         ip,
         {"placed_count": placed_count, "failed_count": failed_count,
-         **_buy_history_receipt(body.buy_history_final_id, results)},
+         **await _buy_history_receipt(db, current_user.id, body.buy_history_final_id, results, buy_snapshot_at)},
     )
     await db.commit()
     return ZerodhaProtectedMarketResponse(results=results, placed_count=placed_count, failed_count=failed_count)
@@ -926,6 +940,7 @@ async def place_protected_market_orders_sequenced(
             messages.append("Could not refresh live margin; buy phase skipped for safety.")
 
     buy_phase_attempted = False
+    buy_snapshot_at = datetime.now(timezone.utc)
     buy_capital = refreshed_available_margin
     if usable_sell_proceeds > 0:
         buy_capital = max(refreshed_available_margin or 0.0, usable_sell_proceeds)
@@ -983,7 +998,7 @@ async def place_protected_market_orders_sequenced(
         "placed_count": sum(1 for r in buy_results if r.status == "placed"),
         "failed_count": sum(1 for r in buy_results if r.status == "failed"),
         "skipped_count": len(skipped_buy_results),
-        **_buy_history_receipt(body.buy_history_final_id, buy_results),
+        **await _buy_history_receipt(db, current_user.id, body.buy_history_final_id, buy_results, buy_snapshot_at),
     })
     if skipped_buy_results:
         await audit.log(current_user.id, "place_protected_market_buy_skipped", ip, {"skipped_count": len(skipped_buy_results)})
