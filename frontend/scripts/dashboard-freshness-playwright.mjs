@@ -63,7 +63,11 @@ await build({
     loader: "tsx",
   },
   bundle: true,
-  define: {"process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS":"undefined","process.env.NEXT_PUBLIC_DISABLE_AUTH":"undefined"},
+  define: {
+    "process.env.NEXT_PUBLIC_API_URL": "undefined",
+    "process.env.NEXT_PUBLIC_DASHBOARD_DISTRIBUTIONS": "undefined",
+    "process.env.NEXT_PUBLIC_DISABLE_AUTH": "undefined",
+  },
   outfile: path.join(out, "fixture.js"),
   jsx: "automatic",
   plugins: [
@@ -239,6 +243,7 @@ try {
   const pageErrors = [];
   livePage.on("pageerror", error => pageErrors.push(error.message));
   await livePage.goto(`${origin}/?state=kite-live-snapshot`);
+  await livePage.getByText("Broker balances and snapshot freshness", { exact: true }).click();
   const performance = livePage.getByRole("region", { name: "Portfolio market performance" });
   const indiaChart = performance.getByRole("group", { name: "India daily percentage change chart" });
   const indiaSession = performance.getByLabel("India trading session");
@@ -256,7 +261,7 @@ try {
   const socket = kiteSockets.get(livePage);
   assert.ok(socket, "dashboard subscribed to saved Kite snapshots");
   socket.send(JSON.stringify({ type: "zerodha.portfolio_snapshot_saved", captured_at: firstCapture }));
-  await indiaGainers.getByText("Kite capture 1", { exact: true }).waitFor({ timeout: 4000 });
+  await indiaGainers.getByRole("link", { name: /^Kite capture 1/ }).waitFor({ timeout: 4000 });
   await livePage.getByText("₹2.36L", { exact: true }).waitFor();
   await distributions.getByText("₹1.02L holdings", { exact: false }).first().waitFor();
   assert.equal(await indiaSession.inputValue(), "2026-11-30");
@@ -274,7 +279,7 @@ try {
     window.failKitePerformanceOnce = true;
     window.saveKiteSnapshot();
   });
-  await indiaGainers.getByText("Kite capture 2", { exact: true }).waitFor({ timeout: 20_000 });
+  await indiaGainers.getByRole("link", { name: /^Kite capture 2/ }).waitFor({ timeout: 20_000 });
   await indiaChart.getByText("₹258.10 (+3.36%)", { exact: true }).waitFor();
   assert.deepEqual(pageErrors, []);
   results.push({ state: "kite-recovery-after-disconnect", passed: true });
@@ -315,7 +320,7 @@ try {
       await indmoney.waitFor();
       assert.ok(await page.evaluate(() => window.kitePopups.length > 0 && window.kitePopups.every(popup => popup.closed)));
       if (state === "kite-connected") {
-        await page.getByText("Kite capture 1", { exact: true }).waitFor({ timeout: 4000 });
+        await page.getByText("Kite capture 1").waitFor({ timeout: 4000 });
         await indmoney.getByRole("button", { name: "Use 1 Dec 2026" }).click();
         assert.equal(await indmoney.getByLabel("US trading session").inputValue(), "2026-12-01");
         const input = indmoney.getByRole("textbox", { name: "Paste INDmoney data" });
