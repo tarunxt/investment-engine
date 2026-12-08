@@ -84,48 +84,38 @@ function formatDate(date: string) {
 
 export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: BuyHistoryMetrics,
   transaction?: Transaction, aggregate = false) {
-  const date = transaction ? <time dateTime={transaction.fill.trade_date}
-    title={transaction.fill.executed_at ? new Intl.DateTimeFormat("en-GB", {
+  const fill = transaction?.fill;
+  const date = fill ? <time dateTime={fill.trade_date}
+    title={fill.executed_at ? new Intl.DateTimeFormat("en-GB", {
       timeZone: currency === "INR" ? "Asia/Kolkata" : "America/New_York", timeStyle: "medium",
-    }).format(new Date(transaction.fill.executed_at)) : undefined}>{formatDate(transaction.fill.trade_date)}</time> : null;
-  const score = transaction?.score != null
-    ? transaction.score.toFixed(5) : transaction ? "—" : null;
-  const sell = transaction?.fill.side === "SELL";
-  const recordedScreens = transaction?.basis.filter(fill => fill.buy_screeners?.length) ?? [];
-  const screeners = [...new Set(recordedScreens.flatMap(fill => fill.buy_screeners ?? []))];
-  const screenerTitle = recordedScreens.length
-    ? [...new Set(recordedScreens.map(fill => {
-      const source = fill.buy_screener_source === "linked_order" ? "Linked Cred-X order" : "Prior saved buy signal";
-      const day = fill.buy_signal_at ? ` · ${formatDate(fill.buy_signal_at)}` : "";
-      return `${source} · Workflow #${fill.buy_signal_sequence}${day}`;
-    }))].join("\n")
+    }).format(new Date(fill.executed_at)) : undefined}>{formatDate(fill.trade_date)}</time> : transaction ? "—" : null;
+  const score = fill?.purchase_score != null ? fill.purchase_score.toFixed(5) : transaction ? "—" : null;
+  const screeners = [...new Set(fill?.buy_screeners ?? [])];
+  const source = fill?.buy_screener_source === "linked_order" ? "Linked Cred-X order" : "Prior saved buy signal";
+  const day = fill?.buy_signal_at ? ` · ${formatDate(fill.buy_signal_at)}` : "";
+  const screenerTitle = fill && screeners.length
+    ? `${source} · Workflow #${fill.buy_signal_sequence}${day}`
     : transaction ? "Purchase-time screener evidence is unavailable" : undefined;
-  const scoreTitle = transaction?.mixedPurchaseScores
-    ? "This sale matched purchases with different score histories"
-    : transaction?.basis.length
-      ? transaction.basis.map(lot => `${formatDate(lot.trade_date)} · ${lot.purchase_score_count} saved workflow final(s)${lot.executed_at ? "" : " · as of start of trade date"}`).join("\n")
-      : undefined;
+  const scoreTitle = fill
+    ? `${formatDate(fill.trade_date)} · ${fill.purchase_score_count} saved workflow final(s)${fill.executed_at ? "" : " · as of start of trade date"}`
+    : undefined;
   const cells: Partial<Record<typeof columns[number], {value: ReactNode; title?: string; tone?: string}>> = metrics ? {
     "Buy Date": {value: date},
     "Buy Screener": {value: screeners.length ? <>
       {screeners.map(label => <div key={label}>{label}</div>)}
-      {recordedScreens.some(fill => fill.buy_screener_source === "saved_buy_signal")
+      {fill?.buy_screener_source === "saved_buy_signal"
         && <div className="text-xs text-slate-500">Prior buy signal</div>}
     </> : transaction ? "—" : null,
       title: screenerTitle},
     "Buy Qty": {value: new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
-      {maximumFractionDigits: 12}).format(metrics.quantity), title: sell ? "Shares sold" : undefined},
+      {maximumFractionDigits: 12}).format(metrics.quantity), title: fill ? "Shares still held from this purchase" : undefined},
     "Buy Price": {value: metrics.price === null ? "—" : new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
-      {style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 6}).format(metrics.price),
-      title: sell ? "FIFO purchase cost per share" : undefined},
-    "Buy Amount": {value: formatBasketDisplayCurrency(metrics.buyAmount, currency),
-      title: sell ? "FIFO purchase cost of shares sold" : undefined},
+      {style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 6}).format(metrics.price)},
+    "Buy Amount": {value: formatBasketDisplayCurrency(metrics.buyAmount, currency)},
     "Current Value": {value: formatBasketDisplayCurrency(metrics.currentValue, currency),
-      title: transaction ? "Trade quantity × latest available price" : undefined},
-    "P&L": {value: formatBasketDisplayCurrency(metrics.profit, currency), tone: tones(metrics.profit),
-      title: sell ? "Gross realized P&L using matched purchase costs" : undefined},
-    "Net chg.": {value: formatPercent(metrics.netChange), tone: tones(metrics.netChange),
-      title: sell ? "Gross realized return on matched purchase costs" : undefined},
+      title: transaction ? "Shares still held × latest available price" : undefined},
+    "P&L": {value: formatBasketDisplayCurrency(metrics.profit, currency), tone: tones(metrics.profit)},
+    "Net chg.": {value: formatPercent(metrics.netChange), tone: tones(metrics.netChange)},
     "Day chg.": {value: aggregate ? null : formatPercent(metrics.dayChange), tone: tones(metrics.dayChange),
       title: metrics.dayChange != null ? "Day change reported by the holdings snapshot" : undefined},
     "5-day mean of Workflow final score at the time of purchase": {value: score, title: scoreTitle},
@@ -138,10 +128,10 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
 }
 
 export function buyHistoryTransactionRows(history: History | null, currency: Currency, screeners: string[]) {
-  return history?.transactions.map(transaction => <tr key={transaction.fill.id} data-basket-detail="true" className="bg-slate-50/70">
+  return history?.transactions.map(transaction => <tr key={transaction.fill?.id ?? "unattributed"} data-basket-detail="true" className="bg-slate-50/70">
     <td data-column-label="Stock" className={`${cellClass} pl-7 text-xs text-slate-700`}>
-      {transaction.fill.side === "SELL" ? `Sell · ${formatBasketDisplayCurrency(transaction.fill.price, currency)}` : "Buy"}
-      <span className="ml-1 text-slate-500">{transaction.fill.exchange === "US" ? "" : transaction.fill.exchange}</span>
+      {transaction.fill ? "Buy" : "Buy details unavailable"}
+      {transaction.fill && transaction.fill.exchange !== "US" && <span className="ml-1 text-slate-500">{transaction.fill.exchange}</span>}
     </td>
     {buyHistoryCells(true, currency, transaction.metrics, transaction)}
     <td data-column-label="Screener" className={cellClass} title="Screeners in this basket">

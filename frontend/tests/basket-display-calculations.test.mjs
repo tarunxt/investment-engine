@@ -887,7 +887,7 @@ test('column picker hides complete columns, preserves controls, and keeps its ha
  const empty=React.createElement('table',{},table.props.children[0],React.createElement('tbody',{},React.createElement('tr',{},React.createElement('td',{colSpan:21},'No basket rows available.'))));assert.ok(find(component.BasketColumnTable({children:empty,hidden:['Status'],onOpen:()=>{}}),node=>node.props?.['aria-label']==='Choose basket columns'));
 });
 
-test('buy history reconciles fractional sales and pins dated rows beside Screener', () => {
+test('buy history hides squared-off trades and pins the surviving purchase beside Screener', () => {
  const {basketBuyHistory, basketBuyHoldings} = buyHistoryMath;
  const component = load('../components/BasketBuyHistory.tsx', {...math, Fragment:React.Fragment, Image:()=>null});
  const picker = load('../components/BasketColumnPicker.tsx',{
@@ -903,21 +903,19 @@ test('buy history reconciles fractional sales and pins dated rows beside Screene
    id, side, quantity, price, trade_date:day, executed_at:day+'T15:00:00Z', purchase_score, purchase_score_count:1, exchange:'NASDAQ',
  });
  const trades = [
-   {...fill('buy-old','BUY',0.25,65,'2026-10-26',50), buy_screeners:['Bottom Fishing'],
-     buy_screener_source:'saved_buy_signal', buy_signal_sequence:21},
+   fill('buy-old','BUY',0.25,65,'2026-10-26',50),
    fill('sale','SELL',0.25,85,'2026-10-28',null),
-   fill('buy-recent','BUY',0.5,80,'2026-10-27',70),
+   {...fill('buy-recent','BUY',0.5,80,'2026-10-27',70), buy_screeners:['Bottom Fishing'],
+     buy_screener_source:'saved_buy_signal', buy_signal_sequence:21},
  ];
  const account = active.get('NASDAQ:ABC');
  const history = basketBuyHistory(account, 75, trades);
  assert.equal(history.reconciled, true);
  assert.deepEqual(history.summary, {quantity:0.5, price:80, buyAmount:40,
    currentValue:37.5, profit:-2.5, netChange:-6.25, dayChange:null});
- assert.deepEqual(history.transactions.map(row=>row.fill.id), ['sale','buy-recent','buy-old']);
- assert.equal(history.transactions[0].metrics.profit, 5);
- assert.equal(history.transactions[0].score, 50);
- assert.equal(basketBuyHistory({...account,quantity:1}, 75, trades).transactions[0].metrics.profit, null);
- assert.equal(basketBuyHistory(account, 75, [trades[2]]).primary.score, 70);
+ assert.deepEqual(history.transactions.map(row=>row.fill.id), ['buy-recent']);
+ assert.equal(history.transactions[0].metrics.profit, -2.5);
+ assert.equal(basketBuyHistory(account, 75, [trades[2]]).primary.fill.purchase_score, 70);
  const el = React.createElement;
  let toggled = false;
  const table = el('table',{},
@@ -944,11 +942,48 @@ test('buy history reconciles fractional sales and pins dated rows beside Screene
  assert.equal(control.props['aria-expanded'], true);
  control.props.onClick();
  assert.equal(toggled, true);
- const sale = find(tree,node=>node.props?.['data-basket-detail']==='true');
- assert.equal(find(sale,node=>node.props?.['data-basket-column']==='Screener').props.children[0].props.children, 'Swing Scan');
- assert.equal(find(sale,node=>node.props?.['data-basket-column']==='Buy Screener').props.title, 'Prior saved buy signal · Workflow #21');
- assert.match(find(sale,node=>node.props?.['data-basket-column']==='P&L').props.className, /text-emerald/);
- assert.equal(find(sale,node=>node.type==='input'), null);
+ const buy = find(tree,node=>node.props?.['data-basket-detail']==='true');
+ assert.equal(find(buy,node=>node.props?.['data-basket-column']==='Stock').props.children[0], 'Buy');
+ assert.equal(find(buy,node=>node.props?.['data-basket-column']==='Screener').props.children[0].props.children, 'Swing Scan');
+ assert.equal(find(buy,node=>node.props?.['data-basket-column']==='Buy Screener').props.title, 'Prior saved buy signal · Workflow #21');
+ assert.match(find(buy,node=>node.props?.['data-basket-column']==='P&L').props.className, /text-red/);
+ assert.equal(find(buy,node=>node.type==='input'), null);
+});
+
+test('FIFO purchase rows use the held portion and agree with the broker quantity', () => {
+ const {basketBuyHistory} = buyHistoryMath;
+ const account = {listing:{symbol:'ABC',exchange:'NSE'}, quantity:14, averagePrice:135, lastPrice:160, dayChange:1};
+ const fill = (id, side, quantity, price, day, time, exchange = 'NSE') => ({
+   id, side, quantity, price, exchange, trade_date:day, executed_at:`${day}T${time}Z`,
+   purchase_score:null, purchase_score_count:0,
+ });
+ const older = fill('old','BUY',20,100,'2026-05-26','04:00:00','BSE');
+ const first = fill('first','BUY',7,130,'2026-06-15','04:00:00');
+ const second = fill('second','BUY',7,140,'2026-06-15','06:00:00');
+ const sale = fill('sold','SELL',22,155,'2026-12-01','04:00:00','BSE');
+ const trades = [sale,second,older,first];
+ const units = history => history.transactions.map(row => [row.fill?.id ?? null,row.metrics.quantity]);
+ const partial = basketBuyHistory({...account,quantity:12,averagePrice:1630/12}, 160, trades);
+ assert.deepEqual(units(partial), [['second',7],['first',5]]);
+ assert.deepEqual(partial.transactions[1].metrics, {quantity:5,price:130,buyAmount:650,
+   currentValue:800,profit:150,netChange:100*150/650,dayChange:1});
+ assert.equal(partial.reconciled, true);
+ const excess = basketBuyHistory(account, 160, [{...sale,quantity:18},second,older,first]);
+ assert.deepEqual(units(excess), [['second',7],['first',7]]);
+ assert.equal(excess.reconciled, false);
+ const missing = basketBuyHistory({...account,quantity:17}, 160, trades);
+ assert.deepEqual(units(missing), [['second',7],['first',5],[null,5]]);
+ assert.equal(missing.transactions[2].metrics.price, null);
+ assert.equal(missing.transactions[2].metrics.profit, null);
+ assert.equal(find(load('../components/BasketBuyHistory.tsx', {...math, Fragment:React.Fragment, Image:()=>null})
+   .buyHistoryTransactionRows(missing,'INR',[])[2], row => row.props?.['data-column-label'] === 'Stock')
+   .props.children[0], 'Buy details unavailable');
+ assert.deepEqual(units(basketBuyHistory(account, 160, undefined)), []);
+ assert.deepEqual(units(basketBuyHistory(account, 160, [])), [[null,14]]);
+ const fractional = basketBuyHistory({...account,quantity:0.1}, 160, [
+   {...older,quantity:0.3},{...sale,quantity:0.2},
+ ]);
+ assert.deepEqual(units(fractional), [['old',0.1]]);
 });
 
 test('Sell All and Trim retain exact-venue holding evidence without substituting it for target sizing',async()=>{

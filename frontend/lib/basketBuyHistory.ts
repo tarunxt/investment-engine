@@ -91,26 +91,24 @@ export type BuyHistoryMetrics = {
   profit: number | null; netChange: number | null; dayChange: number | null;
 };
 
-function metrics(quantity: number, price: number | null, ltp: number | null, dayChange: number | null,
-  salePrice?: number): BuyHistoryMetrics {
+function metrics(quantity: number, price: number | null, ltp: number | null, dayChange: number | null): BuyHistoryMetrics {
   const buyAmount = price === null ? null : quantity * price;
   const currentValue = ltp === null ? null : quantity * ltp;
-  const proceeds = salePrice === undefined ? currentValue : quantity * salePrice;
-  const profit = proceeds === null || buyAmount === null ? null : proceeds - buyAmount;
+  const profit = currentValue === null || buyAmount === null ? null : currentValue - buyAmount;
   return {quantity, price, buyAmount, currentValue, profit, netChange: profit !== null && buyAmount
     ? 100 * profit / buyAmount : null, dayChange};
 }
 
-function near(left: number, right: number) {
-  return Math.abs(left - right) <= Math.max(5e-13, Math.abs(right) * 1e-10);
-}
+type OpenBuyRow = {fill: BuyHistoryFill | null; metrics: BuyHistoryMetrics};
 
-export function basketBuyHistory(holding: Holding, ltp: number | null, fills: BuyHistoryFill[]) {
+// Trade reports support up to 12 fractional share digits.
+const shareQuantity = (quantity: number) => Number(quantity.toFixed(12));
+
+export function basketBuyHistory(holding: Holding, ltp: number | null, fills: BuyHistoryFill[] | undefined) {
   const lastPrice = validDisplayPrice(ltp) ?? holding.lastPrice;
-  const ordered = [...fills].sort((first, second) => first.trade_date.localeCompare(second.trade_date) ||
+  const ordered = [...(fills ?? [])].sort((first, second) => first.trade_date.localeCompare(second.trade_date) ||
     (first.executed_at ?? "").localeCompare(second.executed_at ?? "") || first.id.localeCompare(second.id));
   const lots: {fill: BuyHistoryFill; remaining: number}[] = [];
-  const sales = new Map<string, {price: number; basis: BuyHistoryFill[]}>();
   const dayTrades = new Map<string, {buys: Set<string | null>; sells: Set<string | null>}>();
   let queueIndex = 0;
   let unmatchedSale = false;
@@ -123,43 +121,38 @@ export function basketBuyHistory(holding: Holding, ltp: number | null, fills: Bu
       continue;
     }
     day.sells.add(fill.executed_at);
-    const basis: BuyHistoryFill[] = [];
     let stillToMatch = fill.quantity;
-    let totalCost = 0;
-    while (queueIndex < lots.length && !near(stillToMatch, 0)) {
+    while (queueIndex < lots.length && stillToMatch > 0) {
       const lot = lots[queueIndex];
       const matched = Math.min(lot.remaining, stillToMatch);
-      totalCost += matched * lot.fill.price;
-      basis.push(lot.fill);
-      lot.remaining -= matched;
-      stillToMatch -= matched;
-      if (near(lot.remaining, 0)) queueIndex += 1;
+      lot.remaining = shareQuantity(lot.remaining - matched);
+      stillToMatch = shareQuantity(stillToMatch - matched);
+      if (lot.remaining === 0) queueIndex += 1;
     }
-    if (near(stillToMatch, 0)) sales.set(fill.id, {price: totalCost / fill.quantity, basis});
-    else unmatchedSale = true;
+    if (stillToMatch > 0) unmatchedSale = true;
   }
   const uncertainOrder = [...dayTrades.values()].some(({buys, sells}) => buys.size > 0 && sells.size > 0 &&
     (buys.has(null) || sells.has(null) || [...buys].some(stamp => sells.has(stamp))));
-  const openQuantity = lots.slice(queueIndex).reduce((sum, lot) => sum + lot.remaining, 0);
-  const openCost = lots.slice(queueIndex).reduce((sum, lot) => sum + lot.remaining * lot.fill.price, 0);
-  // A quantity match alone can hide a missing buy and sell, a split, or a
-  // transfer. Compare against the broker's cost before displaying realized P&L.
-  const reconciled = !unmatchedSale && !uncertainOrder && openQuantity > 0 && near(openQuantity, holding.quantity) &&
+  const openLots = lots.slice(queueIndex);
+  const openQuantity = openLots.reduce((sum, lot) => shareQuantity(sum + lot.remaining), 0);
+  const openCost = openLots.reduce((sum, lot) => sum + lot.remaining * lot.fill.price, 0);
+  const reconciled = !unmatchedSale && !uncertainOrder && openQuantity > 0 &&
+    openQuantity === shareQuantity(holding.quantity) &&
     holding.averagePrice !== null && Math.abs(openCost / openQuantity - holding.averagePrice) <= 0.02;
-  const transactions = ordered.reverse().map(fill => {
-    const sale = fill.side === "SELL";
-    const matched = sale && reconciled ? sales.get(fill.id) : undefined;
-    const basis = matched?.basis ?? (sale ? [] : [fill]);
-    const scores = [...new Set(basis.map(lot => lot.purchase_score))];
-    const score = scores.length === 1 ? scores[0] : null;
-    return {
-      fill,
-      metrics: metrics(fill.quantity, sale ? matched?.price ?? null : fill.price, lastPrice, holding.dayChange,
-        sale ? fill.price : undefined),
-      score, basis, mixedPurchaseScores: scores.length > 1,
-    };
-  });
-  const single = transactions.length === 1 && transactions[0].fill.side === "BUY" && reconciled;
+
+  // An excess in the imported history can only reduce the oldest open lots under FIFO.
+  const transactions: OpenBuyRow[] = [];
+  let unitsToDisplay = shareQuantity(holding.quantity);
+  for (let index = openLots.length - 1; index >= 0 && unitsToDisplay > 0; index -= 1) {
+    const {fill, remaining} = openLots[index];
+    const quantity = Math.min(remaining, unitsToDisplay);
+    transactions.push({fill, metrics: metrics(quantity, fill.price, lastPrice, holding.dayChange)});
+    unitsToDisplay = shareQuantity(unitsToDisplay - quantity);
+  }
+  if (fills !== undefined && unitsToDisplay > 0) {
+    transactions.push({fill: null, metrics: metrics(unitsToDisplay, null, lastPrice, holding.dayChange)});
+  }
+  const single = ordered.length === 1 && transactions.length === 1 && reconciled;
   return {
     summary: metrics(holding.quantity, holding.averagePrice, lastPrice, transactions.length > 0 ? null : holding.dayChange),
     primary: single ? transactions[0] : null,
