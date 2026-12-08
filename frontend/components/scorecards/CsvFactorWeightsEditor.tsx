@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { portfolioCsvHref } from "@/components/screeners/csvScreener";
-import { boardApi, type BoardMarket, type CsvFactorWeights } from "@/lib/scorecardBoard";
+import { boardApi, csvScorecardId, playbookScorecardScans, type BoardMarket, type CsvFactorWeights } from "@/lib/scorecardBoard";
+import { screenerHref } from "@/lib/screenerLibrary";
 import type { apiService } from "@/services/api";
 
 import { CsvFactorMethodPopup, csvCalculationTrigger } from "./CsvCalculationPopup";
@@ -11,7 +12,9 @@ import { CsvFactorMethodPopup, csvCalculationTrigger } from "./CsvCalculationPop
 const toStrings = (weights: Record<string, number>) =>
   Object.fromEntries(Object.entries(weights).map(([id, weight]) => [id, String(weight)]));
 
-export function CsvFactorWeightsEditor({ client, market = "india" }: { client: Pick<typeof apiService, "get" | "post">; market?: BoardMarket }) {
+export function CsvFactorWeightsEditor({ client, market = "india", card = csvScorecardId, inputs }: {
+  client: Pick<typeof apiService, "get" | "post">; market?: BoardMarket; card?: string; inputs?: string;
+}) {
   const api = useMemo(() => boardApi(client, market), [client, market]);
   const [factor, showFactor] = useState<{id: string; label: string}>();
   const [settings, setSettings] = useState<CsvFactorWeights>();
@@ -22,14 +25,14 @@ export function CsvFactorWeightsEditor({ client, market = "india" }: { client: P
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let active = true;
-    void api.csvWeights().then(data => {
+    void api.csvWeights(card).then(data => {
       if (!active) return;
       setSettings(data);
       setValues(toStrings(data.weights));
       setError("");
     }).catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
-  }, [api, retry]);
+  }, [api, card, retry]);
 
   const points = Object.values(values).reduce((total, weight) => total + Math.round(Number(weight) * 100), 0);
   const valid = points === 10000 && settings?.factors.every(({id}) =>
@@ -43,7 +46,7 @@ export function CsvFactorWeightsEditor({ client, market = "india" }: { client: P
     try {
       const data = await api.saveCsvWeights(settings.version, Object.fromEntries(
         settings.factors.map(({id}) => [id, Number(values[id])]),
-      ));
+      ), card);
       setSettings(data);
       setValues(toStrings(data.weights));
       setStatus("Factor weights saved for the next scorecard run.");
@@ -54,11 +57,12 @@ export function CsvFactorWeightsEditor({ client, market = "india" }: { client: P
     }
   }
 
+  const scan = playbookScorecardScans[card];
   return <section className="space-y-3 rounded-xl border bg-white p-5">
     <h2 className="font-semibold">Inputs and factor weights</h2>
-    <p className="text-sm text-slate-600">Uses the frozen Fresh Scan and the 33-input CSV for Stage 1 holdings.</p>
-    <Link className="text-sm font-medium text-indigo-700 underline" href={portfolioCsvHref(market === "india" ? "india" : "us")}>
-      View GPT inject Screener output 2
+    <p className="text-sm text-slate-600">{inputs ?? "Uses the frozen Fresh Scan and the 33-input CSV for Stage 1 holdings."}</p>
+    <Link className="text-sm font-medium text-indigo-700 underline" href={scan ? screenerHref("og", scan) : portfolioCsvHref(market === "india" ? "india" : "us")}>
+      {scan ? "Open matching screener" : "View GPT inject Screener output 2"}
     </Link>
     {error && <p role="alert" className="text-sm text-red-700">{error}{" "}
       <button type="button" className="underline" disabled={busy} onClick={() => setRetry(current => current + 1)}>Reload</button>

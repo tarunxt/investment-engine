@@ -2,6 +2,7 @@
 from app.domains.bottom_fishing.actionables import screen_review_only
 
 from . import board, csv_evidence, csv_scorecard, portfolio_csv_holdings
+from .csv_scorecard_themes import THEMES
 from .screener_inputs import selections, swing_runs
 from .screener_library import BULK_SCREENER, CSV_SCREENER
 from .universe import publish_manifest
@@ -171,6 +172,8 @@ async def publish_us_standalone(db, owner, workflow, body):
 
 
 def project(manifest, card):
+    if theme := THEMES.get(card):
+        return project_theme(manifest, card, theme.screener)
     plans = manifest.get("screener_inputs")
     if plans is None or card is None:
         return manifest
@@ -196,6 +199,45 @@ def project(manifest, card):
     if parameters := manifest.get("run_parameters"):
         keys = {row["listing"] for row in stocks}
         result["run_parameters"] = {**parameters, "rows": {key: row for key, row in parameters["rows"].items() if key in keys}}
+    return result
+
+
+def project_theme(manifest, card, screener):
+    from .screener_parameters import seed_rows
+
+    # Use the workflow's exact captures rather than preferences or the latest scans.
+    sources = {"swing": "Swing Scan", screener: CSV_SCAN_NAMES[screener]}
+    current = manifest.get("workflow_screener_runs")
+    active = {**current, "swing": manifest.get("workflow_swing_id")} if current is not None else None
+    refs = {}
+    plan = {}
+    for ref, receipt in manifest.get("screener_runs", {}).items():
+        source, _, run_id = ref.partition(":")
+        if source in sources and (active is None or str(active.get(source)) == run_id):
+            refs[ref] = receipt
+            plan.setdefault(source, []).append(int(run_id))
+    jobs = {job for ref, receipt in refs.items() if ref.startswith("swing:") for job in receipt.get("jobs", [])}
+    if active is None and "swing" not in plan:
+        jobs = set(manifest.get("swing_job_ids", []))
+
+    stocks = []
+    for stock in manifest["stocks"]:
+        matches = [ref for ref in stock.get("screener_runs", []) if ref in refs]
+        swing_jobs = [job for job in stock.get("sources", []) if job in jobs]
+        if matches or swing_jobs:
+            stocks.append({**stock, "screener_runs": matches, "sources": swing_jobs,
+                           "csv_inputs": {ref: row for ref, row in stock.get("csv_inputs", {}).items() if ref in refs}})
+    result = {**manifest, "stocks": stocks, "screener_runs": refs, "screener_inputs": {card: plan},
+              "swing_job_ids": sorted(jobs),
+              "evidence": [row for row in manifest.get("evidence", []) if row["job_id"] in jobs],
+              "unresolved": [row for row in manifest.get("unresolved", [])
+                             if row.get("job_id") in jobs or row.get("screener_run") in refs]}
+    result.pop("portfolio_csv_holdings", None)
+    if (parameters := manifest.get("run_parameters")) is not None:
+        listings = {stock["listing"] for stock in stocks}
+        rows = ({key: row for key, row in parameters["rows"].items() if key in listings}
+                if parameters.get("csv") else seed_rows(result, sources))
+        result["run_parameters"] = {**parameters, "sources": sources, "eligible": len(stocks), "rows": rows}
     return result
 
 

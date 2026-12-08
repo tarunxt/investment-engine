@@ -10,7 +10,7 @@ export type ExcludedScoreObservation = { row: SavedScoreObservation; reason: str
 export type SavedScoreObservation = { id: number | string; run_id: number; symbol: string; exchange: string | null; covered_at: string; score: number | null; action: string | null; formula_version: string; completed: boolean; eligible?: boolean; run_status?: string; coverage_status: string; source_run_ids?: number[]; rawScore?: number | null; effectiveScore?: number | null; scorePolicy?: string };
 export type CurrentScoreCalculation = Partial<AllocationScoreContract> & { symbol: string; exchange: string; market: 'india' | 'us'; score: number | null; action?: string | null; calculatedAt: string; sources: { runId: number; createdAt: string; completed: boolean; status?: string; market: 'india' | 'us' | null }[] };
 export type WorkflowCalculation = {
-  kind: "weighted" | "signed" | "coverage"; investor_profile?:string; formula_version?:string; terms: {raw?:number|null;assigned?:number;evidence?:number;points?:number; name: string; score: number | null; weight: number | null}[];
+  kind: "weighted" | "signed" | "coverage" | "mean"; investor_profile?:string; formula_version?:string; terms: {raw?:number|null;assigned?:number;evidence?:number;points?:number; name: string; score: number | null; weight: number | null}[];
   divisor?: number | null; signed?: number | null; rationale?: number | null; mean_action?: number | null;
   pairwise?: number | null; threat?: number | null;
 };

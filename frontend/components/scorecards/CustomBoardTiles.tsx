@@ -4,7 +4,7 @@ import { WorkflowTileHeader, type TileRemoval } from "@/components/shared/Workfl
 import { RuleTileMetrics, TileMetrics } from "@/components/shared/RuleTileMetrics";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { additionalBoardCards, boardApi, csvScorecardId, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
+import { additionalBoardCards, boardApi, isCsvScorecard, libraryPath, usLibraryPath, type Board, type BoardMarket } from "@/lib/scorecardBoard";
 import { scorecardDetailHref } from "@/lib/scorecardNavigation";
 import { isCard, scorecardApi, type CardResult } from "@/lib/independentScorecards";
 import type { apiService } from "@/services/api";
@@ -55,7 +55,7 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
     const last = latest && (!sequence || latest.sequence === sequence) && (!scoped || latest.id > scoped.id) ? latest : scoped;
     const stageHref=(market==="india" ? libraryPath : usLibraryPath)+"/"+d.id;
     const bottom = d.id==="bottom";
-    const ruleBased = bottom || d.id === csvScorecardId;
+    const ruleBased = bottom || isCsvScorecard(d.id);
     const local = status[d.id];
     const value = (bottom ? last?.status : undefined) ?? (local !== "queued" || active ? local : undefined) ?? last?.status ??
       (active && selected(d.id) ? "queued" : undefined);
@@ -82,7 +82,7 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
           .map(row => [row.label, row.value])}/>}
       <div id={controls} hidden={!expanded}>
       {expanded && <>
-      <p className="mt-2 text-xs">{d.summary}</p><p className="text-xs">{board.weights[d.id]}% weight · {value ?? "Ready for first run"}</p>
+      <p className="mt-2 text-xs">{d.summary}</p><p className="text-xs">{market === "india" ? "Equal share when scored" : board.weights[d.id] + "% weight"} · {value ?? "Ready for first run"}</p>
       {bottom && market === "indmoney_us" && <StrategyRiskHorizon market={market} strategy="Bottom Fishing" compact />}
       {bottom && <TileMetrics rows={[
         ["Model coverage", "Rules-based scorecard"],

@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { Table } from "@/components/scorecards/ScorecardPresentation";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { apiService } from "@/services/api";
-import { portfolioCsvApi, type CsvScope, type PortfolioCsvDataset, type PortfolioCsvReference } from "./csvScreener";
+import { portfolioCsvApi, scanCsvPath, type CsvScope, type PortfolioCsvDataset, type PortfolioCsvReference } from "./csvScreener";
+import type { ScreenerInScan } from "@/lib/screenerLibrary";
 
 type Market = CsvScope["market"];
 
@@ -27,18 +28,19 @@ export function PortfolioCsvTable({ data, market }: { data: PortfolioCsvDataset;
   </>;
 }
 
-function SavedTable({ uploadId, market, holdings }: { uploadId: number; market: Market; holdings: boolean }) {
+function SavedTable({ uploadId, market, holdings, scan }: { uploadId: number; market: Market; holdings: boolean; scan?: ScreenerInScan }) {
   const [data, setData] = useState<PortfolioCsvDataset>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    apiService.get<PortfolioCsvDataset>(`${portfolioCsvApi(market)}/${uploadId}${holdings ? "?feed=holdings" : ""}`, { signal: controller.signal })
+    const path = `${portfolioCsvApi(market)}/${uploadId}`;
+    apiService.get<PortfolioCsvDataset>(holdings ? path + "?feed=holdings" : scan ? scanCsvPath(path, scan) : path, { signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setData(result); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [market, uploadId, attempt, holdings]);
+  }, [market, uploadId, attempt, holdings, scan]);
 
   if (data) return <PortfolioCsvTable data={data} market={market} />;
   return failed ? <p role="alert" className="text-sm text-rose-800">
@@ -49,7 +51,9 @@ function SavedTable({ uploadId, market, holdings }: { uploadId: number; market: 
   </p> : <p role="status" className="text-sm text-slate-600">Loading CSV data…</p>;
 }
 
-export function FrozenPortfolioCsv({ source, market, holdings = false }: { source: PortfolioCsvReference; market: Market; holdings?: boolean }) {
+export function FrozenPortfolioCsv({ source, market, holdings = false, scan }: {
+  source: PortfolioCsvReference; market: Market; holdings?: boolean; scan?: ScreenerInScan;
+}) {
   const [open, setOpen] = useState(false);
   if (!source.portfolio_upload_id) return null;
   return <details className="min-w-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3"
@@ -57,6 +61,6 @@ export function FrozenPortfolioCsv({ source, market, holdings = false }: { sourc
     <summary className="cursor-pointer break-all text-sm font-medium">
       {holdings ? "Stage 1 holdings CSV" : "Stage 2 CSV"} · {source.filename} · {source.records.toLocaleString()} records
     </summary>
-    {open && <SavedTable key={source.portfolio_upload_id} uploadId={source.portfolio_upload_id} market={market} holdings={holdings} />}
+    {open && <SavedTable key={source.portfolio_upload_id} uploadId={source.portfolio_upload_id} market={market} holdings={holdings} scan={scan} />}
   </details>;
 }

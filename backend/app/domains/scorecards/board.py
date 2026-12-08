@@ -12,6 +12,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.schemas import RunModelTarget
 from . import csv_scorecard, storage
+from .csv_scorecard_themes import CsvCardId, THEMES
 from .investor_profiles import (
     CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile, presets_for, profile_weights, remaining_weights,
 )
@@ -20,7 +21,7 @@ from .prompts import CARDS
 ACTION = "scorecards.board_saved"
 DEFAULT_PROFILE = "Moderately aggressive / 3–6 months"
 CustomKey = Annotated[str, Field(pattern=r"^custom-[a-f0-9]{32}$")]
-CardId = Literal["rebalance", "technical", "threats", "pairwise", "bottom", "csv-scorecard"] | CustomKey
+CardId = Literal["rebalance", "technical", "threats", "pairwise", "bottom"] | CsvCardId | CustomKey
 Source = Literal["listings", "positions", "swing", "csv"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -33,6 +34,7 @@ INTRO = {
     "threats": ("Threats", "Checks eight risk categories against dated evidence and scores supported exposures."),
     "pairwise": ("Pairwise", "Compares contenders head to head and ranks listings using evidence-backed judgments."),
     csv_scorecard.CARD: (csv_scorecard.NAME, csv_scorecard.SUMMARY),
+    **{card: (theme.name, theme.summary) for card, theme in THEMES.items()},
 }
 US_BOTTOM_SUMMARY = "Scores US support and reversal setups from completed daily candles and SPY-relative returns."
 US_SHARED_BOTTOM_SUMMARY = "Scores US support and reversal setups using eight factors from completed US candles, SPY and SEC filings."
@@ -261,6 +263,20 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
 
 
 def methodology(card, portfolio="india"):
+    if theme := THEMES.get(card):
+        if portfolio != "india":
+            raise HTTPException(404, "This scorecard is available on the India board.")
+        from .screener_queries import NAMES
+
+        factors = csv_scorecard.factors_for(card)
+        inputs = f"The listings from this workflow’s Swing Scan or {NAMES[theme.screener]}, with frozen 33-input equity parameters."
+        method = (f"{theme.summary} The score is the weighted sum of 13 factors on a 0–100 scale. "
+                  "Missing components receive 50 points. An entirely empty row is unassessed.")
+        if theme.screener == "tight-base":
+            method += " Absolute returns measure net price movement. Daily high–low ranges are unavailable in this CSV."
+        return {"id": card, "name": theme.name, "summary": theme.summary, "inputs": inputs, "prompt": method,
+                "columns": [*csv_scorecard.COLUMNS[:-len(factors)], *(label for _, label, _ in factors)],
+                "calculated_columns": {"Score /100": "total", **{label: key for key, label, _ in factors}}}
     if card == csv_scorecard.CARD:
         return {"id": card, "name": csv_scorecard.NAME, "summary": csv_scorecard.SUMMARY,
                 "inputs": "The 33 equity parameters from the frozen CSV Screener output and the Stage 1 holdings CSV.",
@@ -422,4 +438,4 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
     return {**board, **capabilities, "saved_profiles": packages, "investor_presets": presets, "latest": latest,
             "catalog": [{"id": key, "name": name,
                          "summary": us_bottom_summary if portfolio == "indmoney_us" and key == "bottom" else intro}
-                        for key, (name, intro) in INTRO.items()]}
+                        for key, (name, intro) in INTRO.items() if portfolio == "india" or key not in THEMES]}

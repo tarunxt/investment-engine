@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.domains.bottom_fishing import store
 from app.domains.runs.workflow_events import record
 from . import board, csv_scorecard, storage
+from .csv_scorecard_themes import THEMES
 
 PREFERENCE = "scorecards.csv_scorecard_weights.v1"
 
@@ -28,26 +29,36 @@ class FactorWeights(BaseModel):
         return self
 
 
-async def settings(db, owner, portfolio="india"):
-    preference = PREFERENCE if portfolio == "india" else PREFERENCE + ".us"
-    version, weights = await store.latest(db, owner, preference, csv_scorecard.DEFAULTS)
-    return {"version": version, "weights": weights, "defaults": csv_scorecard.DEFAULTS,
-            "factors": [{"id": key, "label": name} for key, name, _ in csv_scorecard.FACTORS],
-            "calculation": csv_scorecard.calculation_methods(portfolio)}
+def preference_key(portfolio, card):
+    if card in THEMES:
+        if portfolio != "india":
+            raise HTTPException(404, "This scorecard is available on the India board.")
+        return f"{PREFERENCE}.{card}"
+    return PREFERENCE if portfolio == "india" else PREFERENCE + ".us"
 
 
-async def save_settings(db, owner, body, portfolio="india"):
+async def settings(db, owner, portfolio="india", card=csv_scorecard.CARD):
+    factors = csv_scorecard.factors_for(card)
+    defaults = {key: weight for key, _, weight in factors}
+    version, weights = await store.latest(db, owner, preference_key(portfolio, card), defaults)
+    return {"version": version, "weights": weights, "defaults": defaults,
+            "factors": [{"id": key, "label": name} for key, name, _ in factors],
+            "calculation": csv_scorecard.calculation_methods(portfolio, card)}
+
+
+async def save_settings(db, owner, body, portfolio="india", card=csv_scorecard.CARD):
+    preference = preference_key(portfolio, card)
     await store.lock(db, owner)
-    if csv_scorecard.CARD not in (await board.read_board(db, owner, portfolio))["enabled"]:
-        raise HTTPException(404, "Add CSV Scorecard to your Stage 3 board first.")
-    saved = await settings(db, owner, portfolio)
+    if card not in (await board.read_board(db, owner, portfolio))["enabled"]:
+        raise HTTPException(404, f"Add {board.INTRO[card][0]} to your Stage 3 board first.")
+    saved = await settings(db, owner, portfolio, card)
     if saved["version"] != body.version:
         raise HTTPException(409, "These factor weights changed. Reload before saving.")
     weights = {key: float(value) for key, value in body.weights.items()}
     if saved["weights"] != weights:
-        store.append(db, owner, PREFERENCE if portfolio == "india" else PREFERENCE + ".us", weights)
+        store.append(db, owner, preference, weights)
         await db.flush()
-        saved = await settings(db, owner, portfolio)
+        saved = await settings(db, owner, portfolio, card)
     await db.commit()
     return saved
 
@@ -62,16 +73,20 @@ async def saved_output_id(db, workflow_id, revision_id):
     ).order_by(stage.id.desc()).limit(1))
 
 
-async def start(db, user, revision_id, body, portfolio="india"):
+async def start(db, user, revision_id, body, portfolio="india", card=csv_scorecard.CARD):
     from .router import workflow
 
     owner = user.id
-    card = csv_scorecard.CARD
+    theme = THEMES.get(card)
+    if theme and portfolio != "india":
+        raise HTTPException(404, "This scorecard is available on the India board.")
     parent = await workflow(db, owner, portfolio, body.sequence)
     revision = await storage.lookup(db, owner, portfolio, "revision", revision_id,
                                     sequence=body.sequence, card=card)
     if not revision:
         raise HTTPException(404, "The Stage 2 revision is unavailable for this workflow.")
+    if theme and revision.manifest.get("strategy", "og") != "og":
+        raise HTTPException(422, "Select a Stage 2 revision from OG Strategy.")
     identity = f"{card}/workflow-{body.sequence}"
     saved = await storage.by_key(db, "attempt", identity, workflow_id=parent.id, revision_id=revision_id)
     if saved:
@@ -80,23 +95,25 @@ async def start(db, user, revision_id, body, portfolio="india"):
     if configured["version"] != body.board_version:
         raise HTTPException(409, "The scorecard board changed during this run. Start a new workflow.")
     if card not in configured["enabled"]:
-        raise HTTPException(404, "CSV Scorecard is not installed on this board.")
+        raise HTTPException(404, f"{board.INTRO[card][0]} is not installed on this board.")
 
-    preferences = await settings(db, owner, portfolio)
+    preferences = await settings(db, owner, portfolio, card)
+    version = theme.version if theme else csv_scorecard.VERSION
     started = datetime.now(timezone.utc)
     try:
-        rows = await asyncio.to_thread(csv_scorecard.calculate, revision.manifest, preferences["weights"])
+        rows = await asyncio.to_thread(csv_scorecard.calculate, revision.manifest, preferences["weights"], card)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finished = datetime.now(timezone.utc)
     scored = sum(row["score"] is not None for row in rows)
     status = "completed" if scored and scored == len(rows) else "partial" if scored else "unassessed"
     attempt = await storage.append(db, parent.id, "attempt", identity, {"card": card, "settings": {
-        "weights": preferences["weights"], "version": preferences["version"], "method": csv_scorecard.VERSION,
+        "weights": preferences["weights"], "version": preferences["version"], "method": version,
     }}, revision_id=revision_id)
-    result = {"id": attempt.id, "revision_id": revision_id, "card": card, "name": csv_scorecard.NAME,
+    result = {"id": attempt.id, "revision_id": revision_id, "card": card, "name": board.INTRO[card][0],
               "status": status, "rows": rows, "jobs": 0, "completed": 0, "scored": scored,
-              "weights": preferences["weights"], "method": csv_scorecard.VERSION,
+              "input_count": len(rows), "as_of": revision.manifest.get("as_of"),
+              "weights": preferences["weights"], "method": version,
               "attempt_elapsed_seconds": (finished - started).total_seconds()}
     if not scored:
         result["error"] = "The selected inputs contain no verified, scorable listings."
@@ -105,7 +122,7 @@ async def start(db, user, revision_id, body, portfolio="india"):
     attempt.row.completed_at = finished
     attempt.row.status = status
     record(db, parent.id, "scorecard.finished", card, record_id=attempt.id, revision_id=revision.id,
-           status=status, listings=len(rows), scored=scored, formula_version=csv_scorecard.VERSION,
+           status=status, listings=len(rows), scored=scored, formula_version=version,
            duration_seconds=result["attempt_elapsed_seconds"])
     await db.commit()
     return {"id": result["id"], "run_id": None}

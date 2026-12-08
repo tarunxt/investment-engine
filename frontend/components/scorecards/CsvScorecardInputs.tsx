@@ -4,8 +4,11 @@ import { useState } from "react";
 import { FrozenPortfolioCsv } from "@/components/screeners/PortfolioCsvTable";
 import { formatApiTimestamp } from "@/lib/datetime";
 import type { SourceDetail } from "@/lib/independentScorecards";
+import type { ScreenerInScan } from "@/lib/screenerLibrary";
 
-export function CsvScorecardInputs({ manifest, market }: { manifest: SourceDetail["manifest"]; market: "india" | "us" }) {
+export function CsvScorecardInputs({ manifest, market, scan }: {
+  manifest: SourceDetail["manifest"]; market: "india" | "us"; scan?: ScreenerInScan;
+}) {
   const [listing, setListing] = useState("");
   const holdings = manifest.portfolio_csv_holdings;
   const stocks = manifest.stocks.map(stock => {
@@ -16,8 +19,10 @@ export function CsvScorecardInputs({ manifest, market }: { manifest: SourceDetai
   const selected = stocks.find(stock => stock.listing === listing) ?? stocks[0];
   return <>
     {holdings?.csv && <FrozenPortfolioCsv source={holdings.csv} market={market} holdings />}
+    {scan && <p className="text-sm text-slate-600">{manifest.stocks.length} eligible listings
+      {manifest.run_parameters?.csv && " · Run parameters CSV · " + manifest.run_parameters.csv.filename}</p>}
     {Object.entries(manifest.screener_runs ?? {}).map(([reference, { csv }]) => csv?.portfolio_upload_id &&
-      <FrozenPortfolioCsv key={reference} source={csv} market={market} />)}
+      <FrozenPortfolioCsv key={reference} source={csv} market={market} scan={scan} />)}
     {selected && <details className="rounded-lg border border-slate-200 bg-slate-50 p-3">
       <summary className="cursor-pointer text-sm font-medium">Imported CSV parameters · {stocks.length} listings</summary>
       <label className="my-3 block text-sm">Listing

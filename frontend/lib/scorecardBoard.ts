@@ -4,6 +4,7 @@ import type { apiService } from "@/services/api";
 import type { ProviderModelTarget } from "@/types/api";
 import type { BasketFinal, CardFinal, CardKey, CardWeights } from "./independentScorecards";
 import { SCORECARD_READ_OPTIONS } from "./independentScorecards";
+import type { ScreenerInScan } from "./screenerLibrary";
 
 export const libraryPath = "/console/zerodha/scorecards/library";
 export const boardPath = "/console/zerodha#india-workflow";
@@ -12,6 +13,12 @@ export type BoardMarket = "india" | "indmoney_us";
 export const boardEvent = (market:BoardMarket) => market === "india" ? boardChanged : "indmoney-scorecard-board-changed";
 export const usLibraryPath = "/console/indmoney-us/scorecards/library";
 export const csvScorecardId = "csv-scorecard";
+export const playbookScorecardScans: Partial<Record<string, ScreenerInScan>> = {
+  "trend-pullback-scorecard": "trend-pullback",
+  "tight-base-scorecard": "tight-base",
+  "base-reclaim-scorecard": "base-reclaim",
+};
+export const isCsvScorecard = (id: string) => id === csvScorecardId || Object.hasOwn(playbookScorecardScans, id);
 export function notifyWeightRefresh(owner:number, version:number, sequence?:number, market:BoardMarket="india") {
   const event = boardEvent(market);
   window.dispatchEvent(new Event(event));
@@ -44,14 +51,14 @@ export function boardApi(client:Pick<typeof apiService,"get"|"post">, market:Boa
       base+"/board/refresh", {...change,settings_only:true,preview_cards:cards},
     ),
     method:(id:string)=>client.get<Method>(base+"/methodology/"+encodeURIComponent(id)),
-    csvWeights:()=>client.get<CsvFactorWeights>(base+"/csv-scorecard/weights", SCORECARD_READ_OPTIONS),
-    saveCsvWeights:(version:number,weights:Record<string,number>)=>
-      client.post<CsvFactorWeights>(base+"/csv-scorecard/weights",{version,weights}),
+    csvWeights:(id = csvScorecardId)=>client.get<CsvFactorWeights>(base+"/"+encodeURIComponent(id)+"/weights", SCORECARD_READ_OPTIONS),
+    saveCsvWeights:(version:number,weights:Record<string,number>,id = csvScorecardId)=>
+      client.post<CsvFactorWeights>(base+"/"+encodeURIComponent(id)+"/weights",{version,weights}),
     start:(revision:number,id:string,sequence:number,version:number)=>client.post<{id:number;run_id:number|null}>(base+"/revisions/"+revision+"/custom/"+id+"/start",{sequence, board_version:version}),
   };
 }
 export function additionalBoardCards(board:Board):Intro[] {
-  return [...board.catalog.filter(card=>(card.id==="bottom" || card.id===csvScorecardId) && board.enabled.includes(card.id)),
+  return [...board.catalog.filter(card=>(card.id==="bottom" || isCsvScorecard(card.id)) && board.enabled.includes(card.id)),
     ...board.custom.filter(card=>board.enabled.includes(card.id))];
 }
 export function boardWeights(board:Board):CardWeights {

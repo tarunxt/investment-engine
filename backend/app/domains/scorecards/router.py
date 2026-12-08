@@ -24,6 +24,7 @@ from app.shared.exceptions import AppException
 from . import board, custom, rebalance_policy, rebalance_progress
 from . import csv_scorecard_runs, workflow_selection
 from .csv_scorecard import CARD as CSV_CARD
+from .csv_scorecard_themes import CsvCardId, THEMES
 from . import technical_attempt, technical_incumbent_cache, technical_queue, us_technical
 from .market_policy import compact_technical_legacy, india_technical_for_final, shared_us, us_technical_for_final
 from . import threat_recovery, storage, pair_evidence, pair_plan, pair_progress, pair_work, threat_coverage
@@ -34,7 +35,7 @@ from .technical_output import evidence_ids as technical_evidence_ids
 from app.domains.recommendation_audit.schemas import Formula
 from .final import (
     DEFAULT_WEIGHTS, available_card_weights, calculate_final, compare_formula, compare_rebalance_sizing,
-    pin_rebalance_policy, policy,
+    SCORECARD_MEAN, pin_rebalance_policy, policy, uses_scorecard_mean,
 )
 from .investor_profiles import VERSION
 from .universe import digest, publish_manifest, uses_latest_snapshot, utc
@@ -114,6 +115,7 @@ class Start(Request):
 class Finalize(Request):
     investor_profile: str | None = None
     formula_version: Literal["coverage-adjusted-v1"] | None = None
+    aggregation: Literal["scorecard-mean-v1"] | None = None
     include_recoveries: bool = False
     redistribute_unavailable: bool = False
     pending_cards: list[board.CardId] = Field(default_factory=list, max_length=64)
@@ -271,15 +273,16 @@ async def update_workflow_selection(portfolio: Portfolio, body: workflow_selecti
     return await workflow_selection.update(db, user.id, portfolio, body)
 
 
-@router.get("/{portfolio}/csv-scorecard/weights")
-async def csv_factor_weights(portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
-    return await csv_scorecard_runs.settings(db, user.id, portfolio)
+@router.get("/{portfolio}/{card}/weights")
+async def csv_factor_weights(portfolio: Portfolio, card: CsvCardId, db: AsyncSession = Depends(get_async_db),
+                             user: User = Depends(get_current_user)):
+    return await csv_scorecard_runs.settings(db, user.id, portfolio, card)
 
 
-@router.post("/{portfolio}/csv-scorecard/weights")
-async def update_csv_factor_weights(portfolio: Portfolio, body: csv_scorecard_runs.FactorWeights, db: AsyncSession = Depends(get_async_db),
-                                    user: User = Depends(get_current_user)):
-    return await csv_scorecard_runs.save_settings(db, user.id, body, portfolio)
+@router.post("/{portfolio}/{card}/weights")
+async def update_csv_factor_weights(portfolio: Portfolio, card: CsvCardId, body: csv_scorecard_runs.FactorWeights,
+                                    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user)):
+    return await csv_scorecard_runs.save_settings(db, user.id, body, portfolio, card)
 
 
 @router.get("/{portfolio}/card-history/{card}")
@@ -298,18 +301,18 @@ async def card_history(portfolio: Portfolio, card: board.CardId, db: AsyncSessio
 
 
 @router.get("/{portfolio}/methodology/{card}")
-async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom", "csv-scorecard"], user:User=Depends(get_current_user)):
+async def card_methodology(portfolio:Portfolio, card:Card | Literal["bottom"] | CsvCardId, user:User=Depends(get_current_user)):
     return board.methodology(card, portfolio)
 
 
 @router.post("/{portfolio}/revisions/{revision_id}/custom/{card}/start")
-async def start_custom(background:BackgroundTasks,revision_id:int,card:board.CustomKey | Literal["bottom", "csv-scorecard"],body:custom.Launch,
+async def start_custom(background:BackgroundTasks,revision_id:int,card:board.CustomKey | Literal["bottom"] | CsvCardId,body:custom.Launch,
                        db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),portfolio:Portfolio="india"):
     if card == "bottom":
         from . import bottom
         return await bottom.start(db, user, revision_id, body, background, portfolio)
-    if card == CSV_CARD:
-        return await csv_scorecard_runs.start(db, user, revision_id, body, portfolio)
+    if card == CSV_CARD or card in THEMES:
+        return await csv_scorecard_runs.start(db, user, revision_id, body, portfolio, card)
     if portfolio != "india":
         raise HTTPException(404, "This custom scorecard is unavailable for this portfolio")
     return await custom.start(db, user, revision_id, card, body)
@@ -1369,14 +1372,17 @@ async def csv_attempt_calculation(portfolio: Portfolio, attempt_id: int, listing
 
     attempt = await owned(db, user.id, portfolio, "attempt", attempt_id)
     result = attempt.result_json
-    if attempt.data.get("card") != CSV_CARD or not result:
+    card = attempt.data.get("card")
+    theme = THEMES.get(card)
+    if (card != CSV_CARD and not theme) or not result:
         raise HTTPException(404, "CSV scorecard output was not found.")
     row = next((row for row in result["rows"] if row["listing"] == listing and row["score"] is not None), None)
     if not row or factor is not None and factor not in csv_scorecard.DEFAULTS:
         raise HTTPException(404, "The selected CSV score is unavailable.")
-    if result.get("method") not in ("screener-in-reversal-v1", csv_scorecard.VERSION):
+    versions = (theme.version,) if theme else ("screener-in-reversal-v1", csv_scorecard.VERSION)
+    if result.get("method") not in versions:
         raise HTTPException(422, "This saved scoring method does not have a calculation breakdown.")
-    revision = await owned(db, user.id, portfolio, "revision", result["revision_id"], card=CSV_CARD)
+    revision = await owned(db, user.id, portfolio, "revision", result["revision_id"], card=card)
     try:
         return csv_scorecard.explain(revision.manifest, result, row, factor)
     except ValueError as exc:
@@ -1389,7 +1395,7 @@ async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depe
     if a.data.get("card") == "bottom":
         from . import bottom
         return await bottom.read_result(db, user.id, portfolio, a)
-    if a.data.get("card") == "csv-scorecard" and a.result_json:
+    if (a.data.get("card") == CSV_CARD or a.data.get("card") in THEMES) and a.result_json:
         return a.result_json
     if (a.data.get("card") == "threats" and a.result_json
             and a.row.status in {"completed", "partial", "unassessed", "failed", "cancelled"}
@@ -1680,7 +1686,7 @@ async def profile_preview(final_id: int, body: ProfilePreview, db: AsyncSession 
     rev = await owned(db, user.id, portfolio, "revision", saved["revision_id"])
     outputs = {}
     for card, attempt_id in saved["attempts"].items():
-        if card in weights:
+        if card in weights or saved["policy"].get("aggregation") == SCORECARD_MEAN:
             attempt = await owned(db, user.id, portfolio, "attempt", attempt_id)
             outputs[card] = attempt.result_json
     config = {**saved["policy"], "weights": weights, "formula_version": VERSION,
@@ -1845,6 +1851,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         cfg.update(formula_version=VERSION, investor_profile=body.investor_profile)
+    if uses_scorecard_mean(portfolio, rev.manifest):
+        cfg["aggregation"] = SCORECARD_MEAN
     if body.redistribute_unavailable:
         if set(body.pending_cards).intersection(body.attempts):
             raise HTTPException(409, "Saved and pending scorecards must be disjoint")
@@ -1861,7 +1869,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         selected=await recovered_outputs(db,w.id,rev.id,selected)
     technical = selected.get("technical")
     if (portfolio == "india" and india_technical_for_final() and body.compare_with is None
-            and cfg["weights"]["technical"] > 0 and technical and technical.row.workflow_id == w.id
+            and (cfg.get("aggregation") == SCORECARD_MEAN or cfg["weights"]["technical"] > 0)
+            and technical and technical.row.workflow_id == w.id
             and technical.result_json.get("scoring_version") == 3):
         selected["technical"] = await technical_attempt.use_twenty_session_scores(db, technical)
     rollout = threat_stage4(portfolio, user.id)
@@ -1875,13 +1884,14 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     pending = set(body.pending_cards)
     waiting_pairwise = None
     if cfg.get("redistribute_unavailable"):
-        if "rebalance" in pending and cfg["weights"].get("rebalance", 0) > 0:
+        if "rebalance" in pending and (cfg.get("aggregation") == SCORECARD_MEAN or cfg["weights"].get("rebalance", 0) > 0):
             ready = await rebalance_progress.terminal_output(db, w.id, rev.id)
             if ready:
                 selected["rebalance"] = ready
                 pending.remove("rebalance")
         available = available_card_weights(cfg, {card: doc.result_json for card, doc in selected.items()})
-        if cfg["weights"].get("pairwise") and not available.get("pairwise"):
+        if ("pairwise" in pending or "pairwise" in selected) and (
+                cfg.get("aggregation") == SCORECARD_MEAN or cfg["weights"].get("pairwise")) and not available.get("pairwise"):
             waiting_pairwise = selected.get("pairwise")
             if waiting_pairwise is None and "pairwise" in body.pending_cards:
                 from .final_recovery import automatic_pair_root
@@ -1902,7 +1912,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     sizing_shadow = compare_rebalance_sizing(rev.manifest, outputs, cfg)
     threats = await final_threats(
         db, w.id, rev, rows, cfg, selected.get("threats"),
-        available_weight=(available_card_weights(cfg, outputs) if cfg.get("redistribute_unavailable")
+        available_weight=(available_card_weights(cfg, outputs) if cfg.get("redistribute_unavailable") or cfg.get("aggregation") == SCORECARD_MEAN
                           else cfg["weights"]).get("threats", 0),
         rollout=rollout, exclusion_reason=threat_exclusion,
     )

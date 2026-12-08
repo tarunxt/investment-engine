@@ -3,7 +3,7 @@ from sqlalchemy import cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 
 from app.domains.scorecards import board, investor_profiles, storage
-from app.domains.scorecards.final import redistributed_card_weights, score_listing
+from app.domains.scorecards.final import SCORECARD_MEAN, redistributed_card_weights, score_listing
 from app.domains.scorecards.scoring import ACTION_SCORES, R_WEIGHTS, T_WEIGHTS, favorable, number, weighted
 
 Stage = storage.Stage
@@ -43,6 +43,8 @@ def load_inputs(session, publications, listing=None):
 
 
 def replay(rows, current, workflow, revision, pins, inputs, recorded_policy=None, portfolio="india"):
+    if (recorded_policy or {}).get("aggregation") == SCORECARD_MEAN:
+        return rows
     outputs = {card: inputs[workflow, revision, card, i] for card, i in (pins or {}).items()
                if (workflow, revision, card, i) in inputs}
     # Older publications can contain a complete card score without its attempt.

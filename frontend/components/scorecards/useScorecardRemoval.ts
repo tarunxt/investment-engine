@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { boardApi, notifyWeightRefresh, type Board, type BoardMarket } from "@/lib/scorecardBoard";
+import { boardApi, notifyWeightRefresh, playbookScorecardScans, type Board, type BoardMarket } from "@/lib/scorecardBoard";
 import type { apiService } from "@/services/api";
 
 export function useScorecardRemoval({ client, board, market, ownerId, setBoard, reload }: {
@@ -22,7 +22,8 @@ export function useScorecardRemoval({ client, board, market, ownerId, setBoard, 
     setRemoveError("");
     try {
       const result = await boardApi(client, market).refresh(
-        { version: board.version, remove: id, weights: {} }, undefined, market === "indmoney_us" && id === "bottom",
+        { version: board.version, remove: id, weights: {} }, undefined,
+        Object.hasOwn(playbookScorecardScans, id) || market === "indmoney_us" && id === "bottom",
       );
       setBoard(result.board);
       notifyWeightRefresh(ownerId, result.board.version, result.final?.sequence, market);

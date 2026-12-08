@@ -1,8 +1,8 @@
 import type { DashboardActionRow, ScoreMatrixFormulaConfig, StockConsensus } from "@/app/console/_components/FinalActionablesConsole";
-import type { BasketFinal, FinalRow } from "./independentScorecards";
+import { scorecardMean, type BasketFinal, type FinalRow } from "./independentScorecards";
 import { parseActionLabel, STANDARD_ACTION_ORDER } from "./actionColorScheme";
 
-export type BasketScorecard = { id: string; weight: number | null; scored: number; inputs: number; pending: boolean };
+export type BasketScorecard = { id: string; weight: number | null; scored: number; inputs: number; pending: boolean; equalShare?: boolean };
 const coreScorecards = ["rebalance", "technical", "threats", "pairwise", "csv-scorecard"];
 
 function scoreOutOf100(value: unknown): number | null {
@@ -26,8 +26,10 @@ function basketScorecards(final: BasketFinal, inputRows: FinalRow[]): BasketScor
   const weights = ("preview" in final ? final.assigned_weights : undefined) ?? final.policy?.weights;
   const inputs = ("preview" in final ? final.scorecard_input_count : undefined) ?? inputRows.length;
   const pending = new Set(final.pending_cards);
+  const equalShare = final.policy?.aggregation === scorecardMean;
   return ids.map(id => ({
-    id, weight: scoreOutOf100(weights?.[id]), inputs, pending: pending.has(id),
+    id, weight: equalShare ? null : scoreOutOf100(weights?.[id]), inputs, pending: pending.has(id),
+    ...(equalShare ? {equalShare: true} : {}),
     scored: inputRows.filter(row => basketScorecardScore(row, id) !== null).length,
   }));
 }
@@ -36,6 +38,7 @@ function basketScorecards(final: BasketFinal, inputRows: FinalRow[]): BasketScor
 const allocationReasons = new Set([
   "Subject to broker order checks", "Hold", "Incomplete positive-weight scores",
   "Incomplete core scorecard evidence", "Suggested quantity unavailable",
+  "Incomplete scorecard evidence",
   "Rebalance buy sizing unavailable", "No position to sell",
 ]);
 

@@ -9,6 +9,11 @@ from .scoring import ACTION_SCORES, R_WEIGHTS, T_WEIGHTS, favorable, weighted, n
 
 DEFAULT_WEIGHTS = dict(zip(CARDS, [98*17/22,98*5/22,1,1]))
 FACTORS = {"rebalance": set(R_WEIGHTS), "technical":set(T_WEIGHTS), "threats":set(CATEGORIES), "pairwise":{"pairwise"}}
+SCORECARD_MEAN = "scorecard-mean-v1"
+
+
+def uses_scorecard_mean(portfolio, manifest):
+    return portfolio == "india" and manifest.get("strategy") == "og"
 
 
 def policy(weights, factors, actions=None, *, custom_cards=()):
@@ -61,7 +66,33 @@ def annotate_technical_result(output):
     return output
 
 
+def published_score(card, row, output):
+    score = technical_stage4_score(row, output) if card == "technical" else row.get("score")
+    return number(score, 0, 100)
+
+
+def mean_listing(key, tables, attempts):
+    scores, coverage = {}, {}
+    for card, output in attempts.items():
+        row = tables[card].get(key, {})
+        score = published_score(card, row, output)
+        scores[card] = score
+        coverage[card] = ("Complete" if card == "technical" and score is not None and technical_uses_legacy(row, output)
+                          else row.get("coverage", "Unassessed"))
+    covered = {card: score for card, score in scores.items() if score is not None}
+    count = len(covered)
+    complete = bool(count) and all(coverage[card] == "Complete" for card in covered)
+    return {
+        "scores": scores, "coverage": coverage, "aggregation": SCORECARD_MEAN,
+        "final": mean(covered.values()) if count else None,
+        "available_weight": 100 if count else 0,
+        "contributions": {card: score / count if score is not None else None for card, score in scores.items()},
+    }, complete
+
+
 def score_listing(key, market, tables, attempts, config, *, pairwise_replay=None):
+    if config.get("aggregation") == SCORECARD_MEAN:
+        return mean_listing(key, tables, attempts)
     shared_us_output = market == "us" and any(a.get("shared_method_version") == 1 for a in attempts.values())
     scores,contributions,coverage={}, {}, {}
     for card in config["weights"]:
@@ -122,6 +153,10 @@ def score_listing(key, market, tables, attempts, config, *, pairwise_replay=None
 def available_card_weights(config, attempts):
     """Reassign configured weights to the saved outputs that contain evidence."""
     weights = config["weights"]
+    if config.get("aggregation") == SCORECARD_MEAN:
+        covered = [card for card, output in attempts.items()
+                   if any(published_score(card, row, output) is not None for row in output.get("rows", ()))]
+        return {**dict.fromkeys(weights, 0), **dict.fromkeys(covered, 100 / len(covered) if covered else 0)}
     available = {
         card for card, weight in weights.items() if weight > 0 and card in attempts and any(
             usable_card_row(card, row, attempts[card], config.get("factors", {}).get(card))
@@ -139,7 +174,8 @@ def redistributed_card_weights(weights, available):
 
 
 def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
-    if config.get("redistribute_unavailable"):
+    scorecard_mean = config.get("aggregation") == SCORECARD_MEAN
+    if config.get("redistribute_unavailable") and not scorecard_mean:
         config = {**config, "weights": available_card_weights(config, attempts)}
     tables={card:{r["listing"]:r for r in output["rows"]} for card,output in attempts.items()}
     deterministic_sizes = config.get("rebalance_sizing_version") == rebalance_sizing.VERSION
@@ -159,7 +195,8 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
         if not deterministic_sizes:
             units=position if action=="Sell All" else position/2 if action=="Trim" else mean(buys) if action in ("Add more","Buy New") and buys else units
         tech=tables.get("technical",{}).get(key,{})
-        using_candidate=attempts.get("technical",{}).get("stage4_method")=="v3" and config["weights"]["technical"]>0
+        technical_used = scored["scores"].get("technical") is not None if scorecard_mean else config["weights"]["technical"] > 0
+        using_candidate = attempts.get("technical", {}).get("stage4_method") == "v3" and technical_used
         alias=tech.get("technical_v3",{}).get("canonical_listing")
         duplicate=using_candidate and alias and alias!=key and alias in tables.get("technical",{})
         constrained=using_candidate and (duplicate or tech.get("coverage")!="Complete" or bool(tech.get("technical_v3",{}).get("flags")))
@@ -170,7 +207,7 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
                        else "No position to sell" if action in ("Trim","Sell All") and position == 0
                        else "Rebalance buy sizing unavailable" if sizing_blocked else "Hold" if action == "Hold" else "Suggested quantity unavailable" if not deterministic_sizes and (units is None or units<=0)
                        else rebalance_sizing.ORDER_CHECKS)
-        if "score_details" in scored:
+        if scorecard_mean or "score_details" in scored:
             sources = {s.split(":", 1)[0] for s in stock.get("screener_runs", [])}
             is_us = manifest.get("market") == "us"
             reversal_entry = (action == "Buy New" and bool(sources) and sources <= {"bottom", "bottom-bulk"} and not stock.get("sources")
@@ -185,7 +222,7 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
             if not complete or eligibility == "Reversal entry needs a qualified support setup and breakout":
                 action = units = None
             if not complete and eligibility == "Incomplete positive-weight scores":
-                eligibility = "Incomplete core scorecard evidence"
+                eligibility = "Incomplete scorecard evidence" if scorecard_mean else "Incomplete core scorecard evidence"
         rows.append({**stock, **scored,"trade_eligible":eligibility==rebalance_sizing.ORDER_CHECKS,
                      **({"technical_method":attempts["technical"].get("stage4_method","legacy"),"technical_range":tech["technical_v3"].get("range")} if tech.get("technical_v3") else {}),
                      "signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})
@@ -203,7 +240,8 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
 def compare_rebalance_sizing(manifest, outputs, config):
     """Project review-only quantities from recorded shadow rows and the same inputs."""
     rebal = outputs.get("rebalance", {})
-    if rebal.get("rubric_shadow_version") != RULES_VERSION or not config["weights"].get("rebalance"):
+    if rebal.get("rubric_shadow_version") != RULES_VERSION or (
+            config.get("aggregation") != SCORECARD_MEAN and not config["weights"].get("rebalance")):
         return None
     projected = [{"listing": row["listing"], **row["rubric_shadow"]}
                  for row in rebal["rows"] if row.get("rubric_shadow")]

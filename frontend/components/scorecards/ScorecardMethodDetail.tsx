@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
 import { isCard, scorecardApi, type CardResult, type SourceDetail } from "@/lib/independentScorecards";
-import { csvScorecardId, sourceLabels, type BoardMarket, type Definition, type Method } from "@/lib/scorecardBoard";
+import { csvScorecardId, isCsvScorecard, playbookScorecardScans, sourceLabels, type BoardMarket, type Definition, type Method } from "@/lib/scorecardBoard";
 import { readScorecardTab, scorecardDetailHref, scorecardHref } from "@/lib/scorecardNavigation";
 import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
 import { StageCsvExport } from "@/components/shared/StageCsvExport";
@@ -51,16 +51,18 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
 
   const saved = result?.id === runId ? result : undefined;
   const [csvInput, setCsvInput] = useState<SourceDetail>();
-  const revisionId = method.id === csvScorecardId && tab === "inputs" ? run?.revision_id : null;
+  const csv = isCsvScorecard(method.id);
+  const scan = playbookScorecardScans[method.id];
+  const revisionId = csv && tab === "inputs" ? run?.revision_id : null;
   useEffect(() => {
     if (!revisionId) return;
     let active = true;
-    scorecardApi(client, market).read(revisionId, csvScorecardId)
+    scorecardApi(client, market).read(revisionId, method.id)
       .then(data => { if (active) setCsvInput(data); })
       .catch(() => { if (active) setCsvInput(undefined); });
     return () => { active = false; };
-  }, [client, market, revisionId]);
-  const rules = method.id === "bottom" || method.id === csvScorecardId;
+  }, [client, market, method.id, revisionId]);
+  const rules = method.id === "bottom" || csv;
   const back = market === "india" ? "/console/zerodha" : "/console/indmoney-us";
   const attemptsHref = (id: number) => method.id === "bottom"
     ? back + "/bottom-fishing/attempts/" + id
@@ -83,7 +85,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
           {definition?.sources.map(source => <p key={source} className="text-sm">{sourceLabels[source]}</p>)}
           <p className="whitespace-pre-wrap">{method.inputs}</p>
           {inputs}
-          {csvInput && csvInput.id === revisionId && <CsvScorecardInputs manifest={csvInput.manifest} market={market === "india" ? "india" : "us"}/>}
+          {csvInput && csvInput.id === revisionId && <CsvScorecardInputs manifest={csvInput.manifest} market={market === "india" ? "india" : "us"} scan={scan}/>}
         </>}
         {tab === "coverage" && (saved ? <StageEvidence title="Data Coverage" rows={[
           ["Input listings", saved.input_count], ["Listings returned", saved.rows.length],
@@ -115,7 +117,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
             {method.id !== "bottom" && <StageCsvExport name={method.id + "-" + saved.id}
               rows={saved.rows.map(row => ({ Listing: row.listing, "Score /100": row.score, Coverage: row.coverage,
                 ...row.output as Record<string, unknown> | undefined }))}/>}
-            {method.id === csvScorecardId && <p className="text-sm text-slate-600">Select a factor or total score to open its Score Breakdown.</p>}
+            {csv && <p className="text-sm text-slate-600">Select a factor or total score to open its Score Breakdown.</p>}
             {method.id === "bottom" ? <BottomScoreResults result={saved} market={market}/>
               : saved.rows.length ? <Grid rows={saved.rows.map(row => Object.keys(row.output ?? {}).length
                 ? row.output as Record<string, unknown> : { Listing: row.listing, "Score /100": row.score, Coverage: row.coverage })}
@@ -152,6 +154,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
             : saved ? <>
               {saved.revision_id && <p>Stage 2 input revision #{saved.revision_id}</p>}
               {method.id === csvScorecardId && <p>Sources · CSV Screener and Stage 1 holdings</p>}
+              {scan && <p>{method.inputs}</p>}
               <p>{saved.rows.length} listings returned · {saved.scored ?? saved.rows.filter(row => row.score != null).length} scored</p>
               {saved.rows.length > 0 && <Grid rows={saved.rows.map(row => ({ Listing: row.listing,
                 "Score /100": row.score, Coverage: row.coverage, ...(row.reason ? { Reason: row.reason } : {}) }))}/>}

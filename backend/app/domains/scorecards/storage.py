@@ -28,7 +28,7 @@ class Document:
     @cached_property
     def manifest(self):
         manifest = self.data["manifest"]
-        if self.card and "screener_inputs" in manifest:
+        if self.card:
             from .screener_manifest import project
             return project(manifest, self.card)
         return manifest

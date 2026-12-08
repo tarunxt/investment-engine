@@ -29,13 +29,14 @@ export function BasketScorecardToggle({expanded, bodyId, onToggle}: {
 }
 
 export function basketScorecardHeaders(cards: BasketScorecard[], board?: Board | null) {
-  return cards.map(({id, weight, scored, inputs}) => {
+  return cards.map(({id, weight, scored, inputs, equalShare}) => {
     const name = builtInNames[id] ?? (board ? cardLabel(board, id) : id);
     const percent = weight === null ? "—" : weight.toLocaleString("en", {maximumFractionDigits: 2}) + "%";
     return <th key={id} data-column-label={columnId(id)} className="min-w-24 whitespace-nowrap px-4 py-2 font-semibold normal-case">
       <span className="block">{name}</span>
       <span className="block text-[11px] font-medium tabular-nums tracking-normal"
-        title={`Assigned weight ${percent} · ${scored} of ${inputs} input stocks scored`}>{percent} - {scored}/{inputs}</span>
+        title={`${equalShare ? "Equal share where scored" : "Assigned weight " + percent} · ${scored} of ${inputs} input stocks scored`}>
+        {equalShare ? `${scored}/${inputs} scored` : `${percent} - ${scored}/${inputs}`}</span>
     </th>;
   });
 }

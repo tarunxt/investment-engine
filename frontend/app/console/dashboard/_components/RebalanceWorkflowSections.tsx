@@ -8267,7 +8267,8 @@ ${zerodhaExecutionMode === "direct_market"
             publication = publication.then(async () => {
               if (execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               const config = await loadFinalPolicy();
-              if (!Object.keys(attempts).some(card => scoredCards.has(card) && config.weights[card] > 0)) return;
+              const equalScores = market === "india" && source.manifest.strategy === "og";
+              if (!Object.keys(attempts).some(card => scoredCards.has(card) && (equalScores || config.weights[card] > 0))) return;
               if (!finalStarted) { finalStarted = true; markRunning(portfolio,"actionables"); }
               const final = await api.finalize(source.id,sequence,attempts,config,true,pending,requestedCards);
               if (!execution.cancelled && isCurrentWorkflowOwner(runtimeOwner)) {

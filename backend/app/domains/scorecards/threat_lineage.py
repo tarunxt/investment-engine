@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.domains.runs.threat_scores import top_three
 from . import storage
+from .final import SCORECARD_MEAN
 from .market_policy import ThreatStage4Policy
 from .prompts import CATEGORIES
 
@@ -202,6 +203,8 @@ def decorate(rows, *, assessment, assessment_revision, used, used_revision,
         effective = details["effective"] if has_score and details else (
             100 * available_weight / row["available_weight"] if has_score and row.get("available_weight") else 0
         )
+        if has_score and row.get("aggregation") == SCORECARD_MEAN:
+            effective = 100 / sum(score is not None for score in row["scores"].values())
         severe = bool(grade and _severe(grade))
         row["threats"] = {
             "assessment_status": grade.get("coverage", "Unassessed") if grade else "Unassessed",

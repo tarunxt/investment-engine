@@ -6,6 +6,7 @@ from math import isfinite
 
 from .csv_import_format import label
 from .csv_scorecard_schema import INPUTS, US_INPUTS
+from .csv_scorecard_themes import THEMES, technical_parts
 
 CARD = "csv-scorecard"
 NAME = "CSV Scorecard"
@@ -225,18 +226,33 @@ def scores_from_parts(parts):
     return {factor: sum(part["score"] * part["share"] for part in components) for factor, components in parts.items()}
 
 
+def factors_for(card):
+    theme = THEMES.get(card)
+    if theme is None:
+        return FACTORS
+    labels = (*theme.technical_labels, *(title for _, title, _ in FACTORS[len(theme.technical_labels):]))
+    return tuple((key, title, weight) for (key, _, _), title, weight in zip(FACTORS, labels, theme.weights, strict=True))
+
+
+def parts_for(card, values, turnover_target):
+    parts = factor_parts(values, turnover_target)
+    if theme := THEMES.get(card):
+        parts.update(technical_parts(theme.screener, values, parts))
+    return parts
+
+
 def score_factors(v, *, turnover_target=50_000_000):
     return scores_from_parts(factor_parts(v, turnover_target))
 
 
-def calculation_methods(market):
+def calculation_methods(market, card=CARD):
     fields = US_INPUTS if market == "indmoney_us" else INPUTS
     labels = {key: {"label": label, "unit": unit} for key, label, unit in fields}
     target = 500_000 if market == "indmoney_us" else 50_000_000
     return {"fields": labels, "factors": {
         key: [{field: part[field] for field in ("label", "share", "expression", "keys", "bounds", "unit", "rule")}
               for part in parts]
-        for key, parts in factor_parts(dict.fromkeys(labels), target).items()
+        for key, parts in parts_for(card, dict.fromkeys(labels), target).items()
     }}
 
 
@@ -251,13 +267,14 @@ def classification(score):
                                         (50, "Wait for confirmation"), (0, "Avoid")) if score >= lower)
 
 
-def input_sources(manifest):
+def input_sources(manifest, card=CARD):
     from .screener_parameters import REFERENCE
 
     inputs = US_INPUTS if manifest.get("market") == "us" else INPUTS
     portfolio_csv = manifest.get("portfolio_csv_holdings")
+    source = THEMES[card].screener if card in THEMES else "csv"
     references = {reference: info.get("csv") for reference, info in manifest.get("screener_runs", {}).items()
-                  if reference.startswith("csv:")}
+                  if reference.startswith(source + ":")}
     if portfolio_csv and portfolio_csv.get("reference"):
         references[portfolio_csv["reference"]] = portfolio_csv["csv"]
     sources = {}
@@ -271,8 +288,30 @@ def input_sources(manifest):
     return sources
 
 
-def scoring_inputs(manifest, sources, currency):
+def scoring_inputs(manifest, sources, currency, card=CARD):
     from .screener_parameters import REFERENCE, roster
+
+    if theme := THEMES.get(card):
+        from .screener_queries import NAMES
+
+        parameters = manifest.get("run_parameters")
+        title = NAMES[theme.screener]
+        for stock in manifest["stocks"]:
+            groups = []
+            if stock.get("sources"):
+                groups.append("Swing Scan")
+            if any(ref.startswith(theme.screener + ":") for ref in stock.get("screener_runs", [])):
+                groups.append(title)
+            if not groups:
+                continue
+            if parameters is not None:
+                row = parameters["rows"].get(stock["listing"])
+                yield stock, REFERENCE if row else None, row, " + ".join(groups), (
+                    "Run parameters CSV" if parameters.get("csv") else row.get("source") if row else None)
+            else:
+                ref, row = next(((ref, row) for ref, row in stock.get("csv_inputs", {}).items() if ref in sources), (None, None))
+                yield stock, ref, row, " + ".join(groups), title if row else None
+        return
 
     if (parameters := manifest.get("run_parameters")) is not None:
         titles = {"holdings": "Current Portfolio", **parameters["sources"]}
@@ -302,22 +341,24 @@ def scoring_inputs(manifest, sources, currency):
         yield stock, reference, row, universe, title
 
 
-def calculate(manifest, weights):
+def calculate(manifest, weights, card=CARD):
     us = manifest.get("market") == "us"
     inputs, currency = (US_INPUTS, "USD") if us else (INPUTS, "INR")
-    sources = input_sources(manifest)
+    sources = input_sources(manifest, card)
+    columns = factors_for(card)
+    target = 500_000 if us else 50_000_000
     ranked = []
-    for stock, reference, row, universe, title in scoring_inputs(manifest, sources, currency):
+    for stock, reference, row, universe, title in scoring_inputs(manifest, sources, currency, card):
         values = imported_values(row, sources[reference], currency) if row else {}
         missing = [header for key, header, _ in inputs if values.get(key) is None]
-        factors = score_factors(values, turnover_target=500_000 if us else 50_000_000) if len(missing) < len(inputs) else {}
+        factors = scores_from_parts(parts_for(card, values, target)) if len(missing) < len(inputs) else {}
         score = round_score(sum(factors[key] * weights[key] for key in weights) / 100) if factors else None
         output = {
             "Rank": None, "Listing": stock["listing"], "Company": stock["name"],
             "Universe": universe, "Input source": title or "Awaiting 33-input data",
             "Score /100": score, "Classification": classification(score),
             "Blank inputs": len(missing), "Data as of": row["as_of"] if row else None,
-            **{title: round_score(factors[key]) if key in factors else None for key, title, _ in FACTORS},
+            **{title: round_score(factors[key]) if key in factors else None for key, title, _ in columns},
         }
         ranked.append((row["line"] if row else 0, {"listing": stock["listing"], "score": score, "output": output,
                        "coverage": "Complete" if score is not None else "Unassessed",
@@ -336,7 +377,8 @@ def explain(manifest, result, saved_row, requested_factor=None):
     fields, currency = (US_INPUTS, "USD") if us else (INPUTS, "INR")
     listing = saved_row["listing"]
     reference = saved_row.get("csv_reference")
-    positions = input_sources(manifest).get(reference)
+    card = result.get("card", CARD)
+    positions = input_sources(manifest, card).get(reference)
     stock = next((stock for stock in manifest["stocks"] if stock["listing"] == listing), None)
     holdings = manifest.get("portfolio_csv_holdings") or {}
     from .screener_parameters import REFERENCE
@@ -351,11 +393,12 @@ def explain(manifest, result, saved_row, requested_factor=None):
     if not row or not positions or set(weights) != set(DEFAULTS):
         raise ValueError("The frozen inputs or saved weights for this score are unavailable.")
     values = imported_values(row, positions, currency)
-    parts = factor_parts(values, 500_000 if us else 50_000_000)
+    parts = parts_for(card, values, 500_000 if us else 50_000_000)
     scores = scores_from_parts(parts)
+    columns = factors_for(card)
     total = sum(scores[key] * weights[key] for key in weights) / 100
     if round_score(total) != saved_row["score"] or any(
-        round_score(scores[key]) != saved_row["output"].get(label) for key, label, _ in FACTORS
+        round_score(scores[key]) != saved_row["output"].get(label) for key, label, _ in columns
     ):
         raise ValueError("The calculation could not be reconciled with the saved score.")
     included = [key for key in DEFAULTS if requested_factor is None or key == requested_factor]
@@ -368,6 +411,6 @@ def explain(manifest, result, saved_row, requested_factor=None):
         "factors": [{"id": key, "label": label, "score": scores[key], "weight": weights[key],
                      "contribution": scores[key] * weights[key] / 100,
                      **({"components": parts[key]} if requested_factor else {})}
-                    for key, label, _ in FACTORS if key in included],
+                    for key, label, _ in columns if key in included],
         "inputs": labels if requested_factor else {},
     }
