@@ -841,12 +841,13 @@ test("the dashboard reads both markets' exact saved Technical coverage independe
   assert.equal(saved.indmoneyUs.technical.published.output_id,1386);
 });
 
-test("subsequent runs publish the exact retained holdings snapshot",async()=>{
-  const h=harness({snapshot:holdingsSnapshot});
+test("each live merge delegates holdings selection while sync stays audited",async()=>{
+  const h=harness({snapshot:holdingsSnapshot,selection:["sync","swing","rebalance","technical","actionables"]});
   await h.runWorkflow("indmoneyUs");
   await h.runWorkflow("indmoneyUs");
-  assert.deepEqual(h.publications.map(p=>p.snapshot_id),[7001,7001]);
-  assert.ok(h.publications.every(p=>p.captured_at===holdingsSnapshot.captured_at));
+  assert.equal(h.publications.length,2);
+  assert.ok(h.publications.every(p=>p.workflow_screen_batch && p.snapshot_id===undefined && p.captured_at===undefined));
+  assert.equal(h.durable.get("indmoney_us:42:sync").summary.portfolio_stock_count,holdingsSnapshot.holdings_count);
 });
 for (const analysisOnly of [false, true]) {
   test(`actual workflow freezes analysis-only selection=${analysisOnly} in reservation`, async () => {
