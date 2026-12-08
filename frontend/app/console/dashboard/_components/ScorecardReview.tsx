@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
 import { apiService } from "@/services/api";
 import { boardApi, boardEvent, cardLabel, type Board } from "@/lib/scorecardBoard";
-import { scorecardApi, cards, isCard, type BasketFinal, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
+import { scorecardApi, scorecardMean, cards, isCard, type BasketFinal, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
 import { CsvScorecardInputs } from "@/components/scorecards/CsvScorecardInputs";
 import { getCompatibleTargets, usesSingleScorecardJob, resolveStageModelKeys, type StageModelPreferences } from "@/lib/workflowStageModels";
 import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
@@ -324,7 +324,9 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {followLatest && !final && <p role="status">Waiting for this run’s first usable scorecard.</p>}
       {final&&<>{!followLatest && cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}
       {!!final.pending_cards?.length && <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>}
-      <p>Final #{final.id} · Stage 2 #{final.revision_id} · {Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
+      <p>Final #{final.id} · Stage 2 #{final.revision_id} · {final.policy.aggregation === scorecardMean
+        ? "Simple average of available scores for each listing"
+        : Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
       {final.policy.rebalance_sizing_version && <p className="text-sm text-slate-600">Saved portfolio sizing policy v{final.policy.rebalance_sizing_version}</p>}
       {final.threats && <div className="space-y-1 rounded-lg border border-slate-200 p-3 text-sm">
         <p className="font-semibold">Threats evidence used by this final</p>

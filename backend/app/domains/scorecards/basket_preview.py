@@ -4,8 +4,8 @@ from sqlalchemy import or_, select
 from . import board, storage
 from .basket_screeners import final_response, row_labels
 from .final import (
-    available_card_weights, calculate_final, compare_rebalance_sizing, pin_rebalance_policy,
-    policy, technical_stage4_score, usable_card_row,
+    SCORECARD_MEAN, available_card_weights, calculate_final, compare_rebalance_sizing, pin_rebalance_policy,
+    policy, published_score, technical_stage4_score, usable_card_row, uses_scorecard_mean,
 )
 from .investor_profiles import VERSION, remaining_weights
 from .market_policy import ThreatStage4Policy, threat_stage4
@@ -50,10 +50,9 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
     current = await board.read_board(db, owner)
     rollout = threat_stage4("india", owner)
     assigned_weights = {card: current["weights"].get(card, 0) for card in current["enabled"] if card in selected}
-    weights = {card: weight for card, weight in assigned_weights.items() if weight > 0}
-    threat = await latest_assessment(db, owner=owner) if "threats" in weights else None
+    threat = await latest_assessment(db, owner=owner) if "threats" in assigned_weights else None
     sources, revisions = {}, {}
-    for card in weights:
+    for card in assigned_weights:
         if card == "threats" and not rollout.consume:
             continue
         source = await latest_output(db, owner, card)
@@ -71,6 +70,13 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
     if threat:
         revision_id = threat.data["revision_id"]
         assessment_revision = revisions.get(revision_id) or await storage.lookup(db, owner, "india", "revision", revision_id)
+    scorecard_mean = any(uses_scorecard_mean("india", revision.manifest) for revision in revisions.values() if revision)
+    weights = {card: weight for card, weight in assigned_weights.items() if scorecard_mean or weight > 0}
+    sources = {card: source for card, source in sources.items() if card in weights}
+    revisions = {key: revision for key, revision in revisions.items()
+                 if any(item.data["revision_id"] == key for item, _ in sources.values())}
+    if "threats" not in weights:
+        threat = assessment_revision = None
     if not sources and not assessment_revision:
         return None
 
@@ -83,6 +89,8 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
                  previous_policy.get("actions"), custom_cards=set(assigned) - set(board.CARDS))
     if "bottom" in current["enabled"] or current.get("investor_profile") or previous_policy.get("formula_version"):
         cfg.update(formula_version=VERSION, investor_profile=current.get("investor_profile"))
+    if scorecard_mean:
+        cfg["aggregation"] = SCORECARD_MEAN
 
     attempts = {card: item.id for card, (item, _) in sources.items()}
     outputs = {card: item.result_json for card, (item, _) in sources.items()}
@@ -155,7 +163,8 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
         threat_sources["threats"] = decorate(
             rows, assessment=threat, assessment_revision=assessment_revision, used=used,
             used_revision=used_revision, revision_id=current_revision, as_of=cutoffs[current_revision],
-            assigned_weight=weights["threats"], available_weight=assigned["threats"] if used else 0,
+            assigned_weight=weights["threats"],
+            available_weight=available_card_weights(cfg, outputs)["threats"] if used and scorecard_mean else assigned["threats"] if used else 0,
             stock_inputs=identity_inputs, cutoffs=cutoffs, rollout=rollout, exclusion_reason=exclusion,
         )
     return {
@@ -185,9 +194,11 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
     if latest is None:
         return None
     revision = storage.Document(latest)
+    manifest = revision.manifest
+    scorecard_mean = uses_scorecard_mean(portfolio, manifest)
     current = await board.read_board(db, owner, portfolio)
     saved_weights = {card: weight for card, weight in current["weights"].items()
-                     if weight > 0 and (selected is None or card in selected)}
+                     if (scorecard_mean or weight > 0) and (selected is None or card in selected)}
     rollout = threat_stage4(portfolio, owner)
     threat = (await latest_assessment(db, workflow_id=latest.workflow_id, revision_id=revision.id)
               if "threats" in saved_weights else None)
@@ -204,7 +215,10 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
         if card == "threats" and (not rollout.consume or not final_source(item, revision, latest.workflow_id)):
             continue
         result = item.result_json or {}
-        if card not in sources and any(usable_card_row(card, row, result) for row in result.get("rows", ())):
+        if card not in sources and any(
+            published_score(card, row, result) is not None if scorecard_mean else usable_card_row(card, row, result)
+            for row in result.get("rows", ())
+        ):
             sources[card] = item
     if not sources and not threat:
         return None
@@ -215,7 +229,8 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
     config = policy({**dict.fromkeys(board.CARDS, 0), **weights}, previous.get("factors", {}),
                     previous.get("actions"), custom_cards=set(weights) - set(board.CARDS))
     config.update(formula_version=VERSION, investor_profile=current.get("investor_profile"))
-    manifest = revision.manifest
+    if scorecard_mean:
+        config["aggregation"] = SCORECARD_MEAN
     outputs = {card: item.result_json for card, item in sources.items()}
     config = pin_rebalance_policy(config, outputs)
     rows = calculate_final(manifest, outputs, config)
@@ -225,7 +240,9 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
         threat_sources["threats"] = decorate(
             rows, assessment=threat, assessment_revision=revision, used=sources.get("threats"),
             used_revision=revision, revision_id=revision.id, as_of=manifest.get("as_of"),
-            assigned_weight=saved_weights["threats"], available_weight=weights.get("threats", 0) if "threats" in sources else 0,
+            assigned_weight=saved_weights["threats"],
+            available_weight=(available_card_weights(config, outputs) if scorecard_mean else weights).get("threats", 0)
+            if "threats" in sources else 0,
             rollout=rollout, exclusion_reason="stage4_consumption_disabled" if not rollout.consume else None,
         )
     jobs = set(manifest.get("swing_job_ids", []))
@@ -292,7 +309,8 @@ async def recovered_basket_preview(db, pinned, owner, portfolio):
         if card == "threats":
             saved_threat = item
     rows = calculate_final(revision.manifest, outputs, config)
-    weights = available_card_weights(config, outputs) if config.get("redistribute_unavailable") else config["weights"]
+    weights = (available_card_weights(config, outputs)
+               if config.get("redistribute_unavailable") or config.get("aggregation") == SCORECARD_MEAN else config["weights"])
     threat_sources = {}
     if receipt := result.get("threats"):
         assessment_id = receipt.get("assessment_output_id")

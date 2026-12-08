@@ -8,7 +8,8 @@ import type { PairwiseCandidatePreview, PairwiseDesign, PairwiseMethod, Pairwise
 export const cards = ["rebalance", "technical", "threats", "pairwise"] as const;
 export type CardKey = typeof cards[number];
 export type CardWeights = Record<CardKey, number> & Record<string, number>;
-export type CardPolicy = { investor_profile?: string|null; formula_version?:string; redistribute_unavailable?:boolean; rebalance_sizing_version?: 1; weights: CardWeights; factors: Partial<Record<CardKey, Record<string, number>>>; actions?: Record<string, number> };
+export const scorecardMean = "scorecard-mean-v1";
+export type CardPolicy = { investor_profile?: string|null; formula_version?:string; aggregation?:typeof scorecardMean; redistribute_unavailable?:boolean; rebalance_sizing_version?: 1; weights: CardWeights; factors: Partial<Record<CardKey, Record<string, number>>>; actions?: Record<string, number> };
 export const defaultWeights: CardWeights = {rebalance:98*17/22, technical:98*5/22, threats:1, pairwise:1};
 export function migratedPolicy(config: ScoreMatrixFormulaConfig): CardPolicy {
   const fields = config.detailedRationaleMultipliers;
@@ -118,7 +119,7 @@ export type FinalRowThreats = {
   scoring_freshness:ThreatFreshness; assessment_freshness:ThreatFreshness; scoring_carry_status?:ThreatCarryStatus;
   shadow_review?:{reason:"severe_verified_event"|"risk_evidence_incomplete"|null;known_risk_floor:number|null;known_risk_ceiling:number|null};
 };
-export type FinalRow = StockInput & {research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; score_details?:Record<string,ProfileFactor>;screeners?:string[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<string,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
+export type FinalRow = StockInput & {research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; aggregation?:typeof scorecardMean; score_details?:Record<string,ProfileFactor>;screeners?:string[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<string,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
 type RebalanceSizingShadow = {review_only:true;version:1;rows:Pick<FinalRow,"listing"|"final"|"status"|"action"|"suggested_units"|"sizing_reason"|"sizing_plan">[]};
 export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number;snapshot_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];selected_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};
 export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {

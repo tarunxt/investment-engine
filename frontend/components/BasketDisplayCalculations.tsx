@@ -1,5 +1,6 @@
 "use client";
 import {usableIndiaBasketScore} from "@/lib/scorecardBasket";
+import { scorecardMean } from "@/lib/independentScorecards";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -160,6 +161,7 @@ function historyListing(stock: HistoryStock, finalRows?: Map<string, FinalRow>) 
 function meanWithBasketScores(data: BasketScoreHistory, stock: HistoryStock, finalRows?: Map<string, FinalRow>, workflow?: HistoryWorkflow) {
   const { symbol, exchange } = historyListing(stock, finalRows);
   const current = workflow?.at ? finalRows?.get(stockIdentity(stock.symbol, stock.exchange)) : undefined;
+  const covered = Object.entries(current?.scores ?? {}).filter(([, score]) => score != null);
   return workflowFinalMean(data, symbol, exchange, current && workflow?.at ? {
     symbol, exchange, sequence: workflow.sequence, covered_at: workflow.at, score: current.final,
     calculation: current.score_details ? {
@@ -167,6 +169,9 @@ function meanWithBasketScores(data: BasketScoreHistory, stock: HistoryStock, fin
       divisor: current.available_weight, terms: Object.entries(current.score_details).map(([name, detail]) => ({
         name, score: detail.used, weight: detail.effective, ...detail,
       })),
+    } : current.aggregation === scorecardMean ? {
+      kind: "mean", divisor: covered.length,
+      terms: covered.map(([name, score]) => ({name, score, weight: 100 / covered.length})),
     } : undefined,
   } : undefined);
 }

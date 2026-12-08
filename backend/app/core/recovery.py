@@ -270,8 +270,11 @@ def recovery_http_allowed(method, path):
             return True
         if path in {
             "/runs/scorecards/india/board", "/runs/scorecards/india/board/refresh",
-            "/runs/scorecards/india/board/profiles", "/runs/scorecards/india/csv-scorecard/weights",
-        } or re.fullmatch(r"/runs/scorecards/india/revisions/[1-9][0-9]*/custom/(?:bottom|csv-scorecard)/start", path):
+            "/runs/scorecards/india/board/profiles",
+        } or re.fullmatch(
+            r"/runs/scorecards/india/(?:(?:csv|trend-pullback|tight-base|base-reclaim)-scorecard/weights"
+            r"|revisions/[1-9][0-9]*/custom/(?:bottom|(?:csv|trend-pullback|tight-base|base-reclaim)-scorecard)/start)", path
+        ):
             return True
         # These authenticated routes save scorecard settings and analysis results only.
         if path in {"/runs/scorecards/indmoney_us/board", "/runs/scorecards/indmoney_us/board/refresh",

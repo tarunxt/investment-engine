@@ -180,7 +180,7 @@ export function WorkflowScoreDetail({row,onClose}: {row: Score; onClose: ()=>voi
 
 function ScoreCalculation({row}:{row:Score}) {
   const calc = row.calculation;
-  const weighted = calc?.kind==="weighted" || calc?.kind==="coverage";
+  const weighted = calc?.kind==="weighted" || calc?.kind==="coverage" || calc?.kind==="mean";
   const terms = calc?.terms ?? [];
   const used = terms.filter(t=>t.score!=null && t.weight!=null && t.weight>0);
   const base = calc?.rationale ?? calc?.mean_action;
@@ -191,9 +191,10 @@ function ScoreCalculation({row}:{row:Score}) {
   return <div className={styles.calculation}><h3>{num(row.score)} / 100</h3>
       {calc?.kind==="coverage" && <><p>{calc.investor_profile ?? "Custom weights"} · {calc.formula_version} · {num(calc.divisor)}% evidence coverage</p>
         <p>Points = (score used − 50) × effective weight ÷ 100.</p><p>{row.score==null?"Insufficient saved scorecard evidence.":"Final = 50 + ("+terms.map(t=>num(t.points)).join(" + ")+") = "+num(row.score)+"."}</p></>}
-      {terms.length>0 && <div className="overflow-x-auto"><table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th>{calc?.kind==="coverage" && <><th>Raw / 100</th><th>Assigned %</th><th>Evidence %</th></>}<th>{weighted ? "Score used / 100" : "Score"}</th><th>{calc?.kind==="coverage" ? "Effective weight (%)" : weighted ? "Assigned weight (%)" : "Multiplier"}</th>{calc?.kind==="coverage" && <th>Points</th>}</tr></thead>
+      {terms.length>0 && <div className="overflow-x-auto"><table><thead><tr><th>{weighted ? "Scorecard" : "Saved factor"}</th>{calc?.kind==="coverage" && <><th>Raw / 100</th><th>Assigned %</th><th>Evidence %</th></>}<th>{weighted ? "Score used / 100" : "Score"}</th><th>{calc?.kind==="coverage" || calc?.kind==="mean" ? "Effective weight (%)" : weighted ? "Assigned weight (%)" : "Multiplier"}</th>{calc?.kind==="coverage" && <th>Points</th>}</tr></thead>
         <tbody>{terms.map(t=><tr key={t.name}><td className="capitalize">{t.name}</td>{calc?.kind==="coverage" && <><td>{num(t.raw)}</td><td>{num(t.assigned)}</td><td>{num(t.evidence==null?null:t.evidence*100)}</td></>}<td>{num(t.score)}</td><td>{num(t.weight)}</td>{calc?.kind==="coverage" && <td>{num(t.points)}</td>}</tr>)}</tbody></table></div>}
       {calc?.kind==="weighted" && used.length>0 && !!calc?.divisor && <p>Final = ({used.map(t=>num(t.score)+" × "+num(t.weight)).join(" + ")}) ÷ {num(calc.divisor)} = <strong>{num(row.score)} / 100</strong>.</p>}
+      {calc?.kind==="mean" && used.length>0 && <p>Final = ({used.map(t=>num(t.score)).join(" + ")}) ÷ {used.length} = <strong>{num(row.score)} / 100</strong>.</p>}
       {!weighted && calc?.kind==="signed" && <>
         {calc.rationale!=null && <p>Saved rationale score = {num(calc.rationale)}{calc.divisor!=null && " (divisor "+num(calc.divisor)+")"}.</p>}
         {legacyParts.length>0 && <p>Base score / 100 = (clamp({num(base)}, −3, 3) + 3) × 100 ÷ 6 = {num(legacyParts[0][0])}.</p>}

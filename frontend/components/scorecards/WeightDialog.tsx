@@ -4,18 +4,20 @@ import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, RefreshCw } from 
 import { CredxPopup } from "@/components/BasketMetricPopup";
 import styles from "@/components/BasketMetricPopup.module.css";
 import { cardLabel, initialPercentages, type Board, type Intro } from "@/lib/scorecardBoard";
-import type { FinalRow } from "@/lib/independentScorecards";
+import { scorecardMean, type FinalRow } from "@/lib/independentScorecards";
 import { formatApiTimestamp } from "@/lib/datetime";
 import { formatRebalanceMoney } from "@/lib/rebalancePresentation";
 
 const format = (value: number | null | undefined) => value == null ? "Unavailable" : value.toLocaleString("en-IN",{maximumFractionDigits:5});
 export type WeightReceipt = {message:string; finalId?:number;version?:number};
 
-export function WeightDialog({board, addition, row, weights, onCancel, onSave, basketState, retryBasket}: {
+export function WeightDialog({board, addition, row, weights, onCancel, onSave: saveWeights, basketState, retryBasket}: {
   board?:Board|null; addition?:Intro; row?:FinalRow; weights?:Record<string,number>; onCancel:()=>void;
   onSave?:(weights:Record<string,number>,version:number)=>Promise<WeightReceipt>;
   basketState?:{finalId?:number; ready:boolean; error?:string}; retryBasket?:()=>void;
 }) {
+  const equalScores = row?.aggregation === scorecardMean;
+  const onSave = equalScores ? undefined : saveWeights;
   const initial = () => board ? initialPercentages(board, addition?.id) : {};
   const [values,setValues] = useState(initial);
   const [baseline,setBaseline] = useState(initial);
@@ -30,6 +32,7 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
   const points = ids.reduce((sum,id)=>sum+Math.round((Number(values[id])||0)*100),0);
   const complete = !!receipt && (!basketState || (basketState.finalId===receipt.finalId && basketState.ready));
   const scores:Record<string,number|null> = row?.scores ?? {};
+  const covered = Object.values(scores).filter(score => score != null);
   const shown = [...new Set([...ids,...Object.keys(scores)])];
   const assigned:Record<string,number|undefined> = board && onSave
     ? Object.fromEntries(ids.map(id=>[id,Number(values[id])]))
@@ -84,7 +87,8 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
       {row.final!=null && <p>50 + ({Object.values(row.score_details).map(d=>format(d.points)).join(" + ")}) = {format(row.final)}</p>}
       </section>}
     {row && !row.score_details && <div className={styles.hero}><p className={styles.label}>{row.status} score</p><p className={styles.value}>{format(row.final)} <small>/ 100</small></p>
-      <p className={styles.subtitle}>{valid ? "Assessed scorecards carry "+format(assessedWeight)+"% of the assigned weight." : "Enter valid weights to preview effective weights."}</p></div>}
+      <p className={styles.subtitle}>{equalScores ? "Simple average of the scorecards that scored this stock."
+        : valid ? "Assessed scorecards carry "+format(assessedWeight)+"% of the assigned weight." : "Enter valid weights to preview effective weights."}</p></div>}
     {plan && <details className="my-3 rounded border border-slate-200 p-2 text-sm">
       <summary className="cursor-pointer font-semibold">Saved sizing plan v{plan.version}</summary>
       <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1">
@@ -103,15 +107,17 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave, b
       {(row?.sizing_reason ?? plan.reason) && <p className={styles.subtitle}>{row?.sizing_reason ?? plan.reason}</p>}
     </details>}
     {(!row?.score_details || onSave) && <div className="my-4 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
-      <th scope="col">Scorecard</th>{row && <th scope="col">Score /100</th>}<th scope="col">Assigned weight</th>{row && !row.score_details && <th scope="col">Effective weight</th>}
+      <th scope="col">Scorecard</th>{row && <th scope="col">Score /100</th>}{!equalScores && <th scope="col">Assigned weight</th>}{row && !row.score_details && <th scope="col">Effective weight</th>}
     </tr></thead><tbody>{shown.map(id=>{
       const name = addition?.id===id ? addition.name : board ? cardLabel(board,id) : id;
       return <tr key={id} className="border-b border-[var(--metric-line)]"><th scope="row" className="py-3 pr-2 font-medium">{name}</th>
-        {row && <td>{format(scores[id])}</td>}<td>{ids.includes(id) && onSave ? <span className="inline-flex items-center gap-1"><button type="button" aria-label={"Decrease "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.max(0,(Math.round(Number(values[id])*100)-100)/100)))}><ChevronLeft size={16}/></button><input aria-label={name} type="number" min="0" max="100" step="0.01"
+        {row && <td>{format(scores[id])}</td>}{!equalScores && <td>{ids.includes(id) && onSave ? <span className="inline-flex items-center gap-1"><button type="button" aria-label={"Decrease "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.max(0,(Math.round(Number(values[id])*100)-100)/100)))}><ChevronLeft size={16}/></button><input aria-label={name} type="number" min="0" max="100" step="0.01"
           disabled={refreshing} value={values[id]} className="w-20 rounded-md border border-[var(--metric-line)] bg-[var(--metric-tile)] p-2 text-right"
-          onChange={e=>edit(id,e.target.value)}/><button type="button" aria-label={"Increase "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.min(100,(Math.round(Number(values[id])*100)+100)/100)))}><ChevronRight size={16}/></button></span> : format(weights?.[id])} %</td>
-        {row && !row.score_details && <td>{scores[id]==null ? "Excluded" : !valid || assigned[id]==null ? "Unavailable" : assessedWeight===0 ? "Excluded" : format(100*assigned[id]/assessedWeight)+"%"}</td>}</tr>;
+          onChange={e=>edit(id,e.target.value)}/><button type="button" aria-label={"Increase "+name+" weight"} disabled={refreshing} onClick={()=>edit(id,String(Math.min(100,(Math.round(Number(values[id])*100)+100)/100)))}><ChevronRight size={16}/></button></span> : format(weights?.[id])} %</td>}
+        {row && !row.score_details && <td>{scores[id]==null ? "Excluded" : equalScores ? format(100/covered.length)+"%"
+          : !valid || assigned[id]==null ? "Unavailable" : assessedWeight===0 ? "Excluded" : format(100*assigned[id]/assessedWeight)+"%"}</td>}</tr>;
     })}</tbody></table></div>}
-    {row && !row.score_details && row.final!=null && weights && <p aria-label="Last refreshed calculation" className={styles.subtitle}>({Object.entries(scores).filter(([k,s])=>s!=null && weights[k]>0).map(([k,s])=>format(s)+" × "+format(weights[k])).join(" + ")}) ÷ {format(row.available_weight)} = {format(row.final)}</p>}
+    {equalScores && row?.final != null && <p aria-label="Score calculation" className={styles.subtitle}>({covered.map(format).join(" + ")}) ÷ {covered.length} = {format(row.final)}</p>}
+    {!equalScores && row && !row.score_details && row.final!=null && weights && <p aria-label="Last refreshed calculation" className={styles.subtitle}>({Object.entries(scores).filter(([k,s])=>s!=null && weights[k]>0).map(([k,s])=>format(s)+" × "+format(weights[k])).join(" + ")}) ÷ {format(row.available_weight)} = {format(row.final)}</p>}
   </CredxPopup>;
 }

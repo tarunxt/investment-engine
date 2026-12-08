@@ -8,7 +8,7 @@ import { APIError, apiService } from "@/services/api";
 import { useAuth } from "@/hooks/useAuth";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { boardApi, boardEvent, notifyWeightRefresh, boardPath, libraryPath, usLibraryPath, csvScorecardId, type Board, type BoardMarket, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
+import { boardApi, boardEvent, notifyWeightRefresh, boardPath, libraryPath, usLibraryPath, isCsvScorecard, playbookScorecardScans, type Board, type BoardMarket, type Definition, type Intro, type Method } from "@/lib/scorecardBoard";
 import { ScorecardInputs } from "@/components/screeners/ScorecardInputs";
 import {CredxPopup} from "@/components/BasketMetricPopup";
 import {InvestorProfile} from "./InvestorProfile";
@@ -67,9 +67,10 @@ function Library({screen,owner,market,section,attempt,account}:{
     if(!board || busy)return;
     setAdding(true);setNotice("");setError("");
     try {
-      const result=await api.refresh({version:board.version,add:card.id,definition,weights:{}}, undefined, us && card.id==="bottom");
+      const playbook = Object.hasOwn(playbookScorecardScans, card.id);
+      const result=await api.refresh({version:board.version,add:card.id,definition,weights:{}}, undefined, playbook || us && card.id==="bottom");
       setBoard(result.board);notifyWeightRefresh(owner.id,result.board.version,result.final?.sequence,market);
-      setNotice(card.name+" added to Stage 3.");setManual(false);setPending(true);
+      setNotice(card.name+" added to Stage 3.");setManual(false);setPending(!playbook);
     } catch(reason){setError(String(reason));}
     finally{setAdding(false);}
   }
@@ -100,7 +101,7 @@ function Library({screen,owner,market,section,attempt,account}:{
         title={card.name} initiallyExpanded openStage={{ href: path + "/" + card.id }} actions={[]}
         remove={added(card.id) ? { onSelect: () => void removeCard(card), disabled: busy } : undefined}
         details={<p className="text-sm leading-6 text-slate-600">{card.summary}</p>}>
-        <div className="mt-auto flex items-center justify-between gap-2">{action(card)}{added(card.id)&&<span className="text-sm text-slate-600">{Number(board.weights[card.id]?.toFixed(2))}% weight</span>}</div>
+        <div className="mt-auto flex items-center justify-between gap-2">{action(card)}{added(card.id)&&<span className="text-sm text-slate-600">{us ? Number(board.weights[card.id]?.toFixed(2)) + "% weight" : "Equal share when scored"}</span>}</div>
       </WorkflowDetailTile>)}</div>
     </>}
     {board&&screen==="create"&&<><h2 className="text-xl font-semibold">Create New Scorecard</h2><CreateScorecard client={client} onAssign={definition=>add(definition,definition)}/></>}
@@ -109,8 +110,8 @@ function Library({screen,owner,market,section,attempt,account}:{
         market={market} account={account} client={client} path={path+"/"+method.id} section={section} attempt={attempt}
         inputs={!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom"))
           ? <ScorecardInputs strategy="og" card={method.id}/> : undefined}
-        weights={method.id===csvScorecardId && added(csvScorecardId)
-          ? <CsvFactorWeightsEditor client={client} market={market}/> : undefined}/>
+        weights={isCsvScorecard(method.id) && added(method.id)
+          ? <CsvFactorWeightsEditor client={client} market={market} card={method.id} inputs={playbookScorecardScans[method.id] ? method.inputs : undefined}/> : undefined}/>
     </>}
     {pending && !manual && board && <CredxPopup wide title="Edit weights" eyebrow={us ? "IndMoney US / Scorecards" : "OG Strategy / Scorecards"}
       onClose={()=>setPending(false)} footerNote="Strategy Risk & Horizon settings are shared with the order basket."

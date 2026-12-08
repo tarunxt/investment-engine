@@ -5,6 +5,7 @@ import math
 from sqlalchemy import DateTime, func, literal, select, union_all
 
 from app.domains.scorecards.storage import of_kind
+from app.domains.scorecards.final import SCORECARD_MEAN
 from .workflow_score_replay import load_inputs, replay, replay_signed
 from .models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
 
@@ -42,6 +43,11 @@ def entries(kind, rows, policy, status, original, corrected, end, current=None, 
         for row in rows or []:
             if isinstance(row, dict):
                 scores = row.get("scores") or {}
+                if row.get("aggregation") == SCORECARD_MEAN:
+                    covered = {card: score for card, score in scores.items() if numeric(score)}
+                    yield row.get("listing"), row.get("final"), dict(kind="mean", divisor=len(covered), terms=[
+                        dict(name=card, score=score, weight=100 / len(covered)) for card, score in covered.items()])
+                    continue
                 if row.get("score_details") is not None:
                     yield row.get("listing"), row.get("final"), dict(kind="coverage",
                         formula_version=row.get("formula_version"), investor_profile=row.get("investor_profile"),
