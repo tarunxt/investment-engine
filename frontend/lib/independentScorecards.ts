@@ -161,10 +161,11 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     savedPolicy:()=>client.get<CardPolicy|null>(base+"/saved-policy"),
     latestFinal:(seq?:number)=>client.get<CardFinal|null>(base+"/latest-final"+(seq?"?sequence="+seq:""),SCORECARD_READ_OPTIONS),
     usBasket:(sequence:number)=>client.get<BasketFinal|null>(base+"/latest-basket?sequence="+sequence,SCORECARD_READ_OPTIONS),
-    latestBasket:(selected: string[]) => client.get<BasketFinal | null>(
-      base + "/latest-basket?" + new URLSearchParams(selected.map(card => ["cards", card])),
-      SCORECARD_READ_OPTIONS,
-    ),
+    latestBasket:(selected: string[], sequence?: number) => {
+      const query = new URLSearchParams(selected.map(card => ["cards", card]));
+      if (sequence != null) query.set("sequence", String(sequence));
+      return client.get<BasketFinal | null>(base + "/latest-basket?" + query, SCORECARD_READ_OPTIONS);
+    },
     recoveredBasket:(sequence:number, selected:string[]) => {
       const query = new URLSearchParams({sequence:String(sequence),include_recoveries:"true"});
       for (const card of selected) query.append("cards",card);

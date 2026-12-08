@@ -34,6 +34,7 @@ test("refresh resumes the reserved sequence through Final after Pause is release
     },
   };
   const context = {
+    recordWorkflowObservation: noop,
     WORKFLOW_COMPLETION_RESET_DELAY_MS:0, useCallback:fn=>fn, runtimeOwner:{id:9}, isCurrentWorkflowOwner:()=>true, latestIndiaWorkflow:null,latestUsWorkflow:null,runningPortfolios:{},workflowExecution:ref({zerodha:{executing:false,paused:false,cancelled:false,jobs:[]}}),
     runSpendLimit:"",parseWorkflowSpendLimit:()=>undefined, specificMode:{zerodha:true}, cards:["technical"],
     indiaBoard:board, excludedExtras:{zerodha:[]}, parameterWaitSelection:{zerodha:false}, additionalBoardCards:()=>[], isCard:key=>key==="technical",

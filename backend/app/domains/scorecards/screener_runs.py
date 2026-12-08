@@ -18,6 +18,7 @@ from app.domains.bottom_fishing.cloud_screen import query_matches
 from app.domains.bottom_fishing.review import candle_cutoff
 from app.domains.bottom_fishing.worker import INDIA
 from app.domains.runs.models import AutoRebalanceWorkflow
+from app.domains.runs.workflow_events import record
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import configured_for, equity_analysis_configured_for
 from app.infrastructure.database.session import get_async_db
@@ -267,6 +268,10 @@ async def claim(sessions):
         data.update(status="running", token=uuid4().hex, attempts=data.get("attempts", 0) + 1,
                     lease_until=(now + timedelta(minutes=5)).isoformat())
         row.action, row.details = BULK_RUNNING if bulk else RUNNING, json.dumps(data)
+        if data.get("workflow_id") and data["workflow_id"] == row.resource_id:
+            record(db, row.resource_id, "screener.started", "screeners",
+                   screener_id=row.resource_type, record_id=row.id, attempt=data["attempts"],
+                   lease_until=data["lease_until"])
         job = (row.id, row.user_id, data)
         await db.commit()
         return job
@@ -348,6 +353,7 @@ async def execute(sessions, record_id, owner, data):
     us = data.get("market") == "us"
     bulk = data.get("bulk") is True
     optional_bottom = bool(data.get("defer_bottom") and (bulk or us or data.get("bottom_settings")))
+    failure_type = None
     try:
         if data["attempts"] > 2:
             raise ValueError("The scan was interrupted twice. Run it again.")
@@ -366,6 +372,7 @@ async def execute(sessions, record_id, owner, data):
         if output["status"] == "partial":
             output["error"] = screen_diagnostic(output)
     except Exception as exc:
+        failure_type = type(exc).__name__
         log.exception("Library screener run %s failed", record_id)
         error = str(exc) if isinstance(exc, ValueError) else f"Market-data scan failed ({type(exc).__name__})."
         if optional_bottom:
@@ -381,6 +388,13 @@ async def execute(sessions, record_id, owner, data):
         running = BULK_RUNNING if bulk else RUNNING
         if row and row.action == running and json.loads(row.details)["token"] == data["token"]:
             row.action, row.details = FINISHED, json.dumps(output, allow_nan=False)
+            if data.get("workflow_id") and data["workflow_id"] == row.resource_id:
+                report = output.get("report") or {}
+                record(db, row.resource_id, "screener.finished", "screeners",
+                       screener_id=row.resource_type, record_id=row.id, attempt=data["attempts"],
+                       status=output["status"], error_type=failure_type, has_diagnostic=bool(output.get("error")),
+                       listings=report.get("total"), missing=report.get("unknown"),
+                       deferred=report.get("deferred"), market_as_of=output.get("market_as_of"))
             await db.commit()
 
 

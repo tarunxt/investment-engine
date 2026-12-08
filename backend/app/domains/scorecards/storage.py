@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
 from sqlalchemy import select
+from app.domains.runs.workflow_events import record_artifact
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
 
 
@@ -44,7 +45,7 @@ class Document:
 def prefix(kind, revision_id=None):
     code = {"revision": "r", "attempt": "a", "final": "f", "packet": "p", "technical_work": "t",
             "pair_work": "w", "rebalance_observation": "o", "parameters_request": "g",
-            "fresh_scan_request": "s"}[kind]
+            "fresh_scan_request": "s", "portfolio_snapshot": "h"}[kind]
     return "sc1." + code + "." + (f"{revision_id:x}." if revision_id is not None else "")
 
 
@@ -85,6 +86,7 @@ async def append(db, workflow_id, kind, identity, payload, *, revision_id=None):
                 summary_json={"identity": identity, "revision_id": revision_id, **payload})
     db.add(row)
     await db.flush()
+    record_artifact(db, row, kind)
     return Document(row)
 
 

@@ -317,6 +317,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     },
   };
   const bindings = {
+    recordWorkflowObservation: noop,
     indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
     usBoard:{version:bottom ? 8 : 0,enabled:bottom ? [...cards,"bottom"] : cards,custom:[],catalog:[],
       weights:bottom ? {rebalance:45,technical:20,threats:20,pairwise:5,bottom:10} : {rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,

@@ -144,7 +144,7 @@ async def scorecard_board(portfolio:Portfolio, db:AsyncSession=Depends(get_async
 async def latest_basket(cards: Annotated[list[board.CardId], Query(max_length=64)],
                         db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
                         include_recoveries: bool = False, sequence: Annotated[int | None, Query(gt=0)] = None):
-    from .basket_preview import latest_basket as assemble_basket, recovered_basket_preview
+    from .basket_preview import latest_basket as assemble_basket, recovered_basket_preview, workflow_basket_preview
 
     if include_recoveries and "technical" in cards:
         final = await storage.latest_final(db, user.id, "india", sequence)
@@ -153,6 +153,11 @@ async def latest_basket(cards: Annotated[list[board.CardId], Query(max_length=64
             return preview or await final_response(db, final, user.id, "india")
         if sequence is not None:
             return None
+    if sequence is not None:
+        final = await storage.latest_final(db, user.id, "india", sequence)
+        if final:
+            return await final_response(db, final, user.id, "india")
+        return await workflow_basket_preview(db, user.id, sequence, "india", set(cards))
     return await assemble_basket(db, user.id, set(cards))
 
 

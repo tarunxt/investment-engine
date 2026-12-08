@@ -14,6 +14,7 @@ from app.domains.bottom_fishing import store
 from app.domains.bottom_fishing.actionables import screen_review_only
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.runs.run_identity import guard_workflow_dispatch
+from app.domains.runs.workflow_events import record
 from app.infrastructure.database.session import get_async_db
 from .screener_library import BULK_SCREENER, CSV_SCREENER, UPSTOX_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import BULK_PENDING, PENDING, WORKFLOW_ACTIONS, bulk_candidates_ready, screen_diagnostic
@@ -128,7 +129,7 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 batch["csv_import"] = await freeze_portfolio_csv(db, user.id, market, "og", source=upload)
                 if batch["csv_import"] is None:
                     raise HTTPException(409, "The fresh Screener.in snapshot could not be pinned for this run.")
-                fresh_scan.record_upload(scan_request, upload["id"])
+                fresh_scan.record_upload(db, scan_request, upload)
             else:
                 batch["csv_import"] = (await freeze_portfolio_csv(db, user.id, market, "og")
                                        or await current(db, user.id, market, "og", preview=True))
@@ -157,9 +158,12 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 item = custom[screen]
                 data = dict(query=item["query"], latest_results=item["latest_results"])
             db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=screen, action=action,
-                               details=json.dumps(dict(status="queued", **data))))
+                               details=json.dumps(dict(status="queued", workflow_id=key, **data))))
         db.add(ActivityLog(user_id=user.id, resource_id=key, action=BATCH, details=json.dumps(batch)))
         await db.flush()
+        csv = batch.get("csv_import") or {}
+        record(db, key, "screeners.dispatched", "screeners", selected=chosen,
+               csv_id=csv.get("id"), csv_as_of=csv.get("data_as_of"), csv_valid_rows=csv.get("valid"))
     response = await outputs(db, user.id, key)
     if marker and selected is not None and selected != set(json.loads(marker.details).get("screen_ids", response)):
         raise HTTPException(409, "This workflow already has a different screener selection.")

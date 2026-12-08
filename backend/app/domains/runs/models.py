@@ -215,3 +215,23 @@ class AutoRebalanceWorkflowStage(Base, TimestampMixin):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     workflow: Mapped[AutoRebalanceWorkflow] = relationship(back_populates="stages")
+
+
+class AutoRebalanceWorkflowEvent(Base):
+    """Append-only audit evidence for an owned rebalance workflow."""
+
+    __tablename__ = "auto_rebalance_workflow_events"
+    __table_args__ = (
+        Index("ix_auto_rebalance_events_workflow_time", "workflow_id", "recorded_at", "id"),
+        UniqueConstraint("workflow_id", "observation_id", name="uq_auto_rebalance_event_observation"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    workflow_id: Mapped[int] = mapped_column(
+        ForeignKey("auto_rebalance_workflows.id", ondelete="CASCADE"), nullable=False,
+    )
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    stage: Mapped[str | None] = mapped_column(String(48))
+    observation_id: Mapped[str | None] = mapped_column(String(36))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False)

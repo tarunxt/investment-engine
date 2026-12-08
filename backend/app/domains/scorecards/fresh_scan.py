@@ -9,6 +9,7 @@ from app.domains.mails import scorecard_wakeup
 from app.domains.mails.completion_events import add_completion_event
 from app.domains.mails.service import get_mail_preferences_from_session
 from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
+from app.domains.runs.workflow_events import record
 
 from . import csv_scorecard_schema, storage
 
@@ -53,6 +54,7 @@ async def resolve(db, user, workflow_id):
         if inbox and relay_enabled:
             add_completion_event(db.sync_session, user_id=user.id, resource_id=workflow_id,
                                  payload={"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": request.id})
+            record(db, workflow_id, "fresh_scan.wakeup_queued", "csv", request_id=request.id)
     latest = await latest_upload(db, user.id, "india")
     return request, latest if qualifies(latest, request.data["requested_at"]) else None
 
@@ -62,8 +64,11 @@ def waiting_output(request):
             "count": None, "error": None}
 
 
-def record_upload(request, upload_id):
-    request.row.summary_json = {**request.data, "upload_id": upload_id}
+def record_upload(db, request, upload):
+    request.row.summary_json = {**request.data, "upload_id": upload["id"]}
+    record(db, request.row.workflow_id, "fresh_scan.accepted", "csv",
+           request_id=request.id, upload_id=upload["id"], requested_at=request.data["requested_at"],
+           capture_at=upload.get("data_as_of"), rows=upload.get("records"), metrics=upload.get("parameters"))
 
 
 async def pending(db, owner):

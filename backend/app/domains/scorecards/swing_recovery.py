@@ -11,6 +11,7 @@ from app.domains.runs.run_identity import analysis_run_identity
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot as Snapshot
 from . import storage
 from .universe import digest, publish_manifest
+from .workflow_holdings import frozen_snapshot
 
 
 async def prepare_swing_source(db, owner, workflow):
@@ -63,7 +64,8 @@ async def prepare_swing_source(db, owner, workflow):
     else:
         # Older workflows recorded only the sync interval. Reject ambiguous matches.
         query = query.where(Snapshot.captured_at >= workflow.created_at, Snapshot.captured_at <= run.created_at)
-    snapshots = (await db.scalars(query.limit(2))).all()
+    frozen = await frozen_snapshot(db, workflow)
+    snapshots = [frozen] if frozen else (await db.scalars(query.limit(2))).all()
     if len(snapshots) != 1:
         raise HTTPException(409, "Cannot uniquely identify the holdings snapshot captured for this Swing run.")
     snapshot = snapshots[0]

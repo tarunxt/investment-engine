@@ -25,7 +25,7 @@ from app.domains.api_usage.models import ApiUsageAttemptEvent
 from app.domains.jobs.models import Job
 from app.domains.prompts.models import Prompt
 from app.domains.runs import router as routes
-from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage, Run, RunJob
+from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowEvent, AutoRebalanceWorkflowStage, Run, RunJob
 from app.domains.runs.schemas import AutoRebalanceStageUpdateRequest
 from app.infrastructure.database.base import Base
 
@@ -35,7 +35,7 @@ FINISH = datetime(2026, 1, 2, 8, 2, tzinfo=timezone.utc)
 LATE = datetime(2026, 1, 2, 8, 5, tzinfo=timezone.utc)
 TABLES = [model.__table__ for model in (
     User, Prompt, Job, Run, RunJob, AutoRebalanceWorkflow,
-    AutoRebalanceWorkflowStage, ActivityLog, ApiUsageAttemptEvent,
+    AutoRebalanceWorkflowStage, AutoRebalanceWorkflowEvent, ActivityLog, ApiUsageAttemptEvent,
 )]
 
 

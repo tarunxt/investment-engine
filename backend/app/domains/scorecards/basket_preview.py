@@ -175,19 +175,20 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
     }
 
 
-async def us_basket_preview(db, owner, sequence):
-    """Preview eligible saved outputs pinned to one US Stage 2 publication."""
+async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None):
+    """Preview eligible saved outputs pinned to one workflow's Stage 2 publication."""
     stage, workflow = storage.Stage, storage.Workflow
-    scope = (workflow.user_id == owner, workflow.portfolio == "indmoney_us", workflow.sequence == sequence)
+    scope = (workflow.user_id == owner, workflow.portfolio == portfolio, workflow.sequence == sequence)
     latest = await db.scalar(select(stage).join(workflow).where(
         *scope, storage.of_kind("revision"),
     ).order_by(stage.id.desc()).limit(1))
     if latest is None:
         return None
     revision = storage.Document(latest)
-    current = await board.read_board(db, owner, "indmoney_us")
-    saved_weights = {card: weight for card, weight in current["weights"].items() if weight > 0}
-    rollout = threat_stage4("indmoney_us", owner)
+    current = await board.read_board(db, owner, portfolio)
+    saved_weights = {card: weight for card, weight in current["weights"].items()
+                     if weight > 0 and (selected is None or card in selected)}
+    rollout = threat_stage4(portfolio, owner)
     threat = (await latest_assessment(db, workflow_id=latest.workflow_id, revision_id=revision.id)
               if "threats" in saved_weights else None)
     card_name = stage.summary_json["card"].as_string()
@@ -208,7 +209,7 @@ async def us_basket_preview(db, owner, sequence):
     if not sources and not threat:
         return None
 
-    final = await storage.latest_final(db, owner, "indmoney_us")
+    final = await storage.latest_final(db, owner, portfolio, sequence)
     previous = final.result_json.get("policy", {}) if final else {}
     weights = remaining_weights({card: saved_weights[card] for card in sources} or saved_weights, ())
     config = policy({**dict.fromkeys(board.CARDS, 0), **weights}, previous.get("factors", {}),
@@ -229,7 +230,7 @@ async def us_basket_preview(db, owner, sequence):
         )
     jobs = set(manifest.get("swing_job_ids", []))
     return {
-        "id": None, "preview": True, "schema": "independent-scorecards-v1", "portfolio": "indmoney_us",
+        "id": None, "preview": True, "schema": "independent-scorecards-v1", "portfolio": portfolio,
         "sequence": sequence, "revision_id": revision.id, "snapshot_id": manifest["snapshot_id"],
         "snapshot_at": manifest["snapshot_at"],
         "updated_at": max((utc(item.row.updated_at) for item in sources.values()), default=utc(latest.updated_at)),
@@ -239,6 +240,10 @@ async def us_basket_preview(db, owner, sequence):
         **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {}),
         "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, {})} for row in rows],
     }
+
+
+async def us_basket_preview(db, owner, sequence):
+    return await workflow_basket_preview(db, owner, sequence, "indmoney_us")
 
 
 async def recovered_basket_preview(db, pinned, owner, portfolio):
