@@ -7635,7 +7635,7 @@ ${zerodhaExecutionMode === "direct_market"
       }
       const excluded = excludedExtras[portfolio];
       const mergeSelected = resume?.merge ?? (!recovery && !excluded.includes("merge"));
-      const waitForParameters = resume?.waitForParameters ?? (mergeSelected && parameterWaitSelection[portfolio]);
+      const waitForParameters = resume?.waitForParameters ?? ((mergeSelected || Boolean(recovery)) && parameterWaitSelection[portfolio]);
       const screeners = market === "india" ? screenLibrary : usScreenLibrary;
       const assignedScreens = resume?.screens ?? (recovery ? [] : screeners
         ?.assigned.og.filter(id => id !== "swing" && !excluded.includes("screen/" + id)));
@@ -8137,8 +8137,6 @@ ${zerodhaExecutionMode === "direct_market"
           if (checkpoint?.publishedRevision) {
             revision = checkpoint.publishedRevision;
           } else if (mergeSelected) {
-            const snapshot = checkpoint?.snapshot ?? workflowSnapshot ?? (portfolio === "zerodha" ? await apiService.zerodhaPortfolioOverview() : await apiService.indmoneyUsPortfolioOverview()).latest;
-            if (!snapshot) throw new Error("Stage 2 requires a portfolio snapshot.");
             const currentJobs = generatedSwingRun?.run_jobs ?? [];
             const currentIds = new Set(currentJobs.map(link => link.job_id));
             const usableIds = currentJobs
@@ -8149,14 +8147,13 @@ ${zerodhaExecutionMode === "direct_market"
             if (generatedSwingRun && !selectedIds.length) {
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
             }
-            if (checkpoint && !checkpoint.snapshot) {
-              checkpoint.snapshot = {captured_at:snapshot.captured_at, holdings_count:snapshot.holdings_count};
-              saveIndiaCheckpoint(checkpoint);
-            }
-            revision = (await api.publish({sequence, request_key:"workflow-"+sequence, captured_at:snapshot.captured_at, strategy:"og",
-              ...("id" in snapshot ? {snapshot_id:snapshot.id} : {}),
-              workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id, include_run_parameters:true,
-              swing_job_ids:selectedIds})).id;
+            const publication = await retryWorkflowRead(
+              () => api.publish({sequence, request_key:"workflow-"+sequence, strategy:"og",
+                workflow_screen_batch:true, workflow_swing_id:generatedSwingRun?.id, include_run_parameters:true,
+                swing_job_ids:selectedIds}),
+              "Merge contenders", () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner),
+            );
+            revision = publication.id;
             if (checkpoint) { checkpoint.publishedRevision = revision; saveIndiaCheckpoint(checkpoint); }
             setSourceSelections(prev=>({...prev,[portfolio]:revision}));
           }
@@ -9022,7 +9019,7 @@ ${zerodhaExecutionMode === "direct_market"
                 } catch (error) { setRecoveryIssue(normalizeError(error)); }
                 finally { setPreparingSwing(false); }
               }}>{preparingSwing ? "Preparing…" : "Prepare saved Swing inputs"}</Button>}
-              {!prepared && <p>Uses this workflow’s saved holdings and Swing results. No model charge.</p>}
+              {!prepared && <p>Uses the latest portfolio snapshot and this run’s saved screeners. No model charge.</p>}
               {recoveryIssue && <p role="alert" className="text-red-700">{recoveryIssue}</p>}
             </div>}
             {stageLedger && !surface ? <WorkflowRunBoundary historyHref={URLs.routes.console.autoRebalanceRuns(section.portfolio)} /> : null}

@@ -1,23 +1,16 @@
 """Match a private, uploaded research CSV to the broker's recorded holdings."""
 
-from sqlalchemy import select
-
-from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
-from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from . import csv_scorecard_schema
 from .csv_import_format import columns_for, normalize
-from .universe import finite
+from .universe import finite, latest_broker_snapshot
 
 
 async def latest_snapshot(db, owner, market):
-    model = ZerodhaPortfolioSnapshot if market == "india" else IndMoneyUsPortfolioSnapshot
-    query = select(model).where(model.user_id == owner)
-    if market == "us":
-        query = query.where(model.parse_status == "parsed")
-    snapshot = await db.scalar(query.order_by(model.captured_at.desc(), model.id.desc()).limit(1))
-    if not snapshot or len(snapshot.holdings) != snapshot.holdings_count:
+    snapshot = await latest_broker_snapshot(db, owner, market)
+    if not snapshot or not isinstance(snapshot.holdings, list) or len(snapshot.holdings) != snapshot.holdings_count:
         return None
-    if market == "us" and snapshot.reported_holdings_count not in (None, snapshot.holdings_count):
+    if market == "us" and (snapshot.parse_status != "parsed"
+                           or snapshot.reported_holdings_count not in (None, snapshot.holdings_count)):
         return None
     return snapshot
 

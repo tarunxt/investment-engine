@@ -100,18 +100,33 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
             )
             snapshot = snapshot_repo.upsert_snapshot(user_id, snapshot_data)
             cash_receipt = snapshot_data.get("equity_delivery_cash")
+            saved_at = snapshot.captured_at
+            if saved_at.tzinfo is None:
+                saved_at = saved_at.replace(tzinfo=timezone.utc)
+            superseded = saved_at > now
+            result = {
+                "status": "completed",
+                **({key: getattr(snapshot, key) for key in (
+                    "holdings", "holdings_market_value", "holdings_pnl", "available_margin"
+                )} if source == "bottom_fishing" else {}),
+                "holdings_count": snapshot.holdings_count,
+                "snapshot_date": snapshot.snapshot_date.isoformat(),
+                "captured_at": saved_at.isoformat(),
+            }
             audit.log(
                 user_id,
-                "portfolio_sync_completed",
+                "portfolio_sync_superseded" if superseded else "portfolio_sync_completed",
                 details={
                     "source": source,
-                    "snapshot_date": snapshot.snapshot_date.isoformat(),
-                    "captured_at": snapshot.captured_at.isoformat(),
+                    "snapshot_date": result["snapshot_date"],
+                    "captured_at": result["captured_at"],
                     "holdings_count": snapshot.holdings_count,
                     "available_margin": snapshot.available_margin,
                     "net_positions_count": snapshot.net_positions_count,
                     "day_positions_count": snapshot.day_positions_count,
-                    **({"snapshot_id": snapshot.id, "equity_delivery_cash": cash_receipt} if cash_receipt else {}),
+                    **({"attempted_capture_at": now.isoformat()} if superseded else {}),
+                    **({"snapshot_id": snapshot.id, "equity_delivery_cash": cash_receipt}
+                       if cash_receipt and not superseded else {}),
                 },
             )
             db.commit()
@@ -132,18 +147,10 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
             logger.info(
                 "Zerodha portfolio snapshot synced for user %s on %s via %s",
                 user_id,
-                snapshot.snapshot_date,
+                result["snapshot_date"],
                 source,
             )
-            return {
-                "status": "completed",
-                **({key: snapshot_data[key] for key in (
-                    "holdings", "holdings_market_value", "holdings_pnl", "available_margin"
-                )} if source == "bottom_fishing" else {}),
-                "holdings_count": snapshot.holdings_count,
-                "snapshot_date": snapshot.snapshot_date.isoformat(),
-                "captured_at": snapshot.captured_at.isoformat(),
-            }
+            return result
         except KiteError as exc:
             reason = _error_text(exc)
             audit.log(

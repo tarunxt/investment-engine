@@ -398,6 +398,8 @@ test("selected parameters gate Stage 3 until the enriched revision for the same 
     {sequence:100,status:"accepted",revision:78,startedAt:"2026-12-07T17:00:00Z",endedAt:"2026-12-07T17:01:46Z"},
   ]);
   assert.equal(result.publications[0].include_run_parameters, true);
+  assert.equal(result.publications[0].captured_at, undefined);
+  assert.equal(result.publications[0].snapshot_id, undefined);
   assert.ok(result.created.slice(1).every(card => card.revision === 78));
   assert.equal(result.bottomStarts[0].revision, 78);
 });

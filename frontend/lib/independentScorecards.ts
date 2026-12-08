@@ -139,7 +139,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
   const base=URLs.runs.list()+"/scorecards/"+market;
   return {
     rebalanceReadiness:(revision:number)=>client.post<RebalanceReadiness>(base+"/revisions/"+revision+"/rebalance/readiness",{},{timeoutMs:190_000}),
-    prepareSwingSource:(sequence:number)=>client.post<{id:number;sequence:number;listings:number;snapshot_id:number;swing_job_ids:number[]}>(base+"/workflows/"+sequence+"/prepare-swing-source",{}),
+    prepareSwingSource:(sequence:number)=>client.post<{id:number;sequence:number;listings:number;snapshot_id:number;swing_job_ids:number[]}>(base+"/workflows/"+sequence+"/prepare-swing-source?use_latest=true",{}),
     coverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/coverage",SCORECARD_READ_OPTIONS),
     technicalCoverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/technical-coverage",SCORECARD_READ_OPTIONS),
     parameterReadiness:(revision:number)=>client.get<ParameterReadiness>(base+"/screener-parameters/ready?revision_id="+revision),
@@ -180,7 +180,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
       return client.get<SourceDetail>(base+"/revisions/"+id+(query.size?"?"+query:""),SCORECARD_READ_OPTIONS);
     },
     refreshScreeners:(id:number)=>client.post<{id:number}>(base+"/revisions/"+id+"/refresh-screeners",{}),
-    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;include_run_parameters?:boolean;verified_listings?:VerifiedListing[];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:true},{timeoutMs:65_000}),
+    publish:(data:{request_key:string;sequence:number;snapshot_id?:number;captured_at?:string;swing_job_ids:number[];workflow_swing_id?:number;workflow_screen_batch?:boolean;include_run_parameters?:boolean;verified_listings?:VerifiedListing[];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number}>(base+"/revisions",{...data,use_screeners:true},{timeoutMs:65_000}),
     start:(revision:number,card:CardKey,data:{sequence:number;request_key:string;targets:ProviderModelTarget[];retry_attempt_id?:number;check_pair_order?:boolean;pair_mode?:"full"|"balanced";estimated_budget_inr?:number;evidence_only?:boolean;technical_mode?:"auto"|"commentary";score_supported_factors?:boolean;rebalance_mode?:RebalancePolicy["mode"];strategy?:RebalancePolicy["strategy"]})=>client.post<{id:number;run_id:number|null;scoring_version?:number;evidence_id?:number}>(base+"/revisions/"+revision+"/"+card+"/start",data,{timeoutMs:card==="rebalance"?190_000:65_000}),
     repairThreats:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-threat-evidence",{},{timeoutMs:110_000}),
     repairPairs:(id:number)=>client.post<CardResult>(base+"/attempts/"+id+"/repair-pair-evidence",{},{timeoutMs:110_000}),

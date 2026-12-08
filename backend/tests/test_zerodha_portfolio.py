@@ -1,6 +1,42 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.domains.zerodha.portfolio import build_portfolio_snapshot, kite_holdings_totals
+
+
+def test_late_kite_sync_retains_newest_capture_and_its_holdings():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.domains.auth.models import User
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+    from app.domains.zerodha.repository import SyncZerodhaPortfolioSnapshotRepository
+    from app.infrastructure.database.base import Base
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[User.__table__, ZerodhaPortfolioSnapshot.__table__])
+    now = datetime(2026, 12, 8, 4, tzinfo=timezone.utc)
+    positions = {"net": [], "day": []}
+    first = build_portfolio_snapshot([], positions, {"equity": {"available_margin": 10}}, captured_at=now)
+    holding = {"exchange": "NSE", "tradingsymbol": "LATEST", "quantity": 1, "t1_quantity": 0,
+               "last_price": 50, "average_price": 45, "pnl": 5, "day_change": 2, "day_change_percentage": 4.16}
+    newest = build_portfolio_snapshot([holding], positions, {"equity": {"available_margin": 70}},
+                                      captured_at=now + timedelta(minutes=2), source="bottom_fishing")
+    delayed = build_portfolio_snapshot([], positions, {"equity": {"available_margin": 25}},
+                                       captured_at=now + timedelta(minutes=1))
+    with Session(engine) as db:
+        db.add(User(id=7, email="kitestore@example.test", username="kitestore", password_hash="unused"))
+        db.commit()
+        repo = SyncZerodhaPortfolioSnapshotRepository(db)
+        saved_id = repo.upsert_snapshot(7, first).id
+        db.commit()
+        assert repo.upsert_snapshot(7, newest).id == saved_id
+        db.commit()
+        retained = repo.upsert_snapshot(7, delayed)
+        db.commit()
+        assert retained.id == saved_id
+        assert retained.captured_at.replace(tzinfo=timezone.utc) == newest["captured_at"]
+        assert retained.source == "bottom_fishing" and retained.available_margin == 70
+        assert [row["tradingsymbol"] for row in retained.holdings] == ["LATEST"]
 
 
 def test_build_portfolio_snapshot_computes_totals_and_ist_date():
