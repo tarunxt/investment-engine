@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from app.domains.bottom_fishing.evidence_models import BottomFishingIssuerInput, BottomFishingSessionInput
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.portfolio_trades.models import PortfolioTrade
+from app.domains.runs.models import AutoRebalanceWorkflowEvent
 from app.domains.swing_playbooks.models import SwingPlaybooksRun, SwingPlaybooksSettings
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 
@@ -22,23 +23,30 @@ PORTFOLIO_TRADES = "portfolio_trades_001"
 BUY_HISTORY = "portfolio_trade_order_ref_001"
 PORTFOLIO_SESSION = "portfolio_market_session_001"
 SWING_PLAYBOOKS = "swing_playbooks_001"
+REBALANCE_EVENTS = "rebalance_events_001"
 APPROVED_UPGRADES = {
     "jobs_admission_dispatch_001": (
-        SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES, ARCHIVE,
+        REBALANCE_EVENTS, SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY,
+        PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES, ARCHIVE,
     ),
-    ARCHIVE: (SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES),
-    OUTCOMES: (SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING),
-    BOTTOM_FISHING: (SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES),
-    PORTFOLIO_TRADES: (SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY),
-    BUY_HISTORY: (SWING_PLAYBOOKS, PORTFOLIO_SESSION),
-    PORTFOLIO_SESSION: (SWING_PLAYBOOKS,),
+    ARCHIVE: (
+        REBALANCE_EVENTS, SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY,
+        PORTFOLIO_TRADES, BOTTOM_FISHING, OUTCOMES,
+    ),
+    OUTCOMES: (REBALANCE_EVENTS, SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES, BOTTOM_FISHING),
+    BOTTOM_FISHING: (REBALANCE_EVENTS, SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY, PORTFOLIO_TRADES),
+    PORTFOLIO_TRADES: (REBALANCE_EVENTS, SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY),
+    BUY_HISTORY: (REBALANCE_EVENTS, SWING_PLAYBOOKS, PORTFOLIO_SESSION),
+    PORTFOLIO_SESSION: (REBALANCE_EVENTS, SWING_PLAYBOOKS),
+    SWING_PLAYBOOKS: (REBALANCE_EVENTS,),
 }
 
 
 def verify_tables(connection):
     for model in (MarketDailyBar, MarketActionWindow, MarketInstrumentIdentity, TechnicalOutcomeBatch,
                   BottomFishingSessionInput, BottomFishingIssuerInput, PortfolioTrade,
-                  ZerodhaPortfolioSnapshot, IndMoneyUsPortfolioSnapshot, SwingPlaybooksRun, SwingPlaybooksSettings):
+                  ZerodhaPortfolioSnapshot, IndMoneyUsPortfolioSnapshot, SwingPlaybooksRun, SwingPlaybooksSettings,
+                  AutoRebalanceWorkflowEvent):
         connection.execute(select(model.__table__).limit(0))
 
 
@@ -53,22 +61,22 @@ def apply(connection, config):
     current = heads[0]
     graph = ScriptDirectory.from_config(config)
     if current in APPROVED_UPGRADES:
-        path = tuple(revision.revision for revision in graph.iterate_revisions(SWING_PLAYBOOKS, current))
+        path = tuple(revision.revision for revision in graph.iterate_revisions(REBALANCE_EVENTS, current))
         if path != APPROVED_UPGRADES[current]:
             raise RuntimeError("Unexpected revision in the contained schema promotion path")
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
         connection.execute(text("SET LOCAL statement_timeout = '45s'"))
         config.attributes["connection"] = connection
         try:
-            command.upgrade(config, SWING_PLAYBOOKS)
+            command.upgrade(config, REBALANCE_EVENTS)
         finally:
             config.attributes.pop("connection", None)
-        if context.get_current_heads() != (SWING_PLAYBOOKS,):
+        if context.get_current_heads() != (REBALANCE_EVENTS,):
             raise RuntimeError("Contained schema revision was not recorded")
-    elif current != SWING_PLAYBOOKS:
+    elif current != REBALANCE_EVENTS:
         # A later compatible release can use these tables without changing its schema.
         try:
-            list(graph.iterate_revisions(current, SWING_PLAYBOOKS))
+            list(graph.iterate_revisions(current, REBALANCE_EVENTS))
         except (CommandError, RevisionError) as exc:
             raise RuntimeError("Database revision is outside the approved contained schema upgrade path") from exc
     verify_tables(connection)
