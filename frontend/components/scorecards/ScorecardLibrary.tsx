@@ -106,7 +106,7 @@ function Library({screen,owner,market,section,attempt,account}:{
     </>}
     {board&&screen==="create"&&<><h2 className="text-xl font-semibold">Create New Scorecard</h2><CreateScorecard client={client} onAssign={definition=>add(definition,definition)}/></>}
     {detail&&method&&board&&<><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-slate-600">{method.summary}</p>{action(method)}</div>
-      <ScorecardMethodDetail key={method.id} method={method} definition={board.custom.find(c=>c.id===method.id)}
+      <ScorecardMethodDetail key={method.id + "/" + (attempt ?? "latest")} method={method} definition={board.custom.find(c=>c.id===method.id)}
         market={market} account={account} client={client} path={path+"/"+method.id} section={section} attempt={attempt}
         inputs={!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom"))
           ? <ScorecardInputs strategy="og" card={method.id}/> : undefined}

@@ -186,6 +186,8 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     setFinal(f);setFinalId(f.id);onPolicy(policy);setVersion(n=>n+1);
   }
   const twentySessionFinal = final?.rows.some(row => row.technical_method === "v3");
+  const meanForSelection = broker === "india" && detail?.manifest.strategy === "og";
+  const meanForFinal = final?.policy.aggregation === scorecardMean;
   const refreshTechnical = broker === "india" && final && final.policy.weights.technical > 0 && !twentySessionFinal;
   async function refreshSavedFinal(){
     if(!detail || !final || final.revision_id!==detail.id) return;
@@ -300,11 +302,15 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
         {!!result.recovered_pairs?.length&&<details><summary>Recovered comparisons</summary><Grid rows={result.recovered_pairs}/></details>}
         {!!result.errors?.length&&<details><summary>Job diagnostics</summary><Grid rows={result.errors}/></details>}</>}</section>}
     {stage==="actionables"&&<section className="space-y-3 py-3">
+      {meanForSelection && <p>The final score averages the selected scorecards that scored each listing.</p>}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{reviewCards.map(c=><fieldset key={c} className="rounded-lg border p-2"><legend>{nameOf(c)}</legend>
         <label className="block">Output <select className={input} value={chosen[c]??0} onChange={e=>setChosen(p=>({...p,[c]:Number(e.target.value)}))}><option value={0}>Unassessed</option>{detail?.attempts.filter(a=>a.card===c).map(a=><option key={a.id} value={a.id}>#{a.id} · {a.run_id ? "Run "+a.run_id : "Evidence only"}</option>)}</select></label>
+        {!meanForSelection && <>
         <label>Weight % <input className={input+" w-24"} type="number" step="any" min={0} max={100} value={policy.weights[c]} onChange={e=>setPolicy(p=>({...p,investor_profile:null,weights:{...p.weights,[c]:Number(e.target.value)}}))}/></label>
         {isCard(c)&&<label className="block text-sm"><input type="checkbox" checked={!!policy.factors[c]} onChange={e=>setPolicy(p=>{const f={...p.factors};if(e.target.checked)f[c]=Object.fromEntries(factors[c].map(k=>[k,1]));else delete f[c];return {...p,factors:f};})}/> Weight subsections</label>}
-        {isCard(c)&&policy.factors[c]&&factors[c].map(k=><label className="flex justify-between gap-1 text-xs" key={k}>{k}<input className="w-14 border" type="number" min={0} step="any" value={policy.factors[c]?.[k]??0} onChange={e=>setPolicy(p=>({...p,factors:{...p.factors,[c]:{...p.factors[c],[k]:Number(e.target.value)}}}))}/></label>)}</fieldset>)}</div>
+        {isCard(c)&&policy.factors[c]&&factors[c].map(k=><label className="flex justify-between gap-1 text-xs" key={k}>{k}<input className="w-14 border" type="number" min={0} step="any" value={policy.factors[c]?.[k]??0} onChange={e=>setPolicy(p=>({...p,factors:{...p.factors,[c]:{...p.factors[c],[k]:Number(e.target.value)}}}))}/></label>)}
+        </>}
+      </fieldset>)}</div>
       <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute(true))}>Compare formulas on selected outputs</button>
       {comparison.length>0&&<details open><summary>Formula preview · same observed inputs</summary><Grid rows={comparison}/></details>}
       <button className={button} disabled={busy||!detail} onClick={()=>void perform(()=>compute())}>Recalculate and save</button>
@@ -324,7 +330,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       {followLatest && !final && <p role="status">Waiting for this run’s first usable scorecard.</p>}
       {final&&<>{!followLatest && cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}
       {!!final.pending_cards?.length && <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>}
-      <p>Final #{final.id} · Stage 2 #{final.revision_id} · {final.policy.aggregation === scorecardMean
+      <p>Final #{final.id} · Stage 2 #{final.revision_id} · {meanForFinal
         ? "Simple average of available scores for each listing"
         : Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
       {final.policy.rebalance_sizing_version && <p className="text-sm text-slate-600">Saved portfolio sizing policy v{final.policy.rebalance_sizing_version}</p>}
@@ -333,7 +339,10 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
         <p>Assessment {final.threats.assessment_output_id == null ? "unavailable" : `#${final.threats.assessment_output_id}${final.threats.assessment_revision_id == null ? "" : ` · Stage 2 #${final.threats.assessment_revision_id}`}${final.threats.assessment_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.assessment_as_of)}` : ""}`}</p>
         <p>Scoring {final.threats.scoring_output_id == null ? "unavailable" : `from output #${final.threats.scoring_output_id} · ${final.threats.scoring_freshness}${final.threats.scoring_as_of ? ` · cutoff ${formatApiTimestamp(final.threats.scoring_as_of)}` : ""}`}. Assigned weight {fmt(final.threats.assigned_weight)}% · available weight {fmt(final.threats.available_weight)}%.</p>
       </div>}
-      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[c === "technical" && twentySessionFinal ? "Technical (20-session) /100" : nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),"Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),"Available weight %":r.available_weight,"Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason,
+      <Grid rows={final.rows.map(r=>({"Rank":r.rank,"Listing":r.listing,"Name":broker === "indmoney_us" ? usCompanyNameForDisplay(r.name) : r.name,"Origin":r.origin,"Current units":r.units,...Object.fromEntries(Object.entries(r.scores).map(([c,v])=>[c === "technical" && twentySessionFinal ? "Technical (20-session) /100" : nameOf(c),v])),...(r.threats?{"Threats assessment":r.threats.assessment_status,"Verified risk categories":r.threats.verified_categories,"Verified severe event":r.threats.severe?"Yes":"—","Threats freshness":r.threats.scoring_freshness,"Threats effective weight %":r.threats.effective_weight}:{}),
+        "Weighted contributions":Object.fromEntries(Object.entries(r.contributions).map(([c,v])=>[nameOf(c),v])),
+        ...(meanForFinal ? {"Scorecards used":Object.values(r.scores).filter(score => score != null).length} : {"Available weight %":r.available_weight}),
+        "Final /100":r.final,"Coverage":r.status,"Action":r.action,"Suggested units":r.suggested_units,"Sizing / eligibility":r.sizing_reason,
         ...(r.sizing_plan && {"Planned amount":formatRebalanceMoney(r.sizing_plan.gross_amount,r.sizing_plan.currency),
           "Sizing price":formatRebalanceMoney(r.sizing_plan.price,r.sizing_plan.currency),
           "Sizing price as of":r.sizing_plan.price_as_of ? formatApiTimestamp(r.sizing_plan.price_as_of) : null,
