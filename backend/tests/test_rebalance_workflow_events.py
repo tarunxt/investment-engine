@@ -9,6 +9,7 @@ from app.domains.api_usage.models import ApiUsageAttemptEvent
 from app.domains.jobs.models import Job
 from app.domains.runs.models import AutoRebalanceWorkflow, Run, RunJob
 from app.domains.runs.workflow_events import BrowserObservation, list_events, save_observation
+from app.domains.scorecards import storage
 from app.domains.scorecards.universe import publish_manifest
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot as Snapshot
 from test_auto_rebalance_audit_durability import FINISH, START, anyio_backend, audit_db, write
@@ -53,6 +54,19 @@ async def test_chronology_keeps_provider_failures_and_deduplicates_retried_write
             await list_events(db, 8, "india", 42, None, 1)
         with pytest.raises(HTTPException, match="No saved workflow"):
             await save_observation(db, 7, "indmoney_us", 42, browser)
+
+
+@pytest.mark.anyio
+async def test_legacy_artifact_with_null_coverage_keeps_missing_counts(audit_db):
+    async with audit_db.sessions() as db:
+        await storage.append(db, 7001, "revision", "legacy", {
+            "manifest": {"stocks": [], "unresolved": None, "screener_runs": None},
+        })
+        await db.commit()
+        events = await list_events(db, 7, "india", 42, None, 10)
+        details = events["items"][0]["details"]
+        assert details["listings"] == 0
+        assert "unresolved" not in details
 
 
 @pytest.mark.anyio

@@ -90,16 +90,17 @@ def record_artifact(db, row, kind: str):
                    capture_at=csv.get("data_as_of"), rows=csv.get("records"),
                    content_sha256=csv.get("content_sha256"), manifest_sha256=data.get("digest"))
             return
+        listings, unresolved, sources = (manifest.get(key) for key in ("stocks", "unresolved", "screener_runs"))
         record(db, row.workflow_id, "merge.saved", "merge", **details,
                strategy=manifest.get("strategy"), snapshot_id=manifest.get("snapshot_id"),
                snapshot_at=manifest.get("snapshot_at"), manifest_sha256=data.get("digest"),
-               listings=len(manifest["stocks"]) if "stocks" in manifest else None,
-               unresolved=len(manifest["unresolved"]) if "unresolved" in manifest else None,
+               listings=len(listings) if isinstance(listings, list) else None,
+               unresolved=len(unresolved) if isinstance(unresolved, list) else None,
                swing_job_ids=manifest.get("swing_job_ids"),
-               screener_run_ids=list((manifest.get("screener_runs") or {}).keys()))
+               screener_run_ids=list(sources) if isinstance(sources, dict) else None)
     elif kind == "final":
         result = data.get("result") or {}
-        rows = result.get("rows", ())
+        rows = [entry for entry in (result.get("rows") or ()) if isinstance(entry, dict)]
         pending = result.get("pending_cards", [])
         record(db, row.workflow_id, "actionables.saved", "actionables", **details,
                provisional=bool(pending), pending_cards=pending, attempts=result.get("attempts"),
