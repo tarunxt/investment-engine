@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { URLs } from "@/lib/urls";
-import { apiService } from "@/services/api";
+import { apiService, APIError } from "@/services/api";
 import { BenchmarkComparison } from "./BenchmarkComparison";
 import { formatCapture, markets, percentChange, type Market, type MarketState, type Performance } from "./model";
 
@@ -94,43 +94,60 @@ function Movers({ market, state, visible }: { market: Market; state?: MarketStat
   );
 }
 
-export default function PortfolioMarketPerformance({ india, us, visible, refresh }: {
-  india: boolean;
-  us: boolean;
-  visible: boolean;
-  refresh: number;
-}) {
-  const [state, setState] = useState<Partial<Record<Market, MarketState>>>({});
-  const enabled: Market[] = [];
-  if (india) enabled.push("india");
-  if (us) enabled.push("us");
+function useMarketPerformance(market: Market, enabled: boolean, refresh: number, snapshotAt?: string | null) {
+  const [state, setState] = useState<MarketState>({});
   useEffect(() => {
+    if (!enabled) return;
+
     const controller = new AbortController();
-    const timers: Partial<Record<Market, ReturnType<typeof setTimeout>>> = {};
-    function schedule(market: Market, delay: number, attempts = 0) {
-      timers[market] = setTimeout(() => void read(market, attempts), delay);
+    const minimumCapture = snapshotAt ? Date.parse(snapshotAt) : -Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function schedule(delay: number, attempts = 0) {
+      timer = setTimeout(() => void read(attempts), delay);
     }
-    async function read(market: Market, attempts = 0) {
+    async function read(attempts = 0) {
+      const retry = () => schedule(Math.min(5_000 * 2 ** attempts, 120_000), attempts + 1);
       try {
         const data = await apiService.get<Performance>(URLs.dashboard.performance(market), {
           cache: "no-store", signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        setState(previous => ({ ...previous, [market]: { data } }));
-        if (data.benchmark_status === "pending" && attempts < 18) schedule(market, 5_000, attempts + 1);
-        else schedule(market, 120_000);
-      } catch {
+        if (snapshotAt && !(Date.parse(data.movers?.captured_at ?? "") >= minimumCapture)) {
+          retry();
+          return;
+        }
+        setState({ data });
+        if (data.benchmark_status === "pending" && attempts < 18) schedule(5_000, attempts + 1);
+        else schedule(120_000);
+      } catch (error) {
         if (controller.signal.aborted) return;
-        setState(previous => ({ ...previous, [market]: { ...previous[market], failed: true } }));
+        setState(previous => ({ ...previous, failed: true }));
+        if (!(error instanceof APIError) || error.status >= 500 || error.status === 429) retry();
       }
     }
-    if (india) void read("india");
-    if (us) void read("us");
+    void read();
     return () => {
       controller.abort();
-      Object.values(timers).forEach(clearTimeout);
+      clearTimeout(timer);
     };
-  }, [india, us, refresh]);
+  }, [enabled, market, refresh, snapshotAt]);
+  return state;
+}
+
+export default function PortfolioMarketPerformance({ india, us, visible, refresh, kiteSnapshotAt }: {
+  india: boolean;
+  us: boolean;
+  visible: boolean;
+  refresh: number;
+  kiteSnapshotAt: string | null;
+}) {
+  const state = {
+    india: useMarketPerformance("india", india, refresh, kiteSnapshotAt),
+    us: useMarketPerformance("us", us, refresh),
+  };
+  const enabled: Market[] = [];
+  if (india) enabled.push("india");
+  if (us) enabled.push("us");
 
   return (
     <section className="space-y-5 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-white via-white to-indigo-50/70 p-3 text-slate-900 sm:p-5" aria-label="Portfolio market performance">

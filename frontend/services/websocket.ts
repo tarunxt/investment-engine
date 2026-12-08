@@ -67,7 +67,13 @@ export class WSClient {
   private async _doConnect(): Promise<void> {
     if (this.destroyed) return;
 
-    const ticket = await getWebSocketTicket();
+    let ticket: string | null;
+    try {
+      ticket = await getWebSocketTicket();
+    } catch {
+      this._scheduleReconnect();
+      return;
+    }
     if (!ticket || this.destroyed) return;
 
     const ws = new WebSocket(`${this.url}?token=${encodeURIComponent(ticket)}`);
@@ -92,13 +98,18 @@ export class WSClient {
       this.ws = null;
       this.onStatusChange(false);
       // 1000 = clean close by us; 4001 = server rejected auth — don't reconnect
-      if (this.destroyed || event.code === 1000 || event.code === 4001) return;
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.maxReconnectDelay);
-        void this._doConnect();
-      }, this.reconnectDelay);
+      if (event.code !== 1000 && event.code !== 4001) this._scheduleReconnect();
     };
 
     ws.onerror = () => ws.close();
+  }
+
+  private _scheduleReconnect(): void {
+    if (this.destroyed) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.maxReconnectDelay);
+      void this._doConnect();
+    }, this.reconnectDelay);
   }
 }

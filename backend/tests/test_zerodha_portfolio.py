@@ -1,5 +1,14 @@
+import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+from app.domains.zerodha import snapshot_updates, tasks
 from app.domains.zerodha.portfolio import build_portfolio_snapshot, kite_holdings_totals
 
 
@@ -10,6 +19,7 @@ def test_late_kite_sync_retains_newest_capture_and_its_holdings():
     from app.domains.auth.models import User
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
     from app.domains.zerodha.repository import SyncZerodhaPortfolioSnapshotRepository
+    from app.infrastructure.database import all_models  # noqa: F401
     from app.infrastructure.database.base import Base
 
     engine = create_engine("sqlite://")
@@ -142,3 +152,79 @@ def test_kite_totals_revalue_legacy_captures_and_reconcile_broker_cost():
     assert kite_holdings_totals(rows, 3)["market_value"] is None
     assert kite_holdings_totals([dict(rows[0], t1_quantity=None)], 1)["market_value"] is None
     assert kite_holdings_totals([], 0)["market_value"] == 0
+
+
+@pytest.mark.parametrize(
+    "superseded,redis_unavailable", [(False, False), (False, True), (True, False)],
+)
+def test_sync_notifies_dashboard_after_snapshot_commit(monkeypatch, superseded, redis_unavailable):
+    db = MagicMock()
+    session = MagicMock()
+    session.__enter__.return_value = db
+    credentials = SimpleNamespace(
+        get_by_user=lambda _: SimpleNamespace(expires_at=datetime.now(timezone.utc) + timedelta(days=1)),
+        get_plaintext_token=lambda _: "test-token",
+    )
+    broker = Mock()
+    broker.get_holdings_sync.return_value = []
+    broker.get_positions_sync.return_value = {}
+    broker.get_margins_sync.return_value = {"equity": {"available": {"live_balance": 0}}}
+    broker.get_trades_sync.return_value = []
+    snapshots = Mock()
+    def save_snapshot(_, data):
+        captured_at = data["captured_at"] + timedelta(seconds=1 if superseded else 0)
+        return SimpleNamespace(**{**data, "captured_at": captured_at})
+
+    snapshots.upsert_snapshot.side_effect = save_snapshot
+    monkeypatch.setattr(tasks, "SyncSessionLocal", lambda: session)
+    monkeypatch.setattr(tasks, "SyncZerodhaCredentialRepository", lambda _: credentials)
+    monkeypatch.setattr(tasks, "SyncZerodhaPortfolioSnapshotRepository", lambda _: snapshots)
+    monkeypatch.setattr(tasks, "SyncZerodhaAuditRepository", lambda _: Mock())
+    monkeypatch.setattr(tasks, "service_for_user", lambda *_: broker)
+
+    redis_connection = MagicMock()
+    publisher = redis_connection.__enter__.return_value
+
+    def publish(channel, event):
+        db.commit.assert_called_once()
+        snapshots.upsert_snapshot.assert_called_once()
+        assert channel == "zerodha_portfolio_updates:7"
+        assert json.loads(event) == {
+            "type": "zerodha.portfolio_snapshot_saved",
+            "captured_at": snapshots.upsert_snapshot.call_args.args[1]["captured_at"].isoformat(),
+        }
+        if redis_unavailable:
+            raise snapshot_updates.redis.ConnectionError("fixture outage")
+
+    publisher.publish.side_effect = publish
+    monkeypatch.setattr(snapshot_updates.redis, "from_url", lambda *args, **kwargs: redis_connection)
+
+    result = tasks.sync_portfolio_snapshot_task.run(7, "scheduled")
+
+    assert result["status"] == "completed"
+    if superseded:
+        publisher.publish.assert_not_called()
+    else:
+        publisher.publish.assert_called_once()
+
+
+def test_kite_snapshot_updates_subscribe_only_to_the_authenticated_owner(monkeypatch):
+    auth = AsyncMock(side_effect=lambda ticket: 7 if ticket == "test-ticket" else None)
+    relay = AsyncMock()
+    monkeypatch.setattr(snapshot_updates, "user_id_from_ws_token", auth)
+    monkeypatch.setattr(snapshot_updates, "relay_channel", relay)
+    app = FastAPI()
+    app.include_router(snapshot_updates.router)
+
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as denied:
+            with client.websocket_connect("/ws/zerodha/portfolio?user_id=7"):
+                pytest.fail("socket accepted without authentication")
+        assert denied.value.code == 4001
+        relay.assert_not_awaited()
+
+        with client.websocket_connect("/ws/zerodha/portfolio?token=test-ticket&user_id=8"):
+            pass
+        relay.assert_awaited_once()
+        assert relay.await_args.args[1] == "zerodha_portfolio_updates:7"
+        assert relay.await_args.kwargs["auth_identity"] == 7

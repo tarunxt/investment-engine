@@ -14,8 +14,9 @@ const loadIndMoneySession = (capturedAt?: string) => apiService.indmoneyUsSessio
 type Step = "idle" | "kite" | "connecting" | "indmoney" | "saving" | "reload";
 const KITE_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 
-export function RefreshBoard({ india, us, disabled, reload }: {
+export function RefreshBoard({ india, us, disabled, reload, onKiteSnapshotSaved }: {
   india: boolean; us: boolean; disabled: boolean; reload: () => Promise<void>;
+  onKiteSnapshotSaved: (capturedAt: string) => void;
 }) {
   const [step, setStep] = useState<Step>("idle");
   const [message, setMessage] = useState("");
@@ -66,7 +67,7 @@ export function RefreshBoard({ india, us, disabled, reload }: {
     setStep("kite");
     setMessage("Syncing Kite holdings and cash…");
     try {
-      const before = (await apiService.zerodhaPortfolioOverview()).latest?.captured_at;
+      const before = (await apiService.zerodhaStatus()).last_portfolio_sync_at;
       if (!active.current) return;
       try {
         await apiService.zerodhaSyncPortfolio();
@@ -83,9 +84,10 @@ export function RefreshBoard({ india, us, disabled, reload }: {
       for (let attempt = 0; attempt < 30; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 2000));
         if (!active.current) return;
-        const latest = (await apiService.zerodhaPortfolioOverview()).latest?.captured_at;
+        const latest = (await apiService.zerodhaStatus()).last_portfolio_sync_at;
         if (!active.current) return;
         if (latest && (!before || Date.parse(latest) > Date.parse(before))) {
+          onKiteSnapshotSaved(latest);
           afterKite();
           return;
         }
