@@ -33,8 +33,16 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
     model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
-    snap = await db.scalar(select(model).where(model.user_id == owner, model.captured_at == body.captured_at,
-        *([model.id == body.snapshot_id] if body.snapshot_id is not None else [])))
+    snap = None
+    if india:
+        from .workflow_holdings import frozen_snapshot
+
+        frozen = await frozen_snapshot(db, workflow)
+        if frozen and utc(frozen.captured_at) == utc(body.captured_at) and body.snapshot_id in (None, frozen.id):
+            snap = frozen
+    if snap is None:
+        snap = await db.scalar(select(model).where(model.user_id == owner, model.captured_at == body.captured_at,
+            *([model.id == body.snapshot_id] if body.snapshot_id is not None else [])))
     if not snap or utc(snap.captured_at) != utc(body.captured_at):
         raise HTTPException(409, "Portfolio snapshot changed. Select the reviewed snapshot again.")
     if len(snap.holdings) != snap.holdings_count or (not india and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings)))):

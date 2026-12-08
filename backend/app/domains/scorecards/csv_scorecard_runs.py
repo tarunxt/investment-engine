@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from app.domains.bottom_fishing import store
+from app.domains.runs.workflow_events import record
 from . import board, csv_scorecard, storage
 
 PREFERENCE = "scorecards.csv_scorecard_weights.v1"
@@ -103,5 +104,8 @@ async def start(db, user, revision_id, body, portfolio="india"):
     attempt.row.started_at = started
     attempt.row.completed_at = finished
     attempt.row.status = status
+    record(db, parent.id, "scorecard.finished", card, record_id=attempt.id, revision_id=revision.id,
+           status=status, listings=len(rows), scored=scored, formula_version=csv_scorecard.VERSION,
+           duration_seconds=result["attempt_elapsed_seconds"])
     await db.commit()
     return {"id": result["id"], "run_id": None}

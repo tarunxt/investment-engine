@@ -14,6 +14,7 @@ from app.domains.mails import scorecard_wakeup
 from app.domains.mails.completion_events import add_completion_event
 from app.domains.mails.service import get_mail_preferences_from_session, update_mail_preferences_sync
 from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
+from app.domains.runs.workflow_events import record
 from app.infrastructure.database.session import get_async_db
 
 from . import screener_parameters as parameters, storage
@@ -155,6 +156,8 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
         ):
             add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
                                  payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
+            record(db, parent.id, "parameters.wakeup_queued", "parameters",
+                   request_id=request.id, revision_id=base.id)
     result = handoff_status(base, request)
     await db.commit()
     return result

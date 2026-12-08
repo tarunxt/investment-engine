@@ -145,6 +145,7 @@ function harness({ sleep, extraScreens=[], excluded, boardOverride, createSwing,
     },
   };
   const bindings = {
+    recordWorkflowObservation: () => {},
     pairPlanningBudget: {}, runSpendLimit: {}, ...pairwiseExports, scoreSupportedFactors: false,
     indiaBoard, usBoard:{version:0,enabled:cards,custom:[],catalog:[],weights:{rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}},
     usBoardIssue:"", reloadUsBoard:()=>{}, boardIssue:"", reloadBoard:()=>{}, screenLibrary:{assigned:{og:["swing",...extraScreens]}},screenLibraryIssue:"",

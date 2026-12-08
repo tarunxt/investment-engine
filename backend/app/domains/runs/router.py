@@ -1,7 +1,7 @@
 import redis.asyncio as aioredis
 from redis.exceptions import WatchError
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -15,7 +15,7 @@ from app.domains.ai_providers.factory import ProviderFactory
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog, User
 from app.domains.jobs.models import Job
-from app.domains.runs import spend_guard
+from app.domains.runs import spend_guard, workflow_events
 from app.domains.runs.side_effect_policy import permits_side_effects, require_workflow_policy_schema
 from app.domains.runs.models import (
     AutoRebalanceWorkflow,
@@ -698,6 +698,9 @@ async def reserve_auto_rebalance_label(
     except spend_guard.SpendLimitError as exc:
         await db.rollback()
         raise HTTPException(422, str(exc)) from exc
+    await db.flush()
+    workflow_events.record(db, workflow.id, "workflow.created", "sync",
+                           status=workflow.status, policy_mode=(workflow.side_effect_policy_json or {}).get("mode"))
     await db.commit()
     return AutoRebalanceRunReservationResponse(
         **receipt,
@@ -809,6 +812,25 @@ async def get_auto_rebalance_history_detail(
     )
 
 
+@router.get("/auto-rebalance-history/{portfolio}/{sequence}/events")
+async def get_auto_rebalance_events(
+    portfolio: Literal["india", "indmoney_us"], sequence: int, response: Response,
+    before: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await workflow_events.list_events(db, current_user.id, portfolio, sequence, before, limit)
+
+
+@router.post("/auto-rebalance-history/{portfolio}/{sequence}/events", status_code=204)
+async def save_auto_rebalance_observation(
+    portfolio: Literal["india", "indmoney_us"], sequence: int, body: workflow_events.BrowserObservation,
+    db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user),
+):
+    await workflow_events.save_observation(db, current_user.id, portfolio, sequence, body)
+
+
 @router.post("/auto-rebalance-history/{portfolio}/{sequence}/cancel")
 async def cancel_auto_rebalance_workflow(
     portfolio: str, sequence: int,
@@ -845,6 +867,7 @@ async def cancel_auto_rebalance_workflow(
 
     now = datetime.now(timezone.utc)
     message = "Auto-rebalance flow was killed by user."
+    previous_status = workflow.status
     workflow.status = "cancelled"
     workflow.error_message = message
     workflow.completed_at = workflow.completed_at or now
@@ -881,6 +904,11 @@ async def cancel_auto_rebalance_workflow(
     if workflow.id is not None:
         from app.domains.scorecards.screener_runs import cancel_workflow_runs
         await cancel_workflow_runs(db, current_user.id, workflow.id, message, now)
+    if previous_status != workflow.status:
+        await db.flush()
+        workflow_events.record(db, workflow.id, "workflow.cancelled", workflow.current_stage,
+                               previous_status=previous_status, status=workflow.status,
+                               cancelled_jobs=len(revoke_ids), reason="user_requested")
     await db.commit()
     for job_id in revoke_ids:
         await revoke_registered_job_task(job_id)
@@ -919,6 +947,8 @@ async def update_auto_rebalance_stage(
     if not workflow:
         raise HTTPException(404, detail="Auto-rebalance run not found")
     stage_record = next((item for item in workflow.stages if item.stage == stage), None)
+    previous_stage = workflow_events.stage_facts(stage_record) if stage_record is not None else {}
+    previous_workflow = (workflow.status, workflow.current_stage)
     existing_status = stage_record.status.lower() if stage_record else "queued"
     was_terminal = existing_status in AUTO_REBALANCE_TERMINAL_STATUSES
     if workflow.status == "cancelled" and not was_terminal and body.status in AUTO_REBALANCE_ACTIVE_STATUSES:
@@ -1042,6 +1072,18 @@ async def update_auto_rebalance_stage(
             "completed_at": stage_record.completed_at.isoformat(),
             "summary": f"{workflow.label}: {status}",
         })
+    current_stage = workflow_events.stage_facts(stage_record)
+    if current_stage != previous_stage:
+        workflow_events.record(db, workflow.id, "stage.updated", stage,
+                               previous_status=previous_stage.get("status"), **current_stage)
+        if stage == "sync" and status == "completed":
+            from app.domains.scorecards.workflow_holdings import pin_synced_holdings
+
+            await pin_synced_holdings(db, workflow, stage_record)
+    if (workflow.status, workflow.current_stage) != previous_workflow:
+        workflow_events.record(db, workflow.id, "workflow.updated", workflow.current_stage,
+                               previous_status=previous_workflow[0], previous_stage=previous_workflow[1],
+                               status=workflow.status)
     await db.commit()
 
     history = await _build_auto_rebalance_history(

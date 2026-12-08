@@ -75,6 +75,7 @@ from app.domains.polymarket_auto_live.models import (
 from app.domains.prompts.models import Prompt
 from app.domains.runs.models import (
     AutoRebalanceWorkflow,
+    AutoRebalanceWorkflowEvent,
     AutoRebalanceWorkflowStage,
     FinalActionableHistory,
     Run,
@@ -111,6 +112,7 @@ __all__ = [
     "ActivityLog",
     "APIKey",
     "AutoRebalanceWorkflow",
+    "AutoRebalanceWorkflowEvent",
     "AutoRebalanceWorkflowStage",
     "FinalActionableHistory",
     "BullpenRunAuditBlobRecord",

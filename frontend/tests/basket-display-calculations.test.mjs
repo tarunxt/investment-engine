@@ -158,6 +158,7 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
   const setters = ["UsRevision","UsScanAt","IndmoneyAllocationUniverse","IndmoneyBasketHistoryRuns",
     "SelectedIndmoneyBasketIds","IndmoneyBasketDetailsData","IndmoneyBasketOpen","IndmoneyBasketLoading","IndmoneyBasketError"];
   const prepare = callback("openIndmoneyBasketPreview", {
+    recordWorkflowObservation: () => {}, runtimeOwner: null,
     useCallback: fn=>fn, indmoneyPreparation:{current:0}, activeUsBasketSequence:{current:0}, scoreMatrixFormulaConfig:{},
     usBoard:null, latestUsWorkflow:{sequence:43,status:"failed"}, activeExecution:status=>status === "processing",
     scorecardApi:()=>({usBasket:seq=>new Promise(resolve=>pending.set(seq,resolve))}),
@@ -350,11 +351,12 @@ test('Zerodha saved scorecard previews can clear verification and retain their p
   const source=readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx',import.meta.url),'utf8');
   const begin=source.indexOf(`  const open${cap}BasketPreview =`),endIndex=source.indexOf('\n  }, [',begin),body=source.slice(begin,endIndex);
   let final = null;
-  const requestedRuns = [], requestedCards = [];
+  const requestedRuns = [], requestedCards = [], requestedSequences = [], observations = [];
   let latestSnapshot = {captured_at:end,holdings:[]};
   const state={},pending=[],generation={current:0},bindings={...scorecardBasket,canonicalBasketInputs:JSON.stringify,verifyBasketRevision:async()=>{throw new Error("Unexpected saved revision");},useCallback:fn=>fn,[`${broker}Preparation`]:generation,scoreMatrixFormulaConfig:{},indiaBoard:null,zerodhaBasketBuyThreshold:2.5,indmoneyBasketBuyThreshold:2.5,
+   recordWorkflowObservation: (_owner, _market, sequence, event) => observations.push({sequence, ...event}), runtimeOwner: null,
    fetchRebalanceStockFlowSource:()=>new Promise((resolve,reject)=>pending.push({resolve,reject})),scorecardApi:()=>({
-     latestFinal:async()=>final,latestBasket:async cards=>{requestedCards.push(cards);return final;}
+     latestFinal:async()=>final,latestBasket:async (cards, sequence)=>{requestedCards.push(cards);requestedSequences.push(sequence);return final;}
    }),apiService:{
     zerodhaPortfolioOverview:async()=>({latest:latestSnapshot}),
     getRun:async id=>{
@@ -420,6 +422,21 @@ test('Zerodha saved scorecard previews can clear verification and retain their p
     final = null;
     await prepare({selectedCards:['bottom']});
     assert.match(state.setZerodhaBasketError,/No usable saved output/);
+
+    const options = {selectedCards:["bottom"], liveSequence:43, workflowActive:true};
+    final = {id:8,sequence:42,rows:[savedRow],source_runs:{}};
+    await prepare(options);
+    assert.equal(requestedSequences.at(-1), 43);
+    assert.match(state.setZerodhaBasketError, /Workflow #43 is waiting/);
+    assert.deepEqual(state.setZerodhaBasketOrders, []);
+    assert.equal(state.setScoreRevision, null);
+    assert.equal(observations.at(-1).status, "identity_mismatch");
+
+    final = {...final, sequence:43, revision_id:52, schema:"independent-scorecards-v1", pending_cards:["technical"]};
+    await prepare(options);
+    assert.equal(state.setScoreRevision.sequence, 43);
+    assert.deepEqual(state.setZerodhaBasketOrders, []);
+    assert.equal(observations.at(-1).status, "provisional");
   }
  }
 });

@@ -1,5 +1,34 @@
 # Auto-rebalance completion evidence
 
+## Workflow event log
+
+Open the run history clock in the Zerodha OG Strategy or INDmoney US console.
+Select the exact market and run, then expand **Workflow event log**. The
+account-scoped event feed is also available under
+`GET /runs/auto-rebalance-history/{portfolio}/{sequence}/events`. It shows the
+newest evidence first. Use the returned cursor to retrieve older events.
+
+Use the event log first in future rebalance audits. Match the run and stage
+times to the holdings snapshot, screener and parameter CSV revisions, provider
+attempts, scorecard outputs, and each provisional and final Actionables
+publication. Match the preview observation to its final and input revision
+before testing prices, allocations or cash totals. Follow the retained stage
+outputs and frozen calculations for stock-level evidence.
+
+- Workflow writes record accepted state transitions and artifact references.
+  Provider events include each observed call, retry links when available,
+  reported model, latency, usage, and failure code. Some SDKs retry internally
+  without exposing a separate call.
+- Browser events record retries, Actionables displays, and basket preparation
+  outcomes. Use backend artifact references to validate these observations.
+  Events from an offline browser may be absent.
+- New Zerodha runs save an immutable copy of the Stage 1 holdings before the
+  longer screener and CSV waits. Stage 2 can use that exact capture after a
+  newer portfolio sync. Older runs depend on the available broker snapshot.
+- The event feed stores identifiers, coverage and aggregate counts. The
+  separate authenticated stage screens supply the original inputs and outputs.
+  Existing runs have the provider and stage evidence previously saved for them.
+
 Worker outputs and workflow audit persistence are separate facts. A completed
 model job remains readable if a browser loses its audit response. The UI keeps
 those outputs available and reports pending or unconfirmed history separately;

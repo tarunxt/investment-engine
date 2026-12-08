@@ -23,6 +23,7 @@ import { ZerodhaRunGate } from "@/components/shared/ZerodhaRunGate";
 import { defaultStageModelKeys, getCompatibleTargets, isModelStage, usesSingleScorecardJob, previousBrowserSelection, resolveStageModelKeys, type ModelStage } from "@/lib/workflowStageModels";
 import { acquireZerodhaLogin } from "@/lib/zerodhaLoginArbitration";
 import { captureWorkflowOwner, isCurrentWorkflowOwner, onWorkflowOwnerInvalidated, requireWorkflowOwner, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
+import { recordWorkflowObservation, type WorkflowRetryObservation } from "@/lib/rebalanceWorkflowEvents";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import type { WorkflowSurface } from "@/app/console/_components/WorkflowSurfaceHost";
 import { IndMoneySnapshotDialog } from "./IndMoneySnapshotDialog";
@@ -818,6 +819,7 @@ async function retryWorkflowRead<T>(
   label: string,
   shouldStop?: () => boolean,
   onConfirmationChange?: (waiting: boolean) => void,
+  onRetry?: (attempt: number, delayMs: number) => void,
 ): Promise<T> {
   let consecutiveFailures = 0;
   while (true) {
@@ -831,6 +833,7 @@ async function retryWorkflowRead<T>(
       if (!consecutiveFailures) onConfirmationChange?.(true);
       consecutiveFailures += 1;
       const delayMs = Math.min(15_000, 1_000 * 2 ** Math.min(consecutiveFailures, 4));
+      onRetry?.(consecutiveFailures, delayMs);
       console.warn(
         `Transient auto-rebalance read failed for ${label}; retrying in ${Math.round(delayMs / 1000)}s.`,
         error,
@@ -5517,9 +5520,11 @@ export function RebalanceWorkflowSections({
     return {actionRows, formula, revision, issue};
   }, [apiService]);
   const openZerodhaBasketPreview = useCallback(async (options?:
-    {sequence: number; formula: ScoreMatrixFormulaConfig} | {selectedCards: string[]; liveSequence?: number}) => {
+    {sequence: number; formula: ScoreMatrixFormulaConfig} |
+    {selectedCards: string[]; liveSequence?: number; workflowActive?: boolean}) => {
     const selected = options && "selectedCards" in options ? options.selectedCards : undefined;
     const liveSequence = options && "selectedCards" in options ? options.liveSequence : undefined;
+    const workflowActive = options && "selectedCards" in options && options.workflowActive;
     const requested = options && "sequence" in options ? options : undefined;
     let formula = requested?.formula ?? scoreMatrixFormulaConfig;
     setLocalBasketFormula(requested?.formula ?? null);
@@ -5540,7 +5545,7 @@ export function RebalanceWorkflowSections({
     setZerodhaBasketScoreScanCompletedAt(null);
     setZerodhaDirectMarketAvailable(false);
     try {
-      if (selected?.length === 0) {
+      if (selected?.length === 0 && !liveSequence) {
         setZerodhaBasketError("Select at least one OG Strategy scorecard to view the Final Basket.");
         return;
       }
@@ -5552,17 +5557,27 @@ export function RebalanceWorkflowSections({
           : fetchRebalanceStockFlowSource("zerodha"),
         apiService.zerodhaStatus(),
         apiService.zerodhaLoginUrl(),
-        liveSequence ? scorecards.latestFinal(liveSequence) : selected ? scorecards.latestBasket(selected) : scorecards.latestFinal(requested?.sequence),
+        liveSequence ? (selected?.length ? scorecards.latestBasket(selected, liveSequence) : scorecards.latestFinal(liveSequence))
+          : selected ? scorecards.latestBasket(selected) : scorecards.latestFinal(requested?.sequence),
       ]);
       if (generation !== zerodhaPreparation.current) return;
       if (stockFlowResult.status === "rejected") throw stockFlowResult.reason;
       if (finalResult.status === "rejected") throw finalResult.reason;
+      if (liveSequence && finalResult.value?.sequence !== liveSequence) {
+        recordWorkflowObservation(runtimeOwner, "india", liveSequence, { kind: "basket", stage: "basket",
+          status: finalResult.value ? "identity_mismatch" : "waiting" });
+        setZerodhaBasketError(workflowActive
+          ? `Workflow #${liveSequence} is waiting for eligible saved scorecards.`
+          : `Workflow #${liveSequence} has no eligible saved basket. See Stock Flow or the run record for details.`);
+        return;
+      }
       if (selected && !finalResult.value) {
         setZerodhaBasketError("No usable saved output is available for the selected OG Strategy scorecards yet.");
         return;
       }
       const independent=routeIndiaFinal(finalResult.value,(stockFlowResult.value.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail|null)?.holdings ?? []);
       const preview = independent && "preview" in independent ? independent : null;
+      const provisional = Boolean(preview || (liveSequence && (workflowActive || independent?.pending_cards?.length)));
       const portfolioSnapshot=stockFlowResult.value.portfolioSnapshot;
       const runs = independent && !preview
         ? await Promise.all(basketSourceRunIds(independent).map(id => apiService.getRun(id)))
@@ -5630,7 +5645,7 @@ export function RebalanceWorkflowSections({
         }
       }
       if (generation !== zerodhaPreparation.current) return;
-      const orders = preview ? [] : buildZerodhaBasketPreviewOrders(
+      const orders = provisional ? [] : buildZerodhaBasketPreviewOrders(
         actionRows,
         technicalScans,
         portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null,
@@ -5648,8 +5663,16 @@ export function RebalanceWorkflowSections({
       if (!independent && stockFlowResult.value.warning) setZerodhaBasketError(`Display calculations unavailable for cached source: ${stockFlowResult.value.warning}`);
       setZerodhaBasketOrders(orders);
       setSelectedZerodhaBasketIds(new Set());
+      if (liveSequence && independent) recordWorkflowObservation(runtimeOwner, "india", liveSequence, {
+        kind: "basket", stage: "basket", status: provisional ? "provisional" : "ready",
+        revision_id: independent.revision_id, final_id: independent.id ?? undefined,
+        listings: actionRows.length, drafts: orders.length, pending: independent.pending_cards?.length,
+      });
     } catch (error) {
       if (generation !== zerodhaPreparation.current) return;
+      if (liveSequence) recordWorkflowObservation(runtimeOwner, "india", liveSequence, {
+        kind: "basket", stage: "basket", status: "failed",
+      });
       setZerodhaAllocationUniverse([]);
       setZerodhaBasketOrders([]);
       setZerodhaBasketHistoryRuns([]);
@@ -5660,7 +5683,7 @@ export function RebalanceWorkflowSections({
     } finally {
       if (generation === zerodhaPreparation.current) setZerodhaBasketLoading(false);
     }
-  }, [apiService, indiaBoard, scoreMatrixFormulaConfig, zerodhaBasketBuyThreshold, verifyBasketRevision]);
+  }, [apiService, indiaBoard, runtimeOwner, scoreMatrixFormulaConfig, zerodhaBasketBuyThreshold, verifyBasketRevision]);
 
   useEffect(()=>{
     const update=(event:StorageEvent)=>{
@@ -5670,7 +5693,8 @@ export function RebalanceWorkflowSections({
         const change=JSON.parse(event.newValue);
         if (change.sequence === scoreRevision.sequence) {
           if (scoreRevision.preview) {
-            void openZerodhaBasketPreview({selectedCards: scoreRevision.scorecards?.map(card => card.id) ?? []});
+            void openZerodhaBasketPreview({selectedCards: scoreRevision.scorecards?.map(card => card.id) ?? [],
+              liveSequence: scoreRevision.sequence, workflowActive: true});
           } else {
             void openZerodhaBasketPreview({sequence: change.sequence, formula: basketFormula});
           }
@@ -5707,6 +5731,9 @@ export function RebalanceWorkflowSections({
       ]);
       if (generation !== indmoneyPreparation.current) return;
       if (!final) {
+        if (sequence && !previous) recordWorkflowObservation(runtimeOwner, "indmoney_us", sequence, {
+          kind: "basket", stage: "basket", status: "waiting",
+        });
         setIndmoneyBasketDetailsData({ portfolioSnapshot: stockFlow.portfolioSnapshot, eventsAnalysis: null, threatsAnalysis: null, error: null });
         setIndmoneyBasketError(sequence && !previous
           ? latestUsWorkflow?.sequence === sequence && !activeExecution(latestUsWorkflow.status)
@@ -5745,6 +5772,11 @@ export function RebalanceWorkflowSections({
         portfolioSnapshot: snapshot, buyHistorySnapshot: stockFlow.portfolioSnapshot,
         eventsAnalysis: events?.analysis ?? null, threatsAnalysis: threats?.analysis ?? null, error: null,
       });
+      if (sequence && !previous) recordWorkflowObservation(runtimeOwner, "indmoney_us", sequence, {
+        kind: "basket", stage: "basket", status: final.id == null || final.pending_cards?.length ? "provisional" : "ready",
+        revision_id: final.revision_id, final_id: final.id ?? undefined,
+        listings: bound.rows.length, pending: final.pending_cards?.length,
+      });
       if (snapshot && previous) {
         setIndmoneyBasketError(`Viewing the last published IndMoney basket · workflow #${final.sequence}.`);
       }
@@ -5755,7 +5787,7 @@ export function RebalanceWorkflowSections({
     } finally {
       if (generation === indmoneyPreparation.current) setIndmoneyBasketLoading(false);
     }
-  }, [apiService, scoreMatrixFormulaConfig, usBoard, latestUsWorkflow]);
+  }, [apiService, runtimeOwner, scoreMatrixFormulaConfig, usBoard, latestUsWorkflow]);
 
   const updateZerodhaBasketBuyThresholdDraft = useCallback((value: string) => {
     setZerodhaBasketBuyThresholdDraft(value);
@@ -7819,6 +7851,11 @@ ${zerodhaExecutionMode === "direct_market"
       }));
       setCompletionEmailWarnings((current) => ({ ...current, [portfolio]: undefined }));
       activeAutoRebalanceMetadataRef.current[portfolio] = runMetadata;
+      const traceRetry = (stage: WorkflowRetryObservation["stage"], operation: WorkflowRetryObservation["operation"]) =>
+        (attempt: number, delay_ms: number) => recordWorkflowObservation(
+          runtimeOwner, runMetadata.auto_rebalance_portfolio, runMetadata.auto_rebalance_sequence,
+          { kind: "retry", stage, operation, attempt, delay_ms },
+        );
       setActiveAutoRebalanceMetadata((current) => ({
         ...current,
         [portfolio]: { ...runMetadata, notificationSuppressionConfirmed: suppressRunOutputs, confirmedBudget },
@@ -8027,6 +8064,7 @@ ${zerodhaExecutionMode === "direct_market"
               };
               const start = () => retryWorkflowRead(
                 () => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens}), "Stage 2 screeners", stopped,
+                undefined, traceRetry("screeners", "screener_dispatch"),
               );
               let outputs = await start();
               showScreens(outputs);
@@ -8035,7 +8073,8 @@ ${zerodhaExecutionMode === "direct_market"
                 await sleep(waitingForFreshScan ? 10_000 : POLL_INTERVAL_MS);
                 if (stopped()) return;
                 outputs = waitingForFreshScan ? await start()
-                  : await retryWorkflowRead(() => apiService.get<WorkflowScreens>(url), "Stage 2 results", stopped);
+                  : await retryWorkflowRead(() => apiService.get<WorkflowScreens>(url), "Stage 2 results", stopped,
+                    undefined, traceRetry("screeners", "screener_results"));
                 showScreens(outputs);
               }
               const failed = Object.entries(outputs).filter(([, screen]) => !["completed", "partial"].includes(screen.status));
@@ -8050,7 +8089,8 @@ ${zerodhaExecutionMode === "direct_market"
                 ...(checkpoint ? {workflow_swing:true} : {}),
               });
               const swingRun = checkpoint?.swingRunId ? {id:checkpoint.swingRunId}
-                : checkpoint ? await retryWorkflowRead(launch, "Swing start confirmation", stopped) : await launch();
+                : checkpoint ? await retryWorkflowRead(launch, "Swing start confirmation", stopped, undefined,
+                  traceRetry("swing", "swing_dispatch")) : await launch();
               if (checkpoint) { checkpoint.swingRunId = swingRun.id; saveIndiaCheckpoint(checkpoint); }
               const run = await waitForRunWithStageHandling(portfolio, "swing", swingRun.id);
               await markCompleted(portfolio, "swing", {
@@ -8143,14 +8183,16 @@ ${zerodhaExecutionMode === "direct_market"
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             let parameterCsv: StageInfo["parameterCsv"];
             try {
-              let ready = await retryWorkflowRead(() => api.requestParameters(source.id), "Request run parameters", stopped);
+              let ready = await retryWorkflowRead(() => api.requestParameters(source.id), "Request run parameters", stopped,
+                undefined, traceRetry("parameters", "parameters_request"));
               startedAt = ready.requested_at ?? startedAt;
               if (!ready.uploaded) updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "waiting", startedAt}});
               while (!ready.uploaded) {
                 if (await stopIfRequested()) return;
                 await sleep(10_000);
                 if (await stopIfRequested()) return;
-                ready = await retryWorkflowRead(() => api.parameterReadiness(source.id), "Run parameters CSV", stopped);
+                ready = await retryWorkflowRead(() => api.parameterReadiness(source.id), "Run parameters CSV", stopped,
+                  undefined, traceRetry("parameters", "parameters_readiness"));
               }
               parameterCsv = {sequence, status: "accepted", revision: ready.revision_id,
                 startedAt: ready.requested_at ?? (ready.uploaded_at ? undefined : startedAt),
@@ -8212,6 +8254,10 @@ ${zerodhaExecutionMode === "direct_market"
               frozenFinal:{schema:final.schema,final_id:final.id,workflow_sequence:sequence},
             };
             updateStage(portfolio, "actionables", info);
+            recordWorkflowObservation(runtimeOwner, broker, sequence, {
+              kind: "actionables", stage: "actionables", status: pending.length ? "provisional" : "ready",
+              final_id: final.id, revision_id: source.id, listings: final.rows.length, pending: pending.length,
+            });
             window.dispatchEvent(new CustomEvent("final-actionables-refresh",{detail:{market,sequence,revision:source.id,finalId:final.id,completedAt:new Date().toISOString()}}));
             return info;
           }
@@ -8264,7 +8310,8 @@ ${zerodhaExecutionMode === "direct_market"
               };
               const readSavedResult = async (id:number, onProgress?: (output: CardResult) => void) => {
                 const read = async () => {
-                  const saved = await retryWorkflowRead(() => api.result(id), card+" saved output", stopped,confirming);
+                  const saved = await retryWorkflowRead(() => api.result(id), card+" saved output", stopped,confirming,
+                    traceRetry("scorecards", "scorecard_result"));
                   onProgress?.(saved);
                   return saved;
                 };
@@ -8280,7 +8327,7 @@ ${zerodhaExecutionMode === "direct_market"
                 ...(card === "technical" ? {technical_mode:"auto" as const} : {}),
                 ...(scoreSupported ? {score_supported_factors:true} : {}),
                 ...(pairwise ? { pair_mode: "balanced", ...(pairBudget !== undefined ? { estimated_budget_inr: pairBudget } : {}) } : {})}),
-                card+" start confirmation", stopped,confirming);
+                card+" start confirmation", stopped,confirming, traceRetry("scorecards", "scorecard_dispatch"));
               const technicalPublication = (result: CardResult, runId: number | null) => {
                 const counts = result.technical_counts;
                 return counts ? {
@@ -9195,7 +9242,8 @@ ${zerodhaExecutionMode === "direct_market"
                   ? section.portfolio === "zerodha"
                     ? () => void openZerodhaBasketPreview({
                       selectedCards: indiaBoard?.enabled.filter(card => checked(isCard(card) ? card : "card/" + card)) ?? [],
-                      liveSequence: (showPauseKillControls || savedActive) && finalStage.frozenFinal ? displayedWorkflowSequence ?? undefined : undefined,
+                      liveSequence: displayedWorkflowSequence ?? undefined,
+                      workflowActive: Boolean(showPauseKillControls || savedActive),
                     })
                     : () => void openIndmoneyBasketPreview(displayedWorkflowSequence ?? undefined)
                   : undefined
