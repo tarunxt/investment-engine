@@ -15,6 +15,8 @@ const legacySectionLabels: Record<string, string> = {
   "Saved output": stageSectionLabels.output,
   "Live results": stageSectionLabels.output,
   Duration: stageSectionLabels.duration,
+  Weights: stageSectionLabels.scoring,
+  "Scorecard history": stageSectionLabels.history,
 };
 const iconButton = "-my-1 inline-flex size-8 shrink-0 items-center justify-center rounded-lg hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50";
 
