@@ -11,6 +11,11 @@ export type StageDestination = { onSelect: () => void } | { href: string; naviga
 export type TileAction = StageDestination & { label: string; danger?: boolean; disabled?: boolean };
 export type TileRemoval = { onSelect: () => void; disabled?: boolean };
 type TileDisclosure = { expanded: boolean; controls: string; onToggle: () => void };
+const legacySectionLabels: Record<string, string> = {
+  "Saved output": stageSectionLabels.output,
+  "Live results": stageSectionLabels.output,
+  Duration: stageSectionLabels.duration,
+};
 const iconButton = "-my-1 inline-flex size-8 shrink-0 items-center justify-center rounded-lg hover:bg-white/80 focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50";
 
 export function stageMenuActions(actions: TileAction[], openStage: StageDestination | undefined): TileAction[] {
@@ -32,12 +37,14 @@ export function WorkflowTileHeader({ tileId, title, status, openStage, actions =
   const titleClass = "cursor-pointer rounded-sm text-left underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-indigo-600";
   let heading = label;
   const destination = navigation ? { href: stageSectionHref(navigation, "output"), navigation } : openStage;
+  const sectionActions = navigation ? stageSections[navigation.kind].map(section => ({
+    label: stageSectionLabels[section], href: stageSectionHref(navigation, section),
+  })) : [];
+  const sectionLabels = new Set<string>(sectionActions.map(section => section.label));
   const menu: TileAction[] = navigation ? [
     { label: "Open Stage", href: stageSectionHref(navigation, "output"), navigation },
-    ...stageSections[navigation.kind].map(section => ({
-      label: stageSectionLabels[section], href: stageSectionHref(navigation, section),
-    })),
-    ...actions,
+    ...sectionActions,
+    ...actions.filter(action => !sectionLabels.has(legacySectionLabels[action.label] ?? action.label)),
     { label: "Run This Stage", href: stageRunHref(navigation) },
   ] : stageMenuActions(actions, openStage);
   if (destination) {
