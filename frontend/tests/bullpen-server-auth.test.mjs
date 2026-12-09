@@ -103,7 +103,7 @@ test("Bullpen healthcheck systemd unit is a passive backend cache reader", () =>
   const timer = read(
     "../../deploy/no-docker/systemd/credx-bullpen-healthcheck.timer",
   );
-  const workflow = read("../../.github/workflows/deploy.yml");
+  const productionDriver = read("../../deploy/no-docker/production-deploy.sh");
 
   assert.match(installer, /systemctl enable --now "\$TIMER_NAME"/);
   assert.match(installer, /systemctl start "\$SERVICE_NAME"/);
@@ -121,8 +121,8 @@ test("Bullpen healthcheck systemd unit is a passive backend cache reader", () =>
   assert.match(timer, /OnUnitActiveSec=5min/);
   // Contained recovery promotion must preserve existing units without installing
   // or starting an unrelated timer. The installer/reader contract above remains.
-  assert.doesNotMatch(workflow, /install-bullpen-healthcheck\.sh/);
-  assert.match(workflow, /deploy-recovery\.sh/);
+  assert.doesNotMatch(productionDriver, /install-bullpen-healthcheck\.sh/);
+  assert.match(productionDriver, /deploy-recovery\.sh/);
 });
 
 test("Bullpen Celery launchers bound retained memory and retire the legacy override", () => {
