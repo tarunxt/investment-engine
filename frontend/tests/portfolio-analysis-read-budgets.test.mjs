@@ -210,26 +210,40 @@ test('run history lists use an isolated bounded DB-read budget, not the generic 
   assert.equal(getProxyTotalTimeoutMs('GET', 'jobs'), 4_000);
 });
 
-test('basket score history keeps its own proxy budget, including after a slow response and retry', async () => {
+test('workflow score history reads have isolated budgets and a slow chart can load or retry', async () => {
   const { executeBoundedApiRequest, ApiOriginCircuitBreaker, ApiTransportDeadlineError } = loadModule('../lib/boundedApiTransport.ts');
   const budgets = loadProxyBudgets();
-  const path = 'runs/final-actionables/score-history';
-  for (const method of ['GET', 'HEAD']) {
-    assert.equal(budgets.getProxyAttemptTimeoutMs(method, path), 16_000);
-    assert.equal(budgets.getProxyTotalTimeoutMs(method, path), 18_000);
-    assert.equal(budgets.getResearchHistoryReadScope(method, path), 'runs/basket-score-history');
-  }
-  assert.equal(budgets.getResearchHistoryReadScope('POST', path), undefined);
-  assert.equal(budgets.getProxyTotalTimeoutMs('GET', `${path}/other`), 4_000);
   const api = loadApiService();
   const controller = new AbortController();
-  api.get = async (url, options) => {
-    assert.equal(new URL(url, 'http://history.test').pathname, `/backend-api/${path}`);
-    assert.ok(options.timeoutMs > budgets.getProxyTotalTimeoutMs('GET', path));
-    assert.equal(options.signal, controller.signal);
-  };
-  await api.getBasketScoreHistory({market:'india', symbols:['HAL'], days:5, basis:'workflow_final'}, controller.signal);
+  const listing = { symbol: 'HAL', exchange: 'BSE', as_of: '2026-12-09T15:11:09Z' };
+  const reads = [
+    { endpoint: 'score-history', scope: 'basket-score-history', method: 'getBasketScoreHistory',
+      query: { market: 'india', symbols: ['HAL'], days: 5, basis: 'workflow_final' } },
+    { endpoint: 'workflow-score-chart', scope: 'workflow-score-chart', method: 'getWorkflowScoreChart',
+      query: { ...listing, period: '3m', peers: 'NSE:HAL' } },
+    { endpoint: 'older-workflow-scores', scope: 'older-workflow-scores', method: 'getOlderWorkflowScores',
+      query: { ...listing, before: '2026-12-04T15:11:09Z' } },
+  ];
+  for (const { endpoint, scope, method, query } of reads) {
+    const path = `runs/final-actionables/${endpoint}`;
+    for (const verb of ['GET', 'HEAD']) {
+      assert.equal(budgets.getProxyAttemptTimeoutMs(verb, path), 16_000);
+      assert.equal(budgets.getProxyTotalTimeoutMs(verb, path), 18_000);
+      assert.equal(budgets.getResearchHistoryReadScope(verb, path), `runs/${scope}`);
+    }
+    assert.equal(budgets.getResearchHistoryReadScope('POST', path), undefined);
+    assert.equal(budgets.getProxyTotalTimeoutMs('GET', `${path}/other`), 4_000);
+    api.get = async (url, options) => {
+      const request = new URL(url, 'http://history.test');
+      assert.equal(request.pathname, `/backend-api/${path}`);
+      for (const [key, value] of Object.entries(query)) assert.equal(request.searchParams.get(key), String(value));
+      assert.equal(options.timeoutMs, 20_000);
+      assert.equal(options.signal, controller.signal);
+    };
+    await api[method](query, controller.signal);
+  }
 
+  const path = 'runs/final-actionables/workflow-score-chart';
   let now = 0; let id = 0; const timers = new Map();
   const clock = { now: () => now, setTimeout: (callback, delay) => { timers.set(++id, { callback, due: now + delay }); return id; }, clearTimeout: key => timers.delete(key) };
   const advance = async ms => { now += ms; for (const [key, value] of [...timers]) if (value.due <= now) { timers.delete(key); value.callback(); } for (let i = 0; i < 10; i++) await Promise.resolve(); };

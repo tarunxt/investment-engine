@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CredxPopup } from "./BasketMetricPopup";
 import styles from "./BasketMetricPopup.module.css";
 import { SortableDataTable } from "./shared/SortableDataTable";
 import { apiService } from "@/services/api";
-import { URLs } from "@/lib/urls";
-import type { BasketScoreHistory, WorkflowFinalObservation as Score, workflowFinalMean } from "@/lib/basketDisplayCalculations";
+import type { BasketScoreHistory, WorkflowFinalObservation as Score, WorkflowScoreChartData, workflowFinalMean } from "@/lib/basketDisplayCalculations";
 
 const day = 86_400_000;
 const dayIST = (time: number) => Math.floor((time + 19_800_000) / day);
@@ -28,23 +27,24 @@ function ScoreTable({rows, onSelect}: {rows: TableRow[]; onSelect: (score: Score
     </tr>)}</tbody></SortableDataTable>;
 }
 
-type Point = Score & {score:number};
-type Purchase = {date:string; listing:string; quantity:number; captured_at?:string; price?:number|null; amount?:number|null};
-type ChartData = {start: string; end: string; scores: Point[]; purchases: Purchase[]};
+type Point = WorkflowScoreChartData["scores"][number];
+type Purchase = WorkflowScoreChartData["purchases"][number];
 
 function ChartRange({asOf,symbol,exchange,peers}: {asOf:string;symbol:string;exchange:string;peers:string}) {
   const [period,setPeriod] = useState("3m");
   const [retry,setRetry] = useState(0);
-  const [result,setResult] = useState<{query:string;data?:ChartData;error?:string}>();
-  const query = new URLSearchParams({symbol,exchange,period,as_of:asOf,peers}).toString();
-  useEffect(()=>{
-    let active = true;
-    apiService.get<ChartData>(URLs.runs.list()+"/final-actionables/workflow-score-chart?"+query).then(data=>{
-      if (active) setResult({query,data});
-    }).catch((e:unknown)=>{if(active) setResult({query,error:e instanceof Error?e.message:"Could not load chart."});});
-    return ()=>{active=false;};
-  },[query,retry]);
-  const current = result?.query===query ? result : undefined;
+  const request = useMemo(() => ({ symbol, exchange, period, as_of: asOf, peers }), [symbol, exchange, period, asOf, peers]);
+  const [result,setResult] = useState<{request: typeof request; data?: WorkflowScoreChartData; error?: string}>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiService.getWorkflowScoreChart(request, controller.signal).then(data => {
+      if (!controller.signal.aborted) setResult({ request, data });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setResult({ request, error: error instanceof Error ? error.message : "Could not load chart." });
+    });
+    return () => controller.abort();
+  }, [request, retry]);
+  const current = result?.request === request ? result : undefined;
   return <figure className="my-4"><div className="flex flex-wrap items-center justify-between gap-2">
     <figcaption className="font-semibold">Workflow scores by day (IST)</figcaption>
     <label>Chart range <select className="rounded border p-1" value={period} onChange={e=>setPeriod(e.target.value)}>
@@ -55,7 +55,7 @@ function ChartRange({asOf,symbol,exchange,peers}: {asOf:string;symbol:string;exc
   </figure>;
 }
 
-export function WorkflowScorePlot({data, showPurchases=true}: {data: ChartData; showPurchases?:boolean}) {
+export function WorkflowScorePlot({data, showPurchases=true}: {data: WorkflowScoreChartData; showPurchases?:boolean}) {
   const [hover,setHover] = useState<string|null>(null);
   const [pinned,setPinned] = useState<string|null>(null);
   const rows = data.scores, last=dayIST(Date.parse(data.end)), first=dayIST(Date.parse(data.start));
@@ -133,17 +133,19 @@ export function WorkflowMeanCalculation({history, mean, symbol, exchange, peers=
   const [older,setOlder] = useState<Score[]>();
   const [error,setError] = useState("");
   const [attempt,setAttempt] = useState(0);
-  const end = Date.parse(history.as_of);
-  const start = Date.parse(history.window_start);
-  const query = new URLSearchParams({symbol,exchange,before:history.window_start,as_of:history.as_of}).toString();
-  useEffect(()=>{
+  const { as_of: asOf, window_start: before } = history;
+  const end = Date.parse(asOf);
+  const start = Date.parse(before);
+  useEffect(() => {
     if (!open || older !== undefined) return;
-    let active = true;
-    apiService.get<Score[]>(URLs.runs.list()+"/final-actionables/older-workflow-scores?"+query).then(rows=>{
-      if (active) setOlder(rows);
-    }).catch((e:unknown)=>{if (active) setError(e instanceof Error ? e.message : "Could not load older scores.");});
-    return ()=>{active=false;};
-  },[open,query,older,attempt]);
+    const controller = new AbortController();
+    void apiService.getOlderWorkflowScores({ symbol, exchange, before, as_of: asOf }, controller.signal).then(rows => {
+      if (!controller.signal.aborted) setOlder(rows);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load older scores.");
+    });
+    return () => controller.abort();
+  }, [open, older, symbol, exchange, before, asOf, attempt]);
   const rows = mean.rows.slice().sort(latest);
   const bucketEnd = (iso:string) => start + Math.ceil((Date.parse(iso)-start)/day)*day;
   const groups = new Map<number, TableRow[]>();
