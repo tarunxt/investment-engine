@@ -30,6 +30,7 @@ const mocks = {
     }
     export const apiService = {
       get: url => window.readDashboard(url),
+      post: (url, batch) => window.saveUsPriceBatch(url, batch),
       put: async (url, preference) => {
         window.savedPrefs[preference.field] = preference.value;
         return {saved:true};
@@ -394,6 +395,25 @@ try {
   assert.equal(await usEstimated.getByText(/Estimated holdings value/).count(), 0);
   await estimatedPage.close();
   results.push({state: "us-price-estimate", passed: true});
+
+  const pastePage = await newDashboardPage();
+  await pastePage.goto(`${origin}/?state=us-paste-prices`);
+  const usPaste = pastePage.getByRole("region", {name: "US performance"});
+  await usPaste.getByText(/Saved US prices cover 0 of 2 holdings/).waitFor();
+  await usPaste.getByText("Paste existing US prices", {exact: true}).click();
+  const prices = [
+    {symbol: "ABC", last_price: 110, previous_close: 100, traded_at: "2026-12-02T15:45:00Z"},
+    {symbol: "DEF", last_price: 80, previous_close: 100, traded_at: "2026-12-02T15:46:00Z"},
+  ];
+  await usPaste.getByRole("textbox", {name: "US quotes JSON"}).fill(JSON.stringify(prices));
+  await usPaste.getByRole("button", {name: "Save US prices", exact: true}).click();
+  await usPaste.getByText("Estimated holdings value $185.00").waitFor();
+  await usPaste.getByText(/Imported public quotes as of/).waitFor();
+  assert.deepEqual(await pastePage.evaluate(() => window.usPriceBatch), {snapshot_id: 71, prices});
+  assert.equal(await pastePage.evaluate(() => window.projections.filter(row => row.view === "performance-us").at(-1).savedOnly), true);
+  assert.deepEqual(await pastePage.evaluate(() => window.kiteEvents), []);
+  await pastePage.close();
+  results.push({state: "us-paste-prices", passed: true});
 
   await writeFile(
     path.join(out, "results.json"),

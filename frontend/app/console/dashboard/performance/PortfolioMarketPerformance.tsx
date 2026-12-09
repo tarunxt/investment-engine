@@ -96,7 +96,7 @@ function Movers({ market, state, visible }: { market: Market; state?: MarketStat
   );
 }
 
-function useMarketPerformance(market: Market, enabled: boolean, refresh: number, revision: string | number | null) {
+function useMarketPerformance(market: Market, enabled: boolean, refresh: number, revision: string | number | null, savedPrices = 0) {
   const [state, setState] = useState<MarketState>({});
   const nextBenchmarkRefresh = useRef({ refresh: -1, dueAt: 0 });
   useEffect(() => {
@@ -136,7 +136,7 @@ function useMarketPerformance(market: Market, enabled: boolean, refresh: number,
       controller.abort();
       clearTimeout(timer);
     };
-  }, [enabled, market, refresh, revision]);
+  }, [enabled, market, refresh, revision, savedPrices]);
   return state;
 }
 
@@ -148,9 +148,10 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
   kiteSnapshotAt: string | null;
   indmoneyRevision: number | null;
 }) {
+  const [savedUsPrices, setSavedUsPrices] = useState(0);
   const state = {
     india: useMarketPerformance("india", india, refresh, kiteSnapshotAt),
-    us: useMarketPerformance("us", us, refresh, indmoneyRevision),
+    us: useMarketPerformance("us", us, refresh, indmoneyRevision, savedUsPrices),
   };
   const enabled: Market[] = [];
   if (india) enabled.push("india");
@@ -169,7 +170,10 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
         <h2 className="text-lg font-semibold tracking-tight">Portfolio vs benchmarks</h2>
         <p className="mb-3 text-sm text-slate-600">Daily percentage changes from the previous close. Choose a date to see an earlier session.</p>
         <div className={`grid gap-3 ${enabled.length === 2 ? "md:grid-cols-2" : ""}`}>
-          {enabled.map(market => <BenchmarkComparison key={market} market={market} state={state[market]} visible={visible} />)}
+          {enabled.map(market => (
+            <BenchmarkComparison key={market} market={market} state={state[market]} visible={visible}
+              onPricesSaved={market === "us" ? () => setSavedUsPrices(revision => revision + 1) : undefined} />
+          ))}
         </div>
         <p className="mt-2 text-xs text-slate-600">
           {india && "India uses the price change of saved holdings. "}

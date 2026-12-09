@@ -382,6 +382,7 @@ export const URLs = {
     performance: (market: "india" | "us", savedOnly = false) =>
       `${resolveApiBaseUrl()}/dashboard/performance/${market}${savedOnly ? "?saved_only=true" : ""}`,
     portfolioRevisions: () => `${resolveApiBaseUrl()}/dashboard/portfolio-revisions`,
+    usPortfolioPrices: () => `${resolveApiBaseUrl()}/dashboard/performance/us/prices`,
     fx: () => `${resolveApiBaseUrl()}/dashboard/fx`,
     summary: () => `${resolveApiBaseUrl()}/dashboard/summary`,
   },

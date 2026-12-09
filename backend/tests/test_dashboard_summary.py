@@ -741,9 +741,13 @@ async def test_us_performance_values_fixed_fractional_positions_with_latest_owne
     from fakeredis.aioredis import FakeRedis
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+    from fastapi import HTTPException
+    from app.core.recovery import recovery_http_allowed
     from app.domains.dashboard import benchmarks, distributions, portfolio_performance, us_portfolio_estimate
     from app.domains.dashboard.distribution_cache import save_us_prices
+    from app.domains.dashboard.schemas import DashboardUsPriceBatch
     from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.shared.exceptions import ValidationException
 
     now = datetime(2026, 12, 7, 16, tzinfo=UTC)
     prior_day = date(2026, 12, 4)
@@ -760,9 +764,14 @@ async def test_us_performance_values_fixed_fractional_positions_with_latest_owne
         assert market == "us" and saved_only
         return benchmarks.IndexHistory(returns={"nasdaq": {prior_day: 0.4}}), "ready"
 
+    async def permitted_market(_db, owner, market):
+        assert owner in {42, 43} and market == "us"
+
     monkeypatch.setattr(portfolio_performance, "datetime", Clock)
     monkeypatch.setattr(portfolio_performance, "read_index_history", benchmark_history)
     monkeypatch.setattr(distributions, "read_verified_listings", lambda _: {"listings": []})
+    monkeypatch.setattr(dashboard_router, "datetime", Clock)
+    monkeypatch.setattr(dashboard_router, "require_market_enabled", permitted_market)
     result_model = IndMoneyUsPortfolioSnapshot
     rows = [{"listing": "US:ABC"}, {"listing": "US:DEF"}]
 
@@ -781,7 +790,7 @@ async def test_us_performance_values_fixed_fractional_positions_with_latest_owne
 
             monkeypatch.setattr(us_portfolio_estimate, "redis_client", cache)
             db.add(result_model(
-                user_id=42, captured_at=captured, snapshot_date=prior_day, market_session_date=prior_day,
+                id=71, user_id=42, captured_at=captured, snapshot_date=prior_day, market_session_date=prior_day,
                 holdings_count=2, reported_holdings_count=2, raw_text="fixture",
                 current_value=175, day_return_value=-5,
                 holdings=[{"symbol": "ABC", "quantity": 1.5}, {"symbol": "DEF", "quantity": 0.25}],
@@ -802,17 +811,41 @@ async def test_us_performance_values_fixed_fractional_positions_with_latest_owne
             assert valuation.us_estimate.market_value == 185
             assert valuation.portfolio_pct is None
 
-            await save_us_prices(redis, 42, rows, {
-                "US:DEF": mark("NYSE:DEF", 80, trade_at + timedelta(seconds=1)),
-            })
+            prices = DashboardUsPriceBatch(
+                snapshot_id=71,
+                prices=[dict(symbol="DEF", traded_at=trade_at + timedelta(seconds=1),
+                             last_price=80, previous_close=100)],
+            )
+            with pytest.raises(HTTPException) as wrong_owner:
+                await dashboard_router.save_portfolio_prices(prices, Response(), db, SimpleNamespace(id=43))
+            assert wrong_owner.value.status_code == 409
+            with pytest.raises(ValidationException, match="latest regular US session"):
+                too_early = prices.model_copy(update={"prices": [
+                    prices.prices[0].model_copy(update={"traded_at": captured})
+                ]})
+                await dashboard_router.save_portfolio_prices(too_early, Response(), db, SimpleNamespace(id=42))
+            assert await dashboard_router.save_portfolio_prices(
+                prices, Response(), db, SimpleNamespace(id=42),
+            ) == {"saved": 1}
+            assert recovery_http_allowed("POST", "/dashboard/performance/us/prices")
             estimate = await portfolio_performance.load_performance(db, 42, "us", saved_only=True)
             today, friday = estimate.sessions[:2]
             assert today.us_estimate.market_value == 185
+            assert today.us_estimate.snapshot_id == 71
+            assert today.us_estimate.price_sources == ["imported", "yahoo_finance"]
             assert today.us_estimate.quantities_captured_at == captured
             assert today.us_estimate.first_price_at == trade_at
             assert today.portfolio_day_pnl == 10
             assert today.portfolio_pct == pytest.approx(100 * 10 / 175)
             assert today.portfolio_captured_at is None
             assert friday.us_estimate is None and friday.portfolio_day_pnl == -5
+
+            # The next ordinary quote capture supersedes the supplied quote.
+            await save_us_prices(redis, 42, rows, {
+                "US:DEF": mark("NYSE:DEF", 84, trade_at + timedelta(seconds=2)),
+            })
+            automatic = (await portfolio_performance.load_performance(db, 42, "us", saved_only=True)).sessions[0]
+            assert automatic.us_estimate.market_value == 186
+            assert automatic.us_estimate.price_sources == ["yahoo_finance"]
     finally:
         await engine.dispose()

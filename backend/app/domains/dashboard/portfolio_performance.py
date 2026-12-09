@@ -188,7 +188,7 @@ async def load_saved_data(db, owner: int, market: Market, now: datetime):
     newest_first = (model.captured_at.desc(), model.id.desc())
     columns = (model.captured_at, model.holdings, model.holdings_count)
     if not india:
-        columns += (model.parse_status, model.reported_holdings_count, model.raw_text)
+        columns += (model.parse_status, model.reported_holdings_count, model.raw_text, model.id)
     snapshot = (await db.execute(
         select(*columns).where(owned, before_now).order_by(*newest_first).limit(1)
     )).first()

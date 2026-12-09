@@ -190,6 +190,9 @@ def recovery_http_allowed(method, path):
     if method == "POST" and path == "/dashboard/market-reviews/publish":
         # Digest-authorized editorial archive. No execution, portfolio or broker side effects.
         return True
+    if method == "POST" and path == "/dashboard/performance/us/prices":
+        # Authenticated owner's display cache only.
+        return True
     if method == "POST" and re.fullmatch(
         r"/runs/scorecards/india/bottom-fishing/gpt-output/publish/(scheduled|manual)/[0-9]{12}", path
     ):
