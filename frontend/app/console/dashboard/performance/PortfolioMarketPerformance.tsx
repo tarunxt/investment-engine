@@ -180,7 +180,7 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
       </div>
       <div>
         <h2 className="text-lg font-semibold tracking-tight">Portfolio vs benchmarks</h2>
-        <p className="mb-3 text-sm text-slate-600">Choose a trading day or a period. Periods also set the range on the chart below.</p>
+        <p className="mb-3 text-sm text-slate-600">Choose a trading day or a period in either dropdown.</p>
         <div className={`grid gap-3 ${enabled.length === 2 ? "md:grid-cols-2" : ""}`}>
           {enabled.map(market => (
             <BenchmarkComparison key={market} market={market} state={state[market]} visible={visible}
@@ -197,6 +197,8 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
       </div>
       <div className={`grid gap-3 ${enabled.length === 2 ? "xl:grid-cols-2" : ""}`}>
         {enabled.map(market => <CumulativePnl key={market} market={market} state={history[market]} period={periods[market]}
+          sessions={state[market].data?.sessions ?? []} selectedRange={selection[market]}
+          onSelectRange={value => setSelection(previous => ({ ...previous, [market]: value }))}
           indices={indices[market]} onIndices={value => setIndices(previous => ({ ...previous, [market]: value }))} visible={visible} />)}
       </div>
     </section>
