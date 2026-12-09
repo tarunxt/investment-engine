@@ -349,7 +349,7 @@ try {
   await page.keyboard.press("Escape");
   assert.equal(await template.count(), 0);
   await page.getByRole("button", { name:"Add strategy", exact:true }).click();
-  await template.getByRole("heading", { name:"Sync IndMoney Portfolio", exact:true }).waitFor();
+  await template.getByRole("button", { name:"Sync IndMoney Portfolio actions", exact:true }).waitFor();
   await template.getByRole("button", { name:"Add Screeners" }).click();
   const usChoices = page.getByRole("dialog", { name:"Add Screeners" });
   await usChoices.getByRole("checkbox", { name:"Swing Scan", exact:true }).check();
