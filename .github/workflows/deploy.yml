@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-deploy
+  group: ${{ inputs.scope == 'verify' && 'production-deploy-verification' || 'production-deploy' }}
   cancel-in-progress: false
 
 env:
