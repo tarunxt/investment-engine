@@ -14,7 +14,9 @@ export function IndiaWeightCalculation({ allocation, venue, listing, members, pa
   if (venue.issuerScore == null) return null;
   const rank = allocation.ranks.get(venue.issuer);
   const cutoff = allocation.cutoff;
-  const selected = rank != null && rank <= parameters.maximumStocks;
+  const selected = allocation.strategies
+    ? allocation.strategies.selected.has(venue.issuer)
+    : rank != null && rank <= parameters.maximumStocks;
   const investable = 1 - parameters.cash / 100;
   const raw = selected && allocation.denominator > 0 ? venue.issuerScore * investable / allocation.denominator : null;
   return <section aria-label="Target weight calculation">
@@ -33,7 +35,8 @@ export function IndiaWeightCalculation({ allocation, venue, listing, members, pa
       <tr><td>Last selected{cutoff && " · " + cutoff.key}</td><td>{cutoff ? "#" + allocation.ranks.get(cutoff.key) : "—"}</td><td>{cutoff?.score == null ? "—" : numeric(cutoff.score)}</td></tr>
     </tbody></SortableDataTable>
     <p>Up to {parameters.maximumStocks} issuers qualify. {allocation.ranks.size} have positive scores. Equal scores are ordered by ISIN.</p>
-    {raw == null ? <p>{rank ? "Rank #" + rank + " falls outside the top " + parameters.maximumStocks : "Only a positive issuer score qualifies"}.
+    {allocation.strategies && <p>In rank order, each stock fills the open slot matching its highest-scoring setup.</p>}
+    {raw == null ? <p>{allocation.strategies ? venue.reason : rank ? "Rank #" + rank + " falls outside the top " + parameters.maximumStocks : "Only a positive issuer score qualifies"}.
       Target weight = <strong>0%</strong>.</p> : <>
       <p>Investable portfolio = 100% − {numeric(parameters.cash)}% cash = {percent(investable)}.</p>
       <p>Proportional weight = {numeric(venue.issuerScore)} ÷ {numeric(allocation.denominator)} (sum of selected scores) × {percent(investable)} = {percent(raw)}.</p>
