@@ -34,6 +34,7 @@ export type ScreenerInScan = typeof csvScreenerId | PlaybookScan;
 export function isPlaybookScan(id: string): id is PlaybookScan {
   return Object.hasOwn(playbookScans, id);
 }
+export const isUsOgScreener = (id: string) => id === "swing" || id === csvScreenerId || isPlaybookScan(id);
 export const upstoxScreenerId = "bottom-upstox";
 export const upstoxScreenerName = "Bottom Fishing (Upstox)";
 export const upstoxScreenerRoute = "/console/zerodha/bottom-fishing/upstox";
@@ -54,6 +55,11 @@ export const screenerApi = (market: "india" | "us" = "india") =>
 export function screenerHref(strategy: Strategy, screen = "", market: "india" | "us" = "india") {
   return (market === "us" ? usScreenerPath : screenerPath) + (screen ? "/" + encodeURIComponent(screen) : "")
     + (market === "us" && strategy === "og" ? "" : "?strategy=" + strategy);
+}
+export function usRuleCaptureHref(scan: ScreenerInScan, record?: number) {
+  const params = new URLSearchParams({ capture: "1" });
+  if (record != null) params.set("record", String(record));
+  return screenerHref("og", scan, "us") + "?" + params;
 }
 export function nativeScreen(id: string, market: "india" | "us" = "india") {
   if (id === "swing") return market === "us" ? URLs.routes.console.indmoneyUsSwingTrade() : URLs.routes.console.zerodhaSwingTrade();
@@ -79,4 +85,5 @@ export type WorkflowScreens = Record<string, ClosingStatus & {
   parameters?: number; portfolio_upload_id?: number; duration_seconds?: number; unmatched?: number;
   started_at?: string; finished_at?: string; waiting_for_fresh_scan?: boolean;
   capture_received_at?: string; captures_received?: number; captures_total?: number;
+  native_capture?: boolean;
 }>;

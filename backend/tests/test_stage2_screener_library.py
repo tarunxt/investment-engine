@@ -495,7 +495,7 @@ async def test_remove_screener_preserves_other_strategies_catalogue_and_us_stand
         assert "bottom" in restored["assigned"]["og"]
         us = await library.remove_us(library.RemoveScreener(strategy="bfs", version=0, id="bottom-bulk"), db, OWNER)
         assert us["hidden_tiles"] == {"bfs": ["bottom-bulk"]}
-        assert "bottom" in us["assigned"]["og"]
+        assert us["assigned"]["og"] == list(library.US_OG_SCREENERS)
         restored_us = await library.add_us(library.AddUsScreener(strategy="bfs", version=us["version"], existing="bottom-bulk"), db, OWNER)
         assert restored_us["hidden_tiles"]["bfs"] == []
         assert "bottom-bulk" not in restored_us["assigned"]["bfs"]
@@ -907,7 +907,9 @@ async def test_next_run_selections_are_private_and_independent_by_market(audit_d
         await router.update_workflow_selection("indmoney_us", command(tiles=["rebalance"], selected=False), db, OWNER)
     async with audit_db.sessions() as db:
         assert await router.read_workflow_selection("india", db, OWNER) == {"excluded": ["card/csv-scorecard", "swing"]}
-        assert await router.read_workflow_selection("indmoney_us", db, OWNER) == {"excluded": ["rebalance"]}
+        assert await router.read_workflow_selection("indmoney_us", db, OWNER) == {
+            "excluded": ["rebalance"], "wait_for_parameters": True,
+        }
         assert await router.read_workflow_selection("india", db, OTHER) == {"excluded": []}
 
 

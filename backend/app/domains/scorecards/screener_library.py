@@ -16,12 +16,14 @@ from . import screener_queries
 router = APIRouter(prefix="/runs/scorecards/india/screeners", tags=["equity-screeners"])
 us_router = APIRouter(prefix="/runs/scorecards/indmoney_us/screeners", tags=["equity-screeners"])
 screener_queries.register(router)
+screener_queries.register(us_router, "us")
 ACTION = "india.screener_library.v1"
 US_ACTION = "indmoney_us.screener_library.v1"
 BULK_SCREENER = "bottom-bulk"
 BULK_NAME = "Bottom Fishing Screener 2"
 UPSTOX_SCREENER = "bottom-upstox"
 CSV_CARD = dict(id=CSV_SCREENER, name=CSV_NAME)
+US_OG_SCREENERS = ("swing", *screener_queries.NAMES)
 BUILTINS = [
     dict(id="swing", name="Swing Scan", summary="Find Indian swing-trade contenders using the configured research models and prompts."),
     dict(id="bottom", name="Bottom Fishing Screen", summary="Screen NSE and BSE equities with your saved query and inspect the bottom-fishing discovery filters."),
@@ -70,7 +72,7 @@ class AddUsScreener(BaseModel):
     model_config = ConfigDict(extra="forbid")
     strategy: Strategy
     version: int = Field(ge=0)
-    existing: Literal["swing", "bottom", "bottom-bulk", "csv"]
+    existing: Literal["swing", "bottom", "bottom-bulk"] | screener_queries.ScanId
 
     @model_validator(mode="after")
     def available_for_strategy(self):
@@ -110,7 +112,12 @@ def readd_csv(data, strategy, key):
 
 async def read_us_library(db, owner):
     version, data = await store.latest(db, owner, US_ACTION, {"assigned": {"og": ["swing", "bottom"], "bfs": []}})
-    return version, csv_defaults(data)
+    csv_defaults(data)
+    if not data.get("og_parity"):
+        data["assigned"]["og"] = list(US_OG_SCREENERS)
+        data["og_parity"] = True
+        data["csv_removed"] = [strategy for strategy in data.get("csv_removed", []) if strategy != "og"]
+    return version, data
 
 
 def present_us(version, data):
@@ -120,9 +127,10 @@ def present_us(version, data):
         dict(id="swing", name="Swing Scan", summary="Find US swing-trade contenders with the configured research models and prompts."),
         dict(id="bottom", name="Bottom Fishing Screener", summary=SUMMARY, methodology=METHOD),
         dict(id=BULK_SCREENER, name=BULK_NAME, summary="Screen eligible US equities using approved bulk closing evidence."),
-        dict(**CSV_CARD, summary="Import US equity tickers and their parameters from Finviz, TradingView or another CSV export."),
+        dict(**CSV_CARD, summary="Scan verified US equities using daily prices and SEC filings. CSV imports are also available."),
+        *(dict(id=key, name=name, summary=summary) for key, (name, summary) in screener_queries.PLAYBOOKS.items()),
     ]
-    return dict(version=version, assigned=data["assigned"], screeners=screeners, fields=[],
+    return dict(version=version, assigned=data["assigned"], screeners=screeners, fields=list(screener_queries.US_FIELDS),
                 **({"hidden_tiles": data["hidden_tiles"]} if "hidden_tiles" in data else {}))
 
 

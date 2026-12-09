@@ -1,5 +1,6 @@
 """Read and publish run-scoped parameter CSVs through the authenticated console."""
 import asyncio
+import json
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Annotated
@@ -10,6 +11,7 @@ from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
 from app.domains.auth.dependencies import get_current_user
+from app.domains.auth.models import ActivityLog
 from app.domains.mails import scorecard_wakeup
 from app.domains.mails.completion_events import add_completion_event
 from app.domains.mails.service import get_mail_preferences_from_session, update_mail_preferences_sync
@@ -127,6 +129,11 @@ async def pending_runs(portfolio: Portfolio, response: Response, db=Depends(get_
     for sequence, revision_id in requests:
         base = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
         if base and not (await latest_for_source(db, base)).manifest["run_parameters"].get("csv"):
+            if portfolio == "indmoney_us" and base.manifest.get("us_og_rule_capture"):
+                from .us_run_parameters import queued
+
+                if await queued(db, user.id, base):
+                    continue
             waiting.append({"sequence": sequence, "base_revision_id": revision_id})
     return waiting
 
@@ -151,7 +158,14 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
         return handoff_status(enriched, request)
     if request is None:
         request = await storage.append(db, parent.id, "parameters_request", str(base.id), {}, revision_id=base.id)
-        if scorecard_wakeup.recipient(user) and await db.run_sync(
+        if portfolio == "indmoney_us" and base.manifest.get("us_og_rule_capture"):
+            from .screener_runs import PENDING
+            from .us_run_parameters import RESOURCE
+
+            db.add(ActivityLog(user_id=user.id, resource_id=parent.id, resource_type=RESOURCE, action=PENDING,
+                details=json.dumps(dict(status="queued", market="us", workflow_id=parent.id,
+                                        us_parameter_revision=base.id))))
+        elif scorecard_wakeup.recipient(user) and await db.run_sync(
             lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
         ):
             add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
@@ -202,28 +216,32 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
+    revision = await save_capture(db, base, filename, raw, as_of, rows, waiting_only=body.waiting_run_only)
+    result = present(base, revision)
+    await db.commit()
+    return result
+
+
+async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=False, source="Run parameters CSV"):
+    """Publish a validated capture while the caller holds the workflow lock."""
     content_hash = sha256(raw).hexdigest()
     latest = await latest_for_source(db, base)
     previous = latest.manifest.get("run_parameters", {}).get("csv")
     if previous:
         if previous["content_sha256"] == content_hash:
-            return present(base, latest)
-        if body.waiting_run_only:
+            return latest
+        if waiting_only:
             raise HTTPException(409, "A parameter CSV was already published for this run.")
         if previous["data_as_of"] >= as_of:
             raise HTTPException(409, "This run already has a CSV with the same or a later capture time.")
 
-    market = base.manifest["market"]
     now = datetime.now(timezone.utc)
     cutoff = max(datetime.fromisoformat(base.manifest["as_of"]), datetime.fromisoformat(as_of)).isoformat()
     manifest = {**base.manifest, "as_of": cutoff, "run_parameters": {
         "sources": parameters.selected_sources(base.manifest), "eligible": len(rows), "rows": rows,
-        "csv": {"filename": filename, "source": "Run parameters CSV", "records": len(rows),
+        "csv": {"filename": filename, "source": source, "records": len(rows),
                 "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash},
     }}
-    revision = await storage.append(db, base.row.workflow_id, "revision", f"parameters-{base.id}-{content_hash}", {
+    return await storage.append(db, base.row.workflow_id, "revision", f"parameters-{base.id}-{content_hash}", {
         "manifest": manifest, "digest": digest(manifest), "parameters_base_revision_id": base.id,
     })
-    result = present(base, revision)
-    await db.commit()
-    return result

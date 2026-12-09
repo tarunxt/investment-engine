@@ -74,8 +74,10 @@ async def cancel_workflow_runs(db, owner, workflow_id, reason, now):
         ActivityLog.action.in_(ACTIVE_ACTIONS),
     ).order_by(ActivityLog.id).with_for_update())
     for row in rows:
+        prior = json.loads(row.details)
         row.action = FINISHED
-        row.details = json.dumps(dict(status="cancelled", error=reason, finished_at=now.isoformat()))
+        row.details = json.dumps(dict(status="cancelled", error=reason, finished_at=now.isoformat(),
+            **({ "us_rule_queries": prior["us_rule_queries"] } if "us_rule_queries" in prior else {})))
 
 
 def screen_diagnostic(data):
@@ -365,6 +367,14 @@ async def execute(sessions, record_id, owner, data):
                 output = await workflow_output(sessions, owner, data["market"], data)
             elif data.get("upstox"):
                 output = await execute_upstox(sessions, owner, data, record_id)
+            elif "us_rule_queries" in data:
+                from .us_rule_screeners import execute as execute_rules
+
+                output = await execute_rules(owner, data["us_rule_queries"])
+            elif "us_parameter_revision" in data:
+                from .us_run_parameters import execute as execute_parameters
+
+                output = await execute_parameters(sessions, owner, data["us_parameter_revision"])
             else:
                 output = await (execute_us(sessions, read_only=optional_bottom) if us else execute_india(sessions, owner, data))
         if bulk and not bulk_candidates_ready(output["status"], output.get("report") or {}):
@@ -387,6 +397,8 @@ async def execute(sessions, record_id, owner, data):
         output["finished_at"] = datetime.now(timezone.utc).isoformat()
         if "csv_import" in data:
             output["csv_import"] = data["csv_import"]
+        if "us_rule_queries" in data:
+            output["us_rule_queries"] = data["us_rule_queries"]
         row = await db.get(ActivityLog, record_id, with_for_update=True)
         running = BULK_RUNNING if bulk else RUNNING
         if row and row.action == running and json.loads(row.details)["token"] == data["token"]:
@@ -398,6 +410,10 @@ async def execute(sessions, record_id, owner, data):
                        status=output["status"], error_type=failure_type, has_diagnostic=bool(output.get("error")),
                        listings=report.get("total"), missing=report.get("unknown"),
                        deferred=report.get("deferred"), market_as_of=output.get("market_as_of"))
+                for scan, receipt in report.get("scans", {}).items():
+                    record(db, row.resource_id, "screener.finished", "screeners", screener_id=scan,
+                           record_id=row.id, status=receipt["status"], listings=receipt["total"],
+                           has_diagnostic=bool(receipt.get("error")), market_as_of=receipt["market_as_of"])
             await db.commit()
 
 

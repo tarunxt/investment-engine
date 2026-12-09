@@ -90,6 +90,7 @@ async def publish_us_with_screeners(db, owner, workflow, body):
     from sqlalchemy import select
     from app.domains.auth.models import ActivityLog
     from .screener_runs import WORKFLOW_ACTIONS, bulk_candidates_ready
+    from .us_rule_screeners import RESOURCE
     from .workflow_screeners import BATCH
 
     records = await db.scalars(select(ActivityLog).where(
@@ -97,16 +98,37 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         ActivityLog.action.in_((BATCH, *WORKFLOW_ACTIONS))).order_by(ActivityLog.id))
     batch = None
     csv_import = None
+    og_capture = False
     results = {}
+    us_capture = None
     for record in records:
         if record.action == BATCH:
             saved = json.loads(record.details)
             batch, csv_import = saved["screen_ids"], saved.get("csv_import")
+            og_capture = saved.get("us_og_rule_capture", False)
         elif record.resource_type in ("bottom", BULK_SCREENER):
             results[record.resource_type] = (record.id, json.loads(record.details))
+        elif record.resource_type == RESOURCE:
+            us_capture = (record.id, json.loads(record.details))
     if batch is None:
         raise HTTPException(409, "IndMoney US Stage 2 screener selection has not been recorded.")
     screeners, refs, states = [], {}, {}
+    if us_capture:
+        record_id, data = us_capture
+        captures = (data.get("report") or {}).get("scans", {})
+        for source in batch:
+            if source not in CSV_SCAN_NAMES or source == CSV_SCREENER and not og_capture:
+                continue
+            captured = captures.get(source)
+            if not captured or captured["status"] not in ("completed", "partial"):
+                raise HTTPException(409, (captured or {}).get("error") or data.get("error")
+                                    or f"Stage 2 is waiting for {CSV_SCAN_NAMES[source]}.")
+            ref = f"{source}:{record_id}"
+            screeners.append((ref, captured["rows"]))
+            refs[ref] = {"jobs": [], "source": captured["csv"]["source"], "csv": captured["csv"],
+                         "query": captured["query"], "coverage": captured["missing_counts"],
+                         "universe_size": captured["universe_size"], "total": captured["total"]}
+            states[source] = {"id": record_id, "status": captured["status"], "error": captured["error"]}
     for source in ("bottom", BULK_SCREENER):
         if source not in batch:
             continue
@@ -138,10 +160,16 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         states[CSV_SCREENER] = {"id": csv_import["id"],
                                 "status": "partial" if csv_import["unmatched"] else "completed", "error": None}
     manifest = await publish_manifest(db, owner, workflow, body, us_screeners=screeners)
+    if og_capture and body.workflow_swing_id is not None:
+        swing_jobs = sorted({item["job_id"] for item in manifest["evidence"]
+                             if item["run_id"] == body.workflow_swing_id})
+        refs[f"swing:{body.workflow_swing_id}"] = {"jobs": swing_jobs}
     if csv_import:
         manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))
     manifest.update(workflow_screen_batch=True, workflow_swing_id=body.workflow_swing_id,
                     workflow_screener_runs=states, screener_runs=refs)
+    if og_capture and (body.strategy or "og") == "og":
+        manifest["us_og_rule_capture"] = True
     if csv_scorecard.CARD in (await board.read_board(db, owner, "indmoney_us"))["enabled"]:
         await portfolio_csv_holdings.attach(db, owner, manifest)
     return manifest
@@ -208,7 +236,8 @@ def project_theme(manifest, card, screener):
     # Use the workflow's exact captures rather than preferences or the latest scans.
     sources = {"swing": "Swing Scan", screener: CSV_SCAN_NAMES[screener]}
     current = manifest.get("workflow_screener_runs")
-    active = {**current, "swing": manifest.get("workflow_swing_id")} if current is not None else None
+    active = ({**{source: value.get("id") if isinstance(value, dict) else value for source, value in current.items()},
+               "swing": manifest.get("workflow_swing_id")} if current is not None else None)
     refs = {}
     plan = {}
     for ref, receipt in manifest.get("screener_runs", {}).items():

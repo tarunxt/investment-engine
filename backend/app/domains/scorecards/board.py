@@ -12,7 +12,7 @@ from app.domains.auth.models import ActivityLog, User
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from app.domains.runs.schemas import RunModelTarget
 from . import csv_scorecard, storage
-from .csv_scorecard_themes import CsvCardId, THEMES
+from .csv_scorecard_themes import CsvCardId, THEMES, US_OG_CARDS
 from .investor_profiles import (
     CARDS as PROFILE_CARDS, CUSTOM_PREFIX, PRESETS, check_profile, presets_for, profile_weights, remaining_weights,
 )
@@ -90,12 +90,20 @@ class BoardChange(BaseModel):
         return self
 
 
-async def read_board(db, owner, portfolio="india"):
-    entry = (await db.execute(select(ActivityLog.id, ActivityLog.details).where(
+async def read_board(db, owner, portfolio="india", *, legacy_us=False):
+    query = select(ActivityLog.id, ActivityLog.details).where(
         ActivityLog.user_id == owner, ActivityLog.action == ACTION,
-        ActivityLog.resource_type == portfolio).order_by(ActivityLog.id.desc()).limit(1))).first()
+        ActivityLog.resource_type == portfolio)
+    if legacy_us:
+        query = query.where(~ActivityLog.details.contains('"og_parity": true'))
+    order = (ActivityLog.id.desc(),)
+    if portfolio == "indmoney_us" and not legacy_us:
+        order = (case((ActivityLog.details.contains('"og_parity": true'), 1), else_=0).desc(), *order)
+    entry = (await db.execute(query.order_by(*order).limit(1))).first()
     if entry:
         saved = {"version": entry.id, **json.loads(entry.details)}
+        if portfolio == "indmoney_us" and not legacy_us and not saved.get("og_parity"):
+            return us_og_board(saved)
         if portfolio == "indmoney_us" and "bottom" not in saved["enabled"]:
             saved["removed"] = sorted(set(saved.get("removed", ())) | {"bottom"})
         profile = saved.get("investor_profile")
@@ -108,7 +116,7 @@ async def read_board(db, owner, portfolio="india"):
         "investor_profile": DEFAULT_PROFILE, "weights": dict(PRESETS[DEFAULT_PROFILE]),
     }
     if portfolio == "indmoney_us":
-        return defaults
+        return defaults if legacy_us else us_og_board(defaults)
     # Retain weights from older completed boards without a separate settings row.
     # A first-run scorecard attempt must leave its initial board settings intact.
     stage = storage.Stage
@@ -118,6 +126,13 @@ async def read_board(db, owner, portfolio="india"):
     if last and last[0] and "bottom" not in last[0]:
         return {"version": 0, "enabled": list(CARDS), "weights": last[0], "custom": []}
     return defaults
+
+
+def us_og_board(saved):
+    enabled = list(US_OG_CARDS)
+    # Older editions remain accessible by their saved attempts and revisions.
+    return {**saved, "og_parity": True, "enabled": enabled, "removed": list(CARDS),
+            "weights": dict.fromkeys(enabled, 25.0), "manual_weights": True, "investor_profile": None}
 
 
 class ProfilePackage(BaseModel):
@@ -183,9 +198,9 @@ def edit_packages(packages, edit, profile, weights, profile_cards):
     return packages
 
 
-async def save_board(db, owner, change, *, commit=True, package_edit=None, portfolio="india"):
+async def save_board(db, owner, change, *, commit=True, package_edit=None, portfolio="india", legacy_us=False):
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
-    board = await read_board(db, owner, portfolio)
+    board = await read_board(db, owner, portfolio, legacy_us=legacy_us)
     if change.version != board["version"]:
         raise HTTPException(409, "Your board changed. Reload its weights and try again.")
     enabled = list(board["enabled"])
@@ -210,7 +225,7 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
             change.weights = remaining_weights({k: board["weights"].get(k, 0) for k in enabled}, ())
 
     if change.add:
-        if portfolio == "indmoney_us" and change.add not in (*PROFILE_CARDS, csv_scorecard.CARD):
+        if portfolio == "indmoney_us" and change.add not in (*PROFILE_CARDS, *US_OG_CARDS):
             raise HTTPException(422, "This scorecard does not have a US evidence source.")
         removed.discard(change.add)
         if change.add in enabled:
@@ -245,6 +260,8 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
     if set(change.weights) != set(enabled):
         raise HTTPException(422, "Include every enabled scorecard and the new scorecard.")
     data = {"enabled": enabled, "weights": {k: float(change.weights[k]) for k in enabled}, "custom": custom}
+    if portfolio == "indmoney_us" and not legacy_us:
+        data["og_parity"] = True
     if removed:
         data["removed"] = sorted(removed)
     if not change.investor_profile:
@@ -264,8 +281,6 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
 
 def methodology(card, portfolio="india"):
     if theme := THEMES.get(card):
-        if portfolio != "india":
-            raise HTTPException(404, "This scorecard is available on the India board.")
         from .screener_queries import NAMES
 
         factors = csv_scorecard.factors_for(card)
@@ -438,4 +453,4 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
     return {**board, **capabilities, "saved_profiles": packages, "investor_presets": presets, "latest": latest,
             "catalog": [{"id": key, "name": name,
                          "summary": us_bottom_summary if portfolio == "indmoney_us" and key == "bottom" else intro}
-                        for key, (name, intro) in INTRO.items() if portfolio == "india" or key not in THEMES]}
+                        for key, (name, intro) in INTRO.items()]}

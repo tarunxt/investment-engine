@@ -160,7 +160,12 @@ function UsPortfolioPage() {
   };
 
   return (
-    <BrokerPortfolioTabs market="indmoneyUs">
+    <BrokerPortfolioTabs market="indmoneyUs" strategySync={{
+      latest: overview?.latest ?? null,
+      running: loading || saving,
+      error: loadError ?? saveError,
+      action: { label: "Sync IndMoney Portfolio", href: "#broker-portfolio" },
+    }}>
       <IndMoneyUsSnapshotWorkspace
         overview={overview}
         selectedSnapshot={selectedSnapshot}

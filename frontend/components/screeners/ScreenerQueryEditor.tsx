@@ -8,10 +8,10 @@ import type { CsvClient } from "./csvScreener";
 
 type Query = { query: string; version: number; name: string };
 
-export function ScreenerQueryEditor({ scan, client, open, onOpenChange }: {
-  scan: ScreenerInScan; client: CsvClient; open: boolean; onOpenChange: (open: boolean) => void;
+export function ScreenerQueryEditor({ scan, market = "india", client, open, onOpenChange }: {
+  scan: ScreenerInScan; market?: "india" | "us"; client: CsvClient; open: boolean; onOpenChange: (open: boolean) => void;
 }) {
-  const path = screenerApi("india") + "/query/" + scan;
+  const path = screenerApi(market) + "/query/" + scan;
   const [saved, setSaved] = useState<Query>();
   const [draft, setDraft] = useState("");
   const [issue, setIssue] = useState("");
@@ -52,8 +52,10 @@ export function ScreenerQueryEditor({ scan, client, open, onOpenChange }: {
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-[55] bg-slate-950/40"/>
       <Dialog.Content className="fixed left-1/2 top-1/2 z-[60] max-h-[90vh] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 space-y-3 overflow-y-auto rounded-xl bg-white p-5 text-slate-900 shadow-xl">
-        <Dialog.Title className="text-lg font-semibold">{saved ? saved.name + " query" : "Screener.in query"}</Dialog.Title>
-        <Dialog.Description className="text-sm text-slate-600">The scheduler uses the saved query for new runs.</Dialog.Description>
+        <Dialog.Title className="text-lg font-semibold">{saved ? saved.name + " query" : market === "us" ? "US screener query" : "Screener.in query"}</Dialog.Title>
+        <Dialog.Description className="text-sm text-slate-600">{market === "us"
+          ? "New runs use this query on completed US sessions. Enter monetary amounts in USD millions and percentages as whole numbers."
+          : "The scheduler uses the saved query for new runs."}</Dialog.Description>
         {!saved && !issue && <p role="status" className="text-sm">Loading query…</p>}
         {saved && <form onSubmit={submit} className="space-y-3">
           <label className="block text-sm font-medium">

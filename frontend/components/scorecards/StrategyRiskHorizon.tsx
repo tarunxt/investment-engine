@@ -42,7 +42,7 @@ function Editor({ market, strategy, owner, onClose }: {
   const [editWeights, setEditWeights] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const footprint = market === "india" ? "India" : "US";
-  const usesEqualScorecardShares = market === "india" && strategy === "OG Strategy";
+  const usesEqualScorecardShares = strategy === "OG Strategy";
   const finalScoreNote = "In OG Strategy Final Actionables, every scorecard with an eligible score for a listing has an equal share.";
   if (editWeights && board) return <WeightDialog board={board} onCancel={() => setEditWeights(false)}
     presetNote={usesEqualScorecardShares ? finalScoreNote : undefined}

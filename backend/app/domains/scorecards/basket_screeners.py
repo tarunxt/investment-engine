@@ -46,7 +46,7 @@ async def final_response(db, item, owner, portfolio):
     jobs_run = set(job_ids)
     if portfolio == "indmoney_us":
         return {**result, "snapshot_id": revision[3], "snapshot_at": revision[4],
-                "rows": [{**row, "screeners": row_labels(row, jobs_run, {})} for row in result["rows"]]}
+                "rows": [{**row, "screeners": row_labels(row, jobs_run, CSV_SCAN_NAMES)} for row in result["rows"]]}
     names = dict(CSV_SCAN_NAMES)
     if any(ref.startswith("custom-") for ref in refs or {}):
         _, library = await read_library(db, owner)

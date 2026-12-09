@@ -13,7 +13,7 @@ SCORECARD_MEAN = "scorecard-mean-v1"
 
 
 def uses_scorecard_mean(portfolio, manifest):
-    return portfolio == "india" and manifest.get("strategy") == "og"
+    return manifest.get("strategy") == "og" and (portfolio == "india" or manifest.get("us_og_rule_capture") is True)
 
 
 def policy(weights, factors, actions=None, *, custom_cards=()):

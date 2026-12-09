@@ -10,6 +10,7 @@ from .final import (
 from .investor_profiles import VERSION, remaining_weights
 from .market_policy import ThreatStage4Policy, threat_stage4
 from .screener_library import read_library
+from .screener_queries import NAMES as CSV_SCAN_NAMES
 from .threat_lineage import admitted_rows, decorate, final_source, latest_assessment
 from .universe import utc
 
@@ -196,7 +197,7 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
     revision = storage.Document(latest)
     manifest = revision.manifest
     scorecard_mean = uses_scorecard_mean(portfolio, manifest)
-    current = await board.read_board(db, owner, portfolio)
+    current = await board.read_board(db, owner, portfolio, legacy_us=portfolio == "indmoney_us" and not scorecard_mean)
     saved_weights = {card: weight for card, weight in current["weights"].items()
                      if (scorecard_mean or weight > 0) and (selected is None or card in selected)}
     rollout = threat_stage4(portfolio, owner)
@@ -255,7 +256,7 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
         "source_runs": {card: item.row.run_id for card, item in sources.items()}, "policy": config, **threat_sources,
         "selected_cards": list(saved_weights), "assigned_weights": saved_weights,
         **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {}),
-        "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, {})} for row in rows],
+        "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, CSV_SCAN_NAMES)} for row in rows],
     }
 
 

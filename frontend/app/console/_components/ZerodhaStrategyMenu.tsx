@@ -2,15 +2,16 @@
 
 import { Check, ChevronDown, Plus } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { newStrategyName, zerodhaStrategies, type StrategyTemplate } from "./zerodhaStrategyPreferences";
+import { newStrategyName, type StrategyTemplate } from "./zerodhaStrategyPreferences";
 
-export function ZerodhaStrategyMenu({ hidden, templates, setVisible, onAdd }: {
+export function PortfolioStrategyMenu({ builtIns, hidden, templates, setVisible, onAdd }: {
+  builtIns: readonly { id: string; label: string }[];
   hidden: string[];
   templates: StrategyTemplate[];
   setVisible: (id: string, visible: boolean) => void;
   onAdd: () => void;
 }) {
-  const entries = [...zerodhaStrategies, ...templates.map(({ id }) => ({ id, label: newStrategyName }))];
+  const entries = [...builtIns, ...templates.map(({ id }) => ({ id, label: newStrategyName }))];
   const button = "inline-flex h-9 items-center gap-1.5 px-2.5 text-sm font-medium hover:bg-indigo-100 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-indigo-600";
   return <div className="ml-auto flex shrink-0 items-center pl-2">
     <div className="flex rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-900">

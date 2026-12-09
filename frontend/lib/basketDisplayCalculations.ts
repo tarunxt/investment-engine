@@ -128,10 +128,11 @@ export function allocateDisplayScores(stocks: { key: string; score: number | nul
 }
 
 export function allocateUsWorkflowBasket(
-  stocks: {key: string; score: number; currentValue: number}[],
+  stocks: {key: string; score: number; currentValue: number; matches?: StrategyMatches}[],
   parameters: DisplayParameters,
   assets: number | null,
   portfolioValue: number | null,
+  setupAllocation?: StrategyAllocation,
 ) {
   const allocatedHoldings = stocks.reduce((sum, stock) => sum + stock.currentValue, 0);
   if (!parameters.valid || !Number.isSafeInteger(parameters.maximumStocks) || parameters.maximumStocks <= 0
@@ -144,10 +145,15 @@ export function allocateUsWorkflowBasket(
   const carried = Math.max(0, portfolioValue - allocatedHoldings);
   // Cap each target against total assets and size the scored portion from the
   // funds remaining after reserving cash and the value of untouched positions.
-  const allocation = allocateDisplayScores(stocks, parameters, carried / assets);
+  const ranked = rankDisplayScores(stocks, parameters);
+  const strategies = setupAllocation ? allocateStrategySlots(ranked, stocks.map(stock => ({
+    key: stock.key, issuer: stock.key, matches: stock.matches,
+  })), setupAllocation, parameters.maximumStocks) : undefined;
+  const selected = strategies ? ranked.filter(stock => strategies.selected.has(stock.key)) : ranked.slice(0, parameters.maximumStocks);
+  const allocation = { ...weighDisplayScores(selected, parameters, carried / assets), ranked, selected };
   const targetWeight = [...allocation.weights.values()].reduce((sum, weight) => sum + weight, 0);
   const investments = carried + targetWeight * assets;
-  return { allocation, carried, investments, cash: assets - investments };
+  return { allocation, carried, investments, cash: assets - investments, strategies };
 }
 // Excel ROUND(x, 0): halfway values round away from zero. Display allocations are nonnegative.
 export const excelRound = (value: number) => Math.sign(value) * Math.floor(Math.abs(value) + 0.5);

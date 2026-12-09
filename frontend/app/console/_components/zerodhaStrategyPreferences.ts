@@ -8,6 +8,7 @@ export const zerodhaStrategies = [
   { id: "swing", label: "Swing Playbooks Strategy" },
   { id: "bfs", label: portfolioStrategyNames.bfs },
 ];
+export const indmoneyStrategies = zerodhaStrategies.filter(({ id }) => id !== "swing");
 export const newStrategyName = "New Strategy";
 export type TemplateStage = "screeners" | "scorecards";
 export type TemplateChoice = { id: string; name: string };
@@ -51,8 +52,8 @@ function parse(raw: string | null): Preferences {
   } catch { return defaults; }
 }
 
-export function useZerodhaStrategyPreferences(userId?: number) {
-  const key = userId ? `credx:zerodha-strategies:v1:${userId}` : null;
+export function usePortfolioStrategyPreferences(userId: number | undefined, market: "zerodha" | "indmoneyUs") {
+  const key = userId ? `credx:${market === "zerodha" ? "zerodha" : "indmoney-us"}-strategies:v1:${userId}` : null;
   const raw = useSyncExternalStore(subscribe, () => read(key), () => null);
   const preferences = useMemo(() => parse(raw), [raw]);
 

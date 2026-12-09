@@ -30,11 +30,10 @@ class FactorWeights(BaseModel):
 
 
 def preference_key(portfolio, card):
+    suffix = "" if portfolio == "india" else ".us"
     if card in THEMES:
-        if portfolio != "india":
-            raise HTTPException(404, "This scorecard is available on the India board.")
-        return f"{PREFERENCE}.{card}"
-    return PREFERENCE if portfolio == "india" else PREFERENCE + ".us"
+        return f"{PREFERENCE}.{card}{suffix}"
+    return PREFERENCE + suffix
 
 
 async def settings(db, owner, portfolio="india", card=csv_scorecard.CARD):
@@ -78,8 +77,6 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
 
     owner = user.id
     theme = THEMES.get(card)
-    if theme and portfolio != "india":
-        raise HTTPException(404, "This scorecard is available on the India board.")
     parent = await workflow(db, owner, portfolio, body.sequence)
     revision = await storage.lookup(db, owner, portfolio, "revision", revision_id,
                                     sequence=body.sequence, card=card)
@@ -106,7 +103,7 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
         raise HTTPException(422, str(exc)) from exc
     finished = datetime.now(timezone.utc)
     scored = sum(row["score"] is not None for row in rows)
-    status = "completed" if scored and scored == len(rows) else "partial" if scored else "unassessed"
+    status = "unassessed" if not scored else "completed" if all(row["coverage"] == "Complete" for row in rows) else "partial"
     attempt = await storage.append(db, parent.id, "attempt", identity, {"card": card, "settings": {
         "weights": preferences["weights"], "version": preferences["version"], "method": version,
     }}, revision_id=revision_id)
