@@ -53,15 +53,15 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
       try {
         const result = await load();
         if (active && result) {
-          const { failed, quotes, upstoxQuotes, ...data } = result;
+          const { failed, missingUpstox, quotes, upstoxQuotes, ...data } = result;
           const now = Date.now();
           setState(previous => {
-            const retain = (rows: typeof quotes = []) => previous.request === request ? rows.filter(row => {
+            const retain = (missing: Set<string>, rows: typeof quotes = []) => previous.request === request ? rows.filter(row => {
               const age = now - Date.parse(row.as_of);
-              return failed.has(row.instrument) && age >= 0 && age <= 120_000;
+              return missing.has(row.instrument) && age >= 0 && age <= 120_000;
             }) : [];
-            return { request, attempt, ...data, quotes: [...quotes, ...retain(previous.quotes)],
-              upstoxQuotes: [...upstoxQuotes, ...retain(previous.upstoxQuotes)] };
+            return { request, attempt, ...data, quotes: [...quotes, ...retain(failed, previous.quotes)],
+              upstoxQuotes: [...upstoxQuotes, ...retain(missingUpstox, previous.upstoxQuotes)] };
           });
         }
         failures = result?.failed.size ? failures + 1 : 0;
@@ -82,6 +82,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
       const vendorQuotes: UsVendorDisplayQuote[] = [];
       const warnings: string[] = [];
       const failed = new Set<string>();
+      const missingUpstox = new Set<string>();
       if (requested.length > 500) throw new Error("Display quote batch exceeds 500 instruments.");
       for (let offset = 0; offset < requested.length; offset += 50) {
         if (!active || market === "india" && !visible()) return null;
@@ -105,14 +106,23 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
           if (!Array.isArray(data.quotes) || !Array.isArray(data.missing) || data.quotes.some(quote => !batch.includes(quote.instrument))) throw new Error("Quote response does not match this basket.");
           if (data.upstox_quotes !== undefined && (!Array.isArray(data.upstox_quotes) || data.upstox_quotes.some(quote => !batch.includes(quote.instrument) || !quote.source?.startsWith("Upstox ")))) throw new Error("Upstox response does not match this basket.");
           quotes.push(...data.quotes);
-          upstoxQuotes.push(...(data.upstox_quotes ?? []));
+          const batchUpstox = data.upstox_quotes ?? [];
+          upstoxQuotes.push(...batchUpstox);
+          const availableUpstox = new Set(batchUpstox.map(quote => quote.instrument));
+          const unavailable = new Set(data.missing);
+          for (const key of batch) {
+            if (!availableUpstox.has(key) && !unavailable.has(key)) missingUpstox.add(key);
+          }
         } catch (error) {
           if (!active || controller.signal.aborted) return null;
-          batch.forEach(key => failed.add(key));
+          for (const key of batch) {
+            failed.add(key);
+            missingUpstox.add(key);
+          }
           warnings.push(error instanceof Error ? error.message : 'Quote request failed.');
         }
       }
-      return { quotes, upstoxQuotes, vendorQuotes, failed, ...(warnings.length ? { error: [...new Set(warnings)].join("; ") } : {}) };
+      return { quotes, upstoxQuotes, vendorQuotes, failed, missingUpstox, ...(warnings.length ? { error: [...new Set(warnings)].join("; ") } : {}) };
     };
     const visibilityChanged = () => {
       if (timer) clearTimeout(timer);

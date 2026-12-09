@@ -58,7 +58,8 @@ def test_cache_stampede_failure_expiry_and_scope(monkeypatch):
                  'source': 'Upstox retrieved 2026-10-30T08:01:00+00:00; display only'}]
         async def fetch(g):
             calls.append(1)
-            await asyncio.sleep(.02)
+            # A sandboxed leader models an instrument-master cache miss.
+            await asyncio.sleep(0.9 if len(calls) == 1 else 0.02)
             return rows
         clients = [fakeredis.aioredis.FakeRedis(server=server, decode_responses=True) for _ in range(20)]
         try:

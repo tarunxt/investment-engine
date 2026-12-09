@@ -9,7 +9,7 @@ export function basketAffordabilityIssue(orders: { side: string; amount: number 
   return !Number.isFinite(required) || !Number.isFinite(sellAmount) || required > margin + sellAmount
     ? 'Selected buys exceed available margin plus estimated selected sales after the safety buffer. Reduce buy Units or review the sell-first basket.' : null;
 }
-export const UNCERTAIN_BASKET_MESSAGE = 'A previous order attempt may have reached Kite. Submission is blocked until that attempt is reconciled; a timeout does not cancel an order. Check the Kite order book and contact the operator to reconcile this attempt.';
+export const UNCERTAIN_BASKET_MESSAGE = 'A previous order attempt is awaiting Kite verification.';
 export type BasketAttempt = { startedAt: string; state: 'in_flight' | 'uncertain' | 'reconciled'; tag?: string; reconciledAt?: number };
 export function basketAttemptKey(owner: number) { return `credx:zerodha:basket-attempt:v1:${owner}`; }
 
@@ -19,11 +19,33 @@ export function priorKiteOrderDay(startedAt: string, now = Date.now()) {
   return Number.isFinite(start) && Number.isFinite(now) && start < now && kiteOrderDay.format(start) !== kiteOrderDay.format(now);
 }
 
+export function pastKiteBasketSession(startedAt: string, checkedAt: number) {
+  // The protected endpoint submits regular DAY orders. Wait through the next
+  // 06:00 IST session reset before using a fresh portfolio as the new baseline.
+  return priorKiteOrderDay(startedAt, checkedAt - 6 * 60 * 60 * 1000);
+}
+
 export function kiteOrdersAreTerminal(value: unknown) {
   if (!Array.isArray(value)) return false;
-  return value.every(row => typeof row?.order_id === 'string' && row.order_id.trim() &&
-    ['COMPLETE', 'CANCELLED', 'REJECTED'].includes(row.status));
+  const ids = new Set<string>();
+  for (const row of value) {
+    const id = typeof row?.order_id === 'string' ? row.order_id.trim() : '';
+    if (!id || ids.has(id) || !['COMPLETE', 'CANCELLED', 'REJECTED'].includes(row.status)) return false;
+    ids.add(id);
+  }
+  return true;
 }
+
+type DeliveryPosition = { exchange: string; tradingsymbol: string; product?: string | null; quantity?: number | null };
+export function unsettledDeliveryBuy(
+  order: { exchange: string; symbol: string; side: string }, positions: readonly DeliveryPosition[] | undefined,
+) {
+  return order.side === 'BUY' && (positions ?? []).some(position =>
+    position.product === 'CNC' && (position.quantity ?? 0) > 0 &&
+    position.exchange === order.exchange && position.tradingsymbol === order.symbol);
+}
+
+export const UNSETTLED_DELIVERY_BUY = 'Kite has delivery shares for this listing in Positions. A new buy can be sized once they reach Holdings.';
 
 /** These responses precede this endpoint's order execution. Network/5xx/invalid responses are uncertain. */
 export function definitiveBasketRejection(error: unknown): boolean {

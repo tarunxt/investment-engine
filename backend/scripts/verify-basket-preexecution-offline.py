@@ -80,9 +80,10 @@ class PreexecutionProof(unittest.IsolatedAsyncioTestCase):
             SessionLifecycle=lambda store: SimpleNamespace(require_active=active_session),
             select=lambda _: Query(), selectinload=lambda _: None,
             ZerodhaCredentialRepository=Repo, ZerodhaAuditRepository=Audit,
+            service_for_user=lambda _user_id, service: service,
             _svc=SimpleNamespace(direct_market_orders_enabled=True, place_order=forbidden_placement)))
         extract('app/domains/zerodha/schemas.py', {
-            'ZerodhaProtectedMarketOrderRequest', 'ZerodhaSequencedProtectedMarketRequest',
+            'ZerodhaProtectedMarketOrderRequest', 'ZerodhaProtectedMarketRequest', 'ZerodhaSequencedProtectedMarketRequest',
             'ZerodhaProtectedMarketOrderResult', 'ZerodhaSequencedProtectedMarketResponse'}, ns)
         extract('app/domains/auth/dependencies.py', {'get_current_user'}, ns)
         extract('app/domains/zerodha/router.py', {'_client_ip', 'place_protected_market_orders_sequenced'}, ns)

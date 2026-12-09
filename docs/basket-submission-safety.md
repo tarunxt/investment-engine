@@ -20,14 +20,19 @@ for the same user. Another user's record is isolated.
 
 ## Recovery
 
-New attempts are matched to Kite by their tracking tag. Legacy attempts lacked
-this reference. For an earlier Kite order day, the account holder can review
-the exact date in Zerodha and account for any fills from the regular DAY orders.
-Cred-X then verifies the current order book has no nonterminal orders, queues a
-portfolio sync and records the manual review. Drafts based on snapshots captured
-before that check stay blocked. Same-day legacy attempts stay on hold because
-today’s empty order book cannot establish that an uncertain request finished.
-The recorded review applies to the current browser and account.
+Cred-X checks tagged attempts against Kite receipts when the basket is open.
+When the prior attempt's regular DAY orders have passed the next 06:00 IST
+session reset and receipts are unavailable, it checks the current Kite order
+book and requires a fresh holdings, positions and funds snapshot. An empty
+current book is evidence about open orders only. The past fills remain in
+Zerodha Tradebook.
+
+The basket automatically rebuilds against the new snapshot. This also applies
+to any previously reviewed attempt that is still waiting for a newer snapshot.
+An unreadable book, open orders or a stale snapshot keeps the basket on hold
+while Cred-X retries. A buy draft for an equity delivery position already shown
+in Positions stays unavailable until the holdings-based basket can account
+for those shares. Recovery only reads Kite and refreshes the draft.
 
 ## Offline verification
 
