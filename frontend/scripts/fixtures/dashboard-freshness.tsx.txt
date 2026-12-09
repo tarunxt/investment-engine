@@ -117,6 +117,18 @@ window.readDashboard=async url=>{
       },
       benchmark_status: "ready",
       sessions: [
+        ...(scenario === "us-price-estimate" && !domestic ? [{
+          day: "2026-12-02", basis: "intraday", portfolio_pct: 5.714285714,
+          portfolio_day_pnl: 10, portfolio_captured_at: null, benchmarks: {nasdaq: 0.67},
+          us_estimate: {
+            quantities_captured_at: "2026-12-01T21:00:00Z",
+            holdings_count: 2,
+            priced_count: 2,
+            market_value: 185,
+            first_price_at: "2026-12-02T15:45:00Z",
+            last_price_at: "2026-12-02T15:46:00Z",
+          },
+        }] : []),
         ...(scenario === "awaiting-broker" && !domestic ? [{
           day: "2026-12-02", basis: "close", portfolio_pct: null, portfolio_day_pnl: null,
           portfolio_captured_at: null, benchmarks: {nasdaq: 0.67},

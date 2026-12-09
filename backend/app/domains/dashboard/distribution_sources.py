@@ -7,6 +7,7 @@ import os
 from datetime import datetime, time, timedelta, timezone
 
 import httpx
+from redis.exceptions import RedisError
 from sqlalchemy import select
 
 from app.domains.auth.models import User
@@ -14,9 +15,9 @@ from app.domains.indmoney_us import alpaca_quotes
 from app.domains.scorecards.research import INDIA, NEW_YORK
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
-from .distribution_cache import TTL, holding_key, merge_recent, recent_facts, remembered
+from .distribution_cache import TTL, holding_key, merge_recent, recent_facts, remembered, save_us_prices
 from .distribution_india import indian_technicals
-from .distribution_prices import public_prices, setup
+from .distribution_prices import public_chart, setup
 from .distribution_reference import ERRORS, amfi, fmp_valuation, india_issuer, us_classification, us_directory, us_ticker
 from .distribution_us import SecPeers
 from .distributions import MODELS, cache_key, holdings
@@ -141,9 +142,10 @@ async def us_reference(client, cache, rows, facts, today, directory):
         await collect_rows("US peer valuations", rows, classify, facts, timeout=108)
 
 
-async def us_price_history(client, owner, rows, now, directory, facts):
+async def us_price_history(client, cache, owner, rows, now, directory, facts):
     alpaca = asyncio.create_task(source("Alpaca bars", us_technicals(client, owner, rows, now), {}, 35))
     gate = asyncio.Semaphore(5)
+    marks = {}
 
     async def get(row):
         listing = row["listing"]
@@ -153,11 +155,18 @@ async def us_price_history(client, owner, rows, now, directory, facts):
                 return {}
             listing = matches[0]["venue"] + ":" + row["symbol"]
         async with gate:
-            prices = await public_prices(client, listing, now)
+            prices, mark = await public_chart(client, listing, now, include_us_price=True)
+        if mark:
+            marks[row["listing"]] = mark
         return setup(prices, "Yahoo Finance · split-adjusted daily closes")
 
     try:
         await collect_rows("US price history", rows, get, facts, timeout=40)
+        if marks:
+            try:
+                await save_us_prices(cache, owner, rows, marks)
+            except (RedisError, OSError, RuntimeError):
+                log.info("Dashboard could not save the latest US prices")
         for listing, value in (await alpaca).items():
             if value:
                 facts[listing].update(value)
@@ -183,7 +192,7 @@ async def gather(owner, username, market, rows, cache, client):
         directory = await source("Nasdaq listings", us_directory(client, cache, today), {}, 22)
         await asyncio.gather(
             us_reference(client, cache, rows, facts, today, directory),
-            us_price_history(client, owner, rows, now, directory, facts),
+            us_price_history(client, cache, owner, rows, now, directory, facts),
         )
     return facts
 

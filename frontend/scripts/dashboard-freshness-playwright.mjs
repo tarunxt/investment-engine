@@ -376,6 +376,25 @@ try {
   await usChart.getByText("-$42.34 (-0.97%)", { exact: true }).waitFor();
   await latestSession.close();
   results.push({state:"awaiting-broker",passed:true});
+
+  const estimatedPage = await newDashboardPage();
+  await estimatedPage.goto(`${origin}/?state=us-price-estimate`);
+  const usEstimated = estimatedPage.getByRole("region", {name: "US performance"});
+  await usEstimated.getByText("US portfolio estimate", {exact: true}).waitFor();
+  await usEstimated.getByText("$10.00 (+5.71%)", {exact: true}).waitFor();
+  await usEstimated.getByText("Estimated holdings value $185.00").waitFor();
+  await usEstimated.getByText(/INDmoney quantities from/).waitFor();
+  await usEstimated.getByText(/Yahoo Finance prices as of/).waitFor();
+  await estimatedPage.getByRole("button", {name: "Hide investment numbers"}).click();
+  await usEstimated.getByText("Hidden", {exact: true}).waitFor();
+  assert.equal(await usEstimated.getByText("$185.00", {exact: true}).count(), 0);
+  await estimatedPage.getByRole("button", {name: "Show investment numbers"}).click();
+  await usEstimated.getByLabel("US trading session").selectOption("2026-12-01");
+  await usEstimated.getByText("-$42.34 (-0.97%)", {exact: true}).waitFor();
+  assert.equal(await usEstimated.getByText(/Estimated holdings value/).count(), 0);
+  await estimatedPage.close();
+  results.push({state: "us-price-estimate", passed: true});
+
   await writeFile(
     path.join(out, "results.json"),
     JSON.stringify(results, null, 2),

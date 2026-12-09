@@ -1,7 +1,7 @@
 """Carry recent source observations across captures of the same holding."""
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 
 FIELDS = {
     "technical": ("technical", "technical_asof", "technical_source", "close", "sma50", "sma200"),
@@ -13,6 +13,41 @@ TTL = 86400 * (MAX_AGE + 1)
 
 def holding_key(owner, market, row):
     return f"distributions:observations:1:{owner}:{market}:{row['listing']}:{row.get('isin') or ''}"
+
+
+def us_price_key(owner, row, session):
+    return f"{holding_key(owner, 'us', row)}:price:{session}"
+
+
+async def save_us_prices(cache, owner, rows, prices):
+    received_at = datetime.now(UTC).isoformat()
+    async with cache.pipeline(transaction=True) as pipe:
+        for row in rows:
+            mark = prices.get(row["listing"])
+            if not mark:
+                continue
+            key = us_price_key(owner, row, mark["session"])
+            entry = received_at + " " + json.dumps(mark, allow_nan=False)
+            pipe.zadd(key, {entry: datetime.fromisoformat(mark["traded_at"]).timestamp()})
+            # Concurrent collections and retries retain the newest observed trade.
+            pipe.zremrangebyrank(key, 0, -2)
+            pipe.expire(key, TTL)
+        await pipe.execute()
+
+
+async def read_us_prices(cache, owner, rows, session):
+    async with cache.pipeline(transaction=False) as pipe:
+        for row in rows:
+            pipe.zrevrange(us_price_key(owner, row, session), 0, 0)
+        entries = await pipe.execute()
+    result = {}
+    for row, matches in zip(rows, entries, strict=True):
+        if matches:
+            try:
+                result[row["listing"]] = json.loads(matches[0].split(" ", 1)[1])
+            except (IndexError, ValueError, TypeError):
+                continue
+    return result
 
 
 def recent_facts(fields, today):

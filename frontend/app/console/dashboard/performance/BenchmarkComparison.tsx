@@ -12,8 +12,15 @@ export function BenchmarkComparison({ market, state, visible }: {
   const sessions = data?.sessions ?? [];
   const automatic = sessions[0];
   const session = sessions.find(row => row.day === selected) ?? automatic;
+  const estimate = session?.us_estimate;
+  const marketValue = estimate?.market_value;
   const rows = [
-    { label: config.name + " portfolio", color: config.color, value: visible ? session?.portfolio_pct : null, private: true },
+    {
+      label: config.name + (marketValue != null && session?.portfolio_pct != null ? " portfolio estimate" : " portfolio"),
+      color: config.color,
+      value: visible ? session?.portfolio_pct : null,
+      private: true,
+    },
     ...config.benchmarks.map(index => ({ ...benchmarks[index], value: session?.benchmarks[index], private: false })),
   ];
   const extent = Math.ceil(Math.max(1, ...rows.map(row => Math.abs(row.value ?? 0))) * 2) / 2;
@@ -75,7 +82,26 @@ export function BenchmarkComparison({ market, state, visible }: {
             </div>
           </div>
           <div className="mt-3 space-y-1 text-xs text-slate-600" aria-live="polite">
-            {visible && session && (
+            {visible && estimate && marketValue != null && (
+              <>
+                <p>Estimated holdings value <strong className="tabular-nums">{formatDayPnl("us", marketValue)}</strong></p>
+                <p>INDmoney quantities from <time dateTime={estimate.quantities_captured_at}>{formatCapture(estimate.quantities_captured_at)}</time></p>
+                {estimate.first_price_at && (
+                  <p>Yahoo Finance prices as of <time dateTime={estimate.first_price_at}>{formatCapture(estimate.first_price_at)}</time>
+                    {estimate.last_price_at && formatCapture(estimate.last_price_at) !== formatCapture(estimate.first_price_at) && <>
+                      {" to "}<time dateTime={estimate.last_price_at}>{formatCapture(estimate.last_price_at)}</time>
+                    </>}
+                  </p>
+                )}
+                {session?.portfolio_pct == null && <p>Daily return awaits previous closing prices.</p>}
+              </>
+            )}
+            {visible && estimate && session && marketValue == null && (
+              <p>Saved US prices cover {estimate.priced_count} of {estimate.holdings_count} holdings for{" "}
+                <time dateTime={session.day}>{formatSession(session.day)}</time>.
+              </p>
+            )}
+            {visible && session && !estimate && (
               <p>{session.portfolio_captured_at ? <>
                 <time dateTime={session.day}>{formatSession(session.day)}</time> {session.basis === "intraday" ? "intraday" : "session"} · Captured{" "}
                 <time dateTime={session.portfolio_captured_at}>{formatCapture(session.portfolio_captured_at)}</time>

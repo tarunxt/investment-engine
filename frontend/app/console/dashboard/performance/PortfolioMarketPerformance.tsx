@@ -173,7 +173,7 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
         </div>
         <p className="mt-2 text-xs text-slate-600">
           {india && "India uses the price change of saved holdings. "}
-          {us && "US uses the broker’s daily return. "}
+          {us && "US estimates use saved INDmoney quantities and regular-session prices. "}
           Index returns use Yahoo Finance closing prices or the latest completed 15-minute bar near an intraday snapshot.
         </p>
       </div>

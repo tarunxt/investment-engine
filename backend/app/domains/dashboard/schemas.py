@@ -140,6 +140,15 @@ class DashboardMovers(BaseModel):
     partial_holdings: bool
 
 
+class DashboardUsPortfolioEstimate(BaseModel):
+    quantities_captured_at: datetime
+    holdings_count: int = Field(gt=0)
+    priced_count: int = Field(ge=0)
+    market_value: FiniteFloat | None = None
+    first_price_at: datetime | None = None
+    last_price_at: datetime | None = None
+
+
 class DashboardSessionPerformance(BaseModel):
     day: date
     basis: Literal["close", "intraday"] = "close"
@@ -147,6 +156,7 @@ class DashboardSessionPerformance(BaseModel):
     portfolio_day_pnl: FiniteFloat | None = None
     portfolio_captured_at: datetime | None = None
     benchmarks: dict[Benchmark, FiniteFloat] = Field(default_factory=dict)
+    us_estimate: DashboardUsPortfolioEstimate | None = None
 
 
 class DashboardPerformanceResponse(BaseModel):

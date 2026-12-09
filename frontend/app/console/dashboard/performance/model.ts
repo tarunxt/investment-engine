@@ -8,6 +8,15 @@ export type Mover = {
   change_pct: number;
 };
 
+export type UsPortfolioEstimate = {
+  quantities_captured_at: string;
+  holdings_count: number;
+  priced_count: number;
+  market_value: number | null;
+  first_price_at: string | null;
+  last_price_at: string | null;
+};
+
 export type Session = {
   day: string;
   basis: "close" | "intraday";
@@ -15,6 +24,7 @@ export type Session = {
   portfolio_day_pnl?: number | null;
   portfolio_captured_at: string | null;
   benchmarks: Partial<Record<Benchmark, number>>;
+  us_estimate?: UsPortfolioEstimate | null;
 };
 
 export type Performance = {

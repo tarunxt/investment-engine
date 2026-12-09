@@ -1,12 +1,15 @@
-"""Daily closing-price history for the public, exchange-qualified listing."""
-from datetime import datetime, time, timedelta
+"""Saved closes and regular-session trade prices for exchange-qualified listings."""
+from datetime import UTC, datetime, time, timedelta
 from statistics import mean
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.domains.scorecards.us_market_sessions import session_schedule
+
 from .distribution_reference import number
+from .market_sessions import NEW_YORK, session_open
 
 VENUES = {
     "NSE": {"NSI"}, "BSE": {"BSE"},
@@ -67,24 +70,65 @@ def chart_prices(result, ticker, venue, now, completed_day=None):
     return {day.isoformat(): v for day, v in dates.items()}
 
 
-async def public_prices(client, listing, now, completed_day=None):
+def us_price_observation(result, listing, ticker, venue, prices, now):
+    if venue in {"NSE", "BSE"} or chart_timezone(result, ticker, venue) is None:
+        return None
+    meta = result["meta"]
+    last_price = number(meta.get("regularMarketPrice"))
+    stamp = meta.get("regularMarketTime")
+    if last_price is None or type(stamp) is not int:
+        return None
+    try:
+        traded_at = datetime.fromtimestamp(stamp, UTC)
+    except (ValueError, OSError, OverflowError):
+        return None
+    day = traded_at.astimezone(NEW_YORK).date()
+    sessions = session_schedule(day, 14)
+    if len(sessions) < 2 or sessions[-1][0] != day:
+        return None
+    close = sessions[-1][1]
+    if not session_open("us", day, close) <= traded_at <= min(now, close):
+        return None
+    previous = sessions[-2][0].isoformat()
+    return {
+        "listing": listing,
+        "traded_at": traded_at.isoformat(),
+        "session": day.isoformat(),
+        "last_price": last_price,
+        "previous_session": previous,
+        "previous_close": number(prices.get(previous)),
+    }
+
+
+async def public_chart(client, listing, now, completed_day=None, *, include_us_price=False):
     venue, _, symbol = listing.partition(":")
     if venue not in VENUES or not symbol:
-        return {}
+        return {}, None
     suffix = {"NSE": ".NS", "BSE": ".BO"}.get(venue)
     ticker = symbol + suffix if suffix else symbol.replace(".", "-")
     best = {}
+    latest = None
     for host in ("query1", "query2"):
         try:
             reply = await client.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}",
                                      params={"range": "2y", "interval": "1d"}, timeout=5)
             reply.raise_for_status()
-            prices = chart_prices(reply.json()["chart"]["result"][0], ticker, venue, now, completed_day)
+            result = reply.json()["chart"]["result"][0]
+            prices = chart_prices(result, ticker, venue, now, completed_day)
+            if include_us_price:
+                mark = us_price_observation(result, listing, ticker, venue, prices, now)
+                if mark and (latest is None or mark["traded_at"] >= latest["traded_at"]):
+                    latest = mark
             recent = sorted(prices)[-200:]
             if len(recent) == 200 and all(number(prices[d]) is not None for d in recent):
-                return prices
+                return prices, latest
             if len(prices) > len(best):
                 best = prices
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, OSError, OverflowError):
             continue
-    return best
+    return best, latest
+
+
+async def public_prices(client, listing, now, completed_day=None):
+    prices, _ = await public_chart(client, listing, now, completed_day)
+    return prices
