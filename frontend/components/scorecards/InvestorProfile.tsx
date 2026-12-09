@@ -8,10 +8,10 @@ const defaultHorizon = "3–6 months";
 const defaultName = defaultRisk+" / "+defaultHorizon;
 const prefix = "Custom / ";
 export const strategyRiskHorizonLabel = "Strategy Risk & Horizon";
-type Props = {board:Board; finalId:number; saved?:string|null; autoApply?:boolean; showHeading?:boolean;
+type Props = {board:Board; finalId:number; saved?:string|null; autoApply?:boolean; showHeading?:boolean; weightHeading?:string;
   onPending?:(pending:boolean)=>void; onApply:(weights:Record<string,number>,version:number,profile:string,edit?:PackageEdit)=>Promise<unknown>};
 
-export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply=true,showHeading=true}:Props) {
+export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply=true,showHeading=true,weightHeading="Weight"}:Props) {
   const presets=board.investor_presets ?? {};
   const packages=board.saved_profiles ?? {};
   const profiles={...presets,...packages};
@@ -75,7 +75,7 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply
           <button type="button" disabled={busy} onClick={cancel}>Cancel</button></div>}
       </section>
     </div><div className="mt-2 border-slate-200 md:border-l md:pl-4">
-      <table className="w-full text-sm"><thead><tr><th className="text-left">Scorecard</th><th className="text-right">Weight</th></tr></thead>
+      <table className="w-full text-sm"><thead><tr><th className="text-left">Scorecard</th><th className="text-right">{weightHeading}</th></tr></thead>
       <tbody>{cards.map(id=><tr key={id}><td>{cardLabel(board,id)}</td><td className="text-right">{editor ? <input aria-label={cardLabel(board,id)+" weight (%)"} type="number" min="0" max="100" step="0.01" disabled={busy} value={editor.values[id]} onChange={e=>setEditor({...editor,values:{...editor.values,[id]:e.target.value}})} className="w-20 rounded border px-2 text-right"/> : (weights[id] ?? 0)+"%"}</td></tr>)}</tbody></table>
       <p className="text-right text-sm font-semibold">Total {editor?(Number.isFinite(total)?total:0):100}%</p></div></div>
     {editor && <div className="mt-3 flex flex-wrap items-center gap-2">

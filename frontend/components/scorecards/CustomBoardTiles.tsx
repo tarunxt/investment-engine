@@ -74,7 +74,8 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
     const tile = <article key={d.id} className={`mb-3 space-y-2 rounded-lg p-3 text-sm ${stageTileBorder(info,"border border-slate-200")} ${getStageLedgerTone(info)}`}>
       <WorkflowTileHeader tileId={"card/"+d.id} title={d.name} status={icon} disclosure={disclosure} remove={remove} navigation={{
         kind: ruleBased ? "rule-scorecard" : "ai-scorecard",
-        href: bottom && last ? scoreAttemptPath(market,last.id) : last ? scorecardDetailHref(stageHref,"output",last.id) : stageHref,
+        href: bottom && last ? scoreAttemptPath(market, last.id)
+          : scorecardDetailHref(stageHref, "output", last?.id, last ? undefined : sequence ?? undefined),
       }}/>
       {ruleBased ? <RuleTileMetrics kind="scorecard" at={last?.finished_at ?? last?.started_at} llms={last ? "0" : null}
         stocks={last?.scored ?? (bottom ? null : last?.assessed)} quality={last?.quality} seconds={last?.duration_seconds}/>

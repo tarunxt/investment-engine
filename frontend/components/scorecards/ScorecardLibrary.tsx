@@ -19,14 +19,14 @@ import { ScorecardMethodDetail } from "./ScorecardMethodDetail";
 import { useScorecardRemoval } from "./useScorecardRemoval";
 
 const secondary="inline-flex min-h-9 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50";
-export function ScorecardLibrary({screen, market="india", section, attempt}:{screen:string; market?:BoardMarket; section?:string; attempt?:number}) {
+export function ScorecardLibrary({screen, market="india", section, attempt, sequence}:{screen:string; market?:BoardMarket; section?:string; attempt?:number; sequence?:number}) {
   const {user}=useAuth();
   const owner=useSyncExternalStore(onWorkflowOwnerInvalidated,captureWorkflowOwner,()=>null);
   if (!owner||owner.id!==user?.id) return <p role="status">Loading your scorecards…</p>;
-  return <Library key={owner.generation} screen={screen} owner={owner} market={market} section={section} attempt={attempt} account={user.full_name || user.username}/>;
+  return <Library key={owner.generation} screen={screen} owner={owner} market={market} section={section} attempt={attempt} sequence={sequence} account={user.full_name || user.username}/>;
 }
-function Library({screen,owner,market,section,attempt,account}:{
-  screen:string; owner:WorkflowOwner; market:BoardMarket; section?:string; attempt?:number; account:string;
+function Library({screen,owner,market,section,attempt,sequence,account}:{
+  screen:string; owner:WorkflowOwner; market:BoardMarket; section?:string; attempt?:number; sequence?:number; account:string;
 }) {
   const client=useMemo(()=>workflowOwnedApi(apiService,owner),[owner]);
   const api=useMemo(()=>boardApi(client,market),[client,market]);
@@ -106,8 +106,8 @@ function Library({screen,owner,market,section,attempt,account}:{
     </>}
     {board&&screen==="create"&&<><h2 className="text-xl font-semibold">Create New Scorecard</h2><CreateScorecard client={client} onAssign={definition=>add(definition,definition)}/></>}
     {detail&&method&&board&&<><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-slate-600">{method.summary}</p>{action(method)}</div>
-      <ScorecardMethodDetail key={method.id + "/" + (attempt ?? "latest")} method={method} definition={board.custom.find(c=>c.id===method.id)}
-        market={market} account={account} client={client} path={path+"/"+method.id} section={section} attempt={attempt}
+      <ScorecardMethodDetail key={method.id + "/" + (attempt ?? sequence ?? "latest")} method={method} definition={board.custom.find(c=>c.id===method.id)}
+        market={market} account={account} client={client} path={path+"/"+method.id} section={section} attempt={attempt} sequence={sequence}
         inputs={!us && (board.custom.some(c=>c.id===method.id) || method.id==="bottom" && added("bottom"))
           ? <ScorecardInputs strategy="og" card={method.id}/> : undefined}
         weights={isCsvScorecard(method.id) && added(method.id)

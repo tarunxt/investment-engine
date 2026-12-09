@@ -42,13 +42,17 @@ function Editor({ market, strategy, owner, onClose }: {
   const [editWeights, setEditWeights] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const footprint = market === "india" ? "India" : "US";
+  const usesEqualScorecardShares = market === "india" && strategy === "OG Strategy";
+  const finalScoreNote = "In OG Strategy Final Actionables, every scorecard with an eligible score for a listing has an equal share.";
   if (editWeights && board) return <WeightDialog board={board} onCancel={() => setEditWeights(false)}
+    presetNote={usesEqualScorecardShares ? finalScoreNote : undefined}
     onSave={async (weights, version) => {
       try {
         const result = await boardApi(client, market).refresh({version, weights});
         setBoard(result.board);
         notifyWeightRefresh(owner.id, result.board.version, result.final?.sequence, market);
-        return {message: result.final ? "Stage 4 weights saved and final scores refreshed." : "Stage 4 weights saved.",
+        return {message: usesEqualScorecardShares ? "Preset weights saved."
+                  : result.final ? "Stage 4 weights saved and final scores refreshed." : "Stage 4 weights saved.",
                 version: result.board.version, finalId: result.final?.id};
       } catch (error) {
         if (error instanceof Error && "status" in error && error.status === 409) {
@@ -59,11 +63,12 @@ function Editor({ market, strategy, owner, onClose }: {
       }
     }} />;
   return <CredxPopup wide title={strategyRiskHorizonLabel} eyebrow={`${footprint} / ${strategy}`} onClose={onClose}
-    footerNote={strategy === "Bottom Fishing" && market === "india"
+    footerNote={usesEqualScorecardShares ? finalScoreNote : strategy === "Bottom Fishing" && market === "india"
       ? "These presets set OG Strategy scorecard weights. Bottom Fishing uses its own factor weights and entry rules."
       : "These presets set OG Strategy scorecard weights."}
     footer={<Button size="sm" className="rounded-md normal-case tracking-normal" disabled={profileBusy} onClick={onClose}>Done</Button>}>
     {board ? <InvestorProfile board={board} finalId={0} saved={board.investor_profile} autoApply={false} showHeading={false} onPending={setProfileBusy}
+      weightHeading={usesEqualScorecardShares ? "Saved preset weight" : undefined}
       onApply={async (weights, version, profile, edit) => {
         try {
           const result = await boardApi(client, market).refresh({ version, weights, investor_profile: profile, package_edit: edit });
@@ -76,7 +81,7 @@ function Editor({ market, strategy, owner, onClose }: {
       }} /> : issue ? <p role="alert">Couldn’t load strategy settings. <button type="button" className="underline" onClick={reload}>Retry</button></p>
       : <p role="status">Loading strategy settings…</p>}
     {board?.enabled.includes(csvScorecardId) && <Button type="button" variant="outline" disabled={profileBusy} onClick={() => setEditWeights(true)}>
-      Edit Stage 4 weights
+      {usesEqualScorecardShares ? "Edit preset weights" : "Edit Stage 4 weights"}
     </Button>}
   </CredxPopup>;
 }
