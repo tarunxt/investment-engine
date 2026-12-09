@@ -1,4 +1,7 @@
+import pytest
+
 from app.domains.zerodha.basket_reconciliation import reconcile_basket
+from app.domains.zerodha.service import KiteError, ZerodhaService
 
 TAG = "cx1234567890abcdef12"
 REVIEWED = [
@@ -47,3 +50,18 @@ def test_duplicate_or_unreviewed_broker_orders_keep_the_attempt_pending():
     assert not reconcile_basket(TAG, REVIEWED, [kite(0), kite(1), kite(1)], {})["resolved"]
     result = reconcile_basket(TAG, REVIEWED, [kite(0), kite(1), kite(1, order_id="4", tradingsymbol="OTHER")], {})
     assert result["conflict"] and not result["resolved"]
+
+
+@pytest.mark.anyio
+async def test_missing_order_book_never_passes_as_an_empty_book(monkeypatch):
+    service = ZerodhaService()
+
+    async def request(*args, **kwargs):
+        return payload
+
+    monkeypatch.setattr(service, "_request_async", request)
+    for payload in (None, {}, [None]):
+        with pytest.raises(KiteError, match="incomplete order book"):
+            await service.get_orders("fixture")
+    payload = []
+    assert await service.get_orders("fixture") == []

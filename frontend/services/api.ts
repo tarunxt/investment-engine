@@ -1376,7 +1376,7 @@ class apiServiceClass implements IApiService {
     const query = new URLSearchParams();
     instruments.forEach(instrument => query.append("instruments", instrument));
     return this.get<ZerodhaDisplayQuoteResponse>(`${URLs.zerodha.portfolio()}/quotes?${query}`, {
-      cache: "no-store", skipUnauthorizedRefresh: true, signal, timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
+      cache: "no-store", skipUnauthorizedRefresh: true, signal, timeoutMs: 24_000,
     });
   }
 
@@ -1404,8 +1404,8 @@ class apiServiceClass implements IApiService {
     );
   }
 
-  zerodhaOrders(): Promise<{ data: ZerodhaOrder[] }> {
-    return this.get<{ data: ZerodhaOrder[] }>(URLs.zerodha.orders(), {
+  zerodhaOrders(): Promise<{ data: ZerodhaOrder[]; checked_at?: string }> {
+    return this.get<{ data: ZerodhaOrder[]; checked_at?: string }>(URLs.zerodha.orders(), {
       cache: "no-store", skipUnauthorizedRefresh: true, timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
     });
   }

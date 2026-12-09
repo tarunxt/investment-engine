@@ -582,6 +582,7 @@ async def get_orders(
         await audit.log(current_user.id, "token_used", ip, {"operation": "get_orders"})
 
     try:
+        checked_at = datetime.now(timezone.utc)
         orders = await svc.get_orders(token)
     except KiteError as exc:
         await audit.log(
@@ -612,7 +613,7 @@ async def get_orders(
         return result
     await audit.log(current_user.id, "get_orders", ip, {"count": len(orders)})
     await db.commit()
-    return {"data": orders}
+    return {"data": orders, "checked_at": checked_at.isoformat()}
 
 
 @router.post("/orders/prepare-basket", response_model=ZerodhaPrepareBasketResponse)
@@ -951,24 +952,26 @@ async def place_protected_market_orders_sequenced(
     if buy_orders and buy_capital is not None:
         safety_buffer = body.safety_buffer_amount if body.safety_buffer_amount is not None else 50.0
         remaining = max(0.0, buy_capital - safety_buffer)
-        for order in buy_orders:
-            unit_price = 0.0
+        buy_quotes = {}
+        if remaining > 0:
             try:
-                instrument = _instrument_key(order.exchange, order.tradingsymbol)
-                quotes = await svc.get_quotes(token, [instrument])
-                quote = quotes.get(instrument, {})
-                unit_price = _quote_number(quote, "last_price") or 0.0
+                async with asyncio.timeout(6):
+                    buy_quotes = await svc.get_quotes(
+                        token, [_instrument_key(order.exchange, order.tradingsymbol) for order in buy_orders],
+                    )
+            except KiteError as exc:
+                logger.warning("Kite BUY quote batch rejected for user %s (%s)", current_user.id, exc.error_type)
             except Exception:
-                logger.exception(
-                    "Failed to refresh Zerodha BUY LTP for %s:%s before sequenced BUY phase for user %s",
-                    order.exchange,
-                    order.tradingsymbol,
-                    current_user.id,
-                )
+                logger.exception("Kite BUY quote batch failed before the sequenced BUY phase for user %s", current_user.id)
+            if not buy_quotes:
                 messages.append(
-                    f"Could not refresh live BUY price for {order.exchange.upper()}:{order.tradingsymbol.upper()}; using client basket price for affordability sizing."
+                    "Could not refresh Kite BUY quotes, using client basket prices for affordability sizing."
                 )
-            if unit_price <= 0:
+        for order in buy_orders:
+            instrument = _instrument_key(order.exchange, order.tradingsymbol)
+            quote = buy_quotes.get(instrument, {}) if isinstance(buy_quotes, dict) else {}
+            unit_price = _quote_number(quote, "last_price") if isinstance(quote, dict) else None
+            if unit_price is None or unit_price <= 0:
                 unit_price = float(order.last_price or order.estimated_price or 0.0)
             if unit_price <= 0:
                 skipped_buy_results.append(_order_result_from_request(order, "skipped", error="Could not refresh buy LTP or use a client basket price for affordability check"))

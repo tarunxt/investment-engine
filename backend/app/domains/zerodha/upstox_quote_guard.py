@@ -19,6 +19,7 @@ LIMITS = ((1000, 20), (60_000, 200), (1_800_000, 1000))
 CACHE_SECONDS = 5
 FAILURE_SECONDS = 2
 LOCK_MS = 20_000  # exceeds the provider's 15-second overall deadline
+COALESCED_WAIT_SECONDS = 16
 
 # Redis TIME provides one clock for all processes. All windows are sliding, not
 # fixed buckets; quota is consumed BEFORE dispatch, including failed requests.
@@ -128,13 +129,20 @@ class QuoteGuard:
         locked = await self.redis.set(self.lock, self.token, nx=True, px=LOCK_MS)
         if not locked:
             await self.count('coalesced')
-            # Bound follower latency below the normal proxy attempt deadline.
-            # If the leader remains slow, fail closed rather than duplicate it.
-            for _ in range(16):
-                await asyncio.sleep(0.05)
-                cached = await self.cached()
-                if cached is not None:
-                    return cached
+            # A simultaneous basket/valuation read must allow the leader's
+            # instrument-master load and provider request to finish.
+            try:
+                async with asyncio.timeout(COALESCED_WAIT_SECONDS):
+                    while await self.redis.exists(self.lock):
+                        await asyncio.sleep(0.2)
+                        cached = await self.cached()
+                        if cached is not None:
+                            return cached
+            except TimeoutError:
+                pass
+            cached = await self.cached()
+            if cached is not None:
+                return cached
             await self.count('coalesced_unavailable')
             return []
         try:

@@ -96,30 +96,91 @@ test('hydration strips legacy listings while retaining the account lock',()=>{
  const h=harness(storage);assert.ok(h.render().blockedReason);assert.deepEqual(Object.keys(JSON.parse(storage.get(safety.basketAttemptKey(71)))).sort(),['startedAt','state']);
 });
 
-test('legacy review requires a prior Kite day and the exact untagged attempt, then requires a newer portfolio',async()=>{
+test('automatic recovery requires the next Kite session and the exact recorded attempt, then requires a newer portfolio',async()=>{
  const key=safety.basketAttemptKey(71), previous=new Date(Date.now()-2*86400000).toISOString();
- const h=harness(new Map([[key,JSON.stringify({startedAt:previous,state:'uncertain'})]]));
+ const attempt={startedAt:previous,state:'uncertain'};
+ const h=harness(new Map([[key,JSON.stringify(attempt)]]));
  assert.equal(safety.priorKiteOrderDay('2026-12-08T18:29:59Z',Date.parse('2026-12-08T18:30:00Z')),true);
  assert.equal(safety.priorKiteOrderDay('2026-12-08T18:30:00Z',Date.parse('2026-12-09T04:30:00Z')),false);
+ assert.equal(safety.pastKiteBasketSession('2026-12-08T09:44:36Z',Date.parse('2026-12-09T00:29:59Z')),false);
+ assert.equal(safety.pastKiteBasketSession('2026-12-08T09:44:36Z',Date.parse('2026-12-09T00:30:00Z')),true);
  const checked=Date.now();
- assert.equal(await h.render().completeLegacyReview(new Date(checked).toISOString(),checked),false);
- assert.equal(await h.render().completeLegacyReview(previous,checked-3*86400000),false);
- h.storage.set(key,JSON.stringify({startedAt:previous,state:'uncertain',tag:'cx000000000000000000'}));
- assert.equal(await h.render().completeLegacyReview(previous,checked),false);
- h.storage.set(key,JSON.stringify({startedAt:previous,state:'uncertain'}));
+ assert.equal(await h.render().completePastAttempt({...attempt,startedAt:new Date(checked).toISOString()},checked),false);
+ assert.equal(await h.render().completePastAttempt(attempt,checked-3*86400000),false);
+ const tagged={...attempt,tag:'cx000000000000000000'};
+ h.storage.set(key,JSON.stringify(tagged));
+ assert.equal(await h.render().completePastAttempt(attempt,checked),false);
  await assert.rejects(()=>h.render().begin(new Date(checked+1).toISOString()));
- assert.equal(await h.render().completeLegacyReview(previous,checked),true);
- assert.equal(await h.render().completeLegacyReview(previous,checked),false);
+ assert.equal(await h.render().completePastAttempt(tagged,checked),true);
+ assert.equal(await h.render().completePastAttempt(tagged,checked),false);
  await assert.rejects(()=>h.render().begin(new Date(checked).toISOString()));
  assert.match(await h.render().begin(new Date(checked+1).toISOString()),/^cx[0-9a-f]{18}$/);
 });
 
-test('legacy review requires a readable Kite book with every order terminal',()=>{
+test('automatic recovery requires a readable Kite book with every order terminal',()=>{
  assert.equal(safety.kiteOrdersAreTerminal([]),true);
  assert.equal(safety.kiteOrdersAreTerminal([{order_id:'a',status:'COMPLETE'},{order_id:'b',status:'CANCELLED'}]),true);
- for(const value of [undefined,{},[null],[{order_id:'a',status:'OPEN'}],[{order_id:'a',status:'TRIGGER PENDING'}],[{status:'COMPLETE'}]]) {
+ for(const value of [undefined,{},[null],[{order_id:'a',status:'OPEN'}],[{order_id:'a',status:'TRIGGER PENDING'}],[{status:'COMPLETE'}],
+   [{order_id:'a',status:'COMPLETE'},{order_id:'a',status:'COMPLETE'}]]) {
    assert.equal(safety.kiteOrdersAreTerminal(value),false);
  }
+});
+
+test('a pending delivery holding cannot be sized again as a fresh buy',()=>{
+ const order={exchange:'NSE',symbol:'ADD',side:'BUY'};
+ const positive={exchange:'NSE',tradingsymbol:'ADD',product:'CNC',quantity:5};
+ assert.equal(safety.unsettledDeliveryBuy(order,[positive]),true);
+ assert.equal(safety.unsettledDeliveryBuy({...order,side:'SELL'},[positive]),false);
+ for(const position of [{...positive,product:'MIS'},{...positive,exchange:'BSE'},{...positive,quantity:-5}]){
+   assert.equal(safety.unsettledDeliveryBuy(order,[position]),false);
+ }
+});
+
+test('opening the basket recovers an expired attempt and rebuilds after a new sync without submitting an order', async () => {
+ const source = readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx', import.meta.url), 'utf8');
+ const start = source.indexOf('  useEffect(() => {\n    if (!zerodhaBasketOpen || zerodhaBasketLoading || zerodhaBasketPlacing || !basketRecoveryKey');
+ const end = source.indexOf('  useEffect(()=>{', start + 1);
+ assert.ok(start > 0 && end > start);
+ const effect = ts.transpileModule(source.slice(start, end), {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const owner = {id:71};
+ const checkedAt = Date.now();
+ const previous = {startedAt:new Date(checkedAt - 2 * 86400000).toISOString(),state:'uncertain'};
+ const oldSnapshot = {captured_at:new Date(checkedAt - 1).toISOString()};
+ const newSnapshot = {captured_at:new Date(checkedAt + 1).toISOString()};
+ const request = {selectedCards:['csv'],liveSequence:123};
+ const events = [];
+ let orderBook = [];
+ let cleanup;
+ const run = async (attempt, reconciledAt) => {
+   const bindings = {
+     ...safety, useEffect:fn=>{cleanup=fn();}, runtimeOwner:owner,
+     isCurrentWorkflowOwner:value=>value===owner, pendingBasketAttempt:attempt, brokerReceipt:undefined,
+     zerodhaBasketOpen:true, zerodhaBasketLoading:false, zerodhaBasketPlacing:false,
+     basketRecoveryKey:attempt?.startedAt ?? String(reconciledAt), basketReconciledAt:reconciledAt,
+     zerodhaPreparation:{current:0}, zerodhaBasketRequest:{current:request},
+     navigator:{locks:{request:async (_key,fn)=>fn()}}, window:{setTimeout:()=>1,clearTimeout:()=>{}},
+     apiService:{
+       zerodhaOrders:async()=>{events.push('read book');return {data:orderBook,checked_at:new Date(checkedAt).toISOString()};},
+       zerodhaPortfolioOverview:async()=>{events.push('read snapshot');return {latest:oldSnapshot};},
+       zerodhaSyncPortfolio:async()=>{events.push('sync');return {status:'queued'};},
+     },
+     setBasketRecovery:()=>{}, setSelectedZerodhaBasketIds:()=>events.push('clear selection'),
+     completePastBasketAttempt:async (record, at)=>{assert.equal(record,previous);assert.equal(at,checkedAt);events.push('record recovery');return true;},
+     parseTimestampMs:Date.parse,
+     waitForZerodhaPortfolioSync:async (at, stopped)=>{assert.equal(Date.parse(at),checkedAt);assert.equal(stopped(),false);return {latest:newSnapshot};},
+     openZerodhaBasketPreview:async (options, portfolio)=>{assert.equal(options,request);assert.equal(portfolio,newSnapshot);events.push('rebuild');},
+   };
+   new Function(...Object.keys(bindings), effect)(...Object.values(bindings));
+   await new Promise(resolve=>setImmediate(resolve));
+   cleanup();
+ };
+ orderBook = [{order_id:'open',status:'OPEN'}];
+ await run(previous,undefined);
+ assert.deepEqual(events,['read book']);
+ orderBook = [];
+ await run(previous,undefined);
+ await run(null,checkedAt);
+ assert.deepEqual(events,['read book','read book','clear selection','record recovery','read snapshot','sync','rebuild']);
 });
 
 test('the receipt check polls using the same tag and stops after a verified result',async()=>{

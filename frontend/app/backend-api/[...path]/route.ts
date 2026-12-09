@@ -31,6 +31,8 @@ const RESPONSE_HEADER_BLOCKLIST = new Set(["content-encoding", "content-length"]
 // Account-scoped broker reads can wait on the database and the quote providers.
 const ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS = 16_000;
 const ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS = 18_000;
+const ZERODHA_QUOTES_PROXY_ATTEMPT_TIMEOUT_MS = 20_000;
+const ZERODHA_QUOTES_PROXY_TOTAL_TIMEOUT_MS = 22_000;
 const DEFAULT_BACKEND_PROXY_ATTEMPT_TIMEOUT_MS = 1_200;
 const DEFAULT_BACKEND_PROXY_TOTAL_TIMEOUT_MS = 4_000;
 // These reports replay saved comparisons and forward outcomes across a bounded history.
@@ -368,6 +370,7 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
+  if (SAFE_FALLBACK_METHODS.has(method) && path === "zerodha/portfolio/quotes") return ZERODHA_QUOTES_PROXY_ATTEMPT_TIMEOUT_MS;
   if (isZerodhaSyncRequest(method, path)) return ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS;
   if (getCapturedPortfolioAnalysisReadScope(method, path) || getResearchHistoryReadScope(method, path)) {
     return CAPTURED_ANALYSIS_PROXY_ATTEMPT_TIMEOUT_MS;
@@ -425,6 +428,7 @@ function getProxyTotalTimeoutMs(method: string, path: string) {
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
+  if (SAFE_FALLBACK_METHODS.has(method) && path === "zerodha/portfolio/quotes") return ZERODHA_QUOTES_PROXY_TOTAL_TIMEOUT_MS;
   if (isZerodhaSyncRequest(method, path)) return ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS;
   if (getCapturedPortfolioAnalysisReadScope(method, path) || getResearchHistoryReadScope(method, path)) {
     return CAPTURED_ANALYSIS_PROXY_TOTAL_TIMEOUT_MS;

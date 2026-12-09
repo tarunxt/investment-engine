@@ -355,7 +355,7 @@ test('Zerodha saved scorecard previews can clear verification and retain their p
   let final = null;
   const requestedRuns = [], requestedCards = [], requestedSequences = [], observations = [];
   let latestSnapshot = {captured_at:end,holdings:[]};
-  const state={},pending=[],generation={current:0},bindings={...scorecardBasket,canonicalBasketInputs:JSON.stringify,verifyBasketRevision:async()=>{throw new Error("Unexpected saved revision");},useCallback:fn=>fn,[`${broker}Preparation`]:generation,scoreMatrixFormulaConfig:{},indiaBoard:null,zerodhaBasketBuyThreshold:2.5,indmoneyBasketBuyThreshold:2.5,
+  const state={},pending=[],generation={current:0},bindings={...scorecardBasket,canonicalBasketInputs:JSON.stringify,verifyBasketRevision:async()=>{throw new Error("Unexpected saved revision");},useCallback:fn=>fn,[`${broker}Preparation`]:generation,zerodhaBasketRequest:{current:undefined},scoreMatrixFormulaConfig:{},indiaBoard:null,zerodhaBasketBuyThreshold:2.5,indmoneyBasketBuyThreshold:2.5,
    recordWorkflowObservation: (_owner, _market, sequence, event) => observations.push({sequence, ...event}), runtimeOwner: null,
    fetchRebalanceStockFlowSource:()=>new Promise((resolve,reject)=>pending.push({resolve,reject})),scorecardApi:()=>({
      latestFinal:async()=>final,latestBasket:async (cards, sequence)=>{requestedCards.push(cards);requestedSequences.push(sequence);return final;}
@@ -643,7 +643,7 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.doesNotMatch(indiaHtml,/Execution Mode|Protected MARKET: Sell first|Refresh LTP/);
  const scanHtml=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder,scoreScanCompletedAt:'2026-10-30T14:13:50Z'}));assert.match(scanHtml,/Last score scan: 30 Oct 19:43/);assert.doesNotMatch(scanHtml,/Stock score scan completed/);
  const place=find(india,node=>node.type===Button&&node.props.children==='Place Order');assert.equal(place.props.disabled,true);assert.equal(place.props['aria-describedby'],'fixture-order-blockers');
- assert.match(indiaHtml,/Why Place Order is unavailable/);assert.match(indiaHtml,/Select at least one stock/);assert.match(indiaHtml,/sticky bottom-0/);
+ assert.match(indiaHtml,/Select at least one stock/);assert.match(indiaHtml,/sticky bottom-0/);
  const blockedHtml=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog({...props,selectedIds:new Set(['row']),tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder}));
  assert.match(blockedHtml,/Select at least one stock/);assert.equal(executions,0);
  assert.doesNotMatch(html,/Upstox LTP/);

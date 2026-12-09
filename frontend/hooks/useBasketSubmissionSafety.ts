@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { basketAttemptKey, priorKiteOrderDay, UNCERTAIN_BASKET_MESSAGE, type BasketAttempt } from '@/lib/basketSubmissionSafety';
+import { basketAttemptKey, pastKiteBasketSession, UNCERTAIN_BASKET_MESSAGE, type BasketAttempt } from '@/lib/basketSubmissionSafety';
 
 export function useBasketSubmissionSafety(owner: number | null) {
   const [version, setVersion] = useState(0);
@@ -85,16 +85,16 @@ export function useBasketSubmissionSafety(owner: number | null) {
       return true;
     });
   }, [owner]);
-  const completeLegacyReview = useCallback(async (startedAt: string, checkedAt: number) => {
-    if (owner === null || !navigator.locks || checkedAt > Date.now() || !priorKiteOrderDay(startedAt, checkedAt)) return false;
+  const completePastAttempt = useCallback(async (attempt: BasketAttempt, checkedAt: number) => {
+    if (owner === null || !navigator.locks || !pastKiteBasketSession(attempt.startedAt, checkedAt)) return false;
     const key = basketAttemptKey(owner);
     return navigator.locks.request(key, {}, () => {
       const stored = localStorage.getItem(key);
       if (!stored) return false;
       const current = JSON.parse(stored);
-      if (current?.startedAt !== startedAt || Object.hasOwn(current, 'tag') ||
+      if (current?.startedAt !== attempt.startedAt || current.tag !== attempt.tag ||
           !['in_flight', 'uncertain'].includes(current.state)) return false;
-      const settled: BasketAttempt = { startedAt, state: 'reconciled', reconciledAt: checkedAt };
+      const settled: BasketAttempt = { ...attempt, state: 'reconciled', reconciledAt: checkedAt };
       localStorage.setItem(key, JSON.stringify(settled));
       setAttempt(settled);
       setReason(null);
@@ -115,5 +115,5 @@ export function useBasketSubmissionSafety(owner: number | null) {
       }
     } catch { setReason(UNCERTAIN_BASKET_MESSAGE); }
   };
-  return { blockedReason, attempt: owner !== null && readyOwner === owner ? attempt : null, begin, complete, completeLegacyReview, uncertain };
+  return { blockedReason, attempt: owner !== null && readyOwner === owner ? attempt : null, begin, complete, completePastAttempt, uncertain };
 }

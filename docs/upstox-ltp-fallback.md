@@ -134,7 +134,7 @@ Successful normalized display quotes cache for **five seconds**, including
 partial results; empty/failed results cache for **two seconds** to damp duplicate
 proxy requests. An identical in-flight batch has one distributed leader, with a
 20-second lease exceeding its 15-second HTTP deadline. Followers wait up to
-800ms then report unavailable, never dispatch a duplicate. Real exchange `as_of`
+16 seconds for that same request. Real exchange `as_of`
 and original retrieval source text are retained; cache hits are explicitly
 labelled cached display quotes. No cache value qualifies as an execution quote.
 

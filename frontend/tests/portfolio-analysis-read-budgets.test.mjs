@@ -96,12 +96,14 @@ test("Zerodha broker routes have their own bounded read and sync budgets", () =>
   for (const [method, path] of [
     ["GET", "zerodha/status"], ["HEAD", "zerodha/status"],
     ["GET", "zerodha/login-url"], ["GET", "zerodha/portfolio"],
-    ["GET", "zerodha/portfolio/quotes"], ["GET", "zerodha/orders"],
+    ["GET", "zerodha/orders"],
     ["POST", "zerodha/callback"], ["POST", "zerodha/portfolio/sync"],
   ]) {
     assert.equal(getProxyAttemptTimeoutMs(method, path), 16_000, path);
     assert.equal(getProxyTotalTimeoutMs(method, path), 18_000, path);
   }
+  assert.equal(getProxyAttemptTimeoutMs("GET", "zerodha/portfolio/quotes"), 20_000);
+  assert.equal(getProxyTotalTimeoutMs("GET", "zerodha/portfolio/quotes"), 22_000);
   for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
     assert.equal(getProxyAttemptTimeoutMs(method, "zerodha/orders"), 8_000);
     assert.equal(getProxyTotalTimeoutMs(method, "zerodha/orders"), 8_000);
@@ -119,8 +121,8 @@ test("Zerodha quotes and order books have a browser deadline beyond the BFF dead
     "/backend-api/zerodha/portfolio/quotes?instruments=NSE%3AABC", "/backend-api/zerodha/orders",
     "/backend-api/zerodha/orders?basket_attempt=cx000000000000000000",
   ]);
-  for (const { options } of calls) {
-    assert.equal(options.timeoutMs, 20_000);
+  for (const [index, { options }] of calls.entries()) {
+    assert.equal(options.timeoutMs, index === 0 ? 24_000 : 20_000);
     assert.equal(options.cache, "no-store");
   }
 });
