@@ -127,6 +127,11 @@ class DashboardMover(BaseModel):
     change_pct: FiniteFloat
 
 
+class DashboardPortfolioRevisions(BaseModel):
+    kite_captured_at: datetime | None = None
+    indmoney_snapshot_id: int | None = None
+
+
 class DashboardMovers(BaseModel):
     captured_at: datetime
     gainers: list[DashboardMover] = Field(max_length=5)

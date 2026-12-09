@@ -593,8 +593,8 @@ async def test_dashboard_performance_has_an_owner_and_does_not_bypass_policy(mon
         assert owner == 42
         return ["india-portfolio"]
 
-    async def load(db, owner, market):
-        assert owner == 42 and market == "india"
+    async def load(db, owner, market, *, saved_only):
+        assert owner == 42 and market == "india" and saved_only
         return {"market": market, "movers": None}
 
     monkeypatch.setattr(dashboard_router, "editor_settings", policy)
@@ -602,7 +602,9 @@ async def test_dashboard_performance_has_an_owner_and_does_not_bypass_policy(mon
     monkeypatch.setattr(dashboard_router, "load_performance", load)
     owner = SimpleNamespace(id=42)
     response = Response()
-    assert (await dashboard_router.portfolio_performance("india", response, None, owner))["market"] == "india"
+    assert (await dashboard_router.portfolio_performance(
+        "india", response, None, owner, saved_only=True,
+    ))["market"] == "india"
     assert response.headers["cache-control"] == "private, no-store"
     with pytest.raises(HTTPException) as error:
         await dashboard_router.portfolio_performance("us", Response(), None, owner)
@@ -611,3 +613,80 @@ async def test_dashboard_performance_has_an_owner_and_does_not_bypass_policy(mon
     assert recovery_http_allowed("GET", "/dashboard/performance/india")
     assert recovery_http_allowed("GET", "/dashboard/performance/us")
     assert not recovery_http_allowed("POST", "/dashboard/performance/us")
+
+
+@pytest.mark.anyio
+async def test_revisions_track_backdated_imports_and_are_private(monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from app.core.recovery import recovery_http_allowed
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    allowed = None
+
+    async def policy(_db, owner):
+        assert owner == 42
+        return allowed
+
+    monkeypatch.setattr(dashboard_router, "editor_settings", policy)
+    monkeypatch.setattr(dashboard_router, "effective_ids", lambda settings: settings)
+    owner = SimpleNamespace(id=42)
+    now = datetime(2026, 12, 9, 12, tzinfo=UTC)
+    earlier = now - timedelta(days=1)
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(ZerodhaPortfolioSnapshot.__table__.create)
+            await connection.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create)
+        async with async_sessionmaker(engine)() as db:
+            db.add_all([
+                ZerodhaPortfolioSnapshot(user_id=42, snapshot_date=earlier.date(), captured_at=earlier),
+                ZerodhaPortfolioSnapshot(user_id=43, snapshot_date=now.date(), captured_at=now),
+                IndMoneyUsPortfolioSnapshot(id=1, user_id=42, snapshot_date=now.date(), captured_at=now, raw_text="fixture"),
+                IndMoneyUsPortfolioSnapshot(id=2, user_id=42, snapshot_date=earlier.date(), captured_at=earlier, raw_text="fixture"),
+                IndMoneyUsPortfolioSnapshot(id=3, user_id=43, snapshot_date=now.date(), captured_at=now, raw_text="fixture"),
+            ])
+            await db.commit()
+            response = Response()
+            revisions = await dashboard_router.portfolio_revisions(response, db, owner)
+            assert revisions.kite_captured_at.replace(tzinfo=UTC) == earlier
+            assert revisions.indmoney_snapshot_id == 2
+            assert response.headers["cache-control"] == "private, no-store"
+
+            allowed = ["india-portfolio"]
+            assert (await dashboard_router.portfolio_revisions(Response(), db, owner)).indmoney_snapshot_id is None
+    finally:
+        await engine.dispose()
+    assert recovery_http_allowed("GET", "/dashboard/portfolio-revisions")
+    assert not recovery_http_allowed("POST", "/dashboard/portfolio-revisions")
+
+
+@pytest.mark.anyio
+async def test_saved_dashboard_reads_use_cached_data_without_queueing_provider_work(monkeypatch):
+    from contextlib import asynccontextmanager
+    from fakeredis.aioredis import FakeRedis
+    from app.domains.dashboard import benchmarks, distributions, tasks
+
+    queued = []
+
+    def queue(*args, **kwargs):
+        queued.append((args, kwargs))
+
+    monkeypatch.setattr(tasks.collect_benchmark_history, "apply_async", queue)
+    monkeypatch.setattr(tasks.collect_distribution_evidence, "apply_async", queue)
+    async with FakeRedis(decode_responses=True) as redis:
+        @asynccontextmanager
+        async def cache():
+            yield redis
+
+        monkeypatch.setattr(benchmarks, "redis_client", cache)
+        monkeypatch.setattr(distributions, "redis_client", cache)
+        day = date(2026, 12, 9)
+        history = benchmarks.IndexHistory(returns={"nasdaq": {day: 1.24}})
+        await redis.set(benchmarks.cache_key("us"), history.model_dump_json())
+        cached, status = await benchmarks.read_index_history("us", saved_only=True)
+        assert status == "ready" and cached.returns["nasdaq"][day] == 1.24
+        assert (await benchmarks.read_index_history("india", saved_only=True))[1] == "unavailable"
+        assert (await distributions.evidence(42, "us", 7, "fixture", [], saved_only=True))[1] == "unavailable"
+        assert await redis.keys("*:queued") == []
+        assert queued == []

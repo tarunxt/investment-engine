@@ -1,6 +1,6 @@
 "use client";
 import { useDashboardPreference } from "../preferences";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { AllocationResult } from "./ActionAllocation";
 import { portfolioStrategies, portfolioStrategyNames, type PortfolioStrategy } from "@/lib/portfolioStrategies";
@@ -33,31 +33,52 @@ import s from "./distribution.module.css";
 
 const ActionAllocation = dynamic(() => import("./ActionAllocation"));
 
-function usePortfolioDistribution(market: Market, enabled: boolean, refresh: number, snapshotAt?: string | null) {
-  const [state, setState] = useState<{ data?: Snapshot; failed: boolean }>({ failed: false });
+type DistributionState = {
+  data?: Snapshot;
+  failed: boolean;
+  orderBasis?: { at: string | null; refresh: number };
+};
+
+function usePortfolioDistribution(market: Market, enabled: boolean, refresh: number, revision: string | number | null) {
+  const [state, setState] = useState<DistributionState>({ failed: false });
+  const nextEvidenceRefresh = useRef({ refresh: -1, dueAt: 0 });
   useEffect(() => {
     if (!enabled) return;
 
     const controller = new AbortController();
-    const minimumCapture = snapshotAt ? Date.parse(snapshotAt) : -Infinity;
+    const minimumCapture = typeof revision === "string" ? Date.parse(revision) : -Infinity;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function schedule(delay: number, attempt = 0) {
       timer = setTimeout(() => void read(attempt), delay);
     }
-    async function read(attempt = 0) {
+    async function read(attempt = 0, snapshotUpdate = false) {
       try {
-        const data = await apiService.get<Snapshot>(URLs.dashboard.distributions(market), {
+        const due = nextEvidenceRefresh.current;
+        const savedOnly = due.refresh === refresh && (snapshotUpdate || Date.now() < due.dueAt);
+        if (!savedOnly) nextEvidenceRefresh.current = { refresh, dueAt: Date.now() + evidenceRefreshInterval };
+        const data = await apiService.get<Snapshot>(URLs.dashboard.distributions(market, savedOnly), {
           cache: "no-store",
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        if (snapshotAt && !(Date.parse(data.at ?? "") >= minimumCapture)) {
+        if (minimumCapture !== -Infinity && !(Date.parse(data.at ?? "") >= minimumCapture)) {
           schedule(evidencePollInterval);
           return;
         }
-        setState({ data, failed: false });
+        if (!savedOnly && !data.snapshot) nextEvidenceRefresh.current = { refresh, dueAt: Infinity };
+        setState(previous => ({
+          data,
+          failed: false,
+          // Each visible load or manual refresh can price the order basket once.
+          // Saved portfolio updates keep the existing basket's quote subscription.
+          orderBasis: savedOnly && previous.orderBasis?.refresh === refresh
+            ? previous.orderBasis
+            : { at: data.at ?? null, refresh },
+        }));
         if (data.snapshot) {
-          schedule(data.evidence_state === "pending" ? evidencePollInterval : evidenceRefreshInterval);
+          const dueAt = nextEvidenceRefresh.current.dueAt;
+          if (data.evidence_state === "pending") schedule(evidencePollInterval);
+          else if (Number.isFinite(dueAt)) schedule(Math.max(0, dueAt - Date.now()));
         }
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -70,12 +91,12 @@ function usePortfolioDistribution(market: Market, enabled: boolean, refresh: num
         if (transient) schedule(evidenceRefreshInterval);
       }
     }
-    void read();
+    void read(0, true);
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [enabled, market, refresh, snapshotAt]);
+  }, [enabled, market, refresh, revision]);
   return state;
 }
 
@@ -87,6 +108,7 @@ type Props = {
   visible: boolean;
   refresh: number;
   kiteSnapshotAt: string | null;
+  indmoneyRevision: number | null;
   cash: boolean;
   setCash: (value: boolean) => void;
 };
@@ -98,13 +120,15 @@ export default function PortfolioDistributions({
   visible,
   refresh,
   kiteSnapshotAt,
+  indmoneyRevision,
   cash,
   setCash,
 }: Props) {
   const indiaDistribution = usePortfolioDistribution("india", india, refresh, kiteSnapshotAt);
-  const usDistribution = usePortfolioDistribution("us", us, refresh);
+  const usDistribution = usePortfolioDistribution("us", us, refresh, indmoneyRevision);
   const data = { india: indiaDistribution.data, us: usDistribution.data };
   const failed = { india: indiaDistribution.failed, us: usDistribution.failed };
+  const orderBasis = { india: indiaDistribution.orderBasis, us: usDistribution.orderBasis };
   const [allocations, setAllocations] = useState<Partial<Record<Market, AllocationResult>>>({});
   const acceptAllocation = useCallback((result: AllocationResult) => {
     setAllocations(old => ({...old, [result.market]: result}));
@@ -172,14 +196,14 @@ export default function PortfolioDistributions({
   const scopeMarkets = (scope: Scope) => markets.filter(m => scope === "combined" || scope === m);
   const scopedBaskets = (scope: Scope) => scopeMarkets(scope).flatMap(m => {
     const allocation = allocations[m];
-    return allocation && allocation.snapshotAt === data[m]?.at && !allocation.loading && !allocation.error
+    return allocation && allocation.snapshotAt === orderBasis[m]?.at && !allocation.loading && !allocation.error
       ? [{market: m, at: allocation.snapshotAt, asOf: allocation.asOf, rows: allocation.rows}] : [];
   });
   const basketIssues = (scope: Scope) => scopeMarkets(scope).flatMap(m => {
     const allocation = allocations[m];
     const issue = failed[m] ? error(m)
-      : data[m] && !data[m]?.at ? "Broker snapshot unavailable."
-      : allocation?.error || (!allocation || allocation.snapshotAt !== data[m]?.at || allocation.loading
+      : orderBasis[m]?.at === null ? "Order basket snapshot unavailable."
+      : allocation?.error || (!allocation || allocation.snapshotAt !== orderBasis[m]?.at || allocation.loading
         ? "Loading OG Strategy order basket…" : null);
     return issue ? [marketNames[m] + " · " + issue] : [];
   }).join(" · ");
@@ -226,9 +250,12 @@ export default function PortfolioDistributions({
   const latestBasket = (scope: Scope) => scopedBaskets(scope).map(basket => basket.asOf ?? basket.at).sort().at(-1);
   return (
     <section className={s.panel} aria-label="Portfolio distributions">
-      {markets.map(m => data[m]?.at && (
-        <ActionAllocation key={m + ":" + data[m]!.at + ":" + refresh} market={m} snapshotAt={data[m]!.at!} onChange={acceptAllocation} />
-      ))}
+      {markets.map(m => {
+        const basis = orderBasis[m];
+        return basis?.at && (
+          <ActionAllocation key={m + ":" + basis.at + ":" + basis.refresh} market={m} snapshotAt={basis.at} onChange={acceptAllocation} />
+        );
+      })}
       <div className={s.head}>
         <div>
           <h2>Portfolio distributions</h2>
@@ -444,7 +471,9 @@ export default function PortfolioDistributions({
                     notice={orders.length && missingBaskets ? missingBaskets : undefined}
                     basket={basket}
                     dates={
-                      dates(scope) +
+                      (basket
+                        ? scopeMarkets(scope).map(m => marketNames[m] + " snapshot " + ist(orderBasis[m]?.at)).join(" · ")
+                        : dates(scope)) +
                       (f === "action"
                         ? " · Latest basket " + ist(basket ? latestBasket(scope) : latest(bottomFishingRows))
                         : " · Data last checked " +

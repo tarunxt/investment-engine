@@ -176,7 +176,7 @@ def recovery_http_allowed(method, path):
     if method == "OPTIONS":
         return True
     if method in {"GET", "HEAD"} and path in {
-        "/auth/google/config", "/dashboard/fx",
+        "/auth/google/config", "/dashboard/fx", "/dashboard/portfolio-revisions",
         "/dashboard/distributions/india", "/dashboard/distributions/us",
         "/dashboard/performance/india", "/dashboard/performance/us",
     }:

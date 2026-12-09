@@ -222,7 +222,7 @@ def cache_key(owner, market, snapshot_id, captured_at):
     return f"distributions:v6:{owner}:{market}:{snapshot_id}:{captured_at}"
 
 
-async def evidence(owner, market, snapshot_id, captured_at, rows):
+async def evidence(owner, market, snapshot_id, captured_at, rows, *, saved_only=False):
     from .tasks import collect_distribution_evidence
 
     key = cache_key(owner, market, snapshot_id, captured_at)
@@ -234,6 +234,9 @@ async def evidence(owner, market, snapshot_id, captured_at, rows):
                 return data["facts"], data["state"], data["updated_at"]
             zone = ZoneInfo("Asia/Kolkata" if market == "india" else "America/New_York")
             facts = await remembered(cache, owner, market, rows, datetime.now(zone).date())
+            if saved_only:
+                state = "pending" if await cache.exists(key + ":queued") else "unavailable"
+                return facts, state, None
             if await cache.set(key + ":queued", "1", ex=240, nx=True):
                 try:
                     await asyncio.to_thread(
@@ -252,7 +255,7 @@ async def evidence(owner, market, snapshot_id, captured_at, rows):
         return {}, "unavailable", None
 
 
-async def load_distribution(db, owner, market):
+async def load_distribution(db, owner, market, *, saved_only: bool = False):
     model = MODELS[market]
     snap = await db.scalar(
         select(model)
@@ -295,7 +298,7 @@ async def load_distribution(db, owner, market):
         and snap.parse_status == "parsed"
     )
     facts, state, updated_at = (
-        await evidence(owner, market, snap.id, snap.captured_at.isoformat(), rows)
+        await evidence(owner, market, snap.id, snap.captured_at.isoformat(), rows, saved_only=saved_only)
         if rows
         else ({}, "ready", None)
     )

@@ -6,19 +6,29 @@ import { WSClient } from "@/services/websocket";
 const CONNECTED_CHECK_MS = 60_000;
 const FALLBACK_CHECK_MS = 10_000;
 
-export function useKiteSnapshotUpdates(enabled: boolean) {
-  const [snapshotAt, setSnapshotAt] = useState<string | null>(null);
-  const observeSnapshot = useCallback((value: unknown) => {
+type PortfolioRevisions = {
+  kite_captured_at: string | null;
+  indmoney_snapshot_id: number | null;
+};
+
+export function usePortfolioSnapshotUpdates(india: boolean, us: boolean) {
+  const [kiteSnapshotAt, setKiteSnapshotAt] = useState<string | null>(null);
+  const [indmoneyRevision, setIndmoneyRevision] = useState<number | null>(null);
+  const observeKiteSnapshot = useCallback((value: unknown) => {
     if (typeof value !== "string") return;
     const timestamp = Date.parse(value);
     if (!Number.isFinite(timestamp)) return;
-    setSnapshotAt(previous =>
+    setKiteSnapshotAt(previous =>
       previous && Date.parse(previous) >= timestamp ? previous : value,
     );
   }, []);
+  const observeIndmoneySnapshot = useCallback((value: unknown) => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return;
+    setIndmoneyRevision(previous => Math.max(previous ?? 0, value));
+  }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!india && !us) return;
 
     const controller = new AbortController();
     let connected = false;
@@ -30,8 +40,12 @@ export function useKiteSnapshotUpdates(enabled: boolean) {
       if (checking || controller.signal.aborted || document.hidden) return;
       checking = true;
       try {
-        const status = await apiService.zerodhaStatus(controller.signal);
-        if (!controller.signal.aborted) observeSnapshot(status.last_portfolio_sync_at);
+        const revisions = await apiService.get<PortfolioRevisions>(URLs.dashboard.portfolioRevisions(), {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (controller.signal.aborted || document.hidden) return;
+        if (india) observeKiteSnapshot(revisions.kite_captured_at);
+        if (us) observeIndmoneySnapshot(revisions.indmoney_snapshot_id);
       } catch {
         // Recheck after a transient API or network failure.
       } finally {
@@ -45,9 +59,9 @@ export function useKiteSnapshotUpdates(enabled: boolean) {
     const client = new WSClient({
       url: URLs.zerodha.portfolioUpdates(),
       onMessage: data => {
-        if (!controller.signal.aborted && data.type === "zerodha.portfolio_snapshot_saved") {
-          observeSnapshot(data.captured_at);
-        }
+        if (controller.signal.aborted || document.hidden) return;
+        if (india && data.type === "zerodha.portfolio_snapshot_saved") observeKiteSnapshot(data.captured_at);
+        if (us && data.type === "indmoney.portfolio_snapshot_saved") observeIndmoneySnapshot(data.snapshot_id);
       },
       onStatusChange: isConnected => {
         connected = isConnected;
@@ -68,7 +82,7 @@ export function useKiteSnapshotUpdates(enabled: boolean) {
       window.removeEventListener("focus", checkLatest);
       window.removeEventListener("online", checkLatest);
     };
-  }, [enabled, observeSnapshot]);
+  }, [india, us, observeKiteSnapshot, observeIndmoneySnapshot]);
 
-  return { snapshotAt, observeSnapshot };
+  return { kiteSnapshotAt, observeKiteSnapshot, indmoneyRevision };
 }

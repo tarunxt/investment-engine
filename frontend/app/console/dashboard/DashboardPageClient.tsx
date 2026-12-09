@@ -17,7 +17,7 @@ import { URLs } from "@/lib/urls";
 import { apiService } from "@/services/api";
 import { formatUsd, formatTs } from "./_components/dashboardOverviewUtils";
 import { dataAge } from "./_components/TotalDataStatus";
-import { useKiteSnapshotUpdates } from "./_components/useKiteSnapshotUpdates";
+import { usePortfolioSnapshotUpdates } from "./_components/usePortfolioSnapshotUpdates";
 import {
   balanceTotal,
   bullpenBalance,
@@ -101,6 +101,11 @@ type Row = {
   status: "loading" | "saved" | "failed" | "empty";
 };
 type Rows = Partial<Record<Source, Row>>;
+type BalanceRefresh = {
+  forceFresh?: boolean;
+  kiteCapture?: string;
+  indmoneyRevision?: number;
+};
 
 function Board({
   userId,
@@ -143,8 +148,9 @@ function Board({
   }, [setTab]);
   const tab = urlTab ?? savedTab;
   const watchKite = tab === "overview" && sources.includes("zerodha");
-  const { snapshotAt: kiteSnapshotAt, observeSnapshot: observeKiteSnapshot } =
-    useKiteSnapshotUpdates(watchKite);
+  const watchIndmoney = tab === "overview" && sources.includes("indmoney");
+  const { kiteSnapshotAt, observeKiteSnapshot, indmoneyRevision } =
+    usePortfolioSnapshotUpdates(watchKite, watchIndmoney);
   const changeTab = (value: string) => {
     setUrlTab(value);
     setTab(value);
@@ -182,15 +188,18 @@ function Board({
   const inFlight = useRef(new Set<Source | "fx">());
   const mounted = useRef(false);
   const kiteBalanceCapturedAt = useRef(-Infinity);
+  const indmoneyBalanceRevision = useRef(0);
   const needsFx = sources.some((source) => source !== "zerodha");
 
   const refreshRow = useCallback(
-    async (source: Source, forceFresh = false, requiredCapture?: string) => {
-      const minimumCapture = requiredCapture ? Date.parse(requiredCapture) : null;
+    async (source: Source, {forceFresh = false, kiteCapture, indmoneyRevision}: BalanceRefresh = {}) => {
+      const minimumCapture = kiteCapture ? Date.parse(kiteCapture) : null;
+      const background = minimumCapture !== null || indmoneyRevision !== undefined;
       if (minimumCapture !== null && kiteBalanceCapturedAt.current >= minimumCapture) return true;
+      if (indmoneyRevision !== undefined && indmoneyBalanceRevision.current >= indmoneyRevision) return true;
       if (inFlight.current.has(source)) return;
       inFlight.current.add(source);
-      if (!requiredCapture) {
+      if (!background) {
         setRows((current) => ({
           ...current,
           [source]: { ...current[source]!, status: "loading" },
@@ -202,6 +211,7 @@ function Board({
         const captured = Date.parse(capturedAt ?? "");
         if (minimumCapture !== null && !(captured >= minimumCapture)) return false;
         if (Number.isFinite(captured)) kiteBalanceCapturedAt.current = captured;
+        if (indmoneyRevision !== undefined) indmoneyBalanceRevision.current = indmoneyRevision;
         const hasValues = Object.values(incoming).some(Boolean);
         if (hasValues) saveBalance(userId, source, incoming);
         setRows((current) => ({
@@ -213,7 +223,7 @@ function Board({
         }));
         return true;
       } catch {
-        if (mounted.current && !requiredCapture)
+        if (mounted.current && !background)
           setRows((current) => ({
             ...current,
             [source]: { ...current[source]!, status: "failed" },
@@ -275,28 +285,34 @@ function Board({
     };
   }, [refreshRow, refreshFx, initialFx]);
 
-  useEffect(() => {
-    if (!watchKite || !kiteSnapshotAt) return;
-    const requiredCapture = kiteSnapshotAt;
+  const followSavedBalance = useCallback((source: "zerodha" | "indmoney", revision: BalanceRefresh) => {
     let stopped = false;
     let timer: number | undefined;
 
-    async function refreshKiteBalance(attempt = 0) {
-      const refreshed = await refreshRow("zerodha", false, requiredCapture);
+    async function refreshBalance(attempt = 0) {
+      const refreshed = await refreshRow(source, revision);
       if (!stopped && !refreshed) {
         timer = window.setTimeout(
-          () => void refreshKiteBalance(attempt + 1),
+          () => void refreshBalance(attempt + 1),
           1_000 * 2 ** Math.min(attempt, 5),
         );
       }
     }
 
-    void refreshKiteBalance();
+    void refreshBalance();
     return () => {
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [kiteSnapshotAt, refreshRow, watchKite]);
+  }, [refreshRow]);
+
+  useEffect(() => {
+    if (watchKite && kiteSnapshotAt) return followSavedBalance("zerodha", {kiteCapture: kiteSnapshotAt});
+  }, [followSavedBalance, kiteSnapshotAt, watchKite]);
+
+  useEffect(() => {
+    if (watchIndmoney && indmoneyRevision !== null) return followSavedBalance("indmoney", {indmoneyRevision});
+  }, [followSavedBalance, indmoneyRevision, watchIndmoney]);
 
   const fxRate = validDashboardFxRate(fx);
   const stale =
@@ -417,7 +433,7 @@ function Board({
           <RefreshBoard india={sources.includes("zerodha")} us={sources.includes("indmoney")}
             onKiteSnapshotSaved={observeKiteSnapshot}
             disabled={busy || !sources.length} reload={async () => {
-              const results = await Promise.all([...sources.map(source => refreshRow(source, true)), refreshFx()]);
+              const results = await Promise.all([...sources.map(source => refreshRow(source, {forceFresh: true})), refreshFx()]);
               if (mounted.current) setDistributionRefresh(n => n + 1);
               if (results.includes(false)) throw new Error("Balance reload failed");
             }} />
@@ -461,6 +477,7 @@ function Board({
               visible={showNumbers}
               refresh={distributionRefresh}
               kiteSnapshotAt={kiteSnapshotAt}
+              indmoneyRevision={indmoneyRevision}
             />
           )}
           {hasDistributions && (
@@ -473,6 +490,7 @@ function Board({
                 visible={showNumbers}
                 refresh={distributionRefresh}
                 kiteSnapshotAt={kiteSnapshotAt}
+                indmoneyRevision={indmoneyRevision}
                 cash={cash}
                 setCash={setCash}
               />
@@ -538,7 +556,7 @@ function Board({
                               type="button"
                               aria-label={`Refresh ${labels[source]}`}
                               disabled={row.status === "loading"}
-                              onClick={() => void refreshRow(source, true)}
+                              onClick={() => void refreshRow(source, {forceFresh: true})}
                               className="rounded p-1 text-slate-600"
                             >
                               <RefreshCw

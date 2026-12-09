@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -22,6 +23,7 @@ from app.domains.indmoney_us.schemas import (
 )
 from app.domains.indmoney_us.service import IndMoneyUsPortfolioService
 from app.domains.indmoney_us.snapshot_validation import validate_holdings_snapshot
+from app.domains.zerodha.snapshot_updates import publish_indmoney_snapshot
 from app.infrastructure.database.session import get_async_db
 from app.shared.exceptions import NotFoundException
 
@@ -72,6 +74,7 @@ async def create_portfolio_snapshot(
         }
     )
     await db.commit()
+    await asyncio.to_thread(publish_indmoney_snapshot, current_user.id, snapshot.id)
     logger.info(
         "Saved INDmoney US snapshot %s for user %s with status %s",
         snapshot.id,

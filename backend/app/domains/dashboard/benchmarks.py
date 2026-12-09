@@ -165,7 +165,7 @@ def has_prices(history: IndexHistory) -> bool:
     return any(history.returns.values()) or any(history.intraday.values())
 
 
-async def read_index_history(market: Market):
+async def read_index_history(market: Market, *, saved_only: bool = False):
     from .tasks import collect_benchmark_history
 
     key = cache_key(market)
@@ -176,6 +176,8 @@ async def read_index_history(market: Market):
             data = decode_history(raw)
             if checked:
                 return data, "ready" if has_prices(data) else "unavailable"
+            if saved_only:
+                return data, "pending" if queued else "ready" if has_prices(data) else "unavailable"
             if queued or not await cache.set(key + ":queued", "1", ex=100, nx=True):
                 return data, "pending"
             try:
