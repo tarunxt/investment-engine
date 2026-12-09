@@ -96,6 +96,32 @@ test('hydration strips legacy listings while retaining the account lock',()=>{
  const h=harness(storage);assert.ok(h.render().blockedReason);assert.deepEqual(Object.keys(JSON.parse(storage.get(safety.basketAttemptKey(71)))).sort(),['startedAt','state']);
 });
 
+test('legacy review requires a prior Kite day and the exact untagged attempt, then requires a newer portfolio',async()=>{
+ const key=safety.basketAttemptKey(71), previous=new Date(Date.now()-2*86400000).toISOString();
+ const h=harness(new Map([[key,JSON.stringify({startedAt:previous,state:'uncertain'})]]));
+ assert.equal(safety.priorKiteOrderDay('2026-12-08T18:29:59Z',Date.parse('2026-12-08T18:30:00Z')),true);
+ assert.equal(safety.priorKiteOrderDay('2026-12-08T18:30:00Z',Date.parse('2026-12-09T04:30:00Z')),false);
+ const checked=Date.now();
+ assert.equal(await h.render().completeLegacyReview(new Date(checked).toISOString(),checked),false);
+ assert.equal(await h.render().completeLegacyReview(previous,checked-3*86400000),false);
+ h.storage.set(key,JSON.stringify({startedAt:previous,state:'uncertain',tag:'cx000000000000000000'}));
+ assert.equal(await h.render().completeLegacyReview(previous,checked),false);
+ h.storage.set(key,JSON.stringify({startedAt:previous,state:'uncertain'}));
+ await assert.rejects(()=>h.render().begin(new Date(checked+1).toISOString()));
+ assert.equal(await h.render().completeLegacyReview(previous,checked),true);
+ assert.equal(await h.render().completeLegacyReview(previous,checked),false);
+ await assert.rejects(()=>h.render().begin(new Date(checked).toISOString()));
+ assert.match(await h.render().begin(new Date(checked+1).toISOString()),/^cx[0-9a-f]{18}$/);
+});
+
+test('legacy review requires a readable Kite book with every order terminal',()=>{
+ assert.equal(safety.kiteOrdersAreTerminal([]),true);
+ assert.equal(safety.kiteOrdersAreTerminal([{order_id:'a',status:'COMPLETE'},{order_id:'b',status:'CANCELLED'}]),true);
+ for(const value of [undefined,{},[null],[{order_id:'a',status:'OPEN'}],[{order_id:'a',status:'TRIGGER PENDING'}],[{status:'COMPLETE'}]]) {
+   assert.equal(safety.kiteOrdersAreTerminal(value),false);
+ }
+});
+
 test('the receipt check polls using the same tag and stops after a verified result',async()=>{
  const tag='cx1234567890abcdef12', polls=[], timers=[];
  let result, cleanup;

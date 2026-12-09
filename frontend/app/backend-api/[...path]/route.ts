@@ -28,7 +28,7 @@ const FORWARDED_HEADER_BLOCKLIST = new Set([
   "x-forwarded-proto",
 ]);
 const RESPONSE_HEADER_BLOCKLIST = new Set(["content-encoding", "content-length"]);
-// Broker connection/snapshot reads may wait behind a database transaction.
+// Account-scoped broker reads can wait on the database and the quote providers.
 const ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS = 16_000;
 const ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS = 18_000;
 const DEFAULT_BACKEND_PROXY_ATTEMPT_TIMEOUT_MS = 1_200;
@@ -348,7 +348,7 @@ function isSportsEventComparisonsRead(method: string, path: string) {
 function isZerodhaSyncRequest(method: string, path: string) {
   return (
     (SAFE_FALLBACK_METHODS.has(method) &&
-      ["zerodha/status", "zerodha/login-url", "zerodha/portfolio"].includes(path)) ||
+      ["zerodha/status", "zerodha/login-url", "zerodha/portfolio", "zerodha/portfolio/quotes", "zerodha/orders"].includes(path)) ||
     (method === "POST" &&
       ["zerodha/callback", "zerodha/portfolio/sync"].includes(path))
   );

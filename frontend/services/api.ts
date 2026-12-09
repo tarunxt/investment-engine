@@ -1375,7 +1375,9 @@ class apiServiceClass implements IApiService {
   zerodhaDisplayQuotes(instruments: string[], signal?: AbortSignal): Promise<ZerodhaDisplayQuoteResponse> {
     const query = new URLSearchParams();
     instruments.forEach(instrument => query.append("instruments", instrument));
-    return this.get<ZerodhaDisplayQuoteResponse>(`${URLs.zerodha.portfolio()}/quotes?${query}`, { skipUnauthorizedRefresh: true, signal });
+    return this.get<ZerodhaDisplayQuoteResponse>(`${URLs.zerodha.portfolio()}/quotes?${query}`, {
+      cache: "no-store", skipUnauthorizedRefresh: true, signal, timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
+    });
   }
 
   zerodhaQuoteCapabilities(): Promise<{ upstox_ltp_enabled: boolean }> {
@@ -1403,12 +1405,14 @@ class apiServiceClass implements IApiService {
   }
 
   zerodhaOrders(): Promise<{ data: ZerodhaOrder[] }> {
-    return this.get<{ data: ZerodhaOrder[] }>(URLs.zerodha.orders());
+    return this.get<{ data: ZerodhaOrder[] }>(URLs.zerodha.orders(), {
+      cache: "no-store", skipUnauthorizedRefresh: true, timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS,
+    });
   }
 
   zerodhaBasketReconciliation(tag: string): Promise<ZerodhaBasketReconciliation> {
     return this.get<ZerodhaBasketReconciliation>(`${URLs.zerodha.orders()}?${new URLSearchParams({basket_attempt: tag})}`,
-      {timeoutMs: 35_000});
+      {cache: "no-store", skipUnauthorizedRefresh: true, timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS});
   }
 
   zerodhaPrepareBasketOrders(data: ZerodhaPrepareBasketRequest): Promise<ZerodhaPrepareBasketResponse> {

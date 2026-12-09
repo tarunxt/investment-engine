@@ -30,9 +30,9 @@ type Stock = { savedComparison?: {score: number; divisor?: number; currentDiviso
 export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", instruments: string[], scope: string | null = null) {
   const keys = [...new Set(instruments)].sort().join(",");
   const [attempt, setAttempt] = useState(0);
-  const request = useMemo(() => ({ open, market, keys, scope, attempt }), [open, market, keys, scope, attempt]);
+  const request = useMemo(() => ({ open, market, keys, scope }), [open, market, keys, scope]);
   const [capabilities, setCapabilities] = useState<{ request: object | null; enabled: boolean | null }>({ request: null, enabled: null });
-  const [state, setState] = useState<{ request: object | null; quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; vendorQuotes?: UsVendorDisplayQuote[]; upstoxQuotes?: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; error?: string }>({ request: null, quotes: [] });
+  const [state, setState] = useState<{ request: object | null; attempt: number; quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; vendorQuotes?: UsVendorDisplayQuote[]; upstoxQuotes?: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; error?: string }>({ request: null, attempt: 0, quotes: [] });
   useEffect(() => {
     if (!open || !keys) return;
     let active = true;
@@ -51,11 +51,18 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
       running = true;
       try {
         const result = await load();
-        if (active && result) setState({ request, ...result });
-        failures = result?.batchFailed ? failures + 1 : 0;
+        if (active && result) {
+          const { failed, quotes, upstoxQuotes, ...data } = result;
+          setState(previous => ({
+            request, attempt, ...data,
+            quotes: [...quotes, ...(previous.request === request ? previous.quotes.filter(row => failed.has(row.instrument)) : [])],
+            upstoxQuotes: [...upstoxQuotes, ...(previous.request === request ? (previous.upstoxQuotes ?? []).filter(row => failed.has(row.instrument)) : [])],
+          }));
+        }
+        failures = result?.failed.size ? failures + 1 : 0;
       } catch (error: unknown) {
         failures += 1;
-        if (active) setState({ request, quotes: [], error: error instanceof Error ? error.message : "Live display quotes are unavailable." });
+        if (active) setState({ request, attempt, quotes: [], error: error instanceof Error ? error.message : "Live display quotes are unavailable." });
       } finally {
         running = false;
         // HTTP failures (including rate limits) back off up to five minutes.
@@ -69,7 +76,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
       const upstoxQuotes: typeof quotes = [];
       const vendorQuotes: UsVendorDisplayQuote[] = [];
       const warnings: string[] = [];
-      let batchFailed = false;
+      const failed = new Set<string>();
       if (requested.length > 500) throw new Error("Display quote batch exceeds 500 instruments.");
       for (let offset = 0; offset < requested.length; offset += 50) {
         if (!active || market === "india" && !visible()) return null;
@@ -96,11 +103,11 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
           upstoxQuotes.push(...(data.upstox_quotes ?? []));
         } catch (error) {
           if (!active || controller.signal.aborted) return null;
-          batchFailed = true;
+          batch.forEach(key => failed.add(key));
           warnings.push(error instanceof Error ? error.message : 'Quote request failed.');
         }
       }
-      return { quotes, upstoxQuotes, vendorQuotes, batchFailed, ...(warnings.length ? { error: [...new Set(warnings)].join("; ") } : {}) };
+      return { quotes, upstoxQuotes, vendorQuotes, failed, ...(warnings.length ? { error: [...new Set(warnings)].join("; ") } : {}) };
     };
     const visibilityChanged = () => {
       if (timer) clearTimeout(timer);
@@ -114,8 +121,8 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
     if (market === "india") document.addEventListener("visibilitychange", visibilityChanged);
     // US quotes retain their existing one-shot behavior, even in hidden tabs.
     if (market === "us") {
-      void load().then(result => { if (active && result) setState({ request, ...result }); })
-        .catch((error: unknown) => { if (active) setState({ request, quotes: [], error: error instanceof Error ? error.message : "Live display quotes are unavailable." }); });
+      void load().then(result => { if (active && result) setState({ request, attempt, ...result }); })
+        .catch((error: unknown) => { if (active) setState({ request, attempt, quotes: [], error: error instanceof Error ? error.message : "Live display quotes are unavailable." }); });
     } else void refresh();
     return () => {
       active = false;
@@ -123,7 +130,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [open, market, keys, request]);
+  }, [open, market, keys, request, attempt]);
   useEffect(() => {
     if (!open || market !== "india") return;
     let active = true;
@@ -132,8 +139,10 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
     }).catch(() => { if (active) setCapabilities({ request, enabled: false }); });
     return () => { active = false; };
   }, [open, market, request]);
-  const current = open && state.request === request;
-  return { retry: () => setAttempt(value => value + 1), quotes: current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], vendorQuotes: current ? state.vendorQuotes ?? [] : [], upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, error: current ? state.error : undefined, loading: Boolean(open && keys && !current) };
+  const current = open && state.request === request && (market === "india" || state.attempt === attempt);
+  const pending = Boolean(open && keys && (!current || state.attempt !== attempt));
+  const hasPrices = current && Boolean(state.quotes.length || state.upstoxQuotes?.length);
+  return { retry: () => setAttempt(value => value + 1), quotes: current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], vendorQuotes: current ? state.vendorQuotes ?? [] : [], upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, error: current ? state.error : undefined, loading: pending && !hasPrices, refreshing: pending && hasPrices };
 }
 
 export function CalculationPopup({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {

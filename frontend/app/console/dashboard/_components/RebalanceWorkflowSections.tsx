@@ -1,5 +1,5 @@
 "use client";
-import { deliveryCostPaise } from "@/lib/zerodhaCashAllocation";
+import { deliveryCostPaise, fundedZerodhaSelection, zerodhaMinimumCashPaise } from "@/lib/zerodhaCashAllocation";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useWorkflowRunSelection } from "@/lib/useWorkflowRunSelection";
 import {TileRunSelection} from "@/components/shared/TileRunSelection";
@@ -51,9 +51,10 @@ import { PromptTemplateDialog } from "@/app/console/automated-rebalance/_compone
 import { SavedOutputDialog } from "@/components/shared/SavedOutputDialog";
 import { BasketResizeHandles } from "@/components/BasketResizeHandles";
 import { ZerodhaBasketLoading } from "@/components/ZerodhaBasketLoading";
-import { basketAffordabilityIssue, basketResponseIssue, definitiveBasketRejection } from "@/lib/basketSubmissionSafety";
+import { basketAffordabilityIssue, basketResponseIssue, definitiveBasketRejection, kiteOrdersAreTerminal, priorKiteOrderDay } from "@/lib/basketSubmissionSafety";
 import { useKiteBasketReconciliation } from "@/hooks/useKiteBasketReconciliation";
 import { useBasketSubmissionSafety } from "@/hooks/useBasketSubmissionSafety";
+import { LegacyKiteBasketReview } from "@/components/LegacyKiteBasketReview";
 import { chunkKitePublisherBasket as chunkZerodhaBasketOrders, getZerodhaPublisherApiKey, postKitePublisherBasket, ZERODHA_KITE_PUBLISHER_BATCH_SIZE } from "@/lib/kitePublisherBasket";
 import { BasketDraftUnits } from "@/components/BasketDraftUnits";
 import { usEquitySession } from "@/lib/usEquitySession";
@@ -2948,6 +2949,7 @@ function ScopedZerodhaBasketPreviewDialog({
   directMarketAvailable,
   orderSubmissionBlockedReason,
   showSubmissionNotice = true,
+  submissionNoticeActions,
   executionMode,
   onExecutionModeChange,
   onRefreshLtp,
@@ -3001,6 +3003,7 @@ function ScopedZerodhaBasketPreviewDialog({
   directMarketAvailable: boolean;
   orderSubmissionBlockedReason?: string | null;
   showSubmissionNotice?: boolean;
+  submissionNoticeActions?: ReactNode;
   executionMode: ZerodhaExecutionMode;
   onExecutionModeChange: (mode: ZerodhaExecutionMode) => void;
   onRefreshLtp: () => void;
@@ -3273,17 +3276,20 @@ function ScopedZerodhaBasketPreviewDialog({
       && order.currentUnits === saved.settled && order.currentUnits != null && order.price != null && order.price > 0;
   });
   const selectableIds = selectableRows.map(order => order.id);
-  const defaultIds = JSON.stringify(selectableIds);
+  const availableSelection = JSON.stringify(selectableIds);
+  const fundSelection = (rows: ZerodhaBasketPreviewOrder[]) => fundedZerodhaSelection(
+    [...rows].sort(compareZerodhaBasketOrdersByScore), availableMargin, portfolioAssets.totalAssets, displayCalculations.parameters.cash,
+  );
+  const defaultIds = isZerodhaPreview && !savedSwingRun ? JSON.stringify(fundSelection(selectableRows)) : availableSelection;
   const selectionEdited = useRef(false);
   const [selectAllIntent,setSelectAllIntent] = useState(true);
   const staleIds = [...selectedIds].some(id=>!selectableIds.includes(id));
   useEffect(() => {
     if (!open || loading) { selectionEdited.current = false; setSelectAllIntent(true); return; }
     if (!onDefaultSelection || submission) return;
-    const ids: string[] = JSON.parse(defaultIds);
-    if (!selectionEdited.current) onDefaultSelection(new Set(ids));
-    else if (staleIds) onDefaultSelection(new Set(ids.filter(id=>selectedIds.has(id))));
-  }, [open, loading, defaultIds, onDefaultSelection, submission, staleIds, staleIds ? selectedIds : null]);
+    if (!selectionEdited.current) onDefaultSelection(new Set<string>(JSON.parse(defaultIds)));
+    else if (staleIds) onDefaultSelection(new Set((JSON.parse(availableSelection) as string[]).filter(id=>selectedIds.has(id))));
+  }, [open, loading, defaultIds, availableSelection, onDefaultSelection, submission, staleIds, staleIds ? selectedIds : null]);
   if (!open) return null;
 
   const savedReview = reviewRows.map(row => {
@@ -3323,6 +3329,12 @@ function ScopedZerodhaBasketPreviewDialog({
   const selectedBuyAmount = selectedAmount("BUY");
   const selectedSellAmount = selectedAmount("SELL");
   const netPurchases = selectedBuyAmount === null || selectedSellAmount === null ? null : selectedBuyAmount - selectedSellAmount;
+  const selectedCashPaise = availableMargin != null && netPurchases != null && selectedFees != null
+    ? Math.round((availableMargin - netPurchases - selectedFees) * 100) : null;
+  const minimumCashPaise = isZerodhaPreview && !savedSwingRun && portfolioAssets.totalAssets != null
+    ? zerodhaMinimumCashPaise(Math.round(portfolioAssets.totalAssets * 100), displayCalculations.parameters.cash) : null;
+  const cashShortfall = isZerodhaPreview && !savedSwingRun && Boolean(selectedBuyAmount) && selectedCashPaise != null && minimumCashPaise != null
+    && selectedCashPaise < minimumCashPaise ? (minimumCashPaise - selectedCashPaise) / 100 : 0;
   const availableMarginToneClass = getZerodhaAvailableMarginToneClass(availableMargin, selectedBuyAmount ?? 0);
   const safetyBufferAmount = isZerodhaPreview && selectedBuyAmount !== null && selectedBuyAmount > 0 ? Math.max(50, selectedBuyAmount * 0.01) : 0;
   const cashFloor = savedSwingRun ? savedSwingRun.limits.cashReserve : safetyBufferAmount;
@@ -3404,10 +3416,7 @@ function ScopedZerodhaBasketPreviewDialog({
     ...(usBasket && selectedBuyAmount != null && selectedBuyAmount > 0 && netPurchases != null && availableMargin != null &&
       portfolioAssets.totalAssets != null && availableMargin - netPurchases + 1e-7 < portfolioAssets.totalAssets * displayCalculations.parameters.cash / 100
       ? ["Selected buys would bring cash below the configured minimum."] : []),
-    ...(isZerodhaPreview && selectedBuyAmount != null && selectedBuyAmount > 0 && availableMargin != null &&
-      netPurchases != null && selectedFees != null && portfolioAssets.totalAssets != null &&
-      Math.round((availableMargin - netPurchases - selectedFees) * 100) < Math.ceil(portfolioAssets.totalAssets * displayCalculations.parameters.cash - 1e-7)
-      ? ["Selected buys would leave cash below the configured minimum after estimated delivery charges."] : []),
+    ...(cashShortfall ? [`Selected buys leave cash ${formatBasketCurrency(cashShortfall, basketCurrency)} below the ${displayCalculations.parameters.cash}% minimum after estimated delivery charges.`] : []),
   ];
   const buttonText = isZerodhaPreview ? "Place Order" : (primaryButtonLabel ?? "Place Order");
   const busyText = executionMode === "direct_market" ? "Placing…" : "Opening…";
@@ -3540,6 +3549,7 @@ function ScopedZerodhaBasketPreviewDialog({
           <div role="alert" className="mx-5 mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
             {scoreRevision?.divisors.length ? <p className="font-semibold">Rationale divisor (basket → saved): {scoreRevision.divisors.join(", ")}</p> : null}
             {orderSubmissionBlockedReason}
+            {submissionNoticeActions}
             {scoreRevision?.differences.length ? <details><summary>Affected listings ({scoreRevision.differences.length})</summary>{tradingViewText(scoreRevision.differences.join(", "))}</details> : null}
             {openSavedBasket && <button type="button" className="mt-2 underline" onClick={openSavedBasket}>Open basket with saved scoring settings</button>}
           </div>
@@ -3653,7 +3663,11 @@ function ScopedZerodhaBasketPreviewDialog({
                     <dl className="mt-2 grid grid-cols-2 gap-2 text-sm">{swingLimitValues.slice(0, 2).map(([label, value]) => <Fragment key={label}><dt className="font-semibold">{label}</dt><dd>{value}</dd></Fragment>)}</dl>
                   </section> : <PortfolioParametersTile inline={usBasket} valuationNote={tradingViewMarket === "india" ? "Portfolio exposure includes settled + T1 delivery units at each listing’s saved last price. Total Assets adds Available Margin once; net/day positions are not added." : undefined} onDisplayParametersChange={displayCalculations.setParameters} key={`${basketBrokerLabel}:${tradingViewMarket}:${detailsData.portfolioSnapshot?.captured_at ?? "unavailable"}`} currency={basketCurrency} {...portfolioAssets} capturedAt={detailsData.portfolioSnapshot?.captured_at ?? null} />}
                 </div>
-                {quoteRead.loading ? <p role="status" className="mb-3 text-slate-600">Loading display prices…</p> : quoteRead.error ? <p role="alert" className="mb-3 text-amber-800">{quoteRead.upstoxEnabled ? "Price sources unavailable. " : `Display prices unavailable: ${quoteRead.error}. `}<button type="button" className="underline" onClick={quoteRead.retry}>Retry quotes</button></p> : null}
+                {quoteRead.loading || quoteRead.refreshing ? <p role="status" className="mb-3 text-slate-600">{quoteRead.refreshing ? "Refreshing display prices…" : "Loading display prices…"}</p> : quoteRead.error || (isZerodhaPreview && quoteRead.upstoxEnabled && quoteInstruments.length > 0 && !quoteRead.upstoxQuotes?.length) ? <div role="alert" className="mb-3 text-amber-800">
+                  {isZerodhaPreview ? (quoteRead.upstoxEnabled && !quoteRead.upstoxQuotes?.length ? "Upstox prices are unavailable for this basket. " : "A quote refresh failed. Available prices keep their original timestamps. ") : `${quoteRead.error} `}
+                  <button type="button" className="underline" onClick={quoteRead.retry}>Retry quotes</button>
+                  {isZerodhaPreview && quoteRead.error && <details><summary>Quote request details</summary>{quoteRead.error}</details>}
+                </div> : null}
                 {usBasket && quoteInstruments.length > 0 && !quoteRead.error && !quoteRead.loading &&
                   <button type="button" className="mb-3 text-sm text-indigo-800 underline" onClick={quoteRead.retry}>Refresh IEX prices</button>}
                 {historyGroup && displayCalculations.loading && <p role="status" className="mb-3 text-slate-600">Updating score history and basket allocations. Current scorecard results are ready to review.</p>}
@@ -3678,7 +3692,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     <thead className="bg-slate-50">
                       <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                         <th className="px-4 py-3 font-semibold" data-column-label="Selection">
-                          <input type="checkbox" disabled={placing || Boolean(historyGroup) || Boolean(savedSwingRun && !selectableIds.length)} checked={!historyGroup && allSelected} onChange={() => { setSelectAllIntent(!allSelected); selectionEdited.current = allSelected; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                          <input type="checkbox" disabled={placing || Boolean(historyGroup) || Boolean(savedSwingRun && !selectableIds.length)} checked={!historyGroup && allSelected} onChange={() => { setSelectAllIntent(!allSelected); selectionEdited.current = (isZerodhaPreview && !savedSwingRun) || allSelected; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
                         {!savedSwingRun && buyHistoryHeaders(buyHistory.shown, buyHistory.bodyId, () => buyHistory.setShown(!buyHistory.shown))}
@@ -3932,6 +3946,10 @@ function ScopedZerodhaBasketPreviewDialog({
             Review selected US stock quantities and USD amounts before confirming the final basket.
           </div> : null}
           <span role="status" className="shrink-0 text-sm font-semibold">{selectedCount} selected</span>
+          {cashShortfall > 0 && onDefaultSelection && <button type="button" className="shrink-0 text-sm font-semibold text-indigo-700 underline" disabled={placing} onClick={() => {
+            selectionEdited.current = true;
+            onDefaultSelection(new Set(fundSelection(selectedOrders)));
+          }}>Fit buys to cash minimum</button>}
           {orderBlockers.length ? <details id={orderBlockersId} className="min-w-0 flex-1 text-sm text-amber-800"><summary>{usBasket ? "Why order review is unavailable" : "Why Place Order is unavailable"}</summary><ul tabIndex={0} aria-label="Blocking order checks" className="mt-2 max-h-40 overflow-y-auto">{orderBlockers.map((reason, index) => <li key={`${index}:${reason}`} className="grid grid-cols-[minmax(0,1fr)_minmax(5rem,1fr)] gap-3 py-1"><span>{reason}</span><strong>{issuesByReason.has(reason) ? issuesByReason.get(reason)!.size === selectedCount ? "All" : Array.from(issuesByReason.get(reason)!).join(", ") : selectedCount ? "All" : "—"}</strong></li>)}</ul></details> : null}
           {renderPlaceOrderButton("ml-auto self-end justify-center")}
         </div>
@@ -5233,6 +5251,7 @@ export function RebalanceWorkflowSections({
   const staleAfterBasketReconciliation = basketReconciledAt != null &&
     !(parseTimestampMs(zerodhaBasketDetailsData.portfolioSnapshot?.captured_at) > basketReconciledAt);
   const openAttemptTag = reconcileAttempt?.state === "reconciled" ? undefined : reconcileAttempt?.tag;
+  const legacyAttempt = basketSafety.blockedReason && reconcileAttempt?.state !== "reconciled" && !reconcileAttempt?.tag ? reconcileAttempt : null;
   const completeBasketAttempt = basketSafety.complete;
   const readBasketReceipt = useCallback((tag: string) => apiService.zerodhaBasketReconciliation(tag), [apiService]);
   const brokerReceipt = useKiteBasketReconciliation(
@@ -5240,13 +5259,28 @@ export function RebalanceWorkflowSections({
   );
   const basketAttemptNotice = basketSafety.blockedReason && reconcileAttempt
     ? !reconcileAttempt.tag
-      ? "This older attempt has no Kite reference. Review it in Kite before placing another basket."
+      ? "This older attempt has no Kite reference. Review its orders before placing another basket."
       : brokerReceipt
         ? `${brokerReceipt.orders.length} terminal Kite orders verified. ${brokerReceipt.conflict
           ? "Kite receipts conflict with the reviewed basket."
           : `${brokerReceipt.unresolved} basket rows still need verification.`}`
         : "Checking this basket against the Kite order book. Order placement is paused."
     : basketSafety.blockedReason;
+  async function reviewLegacyBasket(startedAt: string) {
+    const owner = requireWorkflowOwner(runtimeOwner);
+    if (!priorKiteOrderDay(startedAt)) throw new Error("This attempt is still within the current Kite order day.");
+    const orderBook = await apiService.zerodhaOrders();
+    requireWorkflowOwner(owner);
+    if (!kiteOrdersAreTerminal(orderBook?.data)) throw new Error("Kite still has open orders or returned an incomplete order book. The basket remains locked.");
+    const checkedAt = Date.now();
+    const sync = await apiService.zerodhaSyncPortfolio();
+    requireWorkflowOwner(owner);
+    if (sync.status !== "queued") throw new Error("A fresh Kite portfolio sync could not be queued.");
+    if (!await basketSafety.completeLegacyReview(startedAt, checkedAt)) {
+      throw new Error("The saved attempt changed during this review. Reopen the basket to check its status.");
+    }
+    if (isCurrentWorkflowOwner(owner)) setSelectedZerodhaBasketIds(new Set());
+  }
   useEffect(() => {
     const tag = openAttemptTag;
     if (!tag || !brokerReceipt?.resolved || !isCurrentWorkflowOwner(runtimeOwner)) return;
@@ -9521,7 +9555,9 @@ ${zerodhaExecutionMode === "direct_market"
         onWholeShareChoice={reviewZerodhaWholeShareChoice}
         onPlaceOrder={placeSelectedZerodhaBasketOrders}
         placing={zerodhaBasketPlacing}
-        showSubmissionNotice={Boolean(basketAttemptNotice || brokerOrderBlock || verificationIssue || verifiedBasketFormula || scoreRevision?.differences.length)}
+        showSubmissionNotice={Boolean(basketAttemptNotice || staleAfterBasketReconciliation || brokerOrderBlock || verificationIssue || verifiedBasketFormula || scoreRevision?.differences.length)}
+        submissionNoticeActions={legacyAttempt ? <LegacyKiteBasketReview key={legacyAttempt.startedAt}
+          startedAt={legacyAttempt.startedAt} onReview={reviewLegacyBasket} /> : undefined}
         orderSubmissionBlockedReason={basketAttemptNotice ?? (staleAfterBasketReconciliation
           ? "Kite orders were reconciled. Reopen the basket after the portfolio refresh to review new trades."
           : zerodhaOrderSubmissionBlockedReason)}

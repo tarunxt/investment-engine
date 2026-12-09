@@ -462,7 +462,7 @@ async def portfolio_display_quotes(instruments: list[str] = Query(min_length=1, 
         if username is None:
             return await read_display_quotes(svc, token, keys, user_id=current_user.id)
         return await read_display_quotes(svc, token, keys, user_id=current_user.id, username=username)
-    except KiteError as exc:
+    except (KiteError, TimeoutError) as exc:
         status_code, detail = quote_failure_detail(exc)
         logger.warning("Read-only portfolio quote rejected for user %s: %s", current_user.id, detail)
         raise HTTPException(status_code, detail) from exc

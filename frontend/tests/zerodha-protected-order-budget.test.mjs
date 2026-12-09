@@ -10,7 +10,7 @@ const names = new Set(['isZerodhaSyncRequest', 'getProxyAttemptTimeoutMs', 'getP
 const funcs = ast.statements.filter(n => ts.isFunctionDeclaration(n) && names.has(n.name?.text)).map(n => n.getText(ast)).join('\n');
 const constants = [...source.matchAll(/^const (?:ZERODHA_PROTECTED_ORDER_TIMEOUT_MS|ZERODHA_SYNC_PROXY_\w+|DEFAULT_BACKEND_PROXY_\w+|SAFE_FALLBACK_METHODS) = .+;$/gm)].map(m => m[0]).join('\n');
 const js = ts.transpileModule(constants + funcs + '\n globalThis.budgets = {getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-const budgets = vm.runInNewContext(js + '\nbudgets', {process:{env:{}}, getCapturedPortfolioAnalysisReadScope:()=>null, getResearchHistoryReadScope:()=>null, isSportsEventComparisonsRead:()=>false, isBullpenStageOneExcelDownload:()=>false, isBullpenHistoryRead:()=>false, isBullpenDashboardRead:()=>false, isBullpenAutoLiveRead:()=>false, isBullpen008Read:()=>false, readBoundedTimeout:(_,value)=>value});
+const budgets = vm.runInNewContext(js + '\nbudgets', {process:{env:{}}, isScorecardEvidenceRecovery:()=>false, isPairwiseValidationRead:()=>false, getCapturedPortfolioAnalysisReadScope:()=>null, getResearchHistoryReadScope:()=>null, isSportsEventComparisonsRead:()=>false, isBullpenStageOneExcelDownload:()=>false, isBullpenHistoryRead:()=>false, isBullpenDashboardRead:()=>false, isBullpenAutoLiveRead:()=>false, isBullpen008Read:()=>false, readBoundedTimeout:(_,value)=>value});
 
 test('protected-order deadlines cover sell completion without broadening other mutations', () => {
   for (const fn of Object.values(budgets)) {

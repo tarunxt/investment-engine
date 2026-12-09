@@ -1,7 +1,12 @@
 """Exact-venue quote reads for display sizing; estimates stay outside this API."""
+import asyncio
+import logging
 import math
 import re
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
+KITE_QUOTE_TIMEOUT_SECONDS = 8
 
 
 def validate_instruments(instruments):
@@ -11,15 +16,29 @@ def validate_instruments(instruments):
 
 
 async def read_display_quotes(service, token, instruments, user_id=None, username=None):
-    # One broker read for the entire bounded batch. No per-row request fanout.
     from .upstox_quotes import read_upstox_quotes
-    broker_error = None
-    try:
-        raw = await service.get_quotes(token, instruments)
-    except Exception as exc:
-        broker_error = exc
-        raw = {}
-    received = datetime.now(timezone.utc).isoformat()
+
+    async def kite_prices():
+        async with asyncio.timeout(KITE_QUOTE_TIMEOUT_SECONDS):
+            raw = await service.get_quotes(token, instruments)
+        return raw, datetime.now(timezone.utc).isoformat()
+
+    async def upstox_prices():
+        if user_id is None:
+            return []
+        if username is None:
+            return await read_upstox_quotes(user_id, instruments)
+        return await read_upstox_quotes(user_id, instruments, username=username)
+
+    # Read each provider once for the whole batch. Their deadlines run in parallel.
+    kite, upstox = await asyncio.gather(kite_prices(), upstox_prices(), return_exceptions=True)
+    if isinstance(upstox, asyncio.CancelledError) or isinstance(kite, asyncio.CancelledError):
+        raise asyncio.CancelledError
+    if isinstance(upstox, Exception):
+        logger.warning("Upstox comparison quote request failed")
+        upstox = []
+    broker_error = kite if isinstance(kite, Exception) else None
+    raw, received = ({}, None) if broker_error is not None else kite
     quotes = []
     missing = []
     for instrument in instruments:
@@ -29,14 +48,7 @@ async def read_display_quotes(service, token, instruments, user_id=None, usernam
             missing.append(instrument)
             continue
         quotes.append({"instrument": instrument, "price": price, "as_of": received, "source": "Zerodha broker /quote last_price · exact venue · server receipt time"})
-    # Independently read the full batch for the provider comparison column.
-    # Only absent Kite prices may use those values in the selected quote list.
-    if user_id is None:
-        upstox = []
-    elif username is None:
-        upstox = await read_upstox_quotes(user_id, instruments)
-    else:
-        upstox = await read_upstox_quotes(user_id, instruments, username=username)
+    # Keep the independent comparison column even when every Kite price is present.
     fallback = [row for row in upstox if row["instrument"] in missing]
     quotes.extend(fallback)
     filled = {row["instrument"] for row in fallback}
@@ -48,6 +60,8 @@ async def read_display_quotes(service, token, instruments, user_id=None, usernam
 
 def quote_failure_detail(error):
     """Expose a safe broker category, never raw bodies, tokens or arbitrary text."""
+    if isinstance(error, TimeoutError):
+        return 504, 'Zerodha quote request timed out and no matching Upstox prices were returned.'
     kind = getattr(error, 'error_type', None)
     message = str(getattr(error, 'message', '')).lower()
     if kind == 'PermissionException' or 'insufficient permission' in message:
