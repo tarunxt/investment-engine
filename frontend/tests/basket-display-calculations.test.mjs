@@ -590,6 +590,7 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.equal(find(breakdownTree,n=>n.props?.['data-column-label']==='scorecard:technical'),null);
  const risk = find(breakdownTree,n=>n.type===bindings.InvestorProfile);
  assert.equal(risk.props.autoApply,false);
+ assert.equal(risk.props.collapsible,true);
  assert.match(renderToStaticMarkup(breakdownTree),/Threats evidence<\/details><section>Strategy Risk &amp; Horizon/);
  control(breakdownTree).props.onToggle();
  breakdownTree = breakdown();
@@ -1740,7 +1741,7 @@ test('shared profile defaults once, autosaves tab changes and manages a named pa
     if(edit?.original)delete board.saved_profiles["Custom / "+edit.original];
     if(edit && edit.operation!=="delete")board.saved_profiles[name]=values;
   }};
-  const render=()=>{h.start();const tree=component(props);h.flush();return tree;};
+  const render=(collapsible=false)=>{h.start();const tree=component({...props,collapsible});h.flush();return tree;};
   const button=label=>find(render(),n=>n.type==='button' && n.props.children===label);
   render();await tick();
   assert.equal(calls[0].name,base);
@@ -1753,6 +1754,9 @@ test('shared profile defaults once, autosaves tab changes and manages a named pa
   assert.equal(button("My mix"),null);assert.ok(button("New mix"));
   button("Delete").props.onClick();await button("Confirm delete").props.onClick();
   assert.equal(button("New mix"),null);assert.equal(calls.at(-1).name,base);
+  const collapsed = require('react-dom/server').renderToStaticMarkup(render(true));
+  assert.match(collapsed, /^<details class="[^"]*"><summary[^>]+>Strategy Risk &amp; Horizon<\/summary>/);
+  assert.match(collapsed, /Holding horizon/);
 });
 
 test('HAL and ICICIBANK use one NSE score and preserve BSE holding routes',()=>{

@@ -1,6 +1,7 @@
 import { useState, type PointerEvent } from "react";
 import { X } from "lucide-react";
-import { formatDayPnl, formatSession, markets, percentChange, pnlPeriods, type Market, type PnlPeriod, type PnlState } from "./model";
+import { formatDayPnl, formatSession, markets, percentChange, pnlForTradingDay, type Market, type PnlPeriod, type PnlState, type Session } from "./model";
+import { PerformanceRangeOptions } from "./PerformanceRangeOptions";
 
 const WIDTH = 600;
 const HEIGHT = 220;
@@ -23,17 +24,22 @@ function trace(values: (number | null | undefined)[], x: (index: number) => numb
   ).join(" ");
 }
 
-export function CumulativePnl({ market, state, period, indices, onIndices, visible }: {
+export function CumulativePnl({ market, state, period, sessions, selectedRange, onSelectRange, indices, onIndices, visible }: {
   market: Market;
   state: PnlState;
   period: PnlPeriod;
+  sessions: Session[];
+  selectedRange: string;
+  onSelectRange: (range: string) => void;
   indices?: string[];
   onIndices: (indices: string[]) => void;
   visible: boolean;
 }) {
   const [focusedDay, setFocusedDay] = useState<string | null>(null);
   const config = markets[market];
-  const data = state.data;
+  const session = sessions.find(row => row.day === selectedRange);
+  const data = state.data && session ? pnlForTradingDay(state.data, session) : state.data;
+  const intraday = session?.basis === "intraday" && !state.data?.days.some(row => row.day === session.day);
   const selected = indices ?? data?.benchmarks.map(benchmark => benchmark.key) ?? [];
   const options = data?.options ?? [];
   const days = data?.days ?? [];
@@ -75,27 +81,40 @@ export function CumulativePnl({ market, state, period, indices, onIndices, visib
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 id={heading} className="text-base font-semibold">{config.name} cumulative P&amp;L</h3>
-          <p className="mt-0.5 text-xs text-slate-600">{pnlPeriods[period]}{data && ` · ${formatSession(data.start)} – ${formatSession(data.end)}`}</p>
+          <p className="mt-0.5 text-xs text-slate-600">{session
+            ? `${intraday ? "Intraday" : "Daily"} change from previous close`
+            : data && `${formatSession(data.start)} – ${formatSession(data.end)}`}</p>
         </div>
-        {!!options.length && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <label className="min-w-0">
-            <span className="sr-only">Add {config.name} index</span>
-            <select value="" onChange={event => onIndices([...selected, event.target.value])}
-              className="max-w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-blue-600">
-              <option value="" disabled>Add index</option>
-              {options.filter(option => !selected.includes(option.key)).map(option => (
-                <option key={option.key} value={option.key}>{option.name} ({option.symbol})</option>
-              ))}
+            <span className="sr-only">{config.name} cumulative P&amp;L range</span>
+            <select value={session?.day ?? period} onChange={event => {
+              setFocusedDay(null);
+              onSelectRange(event.target.value);
+            }} className="max-w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-blue-600">
+              <PerformanceRangeOptions sessions={sessions} />
             </select>
           </label>
-        )}
+          {!!options.length && (
+            <label className="min-w-0">
+              <span className="sr-only">Add {config.name} index</span>
+              <select value="" onChange={event => onIndices([...selected, event.target.value])}
+                className="max-w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-blue-600">
+                <option value="" disabled>Add index</option>
+                {options.filter(option => !selected.includes(option.key)).map(option => (
+                  <option key={option.key} value={option.key}>{option.name} ({option.symbol})</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
       </div>
       {data ? (
         <>
           {visible && <p className="mt-3 flex flex-wrap items-baseline gap-x-2 text-xs text-slate-600">
             <strong className="text-lg text-slate-900 tabular-nums">{data.total == null ? "—" : formatDayPnl(market, data.total)}</strong>
-            <span>{data.broker_sessions + data.estimated_sessions} of {days.length} sessions
-              {data.estimated_sessions > 0 && ` · ${data.estimated_sessions} estimated`}</span>
+            {!session && <span>{data.broker_sessions + data.estimated_sessions} of {days.length} sessions
+              {data.estimated_sessions > 0 && ` · ${data.estimated_sessions} estimated`}</span>}
           </p>}
           <ul className="mt-3 flex flex-wrap items-center gap-1.5" aria-label={`${config.name} chart series`}>
             {chartPortfolio && <li className="flex items-center gap-1.5 px-1 text-xs font-medium"><span aria-hidden="true" className="size-2.5 rounded-full" style={{ backgroundColor: config.color }} />Portfolio P&amp;L</li>}
@@ -145,13 +164,13 @@ export function CumulativePnl({ market, state, period, indices, onIndices, visib
                 </label>}
                 <ul className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
                   <li><time dateTime={day.day} className="font-semibold">{formatSession(day.day)}</time></li>
-                  {visible && <li>{day.cumulative == null ? "Portfolio P&L missing" : `Portfolio ${formatDayPnl(market, day.cumulative)}${day.source === "estimate" ? " · estimated close" : ""}`}</li>}
+                  {visible && <li>{day.cumulative == null ? "Portfolio P&L missing" : `Portfolio ${formatDayPnl(market, day.cumulative)}${day.source === "estimate" ? intraday ? " · estimated" : " · estimated close" : ""}`}</li>}
                   {chartIndices.map(({ key, values, name }) => values[active] == null ? null : <li key={key}>{name} {percentChange(values[active]!)}</li>)}
                 </ul>
               </div>}
             </>
-          ) : <p className="mt-3 text-sm text-slate-600">{visible ? "Awaiting saved closing data." : "Portfolio P&L hidden."}</p>}
-          {visible && data.broker_sessions + data.estimated_sessions < days.length && (
+          ) : <p className="mt-3 text-sm text-slate-600">{visible ? session ? "Session data is unavailable." : "Awaiting saved closing data." : "Portfolio P&L hidden."}</p>}
+          {visible && !session && data.broker_sessions + data.estimated_sessions < days.length && (
             <p className="mt-2 text-xs text-slate-600">Totals include the sessions with saved P&amp;L. Gaps mark missing closing data.</p>
           )}
           {state.failed && <p className="mt-2 text-xs text-slate-600">Showing the last loaded history.</p>}

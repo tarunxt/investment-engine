@@ -1,4 +1,5 @@
-import { benchmarks, formatCapture, formatDayPnl, formatSession, isPnlPeriod, markets, percentChange, pnlPeriods, type Market, type MarketState, type PnlState } from "./model";
+import { benchmarks, formatCapture, formatDayPnl, formatSession, isPnlPeriod, markets, percentChange, type Market, type MarketState, type PnlState } from "./model";
+import { PerformanceRangeOptions } from "./PerformanceRangeOptions";
 import { UsPricePaste } from "./UsPricePaste";
 
 export function BenchmarkComparison({ market, state, visible, onPricesSaved, selected, onSelect, history }: {
@@ -47,12 +48,7 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
               onChange={event => onSelect(event.target.value)}
             >
               <option value="">{automatic ? `${formatSession(automatic.day)} · Auto` : "Latest trading session"}</option>
-              <optgroup label="Periods">
-                {Object.entries(pnlPeriods).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-              </optgroup>
-              {!!sessions.length && <optgroup label="Trading days">
-                {sessions.map(row => <option value={row.day} key={row.day}>{formatSession(row.day)}</option>)}
-              </optgroup>}
+              <PerformanceRangeOptions sessions={sessions} />
             </select>
           </label>
       </div>

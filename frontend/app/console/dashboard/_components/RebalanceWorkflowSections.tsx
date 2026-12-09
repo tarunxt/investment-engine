@@ -7,7 +7,7 @@ import {useScreenerLibrary} from "@/components/screeners/useScreenerLibrary";
 import { screenerApi, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { WeightDialog, type WeightReceipt } from "@/components/scorecards/WeightDialog";
 import type {PackageEdit} from "@/lib/scorecardBoard";
-import { InvestorProfile } from "@/components/scorecards/InvestorProfile";
+import { InvestorProfile, StrategyRiskHorizonDisclosure } from "@/components/scorecards/InvestorProfile";
 import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon";
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { BasketScorecardToggle, basketScorecardCells, basketScorecardColumns, basketScorecardHeaders } from "@/components/scorecards/BasketScorecardColumns";
@@ -3626,9 +3626,8 @@ function ScopedZerodhaBasketPreviewDialog({
                     <p className="mt-2">A verified material event or unresolved required evidence can withhold a buy. Evidence contributes 0% to the numeric score.</p>
                     <p className="mt-1">Listings carrying an evidence outcome: {[...swingRows.values()].filter(row => row.evidenceStatus).length} of {swingRows.size}.</p>
                   </details>
-                  <section aria-label="Strategy Risk & Horizon" className="mb-4 rounded-xl border border-slate-200 p-4 text-sm text-slate-800">
-                    <h4 className="mb-2 font-semibold">Strategy Risk &amp; Horizon</h4>
-                    <div className="grid gap-4 md:grid-cols-2">
+                  <StrategyRiskHorizonDisclosure className="mb-4 text-sm text-slate-800">
+                    <div className="mt-2 grid gap-4 md:grid-cols-2">
                       <div><dl className="space-y-2">
                         <div><dt className="text-slate-600">Risk appetite</dt><dd className="font-semibold">{savedSwingRun.riskAppetite}</dd></div>
                         <div><dt className="text-slate-600">Holding horizon</dt><dd className="font-semibold">{savedSwingRun.holdingHorizon}</dd></div>
@@ -3644,11 +3643,11 @@ function ScopedZerodhaBasketPreviewDialog({
                       <p className="my-2">Saved run {savedSwingRun.id}</p>
                       <dl className="grid grid-cols-2 gap-1">{swingLimitValues.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
                     </details>
-                  </section>
+                  </StrategyRiskHorizonDisclosure>
                 </>}
                 {weightBoard?.investor_presets && (savedRevision?.finalId || savedRevision?.preview || usBasket) && refreshWeights &&
                   <InvestorProfile key={savedRevision?.finalId ?? "basket-profile"} board={weightBoard} finalId={savedRevision?.finalId ?? 0}
-                    autoApply={!usBasket && Boolean(savedRevision?.finalId)} saved={savedRevision?.investorProfile} onPending={setProfilePending}
+                    collapsible autoApply={!usBasket && Boolean(savedRevision?.finalId)} saved={savedRevision?.investorProfile} onPending={setProfilePending}
                     onApply={async (weights,version,profile,edit)=>{
                       await refreshWeights(weights,version,profile,edit); setManualDraftUnits({}); setPriceReviews(new Set());
                     }}/>}

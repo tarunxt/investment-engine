@@ -1,5 +1,5 @@
 "use client";
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, type ReactNode} from "react";
 import {Button} from "@/components/ui/button";
 import {cardLabel, type Board, type PackageEdit} from "@/lib/scorecardBoard";
 
@@ -8,10 +8,21 @@ const defaultHorizon = "3–6 months";
 const defaultName = defaultRisk+" / "+defaultHorizon;
 const prefix = "Custom / ";
 export const strategyRiskHorizonLabel = "Strategy Risk & Horizon";
-type Props = {board:Board; finalId:number; saved?:string|null; autoApply?:boolean; showHeading?:boolean; weightHeading?:string;
+type Props = {board:Board; finalId:number; saved?:string|null; autoApply?:boolean; showHeading?:boolean; collapsible?:boolean; weightHeading?:string;
   onPending?:(pending:boolean)=>void; onApply:(weights:Record<string,number>,version:number,profile:string,edit?:PackageEdit)=>Promise<unknown>};
 
-export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply=true,showHeading=true,weightHeading="Weight"}:Props) {
+export function StrategyRiskHorizonDisclosure({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return (
+    <details className={`rounded-xl border border-slate-200 bg-white px-4 py-3 ${className}`}>
+      <summary className="cursor-pointer rounded-sm font-semibold marker:text-slate-600 focus-visible:outline-2 focus-visible:outline-blue-600">
+        {strategyRiskHorizonLabel}
+      </summary>
+      {children}
+    </details>
+  );
+}
+
+export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply=true,showHeading=true,collapsible=false,weightHeading="Weight"}:Props) {
   const presets=board.investor_presets ?? {};
   const packages=board.saved_profiles ?? {};
   const profiles={...presets,...packages};
@@ -58,8 +69,7 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply
     <div className="mt-1 flex flex-wrap gap-1">{values.map(value=><button key={value} type="button" aria-pressed={selected===value}
       disabled={busy || !cards.length || Boolean(editor || deleting)} onClick={()=>select(value)} className={"rounded-md border px-2 py-1 text-sm "+(selected===value?"border-teal-800 bg-teal-800 text-white":"border-slate-300 bg-white text-slate-800")}>{value}</button>)}</div></fieldset>;
   const activeCustom=name.startsWith(prefix) ? name.slice(prefix.length) : "";
-  return <section aria-label={strategyRiskHorizonLabel} className="my-3 rounded-xl border border-slate-200 bg-white p-4">
-    {showHeading && <h3 className="font-semibold">{strategyRiskHorizonLabel}</h3>}
+  const content = <>
     <div className="grid gap-4 md:grid-cols-2"><div>
       {options("Risk appetite",risks,risk,v=>{if(v!==risk)void apply(v+" / "+(activeCustom || !horizon?defaultHorizon:horizon));})}
       {options("Holding horizon",horizons,activeCustom?"":horizon,v=>{if(v!==horizon || activeCustom)void apply((activeCustom || !risk?defaultRisk:risk)+" / "+v);})}
@@ -99,5 +109,10 @@ export function InvestorProfile({board,finalId,saved,onPending,onApply,autoApply
     </details>}
     {busy && <p role="status">Saving profile and updating basket…</p>}
     {error && <p role="alert" className="text-sm text-red-700">{error} {!editor && !deleting && Boolean(name && name!==saved) && <button onClick={()=>apply(name)}>Retry</button>}</p>}
+  </>;
+  if (collapsible) return <StrategyRiskHorizonDisclosure className="my-3">{content}</StrategyRiskHorizonDisclosure>;
+  return <section aria-label={strategyRiskHorizonLabel} className="my-3 rounded-xl border border-slate-200 bg-white p-4">
+    {showHeading && <h3 className="font-semibold">{strategyRiskHorizonLabel}</h3>}
+    {content}
   </section>;
 }

@@ -75,6 +75,39 @@ export type PnlHistory = {
 
 export type PnlState = { data?: PnlHistory; failed?: boolean };
 
+export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHistory {
+  const { day } = session;
+  const index = history.days.findIndex(row => row.day === day);
+  const close = history.days[index];
+  const previous = history.days[index - 1];
+  const pnl = close ? close.pnl : session.portfolio_day_pnl ?? null;
+  const source = pnl == null ? null : close?.source ?? (session.us_estimate ? "estimate" : "broker");
+
+  return {
+    ...history,
+    start: day,
+    end: day,
+    total: pnl,
+    broker_sessions: source === "broker" ? 1 : 0,
+    estimated_sessions: source === "estimate" ? 1 : 0,
+    days: [{ day, pnl, cumulative: pnl, source }],
+    benchmarks: history.benchmarks.map(benchmark => {
+      const end = benchmark.points[day];
+      const start = previous ? benchmark.points[previous.day] : 0;
+      // The stored index points share a baseline. Divide their growth factors to get this day's return.
+      const daily = end != null && start != null && start > -100
+        ? (end - start) / (1 + start / 100)
+        : undefined;
+      const value = close ? daily : session.benchmarks[benchmark.key as Benchmark];
+      return {
+        key: benchmark.key,
+        points: value == null ? {} : { [day]: value },
+        status: value != null ? "ready" : benchmark.status === "pending" ? "pending" : "unavailable",
+      };
+    }),
+  };
+}
+
 export const markets = {
   india: {
     name: "India",
