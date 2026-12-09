@@ -209,10 +209,10 @@ async def load_saved_data(db, owner: int, market: Market, now: datetime):
     return snapshot, observations
 
 
-async def load_performance(db, owner: int, market: Market) -> DashboardPerformanceResponse:
+async def load_performance(db, owner: int, market: Market, *, saved_only: bool = False) -> DashboardPerformanceResponse:
     now = datetime.now(UTC)
     (snapshot, rows), (history, status) = await asyncio.gather(
-        load_saved_data(db, owner, market, now), read_index_history(market),
+        load_saved_data(db, owner, market, now), read_index_history(market, saved_only=saved_only),
     )
     closes = history.sessions.copy()
     last_known = max(closes, default=date.min)

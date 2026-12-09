@@ -8,11 +8,12 @@ const now = Date.now();
 const stamp = new Date(now - 7200000).toISOString();
 const older = new Date(now - 3 * 86400000).toISOString();
 const india = { captured_at: stamp, holdings_market_value: 60000, kite_holdings: { market_value: 120000 }, available_margin: 8000, holdings: [] };
-const us = { captured_at: stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50, holdings: [] };
+const us = { id: 1, captured_at: stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50, holdings: [] };
 const fx = { value: 84, source: "Test", as_of: new Date(now).toISOString(), stale_after_seconds: 3600, status: "valid" };
 const ids = ["india-portfolio", "us-portfolio"];
 if (scenario === "enabled") ids.push("bullpen-ai-review");
 window.reads = [];
+window.projections = [];
 window.fail = scenario === "cached";
 window.kiteConnected = scenario === "kite-connected";
 window.kiteEvents = [];
@@ -23,6 +24,12 @@ window.saveKiteSnapshot = () => {
   india.captured_at = new Date(Math.max(Date.now(), Date.parse(india.captured_at) + 1)).toISOString();
   india.kite_holdings.market_value += 20000;
   return india.captured_at;
+};
+window.saveIndmoneySnapshot = (sameCapture = false) => {
+  us.id++;
+  if (!sameCapture) us.captured_at = new Date(Math.max(Date.now(), Date.parse(us.captured_at) + 1)).toISOString();
+  us.current_value += 100;
+  return us.id;
 };
 window.readKiteStatus = async () => {
   window.reads.push("kite-status");
@@ -66,6 +73,13 @@ window.fetch = async input => {
 };
 window.savedPrefs={};
 window.readDashboard=async url=>{
+  const {pathname, searchParams} = new URL(url, location.origin);
+  if (pathname.endsWith("/dashboard/portfolio-revisions")) {
+    window.reads.push("portfolio-revisions");
+    if (window.fail) throw new Error("Fixture source offline");
+    if (scenario === "empty") return {kite_captured_at:null,indmoney_snapshot_id:null};
+    return {kite_captured_at:india.captured_at,indmoney_snapshot_id:us.id};
+  }
   if(url.endsWith("/preferences"))return window.savedPrefs;
   if(url.endsWith("/scorecards/india/latest-final") || url.endsWith("/scorecards/indmoney_us/latest-final")){
     const final = {id: 1, revision_id: 1, snapshot_id: 1, snapshot_at: stamp};
@@ -73,9 +87,10 @@ window.readDashboard=async url=>{
   }
   if(url.includes("market-reviews"))return [];
   if(url.includes("/dashboard/performance/")){
-    const market=url.split("/").pop();
+    const market=pathname.split("/").pop();
     const domestic=market==="india";
     window.reads.push(`performance-${market}`);
+    window.projections.push({view:`performance-${market}`,savedOnly:searchParams.get("saved_only") === "true"});
     if (domestic && window.failKitePerformanceOnce) {
       window.failKitePerformanceOnce = false;
       throw new Error("Fixture performance offline");
@@ -92,11 +107,12 @@ window.readDashboard=async url=>{
     } else {
       stocks[0].exchange = "";
       stocks[9].exchange = "NYSE";
+      if (us.id > 1) stocks[0].name = `INDmoney import ${us.id}`;
     }
     return {
       market,
       movers: scenario === "empty" ? null : {
-        captured_at: domestic ? india.captured_at : stamp, gainers: stocks.slice(0, 5), losers: stocks.slice(5).reverse(),
+        captured_at: domestic ? india.captured_at : us.captured_at, gainers: stocks.slice(0, 5), losers: stocks.slice(5).reverse(),
         missing_changes: 0, partial_holdings: false,
       },
       benchmark_status: "ready",
@@ -106,8 +122,8 @@ window.readDashboard=async url=>{
           portfolio_captured_at: null, benchmarks: {nasdaq: 0.67},
         }] : []),
         {day: "2026-12-01", basis: domestic ? "close" : "intraday",
-          portfolio_pct: domestic ? 1.36 + kiteRevision : -0.97, portfolio_day_pnl: domestic ? 58.10 + 100 * kiteRevision : -42.34,
-          portfolio_captured_at: domestic ? india.captured_at : stamp,
+          portfolio_pct: domestic ? 1.36 + kiteRevision : -0.97, portfolio_day_pnl: domestic ? 58.10 + 100 * kiteRevision : -42.34 + 10 * (us.id - 1),
+          portfolio_captured_at: domestic ? india.captured_at : us.captured_at,
           benchmarks: domestic ? {nifty: 0.71, sensex: -0.51} : {nasdaq: -0.33}},
         {day: "2026-11-30", basis: "close", portfolio_pct: null, portfolio_captured_at: null,
           benchmarks: domestic ? {nifty: 1.72, sensex: 1.23} : {nasdaq: 0.68}},
@@ -115,10 +131,11 @@ window.readDashboard=async url=>{
     };
   }
   if(url.includes("/distributions/")){
-    const market=url.split("/").pop();
+    const market=pathname.split("/").pop();
     window.reads.push(`distributions-${market}`);
-    const at = market === "india" ? india.captured_at : stamp;
-    const value = market === "india" && kiteRevision ? kiteRevision * 100000 : 20;
+    window.projections.push({view:`distributions-${market}`,savedOnly:searchParams.get("saved_only") === "true"});
+    const at = market === "india" ? india.captured_at : us.captured_at;
+    const value = market === "india" && kiteRevision ? kiteRevision * 100000 : market === "us" && us.id > 1 ? 1000 * (us.id - 1) : 20;
     return {market,snapshot:1,complete:true,at,cash_at:at,cash:0,evidence_state:"ready",rows:[{listing:"TEST:X",symbol:"X",cost:10,value,facts:{industry:"Banks"}}]};
   }
   return window.readSource("fx");

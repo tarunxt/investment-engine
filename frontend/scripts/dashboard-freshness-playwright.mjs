@@ -249,9 +249,12 @@ try {
   const indiaSession = performance.getByLabel("India trading session");
   const distributions = livePage.getByRole("region", { name: "Portfolio distributions" });
   const indiaGainers = performance.getByRole("table", { name: "India top gainers" });
+  const usGainers = performance.getByRole("table", { name: "US top gainers" });
+  const liveUsChart = performance.getByRole("group", { name: "US daily percentage change chart" });
   await indiaChart.getByText("₹58.10 (+1.36%)", { exact: true }).waitFor();
   await distributions.getByText("₹0.02L holdings", { exact: false }).first().waitFor();
   await livePage.getByText("₹2.16L", { exact: true }).waitFor();
+  await livePage.waitForFunction(() => window.reads.filter(read => read === "portfolio-revisions").length >= 1);
   await indiaSession.selectOption("2026-11-30");
   const readUs = () => livePage.evaluate(() =>
     window.reads.filter(read => ["performance-us", "distributions-us", "indmoney"].includes(read)),
@@ -272,17 +275,40 @@ try {
   assert.equal((await livePage.evaluate(() => window.kiteEvents)).length, 0);
   results.push({ state: "kite-live-snapshot", passed: true });
 
-  const checksBeforeDisconnect = await livePage.evaluate(() => window.reads.filter(read => read === "kite-status").length);
+  const beforeImport = await livePage.evaluate(() => ({
+    projectionReads: window.projections.length,
+    indiaReads: window.reads.filter(read => ["performance-india", "distributions-india", "zerodha"].includes(read)).length,
+  }));
+  const imported = await livePage.evaluate(() => window.saveIndmoneySnapshot(true));
+  socket.send(JSON.stringify({ type: "indmoney.portfolio_snapshot_saved", snapshot_id: imported }));
+  await usGainers.getByRole("link", { name: /^INDmoney import 2/ }).waitFor({ timeout: 4000 });
+  await liveUsChart.getByText("-$32.34 (-0.97%)", { exact: true }).waitFor();
+  await livePage.getByText("₹2.45L", { exact: true }).waitFor();
+  await distributions.getByText("₹1.84L holdings", { exact: false }).first().waitFor();
+  const afterImport = await livePage.evaluate(({projectionReads, indiaReads}) => ({
+    projections: window.projections.slice(projectionReads),
+    newIndiaReads: window.reads.filter(read => ["performance-india", "distributions-india", "zerodha"].includes(read)).length - indiaReads,
+    brokerActions: window.kiteEvents,
+  }), beforeImport);
+  assert.deepEqual(afterImport.projections.map(read => read.view).sort(), ["distributions-us", "performance-us"]);
+  assert.ok(afterImport.projections.every(read => read.savedOnly));
+  assert.equal(afterImport.newIndiaReads, 0);
+  assert.deepEqual(afterImport.brokerActions, []);
+  results.push({ state: "indmoney-same-capture-auto-refresh", passed: true });
+
+  const checksBeforeDisconnect = await livePage.evaluate(() => window.reads.filter(read => read === "portfolio-revisions").length);
   await socket.close({ code: 1000 });
-  await livePage.waitForFunction(before => window.reads.filter(read => read === "kite-status").length > before, checksBeforeDisconnect);
+  await livePage.waitForFunction(before => window.reads.filter(read => read === "portfolio-revisions").length > before, checksBeforeDisconnect);
   await livePage.evaluate(() => {
     window.failKitePerformanceOnce = true;
     window.saveKiteSnapshot();
+    window.saveIndmoneySnapshot();
   });
+  await usGainers.getByRole("link", { name: /^INDmoney import 3/ }).waitFor({ timeout: 20_000 });
   await indiaGainers.getByRole("link", { name: /^Kite capture 2/ }).waitFor({ timeout: 20_000 });
   await indiaChart.getByText("₹258.10 (+3.36%)", { exact: true }).waitFor();
   assert.deepEqual(pageErrors, []);
-  results.push({ state: "kite-recovery-after-disconnect", passed: true });
+  results.push({ state: "both-portfolios-recover-after-disconnect", passed: true });
   await livePage.close();
 
   for (const state of ["kite-connected", "kite-expired", "kite-cancelled", "kite-blocked"]) {

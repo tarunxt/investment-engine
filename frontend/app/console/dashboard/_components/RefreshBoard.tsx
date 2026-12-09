@@ -184,7 +184,9 @@ export function RefreshBoard({ india, us, disabled, reload, onKiteSnapshotSaved 
       <RefreshCw className={busy ? "size-4 animate-spin" : "size-4"} />
       Refresh Portfolios
     </Button>
-    {message && <p role="status" className="mt-1 text-xs text-slate-600">{message}</p>}
+    {message
+      ? <p role="status" className="mt-1 text-xs text-slate-600">{message}</p>
+      : (india || us) && <p className="mt-1 text-xs text-slate-600">Stats update when Cred-X saves a new snapshot.</p>}
     <div className="text-left">
       {(step === "indmoney" || step === "saving") && <IndMoneySnapshotDialog open saving={step === "saving"}
         error={importError} loadSnapshot={loadSnapshot} loadSessionSuggestion={loadIndMoneySession} context="dashboard"

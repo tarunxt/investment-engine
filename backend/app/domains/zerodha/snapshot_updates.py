@@ -1,4 +1,4 @@
-"""Notify the owner when a Kite holdings snapshot has been committed."""
+"""Notify the dashboard when one of the owner's broker snapshots is saved."""
 
 import json
 from datetime import datetime
@@ -21,6 +21,20 @@ def _channel(user_id: int) -> str:
 
 
 def publish_saved_snapshot(user_id: int, captured_at: datetime) -> None:
+    _publish(user_id, {
+        "type": "zerodha.portfolio_snapshot_saved",
+        "captured_at": captured_at.isoformat(),
+    })
+
+
+def publish_indmoney_snapshot(user_id: int, snapshot_id: int) -> None:
+    _publish(user_id, {
+        "type": "indmoney.portfolio_snapshot_saved",
+        "snapshot_id": snapshot_id,
+    })
+
+
+def _publish(user_id: int, event: dict) -> None:
     try:
         with redis.from_url(
             settings.redis_url,
@@ -28,13 +42,10 @@ def publish_saved_snapshot(user_id: int, captured_at: datetime) -> None:
             socket_timeout=1,
             retry=Retry(NoBackoff(), 0),
         ) as client:
-            client.publish(_channel(user_id), json.dumps({
-                "type": "zerodha.portfolio_snapshot_saved",
-                "captured_at": captured_at.isoformat(),
-            }))
+            client.publish(_channel(user_id), json.dumps(event))
     except redis.RedisError:
-        # The snapshot is already durable. Dashboard clients can reconcile by timestamp.
-        logger.warning("Could not notify user %s of the saved Kite snapshot", user_id, exc_info=True)
+        # The snapshot is already durable. Dashboard clients can check saved revisions.
+        logger.warning("Could not notify user %s of the saved portfolio snapshot", user_id, exc_info=True)
 
 
 @router.websocket("/ws/zerodha/portfolio")

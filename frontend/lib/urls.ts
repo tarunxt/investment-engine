@@ -377,8 +377,11 @@ export const URLs = {
   dashboard: {
     preferences: () => `${resolveApiBaseUrl()}/dashboard/preferences`,
     marketReviews: () => `${resolveApiBaseUrl()}/dashboard/market-reviews`,
-    distributions: (market: "india" | "us") => `${resolveApiBaseUrl()}/dashboard/distributions/${market}`,
-    performance: (market: "india" | "us") => `${resolveApiBaseUrl()}/dashboard/performance/${market}`,
+    distributions: (market: "india" | "us", savedOnly = false) =>
+      `${resolveApiBaseUrl()}/dashboard/distributions/${market}${savedOnly ? "?saved_only=true" : ""}`,
+    performance: (market: "india" | "us", savedOnly = false) =>
+      `${resolveApiBaseUrl()}/dashboard/performance/${market}${savedOnly ? "?saved_only=true" : ""}`,
+    portfolioRevisions: () => `${resolveApiBaseUrl()}/dashboard/portfolio-revisions`,
     fx: () => `${resolveApiBaseUrl()}/dashboard/fx`,
     summary: () => `${resolveApiBaseUrl()}/dashboard/summary`,
   },
