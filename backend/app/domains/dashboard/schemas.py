@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, FiniteFloat
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat
 
 Market = Literal["india", "us"]
 Benchmark = Literal["nifty", "sensex", "nasdaq"]
@@ -141,12 +141,30 @@ class DashboardMovers(BaseModel):
 
 
 class DashboardUsPortfolioEstimate(BaseModel):
+    snapshot_id: int = Field(gt=0)
     quantities_captured_at: datetime
     holdings_count: int = Field(gt=0)
     priced_count: int = Field(ge=0)
     market_value: FiniteFloat | None = None
     first_price_at: datetime | None = None
     last_price_at: datetime | None = None
+    price_sources: list[Literal["yahoo_finance", "imported"]] = Field(default_factory=list)
+
+
+class DashboardUsPriceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str = Field(pattern=r"^[A-Z0-9][A-Z0-9./-]{0,23}$")
+    last_price: FiniteFloat = Field(gt=0)
+    previous_close: FiniteFloat = Field(gt=0)
+    traded_at: AwareDatetime
+
+
+class DashboardUsPriceBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: int = Field(gt=0)
+    prices: list[DashboardUsPriceInput] = Field(min_length=1, max_length=1000)
 
 
 class DashboardSessionPerformance(BaseModel):

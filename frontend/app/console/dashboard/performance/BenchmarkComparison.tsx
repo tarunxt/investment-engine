@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { benchmarks, formatCapture, formatDayPnl, formatSession, markets, percentChange, type Market, type MarketState } from "./model";
+import { UsPricePaste } from "./UsPricePaste";
 
-export function BenchmarkComparison({ market, state, visible }: {
+export function BenchmarkComparison({ market, state, visible, onPricesSaved }: {
   market: Market;
   state?: MarketState;
   visible: boolean;
+  onPricesSaved?: () => void;
 }) {
   const [selected, setSelected] = useState("");
   const config = markets[market];
@@ -14,6 +16,9 @@ export function BenchmarkComparison({ market, state, visible }: {
   const session = sessions.find(row => row.day === selected) ?? automatic;
   const estimate = session?.us_estimate;
   const marketValue = estimate?.market_value;
+  const priceSources = estimate?.price_sources?.map(source =>
+    source === "imported" ? "Imported public quotes" : "Yahoo Finance prices",
+  ).join(" and ");
   const rows = [
     {
       label: config.name + (marketValue != null && session?.portfolio_pct != null ? " portfolio estimate" : " portfolio"),
@@ -87,7 +92,7 @@ export function BenchmarkComparison({ market, state, visible }: {
                 <p>Estimated holdings value <strong className="tabular-nums">{formatDayPnl("us", marketValue)}</strong></p>
                 <p>INDmoney quantities from <time dateTime={estimate.quantities_captured_at}>{formatCapture(estimate.quantities_captured_at)}</time></p>
                 {estimate.first_price_at && (
-                  <p>Yahoo Finance prices as of <time dateTime={estimate.first_price_at}>{formatCapture(estimate.first_price_at)}</time>
+                  <p>{priceSources || "Saved prices"} as of <time dateTime={estimate.first_price_at}>{formatCapture(estimate.first_price_at)}</time>
                     {estimate.last_price_at && formatCapture(estimate.last_price_at) !== formatCapture(estimate.first_price_at) && <>
                       {" to "}<time dateTime={estimate.last_price_at}>{formatCapture(estimate.last_price_at)}</time>
                     </>}
@@ -97,9 +102,14 @@ export function BenchmarkComparison({ market, state, visible }: {
               </>
             )}
             {visible && estimate && session && marketValue == null && (
-              <p>Saved US prices cover {estimate.priced_count} of {estimate.holdings_count} holdings for{" "}
-                <time dateTime={session.day}>{formatSession(session.day)}</time>.
-              </p>
+              <>
+                <p>Saved US prices cover {estimate.priced_count} of {estimate.holdings_count} holdings for{" "}
+                  <time dateTime={session.day}>{formatSession(session.day)}</time>.
+                </p>
+                {onPricesSaved && estimate.snapshot_id > 0 && (
+                  <UsPricePaste key={estimate.snapshot_id} snapshotId={estimate.snapshot_id} onSaved={onPricesSaved} />
+                )}
+              </>
             )}
             {visible && session && !estimate && (
               <p>{session.portfolio_captured_at ? <>

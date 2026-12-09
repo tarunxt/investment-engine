@@ -1,28 +1,33 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from hashlib import sha256
 import json
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.responses import Response as FastAPIResponse
+from redis.exceptions import RedisError
 from sqlalchemy import select
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
 from app.domains.auth.sidebar_visibility import editor_settings, effective_ids
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
 from app.domains.polymarket.access import user_can_access_singleton_bullpen_runtime
 from app.domains.dashboard.schemas import (
     DashboardFxRate,
     DashboardPerformanceResponse,
     DashboardPortfolioRevisions,
     DashboardSummaryResponse,
+    DashboardUsPriceBatch,
     Market,
 )
 from app.domains.dashboard.service import build_dashboard_summary, load_dashboard_fx
 from app.domains.dashboard.market_reviews import router as market_review_router
 from app.domains.dashboard.distributions import load_distribution
 from app.domains.dashboard.portfolio_performance import load_performance
+from app.domains.dashboard.us_portfolio_estimate import import_us_prices
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.infrastructure.database.session import get_async_db
 
@@ -111,3 +116,20 @@ async def portfolio_performance(market: Market, response: Response, db=Depends(g
     response.headers["Cache-Control"] = "private, no-store"
     await require_market_enabled(db, current_user.id, market)
     return await load_performance(db, current_user.id, market, saved_only=saved_only)
+
+
+@router.post("/performance/us/prices")
+async def save_portfolio_prices(
+    request: DashboardUsPriceBatch, response: Response, db=Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    await require_market_enabled(db, current_user.id, "us")
+    snapshot = await IndMoneyUsPortfolioSnapshotRepository(db).get_latest_by_user(current_user.id)
+    if snapshot is None or snapshot.id != request.snapshot_id:
+        raise HTTPException(409, "Reload the dashboard to use your latest INDmoney snapshot.")
+    try:
+        saved = await import_us_prices(current_user.id, snapshot, request.prices, datetime.now(UTC))
+    except (RedisError, OSError, RuntimeError) as exc:
+        raise HTTPException(503, "Saved US prices are temporarily unavailable.") from exc
+    return {"saved": saved}

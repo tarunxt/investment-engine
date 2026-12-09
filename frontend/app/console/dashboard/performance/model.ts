@@ -9,12 +9,14 @@ export type Mover = {
 };
 
 export type UsPortfolioEstimate = {
+  snapshot_id: number;
   quantities_captured_at: string;
   holdings_count: number;
   priced_count: number;
   market_value: number | null;
   first_price_at: string | null;
   last_price_at: string | null;
+  price_sources?: ("yahoo_finance" | "imported")[];
 };
 
 export type Session = {

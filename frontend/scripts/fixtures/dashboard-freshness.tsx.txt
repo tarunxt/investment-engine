@@ -72,6 +72,13 @@ window.fetch = async input => {
   return Response.json({positionsSource:"redis-cache",fetchedAt:stamp,summary:{walletValue:120,cashBalance:20}});
 };
 window.savedPrefs={};
+window.saveUsPriceBatch = async (url, batch) => {
+  if (!url.endsWith("/dashboard/performance/us/prices") || batch.snapshot_id !== 71 || batch.prices.length !== 2) {
+    throw new Error("Unexpected US price submission");
+  }
+  window.usPriceBatch = batch;
+  return {saved: 2};
+};
 window.readDashboard=async url=>{
   const {pathname, searchParams} = new URL(url, location.origin);
   if (pathname.endsWith("/dashboard/portfolio-revisions")) {
@@ -89,6 +96,7 @@ window.readDashboard=async url=>{
   if(url.includes("/dashboard/performance/")){
     const market=pathname.split("/").pop();
     const domestic=market==="india";
+    const hasPriceEstimate = scenario === "us-price-estimate" || Boolean(window.usPriceBatch);
     window.reads.push(`performance-${market}`);
     window.projections.push({view:`performance-${market}`,savedOnly:searchParams.get("saved_only") === "true"});
     if (domestic && window.failKitePerformanceOnce) {
@@ -117,16 +125,18 @@ window.readDashboard=async url=>{
       },
       benchmark_status: "ready",
       sessions: [
-        ...(scenario === "us-price-estimate" && !domestic ? [{
-          day: "2026-12-02", basis: "intraday", portfolio_pct: 5.714285714,
-          portfolio_day_pnl: 10, portfolio_captured_at: null, benchmarks: {nasdaq: 0.67},
+        ...(["us-price-estimate", "us-paste-prices"].includes(scenario) && !domestic ? [{
+          day: "2026-12-02", basis: "intraday", portfolio_pct: hasPriceEstimate ? 5.714285714 : null,
+          portfolio_day_pnl: hasPriceEstimate ? 10 : null, portfolio_captured_at: null, benchmarks: {nasdaq: 0.67},
           us_estimate: {
+            snapshot_id: 71,
             quantities_captured_at: "2026-12-01T21:00:00Z",
             holdings_count: 2,
-            priced_count: 2,
-            market_value: 185,
-            first_price_at: "2026-12-02T15:45:00Z",
-            last_price_at: "2026-12-02T15:46:00Z",
+            priced_count: hasPriceEstimate ? 2 : 0,
+            market_value: hasPriceEstimate ? 185 : null,
+            first_price_at: hasPriceEstimate ? "2026-12-02T15:45:00Z" : null,
+            last_price_at: hasPriceEstimate ? "2026-12-02T15:46:00Z" : null,
+            price_sources: window.usPriceBatch ? ["imported"] : ["yahoo_finance"],
           },
         }] : []),
         ...(scenario === "awaiting-broker" && !domestic ? [{
