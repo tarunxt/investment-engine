@@ -690,3 +690,129 @@ async def test_saved_dashboard_reads_use_cached_data_without_queueing_provider_w
         assert (await distributions.evidence(42, "us", 7, "fixture", [], saved_only=True))[1] == "unavailable"
         assert await redis.keys("*:queued") == []
         assert queued == []
+
+
+@pytest.mark.anyio
+async def test_existing_us_chart_fetch_also_captures_regular_trade_and_exact_previous_close(monkeypatch):
+    import httpx
+    from app.domains.dashboard import distribution_prices
+
+    now = datetime(2026, 12, 7, 16, tzinfo=UTC)
+    traded = now + timedelta(seconds=15)
+
+    class ReceiptClock(datetime):
+        @classmethod
+        def now(cls, tz=UTC):
+            return (traded + timedelta(seconds=1)).astimezone(tz)
+
+    monkeypatch.setattr(distribution_prices, "datetime", ReceiptClock)
+    # Include a live Monday bar and enough earlier closes to use a single chart request.
+    friday = datetime(2026, 12, 4, 15, tzinfo=UTC)
+    closes = [100] * 200 + [110]
+    times = [int((friday - timedelta(days=days)).timestamp()) for days in range(199, -1, -1)]
+    times.append(int(traded.timestamp()))
+    result = {
+        "meta": {"symbol": "ABC", "currency": "USD", "exchangeName": "NMS", "instrumentType": "EQUITY",
+                 "regularMarketPrice": 110, "regularMarketTime": int(traded.timestamp())},
+        "timestamp": times,
+        "indicators": {"quote": [{"close": closes}]},
+    }
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"chart": {"result": [result]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        prices, mark = await distribution_prices.public_chart(client, "NASDAQ:ABC", now, include_us_price=True)
+    assert len(requests) == 1
+    assert mark == {"listing": "NASDAQ:ABC", "traded_at": traded.isoformat(), "session": "2026-12-07",
+                    "last_price": 110, "previous_session": "2026-12-04", "previous_close": 100}
+    assert "2026-12-07" not in prices
+    assert not distribution_prices.us_price_observation(result, "NYSE:ABC", "ABC", "NYSE", prices, now)
+    after_early_close = datetime(2026, 11, 27, 18, 1, tzinfo=UTC)
+    result["meta"]["regularMarketTime"] = int(after_early_close.timestamp())
+    assert not distribution_prices.us_price_observation(result, "NASDAQ:ABC", "ABC", "NASDAQ", prices, now)
+
+
+@pytest.mark.anyio
+async def test_us_performance_values_fixed_fractional_positions_with_latest_owner_prices(monkeypatch):
+    from contextlib import asynccontextmanager
+    from fakeredis.aioredis import FakeRedis
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.domains.dashboard import benchmarks, distributions, portfolio_performance, us_portfolio_estimate
+    from app.domains.dashboard.distribution_cache import save_us_prices
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+
+    now = datetime(2026, 12, 7, 16, tzinfo=UTC)
+    prior_day = date(2026, 12, 4)
+    captured = datetime(2026, 12, 4, 21, tzinfo=UTC)
+    trade_at = now - timedelta(minutes=1)
+    session = now.date()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=UTC):
+            return now.astimezone(tz)
+
+    async def benchmark_history(market, *, saved_only):
+        assert market == "us" and saved_only
+        return benchmarks.IndexHistory(returns={"nasdaq": {prior_day: 0.4}}), "ready"
+
+    monkeypatch.setattr(portfolio_performance, "datetime", Clock)
+    monkeypatch.setattr(portfolio_performance, "read_index_history", benchmark_history)
+    monkeypatch.setattr(distributions, "read_verified_listings", lambda _: {"listings": []})
+    result_model = IndMoneyUsPortfolioSnapshot
+    rows = [{"listing": "US:ABC"}, {"listing": "US:DEF"}]
+
+    def mark(listing, price, stamp=trade_at, previous_close=100):
+        return dict(listing=listing, traded_at=stamp.isoformat(), session=session.isoformat(),
+                    previous_session=prior_day.isoformat(), last_price=price, previous_close=previous_close)
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(result_model.__table__.create)
+        async with FakeRedis(decode_responses=True) as redis, async_sessionmaker(engine)() as db:
+            @asynccontextmanager
+            async def cache():
+                yield redis
+
+            monkeypatch.setattr(us_portfolio_estimate, "redis_client", cache)
+            db.add(result_model(
+                user_id=42, captured_at=captured, snapshot_date=prior_day, market_session_date=prior_day,
+                holdings_count=2, reported_holdings_count=2, raw_text="fixture",
+                current_value=175, day_return_value=-5,
+                holdings=[{"symbol": "ABC", "quantity": 1.5}, {"symbol": "DEF", "quantity": 0.25}],
+            ))
+            await db.commit()
+            await save_us_prices(redis, 42, rows, {"US:ABC": mark("NASDAQ:ABC", 110)})
+            await save_us_prices(redis, 43, rows, {"US:DEF": mark("NYSE:DEF", 900)})
+            partial = await portfolio_performance.load_performance(db, 42, "us", saved_only=True)
+            assert partial.sessions[0].us_estimate.priced_count == 1
+            assert partial.sessions[0].us_estimate.market_value is None
+            assert partial.sessions[0].portfolio_pct is None
+
+            await save_us_prices(redis, 42, rows, {
+                "US:ABC": mark("NASDAQ:ABC", 95, trade_at - timedelta(minutes=5)),
+                "US:DEF": mark("NYSE:DEF", 80, previous_close=None),
+            })
+            valuation = (await portfolio_performance.load_performance(db, 42, "us", saved_only=True)).sessions[0]
+            assert valuation.us_estimate.market_value == 185
+            assert valuation.portfolio_pct is None
+
+            await save_us_prices(redis, 42, rows, {
+                "US:DEF": mark("NYSE:DEF", 80, trade_at + timedelta(seconds=1)),
+            })
+            estimate = await portfolio_performance.load_performance(db, 42, "us", saved_only=True)
+            today, friday = estimate.sessions[:2]
+            assert today.us_estimate.market_value == 185
+            assert today.us_estimate.quantities_captured_at == captured
+            assert today.us_estimate.first_price_at == trade_at
+            assert today.portfolio_day_pnl == 10
+            assert today.portfolio_pct == pytest.approx(100 * 10 / 175)
+            assert today.portfolio_captured_at is None
+            assert friday.us_estimate is None and friday.portfolio_day_pnl == -5
+    finally:
+        await engine.dispose()

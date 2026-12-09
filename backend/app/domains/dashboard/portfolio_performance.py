@@ -18,6 +18,7 @@ from .benchmarks import INDICES, SESSION_LIMIT, read_index_history, session_clos
 from .company_names import read_india_company_names
 from .market_sessions import indmoney_capture_session, latest_started_session, session_open
 from .schemas import DashboardMover, DashboardMovers, DashboardPerformanceResponse, DashboardSessionPerformance, Market
+from .us_portfolio_estimate import estimate_us_portfolio
 
 MAX_QUOTE_AGE = timedelta(minutes=20).total_seconds()
 indmoney = IndMoneyUsPortfolioService()
@@ -151,28 +152,30 @@ def portfolio_returns(
     return result
 
 
-def build_sessions(market, closes, portfolio, history):
+def build_sessions(market, closes, portfolio, history, *, us_estimate=None):
     sessions = []
-    for day in sorted(closes, reverse=True)[:SESSION_LIMIT]:
+    for index, day in enumerate(sorted(closes, reverse=True)[:SESSION_LIMIT]):
+        estimate = us_estimate if index == 0 else None
         saved = portfolio.get(day)
         stamp = saved.captured_at if saved else None
         intraday = stamp is not None and stamp < closes[day]
         quotes = {}
-        for index in INDICES[market]:
+        for benchmark in INDICES[market]:
             if intraday:
                 captured = stamp.timestamp()
-                bars = history.intraday.get(index.key, {}).get(day, [])
+                bars = history.intraday.get(benchmark.key, {}).get(day, [])
                 quote = next((change for end, change in reversed(bars)
                               if 0 <= captured - end <= MAX_QUOTE_AGE), None)
             else:
-                quote = history.returns.get(index.key, {}).get(day)
+                quote = history.returns.get(benchmark.key, {}).get(day)
             if quote is not None:
-                quotes[index.key] = quote
+                quotes[benchmark.key] = quote
         sessions.append(DashboardSessionPerformance(
             day=day, basis="intraday" if intraday else "close",
             portfolio_pct=saved.percent if saved else None,
             portfolio_day_pnl=saved.day_pnl if saved else None,
-            portfolio_captured_at=stamp, benchmarks=quotes,
+            portfolio_captured_at=stamp if estimate is None else None, benchmarks=quotes,
+            us_estimate=estimate,
         ))
     return sessions
 
@@ -221,7 +224,21 @@ async def load_performance(db, owner: int, market: Market, *, saved_only: bool =
     })
     closes = {day: end for day, end in closes.items() if session_open(market, day, end) <= now}
     portfolio = portfolio_returns(rows, market, closes)
+    estimate = None
+    if market == "us" and closes and snapshot is not None:
+        day = max(closes)
+        marked = await estimate_us_portfolio(owner, snapshot, day, now)
+        if marked is not None:
+            broker = portfolio.get(day)
+            prices_at = marked.estimate.first_price_at
+            if marked.day_percent is not None and prices_at is not None and (
+                broker is None or prices_at > broker.captured_at
+            ):
+                portfolio[day] = PortfolioReturn(prices_at, marked.day_percent, marked.day_pnl)
+                estimate = marked.estimate
+            elif broker is None:
+                estimate = marked.estimate
     return DashboardPerformanceResponse(
         market=market, movers=await saved_movers(snapshot, market),
-        sessions=build_sessions(market, closes, portfolio, history), benchmark_status=status,
+        sessions=build_sessions(market, closes, portfolio, history, us_estimate=estimate), benchmark_status=status,
     )
