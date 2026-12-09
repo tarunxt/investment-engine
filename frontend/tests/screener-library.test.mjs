@@ -209,7 +209,8 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  import {useState} from "react";
  function StrategyBoard({us}) {
    const [count,setCount]=useState(20);
-   return us ? <BrokerPortfolioTabs market="indmoneyUs">US Portfolio</BrokerPortfolioTabs>
+   return us ? <BrokerPortfolioTabs market="indmoneyUs" strategySync={{latest:{captured_at:"2026-12-07T17:00:00Z",holdings_count:18},
+     running:false,error:null,action:{label:"Sync IndMoney Portfolio",href:"#broker-portfolio"}}}>US Portfolio</BrokerPortfolioTabs>
      : <BrokerPortfolioTabs market="zerodha" strategySync={{latest:{captured_at:"2026-12-07T17:00:00Z",holdings_count:count},
        running:false,error:null,action:{label:"Sync Now",onSelect:()=>setCount(21)}}}>Zerodha Portfolio</BrokerPortfolioTabs>;
  }
@@ -342,8 +343,20 @@ try {
   assert.equal(await template.count(), 0);
   await page.goto(originForSelection + "/console/indmoney-us/test-strategies");
   await page.getByRole("link", { name:"My IndMoney Portfolio" }).waitFor();
-  assert.equal(await strategies.count(), 0);
-  console.log("PASS Zerodha strategy visibility, template configuration, account isolation, and empty basket.");
+  await strategies.click();
+  assert.equal(await visibility("OG Strategy").getAttribute("aria-checked"), "true");
+  assert.equal(await visibility("Swing Playbooks Strategy").count(), 0);
+  await page.keyboard.press("Escape");
+  assert.equal(await template.count(), 0);
+  await page.getByRole("button", { name:"Add strategy", exact:true }).click();
+  await template.getByRole("heading", { name:"Sync IndMoney Portfolio", exact:true }).waitFor();
+  await template.getByRole("button", { name:"Add Screeners" }).click();
+  const usChoices = page.getByRole("dialog", { name:"Add Screeners" });
+  await usChoices.getByRole("checkbox", { name:"Swing Scan", exact:true }).check();
+  assert.equal(await usChoices.getByRole("checkbox", { name:"Bottom Fishing Screener", exact:true }).count(), 0);
+  await usChoices.getByRole("button", { name:"Close" }).click();
+  await template.getByRole("heading", { name:"Swing Scan", exact:true }).waitFor();
+  console.log("PASS shared strategy visibility and isolated broker templates.");
   for (const [start, broker] of [["/og-run", "zerodha"], ["/console/indmoney-us", "indmoney-us"]]) {
     await page.goto(originForSelection+start);
     await page.getByRole("link",{name:"Get Technical and Fundamental parameters",exact:true}).click();
