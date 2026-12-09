@@ -16,7 +16,7 @@ from app.shared.portfolio_summary import daily_return_percent
 from .market_sessions import INDIA, NEW_YORK, indmoney_capture_session, kite_capture_session
 from .models import DashboardPnlBackfill, DashboardUsSessionEstimate
 from .pnl_benchmarks import CATALOG, DEFAULT_INDICES, current_holidays, history_closes, plot_benchmarks
-from .pnl_backfill_prices import saved_closes
+from .pnl_backfill_prices import exchange_pairs, missing_india_pairs, saved_closes
 from .pnl_estimates import utc
 from .pnl_replay import price_portfolio, snapshot_positions
 from .pnl_schemas import IndexOption, PnlBenchmark, PnlDay, PnlHistory, Range
@@ -129,9 +129,12 @@ async def estimate_from_archive(db, market, missing, snapshots, prior, now):
     if not portfolios:
         return {}
     prices = await saved_closes(db, market, equities, min(prior[day] for day in portfolios), max(portfolios), now)
+    pairs = {}
+    if market == "india":
+        pairs = await exchange_pairs(db, missing_india_pairs(equities, portfolios, prior, prices), equities, now)
     marks = {}
     for day, positions in portfolios.items():
-        if (value := price_portfolio(positions, prices, prior[day], day)) is not None:
+        if (value := price_portfolio(positions, prices, prior[day], day, official=pairs.get(day))) is not None:
             marks[day] = value["pnl"], value["return_pct"]
     return marks
 

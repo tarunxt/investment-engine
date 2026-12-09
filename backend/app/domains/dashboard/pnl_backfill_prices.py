@@ -3,17 +3,24 @@
 import asyncio
 from collections import defaultdict
 from datetime import date
+from math import isfinite
 
 import httpx
-from sqlalchemy import select
+from redis.exceptions import RedisError
+from sqlalchemy import func, select
 
+from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
+from app.domains.bottom_fishing.query_evidence import exchange_close
 from app.domains.scorecards.market_archive_models import MarketActionWindow, MarketDailyBar
+from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.infrastructure.database.session import AsyncSessionLocal
 
 from .distribution_prices import public_chart
+from .pnl_replay import closing_pair
 
 US_VENUES = ("NASDAQ", "NYSE", "NYSEARCA", "NYSEAMERICAN")
 MAX_LOOKUPS = 85
+MAX_EXCHANGE_DAYS = 90
 
 
 def eligible_listings(equity):
@@ -92,3 +99,76 @@ async def closing_histories(market, equities, required, now):
 
         await asyncio.gather(*(read(key) for key in incomplete))
     return archive
+
+
+def quote_pair(quotes, venue, isin):
+    """Use both prices from the same exchange's official ISIN record."""
+    row = quotes.get(f"{venue}_EQ|{isin}", {})
+    after, change = row.get("price"), row.get("day_return")
+    if not all(type(value) in (int, float) and isfinite(value) for value in (after, change)):
+        return None
+    if after > 0 and change > -100:
+        return after / (1 + change / 100), after
+    return None
+
+
+async def exchange_pairs(db, needed, equities, now):
+    if not needed:
+        return {}
+    row = BottomFishingSessionInput
+    ranked = select(row.session, row.kind, row.payload, func.row_number().over(
+        partition_by=(row.session, row.kind), order_by=(row.observed_at.desc(), row.revision),
+    ).label("position")).where(
+        row.session.in_(needed), row.kind.in_(("close:NSE", "close:BSE")), row.observed_at <= now,
+    ).subquery()
+    archive = defaultdict(dict)
+    records = await db.execute(select(ranked.c.session, ranked.c.kind, ranked.c.payload).where(ranked.c.position == 1))
+    for day, kind, payload in records:
+        venue = kind.removeprefix("close:")
+        quotes = payload.get("quotes", {})
+        for key in needed[day]:
+            if (pair := quote_pair(quotes, venue, equities[key].isin)) is not None:
+                # Keep the exchange used by the saved position when both have a close.
+                if venue == equities[key].venue or key not in archive[day]:
+                    archive[day][key] = pair
+    return archive
+
+
+def missing_india_pairs(equities, portfolios, previous, histories):
+    missing = {
+        day: {key for key in positions if equities[key].isin and not closing_pair(key, histories, previous[day], day)}
+        for day, positions in portfolios.items()
+    }
+    return {day: keys for day, keys in missing.items() if keys}
+
+
+async def india_closing_pairs(equities, portfolios, previous, histories, now):
+    """Fill verified price gaps from existing receipts or their public daily files."""
+    needed = missing_india_pairs(equities, portfolios, previous, histories)
+    if not needed:
+        return {}
+    async with AsyncSessionLocal() as db:
+        pairs = await exchange_pairs(db, needed, equities, now)
+    missing = [day for day in needed if needed[day] - pairs[day].keys()]
+    if not missing:
+        return pairs
+    gate = asyncio.Semaphore(4)
+    try:
+        async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            async def complete(day):
+                pending = needed[day] - pairs[day].keys()
+                venues = sorted(("NSE", "BSE"), key=lambda venue: sum(equities[key].venue != venue for key in pending))
+                async with gate:
+                    for venue in venues:
+                        quotes = await exchange_close(client, cache, venue, day.isoformat())
+                        for key in pending:
+                            if (pair := quote_pair(quotes, venue, equities[key].isin)) is not None:
+                                pairs[day][key] = pair
+                        pending -= pairs[day].keys()
+                        if not pending:
+                            break
+
+            await asyncio.gather(*(complete(day) for day in sorted(missing, reverse=True)[:MAX_EXCHANGE_DAYS]))
+    except (RedisError, OSError, RuntimeError):
+        pass
+    return pairs

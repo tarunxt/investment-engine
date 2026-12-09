@@ -13,12 +13,13 @@ from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
 
-from .market_sessions import indmoney_capture_session, kite_capture_session
+from .market_sessions import INDIA, indmoney_capture_session, kite_capture_session
 from .models import DashboardPnlBackfill
-from .pnl_backfill_prices import closing_histories
+from .pnl_backfill_prices import closing_histories, india_closing_pairs
 from .pnl_benchmarks import history_closes
 from .pnl_estimates import utc
-from .pnl_replay import price_portfolio, replay_positions, snapshot_positions
+from .pnl_history import broker_days
+from .pnl_replay import closing_pair, price_portfolio, replay_positions, snapshot_positions
 
 log = logging.getLogger(__name__)
 ABANDONED_AFTER = timedelta(minutes=10)
@@ -56,7 +57,7 @@ async def load_inputs(db, owner, market, start, end, now):
     snapshots = (await db.scalars(select(model).where(
         model.user_id == owner, model.captured_at.between(earliest, now),
     ).order_by(model.captured_at.desc(), model.id.desc()))).all()
-    anchors = {}
+    anchors, unsettled = {}, {}
     for snapshot in snapshots:
         captured = utc(snapshot.captured_at)
         session = snapshot.market_session_date
@@ -66,6 +67,8 @@ async def load_inputs(db, owner, market, start, end, now):
             continue
         if (positions := snapshot_positions(market, snapshot)) is not None:
             anchors[session] = positions
+            if market == "india" and captured.astimezone(INDIA).date() == session:
+                unsettled[session] = snapshot_positions(market, snapshot, sold=True) or []
     if not anchors:
         raise ValueError("A complete saved closing broker snapshot is required")
 
@@ -77,34 +80,42 @@ async def load_inputs(db, owner, market, start, end, now):
     ))).all()
     if not trades:
         raise ValueError("Import the complete broker trade report for the selected dates")
-    positions, equities = replay_positions(market, days, anchors, trades)
+    positions, equities = replay_positions(market, days, anchors, trades, unsettled=unsettled)
     previous = dict(zip(sorted(closes)[1:], sorted(closes)))
-    return targets, positions, equities, previous
+    return targets, positions, equities, previous, broker_days(market, snapshots, closes)
 
 
-async def calculate_backfill(owner, market, start, end, now):
+async def calculate_backfill(owner, market, start, end, now, saved):
     async with AsyncSessionLocal() as db:
-        targets, positions, equities, previous = await load_inputs(db, owner, market, start, end, now)
+        targets, positions, equities, previous, broker = await load_inputs(db, owner, market, start, end, now)
+    covered = {day for day in targets if day in broker or day.isoformat() in saved}
+    gaps = [day for day in targets if day not in covered]
+    portfolios = {day: positions[day] for day in gaps if day in positions and day in previous}
     required = defaultdict(set)
-    for day in targets:
-        if day in previous:
-            for key in positions.get(day, {}):
-                required[key].update((previous[day], day))
+    for day, holdings in portfolios.items():
+        for key in holdings:
+            required[key].update((previous[day], day))
     prices = await closing_histories(market, equities, required, now)
-    result = {}
-    for day in targets:
-        if day in positions and day in previous:
-            if (mark := price_portfolio(positions[day], prices, previous[day], day)) is not None:
-                result[day.isoformat()] = mark
-    stats = {"sessions": len(targets), "reconstructed": len(result),
-             "unreconciled": sum(day not in positions for day in targets)}
-    missing = sorted({equities[key].symbol for key, days in required.items()
-                      if not all(str(day) in prices.get(key, ({}, None))[0] for day in days)})
+    pairs = await india_closing_pairs(equities, portfolios, previous, prices, now) if market == "india" else {}
+    result, missing = {}, set()
+    for day, holdings in portfolios.items():
+        official = pairs.get(day, {})
+        if (mark := price_portfolio(holdings, prices, previous[day], day, official=official)) is not None:
+            result[day.isoformat()] = mark
+        else:
+            missing.update(equities[key].symbol for key in holdings
+                           if key not in official and not closing_pair(key, prices, previous[day], day))
+    unreconciled = [day for day in gaps if day not in portfolios]
+    stats = {"sessions": len(targets), "reconstructed": len(result), "covered": len(covered) + len(result),
+             "unreconciled": len(unreconciled), "unreconciled_dates": [str(day) for day in unreconciled]}
     notes = []
-    if stats["unreconciled"]:
-        notes.append(f"Holdings could not be reconciled for {stats['unreconciled']} sessions.")
+    if unreconciled:
+        dates = ", ".join(str(day) for day in unreconciled[:5])
+        if len(unreconciled) > 5:
+            dates += f" and {len(unreconciled) - 5} more"
+        notes.append(f"Holdings could not be reconciled for {len(unreconciled)} sessions ({dates}).")
     if missing:
-        labels = ", ".join(missing[:8]) + (f" and {len(missing) - 8} more" if len(missing) > 8 else "")
+        labels = ", ".join(sorted(missing)[:8]) + (f" and {len(missing) - 8} more" if len(missing) > 8 else "")
         notes.append(f"Some closing prices are missing for {labels}.")
     if notes:
         stats["message"] = " ".join(notes)
@@ -121,8 +132,8 @@ async def run_backfill(owner, market, requested_at):
         if row is None:
             return
         try:
-            marks, stats = await calculate_backfill(owner, market, row.start, row.end, datetime.now(UTC))
-            status = "complete" if stats["reconstructed"] == stats["sessions"] else "partial"
+            marks, stats = await calculate_backfill(owner, market, row.start, row.end, datetime.now(UTC), row.marks)
+            status = "complete" if stats["covered"] == stats["sessions"] else "partial"
             values = {"status": status, "marks": row.marks | marks, "result": stats}
             log.info("Dashboard %s portfolio replay finished (%s)", market, stats)
         except ValueError as exc:
