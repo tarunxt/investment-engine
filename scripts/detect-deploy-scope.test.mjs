@@ -151,7 +151,7 @@ test("scope resolution is delegated to the executable fail-closed resolver", () 
 });
 
 test("deploy and recovery use independent queues plus one production host lock", async () => {
-  assert.match(deployWorkflow, /group: production-deploy/);
+  assert.match(deployWorkflow, /group:.*inputs\.scope == 'verify' && 'production-deploy-verification' \|\| 'production-deploy'/);
   assert.match(recoveryWorkflow, /group: production-recovery/);
   const productionDriver = await readFile(new URL("../deploy/no-docker/production-deploy.sh", import.meta.url), "utf8");
   for (const driver of [productionDriver, recoveryWorkflow]) {
