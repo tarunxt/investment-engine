@@ -5,7 +5,7 @@ import type { UsVendorDisplayQuotes, ZerodhaDisplayQuoteResponse } from "@/types
 import type { LogoutResponse } from "@/lib/logoutOutcome";
 import type { StockSourceObservationPage } from "@/types/api";
 
-import type { BasketScoreHistory } from "@/lib/basketDisplayCalculations";
+import type { BasketScoreHistory, WorkflowFinalObservation, WorkflowScoreChartData } from "@/lib/basketDisplayCalculations";
 import { resolveApiReadTransportCandidates, URLs } from "@/lib/urls";
 import { deriveApiErrorMessage } from "@/lib/apiErrors";
 import {
@@ -1101,6 +1101,16 @@ class apiServiceClass implements IApiService {
     params.symbols.forEach(symbol => query.append("symbols", symbol));
     if (params.as_of) query.set("as_of", params.as_of);
     return this.get<BasketScoreHistory>(`${URLs.runs.create()}/final-actionables/score-history?${query}`, { timeoutMs: FINAL_ACTIONABLE_HISTORY_READ_TIMEOUT_MS, signal });
+  }
+
+  getWorkflowScoreChart(params: { symbol: string; exchange: string; period: string; as_of: string; peers: string }, signal?: AbortSignal): Promise<WorkflowScoreChartData> {
+    const query = new URLSearchParams(params);
+    return this.get<WorkflowScoreChartData>(`${URLs.runs.create()}/final-actionables/workflow-score-chart?${query}`, { timeoutMs: FINAL_ACTIONABLE_HISTORY_READ_TIMEOUT_MS, signal });
+  }
+
+  getOlderWorkflowScores(params: { symbol: string; exchange: string; before: string; as_of: string }, signal?: AbortSignal): Promise<WorkflowFinalObservation[]> {
+    const query = new URLSearchParams(params);
+    return this.get<WorkflowFinalObservation[]>(`${URLs.runs.create()}/final-actionables/older-workflow-scores?${query}`, { timeoutMs: FINAL_ACTIONABLE_HISTORY_READ_TIMEOUT_MS, signal });
   }
 
   getHistoricalScoreEvidence(params: { run_id: number; market: "india" | "us"; symbol: string; exchange: string; covered_at: string; history_id?: number }): Promise<HistoricalScoreEvidenceResponse> {

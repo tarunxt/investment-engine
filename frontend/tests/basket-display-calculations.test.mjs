@@ -18,7 +18,7 @@ const strategyMath = load('../lib/basketStrategyAllocation.ts');
 Object.assign(sharedColumnBindings, cashMath, strategyMath);
 const math=load('../lib/basketDisplayCalculations.ts');
 const buyHistoryMath = load('../lib/basketBuyHistory.ts', math);
-Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useState:React.useState}));
+Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useMemo:React.useMemo,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
 const { usCompanyNameForDisplay } = load('../lib/usSecurityIdentity.ts');
 const scorecardBasket = load('../lib/scorecardBasket.ts', load('../lib/actionColorScheme.ts'));

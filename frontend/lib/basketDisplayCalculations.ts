@@ -16,6 +16,19 @@ export type WorkflowCalculation = {
   pairwise?: number | null; threat?: number | null;
 };
 export type WorkflowFinalObservation = { calculation?: WorkflowCalculation; sequence: number; symbol: string; exchange: string; covered_at: string; score: number | null; currentBasket?: boolean };
+export type WorkflowScoreChartData = {
+  start: string;
+  end: string;
+  scores: (WorkflowFinalObservation & { score: number })[];
+  purchases: {
+    date: string;
+    listing: string;
+    quantity: number;
+    captured_at?: string;
+    price?: number | null;
+    amount?: number | null;
+  }[];
+};
 export type BasketScoreHistory = { basis?: 'workflow_final'; workflow_finals?: WorkflowFinalObservation[]; market: 'india' | 'us'; symbols: string[]; as_of: string; window_start: string; timezone: string; days: number; truncated: boolean; observations: SavedScoreObservation[]; notes: string[] };
 export type DisplayParameters = { maximumStocks: number; days: number; cash: number; normalised: number; valid: boolean };
 export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: 20, days: 5, cash: 5, normalised: 9.5, valid: true });
