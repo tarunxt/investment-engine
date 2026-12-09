@@ -132,11 +132,12 @@ async def test_recovery_kill_stops_only_the_owners_workflow_and_screeners(recove
     monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
     owner = SimpleNamespace(id=7)
+    screen = "bottom" if portfolio == "india" else "trend-pullback"
     async with audit_db.sessions() as db:
         if portfolio == "indmoney_us":
             db.add(AutoRebalanceWorkflow(user_id=7, portfolio=portfolio, sequence=42, label="US Run #42"))
             await db.commit()
-        assert (await workflow_screeners.start_workflow_runs(42, request, db, owner, None, portfolio))["bottom"]["status"] == "queued"
+        assert (await workflow_screeners.start_workflow_runs(42, request, db, owner, None, portfolio))[screen]["status"] == "queued"
     assert await claim(audit_db.sessions) is not None
     path = f"/runs/auto-rebalance-history/{portfolio}/42/cancel"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -148,7 +149,7 @@ async def test_recovery_kill_stops_only_the_owners_workflow_and_screeners(recove
             assert (await client.post(path)).json() == {"status": "cancelled"}
     async with audit_db.sessions() as db:
         key = await workflow_screeners.workflow_id(db, owner.id, 42, portfolio)
-        assert (await workflow_screeners.outputs(db, owner.id, key))["bottom"]["status"] == "cancelled"
+        assert (await workflow_screeners.outputs(db, owner.id, key))[screen]["status"] == "cancelled"
         assert (await db.get(AutoRebalanceWorkflow, key)).status == "cancelled"
     assert await claim(audit_db.sessions) is None
 
