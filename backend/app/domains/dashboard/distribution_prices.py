@@ -100,18 +100,22 @@ def us_price_observation(result, listing, ticker, venue, prices, now):
     }
 
 
-async def public_chart(client, listing, now, completed_day=None, *, include_us_price=False):
+async def public_chart(client, listing, now, completed_day=None, *, include_us_price=False, closing_history=None):
     venue, _, symbol = listing.partition(":")
     if venue not in VENUES or not symbol:
         return {}, None
     suffix = {"NSE": ".NS", "BSE": ".BO"}.get(venue)
     ticker = symbol + suffix if suffix else symbol.replace(".", "-")
     best = {}
+    best_split = None
     latest = None
     for host in ("query1", "query2"):
         try:
+            params = {"range": "2y", "interval": "1d"}
+            if closing_history is not None:
+                params["events"] = "splits"
             reply = await client.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}",
-                                     params={"range": "2y", "interval": "1d"}, timeout=5)
+                                     params=params, timeout=5)
             reply.raise_for_status()
             result = reply.json()["chart"]["result"][0]
             prices = chart_prices(result, ticker, venue, now, completed_day)
@@ -119,13 +123,21 @@ async def public_chart(client, listing, now, completed_day=None, *, include_us_p
                 mark = us_price_observation(result, listing, ticker, venue, prices, datetime.now(UTC))
                 if mark and (latest is None or mark["traded_at"] >= latest["traded_at"]):
                     latest = mark
+            split = None
+            if closing_history is not None and prices:
+                split = max((datetime.fromtimestamp(entry["date"], NEW_YORK).date()
+                             for entry in result.get("events", {}).get("splits", {}).values()), default=None)
             recent = sorted(prices)[-200:]
             if len(recent) == 200 and all(number(prices[d]) is not None for d in recent):
+                if closing_history is not None:
+                    closing_history.append((prices, split))
                 return prices, latest
             if len(prices) > len(best):
-                best = prices
-        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, OSError, OverflowError):
+                best, best_split = prices, split
+        except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError, IndexError, OSError, OverflowError):
             continue
+    if closing_history is not None and best:
+        closing_history.append((best, best_split))
     return best, latest
 
 

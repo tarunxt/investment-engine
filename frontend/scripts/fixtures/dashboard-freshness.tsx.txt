@@ -93,6 +93,23 @@ window.readDashboard=async url=>{
     return scenario === "malformed-basket" && url.includes("/scorecards/india/") ? final : {...final, rows: []};
   }
   if(url.includes("market-reviews"))return [];
+  if(pathname.includes("/dashboard/pnl-history/")){
+    const domestic = pathname.endsWith("/india");
+    const options = (domestic ? [["nifty", "Nifty 50", "NSEI"], ["sensex", "Sensex", "BSESN"], ["fmcg", "Nifty FMCG", "CNXFMCG"]] :
+      [["nasdaq", "Nasdaq Composite", "IXIC"], ["sp500", "S&P 500", "GSPC"]]).map(([key,name,symbol]) => ({key,name,symbol}));
+    const indices = searchParams.has("indices") ? (searchParams.get("indices") || "").split(",").filter(Boolean) : options.slice(0, 2).map(row => row.key);
+    return {
+      start: searchParams.get("period") === "7d" ? "2026-11-26" : "2026-09-02",
+      end: "2026-12-02", total: domestic ? 92 : 15,
+      broker_sessions: domestic ? 2 : 1, estimated_sessions: domestic ? 0 : 1,
+      days: [
+        { day: "2026-11-30", pnl: 22, cumulative: 22, source: "broker" },
+        { day: "2026-12-01", pnl: null, cumulative: null, source: null },
+        { day: "2026-12-02", pnl: domestic ? 70 : -7, cumulative: domestic ? 92 : 15, source: domestic ? "broker" : "estimate" },
+      ],
+      options, benchmarks: indices.map(key => ({key, status: "ready", points: {"2026-11-30": 2, "2026-12-01": 1, "2026-12-02": 3}})),
+    };
+  }
   if(url.includes("/dashboard/performance/")){
     const market=pathname.split("/").pop();
     const domestic=market==="india";

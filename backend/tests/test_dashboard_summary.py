@@ -849,3 +849,91 @@ async def test_us_performance_values_fixed_fractional_positions_with_latest_owne
             assert automatic.us_estimate.price_sources == ["yahoo_finance"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_portfolio_pnl_uses_one_closing_mark_per_session_and_owner(monkeypatch):
+    from contextlib import asynccontextmanager
+    from fakeredis.aioredis import FakeRedis
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.core.recovery import recovery_http_allowed
+    from app.domains.dashboard import distributions, pnl_history
+    from app.domains.dashboard.models import DashboardUsSessionEstimate
+    from app.domains.dashboard.pnl_benchmarks import PRICE_MAP, index_key
+    from app.domains.dashboard.pnl_estimates import save_closing_estimates
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot as Snapshot
+
+    monday, tuesday, wednesday = (date(2026, 12, day) for day in (7, 8, 9))
+    cutoff = datetime(2026, 12, 9, 22, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=UTC):
+            return cutoff.astimezone(tz)
+
+    def snapshot(user, day, hour, pnl):
+        return Snapshot(user_id=user, captured_at=datetime.combine(day, datetime.min.time(), UTC).replace(hour=hour),
+                        snapshot_date=day, market_session_date=day, raw_text="fixture", day_return_value=pnl,
+                        current_value=200, holdings_count=2, reported_holdings_count=2,
+                        holdings=[{"symbol": "ABC", "quantity": 1.5}, {"symbol": "DEF", "quantity": 0.25}])
+
+    monkeypatch.setattr(pnl_history, "datetime", Clock)
+    monkeypatch.setattr(distributions, "read_verified_listings", lambda _owner: {"listings": []})
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Snapshot.__table__.create)
+            await connection.run_sync(DashboardUsSessionEstimate.__table__.create)
+        async with FakeRedis(decode_responses=True) as redis, async_sessionmaker(engine, expire_on_commit=False)() as db:
+            @asynccontextmanager
+            async def cache():
+                yield redis
+
+            monkeypatch.setattr(pnl_history, "redis_client", cache)
+            intraday = snapshot(42, monday, 19, 10)
+            earlier = snapshot(42, monday, 21, 12)
+            marked = snapshot(42, monday, 22, 15)
+            other = snapshot(43, tuesday, 22, 70)
+            db.add_all([intraday, earlier, marked, other])
+            await db.commit()
+            prices = {"US:ABC": ({str(monday): 100, str(tuesday): 110}, None),
+                      "US:DEF": ({str(monday): 100, str(tuesday): 80}, None)}
+            await save_closing_estimates(db, 42, marked, prices, cutoff)
+            await save_closing_estimates(db, 42, marked, prices, cutoff)
+            await db.commit()
+            start = date(2026, 12, 2)
+            for key in ("nasdaq", "sp500"):
+                await redis.set(index_key("us", key), PRICE_MAP.dump_json({start: 100, tuesday: 105, wednesday: 102}))
+
+            history = await pnl_history.load_history(db, 42, "us", "7d", None)
+            points = {row.day: row for row in history.days}
+            assert history.start == start + timedelta(days=1)
+            assert history.total == 25
+            assert (history.broker_sessions, history.estimated_sessions) == (1, 1)
+            assert points[monday].pnl == 15 and points[monday].source == "broker"
+            assert points[tuesday].pnl == 10 and points[tuesday].source == "estimate"
+            assert points[tuesday].cumulative == 25
+            assert points[wednesday].cumulative is None
+            assert set(history.benchmarks[0].points) == {tuesday, wednesday}
+            assert history.benchmarks[1].points[tuesday] == pytest.approx(5)
+            isolated = await pnl_history.load_history(db, 43, "us", "7d", [])
+            assert isolated.total == 70 and not isolated.benchmarks
+            assert recovery_http_allowed("GET", "/dashboard/pnl-history/us")
+            assert not recovery_http_allowed("POST", "/dashboard/pnl-history/us")
+    finally:
+        await engine.dispose()
+
+
+def test_us_closing_estimate_needs_previous_close_for_every_holding_and_a_valid_position_date():
+    from app.domains.dashboard.pnl_estimates import closing_estimates
+
+    previous, day = date(2026, 12, 8), date(2026, 12, 9)
+    observed = datetime(2026, 12, 9, 21, 20, tzinfo=UTC)
+    held = datetime(2026, 12, 8, 22, tzinfo=UTC)
+    values = {str(previous): 100, str(day): 104}
+    assert closing_estimates({"US:X": 0.5}, {"US:X": (values, None)}, held, observed) == {day: 2}
+    assert not closing_estimates({"US:X": 0.5, "US:Y": 1}, {"US:X": (values, None)}, held, observed)
+    assert not closing_estimates({"US:X": 0.5}, {"US:X": (values, day)}, held, observed)
+    assert not closing_estimates({"US:X": 0.5}, {"US:X": (values, None)}, observed, observed)
+    assert not closing_estimates({"US:X": 0.5}, {"US:X": (values, None)}, held, observed - timedelta(minutes=6))

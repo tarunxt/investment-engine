@@ -219,10 +219,14 @@ def collect_distribution_evidence(owner, market, snapshot_id, captured_at):
     asyncio.run(collect(owner, market, snapshot_id, captured_at))
 
 
-@celery.task(soft_time_limit=30, time_limit=40, ignore_result=True)
-def collect_benchmark_history(market):
+@celery.task(soft_time_limit=55, time_limit=65, ignore_result=True)
+def collect_benchmark_history(market, indices=None):
     from .benchmarks import INDICES, refresh_index_history
 
     if market not in INDICES:
         raise ValueError("Unknown dashboard benchmark market")
-    asyncio.run(refresh_index_history(market))
+    if indices is None:
+        asyncio.run(refresh_index_history(market))
+    else:
+        from .pnl_benchmarks import refresh_plot_benchmarks
+        asyncio.run(refresh_plot_benchmarks(market, indices))

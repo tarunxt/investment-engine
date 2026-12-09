@@ -51,3 +51,14 @@ class DashboardPortfolioDailySnapshot(Base, TimestampMixin):
     bullpen_total_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     bullpen_total_inr: Mapped[float | None] = mapped_column(Float, nullable=True)
     combined_total_inr: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class DashboardUsSessionEstimate(Base):
+    __tablename__ = "dashboard_us_session_estimates"
+
+    snapshot_id: Mapped[int] = mapped_column(
+        ForeignKey("indmoney_us_portfolio_snapshots.id", ondelete="CASCADE"), primary_key=True,
+    )
+    session: Mapped[date] = mapped_column(Date, primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    pnl: Mapped[float] = mapped_column(Float)

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import Response as FastAPIResponse
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -26,6 +26,9 @@ from app.domains.dashboard.schemas import (
 from app.domains.dashboard.service import build_dashboard_summary, load_dashboard_fx
 from app.domains.dashboard.market_reviews import router as market_review_router
 from app.domains.dashboard.distributions import load_distribution
+from app.domains.dashboard.pnl_benchmarks import CATALOG
+from app.domains.dashboard.pnl_history import load_history
+from app.domains.dashboard.pnl_schemas import PnlHistory, Range
 from app.domains.dashboard.portfolio_performance import load_performance
 from app.domains.dashboard.us_portfolio_estimate import import_us_prices
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
@@ -116,6 +119,19 @@ async def portfolio_performance(market: Market, response: Response, db=Depends(g
     response.headers["Cache-Control"] = "private, no-store"
     await require_market_enabled(db, current_user.id, market)
     return await load_performance(db, current_user.id, market, saved_only=saved_only)
+
+
+@router.get("/pnl-history/{market}", response_model=PnlHistory)
+async def portfolio_pnl_history(
+    market: Market, response: Response, db=Depends(get_async_db), current_user: User = Depends(get_current_user),
+    period: Range = "3mo", indices: str | None = Query(default=None, max_length=180),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    await require_market_enabled(db, current_user.id, market)
+    keys = None if indices is None else list(dict.fromkeys(indices.split(","))) if indices else []
+    if keys is not None and not set(keys) <= CATALOG[market].keys():
+        raise HTTPException(422, "Unknown benchmark for this market")
+    return await load_history(db, current_user.id, market, period, keys)
 
 
 @router.post("/performance/us/prices")

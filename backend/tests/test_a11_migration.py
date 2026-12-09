@@ -20,6 +20,7 @@ PORTFOLIO_SESSION_REVISION = 'portfolio_market_session_001'
 SWING_PLAYBOOKS_REVISION = 'swing_playbooks_001'
 REBALANCE_EVENTS_REVISION = 'rebalance_events_001'
 REBALANCE_EVENTS_TABLE = 'auto_rebalance_workflow_events'
+PORTFOLIO_PNL_REVISION = 'dashboard_us_pnl_001'
 PORTFOLIO_SNAPSHOT_TABLES = ('zerodha_portfolio_snapshots', 'indmoney_us_portfolio_snapshots')
 SWING_PLAYBOOKS_TABLES = ('swing_playbooks_runs', 'swing_playbooks_settings')
 
@@ -40,6 +41,7 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert graph.get_revision(PORTFOLIO_SESSION_REVISION).down_revision == BUY_HISTORY_REVISION
     assert graph.get_revision(SWING_PLAYBOOKS_REVISION).down_revision == PORTFOLIO_SESSION_REVISION
     assert graph.get_revision(REBALANCE_EVENTS_REVISION).down_revision == SWING_PLAYBOOKS_REVISION
+    assert graph.get_revision(PORTFOLIO_PNL_REVISION).down_revision == REBALANCE_EVENTS_REVISION
     from app.domains.scorecards.recovery_schema import APPROVED_UPGRADES
     assert APPROVED_UPGRADES[BUY_HISTORY_REVISION] == (REBALANCE_EVENTS_REVISION, SWING_PLAYBOOKS_REVISION, PORTFOLIO_SESSION_REVISION)
     assert APPROVED_UPGRADES[PORTFOLIO_SESSION_REVISION] == (REBALANCE_EVENTS_REVISION, SWING_PLAYBOOKS_REVISION)
@@ -52,6 +54,7 @@ def test_a11_migration_adds_one_revision_to_main_head():
 
 def assert_roadmap_schema(db, baseline_tables):
     from app.models import (AutoRebalanceWorkflowEvent, BottomFishingIssuerInput, BottomFishingSessionInput,
+                            DashboardUsSessionEstimate,
                             MarketActionWindow, MarketDailyBar,
                             MarketInstrumentIdentity, PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
                             TechnicalOutcomeBatch)
@@ -60,7 +63,7 @@ def assert_roadmap_schema(db, baseline_tables):
     tables = [model.__table__ for model in (MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity,
                                             TechnicalOutcomeBatch, BottomFishingSessionInput, BottomFishingIssuerInput,
                                             PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
-                                            AutoRebalanceWorkflowEvent)]
+                                            AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate)]
     assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables}
     for table in tables:
         assert [(col['name'], col['nullable']) for col in inspector.get_columns(table.name)] == [
@@ -141,7 +144,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == REBALANCE_EVENTS_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_PNL_REVISION
             assert_roadmap_schema(db, baseline_tables)
         # The previous contained production release stopped at Swing Playbooks.
         command.downgrade(config(), SWING_PLAYBOOKS_REVISION)
@@ -149,21 +152,21 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             assert REBALANCE_EVENTS_TABLE not in inspect(db).get_table_names()
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == REBALANCE_EVENTS_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_PNL_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), PORTFOLIO_SESSION_REVISION)
         with isolated.begin() as db:
             assert set(SWING_PLAYBOOKS_TABLES).isdisjoint(inspect(db).get_table_names())
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == REBALANCE_EVENTS_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_PNL_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), BUY_HISTORY_REVISION)
         with isolated.begin() as db:
             for table in PORTFOLIO_SNAPSHOT_TABLES:
                 assert 'market_session_date' not in {col['name'] for col in inspect(db).get_columns(table)}
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == REBALANCE_EVENTS_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_PNL_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), A11_REVISION)
         with isolated.connect() as db:
@@ -187,7 +190,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == REBALANCE_EVENTS_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_PNL_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:
