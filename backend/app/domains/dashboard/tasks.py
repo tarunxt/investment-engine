@@ -230,3 +230,12 @@ def collect_benchmark_history(market, indices=None):
     else:
         from .pnl_benchmarks import refresh_plot_benchmarks
         asyncio.run(refresh_plot_benchmarks(market, indices))
+
+
+@celery.task(soft_time_limit=255, time_limit=265, ignore_result=True)
+def backfill_portfolio_pnl(owner, market, requested_at):
+    from .pnl_backfill import run_backfill
+
+    if market not in {"india", "us"}:
+        raise ValueError("Unknown portfolio market")
+    asyncio.run(run_backfill(owner, market, datetime.fromisoformat(requested_at)))

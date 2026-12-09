@@ -22,11 +22,12 @@ SWING_PLAYBOOKS_TASK = "app.domains.swing_playbooks.tasks.execute_run"
 PAPER_TASK = "app.domains.bottom_fishing.tasks.advance_paper"
 DISTRIBUTION_TASK = "app.domains.dashboard.tasks.collect_distribution_evidence"
 BENCHMARK_TASK = "app.domains.dashboard.tasks.collect_benchmark_history"
+PNL_BACKFILL_TASK = "app.domains.dashboard.tasks.backfill_portfolio_pnl"
 SCORECARD_WAKEUP_TASK = "app.domains.mails.tasks.deliver_scorecard_wakeup"
 RECOVERY_TASKS = frozenset({
     ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK,
     US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
-    SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK,
+    SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, PNL_BACKFILL_TASK,
 })
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
@@ -193,6 +194,8 @@ def recovery_http_allowed(method, path):
         return True
     if method == "POST" and path == "/dashboard/performance/us/prices":
         # Authenticated owner's display cache only.
+        return True
+    if method == "POST" and path in {"/dashboard/pnl-history/india/backfill", "/dashboard/pnl-history/us/backfill"}:
         return True
     if method == "POST" and re.fullmatch(
         r"/runs/scorecards/india/bottom-fishing/gpt-output/publish/(scheduled|manual)/[0-9]{12}", path

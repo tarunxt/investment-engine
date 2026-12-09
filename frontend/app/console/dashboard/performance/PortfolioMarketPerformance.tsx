@@ -153,13 +153,14 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
   const [savedUsPrices, setSavedUsPrices] = useState(0);
   const [selection, setSelection] = useState({ india: "", us: "" });
   const [indices, setIndices] = useState<Partial<Record<Market, string[]>>>({});
+  const [backfillRefresh, setBackfillRefresh] = useState({ india: 0, us: 0 });
   const periods = {
     india: isPnlPeriod(selection.india) ? selection.india : "3mo" as const,
     us: isPnlPeriod(selection.us) ? selection.us : "3mo" as const,
   };
   const history = {
-    india: usePnlHistory("india", india, periods.india, indices.india, kiteSnapshotAt, refresh),
-    us: usePnlHistory("us", us, periods.us, indices.us, indmoneyRevision, refresh),
+    india: usePnlHistory("india", india, periods.india, indices.india, kiteSnapshotAt, refresh, backfillRefresh.india),
+    us: usePnlHistory("us", us, periods.us, indices.us, indmoneyRevision, refresh, backfillRefresh.us),
   };
   const state = {
     india: useMarketPerformance("india", india, refresh, kiteSnapshotAt),
@@ -199,6 +200,7 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
         {enabled.map(market => <CumulativePnl key={market} market={market} state={history[market]} period={periods[market]}
           sessions={state[market].data?.sessions ?? []} selectedRange={selection[market]}
           onSelectRange={value => setSelection(previous => ({ ...previous, [market]: value }))}
+          onBackfillQueued={() => setBackfillRefresh(previous => ({ ...previous, [market]: previous[market] + 1 }))}
           indices={indices[market]} onIndices={value => setIndices(previous => ({ ...previous, [market]: value }))} visible={visible} />)}
       </div>
     </section>

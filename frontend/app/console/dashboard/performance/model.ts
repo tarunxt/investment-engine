@@ -64,7 +64,15 @@ export type PnlHistory = {
   total: number | null;
   broker_sessions: number;
   estimated_sessions: number;
-  days: { day: string; pnl: number | null; cumulative: number | null; source: "broker" | "estimate" | null }[];
+  total_return_pct?: number | null;
+  return_sessions?: number;
+  backfilled_sessions?: number;
+  backfill_status?: "queued" | "running" | "complete" | "partial" | "failed" | null;
+  backfill_message?: string | null;
+  days: {
+    day: string; pnl: number | null; cumulative: number | null; return_pct?: number | null; cumulative_pct?: number | null;
+    source: "broker" | "estimate" | "reconstructed" | null;
+  }[];
   options: { key: string; name: string; symbol: string }[];
   benchmarks: {
     key: string;
@@ -81,6 +89,7 @@ export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHist
   const close = history.days[index];
   const previous = history.days[index - 1];
   const pnl = close ? close.pnl : session.portfolio_day_pnl ?? null;
+  const dailyReturn = close ? close.return_pct ?? null : session.portfolio_pct;
   const source = pnl == null ? null : close?.source ?? (session.us_estimate ? "estimate" : "broker");
 
   return {
@@ -88,9 +97,12 @@ export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHist
     start: day,
     end: day,
     total: pnl,
+    total_return_pct: dailyReturn,
+    return_sessions: dailyReturn == null ? 0 : 1,
+    backfilled_sessions: source === "reconstructed" ? 1 : 0,
     broker_sessions: source === "broker" ? 1 : 0,
     estimated_sessions: source === "estimate" ? 1 : 0,
-    days: [{ day, pnl, cumulative: pnl, source }],
+    days: [{ day, pnl, cumulative: pnl, source, return_pct: dailyReturn, cumulative_pct: dailyReturn }],
     benchmarks: history.benchmarks.map(benchmark => {
       const end = benchmark.points[day];
       const start = previous ? benchmark.points[previous.day] : 0;

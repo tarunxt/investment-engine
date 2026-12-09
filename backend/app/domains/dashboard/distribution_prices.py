@@ -16,6 +16,7 @@ VENUES = {
     "NASDAQ": {"NMS", "NGM", "NCM"}, "NYSE": {"NYQ"},
     "AMEX": {"ASE"}, "NYSEAMERICAN": {"ASE"}, "NYSEARCA": {"PCX"}, "ARCA": {"PCX"},
 }
+US_QUOTE_VENUES = set().union(*(codes for venue, codes in VENUES.items() if venue not in {"NSE", "BSE"}))
 
 
 def setup(prices, source):
@@ -41,8 +42,9 @@ def setup(prices, source):
 def chart_timezone(result, ticker, venue):
     meta = result["meta"]
     india = venue in {"NSE", "BSE"}
+    venue_codes = US_QUOTE_VENUES if venue == "US" else VENUES.get(venue, set())
     if (meta.get("symbol", "").upper() == ticker and meta.get("currency") == ("INR" if india else "USD")
-            and meta.get("exchangeName") in VENUES.get(venue, set())
+            and meta.get("exchangeName") in venue_codes
             and meta.get("instrumentType") in {"EQUITY", "ETF"}):
         return ZoneInfo("Asia/Kolkata" if india else "America/New_York")
     return None
@@ -102,7 +104,7 @@ def us_price_observation(result, listing, ticker, venue, prices, now):
 
 async def public_chart(client, listing, now, completed_day=None, *, include_us_price=False, closing_history=None):
     venue, _, symbol = listing.partition(":")
-    if venue not in VENUES or not symbol:
+    if (venue not in VENUES and venue != "US") or not symbol:
         return {}, None
     suffix = {"NSE": ".NS", "BSE": ".BO"}.get(venue)
     ticker = symbol + suffix if suffix else symbol.replace(".", "-")
@@ -125,7 +127,8 @@ async def public_chart(client, listing, now, completed_day=None, *, include_us_p
                     latest = mark
             split = None
             if closing_history is not None and prices:
-                split = max((datetime.fromtimestamp(entry["date"], NEW_YORK).date()
+                zone = chart_timezone(result, ticker, venue)
+                split = max((datetime.fromtimestamp(entry["date"], zone).date()
                              for entry in result.get("events", {}).get("splits", {}).values()), default=None)
             recent = sorted(prices)[-200:]
             if len(recent) == 200 and all(number(prices[d]) is not None for d in recent):

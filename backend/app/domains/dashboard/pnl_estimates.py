@@ -17,7 +17,7 @@ def utc(stamp):
     return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
 
 
-def closing_estimates(positions, prices, captured_at, observed_at):
+def closing_marks(positions, prices, captured_at, observed_at):
     if not positions or not positions.keys() <= prices.keys():
         return {}
     captured_at = utc(captured_at)
@@ -31,6 +31,7 @@ def closing_estimates(positions, prices, captured_at, observed_at):
         if not captured_at <= close <= observed_at - timedelta(minutes=15):
             continue
         changes = []
+        baselines = []
         for listing, quantity in positions.items():
             closes, latest_split = prices[listing]
             if latest_split and (prior < latest_split or captured_at.astimezone(NEW_YORK).date() <= latest_split):
@@ -39,28 +40,35 @@ def closing_estimates(positions, prices, captured_at, observed_at):
             if any(type(price) not in (float, int) or not isfinite(price) or price <= 0 for price in (latest, previous)):
                 break
             changes.append(quantity * (latest - previous))
+            baselines.append(quantity * previous)
         if len(changes) == len(positions):
             total = fsum(changes)
-            if isfinite(total):
-                result[day] = round(total, 2)
+            baseline = fsum(baselines)
+            if isfinite(total) and baseline > 0 and isfinite(baseline):
+                result[day] = (round(total, 2), 100 * total / baseline)
     return result
+
+
+def closing_estimates(positions, prices, captured_at, observed_at):
+    return {day: pnl for day, (pnl, _) in closing_marks(positions, prices, captured_at, observed_at).items()}
 
 
 async def save_closing_estimates(db, owner, snapshot, prices, observed_at):
     parsed = us_positions(owner, snapshot)
     if parsed is None:
         return
-    estimates = closing_estimates(parsed[0], prices, snapshot.captured_at, observed_at)
+    estimates = closing_marks(parsed[0], prices, snapshot.captured_at, observed_at)
     if not estimates:
         return
     model = DashboardUsSessionEstimate
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
     statement = insert(model).values([
-        dict(snapshot_id=snapshot.id, session=day, pnl=pnl, observed_at=observed_at)
-        for day, pnl in estimates.items()
+        dict(snapshot_id=snapshot.id, session=day, pnl=pnl, return_pct=percent, observed_at=observed_at)
+        for day, (pnl, percent) in estimates.items()
     ])
     await db.execute(statement.on_conflict_do_update(
         index_elements=[model.snapshot_id, model.session],
-        set_={"pnl": statement.excluded.pnl, "observed_at": statement.excluded.observed_at},
+        set_={"pnl": statement.excluded.pnl, "return_pct": statement.excluded.return_pct,
+              "observed_at": statement.excluded.observed_at},
         where=model.observed_at < statement.excluded.observed_at,
     ))
