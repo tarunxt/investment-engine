@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, JSON, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.database.base import Base, TimestampMixin
@@ -62,3 +62,17 @@ class DashboardUsSessionEstimate(Base):
     session: Mapped[date] = mapped_column(Date, primary_key=True)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     pnl: Mapped[float] = mapped_column(Float)
+    return_pct: Mapped[float | None] = mapped_column(Float)
+
+
+class DashboardPnlBackfill(Base):
+    __tablename__ = "dashboard_pnl_backfills"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    market: Mapped[str] = mapped_column(String(5), primary_key=True)
+    start: Mapped[date] = mapped_column(Date)
+    end: Mapped[date] = mapped_column(Date)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16))
+    marks: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)

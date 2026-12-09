@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, FiniteFloat
 
 Range = Literal["7d", "30d", "3mo", "6mo", "1y"]
-ObservationSource = Literal["broker", "estimate"]
+ObservationSource = Literal["broker", "estimate", "reconstructed"]
 
 
 class PnlDay(BaseModel):
@@ -12,6 +12,8 @@ class PnlDay(BaseModel):
     pnl: FiniteFloat | None = None
     cumulative: FiniteFloat | None = None
     source: ObservationSource | None = None
+    return_pct: FiniteFloat | None = None
+    cumulative_pct: FiniteFloat | None = None
 
 
 class IndexOption(BaseModel):
@@ -35,3 +37,13 @@ class PnlHistory(BaseModel):
     estimated_sessions: int
     options: list[IndexOption]
     benchmarks: list[PnlBenchmark]
+    total_return_pct: FiniteFloat | None = None
+    return_sessions: int = 0
+    backfilled_sessions: int = 0
+    backfill_status: Literal["queued", "running", "complete", "partial", "failed"] | None = None
+    backfill_message: str | None = None
+
+
+class PnlBackfillRequest(BaseModel):
+    start: date
+    end: date

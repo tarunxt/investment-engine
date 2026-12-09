@@ -8,6 +8,7 @@ const REFRESH_MS = 300_000;
 export function usePnlHistory(
   market: Market, enabled: boolean, period: PnlPeriod, indices: string[] | undefined,
   revision: string | number | null, refresh: number,
+  backfillRefresh = 0,
 ): PnlState {
   const url = URLs.dashboard.pnlHistory(market, period, indices);
   const [state, setState] = useState<PnlState & { period?: PnlPeriod }>({});
@@ -26,8 +27,9 @@ export function usePnlHistory(
         const data = await apiService.get<PnlHistory>(url, { cache: "no-store", signal: controller.signal });
         if (controller.signal.aborted) return;
         setState({ data, period });
-        const waiting = data.benchmarks.some(benchmark => benchmark.status === "pending");
-        const retry = waiting && attempts < 15;
+        const working = data.backfill_status === "queued" || data.backfill_status === "running";
+        const waiting = working || data.benchmarks.some(benchmark => benchmark.status === "pending");
+        const retry = waiting && attempts < (working ? 60 : 15);
         timer = setTimeout(() => void read(retry ? attempts + 1 : 0), retry ? 5_000 : REFRESH_MS);
       } catch {
         if (controller.signal.aborted) return;
@@ -45,6 +47,6 @@ export function usePnlHistory(
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [enabled, period, url, revision, refresh]);
+  }, [enabled, period, url, revision, refresh, backfillRefresh]);
   return state.period === period ? state : {};
 }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
@@ -28,7 +29,7 @@ from app.domains.dashboard.market_reviews import router as market_review_router
 from app.domains.dashboard.distributions import load_distribution
 from app.domains.dashboard.pnl_benchmarks import CATALOG
 from app.domains.dashboard.pnl_history import load_history
-from app.domains.dashboard.pnl_schemas import PnlHistory, Range
+from app.domains.dashboard.pnl_schemas import PnlBackfillRequest, PnlHistory, Range
 from app.domains.dashboard.portfolio_performance import load_performance
 from app.domains.dashboard.us_portfolio_estimate import import_us_prices
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
@@ -132,6 +133,35 @@ async def portfolio_pnl_history(
     if keys is not None and not set(keys) <= CATALOG[market].keys():
         raise HTTPException(422, "Unknown benchmark for this market")
     return await load_history(db, current_user.id, market, period, keys)
+
+
+@router.post("/pnl-history/{market}/backfill", status_code=202)
+async def backfill_history(
+    market: Market, body: PnlBackfillRequest, db=Depends(get_async_db), current_user: User = Depends(get_current_user),
+):
+    from .models import DashboardPnlBackfill
+    from .pnl_backfill import request_backfill
+    from .tasks import backfill_portfolio_pnl
+
+    await require_market_enabled(db, current_user.id, market)
+    now = datetime.now(UTC)
+    try:
+        queued, status = await request_backfill(db, current_user.id, market, body.start, body.end, now)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    await db.commit()
+    if queued:
+        try:
+            await asyncio.to_thread(backfill_portfolio_pnl.apply_async,
+                                    args=(current_user.id, market, now.isoformat()), expires=480, retry=False)
+        except Exception as exc:
+            from sqlalchemy import update
+            model = DashboardPnlBackfill
+            await db.execute(update(model).where(model.user_id == current_user.id, model.market == market,
+                model.requested_at == now, model.status == "queued").values(status="failed"))
+            await db.commit()
+            raise HTTPException(503, "Could not queue the historical portfolio calculation") from exc
+    return {"status": status}
 
 
 @router.post("/performance/us/prices")

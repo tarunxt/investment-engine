@@ -859,7 +859,7 @@ async def test_portfolio_pnl_uses_one_closing_mark_per_session_and_owner(monkeyp
 
     from app.core.recovery import recovery_http_allowed
     from app.domains.dashboard import distributions, pnl_history
-    from app.domains.dashboard.models import DashboardUsSessionEstimate
+    from app.domains.dashboard.models import DashboardPnlBackfill, DashboardUsSessionEstimate
     from app.domains.dashboard.pnl_benchmarks import PRICE_MAP, index_key
     from app.domains.dashboard.pnl_estimates import save_closing_estimates
     from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot as Snapshot
@@ -885,6 +885,7 @@ async def test_portfolio_pnl_uses_one_closing_mark_per_session_and_owner(monkeyp
         async with engine.begin() as connection:
             await connection.run_sync(Snapshot.__table__.create)
             await connection.run_sync(DashboardUsSessionEstimate.__table__.create)
+            await connection.run_sync(DashboardPnlBackfill.__table__.create)
         async with FakeRedis(decode_responses=True) as redis, async_sessionmaker(engine, expire_on_commit=False)() as db:
             @asynccontextmanager
             async def cache():
@@ -915,6 +916,8 @@ async def test_portfolio_pnl_uses_one_closing_mark_per_session_and_owner(monkeyp
             assert points[tuesday].pnl == 10 and points[tuesday].source == "estimate"
             assert points[tuesday].cumulative == 25
             assert points[wednesday].cumulative is None
+            assert history.return_sessions == 2
+            assert history.total_return_pct == pytest.approx(100 * ((200 / 185) * (1 + 10 / 175) - 1))
             assert set(history.benchmarks[0].points) == {tuesday, wednesday}
             assert history.benchmarks[1].points[tuesday] == pytest.approx(5)
             isolated = await pnl_history.load_history(db, 43, "us", "7d", [])
@@ -937,3 +940,23 @@ def test_us_closing_estimate_needs_previous_close_for_every_holding_and_a_valid_
     assert not closing_estimates({"US:X": 0.5}, {"US:X": (values, day)}, held, observed)
     assert not closing_estimates({"US:X": 0.5}, {"US:X": (values, None)}, observed, observed)
     assert not closing_estimates({"US:X": 0.5}, {"US:X": (values, None)}, held, observed - timedelta(minutes=6))
+
+
+def test_portfolio_replay_reverses_trades_and_rejects_a_divergent_holdings_interval():
+    from decimal import Decimal
+    from app.domains.dashboard.pnl_replay import Equity, price_portfolio, replay_positions
+
+    days = [date(2026, 12, day) for day in (1, 2, 3, 4)]
+    stock = Equity("TEST", "NSE", "INE123A01010")
+    holdings = {days[0]: [(stock, Decimal(2))], days[3]: [(stock, Decimal(3))]}
+    trade = SimpleNamespace(symbol="TEST", exchange="NSE", isin=stock.isin, trade_date=days[2],
+                            side="BUY", quantity=Decimal(1))
+    positions, securities = replay_positions("india", days, holdings, [trade])
+    assert securities[stock.isin] == stock
+    assert positions[days[1]][stock.isin] == 2
+    assert positions[days[2]][stock.isin] == 3
+    closes = {stock.isin: ({str(days[1]): 100, str(days[2]): 108}, None)}
+    assert price_portfolio(positions[days[2]], closes, days[1], days[2]) == {"pnl": 24, "return_pct": 8}
+    assert price_portfolio(positions[days[2]], {}, days[1], days[2]) is None
+    mismatched, _ = replay_positions("india", days, holdings, [])
+    assert set(mismatched) == set(holdings)

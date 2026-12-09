@@ -386,6 +386,7 @@ export const URLs = {
       if (indices) query.set("indices", indices.join(","));
       return `${resolveApiBaseUrl()}/dashboard/pnl-history/${market}?${query}`;
     },
+    pnlBackfill: (market: "india" | "us") => `${resolveApiBaseUrl()}/dashboard/pnl-history/${market}/backfill`,
     portfolioRevisions: () => `${resolveApiBaseUrl()}/dashboard/portfolio-revisions`,
     usPortfolioPrices: () => `${resolveApiBaseUrl()}/dashboard/performance/us/prices`,
     fx: () => `${resolveApiBaseUrl()}/dashboard/fx`,

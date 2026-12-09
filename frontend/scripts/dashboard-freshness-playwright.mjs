@@ -225,7 +225,7 @@ try {
         await indiaHistory.getByText("3 Nov 2026 – 2 Dec 2026", {exact: true}).waitFor();
         assert.equal(await session.inputValue(), "30d");
         await indiaRange.selectOption("2026-12-01");
-        await indiaHistory.getByText("₹58.10", {exact: true}).waitFor();
+        await indiaHistory.getByText("Portfolio +1.36%", {exact: true}).waitFor();
         await indiaHistory.getByText("Nifty FMCG -0.98%", {exact: true}).waitFor();
         assert.equal(await session.inputValue(), "2026-12-01");
         assert.equal(await usRange.inputValue(), "3mo");
@@ -239,7 +239,7 @@ try {
         await page.setViewportSize({ width: 1280, height: 800 });
         await page.getByRole("button",{name:"Hide investment numbers"}).click();
         await indiaChart.getByText("Hidden", { exact: true }).waitFor();
-        assert.equal(await indiaHistory.getByText("₹92.00", {exact: true}).count(), 0);
+        assert.equal(await indiaHistory.getByText("+2.56%", {exact: true}).count(), 0);
         assert.equal(await performance.getByText("+7.35%", { exact: true }).count(), 0);
         assert.equal(await indiaChart.getByText("+0.71%", { exact: true }).count(), 1);
         assert.ok(!(await overview.innerText()).includes("1,28,000"));
@@ -420,7 +420,7 @@ try {
   const usHistory = estimatedPage.getByRole("region", {name: "US cumulative P&L"});
   await usHistory.getByLabel("US cumulative P&L range").selectOption("2026-12-02");
   await usHistory.getByText("Intraday change from previous close", {exact: true}).waitFor();
-  await usHistory.getByText("Portfolio $10.00 · estimated", {exact: true}).waitFor();
+  await usHistory.getByText("Portfolio +5.71% · estimated", {exact: true}).waitFor();
   await usHistory.getByText("Nasdaq Composite +0.67%", {exact: true}).waitFor();
   await estimatedPage.getByRole("button", {name: "Hide investment numbers"}).click();
   await usEstimated.getByText("Hidden", {exact: true}).waitFor();

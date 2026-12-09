@@ -7,7 +7,7 @@ from alembic.util import CommandError
 from sqlalchemy import select, text
 
 from app.domains.bottom_fishing.evidence_models import BottomFishingIssuerInput, BottomFishingSessionInput
-from app.domains.dashboard.models import DashboardUsSessionEstimate
+from app.domains.dashboard.models import DashboardPnlBackfill, DashboardUsSessionEstimate
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.runs.models import AutoRebalanceWorkflowEvent
@@ -26,6 +26,7 @@ PORTFOLIO_SESSION = "portfolio_market_session_001"
 SWING_PLAYBOOKS = "swing_playbooks_001"
 REBALANCE_EVENTS = "rebalance_events_001"
 PORTFOLIO_PNL = "dashboard_us_pnl_001"
+PNL_BACKFILL = "dashboard_pnl_backfill_001"
 APPROVED_UPGRADES = {
     "jobs_admission_dispatch_001": (
         REBALANCE_EVENTS, SWING_PLAYBOOKS, PORTFOLIO_SESSION, BUY_HISTORY,
@@ -48,7 +49,7 @@ def verify_tables(connection):
     for model in (MarketDailyBar, MarketActionWindow, MarketInstrumentIdentity, TechnicalOutcomeBatch,
                   BottomFishingSessionInput, BottomFishingIssuerInput, PortfolioTrade,
                   ZerodhaPortfolioSnapshot, IndMoneyUsPortfolioSnapshot, SwingPlaybooksRun, SwingPlaybooksSettings,
-                  AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate):
+                  AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill):
         connection.execute(select(model.__table__).limit(0))
 
 
@@ -62,23 +63,24 @@ def apply(connection, config):
         raise RuntimeError("Contained schema promotion requires one existing database revision")
     current = heads[0]
     graph = ScriptDirectory.from_config(config)
-    if current in APPROVED_UPGRADES or current == REBALANCE_EVENTS:
-        path = tuple(revision.revision for revision in graph.iterate_revisions(PORTFOLIO_PNL, current))
-        if path != (PORTFOLIO_PNL, *APPROVED_UPGRADES.get(current, ())):
+    if current in APPROVED_UPGRADES or current in (REBALANCE_EVENTS, PORTFOLIO_PNL):
+        path = tuple(revision.revision for revision in graph.iterate_revisions(PNL_BACKFILL, current))
+        older_path = () if current == PORTFOLIO_PNL else (PORTFOLIO_PNL, *APPROVED_UPGRADES.get(current, ()))
+        if path != (PNL_BACKFILL, *older_path):
             raise RuntimeError("Unexpected revision in the contained schema promotion path")
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
         connection.execute(text("SET LOCAL statement_timeout = '45s'"))
         config.attributes["connection"] = connection
         try:
-            command.upgrade(config, PORTFOLIO_PNL)
+            command.upgrade(config, PNL_BACKFILL)
         finally:
             config.attributes.pop("connection", None)
-        if context.get_current_heads() != (PORTFOLIO_PNL,):
+        if context.get_current_heads() != (PNL_BACKFILL,):
             raise RuntimeError("Contained schema revision was not recorded")
-    elif current != PORTFOLIO_PNL:
+    elif current != PNL_BACKFILL:
         # A later compatible release can use these tables without changing its schema.
         try:
-            list(graph.iterate_revisions(current, PORTFOLIO_PNL))
+            list(graph.iterate_revisions(current, PNL_BACKFILL))
         except (CommandError, RevisionError) as exc:
             raise RuntimeError("Database revision is outside the approved contained schema upgrade path") from exc
     verify_tables(connection)

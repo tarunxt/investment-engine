@@ -103,10 +103,14 @@ window.readDashboard=async url=>{
       start: { "7d": "2026-11-26", "30d": "2026-11-03" }[searchParams.get("period")] ?? "2026-09-02",
       end: intraday ? "2026-12-01" : "2026-12-02", total: domestic ? 92 : intraday ? 22 : 15,
       broker_sessions: domestic ? 3 : 1, estimated_sessions: domestic || intraday ? 0 : 1,
+      total_return_pct: domestic ? 2.56 : intraday ? 1.1 : 2.2,
+      return_sessions: domestic ? 3 : intraday ? 1 : 2,
       days: [
-        { day: "2026-11-30", pnl: 22, cumulative: 22, source: "broker" },
-        { day: "2026-12-01", pnl: domestic ? 58.10 : null, cumulative: domestic ? 80.10 : null, source: domestic ? "broker" : null },
-        { day: "2026-12-02", pnl: domestic ? 11.90 : -7, cumulative: domestic ? 92 : 15, source: domestic ? "broker" : "estimate" },
+        { day: "2026-11-30", pnl: 22, cumulative: 22, source: "broker", return_pct: 1.1, cumulative_pct: 1.1 },
+        { day: "2026-12-01", pnl: domestic ? 58.10 : null, cumulative: domestic ? 80.10 : null, source: domestic ? "broker" : null,
+          return_pct: domestic ? 1.36 : null, cumulative_pct: domestic ? 2.47496 : null },
+        { day: "2026-12-02", pnl: domestic ? 11.90 : -7, cumulative: domestic ? 92 : 15, source: domestic ? "broker" : "estimate",
+          return_pct: domestic ? 0.083 : -0.35, cumulative_pct: domestic ? 2.56 : 0.746 },
       ].slice(0, intraday ? 2 : 3),
       options, benchmarks: indices.map(key => ({key, status: "ready", points: {"2026-11-30": 2, "2026-12-01": 1, "2026-12-02": 3}})),
     };
