@@ -150,37 +150,34 @@ test("scope resolution is delegated to the executable fail-closed resolver", () 
   assert.match(deployWorkflow, /frontend_base_sha: \$\{\{ steps.scope.outputs.frontend_base_sha \}\}/);
 });
 
-test("deploy and recovery use independent queues plus one production host lock", () => {
+test("deploy and recovery use independent queues plus one production host lock", async () => {
   assert.match(deployWorkflow, /group: production-deploy/);
   assert.match(recoveryWorkflow, /group: production-recovery/);
-  for (const workflow of [deployWorkflow, recoveryWorkflow]) {
-    assert.match(
-      workflow,
-      /DEPLOY_LOCK_FILE=['"]?\/run\/investor-production-deploy\.lock/,
-    );
-    assert.match(workflow, /\bflock\b/);
+  const productionDriver = await readFile(new URL("../deploy/no-docker/production-deploy.sh", import.meta.url), "utf8");
+  for (const driver of [productionDriver, recoveryWorkflow]) {
+    assert.match(driver, /DEPLOY_LOCK_FILE=['"]?\/run\/investor-production-deploy\.lock/);
+    assert.match(driver, /\bflock\b/);
   }
 });
 
-test("operator-managed SSH windows require an explicit scope and immutable SHA", () => {
+test("manual deployment enforces an explicitly reviewed SHA", () => {
   const sha = "1".repeat(40);
   const io = { git: () => sha };
-  const input = { event: "workflow_dispatch", ref: "refs/heads/main", sha, requestedScope: "full", runnerSshWindow: true };
-  for (const expectedSha of [undefined, "", "2".repeat(40)]) {
-    assert.throws(() => resolveReleaseScope({ ...input, expectedSha }, io), /exact reviewed SHA/);
-  }
+  const input = { event: "workflow_dispatch", ref: "refs/heads/main", sha, requestedScope: "full" };
+  assert.throws(() => resolveReleaseScope({ ...input, expectedSha: "2".repeat(40) }, io), /exact reviewed SHA/);
   assert.equal(resolveReleaseScope({ ...input, expectedSha: sha }, io).scope, "full-stack");
-  assert.throws(() => resolveReleaseScope({ ...input, expectedSha: sha, requestedScope: "auto" }, io), /explicit frontend or full/);
-  assert.equal(resolveReleaseScope({ ...input, runnerSshWindow: false }, io).scope, "full-stack");
+  assert.equal(resolveReleaseScope(input, io).scope, "full-stack");
 });
 
-test("both production runners publish their own source before attempting SSH", () => {
-  const [build, deploy] = deployWorkflow.split("  deploy-production:");
-  for (const [job, prefix, firstRemote] of [[build, "&", "uses: appleboy/ssh-action"], [deploy, "*", "uses: appleboy/scp-action"]]) {
-    const positions = ["record-runner-address", "publish-runner-address", "wait-for-ssh"].map(name => job.indexOf(prefix + name));
-    positions.push(job.indexOf(firstRemote));
-    assert.ok(positions.every((position, index) => position >= 0 && (!index || position > positions[index - 1])));
+test("production build and install use environment-scoped OIDC and Systems Manager", () => {
+  const [, jobs] = deployWorkflow.split("  build-frontend:");
+  const [build, deploy] = jobs.split("  deploy-production:");
+  for (const job of [build, deploy]) {
+    assert.match(job, /environment: credx-production/);
+    assert.match(job, /id-token: write/);
+    assert.match(job, /configure-aws-credentials@[a-f0-9]{40}/);
   }
-  assert.match(build, /retention-days: 1\n/);
-  assert.match(build, /github\.run_attempt.*github\.job.*steps\.runner-address\.outputs\.ipv4/);
+  assert.match(build, /wait-for-ssm-command\.sh CredXReadPublicBuildFlag/);
+  assert.match(deploy, /wait-for-ssm-command\.sh CredXDeployRelease/);
+  assert.doesNotMatch(deployWorkflow, /appleboy\/|runner_ssh_window|secrets\.EC2_SSH_KEY/);
 });

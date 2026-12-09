@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+deploy_started_at="$(date +%s)"
+APP_ROOT="${APP_ROOT:-/srv/investment-engine}"
+LEGACY_APP_ROOT="/srv/investor"
+APP_USER="${APP_USER:-investment-engine}"
+LEGACY_APP_USER="investor"
+BACKEND_ENV_FILE="/etc/investor/backend.env"
+FRONTEND_ENV_FILE="/etc/investor/frontend.env"
+DEPLOY_LOCK_FILE="/run/investor-production-deploy.lock"
+remote_artifact=""
+contained_driver=""
+rollback_armed=false
+export CREDX_RECOVERY_ROLLBACK_OWNER=workflow
+
+cleanup_remote_artifact() {
+  if [[ -n "${REMOTE_ARTIFACT_DIR:-}" && "$REMOTE_ARTIFACT_DIR" == /tmp/investor-deploy-* ]]; then
+    rm -rf -- "$REMOTE_ARTIFACT_DIR"
+  fi
+}
+finish_deployment() {
+  status=$?
+  rollback_failed=false
+  trap - EXIT
+  if [[ "$rollback_armed" == true ]]; then
+    echo 'Contained promotion failed; restoring the complete previous backend artifact.' >&2
+    APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+      bash "$contained_driver/deploy-recovery.sh" --restore || { status=1; rollback_failed=true; }
+  fi
+  cleanup_remote_artifact
+  if [[ "$rollback_failed" == true ]]; then
+    echo "ROLLBACK_BLOCKED: stable recovery driver retained at $contained_driver" >&2
+  elif [[ -n "$contained_driver" && "$contained_driver" == /tmp/investor-contained-driver.* ]]; then
+    rm -rf -- "$contained_driver"
+  fi
+  exit "$status"
+}
+trap finish_deployment EXIT
+
+command -v flock >/dev/null
+sudo touch "$DEPLOY_LOCK_FILE"
+sudo chown "$(id -u):$(id -g)" "$DEPLOY_LOCK_FILE"
+exec 9>"$DEPLOY_LOCK_FILE"
+echo "==> Waiting for the production host deployment lock"
+if ! flock -w 1800 9; then
+  echo "Timed out waiting for the production host deployment lock." >&2
+  exit 1
+fi
+
+if [[ ! -d "$APP_ROOT" && -d "$LEGACY_APP_ROOT" ]]; then
+  APP_ROOT="$LEGACY_APP_ROOT"
+fi
+if ! id "$APP_USER" >/dev/null 2>&1 && id "$LEGACY_APP_USER" >/dev/null 2>&1; then
+  APP_USER="$LEGACY_APP_USER"
+fi
+
+echo "==> Production app root: $APP_ROOT"
+echo "==> Production app user: $APP_USER"
+echo "==> Resolved deployment scope: $DEPLOY_SCOPE"
+command -v git >/dev/null
+sudo test -d "$APP_ROOT/.git"
+id "$APP_USER" >/dev/null
+
+if [[ "$DEPLOY_SCOPE" != frontend-only ]]; then
+  sudo -u root python3 - "$BACKEND_ENV_FILE" "${UPSTOX_LTP_ALLOWED_USERNAMES:-tarunxtcrypto}" <<'PY'
+import os
+import re
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+path = Path(sys.argv[1])
+usernames = sys.argv[2]
+if not re.fullmatch(r"[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+)*", usernames):
+    raise SystemExit("Invalid UPSTOX_LTP_ALLOWED_USERNAMES deployment value")
+existing = path.read_text().splitlines()
+setting = re.compile(r"^\s*UPSTOX_LTP_ALLOWED_USERNAMES\s*=")
+kept = [line for line in existing if not setting.match(line)]
+source_stat = path.stat()
+temporary = None
+try:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                     prefix=".backend.env.", delete=False) as output:
+        temporary = Path(output.name)
+        output.write("\n".join([*kept, f"UPSTOX_LTP_ALLOWED_USERNAMES={usernames}"]) + "\n")
+        output.flush()
+        os.fsync(output.fileno())
+    os.chmod(temporary, stat.S_IMODE(source_stat.st_mode))
+    os.chown(temporary, source_stat.st_uid, source_stat.st_gid)
+    os.replace(temporary, path)
+finally:
+    if temporary is not None and temporary.exists():
+        temporary.unlink()
+PY
+fi
+
+case "$DEPLOY_SCOPE" in
+  frontend-only)
+    MIN_FREE_KB=1048576
+    ;;
+  backend-only)
+    MIN_FREE_KB=1048576
+    ;;
+  full-stack)
+    MIN_FREE_KB=2097152
+    ;;
+  *)
+    echo "Invalid resolved deployment scope: $DEPLOY_SCOPE" >&2
+    exit 1
+    ;;
+esac
+
+AVAILABLE_KB="$(df -Pk "$APP_ROOT" | awk 'NR == 2 {print $4}')"
+# Deployment never reclaims space by deleting diagnostics, audit
+# records, source caches or rollback artifacts. Capacity recovery
+# requires a separately reviewed operational action.
+if (( AVAILABLE_KB < MIN_FREE_KB )); then
+  echo "STORAGE_BLOCKED: deployment requires ${MIN_FREE_KB} KiB free; ${AVAILABLE_KB} KiB available. No files or logs were deleted." >&2
+  exit 1
+fi
+
+source_sync_started_at="$(date +%s)"
+sudo -u "$APP_USER" -H git -C "$APP_ROOT" diff --quiet
+sudo -u "$APP_USER" -H git -C "$APP_ROOT" diff --cached --quiet
+sudo -u "$APP_USER" -H git -C "$APP_ROOT" fetch origin main
+sudo -u "$APP_USER" -H git -C "$APP_ROOT" cat-file -e "${DEPLOY_COMMIT_SHA}^{commit}"
+if [[ "$DEPLOY_SCOPE" == frontend-only ]]; then
+  # Proof is bound to the runner's exact immutable diff. Reject host
+  # source drift before checkout; no backend driver runs on this path.
+  [[ "$FRONTEND_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+  current_sha="$(sudo -u "$APP_USER" -H git -C "$APP_ROOT" rev-parse HEAD)"
+  [[ "$current_sha" == "$FRONTEND_BASE_SHA" || "$current_sha" == "$DEPLOY_COMMIT_SHA" ]]
+else
+  # Driver and rollback handler survive checkout and source restoration.
+  contained_driver=$(mktemp -d /tmp/investor-contained-driver.XXXXXX)
+  chmod 0755 "$contained_driver"
+  for driver_file in deploy-recovery.sh backend-recovery-artifact.py; do
+    sudo -u "$APP_USER" git -C "$APP_ROOT" show "$DEPLOY_COMMIT_SHA:deploy/no-docker/$driver_file" > "$contained_driver/$driver_file"
+    chmod 0644 "$contained_driver/$driver_file"
+  done
+  sudo -u "$APP_USER" git -C "$APP_ROOT" show "$DEPLOY_COMMIT_SHA:backend/app/core/jwt_configuration.py" > "$contained_driver/jwt_configuration.py"
+  chmod 0644 "$contained_driver/jwt_configuration.py"
+  APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+    bash "$contained_driver/deploy-recovery.sh" --preflight
+  export CREDX_RECOVERY_ROLLBACK_DIR="$APP_ROOT/.recovery-release-${DEPLOY_COMMIT_SHA:0:12}-$(date +%s)-$$"
+  APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+    bash "$contained_driver/deploy-recovery.sh" --prepare
+  rollback_armed=true
+  sudo systemctl stop investor-backend investor-recovery-analysis
+fi
+sudo -u "$APP_USER" -H git -C "$APP_ROOT" reset --hard "$DEPLOY_COMMIT_SHA"
+actual_sha="$(sudo -u "$APP_USER" -H git -C "$APP_ROOT" rev-parse HEAD)"
+if [[ "$actual_sha" != "$DEPLOY_COMMIT_SHA" ]]; then
+  echo "EC2 checkout mismatch: expected=$DEPLOY_COMMIT_SHA actual=$actual_sha" >&2
+  exit 1
+fi
+echo "==> Exact source sync: $(( $(date +%s) - source_sync_started_at ))s"
+
+if [[ "$DEPLOY_SCOPE" != "backend-only" ]]; then
+  remote_artifact="$REMOTE_ARTIFACT_DIR/$REMOTE_ARTIFACT_FILE"
+  test -f "$remote_artifact"
+  test -f "$remote_artifact.sha256"
+  chmod 0755 "$REMOTE_ARTIFACT_DIR"
+  chmod 0644 "$remote_artifact" "$remote_artifact.sha256"
+fi
+
+RECOVERY_DEPLOY=true
+if [[ "$DEPLOY_SCOPE" != frontend-only ]]; then
+  APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+    bash "$contained_driver/deploy-recovery.sh"
+fi
+if [[ "$DEPLOY_SCOPE" == full-stack ]]; then DEPLOY_SCOPE=frontend-only; fi
+if [[ "$DEPLOY_SCOPE" == frontend-only ]]; then
+SKIP_GIT_SYNC=true \
+APP_ROOT="$APP_ROOT" \
+APP_USER="$APP_USER" \
+BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+CREDX_CONTAINED_RELEASE_DRIVER="${contained_driver:+$contained_driver/deploy-recovery.sh}" \
+FRONTEND_ARTIFACT="$remote_artifact" \
+EXPECTED_FRONTEND_SHA="$DEPLOY_COMMIT_SHA" \
+  bash "$APP_ROOT/deploy/no-docker/redeploy.sh" "$DEPLOY_SCOPE"
+fi
+
+if [[ "$DEPLOY_SCOPE" == backend-only ]]; then
+  APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+    bash "$contained_driver/deploy-recovery.sh" --post-frontend-check
+fi
+rollback_armed=false
+
+echo "==> EC2 deployment total: $(( $(date +%s) - deploy_started_at ))s"
