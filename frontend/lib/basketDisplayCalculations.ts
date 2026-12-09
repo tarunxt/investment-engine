@@ -1,4 +1,5 @@
 import { planZerodhaCash, type CashPlan } from "./zerodhaCashAllocation.ts";
+import { allocateStrategySlots, type StrategyAllocation, type StrategyMatches } from "./basketStrategyAllocation.ts";
 /** Versioned allocation interpretation only. Raw formula arithmetic and frozen snapshots are unchanged. */
 export const ALLOCATION_SCORE_POLICY = 'score-matrix-raw-effective-v2' as const;
 export function allocationScoreContract(rawScore: number | null | undefined) {
@@ -89,16 +90,28 @@ export function scoreSourceIssues(history: BasketScoreHistory, sources: CurrentS
     return issues;
   });
 }
-export function allocateDisplayScores(stocks: { key: string; score: number | null }[], parameters: DisplayParameters, reservedWeight = 0) {
-  const ranked = parameters.valid && Number.isSafeInteger(parameters.maximumStocks) && parameters.maximumStocks > 0 ?  stocks.filter(row => typeof row.score === 'number' && Number.isFinite(row.score) && row.score > 0).sort((a, b) => b.score! - a.score! || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) : [];
-  const selected = ranked.slice(0, parameters.maximumStocks);
-  const denominator = selected.reduce((sum, row) => sum + row.score!, 0);
+type RankedStock = { key: string; score: number };
+
+function rankDisplayScores(stocks: { key: string; score: number | null }[], parameters: DisplayParameters) {
+  if (!parameters.valid || !Number.isSafeInteger(parameters.maximumStocks) || parameters.maximumStocks <= 0) return [];
+  return stocks.filter((row): row is RankedStock => typeof row.score === 'number' && Number.isFinite(row.score) && row.score > 0)
+    .sort((a, b) => b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+function weighDisplayScores(selected: RankedStock[], parameters: DisplayParameters, reservedWeight = 0) {
+  const denominator = selected.reduce((sum, row) => sum + row.score, 0);
   const weights = new Map<string, number>();
   if (Number.isFinite(denominator) && denominator > 0 && parameters.cash >= 0 && parameters.cash <= 100 && parameters.normalised >= 0 && parameters.normalised <= 100) {
     const availableWeight = Math.max(0, 1 - parameters.cash / 100 - reservedWeight);
-    for (const row of selected) weights.set(row.key, Math.min(row.score! * availableWeight / denominator, parameters.normalised / 100));
+    for (const row of selected) weights.set(row.key, Math.min(row.score * availableWeight / denominator, parameters.normalised / 100));
   }
-  return { denominator, selected, ranked, weights };
+  return { denominator, weights };
+}
+
+export function allocateDisplayScores(stocks: { key: string; score: number | null }[], parameters: DisplayParameters, reservedWeight = 0) {
+  const ranked = rankDisplayScores(stocks, parameters);
+  const selected = ranked.slice(0, parameters.maximumStocks);
+  return { ...weighDisplayScores(selected, parameters, reservedWeight), selected, ranked };
 }
 
 export function allocateUsWorkflowBasket(
@@ -325,7 +338,7 @@ export function indmoneyBasketHolding(
 }
 
 export type IndiaAllocationListing = {
-  key: string; isin: string | null; score: number | null; price: number | null; holding: number | null;
+  key: string; isin: string | null; score: number | null; price: number | null; holding: number | null; matches?: StrategyMatches;
 };
 type IndiaVenueTarget = {
   issuer: string; issuerScore: number | null; issuerWeight: number; weight: number;
@@ -333,17 +346,20 @@ type IndiaVenueTarget = {
 };
 
 // Rank the equity once. Keep existing positions first and route new shares to one venue.
-export function allocateIndiaEquities(listings: IndiaAllocationListing[], parameters: DisplayParameters, assets: number | null, availableMargin?: number | null) {
+export function allocateIndiaEquities(listings: IndiaAllocationListing[], parameters: DisplayParameters, assets: number | null, availableMargin?: number | null, setupAllocation?: StrategyAllocation) {
   const groups = new Map<string, IndiaAllocationListing[]>();
   const venues = new Map<string, IndiaVenueTarget>();
+  const setupSources = [];
   for (const row of listings) {
-    if (!row.isin || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(row.isin)) continue;
+    const issuer = row.isin && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(row.isin) ? row.isin : null;
+    if (setupAllocation) setupSources.push({ key: row.key, issuer: issuer ?? row.key, matches: row.matches });
+    if (!issuer) continue;
     // A flat, unusable venue has no exposure to reserve at another venue of this issuer.
     if (availableMargin !== undefined && row.holding === 0 && (row.score == null || !Number.isFinite(row.score)
         || row.price == null || !Number.isSafeInteger(Math.round(row.price * 100)) || Math.round(row.price * 100) <= 0)) continue;
-    const members = groups.get(row.isin) ?? [];
+    const members = groups.get(issuer) ?? [];
     members.push(row);
-    groups.set(row.isin, members);
+    groups.set(issuer, members);
   }
   const scores = Array.from(groups, ([key, rows]) => ({
     key, score: rows.every(row => row.score != null && Number.isFinite(row.score)
@@ -351,18 +367,22 @@ export function allocateIndiaEquities(listings: IndiaAllocationListing[], parame
         && row.price != null && Number.isSafeInteger(Math.round(row.price * 100)) && Math.round(row.price * 100) > 0))
       ? rows.reduce((sum, row) => sum + row.score!, 0) / rows.length : null,
   }));
-  const allocation = allocateDisplayScores(scores, parameters);
+  const ranked = rankDisplayScores(scores, parameters);
+  const maximumStocks = Number.isSafeInteger(parameters.maximumStocks) && parameters.maximumStocks > 0 ? parameters.maximumStocks : 0;
+  const strategies = setupAllocation ? allocateStrategySlots(ranked, setupSources, setupAllocation, maximumStocks) : null;
+  const selected = strategies ? ranked.filter(({ key }) => strategies.selected.has(key)) : ranked.slice(0, maximumStocks);
+  const allocation = weighDisplayScores(selected, parameters);
   for (const {key: issuer, score} of scores) {
     const members = groups.get(issuer)!.slice().sort((left, right) =>
       (right.holding ?? 0) - (left.holding ?? 0) || left.key.localeCompare(right.key));
     const weight = allocation.weights.get(issuer) ?? 0;
-    const eligible = score != null && parameters.valid;
+    const eligible = score != null && parameters.valid && (!strategies || selected.length > 0);
     const pricesPaise = members.map(row => Math.round((row.price ?? 0) * 100));
     const priced = assets != null && Number.isFinite(assets) && assets > 0 && members.every((row, i) =>
       row.holding != null && Number.isSafeInteger(row.holding) && row.holding >= 0 &&
       (Number.isSafeInteger(pricesPaise[i]) && pricesPaise[i] > 0 || row.holding === 0 && weight === 0));
-    const reason = !eligible ? "Issuer score or parameters unavailable" : score <= 0 ? "Nonpositive issuer score" :
-      !allocation.weights.has(issuer) ? "Outside positive-score rank cutoff" :
+    const reason = !eligible ? (strategies && score != null && parameters.valid ? "No eligible setup allocation" : "Issuer score or parameters unavailable") : score <= 0 ? "Nonpositive issuer score" :
+      !allocation.weights.has(issuer) ? (strategies ? "Outside available strategy slots" : "Outside positive-score rank cutoff") :
       weight === parameters.normalised / 100 ? "Issuer weight cap applied" : "Proportional issuer allocation";
     // Work in paise. Floor the budget and whole-share targets so even one share cannot breach the cap.
     const budget = priced && eligible ? Math.floor(weight * assets! * 100 + 1e-7) : null;
@@ -404,7 +424,8 @@ export function allocateIndiaEquities(listings: IndiaAllocationListing[], parame
   }
   return {
     venues, cashPlan, denominator: allocation.denominator,
-    ranks: new Map(allocation.ranked.map((row, i) => [row.key, i + 1])),
-    cutoff: allocation.selected.at(-1) ?? null,
+    ranks: new Map(ranked.map((row, i) => [row.key, i + 1])),
+    cutoff: selected.at(-1) ?? null,
+    strategies,
   };
 }

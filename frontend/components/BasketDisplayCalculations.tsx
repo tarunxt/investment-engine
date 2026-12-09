@@ -14,6 +14,7 @@ import { BasketActionSizingPopup } from "./BasketActionSizingPopup";
 import { basketActionSizing } from "@/lib/basketActionSizing";
 import type { UsVendorDisplayQuote } from "@/types/api";
 import { apiService } from "@/services/api";
+import { stockStrategyMatches, type StrategyAllocation } from "@/lib/basketStrategyAllocation";
 import { ALLOCATION_SCORE_POLICY, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateUsWorkflowBasket, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
 
 function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: string }[], timezone: string) {
@@ -26,7 +27,7 @@ function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: 
 
 import type {FinalRow} from "@/lib/independentScorecards";
 
-type Stock = { savedComparison?: {score: number; divisor?: number; currentDivisor: number}; modelUnits?: number | null; isin?: string | null; verifiedUsIdentity?: {securityId:string;exchangeAliases:readonly string[]}; identityIssue?: string | null; investedValue?: number | null; vendorReady?: boolean; vendorLtp?: number | null; vendorAsOf?: string; vendorSource?: string; holdingQuantity?: number | null; holdingAsOf?: string; holdingSource?: string; upstoxLtp?: number | null; upstoxAsOf?: string; upstoxSource?: string; currentValue?: number | null; symbol: string; exchange: string; score: number | null; action?: string | null; ltp: number | null; limitPrice?: number | null; ltpAsOf?: string; ltpSource?: string; quoteLoading?: boolean; scoreSources?: CurrentScoreCalculation['sources'] };
+type Stock = { savedComparison?: {score: number; divisor?: number; currentDivisor: number}; modelUnits?: number | null; isin?: string | null; verifiedUsIdentity?: {securityId:string;exchangeAliases:readonly string[]}; identityIssue?: string | null; investedValue?: number | null; vendorReady?: boolean; vendorLtp?: number | null; vendorAsOf?: string; vendorSource?: string; holdingQuantity?: number | null; holdingAsOf?: string; holdingSource?: string; upstoxLtp?: number | null; upstoxAsOf?: string; upstoxSource?: string; currentValue?: number | null; symbol: string; exchange: string; score: number | null; action?: string | null; ltp: number | null; limitPrice?: number | null; ltpAsOf?: string; ltpSource?: string; quoteLoading?: boolean; scoreSources?: CurrentScoreCalculation['sources']; screeners?: readonly string[] };
 export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", instruments: string[], scope: string | null = null) {
   const keys = [...new Set(instruments)].sort().join(",");
   const [attempt, setAttempt] = useState(0);
@@ -189,7 +190,7 @@ function meanWithBasketScores(data: BasketScoreHistory, stock: HistoryStock, fin
   } : undefined);
 }
 
-export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?: Map<string, FinalRow>, workflow?: HistoryWorkflow, historyAt?: string | null) {
+export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?: Map<string, FinalRow>, workflow?: HistoryWorkflow, historyAt?: string | null, setupAllocation?: StrategyAllocation) {
   const [parameters, setParameters] = useState(defaultDisplayParameters);
   const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string; lastVerified?: VerifiedHistory }>({ request: null });
   const [retry, setRetry] = useState(0);
@@ -261,12 +262,17 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   });
   const indiaInputs = policy === "issuer-v2" ? JSON.stringify(stocks.map(stock => {
     const key = stockIdentity(stock.symbol, stock.exchange);
-    return {key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null, score: listingEligible(stock) && coreEligible(key) ? means.get(key)?.score ?? null : null};
+    const saved = finalRows?.get(key);
+    return {
+      key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null,
+      score: listingEligible(stock) && coreEligible(key) ? means.get(key)?.score ?? null : null,
+      matches: setupAllocation ? stockStrategyMatches(stock.screeners ?? saved?.screeners ?? [], saved?.scores) : undefined,
+    };
   })) : null;
   const margin = assetInputs?.availableMargin ?? null;
   const india = useMemo(() => indiaInputs === null ? null :
-    allocateIndiaEquities(JSON.parse(indiaInputs), parameters, totalAssets, margin),
-    [indiaInputs, parameters, totalAssets, margin]);
+    allocateIndiaEquities(JSON.parse(indiaInputs), parameters, totalAssets, margin, setupAllocation),
+    [indiaInputs, parameters, totalAssets, margin, setupAllocation]);
   const validUsPosition = (stock: Stock) => stock.currentValue != null && Number.isFinite(stock.currentValue) && stock.currentValue >= 0
     && stock.holdingQuantity != null && Number.isFinite(stock.holdingQuantity) && stock.holdingQuantity >= 0;
   const us = usFinals && data && !data.truncated
@@ -317,11 +323,19 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const displayScore = (score: number | null) => score == null ? "Unavailable" : ((Math.max(-3, Math.min(3, score)) + 3) * 100 / 6).toFixed(2);
   // Carry the entire snapshot forward, including holdings outside the eligible order set.
   const noEligibleTargets = Boolean(india && !loading && !error && data && !data.truncated && parameters.valid
-    && totalAssets != null && margin != null && stocks.length && [...india.venues.values()].every(v=>v.issuerScore == null));
+    && totalAssets != null && margin != null && stocks.length
+    && (india.strategies?.selected.size === 0 || [...india.venues.values()].every(v=>v.issuerScore == null)));
   const recommendedCash = india?.cashPlan?.cash ?? (noEligibleTargets ? margin : null);
   const recommendedInvestments = india
     ? india.cashPlan && totalAssets != null ? totalAssets - india.cashPlan.cash - india.cashPlan.fees : noEligibleTargets ? assetInputs?.portfolioValue : null
     : usFinals ? us?.investments : aggregate.roundedAmount;
+  const strategyTrades = india?.strategies && recommendedInvestments != null ? stocks.flatMap(stock => {
+    const key = stockIdentity(stock.symbol, stock.exchange);
+    const target = india.cashPlan?.quantities.get(key);
+    const price = india.venues.get(key)?.price;
+    if (target == null || price == null || stock.holdingQuantity == null) return [];
+    return [{ setup: india.strategies!.listingTags.get(key), amount: (target - stock.holdingQuantity) * Math.round(price * 100) / 100 }];
+  }) : null;
   const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
     return <section aria-label="Allocation disclosure" className="my-3 text-sm">
       {renderBasketAllocation(
@@ -501,5 +515,5 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }
   return popupContent;
   };
-  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, retry: () => setRetry(value => value + 1) };
+  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, strategies: india?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
 }

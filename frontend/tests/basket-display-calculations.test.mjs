@@ -14,7 +14,8 @@ const submissionSafety=load('../lib/basketSubmissionSafety.ts');
 const reviewDialogHooks=load('../hooks/useReviewDialog.ts',{useRef:initial=>({current:initial}),useEffect:()=>{},useCallback:fn=>fn});
 const draftMath=load('../lib/basketEditableDraft.ts');
 const cashMath = load('../lib/zerodhaCashAllocation.ts');
-Object.assign(sharedColumnBindings, cashMath);
+const strategyMath = load('../lib/basketStrategyAllocation.ts');
+Object.assign(sharedColumnBindings, cashMath, strategyMath);
 const math=load('../lib/basketDisplayCalculations.ts');
 const buyHistoryMath = load('../lib/basketBuyHistory.ts', math);
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useState:React.useState}));
@@ -485,6 +486,9 @@ test('actual broker preview renders US copy and labels without India routing con
    BasketThreats:() => React.createElement('details', {}, 'Threats evidence'),
    getZerodhaBasketScore: order => order.detail.calculatedScore,
    SortableDataTable:({headerLeadingControls, ...tableProps}) => React.createElement('table', tableProps),
+   useCallback: callback => callback,
+   ...strategyMath,
+   ...load('../components/BasketStrategySetups.tsx', { useId: React.useId }),
  });
  const result={exports:{}};new Function('exports','module','require',...Object.keys(bindings),output)(result.exports,result,require,...Object.values(bindings));
  const props={open:true,loading:false,error:null,orders:[{id:'row',symbol:'ABC',exchange:'NASDAQ',action:'Buy New',side:'BUY',units:1,lastPrice:20,price:20,amount:20,percent:100,orderKind:'Market',stock:{},detail:{calculatedScore:2}}],selectedIds:new Set(),detailsData:{portfolioSnapshot:null},historicalRows:[],formulaConfig:{},buyThreshold:2.5,buyThresholdDraft:'2.50',onBuyThresholdDraftChange:()=>{},onClose:()=>{},onToggle:()=>{},onToggleAll:()=>{},onToggleSection:()=>{},onUnitsChange:()=>{},onPercentChange:()=>{},onOrderKindChange:()=>{},onExecutionModeChange:()=>{},onRefreshLtp:()=>{},onFormulaConfigChange:()=>{},executionMode:'publisher_limit',placing:false,directMarketAvailable:false,submission:null,ltpRefreshing:false,ltpRefreshedAt:null};
@@ -679,8 +683,8 @@ test('actual broker preview renders US copy and labels without India routing con
  const reviewHtml = renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog({...comparisonProps,orders:[],allocationUniverse:[],scoreRevision:{finalRows:frozenRows,divisors:[],differences:[],saved:new Map(),originals:new Map()}}));
  const headings = [...reviewHtml.matchAll(/aria-label="Select or deselect ([^"]+) Zerodha basket orders"/g)].map(m=>m[1]);
  assert.deepEqual(headings,['Unavailable']); // No weight comparison is available in this fixture.
+ const section = reviewHtml.slice(reviewHtml.indexOf('aria-label="Select or deselect Unavailable Zerodha basket orders"'));
  for (const row of savedListings) {
-   const section = reviewHtml.split('<tbody')[1];
    assert.ok(section.includes('aria-label="Select NSE '+row.symbol+'"'));
    assert.ok(section.includes('0.00 / 100'));
  }
@@ -1509,6 +1513,82 @@ test('basket width restores after the parent attaches its ref and stays scoped t
     assert.equal(saved.get('basket-width:user:' + owner), String(expected + 32));
     h.unmount();
   }
+});
+
+test('Zerodha setup quotas reallocate live from 20 to 30 using saved mean ranks and the highest available setup score', async () => {
+ const h = hooks();
+ const { strategySetups, defaultStrategyAllocation } = strategyMath;
+ const [swing, trend, tight] = strategySetups;
+ let index = 0;
+ const candidate = (symbol, mean, screeners, scores) => ({
+   symbol, mean, scores, screeners, exchange:'NSE', score:10, isin:`INE${String(++index).padStart(9,'0')}`,
+   holdingQuantity:0, ltp:100, currentValue:0, upstoxLtp:100, upstoxSource:'Upstox fixture', upstoxAsOf:end,
+ });
+ const leaders = [candidate('OVERLAP', 96, ['Swing Scan (2/3)', trend.label], {
+   [swing.scorecard]:70, [trend.scorecard]:90, [tight.scorecard]:100,
+ }), candidate('LATER', 81.5, [swing.label, trend.id], { [swing.scorecard]:70, [trend.scorecard]:90 })];
+ const stocks = [...leaders, ...strategySetups.flatMap(({id,label,scorecard}, setupIndex) =>
+   Array.from({length:11}, (_, i) => candidate(id.toUpperCase() + i,
+     [45, 90, 72, 58][setupIndex] - i, [label], { [scorecard]:80 }))),
+   candidate('OTHER', 99, ['CSV Screener'], { [swing.scorecard]:100 }),
+ ];
+ const finalRows = new Map(stocks.map(({symbol,screeners,scores}) => [`NSE:${symbol}`, {
+   symbol, exchange:'NSE', screeners, scores, status:'Complete', final:10,
+ }]));
+ let reads = 0;
+ const {useBasketDisplayCalculations} = load('../components/BasketDisplayCalculations.tsx', {...h.bindings, ...math,
+   apiService:{async getBasketScoreHistory({symbols,days}) {
+     reads++;
+     assert.equal(days,5);
+     return {...history([]), symbols, basis:'workflow_final', workflow_finals:stocks.flatMap(({symbol,mean}) => [
+       {sequence:1, symbol, exchange:'NSE', covered_at:end, score:mean+0.5},
+       {sequence:2, symbol, exchange:'NSE', covered_at:end, score:mean-0.5},
+     ])};
+   }},
+ });
+ const render = (allocation = defaultStrategyAllocation) => {
+   h.start();
+   return useBasketDisplayCalculations(true, 'india', stocks, 100_000, end, 'Zerodha',
+     {portfolioValue:0, availableMargin:100_000}, 'issuer-v2', 42, finalRows, undefined, undefined, allocation);
+ };
+ render(); h.flush(); await tick();
+ let basket = render();
+ assert.deepEqual(Object.values(basket.strategies.filled), [2,6,6,6]);
+ assert.equal(basket.strategies.listingTags.get('NSE:OVERLAP'), trend.id);
+ assert.equal(basket.strategies.listingTags.get('NSE:LATER'), swing.id);
+ assert.equal(basket.metrics(stocks.at(-1)).target, 0);
+ assert.equal(stocks.filter(stock => basket.metrics(stock).shown.stocks > 0).length, 20);
+ basket.setParameters({...basket.parameters, maximumStocks:30});
+ basket = render(); h.flush();
+ assert.equal(reads, 1);
+ assert.deepEqual(Object.values(basket.strategies.filled), [3,9,9,9]);
+ assert.equal(stocks.filter(stock => basket.metrics(stock).shown.stocks > 0).length, 30);
+ assert.equal(basket.strategies.listingTags.get('NSE:LATER'), swing.id);
+ const edited = render({swing:20, 'trend-pullback':20, 'tight-base':30, 'base-reclaim':30});
+ assert.deepEqual(Object.values(edited.strategies.filled), [6,6,9,9]);
+ assert.equal(edited.strategies.selected.size, 30);
+});
+
+test('Setup slots use whole-stock quotas, share one tag per ISIN and leave genuinely unmapped values visible', () => {
+ const { allocateStrategySlots, defaultStrategyAllocation, readStrategyAllocation, strategyExposure } = strategyMath;
+ assert.equal(readStrategyAllocation({swing:'10', 'trend-pullback':'29.99', 'tight-base':'30', 'base-reclaim':'30'}).allocation, null);
+ assert.ok(readStrategyAllocation({swing:'10.01', 'trend-pullback':'29.99', 'tight-base':'30', 'base-reclaim':'30'}).allocation);
+ const ranked = ['SINGLE','DUPLICATE','OVERFLOW','OTHER'].map(key => ({key}));
+ const plan = allocateStrategySlots(ranked, [
+   {key:'NSE:SINGLE', issuer:'SINGLE', matches:{swing:100}},
+   {key:'NSE:DUAL', issuer:'DUPLICATE', matches:{swing:90}},
+   {key:'BSE:DUAL', issuer:'DUPLICATE', matches:{'trend-pullback':60}},
+   {key:'NSE:OVERFLOW', issuer:'OVERFLOW', matches:{swing:86}},
+ ], defaultStrategyAllocation, 7);
+ assert.deepEqual(Object.values(plan.quotas), [1,2,2,2]);
+ assert.deepEqual([...plan.selected], ['SINGLE','DUPLICATE','OTHER']);
+ assert.equal(plan.listingTags.get('NSE:DUAL'), 'trend-pullback');
+ assert.equal(plan.listingTags.get('BSE:DUAL'), 'trend-pullback');
+ assert.equal(plan.unmappedCount, 1);
+ const current = [{setup:undefined,amount:500}, {setup:'swing',amount:600}];
+ const selected = strategyExposure(current, [{setup:undefined,amount:-500}, {setup:'swing',amount:200}]);
+ assert.equal(selected.get(undefined), 0);
+ assert.equal(selected.get('swing'), 800);
 });
 
 test('Zerodha issuer target, sizing and popup use the unshifted mean of saved workflow finals', async () => {

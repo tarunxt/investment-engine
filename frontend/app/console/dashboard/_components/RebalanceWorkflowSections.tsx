@@ -57,6 +57,9 @@ import { useBasketSubmissionSafety } from "@/hooks/useBasketSubmissionSafety";
 import { LegacyKiteBasketReview } from "@/components/LegacyKiteBasketReview";
 import { chunkKitePublisherBasket as chunkZerodhaBasketOrders, getZerodhaPublisherApiKey, postKitePublisherBasket, ZERODHA_KITE_PUBLISHER_BATCH_SIZE } from "@/lib/kitePublisherBasket";
 import { BasketDraftUnits } from "@/components/BasketDraftUnits";
+import { BasketStrategySetups } from "@/components/BasketStrategySetups";
+import { defaultStrategyAllocation, readStrategyAllocation, screenerStrategy, strategySetups, type StrategyAllocationDraft, type StrategySetup } from "@/lib/basketStrategyAllocation";
+import type { DisplayParameters } from "@/lib/basketDisplayCalculations";
 import { usEquitySession } from "@/lib/usEquitySession";
 import { BasketModalLayer } from "@/components/BasketMetricPopup";
 import { BasketMarketClosedNotice } from "@/components/BasketMarketClosedNotice";
@@ -3056,11 +3059,25 @@ function ScopedZerodhaBasketPreviewDialog({
   const [usCopyStatus, setUsCopyStatus] = useState<string | null>(null);
   const usBasket = tradingViewMarket === "us";
   const isZerodhaPreview = tradingViewMarket === "india";
+  const editStrategySetups = isZerodhaPreview && !savedSwingRun;
+  const [strategyAllocation, setStrategyAllocation] = useState(defaultStrategyAllocation);
+  const [strategyDraft, setStrategyDraft] = useState<StrategyAllocationDraft>(() =>
+    Object.fromEntries(strategySetups.map(({ id }) => [id, String(defaultStrategyAllocation[id])])) as StrategyAllocationDraft);
+  const strategyInputTotal = readStrategyAllocation(strategyDraft).basisPoints;
   const [selectedMatrixDetail, setSelectedMatrixDetail] = useState<ScoreMatrixDetail | null>(null);
   const [basketInfoOpen, setBasketInfoOpen] = useState(false);
   const [swingParametersOpen, setSwingParametersOpen] = useState(false);
   const [priceReviews, setPriceReviews] = useState<Set<string>>(new Set());
   const [manualDraftUnits, setManualDraftUnits] = useState<Record<string, number>>({});
+  const changeStrategyAllocation = (id: StrategySetup, value: string) => {
+    const draft = { ...strategyDraft, [id]: value };
+    setStrategyDraft(draft);
+    const { allocation } = readStrategyAllocation(draft);
+    if (allocation && strategySetups.some(({ id }) => allocation[id] !== strategyAllocation[id])) {
+      setStrategyAllocation(allocation);
+      setManualDraftUnits({});
+    }
+  };
   const [unitsDetailId, setUnitsDetailId] = useState<string | null>(null);
   const [localHiddenColumns, setHiddenColumns] = useState<string[]>([]);
   const hiddenColumns = columnPreferences?.hiddenColumns ?? localHiddenColumns;
@@ -3082,6 +3099,7 @@ function ScopedZerodhaBasketPreviewDialog({
     : portfolioParameterAssets(detailsData.portfolioSnapshot, tradingViewMarket, availableMargin);
   const finalListings = Array.from(scoreRevision?.finalRows?.values() ?? []);
   const quoteRows = allocationUniverse.map(row => row.stock);
+  const screenerLabels = (row?: FinalRow, hasSwing = false) => row?.screeners ?? (hasSwing ? ["Swing Scan"] : []);
   const indiaListings = [...quoteRows, ...finalListings];
   const quoteInstruments = (tradingViewMarket === "us" ? [...quoteRows, ...orders] : indiaListings)
     .map(row => `${row.exchange.toUpperCase()}:${row.symbol.toUpperCase()}`);
@@ -3159,7 +3177,7 @@ function ScopedZerodhaBasketPreviewDialog({
       return { runId, createdAt: parseApiTimestamp(run?.created_at)?.toISOString() ?? "", completed: run?.status === "completed", status: run?.status, market: sameMarket ? tradingViewMarket : null };
     });
     const saved = openSavedBasket ? scoreRevision?.saved.get(stockIdentity(row.stock.symbol, row.stock.exchange)) : undefined;
-    return { savedComparison: saved && {score: saved.score, divisor: saved.divisor, currentDivisor: currentDetail.detailedRationaleDenominator}, modelUnits: currentDetail.meanUnitsChange, isin, modelPrices, verifiedUsIdentity: row.stock.usIdentity?.listing ? {securityId:row.stock.usIdentity.listing.security_id,exchangeAliases:row.stock.usIdentity.holdingSafe ? ["US"] : []} : undefined, identityIssue: row.stock.identityIssue, vendorReady: (quoteRead.vendorQuotes ?? []).find(quote => quote.instrument === stockIdentity(row.stock.symbol, row.stock.exchange))?.eligible_for_readiness === true, investedValue: usHolding?.investedValue ?? null, vendorLtp: vendor?.price ?? null, vendorSource: vendor?.source, vendorAsOf: vendor?.asOf, currentValue: tradingViewMarket === "us" ? usHolding?.currentValue ?? null : currentValue, holdingQuantity: tradingViewMarket === "us" ? usHolding?.quantity ?? null : holding?.quantity ?? null, holdingAsOf: holding?.asOf, holdingSource: holding?.source, upstoxLtp: upstox?.price ?? null, upstoxAsOf: upstox?.asOf, upstoxSource: upstox?.source, symbol: row.stock.symbol, exchange: row.stock.exchange, score: currentOrder ? currentDetail.calculatedScore : row.formulaScore, action: currentOrder ? getZerodhaBasketActionForPercent(currentOrder) : row.formulaAction, scoreSources, ...displayQuote(row.stock.symbol, row.stock.exchange) };
+    return { savedComparison: saved && {score: saved.score, divisor: saved.divisor, currentDivisor: currentDetail.detailedRationaleDenominator}, modelUnits: currentDetail.meanUnitsChange, isin, modelPrices, verifiedUsIdentity: row.stock.usIdentity?.listing ? {securityId:row.stock.usIdentity.listing.security_id,exchangeAliases:row.stock.usIdentity.holdingSafe ? ["US"] : []} : undefined, identityIssue: row.stock.identityIssue, vendorReady: (quoteRead.vendorQuotes ?? []).find(quote => quote.instrument === stockIdentity(row.stock.symbol, row.stock.exchange))?.eligible_for_readiness === true, investedValue: usHolding?.investedValue ?? null, vendorLtp: vendor?.price ?? null, vendorSource: vendor?.source, vendorAsOf: vendor?.asOf, currentValue: tradingViewMarket === "us" ? usHolding?.currentValue ?? null : currentValue, holdingQuantity: tradingViewMarket === "us" ? usHolding?.quantity ?? null : holding?.quantity ?? null, holdingAsOf: holding?.asOf, holdingSource: holding?.source, upstoxLtp: upstox?.price ?? null, upstoxAsOf: upstox?.asOf, upstoxSource: upstox?.source, symbol: row.stock.symbol, exchange: row.stock.exchange, score: currentOrder ? currentDetail.calculatedScore : row.formulaScore, action: currentOrder ? getZerodhaBasketActionForPercent(currentOrder) : row.formulaAction, scoreSources, screeners: screenerLabels(sourceRow, Boolean(row.stock.swingScanEntries?.length)), ...displayQuote(row.stock.symbol, row.stock.exchange) };
   };
   const calculationStocks = allocationUniverse.map(displayStock);
   const knownListings = new Set(calculationStocks.map(stock => stockIdentity(stock.symbol, stock.exchange)));
@@ -3175,7 +3193,13 @@ function ScopedZerodhaBasketPreviewDialog({
     savedSwingRun ? undefined : scoreRevision?.finalRows, scoreRevision?.sequence && (usBasket || scoreRevision.preview || scoreRevision.finalId)
       ? { sequence: scoreRevision.sequence, at: usBasket || scoreRevision.preview ? scoreRevision.capturedAt : null,
           policyKey: JSON.stringify([scoreRevision.investorProfile, scoreRevision.weights]) }
-      : undefined);
+      : undefined, undefined, editStrategySetups ? strategyAllocation : undefined);
+  const { setParameters } = displayCalculations;
+  const changeDisplayParameters = useCallback((next: DisplayParameters) => {
+    setParameters(next);
+    if (editStrategySetups) setManualDraftUnits({});
+  }, [setParameters, editStrategySetups]);
+  const strategyPlan = displayCalculations.strategies;
   const historyGroup = !savedSwingRun && isZerodhaPreview && (displayCalculations.loading || displayCalculations.error || displayCalculations.historyIncomplete)
     ? "Review scores" : null;
   const legacyDisplayOnlyRows = allocationUniverse.filter(row => {
@@ -3217,10 +3241,16 @@ function ScopedZerodhaBasketPreviewDialog({
   ];
   if (savedSwingRun) for (const order of orders) draftGroups.set(order.id, order.action);
   const editableListings = new Set(basketRows.map(row => stockIdentity(row.symbol, row.exchange)));
-  const screenerLabels = (row?: FinalRow, hasSwing = false) => row?.screeners ?? (hasSwing ? ["Swing Scan"] : []);
-  const screenerCell = (labels: string[]) => {
-    return <td className="whitespace-nowrap px-4 py-3">{labels.length
-      ? labels.map(label => <div key={label}>{label}</div>) : "—"}</td>;
+  const screenerCell = (labels: string[], listing: string) => {
+    const id = strategyPlan?.listingTags.get(listing);
+    const matched = id && labels.find(label => screenerStrategy(label) === id && label !== id);
+    const assigned = matched || strategySetups.find(setup => setup.id === id)?.label;
+    return <td className="whitespace-nowrap px-4 py-3" data-sort-value={assigned || undefined}>
+      {assigned && <div className="mb-0.5 inline-block rounded bg-violet-100 px-1.5 py-0.5 text-xs font-semibold text-violet-950"
+        title="Assigned strategy setup">{assigned}</div>}
+      {labels.filter(label => label !== assigned).map(label => <div key={label}>{label}</div>)}
+      {!assigned && !labels.length && "—"}
+    </td>;
   };
   const renderSavedScore = (row: FinalRow) => <SavedBasketScore row={row} onOpen={()=>setScoreListing(row.listing)}/>;
   const reviewRows = Array.from(scoreRevision?.finalRows?.values() ?? [])
@@ -3305,6 +3335,18 @@ function ScopedZerodhaBasketPreviewDialog({
   const allSelected = selectableIds.length ? selectableIds.every(id => selectedIds.has(id)) : !savedSwingRun && selectAllIntent;
   const selectedOrders = selectableRows.filter(order => selectedIds.has(order.id));
   const selectedEstimates = selectedOrders;
+  const kiteHoldings = editStrategySetups && currentWeights.portfolioValue != null
+    ? (detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null)?.holdings ?? [] : [];
+  const holdingIsins = new Map(kiteHoldings.map(row => [stockIdentity(row.tradingsymbol.trim(), row.exchange.trim()), row.isin]));
+  const setupForHolding = (key: string) => strategyPlan?.listingTags.get(key)
+    ?? strategyPlan?.issuerTags.get(holdingIsins.get(key) ?? "");
+  const currentStrategyExposure = editStrategySetups && currentWeights.portfolioValue != null
+    ? Array.from(currentWeights.values, ([key, amount]) => ({ setup: setupForHolding(key), amount }))
+    : null;
+  const selectedStrategyTrades = editStrategySetups ? selectedEstimates.flatMap(order => order.amount == null ? [] : [{
+    setup: setupForHolding(stockIdentity(order.symbol, order.exchange)),
+    amount: order.side === "SELL" ? -order.amount : order.amount,
+  }]) : [];
   const selectedSellScoreConflicts = isZerodhaPreview && !savedSwingRun ? selectedOrders.filter(order => {
     if (order.side !== "SELL") return false;
     const action = scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange))?.action;
@@ -3406,6 +3448,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const orderBlockers = savedSwingRun ? [orderSubmissionBlockedReason || swingBasketBlocker] : [
     ...(isZerodhaPreview && weightBoard?.version && !weightBoard.enabled.length ? ["Add a scorecard to this strategy before placing an order."] : []),
     ...(profilePending ? ["Finish updating Strategy Risk & Horizon before placing an order."] : []),
+    ...(editStrategySetups && strategyInputTotal !== 10000 ? ["Recommended strategy allocations must add up to 100%."] : []),
     ...(historyGroup ? ["The current basket requires complete score history before placing an order."] : []),
     ...(!selectedCount ? ["Select at least one stock."] : []),
     ...(placing ? ["Order submission is in progress."] : []),
@@ -3598,6 +3641,11 @@ function ScopedZerodhaBasketPreviewDialog({
                     onApply={async (weights,version,profile,edit)=>{
                       await refreshWeights(weights,version,profile,edit); setManualDraftUnits({}); setPriceReviews(new Set());
                     }}/>}
+                {editStrategySetups && <BasketStrategySetups draft={strategyDraft} onChange={changeStrategyAllocation}
+                  inputTotal={strategyInputTotal} plan={strategyPlan} current={currentStrategyExposure}
+                  recommendedTrades={displayCalculations.strategyTrades} selectedTrades={selectedStrategyTrades}
+                  totalAssets={portfolioAssets.totalAssets} maximumStocks={displayCalculations.parameters.maximumStocks}
+                  ready={displayCalculations.historyReady && !quoteRead.loading && displayCalculations.parameters.valid} />}
                 {error ? (
                   <div className={cn("mb-5 rounded-2xl border p-4 text-sm",
                     usBasket && (/^Viewing the last|waiting for eligible|without an eligible saved basket/.test(error))
@@ -3661,7 +3709,7 @@ function ScopedZerodhaBasketPreviewDialog({
                   {savedSwingRun ? <section className="min-w-0 rounded-2xl border border-violet-200 bg-violet-50 p-4">
                     <button type="button" onClick={() => setSwingParametersOpen(true)} aria-haspopup="dialog" className="text-xs font-bold uppercase tracking-wide text-violet-800 underline">Portfolio Parameters</button>
                     <dl className="mt-2 grid grid-cols-2 gap-2 text-sm">{swingLimitValues.slice(0, 2).map(([label, value]) => <Fragment key={label}><dt className="font-semibold">{label}</dt><dd>{value}</dd></Fragment>)}</dl>
-                  </section> : <PortfolioParametersTile inline={usBasket} valuationNote={tradingViewMarket === "india" ? "Portfolio exposure includes settled + T1 delivery units at each listing’s saved last price. Total Assets adds Available Margin once; net/day positions are not added." : undefined} onDisplayParametersChange={displayCalculations.setParameters} key={`${basketBrokerLabel}:${tradingViewMarket}:${detailsData.portfolioSnapshot?.captured_at ?? "unavailable"}`} currency={basketCurrency} {...portfolioAssets} capturedAt={detailsData.portfolioSnapshot?.captured_at ?? null} />}
+                  </section> : <PortfolioParametersTile inline={usBasket} valuationNote={tradingViewMarket === "india" ? "Portfolio exposure includes settled + T1 delivery units at each listing’s saved last price. Total Assets adds Available Margin once; net/day positions are not added." : undefined} onDisplayParametersChange={changeDisplayParameters} key={`${basketBrokerLabel}:${tradingViewMarket}:${detailsData.portfolioSnapshot?.captured_at ?? "unavailable"}`} currency={basketCurrency} {...portfolioAssets} capturedAt={detailsData.portfolioSnapshot?.captured_at ?? null} />}
                 </div>
                 {quoteRead.loading || quoteRead.refreshing ? <p role="status" className="mb-3 text-slate-600">{quoteRead.refreshing ? "Refreshing display prices…" : "Loading display prices…"}</p> : quoteRead.error || (isZerodhaPreview && quoteRead.upstoxEnabled && quoteInstruments.length > 0 && !quoteRead.upstoxQuotes?.length) ? <div role="alert" className="mb-3 text-amber-800">
                   {isZerodhaPreview ? (quoteRead.upstoxEnabled && !quoteRead.upstoxQuotes?.length ? "Upstox prices are unavailable for this basket. " : "A quote refresh failed. Available prices keep their original timestamps. ") : `${quoteRead.error} `}
@@ -3782,7 +3830,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   </div>
                                 </td>
                                 {!swingRow && historyCells(history)}
-                                {screenerCell(labels)}
+                                {screenerCell(labels, stockIdentity(order.symbol, order.exchange))}
                                 <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800" data-sort-value={(savedRow ? savedRow.final : getZerodhaBasketScore(order)) ?? undefined}>
                                   {savedRow ? renderSavedScore(savedRow) : <ScoreMatrixButton workflowScale detail={order.detail} savedScore={scoreRevision?.saved.get(stockIdentity(order.symbol, order.exchange))} originalDenominator={scoreRevision?.originals.get(stockIdentity(order.symbol, order.exchange))} formulaConfig={formulaConfig} onOpenDetail={setSelectedMatrixDetail} />}
                                 </td>
@@ -3897,7 +3945,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   </div>
                                 </div></td>
                                 {!swingRow && historyCells(history)}
-                                {screenerCell(labels)}
+                                {screenerCell(labels, row.listing)}
                                 <td className="whitespace-nowrap px-4 py-3" data-sort-value={row.final ?? undefined}>{renderSavedScore(row)}</td>
                                 {basketScorecardCells(shownScorecards, row)}
                                 {swingRow ? <td className="whitespace-nowrap px-4 py-3">{swingRow.evidenceStatus ?? "—"}</td> : <td>—</td>}
