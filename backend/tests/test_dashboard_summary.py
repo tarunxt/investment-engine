@@ -969,17 +969,18 @@ def test_kite_replay_reconciles_pending_delivery_fills_against_next_capture():
     days = [date(2026, 12, day) for day in (1, 2, 3, 4)]
     bought = Equity("BUY", "NSE", "INE123A01010")
     sold = Equity("SELL", "NSE", "INE123A01028")
-    opening = [(bought, Decimal(3)), (sold, Decimal(4))]
+    unsettled = [(bought, Decimal(3)), (sold, Decimal(1))]
     settled = [(bought, Decimal(5)), (sold, Decimal(1))]
     trades = [SimpleNamespace(symbol=stock.symbol, exchange="NSE", isin=stock.isin, trade_date=days[0],
                               side=side, quantity=Decimal(qty))
               for stock, side, qty in [(bought, "BUY", 2), (sold, "SELL", 3)]]
-    anchors = {days[0]: opening, days[3]: settled}
-    positions, _ = replay_positions("india", days, anchors, trades, unsettled={days[0]})
+    anchors = {days[0]: unsettled, days[3]: settled}
+    sales = {days[0]: [(sold, Decimal(3))]}
+    positions, _ = replay_positions("india", days, anchors, trades, unsettled=sales)
     assert set(positions) == set(days)
     assert positions[days[0]] == {bought.isin: 5, sold.isin: 1}
-    unsupported, _ = replay_positions("india", days, {days[0]: opening}, trades, unsettled={days[0]})
-    assert unsupported[days[0]] == {bought.isin: 3, sold.isin: 4}
+    unsupported, _ = replay_positions("india", days, {days[0]: unsettled}, trades, unsettled=sales)
+    assert unsupported[days[0]] == {bought.isin: 3, sold.isin: 1}
 
 
 def test_india_backfill_values_both_sides_of_a_missing_close_from_one_exchange():

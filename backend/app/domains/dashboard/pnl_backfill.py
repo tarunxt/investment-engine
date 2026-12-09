@@ -57,7 +57,7 @@ async def load_inputs(db, owner, market, start, end, now):
     snapshots = (await db.scalars(select(model).where(
         model.user_id == owner, model.captured_at.between(earliest, now),
     ).order_by(model.captured_at.desc(), model.id.desc()))).all()
-    anchors, unsettled = {}, set()
+    anchors, unsettled = {}, {}
     for snapshot in snapshots:
         captured = utc(snapshot.captured_at)
         session = snapshot.market_session_date
@@ -68,7 +68,7 @@ async def load_inputs(db, owner, market, start, end, now):
         if (positions := snapshot_positions(market, snapshot)) is not None:
             anchors[session] = positions
             if market == "india" and captured.astimezone(INDIA).date() == session:
-                unsettled.add(session)
+                unsettled[session] = snapshot_positions(market, snapshot, sold=True) or []
     if not anchors:
         raise ValueError("A complete saved closing broker snapshot is required")
 

@@ -19,7 +19,7 @@ class Equity:
         return f"{self.venue}:{self.symbol}"
 
 
-def snapshot_positions(market, snapshot):
+def snapshot_positions(market, snapshot, *, sold=False):
     holdings = snapshot.holdings or []
     if len(holdings) != snapshot.holdings_count or not all(isinstance(row, dict) for row in holdings):
         return None
@@ -33,7 +33,10 @@ def snapshot_positions(market, snapshot):
         prefix, separator, ticker = raw.partition(":")
         symbol = ticker if separator else prefix
         exchange = str(row.get("exchange") or (prefix if separator else "") or ("" if india else "US")).upper()
-        quantity = kite_holding_values(row)["quantity"] if india else row.get("quantity")
+        if sold:
+            quantity = row.get("used_quantity") or 0
+        else:
+            quantity = kite_holding_values(row)["quantity"] if india else row.get("quantity")
         if (not symbol or not exchange or type(quantity) not in (int, float) or
                 not isfinite(quantity) or quantity < 0):
             return None
@@ -60,15 +63,22 @@ def move_positions(positions, events, direction):
 
 def reconcile_kite_anchors(days, known, changes, unsettled):
     """Keep same-day delivery fills only when another holdings capture corroborates them."""
+    def choices(day):
+        yield 0, known[day]
+        if day in unsettled:
+            # Kite already deducted sales from holdings. Same-day net buys can
+            # remain in Positions until settlement, including a subsequent buy
+            # after a sale that reduced the settled balance.
+            sold = unsettled[day]
+            pending = {key: qty + sold.get(key, 0) for key, qty in changes[day].items()
+                       if qty + sold.get(key, 0) > 0}
+            if pending:
+                yield -1, move_positions(known[day], pending, 1)
+
     steps = sorted(known)
     # Each path ends at one interpretation of the last anchor. Prefer the path
     # that verifies the most sessions, then the one with fewer adjustments.
-    paths = [(0, 0, [known[steps[0]]])]
-    first = steps[0]
-    if first in unsettled and changes[first]:
-        adjusted = move_positions(known[first], changes[first], 1)
-        if adjusted != known[first] and all(qty >= 0 for qty in adjusted.values()):
-            paths.append((0, -1, [adjusted]))
+    paths = [(0, adjustment, [holdings]) for adjustment, holdings in choices(steps[0])]
 
     for left, right in zip(steps, steps[1:]):
         interval = [day for day in days if left < day <= right]
@@ -82,20 +92,15 @@ def reconcile_kite_anchors(days, known, changes, unsettled):
                     break
             predictions.append((score, edits, path, expected))
 
-        choices = [(0, known[right])]
-        if right in unsettled and changes[right]:
-            adjusted = move_positions(known[right], changes[right], 1)
-            if adjusted != known[right] and all(qty >= 0 for qty in adjusted.values()):
-                choices.append((-1, adjusted))
         paths = [max(
             ((score + (len(interval) if expected == choice else 0), edits + adjustment, [*path, choice])
              for score, edits, path, expected in predictions), key=lambda candidate: candidate[:2],
-        ) for adjustment, choice in choices]
+        ) for adjustment, choice in choices(right)]
 
     return dict(zip(steps, max(paths, key=lambda candidate: candidate[:2])[2]))
 
 
-def replay_positions(market, days, anchors, trades, *, unsettled=()):
+def replay_positions(market, days, anchors, trades, *, unsettled=None):
     """Validate replay between independent broker holdings, preserving verified intervals."""
     if not anchors or not days:
         return {}, {}
@@ -129,7 +134,8 @@ def replay_positions(market, days, anchors, trades, *, unsettled=()):
         )
 
     if market == "india" and unsettled:
-        known = reconcile_kite_anchors(days, known, changes, unsettled)
+        sold = {day: {key(equity): qty for equity, qty in rows} for day, rows in unsettled.items()}
+        known = reconcile_kite_anchors(days, known, changes, sold)
     latest = max(known)
     confirmed = dict(known)
     inferred = {}
