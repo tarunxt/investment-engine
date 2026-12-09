@@ -47,6 +47,34 @@ export type MarketState = {
   failed?: boolean;
 };
 
+export const pnlPeriods = {
+  "7d": "Last 7 days",
+  "30d": "Last 30 days",
+  "3mo": "Last 3 months",
+  "6mo": "Last 6 months",
+  "1y": "Last year",
+} as const;
+
+export type PnlPeriod = keyof typeof pnlPeriods;
+export const isPnlPeriod = (value: string): value is PnlPeriod => Object.hasOwn(pnlPeriods, value);
+
+export type PnlHistory = {
+  start: string;
+  end: string;
+  total: number | null;
+  broker_sessions: number;
+  estimated_sessions: number;
+  days: { day: string; pnl: number | null; cumulative: number | null; source: "broker" | "estimate" | null }[];
+  options: { key: string; name: string; symbol: string }[];
+  benchmarks: {
+    key: string;
+    status: "ready" | "pending" | "unavailable";
+    points: Partial<Record<string, number>>;
+  }[];
+};
+
+export type PnlState = { data?: PnlHistory; failed?: boolean };
+
 export const markets = {
   india: {
     name: "India",

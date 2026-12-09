@@ -6,7 +6,9 @@ import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink
 import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
 import { BenchmarkComparison } from "./BenchmarkComparison";
-import { formatCapture, markets, percentChange, type Market, type MarketState, type Performance } from "./model";
+import { CumulativePnl } from "./CumulativePnl";
+import { usePnlHistory } from "./usePnlHistory";
+import { formatCapture, isPnlPeriod, markets, percentChange, type Market, type MarketState, type Performance } from "./model";
 
 const directions = {
   gainers: {
@@ -149,6 +151,16 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
   indmoneyRevision: number | null;
 }) {
   const [savedUsPrices, setSavedUsPrices] = useState(0);
+  const [selection, setSelection] = useState({ india: "", us: "" });
+  const [indices, setIndices] = useState<Partial<Record<Market, string[]>>>({});
+  const periods = {
+    india: isPnlPeriod(selection.india) ? selection.india : "3mo" as const,
+    us: isPnlPeriod(selection.us) ? selection.us : "3mo" as const,
+  };
+  const history = {
+    india: usePnlHistory("india", india, periods.india, indices.india, kiteSnapshotAt, refresh),
+    us: usePnlHistory("us", us, periods.us, indices.us, indmoneyRevision, refresh),
+  };
   const state = {
     india: useMarketPerformance("india", india, refresh, kiteSnapshotAt),
     us: useMarketPerformance("us", us, refresh, indmoneyRevision, savedUsPrices),
@@ -168,10 +180,12 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
       </div>
       <div>
         <h2 className="text-lg font-semibold tracking-tight">Portfolio vs benchmarks</h2>
-        <p className="mb-3 text-sm text-slate-600">Daily percentage changes from the previous close. Choose a date to see an earlier session.</p>
+        <p className="mb-3 text-sm text-slate-600">Choose a trading day or a period. Periods also set the range on the chart below.</p>
         <div className={`grid gap-3 ${enabled.length === 2 ? "md:grid-cols-2" : ""}`}>
           {enabled.map(market => (
             <BenchmarkComparison key={market} market={market} state={state[market]} visible={visible}
+              selected={selection[market]} onSelect={value => setSelection(previous => ({ ...previous, [market]: value }))}
+              history={history[market]}
               onPricesSaved={market === "us" ? () => setSavedUsPrices(revision => revision + 1) : undefined} />
           ))}
         </div>
@@ -180,6 +194,10 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
           {us && "US estimates use saved INDmoney quantities and regular-session prices. "}
           Index returns use Yahoo Finance closing prices or the latest completed 15-minute bar near an intraday snapshot.
         </p>
+      </div>
+      <div className={`grid gap-3 ${enabled.length === 2 ? "xl:grid-cols-2" : ""}`}>
+        {enabled.map(market => <CumulativePnl key={market} market={market} state={history[market]} period={periods[market]}
+          indices={indices[market]} onIndices={value => setIndices(previous => ({ ...previous, [market]: value }))} visible={visible} />)}
       </div>
     </section>
   );

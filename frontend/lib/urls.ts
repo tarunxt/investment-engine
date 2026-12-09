@@ -381,6 +381,11 @@ export const URLs = {
       `${resolveApiBaseUrl()}/dashboard/distributions/${market}${savedOnly ? "?saved_only=true" : ""}`,
     performance: (market: "india" | "us", savedOnly = false) =>
       `${resolveApiBaseUrl()}/dashboard/performance/${market}${savedOnly ? "?saved_only=true" : ""}`,
+    pnlHistory: (market: "india" | "us", period: string, indices?: string[]) => {
+      const query = new URLSearchParams({ period });
+      if (indices) query.set("indices", indices.join(","));
+      return `${resolveApiBaseUrl()}/dashboard/pnl-history/${market}?${query}`;
+    },
     portfolioRevisions: () => `${resolveApiBaseUrl()}/dashboard/portfolio-revisions`,
     usPortfolioPrices: () => `${resolveApiBaseUrl()}/dashboard/performance/us/prices`,
     fx: () => `${resolveApiBaseUrl()}/dashboard/fx`,

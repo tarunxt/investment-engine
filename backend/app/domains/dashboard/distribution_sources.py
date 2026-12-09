@@ -21,6 +21,7 @@ from .distribution_prices import public_chart, setup
 from .distribution_reference import ERRORS, amfi, fmp_valuation, india_issuer, us_classification, us_directory, us_ticker
 from .distribution_us import SecPeers
 from .distributions import MODELS, cache_key, holdings
+from .pnl_estimates import save_closing_estimates
 
 log = logging.getLogger(__name__)
 
@@ -142,10 +143,10 @@ async def us_reference(client, cache, rows, facts, today, directory):
         await collect_rows("US peer valuations", rows, classify, facts, timeout=108)
 
 
-async def us_price_history(client, cache, owner, rows, now, directory, facts):
+async def us_price_history(client, cache, owner, rows, now, directory, facts, snapshot):
     alpaca = asyncio.create_task(source("Alpaca bars", us_technicals(client, owner, rows, now), {}, 35))
     gate = asyncio.Semaphore(5)
-    marks = {}
+    marks, closes = {}, {}
 
     async def get(row):
         listing = row["listing"]
@@ -154,14 +155,22 @@ async def us_price_history(client, cache, owner, rows, now, directory, facts):
             if len(matches) != 1:
                 return {}
             listing = matches[0]["venue"] + ":" + row["symbol"]
+        history = []
         async with gate:
-            prices, mark = await public_chart(client, listing, now, include_us_price=True)
+            prices, mark = await public_chart(client, listing, now, include_us_price=True, closing_history=history)
+        if history:
+            closes[row["listing"]] = history[0]
         if mark:
             marks[row["listing"]] = mark
         return setup(prices, "Yahoo Finance · split-adjusted daily closes")
 
     try:
         await collect_rows("US price history", rows, get, facts, timeout=40)
+        try:
+            async with AsyncSessionLocal.begin() as db:
+                await save_closing_estimates(db, owner, snapshot, closes, now)
+        except Exception:
+            log.exception("Dashboard could not save US closing estimates")
         if marks:
             try:
                 await save_us_prices(cache, owner, rows, marks)
@@ -176,7 +185,7 @@ async def us_price_history(client, cache, owner, rows, now, directory, facts):
             await asyncio.gather(alpaca, return_exceptions=True)
 
 
-async def gather(owner, username, market, rows, cache, client):
+async def gather(owner, username, market, rows, cache, client, snapshot):
     now = datetime.now(timezone.utc)
     zone = INDIA if market == "india" else NEW_YORK
     today = now.astimezone(zone).date()
@@ -192,7 +201,7 @@ async def gather(owner, username, market, rows, cache, client):
         directory = await source("Nasdaq listings", us_directory(client, cache, today), {}, 22)
         await asyncio.gather(
             us_reference(client, cache, rows, facts, today, directory),
-            us_price_history(client, cache, owner, rows, now, directory, facts),
+            us_price_history(client, cache, owner, rows, now, directory, facts, snapshot),
         )
     return facts
 
@@ -218,7 +227,7 @@ async def collect(owner, market, snapshot_id, captured_at):
             await cache.expire(key + ":queued", 200)
             last_known = await remembered(cache, owner, market, rows, today)
             try:
-                fresh = await gather(owner, username, market, rows, cache, client)
+                fresh = await gather(owner, username, market, rows, cache, client, snap)
                 facts = {
                     listing: merge_recent(last_known.get(listing, {}), values, today)
                     for listing, values in fresh.items()

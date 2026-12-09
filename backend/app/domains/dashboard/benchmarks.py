@@ -31,9 +31,9 @@ INDEX_ERRORS = (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, OS
 
 @dataclass(frozen=True)
 class Index:
-    key: Benchmark
+    key: str
     symbol: str
-    exchange: str
+    exchange: str | tuple[str, ...]
     currency: str
     zone: ZoneInfo
 
@@ -72,7 +72,9 @@ def observations(result: dict, index: Index):
     identity = tuple(meta.get(key) for key in (
         "symbol", "exchangeName", "currency", "instrumentType", "exchangeTimezoneName",
     ))
-    if identity != (index.symbol, index.exchange, index.currency, "INDEX", index.zone.key):
+    symbol, exchange, currency, kind, zone = identity
+    venues = (index.exchange,) if isinstance(index.exchange, str) else index.exchange
+    if (symbol, currency, kind, zone) != (index.symbol, index.currency, "INDEX", index.zone.key) or exchange not in venues:
         return []
     timestamps = result["timestamp"]
     values = result["indicators"]["quote"][0]["close"]
@@ -99,10 +101,12 @@ async def chart(client, host, index, **params):
 
 
 async def daily_prices(client, index, closes):
+    if not closes:
+        return {}
     best = {}
     for host in ("query1", "query2"):
         try:
-            daily = await chart(client, host, index, interval="1d", range="3mo")
+            daily = await chart(client, host, index, interval="1d", range="2y")
             points = {stamp.date(): value for stamp, value in daily if stamp.date() in closes}
             if points and max(points) == max(closes):
                 return points
@@ -138,13 +142,19 @@ async def intraday_prices(client, index):
     return []
 
 
-async def fetch_index(client, index, closes, now):
+async def fetch_index(cache, client, market, index, closes, now, holidays):
+    from .pnl_benchmarks import closing_prices, history_closes
+
     completed = {day: end for day, end in closes.items() if end + timedelta(minutes=10) <= now}
-    prices, bars = await asyncio.gather(daily_prices(client, index, completed), intraday_prices(client, index))
+    venue = "BSE" if index.key == "sensex" else "NSE"
+    historical = history_closes(market, now, holidays, venue=venue, delayed=True)
+    prices, bars = await asyncio.gather(
+        closing_prices(cache, client, market, index, historical), intraday_prices(client, index),
+    )
     days = sorted(completed)[-(SESSION_LIMIT + 1):]
     returns = index_returns(prices, days)
     intraday = intraday_returns(bars, closes, prices, now)
-    current = bool(returns and max(returns) == days[-1])
+    current = bool(returns and days and max(returns) == days[-1])
     return returns, intraday, current
 
 
@@ -222,7 +232,8 @@ async def refresh_index_history(market: Market):
         ]
         sessions = dict(sorted(schedules[0].items())[-SESSION_LIMIT:])
         index_jobs = asyncio.gather(*(
-            fetch_index(client, index, schedule, now) for index, schedule in zip(specs, schedules, strict=True)
+            fetch_index(cache, client, market, index, schedule, now, holidays)
+            for index, schedule in zip(specs, schedules, strict=True)
         ))
         if market == "india":
             results, _ = await asyncio.gather(index_jobs, refresh_india_company_names(cache, client))

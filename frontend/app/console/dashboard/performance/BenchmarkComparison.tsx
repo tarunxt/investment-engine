@@ -1,18 +1,20 @@
-import { useState } from "react";
-import { benchmarks, formatCapture, formatDayPnl, formatSession, markets, percentChange, type Market, type MarketState } from "./model";
+import { benchmarks, formatCapture, formatDayPnl, formatSession, isPnlPeriod, markets, percentChange, pnlPeriods, type Market, type MarketState, type PnlState } from "./model";
 import { UsPricePaste } from "./UsPricePaste";
 
-export function BenchmarkComparison({ market, state, visible, onPricesSaved }: {
+export function BenchmarkComparison({ market, state, visible, onPricesSaved, selected, onSelect, history }: {
   market: Market;
   state?: MarketState;
   visible: boolean;
   onPricesSaved?: () => void;
+  selected: string;
+  onSelect: (dayOrPeriod: string) => void;
+  history: PnlState;
 }) {
-  const [selected, setSelected] = useState("");
   const config = markets[market];
   const data = state?.data;
   const sessions = data?.sessions ?? [];
   const automatic = sessions[0];
+  const isPeriod = isPnlPeriod(selected);
   const session = sessions.find(row => row.day === selected) ?? automatic;
   const estimate = session?.us_estimate;
   const marketValue = estimate?.market_value;
@@ -35,23 +37,44 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved }: {
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold text-slate-900" id={chartId}>{config.name} performance</h3>
-          <p className="text-xs text-slate-600">{config.currency} · Daily change</p>
+          <p className="text-xs text-slate-600">{config.currency} · {isPeriod ? "Period P&L" : "Daily change"}</p>
         </div>
-        {automatic && (
-          <label className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+        <label className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
             <span className="sr-only">{config.name} trading session</span>
             <select
               className="max-w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm font-medium text-slate-900 focus-visible:outline-2 focus-visible:outline-blue-600"
-              value={selected === session?.day ? selected : ""}
-              onChange={event => setSelected(event.target.value)}
+              value={isPeriod || selected === session?.day ? selected : ""}
+              onChange={event => onSelect(event.target.value)}
             >
-              <option value="">{formatSession(automatic.day)} · Auto</option>
-              {sessions.map(row => <option value={row.day} key={row.day}>{formatSession(row.day)}</option>)}
+              <option value="">{automatic ? `${formatSession(automatic.day)} · Auto` : "Latest trading session"}</option>
+              <optgroup label="Periods">
+                {Object.entries(pnlPeriods).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </optgroup>
+              {!!sessions.length && <optgroup label="Trading days">
+                {sessions.map(row => <option value={row.day} key={row.day}>{formatSession(row.day)}</option>)}
+              </optgroup>}
             </select>
           </label>
-        )}
       </div>
-      {data ? (
+      {isPeriod ? (
+        history.data ? <div className="space-y-2 text-sm" aria-live="polite">
+          <p className="flex justify-between gap-2 font-semibold">
+            <span>{config.name} portfolio P&amp;L</span>
+            <span className="tabular-nums">{visible ? history.data.total == null ? "—" : formatDayPnl(market, history.data.total) : "Hidden"}</span>
+          </p>
+          <p className="text-xs text-slate-600">{formatSession(history.data.start)} – {formatSession(history.data.end)}
+            {visible && ` · ${history.data.broker_sessions + history.data.estimated_sessions} of ${history.data.days.length} sessions`}
+            {visible && history.data.estimated_sessions > 0 && ` · ${history.data.estimated_sessions} estimated`}
+          </p>
+          {history.data.benchmarks.map(row => {
+            const option = history.data?.options.find(item => item.key === row.key);
+            const value = history.data ? row.points[history.data.end] : null;
+            return <p key={row.key} className="flex justify-between gap-2 text-slate-700">
+              <span>{option?.name}</span><span className="tabular-nums">{value != null ? percentChange(value) : row.status === "pending" ? "Loading…" : "—"}</span>
+            </p>;
+          })}
+        </div> : <p role="status" className="text-sm text-slate-600">{history.failed ? "Period data unavailable." : "Loading period P&L…"}</p>
+      ) : data ? (
         <>
           <div role="group" aria-label={config.name + " daily percentage change chart"} className="space-y-2.5">
             {rows.map(row => {
