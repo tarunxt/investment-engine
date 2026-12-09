@@ -3299,6 +3299,11 @@ function ScopedZerodhaBasketPreviewDialog({
   const allSelected = selectableIds.length ? selectableIds.every(id => selectedIds.has(id)) : !savedSwingRun && selectAllIntent;
   const selectedOrders = selectableRows.filter(order => selectedIds.has(order.id));
   const selectedEstimates = selectedOrders;
+  const selectedSellScoreConflicts = isZerodhaPreview && !savedSwingRun ? selectedOrders.filter(order => {
+    if (order.side !== "SELL") return false;
+    const action = scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange))?.action;
+    return action === "Hold" || action === "Add more";
+  }).length : 0;
   const selectedFees = isZerodhaPreview && !savedSwingRun ? selectedEstimates.reduce<number | null>((sum, item) => {
     if (sum == null || item.amount == null || !Number.isFinite(item.amount)) return null;
     const trade = Math.round(item.amount * 100) * (item.side === "SELL" ? -1 : 1);
@@ -3659,6 +3664,9 @@ function ScopedZerodhaBasketPreviewDialog({
                 </p>}
               </div>
               <h3 className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
+              {selectedSellScoreConflicts > 0 && <p role="status" className="sticky left-5 mb-3 max-w-3xl rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                {selectedSellScoreConflicts === 1 ? "One selected sell has" : `${selectedSellScoreConflicts} selected sells have`} a scorecard action of Hold or Add more. The proposed trades use allocation targets based on the {displayCalculations.parameters.days}-day mean of workflow final scores.
+              </p>}
               {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">

@@ -17,7 +17,7 @@ import { scorecardPanel, Status } from "./ScorecardPresentation";
 import { BottomScoreResults } from "./bottomFishing/BottomScoreResults";
 import { ScorecardStageLaunch } from "./ScorecardStageLaunch";
 
-export function ScorecardMethodDetail({ method, definition, market, account, client, path, section, attempt, inputs, weights }: {
+export function ScorecardMethodDetail({ method, definition, market, account, client, path, section, attempt, sequence, inputs, weights }: {
   method: Method;
   definition?: Definition;
   market: BoardMarket;
@@ -26,12 +26,15 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
   path: string;
   section?: string;
   attempt?: number;
+  sequence?: number;
   inputs?: ReactNode;
   weights?: ReactNode;
 }) {
   const tab = readScorecardTab(section, "inputs");
   const history = useScorecardHistory(client, market, method.id);
-  const run = attempt ? history.runs?.find(row => row.id === attempt) : history.runs?.[0];
+  const runs = sequence ? history.runs?.filter(row => row.sequence === sequence) : history.runs;
+  const run = attempt ? runs?.find(row => row.id === attempt) : runs?.[0];
+  const workflow = sequence ?? run?.sequence;
   const runId = run?.id;
   const [calculation, setCalculation] = useState<CsvCalculationSelection>();
   const [result, setResult] = useState<CardResult>();
@@ -66,19 +69,21 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
   const back = market === "india" ? "/console/zerodha" : "/console/indmoney-us";
   const attemptsHref = (id: number) => method.id === "bottom"
     ? back + "/bottom-fishing/attempts/" + id
-    : scorecardDetailHref(path, "output", id);
+    : scorecardDetailHref(path, "output", id, sequence);
   const empty = history.error ? <p role="alert">{history.error} <button className="underline" onClick={history.reload}>Retry</button></p>
     : !history.runs ? <p role="status">Loading scorecard history…</p>
     : attempt && !run ? <p>That attempt is unavailable for this scorecard.</p>
-    : !run ? <p>No saved attempts yet.</p>
+    : !run ? <p>{sequence ? `No saved attempt for workflow #${sequence} yet.` : "No saved attempts yet."}{" "}
+      {sequence && <button type="button" className="underline" onClick={history.reload}>Refresh attempts</button>}</p>
     : error ? <p role="alert">{error}</p> : <p role="status">Loading attempt #{run.id}…</p>;
 
   return <>
-    <ScorecardDetailTabs current={tab} ruleBased={rules} href={next => scorecardDetailHref(path, next, attempt)}/>
-    {tab === "duration" && (isCard(method.id) ? <div id="run-stage" className="scroll-mt-24">
+    <ScorecardDetailTabs current={tab} ruleBased={rules} href={next => scorecardDetailHref(path, next, attempt, sequence)}/>
+    {workflow != null && <p className="text-sm text-slate-600">Workflow #{workflow}</p>}
+    {tab === "duration" && (!sequence || run) && (isCard(method.id) ? <div id="run-stage" className="scroll-mt-24">
       <Link className="text-indigo-700 underline" href={scorecardHref(market === "india" ? "zerodha" : "indmoneyUs", method.id, run?.sequence, "duration") + "#run-stage"}>Run This Stage</Link>
     </div> : <ScorecardStageLaunch client={client} market={market} card={method.id} revisionId={run?.revision_id} href={attemptsHref}/>)}
-    {tab === "history" ? <ScorecardAttemptHistory history={history} href={attemptsHref}/>
+    {tab === "history" ? <ScorecardAttemptHistory history={{ ...history, runs }} href={attemptsHref}/>
       : <section id={tab} className={scorecardPanel + " space-y-4"}>
         {tab === "inputs" && <>
           <h2 className="text-lg font-semibold">Inputs</h2>
@@ -107,7 +112,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
           <h2 className="text-lg font-semibold">{rules || tab === "scoring" ? "Scoring & Weights" : "Prompt template"}</h2>
           <pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-6">{method.prompt}</pre>
           {saved?.weights && <p className="text-sm">Saved weights · {Object.entries(saved.weights).map(([name,value]) => name + " " + value).join(" · ")}</p>}
-          {rules && !attempt && weights}
+          {rules && !attempt && !sequence && weights}
         </>}
         {tab === "output" && <>
           <h2 className="text-lg font-semibold">Results</h2>

@@ -156,6 +156,6 @@ def test_reversal_entry_gate_applies_with_any_bottom_fishing_source(monkeypatch,
         {"listing": "NSE:ONE", "units": 0, "settled": 0, "screener_runs": list(sources)},
     ]}
     outputs = {"bottom": {"rows": [{"listing": "NSE:ONE", "entry_state": "ineligible"}]}}
-    row = final.calculate_final(inputs, outputs, {"weights": {}})[0]
+    row = final.calculate_final(inputs, outputs, {"weights": dict(final.DEFAULT_WEIGHTS)})[0]
     assert row["action"] is None and row["trade_eligible"] is False
     assert "qualified support setup" in row["sizing_reason"]

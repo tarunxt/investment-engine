@@ -11,10 +11,10 @@ import { formatRebalanceMoney } from "@/lib/rebalancePresentation";
 const format = (value: number | null | undefined) => value == null ? "Unavailable" : value.toLocaleString("en-IN",{maximumFractionDigits:5});
 export type WeightReceipt = {message:string; finalId?:number;version?:number};
 
-export function WeightDialog({board, addition, row, weights, onCancel, onSave: saveWeights, basketState, retryBasket}: {
+export function WeightDialog({board, addition, row, weights, onCancel, onSave: saveWeights, basketState, retryBasket, presetNote}: {
   board?:Board|null; addition?:Intro; row?:FinalRow; weights?:Record<string,number>; onCancel:()=>void;
   onSave?:(weights:Record<string,number>,version:number)=>Promise<WeightReceipt>;
-  basketState?:{finalId?:number; ready:boolean; error?:string}; retryBasket?:()=>void;
+  basketState?:{finalId?:number; ready:boolean; error?:string}; retryBasket?:()=>void; presetNote?:string;
 }) {
   const equalScores = row?.aggregation === scorecardMean;
   const onSave = equalScores ? undefined : saveWeights;
@@ -63,17 +63,17 @@ export function WeightDialog({board, addition, row, weights, onCancel, onSave: s
     } catch(err) {setError(err instanceof Error ? err.message : String(err));}
     finally {submitting.current=false; setBusy(false);}
   }
-  return <CredxPopup title={row ? "Current Workflow final score" : "Assign Weightages"} eyebrow={row ? row.listing+" / Workflow" : "OG Strategy / Scorecards"}
-    onClose={close} footerNote={board && onSave ? "Weights apply to every listing in this strategy." : "Saved workflow calculation"}
+  return <CredxPopup title={row ? "Current Workflow final score" : presetNote ? "Edit preset weights" : "Assign Weightages"} eyebrow={row ? row.listing+" / Workflow" : "OG Strategy / Scorecards"}
+    onClose={close} footerNote={presetNote ?? (board && onSave ? "Weights apply to every listing in this strategy." : "Saved workflow calculation")}
     footer={<button type="button" className={styles.button} disabled={busy} onClick={close}>{dirty ? "Cancel" : "Done"}</button>}
     footerExtra={onSave && board && <>
       <div className="flex flex-wrap items-center justify-between gap-2"><strong>Total {(points/100).toFixed(2)} / 100%</strong>
         {canRefresh && !receipt && <button type="button" className={styles.button} disabled={refreshing || (!!addition && !!validation)} onClick={apply}>
-          <RefreshCw size={16} aria-hidden="true"/>{addition?"Add to Stage 3":"Refresh scores and basket"}</button>}
+          <RefreshCw size={16} aria-hidden="true"/>{addition?"Add to Stage 3":presetNote?"Save preset weights":"Refresh scores and basket"}</button>}
       </div>
       {validation && !issue && <p className={styles.subtitle}>{validation}</p>}
       {refreshing && <p role="status" className={styles.notice}><RefreshCw size={16} aria-hidden="true" className="mr-2 inline animate-spin"/>
-        {busy?"Recalculating workflow scores…":"Updating the place-order basket…"}</p>}
+        {busy ? (presetNote ? "Saving preset weights…" : "Recalculating workflow scores…") : "Updating the place-order basket…"}</p>}
       {issue && <p role="alert" className={styles.warning}><AlertCircle size={16} className="mr-2 inline" aria-hidden="true"/>{issue}
         {receipt && retryBasket && <> <button type="button" className="underline" onClick={retryBasket}>Retry basket refresh</button></>}</p>}
       {complete && <p role="status" className={styles.notice}><CheckCircle2 className="mr-2 inline text-emerald-700" size={18}/>{receipt?.message}</p>}

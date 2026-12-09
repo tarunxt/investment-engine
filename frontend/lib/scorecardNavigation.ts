@@ -75,8 +75,9 @@ export function readScorecardTab(value: string | string[] | null | undefined, fa
   return typeof value === "string" && Object.hasOwn(scorecardTabs, value) ? value as ScorecardTab : fallback;
 }
 
-export function scorecardDetailHref(path: string, tab: ScorecardTab, attempt?: number) {
+export function scorecardDetailHref(path: string, tab: ScorecardTab, attempt?: number, sequence?: number) {
   const query = new URLSearchParams({ tab });
   if (attempt) query.set("attempt", String(attempt));
+  if (sequence) query.set("sequence", String(sequence));
   return path + "?" + query;
 }
