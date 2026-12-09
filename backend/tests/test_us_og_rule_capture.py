@@ -4,17 +4,21 @@ from statistics import mean
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
-from fastapi import Response
+from fastapi import FastAPI, Response
 
+from app.core.recovery import RecoveryMiddleware
+from app.domains.auth.dependencies import get_current_user
 from app.domains.bottom_fishing import store
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
-from app.domains.scorecards import board, csv_scorecard_runs, router, screener_parameters_routes, screener_queries
+from app.domains.scorecards import board, router, screener_parameters_routes, screener_queries
 from app.domains.scorecards import screener_runs, storage, us_market, us_rule_screeners, workflow_screeners
 from app.domains.scorecards.csv_scorecard_themes import US_OG_CARDS
 from app.domains.scorecards.final import SCORECARD_MEAN
 from app.domains.scorecards.us_rule_metrics import price_metrics
+from app.infrastructure.database.session import get_async_db
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
 
@@ -92,14 +96,28 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
         assert table["upload"]["records"] == 1 and table["revision_id"] != merged["id"]
         assert table["blank_values"] == 33 - len(prices)
         attempt_ids, scores = {}, []
-        for card in US_OG_CARDS:
-            launched = await csv_scorecard_runs.start(db, owner, table["revision_id"],
-                SimpleNamespace(sequence=42, board_version=0), market, card)
-            assert launched["run_id"] is None
-            attempt = await storage.lookup(db, owner.id, market, "attempt", launched["id"])
-            assert len(attempt.result_json["rows"]) == 1 and attempt.row.status == "completed"
-            attempt_ids[card] = attempt.id
-            scores.append(attempt.result_json["rows"][0]["score"])
+        monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+        app = FastAPI()
+        app.add_middleware(RecoveryMiddleware)
+        app.include_router(router.router)
+        app.dependency_overrides[get_current_user] = lambda: owner
+
+        async def session():
+            yield db
+
+        app.dependency_overrides[get_async_db] = session
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for card in US_OG_CARDS:
+                response = await client.post(
+                    f"/runs/scorecards/{market}/revisions/{table['revision_id']}/custom/{card}/start",
+                    json={"sequence": 42, "board_version": 0})
+                assert response.status_code == 200, response.text
+                launched = response.json()
+                assert launched["run_id"] is None
+                attempt = await storage.lookup(db, owner.id, market, "attempt", launched["id"])
+                assert len(attempt.result_json["rows"]) == 1 and attempt.row.status == "completed"
+                attempt_ids[card] = attempt.id
+                scores.append(attempt.result_json["rows"][0]["score"])
         settings = await board.read_board(db, owner.id, market)
         result = await router.finalize(market, table["revision_id"], router.Finalize(sequence=42, attempts=attempt_ids,
             weights={**dict.fromkeys(board.CARDS, 0), **settings["weights"]}, redistribute_unavailable=True), db, owner)

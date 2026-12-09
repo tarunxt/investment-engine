@@ -262,7 +262,7 @@ def recovery_http_allowed(method, path):
         # Recalculate a preview from the owner's saved scorecards without persisting it.
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/finals/[1-9][0-9]*/profile-preview", path):
             return True
-        if re.fullmatch(r"/runs/scorecards/india/screeners/query/(?:csv|trend-pullback|tight-base|base-reclaim)", path):
+        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/screeners/query/(?:csv|trend-pullback|tight-base|base-reclaim)", path):
             # Save the authenticated owner's query for a later analysis run.
             return True
         if re.fullmatch(r"/runs/scorecards/india/screeners/(?:workflow/[1-9][0-9]*|bfs/(?:custom-[a-f0-9]{32}|bottom-upstox)/run)", path):
@@ -275,18 +275,11 @@ def recovery_http_allowed(method, path):
                     "/runs/scorecards/indmoney_us/screeners/bottom-bulk/run"}:
             # Save or request an account-owned, analysis-only close.
             return True
-        if path in {
-            "/runs/scorecards/india/board", "/runs/scorecards/india/board/refresh",
-            "/runs/scorecards/india/board/profiles",
-        } or re.fullmatch(
-            r"/runs/scorecards/india/(?:(?:csv|trend-pullback|tight-base|base-reclaim)-scorecard/weights"
-            r"|revisions/[1-9][0-9]*/custom/(?:bottom|(?:csv|trend-pullback|tight-base|base-reclaim)-scorecard)/start)", path
-        ):
-            return True
         # These authenticated routes save scorecard settings and analysis results only.
-        if path in {"/runs/scorecards/indmoney_us/board", "/runs/scorecards/indmoney_us/board/refresh",
-                    "/runs/scorecards/indmoney_us/csv-scorecard/weights"} or re.fullmatch(
-            r"/runs/scorecards/indmoney_us/revisions/[1-9][0-9]*/custom/(?:bottom|csv-scorecard)/start", path
+        if path == "/runs/scorecards/india/board/profiles" or re.fullmatch(
+            r"/runs/scorecards/(?:india|indmoney_us)/(?:board(?:/refresh)?"
+            r"|(?:csv|trend-pullback|tight-base|base-reclaim)-scorecard/weights"
+            r"|revisions/[1-9][0-9]*/custom/(?:bottom|(?:csv|trend-pullback|tight-base|base-reclaim)-scorecard)/start)", path
         ):
             return True
         if path == "/runs/scorecards/india/screeners" or re.fullmatch(
