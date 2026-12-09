@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 CsvCardId = Literal["csv-scorecard", "trend-pullback-scorecard", "tight-base-scorecard", "base-reclaim-scorecard"]
+US_OG_CARDS = ("csv-scorecard", "trend-pullback-scorecard", "tight-base-scorecard", "base-reclaim-scorecard")
 
 
 @dataclass(frozen=True)

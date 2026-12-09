@@ -1,5 +1,6 @@
-"""Account-owned Screener.in queries shared by the scheduler and Stage 2."""
+"""Account-owned queries shared by the two Stage 2 markets."""
 
+from functools import lru_cache
 from typing import Literal
 
 from fastapi import Depends, HTTPException
@@ -7,8 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.bottom_fishing import store
+from app.domains.bottom_fishing.query import compile_expression
 from app.infrastructure.database.session import get_async_db
 from .csv_import_format import CSV_NAME, CSV_SCREENER
+from .csv_scorecard_schema import US_INPUTS
 
 ScanId = Literal["csv", "trend-pullback", "tight-base", "base-reclaim"]
 PLAYBOOKS = {
@@ -63,29 +66,44 @@ class QueryUpdate(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
 
 
-def action(scan):
-    return f"screeners.screener-in.query.{scan}"
+US_FIELDS = {key: key.replace(" ", "_") for key, _, _ in US_INPUTS}
+US_DEFAULTS = {scan: query.replace("Market Capitalization > 300", "Market Capitalization > 300\nAND Current price >= 5")
+               for scan, query in DEFAULTS.items()}
+
+@lru_cache(maxsize=64)
+def compile_us_query(query):
+    return compile_expression(query, US_FIELDS)
 
 
-async def configuration(db, owner, scan):
-    version, data = await store.latest(db, owner, action(scan), {"query": DEFAULTS[scan]})
+def action(scan, market="india"):
+    return f"screeners.{'us-equities' if market == 'us' else 'screener-in'}.query.{scan}"
+
+
+async def configuration(db, owner, scan, market="india"):
+    defaults = US_DEFAULTS if market == "us" else DEFAULTS
+    version, data = await store.latest(db, owner, action(scan, market), {"query": defaults[scan]})
     return {"version": version, "query": data["query"], "name": NAMES[scan]}
 
 
-def register(router):
+def register(router, market="india"):
     @router.get("/query/{scan}")
     async def read(scan: ScanId, db=Depends(get_async_db), user=Depends(get_current_user)):
-        return await configuration(db, user.id, scan)
+        return await configuration(db, user.id, scan, market)
 
     @router.post("/query/{scan}")
     async def save(scan: ScanId, body: QueryUpdate, db=Depends(get_async_db), user=Depends(get_current_user)):
         await store.lock(db, user.id)
-        current = await configuration(db, user.id, scan)
+        current = await configuration(db, user.id, scan, market)
         if current["version"] != body.version:
             raise HTTPException(409, "The query changed. Reload it before saving.")
         if current["query"] == body.query:
             return current
-        entry = store.append(db, user.id, action(scan), {"query": body.query})
+        if market == "us":
+            try:
+                compile_us_query(body.query)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        entry = store.append(db, user.id, action(scan, market), {"query": body.query})
         await db.flush()
         updated = {**current, "query": body.query, "version": entry.id}
         await db.commit()

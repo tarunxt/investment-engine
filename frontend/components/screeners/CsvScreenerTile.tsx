@@ -6,7 +6,7 @@ import type { TileRemoval } from "@/components/shared/WorkflowTileMenu";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import { RuleTileMetrics } from "@/components/shared/RuleTileMetrics";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
-import { csvScreenerId, type WorkflowScreens } from "@/lib/screenerLibrary";
+import { csvScreenerId, usRuleCaptureHref, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { csvApi, csvDate, csvHref, encodeCsv, portfolioCsvChanged, portfolioCsvHref, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
 
 export const csvButton = "inline-flex items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50";
@@ -132,7 +132,8 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
   const model = useCsvScreener(client, scope);
   const [queryOpen, setQueryOpen] = useState(false);
   const empty = model.value && !model.value.active && !model.value.portfolio_csv;
-  const status: StageInfo = !workflow && empty && info?.state === "queued"
+  const native = scope.market === "us" && scope.strategy === "og";
+  const status: StageInfo = !native && !workflow && empty && info?.state === "queued"
     ? { state: "idle", runStatus: "skipped" } : info ?? { state: "idle" };
   const waiting = workflow?.waiting_for_fresh_scan;
   const tileStatus = captureTileStatus(status, workflow);
@@ -151,8 +152,9 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
     className={`mt-2 rounded-lg p-3 ${stageTileBorder(tileStatus, "border border-slate-200")} ${getStageLedgerTone(tileStatus)}`}
     tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
     title="CSV Screener" status={info && <StageStatusIcon info={tileStatus}/>}
-    navigation={{kind:"rule-screener",href:csvHref(scope,undefined,waiting ? undefined : workflow?.id),parameter:"view"}} remove={remove}
-    actions={scope.market === "india" ? [{ label: "Query", onSelect: () => setQueryOpen(true) }] : []}
+    navigation={{kind:"rule-screener",href:native ? usRuleCaptureHref(csvScreenerId, workflow?.native_capture ? workflow.id : undefined)
+      : csvHref(scope,undefined,waiting ? undefined : workflow?.id),parameter:"view"}} remove={remove}
+    actions={scope.market === "india" || native ? [{ label: "Query", onSelect: () => setQueryOpen(true) }] : []}
     summary={waiting && workflow ? <FreshScanActivity workflow={workflow}/>
       : <>
         <RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
@@ -166,8 +168,10 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
       </>}
     details={<>
       {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}
-      <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={waiting ? undefined : workflow?.id}/>
+      {native && <Link href={usRuleCaptureHref(csvScreenerId, workflow?.native_capture ? workflow.id : undefined)}
+        className={csvButton}>View Screener Output</Link>}
+      <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={waiting || native ? undefined : workflow?.id}/>
     </>}>
-    {scope.market === "india" && <ScreenerQueryEditor scan={csvScreenerId} client={client} open={queryOpen} onOpenChange={setQueryOpen}/>}
+    {(scope.market === "india" || native) && <ScreenerQueryEditor scan={csvScreenerId} market={scope.market} client={client} open={queryOpen} onOpenChange={setQueryOpen}/>}
   </WorkflowDetailTile>;
 }

@@ -288,8 +288,10 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const us = usFinals && data && !data.truncated
     ? allocateUsWorkflowBasket(stocks.flatMap((stock, index) => {
       const { key, score } = listingScores[index];
-      return score != null && validUsPosition(stock) ? [{key, score, currentValue: stock.currentValue!}] : [];
-    }), parameters, totalAssets, assetInputs?.portfolioValue ?? null)
+      const saved = finalRows?.get(key);
+      return score != null && validUsPosition(stock) ? [{key, score, currentValue: stock.currentValue!,
+        matches: setupAllocation ? stockStrategyMatches(stock.screeners ?? saved?.screeners ?? [], saved?.scores) : undefined}] : [];
+    }), parameters, totalAssets, assetInputs?.portfolioValue ?? null, setupAllocation)
     : null;
   const allocation = india ? {
     denominator: india.denominator,
@@ -345,6 +347,10 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const price = india.venues.get(key)?.price;
     if (target == null || price == null || stock.holdingQuantity == null) return [];
     return [{ setup: india.strategies!.listingTags.get(key), amount: (target - stock.holdingQuantity) * Math.round(price * 100) / 100 }];
+  }) : us?.strategies && totalAssets != null ? stocks.flatMap(stock => {
+    const key = stockIdentity(stock.symbol, stock.exchange);
+    if (means.get(key)?.score == null || !validUsPosition(stock)) return [];
+    return [{ setup: us.strategies!.listingTags.get(key), amount: (us.allocation.weights.get(key) ?? 0) * totalAssets - stock.currentValue! }];
   }) : null;
   const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
     return <section aria-label="Allocation disclosure" className="my-3 text-sm">
@@ -525,5 +531,5 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }
   return popupContent;
   };
-  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, strategies: india?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
+  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, strategies: india?.strategies ?? us?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
 }

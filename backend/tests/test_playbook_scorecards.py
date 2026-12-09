@@ -74,7 +74,8 @@ async def test_playbook_scorecards_scope_weights_and_published_mean(audit_db, mo
         current = (await client.get(base + "/board")).json()
         assert set(THEMES) <= {card["id"] for card in current["catalog"]}
         us = (await client.get("/runs/scorecards/indmoney_us/board")).json()
-        assert not set(THEMES).intersection(card["id"] for card in us["catalog"])
+        assert set(THEMES) <= {card["id"] for card in us["catalog"]}
+        assert us["enabled"] == [csv_card, *THEMES]
         for card in (csv_card, *THEMES):
             response = await client.post(base + "/board", json={"add": card, "version": current["version"], "weights": {}})
             assert response.status_code == 200, response.text
@@ -85,6 +86,7 @@ async def test_playbook_scorecards_scope_weights_and_published_mean(audit_db, mo
         rsi_only = dict.fromkeys(csv_scorecard.DEFAULTS, 0) | {"rsi": 100}
         saved = await client.post(path, json={"version": settings["version"], "weights": rsi_only})
         assert saved.status_code == 200 and saved.json()["weights"] == rsi_only
+        assert (await client.get(path.replace("/india/", "/indmoney_us/"))).json()["weights"] != rsi_only
         assert (await client.get(f"{base}/{tight}/weights")).json()["weights"] != rsi_only
         assert (await client.get(f"{base}/{csv_card}/weights")).json()["weights"] == csv_scorecard.DEFAULTS
 

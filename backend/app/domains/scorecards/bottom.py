@@ -68,7 +68,7 @@ async def start(db, user, revision_id, launch, background, portfolio="india"):
     revision = await owned(db, user.id, portfolio, "revision", revision_id, lock=True, card="bottom")
     if revision.row.workflow_id != w.id:
         raise HTTPException(409, "The Bottom Fishing input belongs to a different workflow")
-    board = await read_board(db, user.id, portfolio)
+    board = await read_board(db, user.id, portfolio, legacy_us=portfolio == "indmoney_us")
     if "bottom" not in board["enabled"] or board["version"] != launch.board_version:
         raise HTTPException(409, "Bottom Fishing is unavailable on this version of your scorecard board")
     if portfolio == "india" and not equity_analysis_configured_for(user.id, user.username):

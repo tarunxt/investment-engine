@@ -10,9 +10,9 @@ import { PortfolioWorkflowSlot } from './WorkflowSurfaceSlots';
 import { GptScreenerOutput } from './GptScreenerOutput';
 import { GptCsvScreenerOutput } from './GptCsvScreenerOutput';
 import { scorecardTab } from '@/components/scorecards/ScorecardPresentation';
-import { ZerodhaStrategyMenu } from './ZerodhaStrategyMenu';
-import { ZerodhaStrategyTemplate, type ZerodhaTemplateSync } from './ZerodhaStrategyTemplate';
-import { useZerodhaStrategyPreferences, zerodhaStrategies } from './zerodhaStrategyPreferences';
+import { PortfolioStrategyMenu } from './ZerodhaStrategyMenu';
+import { PortfolioStrategyTemplate, type ZerodhaTemplateSync } from './ZerodhaStrategyTemplate';
+import { usePortfolioStrategyPreferences, zerodhaStrategies, indmoneyStrategies } from './zerodhaStrategyPreferences';
 
 const othersHash = '#gpt-screener-output';
 const csvOutputHash = '#gpt-screener-output-2';
@@ -28,15 +28,14 @@ function subscribe(onChange: () => void) {
   };
 }
 
-type Props = { children: ReactNode } & (
-  { market: 'zerodha'; strategySync: ZerodhaTemplateSync } | { market: 'indmoneyUs'; strategySync?: never }
-);
+type Props = { children: ReactNode; market: 'zerodha' | 'indmoneyUs'; strategySync: ZerodhaTemplateSync };
 
 export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
   const broker = market === 'zerodha' ? 'Zerodha' : 'IndMoney';
   const workflowHash = market === 'zerodha' ? '#india-workflow' : '#us-workflow';
   const userId = useContext(AuthContext)?.user?.id;
-  const strategies = useZerodhaStrategyPreferences(market === 'zerodha' ? userId : undefined);
+  const strategies = usePortfolioStrategyPreferences(userId, market);
+  const builtIns = market === 'zerodha' ? zerodhaStrategies : indmoneyStrategies;
   const visible = (id: string) => !strategies.hidden.includes(id);
   const preferenceKey = userId ? `credx:broker-tab:${userId}:${market}` : null;
   const hash = useSyncExternalStore(subscribe, () => window.location.hash, () => '');
@@ -47,8 +46,8 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
       return null;
     }
   }, () => null);
-  const workflowAnchor = hash === workflowHash || (market === 'zerodha' &&
-    (['#og-screeners', '#swing-playbooks', '#bfs-screeners'].includes(hash) || hash.startsWith('#strategy-template-'))) ||
+  const workflowAnchor = hash === workflowHash || hash.startsWith('#strategy-template-') || (market === 'zerodha' &&
+    ['#og-screeners', '#swing-playbooks', '#bfs-screeners'].includes(hash)) ||
     (market === 'indmoneyUs' && ['#us-screeners', '#us-bottom-fishing'].includes(hash));
   const showWorkflow = hash ? workflowAnchor : rememberedTab === 'rebalance';
   const showCsvOutput = hash ? hash === csvOutputHash : rememberedTab === 'others-csv';
@@ -79,7 +78,7 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
             </a>
           ))}
         </div>
-        {market === 'zerodha' && userId && <ZerodhaStrategyMenu hidden={strategies.hidden} templates={strategies.templates}
+        {userId && <PortfolioStrategyMenu builtIns={builtIns} hidden={strategies.hidden} templates={strategies.templates}
           setVisible={strategies.setVisible} onAdd={() => { window.location.hash = strategies.addTemplate(); }} />}
       </nav>
       <div aria-hidden="true" className="h-12" />
@@ -106,11 +105,12 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
           <SwingPlaybooksBoard key={userId} userId={userId} />
         </div>}
         {portfolioStrategies[market === "zerodha" ? "india" : "us"].includes("bfs") && showWorkflow &&
-          (market === "zerodha" ? <div hidden={!visible('bfs')}><BottomFishingBoard /></div> : <UsBottomFishingBoard />)}
+          (market === "zerodha" ? <div hidden={!visible('bfs')}><BottomFishingBoard /></div> : <div hidden={!visible('bfs')}><UsBottomFishingBoard /></div>)}
         {showWorkflow && strategySync && userId && strategies.templates.filter(({ id }) => visible(id)).map(template =>
-          <ZerodhaStrategyTemplate key={`${userId}:${template.id}`} template={template} userId={userId} sync={strategySync}
+          <PortfolioStrategyTemplate key={`${userId}:${template.id}`} template={template} userId={userId} sync={strategySync}
+            market={market === 'zerodha' ? 'india' : 'us'}
             onSelect={(stage, choice, checked) => strategies.select(template.id, stage, choice, checked)} />)}
-        {showWorkflow && market === 'zerodha' && ![...zerodhaStrategies, ...strategies.templates].some(({ id }) => visible(id)) &&
+        {showWorkflow && ![...builtIns, ...strategies.templates].some(({ id }) => visible(id)) &&
           <p className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">Select a strategy from the Strategies menu to show it here.</p>}
       </div>
     </>

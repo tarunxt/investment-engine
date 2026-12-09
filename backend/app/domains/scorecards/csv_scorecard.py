@@ -360,8 +360,12 @@ def calculate(manifest, weights, card=CARD):
             "Blank inputs": len(missing), "Data as of": row["as_of"] if row else None,
             **{title: round_score(factors[key]) if key in factors else None for key, title, _ in columns},
         }
+        coverage = "Unassessed" if score is None else "Complete"
+        if (score is not None and manifest.get("us_og_rule_capture") and
+                any(values.get(key) is None for key in ("current price", "dma 50", "rsi"))):
+            coverage = "Provisional"
         ranked.append((row["line"] if row else 0, {"listing": stock["listing"], "score": score, "output": output,
-                       "coverage": "Complete" if score is not None else "Unassessed",
+                       "coverage": coverage,
                        "missing_inputs": missing, "csv_reference": reference}))
     ranked.sort(key=lambda pair: (pair[1]["score"] is None, -(pair[1]["score"] or 0), pair[0], pair[1]["listing"]))
     rows = [row for _, row in ranked]

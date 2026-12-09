@@ -18,13 +18,14 @@ from app.domains.runs.workflow_events import record
 from app.infrastructure.database.session import get_async_db
 from .screener_library import BULK_SCREENER, CSV_SCREENER, UPSTOX_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import BULK_PENDING, PENDING, WORKFLOW_ACTIONS, bulk_candidates_ready, screen_diagnostic
-from . import fresh_scan, screener_queries
+from . import fresh_scan, screener_queries, us_rule_screeners
 
 BATCH = "screeners.workflow.v1"
 
 
 class ScreenSelection(BaseModel):
     screen_ids: list[ScreenerId] | None = None
+    us_rule_capture: bool = False
 
 
 async def workflow_id(db, owner, sequence, portfolio="india"):
@@ -37,11 +38,15 @@ async def workflow_id(db, owner, sequence, portfolio="india"):
 
 
 async def outputs(db, owner, key):
+    from .us_run_parameters import RESOURCE as PARAMETER_CAPTURE
+
     records = (await db.scalars(select(ActivityLog).where(ActivityLog.user_id == owner,
         ActivityLog.resource_id == key, ActivityLog.action.in_((BATCH, *WORKFLOW_ACTIONS)))
         .order_by(ActivityLog.id))).all()
     result = {}
     for record in records:
+        if record.resource_type == PARAMETER_CAPTURE:
+            continue
         data = json.loads(record.details)
         if record.action == BATCH:
             scans = dict(data.get("csv_scans", {}))
@@ -59,6 +64,16 @@ async def outputs(db, owner, key):
                         result[scan].update(started_at=saved_request.data["requested_at"], finished_at=csv["uploaded_at"])
             continue
         report = data.get("report") or {}
+        if record.resource_type == us_rule_screeners.RESOURCE:
+            for scan in data.get("us_rule_queries", {}):
+                captured = report.get("scans", {}).get(scan, {})
+                result[scan] = dict(id=record.id, status=captured.get("status", data["status"]),
+                    count=captured.get("total"), market_as_of=data.get("market_as_of"),
+                    error=captured.get("error") or data.get("error"),
+                    started_at=data.get("started_at") or utc(record.created_at).isoformat(),
+                    finished_at=data.get("finished_at"), last_run_at=data.get("finished_at"),
+                    parameters=len(us_rule_screeners.schema.US_INPUTS), native_capture=bool(captured))
+            continue
         bulk = record.resource_type == BULK_SCREENER
         review_only = report.get("stale") or screen_review_only(report)
         if bulk and data["status"] in ("completed", "partial"):
@@ -133,12 +148,15 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         chosen = sorted(assigned - {BULK_SCREENER} if selected is None else selected)
         batch = {"screen_ids": chosen}
         market = "us" if portfolio == "indmoney_us" else "india"
+        native_us = market == "us" and bool(body and body.us_rule_capture)
+        if native_us:
+            batch["us_og_rule_capture"] = True
         captures = await fresh_scan.resolve(db, user, key, chosen) if market == "india" else {}
         if any(upload is None for _, upload in captures.values()):
             response = fresh_scan.workflow_progress(captures)
             await db.commit()
             return response
-        if captures or CSV_SCREENER in chosen:
+        if captures or (not native_us and CSV_SCREENER in chosen):
             from .csv_imports import current, freeze_portfolio_csv
 
             for scan, (item, upload) in captures.items():
@@ -154,6 +172,15 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             if CSV_SCREENER in chosen and CSV_SCREENER not in captures:
                 batch["csv_import"] = (await freeze_portfolio_csv(db, user.id, market, "og")
                                        or await current(db, user.id, market, "og", preview=True))
+        if market == "us":
+            queries = {}
+            for screen in chosen:
+                if screen in screener_queries.PLAYBOOKS or (native_us and screen == CSV_SCREENER):
+                    configuration = await screener_queries.configuration(db, user.id, screen, "us")
+                    queries[screen] = configuration["query"]
+            if queries:
+                db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=us_rule_screeners.RESOURCE,
+                    action=PENDING, details=json.dumps(dict(status="queued", workflow_id=key, market="us", us_rule_queries=queries))))
         for screen in chosen:
             if screen in screener_queries.NAMES:
                 continue

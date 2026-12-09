@@ -6,8 +6,8 @@ import { WorkflowBasketButton } from "@/components/shared/WorkflowBasketButton";
 import { getStageLedgerTone, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { WorkflowTileHeader, type TileAction } from "@/components/shared/WorkflowTileMenu";
 import { formatCompactStageTime } from "@/lib/datetime";
-import { boardApi } from "@/lib/scorecardBoard";
-import { screenerApi, type Library } from "@/lib/screenerLibrary";
+import { boardApi, isCsvScorecard } from "@/lib/scorecardBoard";
+import { isUsOgScreener, screenerApi, type Library } from "@/lib/screenerLibrary";
 import { workflowOwnedApi } from "@/lib/workflowOwnedApi";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 import { apiService } from "@/services/api";
@@ -26,8 +26,9 @@ const buttonClass = "rounded-lg border border-indigo-200 px-3 py-1.5 text-sm fon
 const labels = { screeners: "Add Screeners", scorecards: "Add Scorecards" };
 const empty = { state: "idle" } as const;
 
-function CatalogChoices({ owner, stage, selected, onSelect }: {
+function CatalogChoices({ owner, market, stage, selected, onSelect }: {
   owner: WorkflowOwner;
+  market: "india" | "us";
   stage: TemplateStage;
   selected: TemplateChoice[];
   onSelect: (choice: TemplateChoice, checked: boolean) => void;
@@ -37,12 +38,14 @@ function CatalogChoices({ owner, stage, selected, onSelect }: {
   useEffect(() => {
     const client = workflowOwnedApi(apiService, owner);
     let current = true;
-    const load = stage === "screeners" ? client.get<Library>(screenerApi()).then(library => library.screeners)
-      : boardApi(client).read().then(board => [...board.catalog, ...board.custom]);
+    const load = stage === "screeners"
+      ? client.get<Library>(screenerApi(market)).then(library => library.screeners.filter(card => market === "india" || isUsOgScreener(card.id)))
+      : boardApi(client, market === "india" ? "india" : "indmoney_us").read()
+        .then(board => [...board.catalog, ...board.custom].filter(card => market === "india" || isCsvScorecard(card.id)));
     load.then(choices => { if (current) setResult({ choices }); })
       .catch(() => { if (current) setResult({ failed: true }); });
     return () => { current = false; };
-  }, [owner, retry, stage]);
+  }, [owner, market, retry, stage]);
 
   if (!result) return <p role="status" className="text-sm">Loading {stage}…</p>;
   if ("failed" in result) return <p role="alert" className="text-sm text-rose-800">Couldn’t load {stage}.{" "}
@@ -58,9 +61,10 @@ function CatalogChoices({ owner, stage, selected, onSelect }: {
   </div>;
 }
 
-export function ZerodhaStrategyTemplate({ template, userId, sync, onSelect }: {
+export function PortfolioStrategyTemplate({ template, userId, market, sync, onSelect }: {
   template: StrategyTemplate;
   userId: number;
+  market: "india" | "us";
   sync: ZerodhaTemplateSync;
   onSelect: (stage: TemplateStage, choice: TemplateChoice, checked: boolean) => void;
 }) {
@@ -84,7 +88,7 @@ export function ZerodhaStrategyTemplate({ template, userId, sync, onSelect }: {
       <section className={laneClass}>
         <h3 className="font-semibold">1 · Sync portfolio</h3>
         <article className={`${tileClass} ${getStageLedgerTone(syncInfo)}`}>
-          <WorkflowTileHeader title="Sync Kite Portfolio" status={!sync.error && <StageStatusIcon info={syncInfo} />}
+          <WorkflowTileHeader title={market === "us" ? "Sync IndMoney Portfolio" : "Sync Kite Portfolio"} status={!sync.error && <StageStatusIcon info={syncInfo} />}
             openStage={{ href: "#broker-portfolio" }} actions={[sync.action]} />
           <dl className="mt-2 text-xs">
             <div className="flex justify-between gap-2"><dt>Latest sync</dt><dd>{sync.latest ? formatCompactStageTime(sync.latest.captured_at) : "—"}</dd></div>
@@ -114,7 +118,7 @@ export function ZerodhaStrategyTemplate({ template, userId, sync, onSelect }: {
       panel="fixed left-1/2 top-1/2 z-50 max-h-[85vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-slate-200 bg-white p-5 shadow-xl"
       closeClass={buttonClass} onClose={() => setDialog(null)} trigger={dialog.trigger}>
       {kind !== "basket" && (owner?.id === userId
-        ? <CatalogChoices key={`${owner.generation}:${kind}`} owner={owner} stage={kind} selected={template[kind]}
+        ? <CatalogChoices key={`${owner.generation}:${kind}`} owner={owner} market={market} stage={kind} selected={template[kind]}
             onSelect={(choice, checked) => onSelect(kind, choice, checked)} />
         : <p role="status" className="text-sm">Checking account…</p>)}
     </DashboardDetailDialog>}

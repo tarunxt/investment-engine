@@ -301,13 +301,13 @@ async def test_workflow_selected_swing_remains_in_merge_with_only_csv_scorecard(
 
 
 @pytest.mark.anyio
-async def test_parameter_wait_preference_is_opt_in_and_market_scoped(audit_db):
+async def test_parameter_wait_defaults_and_preferences_are_market_scoped(audit_db):
     async with audit_db.sessions() as db:
         set_wait = workflow_selection.EditSelection(tiles=["parameters"], selected=True)
         assert await workflow_selection.update(db, OWNER.id, "india", set_wait) == {
             "excluded": [], "wait_for_parameters": True,
         }
-        assert await workflow_selection.read(db, OWNER.id, "indmoney_us") == {"excluded": []}
+        assert await workflow_selection.read(db, OWNER.id, "indmoney_us") == {"excluded": [], "wait_for_parameters": True}
         assert await workflow_selection.read(db, OTHER.id, "india") == {"excluded": []}
         assert await workflow_selection.update(db, OWNER.id, "india", set_wait.model_copy(update={"selected": False})) == {
             "excluded": [],

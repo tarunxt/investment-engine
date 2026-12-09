@@ -16,10 +16,11 @@ type Props = {
   totalAssets: number | null;
   maximumStocks: number;
   ready: boolean;
+  currency?: "INR" | "USD";
 };
 
 export function BasketStrategySetups({
-  draft, onChange, inputTotal, plan, current, recommendedTrades, selectedTrades, totalAssets, maximumStocks, ready,
+  draft, onChange, inputTotal, plan, current, recommendedTrades, selectedTrades, totalAssets, maximumStocks, ready, currency = "INR",
 }: Props) {
   const helpId = useId();
   const currentAmount = strategyExposure(current);
@@ -30,7 +31,7 @@ export function BasketStrategySetups({
   const rows = [...strategySetups.map(({ id, label }) => ({id, label})), ...(showUnmapped ? [{id: undefined, label: "N/A"}] : [])];
   const filled = plan?.selected.size;
   const balance = (amount: typeof currentAmount, setup: StrategySetup | undefined, tone: string) =>
-    renderAllocationBalance(amount ? amount.get(setup) ?? 0 : null, totalAssets, "INR", tone);
+    renderAllocationBalance(amount ? amount.get(setup) ?? 0 : null, totalAssets, currency, tone);
   return <section aria-label="Strategy Setups" className="mb-3 rounded-xl border border-slate-200 p-3 text-sm text-slate-900">
     <h4 className="font-bold">Strategy Setups</h4>
     <h5 className="mt-1 text-xs font-semibold text-slate-600">Strategy allocation</h5>

@@ -19,7 +19,8 @@ class EditSelection(BaseModel):
 
 
 async def read(db, user_id, portfolio):
-    _, saved = await store.latest(db, user_id, PREFIX + portfolio, [])
+    defaults = {"excluded": [], "wait_for_parameters": True} if portfolio == "indmoney_us" else []
+    _, saved = await store.latest(db, user_id, PREFIX + portfolio, defaults)
     return {"excluded": saved} if isinstance(saved, list) else saved
 
 

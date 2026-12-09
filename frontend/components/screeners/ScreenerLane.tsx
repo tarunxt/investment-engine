@@ -81,7 +81,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       : workflowActive ? { state: "queued" as const } : null;
     if (id === csvScreenerId) return <CsvScreenerTile key={id} scope={{ market, strategy }} client={client}
       remove={removal(id)} workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
-    if (isPlaybookScan(id)) return <PlaybookScanTile key={id} scan={id} client={client} remove={removal(id)}
+    if (isPlaybookScan(id)) return <PlaybookScanTile key={id} scan={id} market={market} client={client} remove={removal(id)}
       workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
     const detail = skipped ? "Skipped for this run" : local ? [local.status, local.error].filter(Boolean).join(" · ") : (waitingState ? null : readFailed ? "Couldn’t refresh screener status."
       : output ? [output.status, output.count != null ? output.count + " matches" : null, output.error].filter(Boolean).join(" · ")

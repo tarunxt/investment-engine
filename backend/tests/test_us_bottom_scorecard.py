@@ -78,12 +78,12 @@ async def test_us_board_add_worker_output_and_final(audit_db, monkeypatch):
         rev = await storage.append(db, 7002, "revision", "source", {"manifest": manifest, "digest": "hash"})
         await db.commit()
         current = await router.scorecard_board("indmoney_us", db, user)
-        assert "bottom" in current["enabled"] and current["weights"]["bottom"] == 10
+        assert "bottom" not in current["enabled"]
         assert any(card["id"] == "bottom" and "SPY" in card["summary"] for card in current["catalog"])
         assert "SPY" in (await router.card_methodology("indmoney_us", "bottom", user))["prompt"]
         with pytest.raises(HTTPException, match="unavailable"):
             await bottom.start(db, user, rev.id, custom.Launch(sequence=42, board_version=1), BackgroundTasks(), "indmoney_us")
-        added = current
+        added = await board.read_board(db, user.id, "indmoney_us", legacy_us=True)
         assert added["weights"] == {"rebalance": 45, "technical": 20, "threats": 20, "pairwise": 5, "bottom": 10}
         assert "bottom" in (await board.read_board(db, user.id, "india"))["enabled"]
         launch = custom.Launch(sequence=42, board_version=added["version"])
@@ -108,7 +108,7 @@ async def test_us_board_add_worker_output_and_final(audit_db, monkeypatch):
         removed = await router.update_board("indmoney_us", board.BoardChange(
             version=added["version"], remove="bottom", weights={}
         ), db, user)
-        assert removed["weights"] == board.remaining_weights(current["weights"], {"bottom"})
+        assert removed["weights"] == board.remaining_weights(added["weights"], {"bottom"})
 
 
 @pytest.mark.anyio
@@ -135,7 +135,8 @@ async def test_recovery_saves_the_us_scorecard_from_the_library(audit_db, monkey
         assert "bottom" not in (await client.get(url)).json()["enabled"]
         change.update(version=response.json()["board"]["version"], add="bottom")
         del change["remove"]
-        assert (await client.post(url + "/refresh", json=change)).status_code == 200
-        assert (await client.get(url)).json()["weights"]["bottom"] == 10
+        restored = await client.post(url + "/refresh", json=change)
+        assert restored.status_code == 200 and restored.json()["board"]["weights"]["bottom"] == 10
+        assert "bottom" not in (await client.get(url)).json()["enabled"]
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=8)
         assert (await client.get(url)).json()["version"] == 0

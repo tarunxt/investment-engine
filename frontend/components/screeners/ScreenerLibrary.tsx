@@ -7,7 +7,7 @@ import { Check, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerHref, bulkScreenerId, csvScreenerId, isPlaybookScan, nativeScreen, screenerApi, screenerHref, screenerOnBoard, strategies, upstoxScreenerId, upstoxScreenerRoute, usBottomFishingPath, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerHref, bulkScreenerId, csvScreenerId, isPlaybookScan, isUsOgScreener, nativeScreen, screenerApi, screenerHref, screenerOnBoard, strategies, upstoxScreenerId, upstoxScreenerRoute, usBottomFishingPath, usRuleCaptureHref, type Library, type Screener, type Strategy } from "@/lib/screenerLibrary";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { UsBottomFishingStage } from "./UsBottomFishingStage";
 import { ScreenerResults } from "./ScreenerResults";
@@ -15,13 +15,14 @@ import { BulkScreenerStage } from "./BulkScreenerStage";
 import { CsvScreenerStage } from "./CsvScreenerStage";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 import { PlaybookScanResults } from "./PlaybookScanResults";
+import { UsRuleScanStage } from "./UsRuleScanStage";
 
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50";
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
 const field = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2";
 const exploreCard = "flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5";
 type Draft = Required<Pick<Screener, "name" | "summary" | "query" | "latest_results">>;
-type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number; record?: number; view?: string };
+type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number; record?: number; view?: string; capture?: boolean };
 
 export function ScreenerLibrary(props: Props) {
   const { user } = useAuth();
@@ -30,7 +31,7 @@ export function ScreenerLibrary(props: Props) {
   return <LibraryPage key={owner.generation} {...props} owner={owner}/>;
 }
 
-function LibraryPage({ screen, strategy, owner, market="india", sequence, record, view }: Props & { owner: WorkflowOwner }) {
+function LibraryPage({ screen, strategy, owner, market="india", sequence, record, view, capture }: Props & { owner: WorkflowOwner }) {
   const router = useRouter();
   const { library, setLibrary, client, error, reload, remove, removing, removeError } = useScreenerLibrary(owner, market);
   const [busy, setBusy] = useState(false);
@@ -71,9 +72,16 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     if (await remove(item.id, strategy)) setNotice(item.name + " removed from " + boardName + ".");
   }
 
+  if (market === "us" && strategy === "og" && (isPlaybookScan(screen) || screen === csvScreenerId && capture)) {
+    return <UsRuleScanStage key={screen + "/" + record} client={client} scan={screen} record={record} view={view}
+    assignment={<>{card && assign(card)}{(error || problem || removeError) && <p role="alert">{error || problem || removeError}</p>}
+      {notice && <p role="status">{notice}</p>}</>}/>;
+  }
+
   if (screen === csvScreenerId) return <CsvScreenerStage key={`${market}/${strategy}`} client={client} scope={{ market, strategy }}
     back={back} boardName={boardName} assigned={library?.assigned[strategy].includes(csvScreenerId) ?? false}
-    assignment={<>{card && assign(card)}{(error || problem || removeError) && <p role="alert" className="text-sm text-rose-800">{error || problem || removeError}</p>}
+    assignment={<>{card && assign(card)}{market === "us" && strategy === "og" && <Link className={button} href={usRuleCaptureHref(csvScreenerId)}>US market scan</Link>}
+      {(error || problem || removeError) && <p role="alert" className="text-sm text-rose-800">{error || problem || removeError}</p>}
       {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}</>}
     onRemove={() => { if (card) void removeCard(card); }} view={view} record={record}/>;
 
@@ -106,10 +114,11 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
     {!library && !error && <p role="status">Loading your screeners…</p>}
     {library && screen === "explore" && <div className="grid gap-4 sm:grid-cols-2">{library.screeners.filter(item =>
       market === "india" ? strategy === "og" || !isPlaybookScan(item.id)
-        : strategy === "og" || ["bottom", csvScreenerId, bulkScreenerId].includes(item.id)).map(item => {
+        : strategy === "og" ? isUsOgScreener(item.id) : ["bottom", csvScreenerId, bulkScreenerId].includes(item.id)).map(item => {
       const onBoard = screenerOnBoard(library, market, strategy, item.id);
       const usBulk = market === "us" && item.id === bulkScreenerId;
-      const href = market === "us" && strategy === "bfs" && item.id === "bottom"
+      const href = market === "us" && strategy === "og" && item.id === csvScreenerId ? usRuleCaptureHref(csvScreenerId)
+        : market === "us" && strategy === "bfs" && item.id === "bottom"
         ? usBottomFishingPath + "?view=screen" : item.id === upstoxScreenerId ? upstoxScreenerRoute : screenerHref(strategy, item.id, market);
       return <WorkflowDetailTile key={strategy + "/" + item.id} className={exploreCard} title={item.name}
         initiallyExpanded openStage={{ href }} actions={[]}

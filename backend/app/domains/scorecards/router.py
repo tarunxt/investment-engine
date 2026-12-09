@@ -186,7 +186,9 @@ async def us_basket(sequence: Annotated[int, Query(gt=0)], db: AsyncSession = De
 
 @router.post("/{portfolio}/board")
 async def update_board(portfolio:Portfolio, body:board.BoardChange,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
-    return await board.present(db, user.id, await board.save_board(db, user.id, body, portfolio=portfolio), portfolio=portfolio)
+    legacy_us = portfolio == "indmoney_us" and (body.add or body.remove) in board.PROFILE_CARDS
+    return await board.present(db, user.id, await board.save_board(db, user.id, body, portfolio=portfolio, legacy_us=legacy_us),
+                               portfolio=portfolio)
 
 
 @router.post("/india/board/profiles")
@@ -206,8 +208,13 @@ class RefreshWeights(board.BoardChange):
 async def refresh_weights(body:RefreshWeights, db:AsyncSession=Depends(get_async_db), user:User=Depends(get_current_user), portfolio:Portfolio="india"):
     if body.preview_cards is not None and (portfolio != "india" or not body.settings_only or body.expected_final_id is not None):
         raise HTTPException(422, "Preview refresh requires Zerodha basket settings only.")
-    updated = await board.save_board(db, user.id, body, commit=False, package_edit=body.package_edit, portfolio=portfolio)
     latest = None if body.settings_only else await storage.latest_final(db, user.id, portfolio)
+    legacy_us = portfolio == "indmoney_us" and (body.add or body.remove) in board.PROFILE_CARDS
+    if portfolio == "indmoney_us" and latest and body.expected_final_id == latest.id:
+        prior = await owned(db, user.id, portfolio, "revision", latest.result_json["revision_id"])
+        legacy_us = not prior.manifest.get("us_og_rule_capture") and not (set(body.weights) & set(THEMES))
+    updated = await board.save_board(db, user.id, body, commit=False, package_edit=body.package_edit, portfolio=portfolio,
+                                     legacy_us=legacy_us)
     final = None
     if latest and updated["enabled"]:
         previous = latest.result_json
@@ -1834,7 +1841,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     try:
         extra = set(body.weights) - set(CARDS)
         if extra:
-            installed = await board.read_board(db, user.id, portfolio)
+            installed = await board.read_board(db, user.id, portfolio,
+                legacy_us=portfolio == "indmoney_us" and not rev.manifest.get("us_og_rule_capture"))
             if not extra.issubset(installed["enabled"]):
                 raise ValueError("Unknown custom scorecard in final weights")
         cfg=policy(body.weights,body.factors,body.actions,custom_cards=extra)
@@ -1844,7 +1852,8 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
         from .investor_profiles import VERSION, check_profile
         if body.investor_profile:
             try:
-                current = await board.read_board(db, user.id, portfolio)
+                current = await board.read_board(db, user.id, portfolio,
+                    legacy_us=portfolio == "indmoney_us" and not rev.manifest.get("us_og_rule_capture"))
                 excluded = current.get("removed", [])
                 check_profile(body.investor_profile, body.weights, current.get("saved_profiles"), excluded,
                               enabled=current["enabled"], allow_legacy=not body.weights.get(CSV_CARD))

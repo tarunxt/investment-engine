@@ -96,7 +96,7 @@ function Library({screen,owner,market,section,attempt,sequence,account}:{
     {board&&screen==="explore"&&<>
       <div className="flex items-center justify-between gap-3"><h2 className="text-xl font-semibold">Explore Scorecards</h2>
         {!!board.enabled.length&&<button className={secondary} onClick={()=>{setManual(false);setPending(true);}}>Edit weights</button>}</div>
-      <div className="grid gap-4 sm:grid-cols-2">{[...board.catalog,...board.custom].map(card=><WorkflowDetailTile key={card.id}
+      <div className="grid gap-4 sm:grid-cols-2">{[...board.catalog,...board.custom].filter(card => !us || isCsvScorecard(card.id)).map(card=><WorkflowDetailTile key={card.id}
         className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 hover:border-indigo-300"
         title={card.name} initiallyExpanded openStage={{ href: path + "/" + card.id }} actions={[]}
         remove={added(card.id) ? { onSelect: () => void removeCard(card), disabled: busy } : undefined}

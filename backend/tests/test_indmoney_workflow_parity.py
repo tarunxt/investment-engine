@@ -40,7 +40,7 @@ async def test_us_preview_and_weight_refresh_share_only_eligible_saved_us_eviden
         }, revision_id=revision.id)
         await db.commit()
 
-        account_board = await board.read_board(db, owner.id, "indmoney_us")
+        account_board = await board.read_board(db, owner.id, "indmoney_us", legacy_us=True)
         assert account_board["investor_profile"] == board.DEFAULT_PROFILE
         assert sum(account_board["weights"].values()) == 100
         assert account_board["weights"]["bottom"] == 10

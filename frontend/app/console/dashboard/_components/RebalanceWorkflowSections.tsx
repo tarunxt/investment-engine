@@ -3059,7 +3059,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const [usCopyStatus, setUsCopyStatus] = useState<string | null>(null);
   const usBasket = tradingViewMarket === "us";
   const isZerodhaPreview = tradingViewMarket === "india";
-  const editStrategySetups = isZerodhaPreview && !savedSwingRun;
+  const editStrategySetups = !savedSwingRun;
   const [strategyAllocation, setStrategyAllocation] = useState(defaultStrategyAllocation);
   const [strategyDraft, setStrategyDraft] = useState<StrategyAllocationDraft>(() =>
     Object.fromEntries(strategySetups.map(({ id }) => [id, String(defaultStrategyAllocation[id])])) as StrategyAllocationDraft);
@@ -3190,7 +3190,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const finalOnlyStocks = savedSwingRun ? [] : finalListings.filter(row => !knownListings.has(row.listing)).map(row => {
     const stock = {symbol:row.symbol, exchange:row.exchange, score:row.signed, currentValue:row.value,
       holdingQuantity:row.units, action:row.action, ...displayQuote(row.symbol, row.exchange)};
-    if (tradingViewMarket !== "india") return stock;
+    if (tradingViewMarket !== "india") return { ...stock, screeners: row.screeners };
     const {holding, currentValue, upstox, isin} = venueEvidence(row.symbol, row.exchange);
     return {...stock, isin, currentValue, holdingQuantity:holding?.quantity ?? null, upstoxLtp:upstox?.price ?? null,
       upstoxAsOf:upstox?.asOf, upstoxSource:upstox?.source};
@@ -3347,9 +3347,14 @@ function ScopedZerodhaBasketPreviewDialog({
   const holdingIsins = new Map(kiteHoldings.map(row => [stockIdentity(row.tradingsymbol.trim(), row.exchange.trim()), row.isin]));
   const setupForHolding = (key: string) => strategyPlan?.listingTags.get(key)
     ?? strategyPlan?.issuerTags.get(holdingIsins.get(key) ?? "");
-  const currentStrategyExposure = editStrategySetups && currentWeights.portfolioValue != null
-    ? Array.from(currentWeights.values, ([key, amount]) => ({ setup: setupForHolding(key), amount }))
-    : null;
+  const usExposures = usBasket && portfolioAssets.portfolioValue != null
+    ? [...calculationStocks, ...finalOnlyStocks].flatMap(stock => stock.currentValue != null && stock.currentValue > 0
+      ? [{ setup: setupForHolding(stockIdentity(stock.symbol, stock.exchange)), amount: stock.currentValue }] : []) : [];
+  const usResidual = portfolioAssets.portfolioValue == null ? null
+    : portfolioAssets.portfolioValue - usExposures.reduce((sum, stock) => sum + stock.amount, 0);
+  const currentStrategyExposure = !editStrategySetups ? null : usBasket
+    ? usResidual == null || usResidual < -0.01 ? null : [...usExposures, { setup: undefined, amount: Math.max(0, usResidual) }]
+    : currentWeights.portfolioValue == null ? null : Array.from(currentWeights.values, ([key, amount]) => ({ setup: setupForHolding(key), amount }));
   const selectedStrategyTrades = editStrategySetups ? selectedEstimates.flatMap(order => order.amount == null ? [] : [{
     setup: setupForHolding(stockIdentity(order.symbol, order.exchange)),
     amount: order.side === "SELL" ? -order.amount : order.amount,
@@ -3651,7 +3656,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     onApply={async (weights,version,profile,edit)=>{
                       await refreshWeights(weights,version,profile,edit); setManualDraftUnits({}); setPriceReviews(new Set());
                     }}/>}
-                {editStrategySetups && <BasketStrategySetups draft={strategyDraft} onChange={changeStrategyAllocation}
+                {editStrategySetups && <BasketStrategySetups draft={strategyDraft} onChange={changeStrategyAllocation} currency={usBasket ? "USD" : "INR"}
                   inputTotal={strategyInputTotal} plan={strategyPlan} current={currentStrategyExposure}
                   recommendedTrades={displayCalculations.strategyTrades} selectedTrades={selectedStrategyTrades}
                   totalAssets={portfolioAssets.totalAssets} maximumStocks={displayCalculations.parameters.maximumStocks}
@@ -8225,7 +8230,8 @@ ${zerodhaExecutionMode === "direct_market"
                 });
               };
               const start = () => retryWorkflowRead(
-                () => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens}), "Stage 2 screeners", stopped,
+                () => apiService.post<WorkflowScreens>(url, {screen_ids:assignedScreens, ...(market === "us" ? {us_rule_capture:true} : {})}),
+                "Stage 2 screeners", stopped,
                 undefined, traceRetry("screeners", "screener_dispatch"),
               );
               let outputs = await start();
@@ -8240,7 +8246,8 @@ ${zerodhaExecutionMode === "direct_market"
                 showScreens(outputs);
               }
               const failed = Object.entries(outputs).filter(([, screen]) => !["completed", "partial"].includes(screen.status));
-              if (market === "india" && failed.length) throw new Error(failed.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
+              const blocking = market === "india" ? failed : failed.filter(([key]) => key !== "bottom" && key !== "bottom-bulk");
+              if (blocking.length) throw new Error(blocking.map(([key, row]) => key + ": " + (row.error || row.status)).join("\n"));
             };
             const runSwing = async () => {
               const launch = () => apiService.createRun({
@@ -8429,7 +8436,7 @@ ${zerodhaExecutionMode === "direct_market"
             publication = publication.then(async () => {
               if (execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner)) return;
               const config = await loadFinalPolicy();
-              const equalScores = market === "india" && source.manifest.strategy === "og";
+              const equalScores = source.manifest.strategy === "og" && (market === "india" || source.manifest.us_og_rule_capture);
               if (!Object.keys(attempts).some(card => scoredCards.has(card) && (equalScores || config.weights[card] > 0))) return;
               if (!finalStarted) { finalStarted = true; markRunning(portfolio,"actionables"); }
               const final = await api.finalize(source.id,sequence,attempts,config,true,pending,requestedCards);
@@ -8983,7 +8990,7 @@ ${zerodhaExecutionMode === "direct_market"
       },
       {
         portfolio: "indmoneyUs" as const,
-        title: "IndMoney US Auto-Rebalance",
+        title: stageLedger ? "OG Strategy" : "IndMoney US Auto-Rebalance",
         buttonLabel: "Run",
       },
     ],
