@@ -12,6 +12,19 @@ export function basketAffordabilityIssue(orders: { side: string; amount: number 
 export const UNCERTAIN_BASKET_MESSAGE = 'A previous order attempt may have reached Kite. Submission is blocked until that attempt is reconciled; a timeout does not cancel an order. Check the Kite order book and contact the operator to reconcile this attempt.';
 export type BasketAttempt = { startedAt: string; state: 'in_flight' | 'uncertain' | 'reconciled'; tag?: string; reconciledAt?: number };
 export function basketAttemptKey(owner: number) { return `credx:zerodha:basket-attempt:v1:${owner}`; }
+
+const kiteOrderDay = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'short' });
+export function priorKiteOrderDay(startedAt: string, now = Date.now()) {
+  const start = Date.parse(startedAt);
+  return Number.isFinite(start) && Number.isFinite(now) && start < now && kiteOrderDay.format(start) !== kiteOrderDay.format(now);
+}
+
+export function kiteOrdersAreTerminal(value: unknown) {
+  if (!Array.isArray(value)) return false;
+  return value.every(row => typeof row?.order_id === 'string' && row.order_id.trim() &&
+    ['COMPLETE', 'CANCELLED', 'REJECTED'].includes(row.status));
+}
+
 /** These responses precede this endpoint's order execution. Network/5xx/invalid responses are uncertain. */
 export function definitiveBasketRejection(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'status' in error && [401, 403, 422].includes(Number(error.status));

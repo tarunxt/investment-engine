@@ -14,7 +14,7 @@ function proxyBudgets() {
   const names = new Set(['isZerodhaSyncRequest', 'getProxyAttemptTimeoutMs', 'getProxyTotalTimeoutMs']);
   const funcs = ast.statements.filter(n => ts.isFunctionDeclaration(n) && names.has(n.name?.text)).map(n => n.getText(ast)).join('\n');
   const constants = [...proxy.matchAll(/^const (?:ZERODHA_SYNC_PROXY_\w+|DEFAULT_BACKEND_PROXY_\w+|SAFE_FALLBACK_METHODS) = .+;$/gm)].map(m => m[0]).join('\n');
-  return vm.runInNewContext(compile(constants + funcs + '\n globalThis.budgets = {getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs, isZerodhaSyncRequest};') + '\nbudgets', { process: {env: {}}, getCapturedPortfolioAnalysisReadScope:()=>null, getResearchHistoryReadScope:()=>null, isSportsEventComparisonsRead:()=>false, isBullpenStageOneExcelDownload:()=>false, isBullpenHistoryRead:()=>false, isBullpenDashboardRead:()=>false, isBullpenAutoLiveRead:()=>false, isBullpen008Read:()=>false, readBoundedTimeout:(_,value)=>value });
+  return vm.runInNewContext(compile(constants + funcs + '\n globalThis.budgets = {getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs, isZerodhaSyncRequest};') + '\nbudgets', { process: {env: {}}, isScorecardEvidenceRecovery:()=>false, isPairwiseValidationRead:()=>false, getCapturedPortfolioAnalysisReadScope:()=>null, getResearchHistoryReadScope:()=>null, isSportsEventComparisonsRead:()=>false, isBullpenStageOneExcelDownload:()=>false, isBullpenHistoryRead:()=>false, isBullpenDashboardRead:()=>false, isBullpenAutoLiveRead:()=>false, isBullpen008Read:()=>false, readBoundedTimeout:(_,value)=>value });
 }
 
 test('Zerodha sync routes have a bounded budget below the 20s browser deadline', () => {

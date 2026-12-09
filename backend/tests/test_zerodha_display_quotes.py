@@ -85,3 +85,30 @@ def test_permission_error_without_explicit_type_is_still_not_an_expired_login():
     assert code == 403
     assert 'PermissionException' in detail
     assert 'reconnection' not in detail
+
+
+def test_slow_kite_does_not_hide_available_upstox_prices(monkeypatch):
+    from app.domains.zerodha import display_quotes, upstox_quotes
+
+    async def read():
+        kite_started, fallback_called = asyncio.Event(), asyncio.Event()
+
+        class Service:
+            async def get_quotes(self, token, instruments):
+                kite_started.set()
+                await asyncio.Event().wait()
+
+        async def upstox(owner, instruments):
+            await kite_started.wait()
+            fallback_called.set()
+            return [{"instrument": instruments[0], "price": 123.45}]
+
+        monkeypatch.setattr(display_quotes, "KITE_QUOTE_TIMEOUT_SECONDS", .05)
+        monkeypatch.setattr(upstox_quotes, "read_upstox_quotes", upstox)
+        async with asyncio.timeout(1):
+            result = await read_display_quotes(Service(), "fixture", ["NSE:ABC"], user_id=73)
+        assert fallback_called.is_set()
+        assert result["quotes"] == result["upstox_quotes"] == [{"instrument": "NSE:ABC", "price": 123.45}]
+        assert result["missing"] == []
+
+    asyncio.run(read())

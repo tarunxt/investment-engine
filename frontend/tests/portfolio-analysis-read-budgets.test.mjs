@@ -33,7 +33,7 @@ function loadApiService() {
   return loadModule("../services/api.ts", {
     "@/lib/urls": {
       URLs: {
-        zerodha: providerUrls("zerodha"),
+        zerodha: { ...providerUrls("zerodha"), portfolio: () => "/backend-api/zerodha/portfolio", orders: () => "/backend-api/zerodha/orders" },
         indmoneyUs: { ...providerUrls("indmoney-us"), portfolioSnapshot: (id) => `/backend-api/indmoney-us/portfolio/${id}` },
         runs: {
           create: () => "/backend-api/runs",
@@ -91,11 +91,12 @@ test("current workflow detail, score verification and pinned US snapshots share 
   }
 });
 
-test("Zerodha sync routes have their own bounded connection and snapshot budgets", () => {
+test("Zerodha broker routes have their own bounded read and sync budgets", () => {
   const { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs } = loadProxyBudgets();
   for (const [method, path] of [
     ["GET", "zerodha/status"], ["HEAD", "zerodha/status"],
     ["GET", "zerodha/login-url"], ["GET", "zerodha/portfolio"],
+    ["GET", "zerodha/portfolio/quotes"], ["GET", "zerodha/orders"],
     ["POST", "zerodha/callback"], ["POST", "zerodha/portfolio/sync"],
   ]) {
     assert.equal(getProxyAttemptTimeoutMs(method, path), 16_000, path);
@@ -107,10 +108,27 @@ test("Zerodha sync routes have their own bounded connection and snapshot budgets
   }
 });
 
+test("Zerodha quotes and order books have a browser deadline beyond the BFF deadline", async () => {
+  const api = loadApiService();
+  const calls = [];
+  api.get = async (url, options) => { calls.push({ url, options }); return {}; };
+  await api.zerodhaDisplayQuotes(["NSE:ABC"]);
+  await api.zerodhaOrders();
+  await api.zerodhaBasketReconciliation("cx000000000000000000");
+  assert.deepEqual(calls.map(({ url }) => url), [
+    "/backend-api/zerodha/portfolio/quotes?instruments=NSE%3AABC", "/backend-api/zerodha/orders",
+    "/backend-api/zerodha/orders?basket_attempt=cx000000000000000000",
+  ]);
+  for (const { options } of calls) {
+    assert.equal(options.timeoutMs, 20_000);
+    assert.equal(options.cache, "no-store");
+  }
+});
+
 test("captured-read budgets do not expand unrelated reads or mutations", () => {
   const { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs } = loadProxyBudgets();
   for (const path of [
-    "zerodha/orders", "zerodha/portfolio/2026-10-07", "indmoney-us/portfolio", "jobs/42",
+    "zerodha/portfolio/2026-10-07", "indmoney-us/portfolio", "jobs/42",
     "zerodha/events/run", "zerodha/events/42/extra", "other/events/latest",
     "indmoney-us/threats/not-an-id",
   ]) {

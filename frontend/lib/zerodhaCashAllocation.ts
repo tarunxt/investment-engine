@@ -8,6 +8,45 @@ export function deliveryCostPaise(listing: string, trade: number) {
   return Math.ceil(turnover * (stt + stamp + (exchangeRate + sebi) * 1.18)) + (trade < 0 ? 1534 : 0);
 }
 
+export function zerodhaMinimumCashPaise(assets: number, cashPct: number) {
+  return Math.ceil(assets * cashPct / 100 - 1e-7);
+}
+
+function cashCoversPurchases(cash: number, buys: number, minimum: number) {
+  return cash >= minimum && (buys === 0 || cash >= Math.max(5000, Math.ceil(buys * 0.01)));
+}
+
+type SelectableOrder = { id: string; side: string; exchange: string; amount: number | null };
+
+/** Use only eligible sales to fund full draft buys, in the caller's priority order. */
+export function fundedZerodhaSelection(orders: SelectableOrder[], margin: number | null, assets: number | null, cashPct: number) {
+  const sells = orders.filter(order => order.side === "SELL");
+  const selected = sells.map(order => order.id);
+  if (margin == null || assets == null || !Number.isFinite(margin) || !Number.isFinite(assets) || assets <= 0 ||
+      !Number.isFinite(cashPct) || cashPct < 0 || cashPct > 100) return selected;
+
+  const minimum = zerodhaMinimumCashPaise(Math.round(assets * 100), cashPct);
+  let cash = Math.round(margin * 100);
+  for (const order of sells) {
+    const sale = Math.round((order.amount ?? NaN) * 100);
+    if (!Number.isSafeInteger(sale) || sale <= 0) return selected;
+    cash += sale - deliveryCostPaise(order.exchange + ":", -sale);
+  }
+  let buys = 0;
+  for (const order of orders) {
+    if (order.side !== "BUY") continue;
+    const cost = Math.round((order.amount ?? NaN) * 100);
+    if (!Number.isSafeInteger(cost) || cost <= 0) continue;
+    const after = cash - cost - deliveryCostPaise(order.exchange + ":", cost);
+    if (cashCoversPurchases(after, buys + cost, minimum)) {
+      selected.push(order.id);
+      cash = after;
+      buys += cost;
+    }
+  }
+  return selected;
+}
+
 type Position = {
   key: string; issuer: string; holding: number; price: number; budget: number; shares: number;
 };
@@ -18,7 +57,7 @@ export type CashPlan = { cash: number; fees: number; reason: string; quantities:
 // squared rupee deviations, equivalent to squared weight errors at fixed NAV.
 export function planZerodhaCash(rows: Position[], assets: number, margin: number, cashPct: number, capPct: number): CashPlan | null {
   if (![assets, margin].every(Number.isSafeInteger) || assets <= 0 || ![cashPct, capPct].every(p => Number.isFinite(p) && p >= 0 && p <= 100)) return null;
-  const minimum = Math.ceil(assets * cashPct / 100 - 1e-7);
+  const minimum = zerodhaMinimumCashPaise(assets, cashPct);
   const upper = Math.min(assets, minimum + Math.floor(assets * 0.0025));
   const cap = Math.floor(assets * capPct / 100 + 1e-7);
   const totals: Totals = { cash: margin, fees: 0, buys: 0 };
@@ -29,8 +68,7 @@ export function planZerodhaCash(rows: Position[], assets: number, margin: number
     const fees = deliveryCostPaise(row.key, gross);
     return { cash: -gross - fees, fees, buys: Math.max(0, gross) };
   }
-  const feasible = (cash: number, buys: number) =>
-    cash >= minimum && (buys === 0 || cash >= Math.max(5000, Math.ceil(buys * 0.01)));
+  const feasible = (cash: number, buys: number) => cashCoversPurchases(cash, buys, minimum);
   for (const r of rows) {
     if (![r.price,r.budget,r.shares,r.holding].every(n => Number.isSafeInteger(n) && n >= 0) ||
         (r.price === 0 && (r.budget || r.shares || r.holding)) || quantities.has(r.key)) return null;

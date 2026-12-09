@@ -15,20 +15,19 @@ A response clears the record only when counts and identities are consistent, eve
 are deselected. HTTP 401/403/422 rejects before this endpoint's execution are
 retryable. Timeout, network failure, unexpected responses, 5xx and failed broker
 rows retain the lock: neither a timeout nor a failed response proves cancellation.
-Persisted records contain only timestamp and state; legacy listing details are removed on hydration. The lock survives closing/reopening the dialog, remount, reload and another tab
+Persisted records contain attempt timestamps, state and the optional tracking tag. Legacy listing details are removed on hydration. The lock survives closing/reopening the dialog, remount, reload and another tab
 for the same user. Another user's record is isolated.
 
-## Recovery limitation and release review
+## Recovery
 
-The current endpoint has no durable client request identifier/idempotency receipt,
-and the order book cannot unambiguously correlate unknown attempts. This change
-intentionally provides no automatic reset or user override of an uncertain record.
-The operator must reconcile the attempt; adding a trustworthy recovery action
-requires durable request correlation and is a separate integration decision. A
-same-symbol/side/quantity match or an empty order book is not sufficient evidence
-that a request cannot still execute. Do not describe this browser guard as backend
-idempotency or protection across devices or cleared browser storage. Root must
-review this recovery limitation before release.
+New attempts are matched to Kite by their tracking tag. Legacy attempts lacked
+this reference. For an earlier Kite order day, the account holder can review
+the exact date in Zerodha and account for any fills from the regular DAY orders.
+Cred-X then verifies the current order book has no nonterminal orders, queues a
+portfolio sync and records the manual review. Drafts based on snapshots captured
+before that check stay blocked. Same-day legacy attempts stay on hold because
+today’s empty order book cannot establish that an uncertain request finished.
+The recorded review applies to the current browser and account.
 
 ## Offline verification
 

@@ -470,7 +470,7 @@ test('actual broker preview renders US copy and labels without India routing con
  });
  const reviewDeltas = new Map();
  let sizingAssets;let providerQuotes=[];let historyState={};const tileComponent=()=>null;
- const bindings={usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({metrics:reviewDeltas.size ? stock=>{
+ const bindings={usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
    const delta=reviewDeltas.get(stock.symbol);
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{}};
  } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},...historyState});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
@@ -667,7 +667,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const allocationUniverse=actions.map((action,index)=>({id:`display-${index}`,formulaAction:action,formulaScore:index/10,stock:{key:`NSE:FIXTURE${index}`,symbol:`FIXTURE${index}`,exchange:'NSE',rows:[]},detail:{calculatedScore:index/10}}));
  const display=result.exports.ScopedZerodhaBasketPreviewDialog({...props,orders:[],allocationUniverse,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
  const displayHtml=renderToStaticMarkup(display);for(let i=0;i<actions.length;i++)assert.ok(displayHtml.includes(`FIXTURE${i}`));assert.equal((displayHtml.match(/aria-label="Select NSE FIXTURE/g)??[]).length,5);assert.match(displayHtml,/>Market</);assert.doesNotMatch(displayHtml,/visible selectable selected|display-only/);
- const regroupedBindings={...bindings,basketActionGroup:math.basketActionGroup,actionQuantityMatchesDraft:math.actionQuantityMatchesDraft,useBasketDisplayCalculations:()=>({popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement('td',{key:i},'derived')),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},metrics:stock=>({comparison:{action:stock.symbol==='ABC'?'Sell All':'Trim'},actionSizing:{stocks:-5}}),units:()=>React.createElement('button',{},'-5')})};
+ const regroupedBindings={...bindings,basketActionGroup:math.basketActionGroup,actionQuantityMatchesDraft:math.actionQuantityMatchesDraft,useBasketDisplayCalculations:()=>({parameters:math.defaultDisplayParameters(),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement('td',{key:i},'derived')),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},metrics:stock=>({comparison:{action:stock.symbol==='ABC'?'Sell All':'Trim'},actionSizing:{stocks:-5}}),units:()=>React.createElement('button',{},'-5')})};
  const regrouped={exports:{}};new Function('exports','module','require',...Object.keys(regroupedBindings),output)(regrouped.exports,regrouped,require,...Object.values(regroupedBindings));
  const originalHold={formulaAction:'Hold',formulaScore:1,stock:{key:'NSE:ICICIBANK',symbol:'ICICIBANK',exchange:'NSE',rows:[]},detail:{calculatedScore:1}};
  const regroupedTree=regrouped.exports.ScopedZerodhaBasketPreviewDialog({...comparisonProps,selectedIds:new Set(['row']),allocationUniverse:[originalHold]});const regroupedHtml=renderToStaticMarkup(regroupedTree);
@@ -1401,6 +1401,30 @@ test('quote effect fixture owns polling timers, visibility listeners and aborted
  render(true,'b',['NSE:BBB']);h.flush();assert.equal(pending.length,6);h.unmount();assert.equal(pending[5].signal.aborted,true);assert.equal(h.listeners.size,0);await finish(pending[5]);assert.equal(h.timers.size,0);
 });
 
+test('India quote retries retain only failed-batch prices from the same preview with their original timestamp',async()=>{
+ const h=hooks(),pending=[];let now=Date.parse(end)+30_000;
+ const FakeDate=class extends Date {static now(){return now;}};
+ const component=load('../components/BasketDisplayCalculations.tsx',{...h.bindings,Date:FakeDate,apiService:{
+   zerodhaDisplayQuotes:(keys,signal)=>new Promise((resolve,reject)=>pending.push({keys,signal,resolve,reject})),
+ }});
+ const quote={instrument:'NSE:AAA',price:100,as_of:end,source:'Upstox exact venue'};
+ const render=(scope='before')=>{h.start();return component.useBasketDisplayQuotes(true,'india',['NSE:AAA'],scope);};
+ render();h.flush();pending.shift().resolve({quotes:[quote],missing:[],upstox_quotes:[quote]});await tick();
+ render().retry();let during=render();h.flush();
+ assert.equal(during.refreshing,true);assert.deepEqual(during.upstoxQuotes,[quote]);
+ pending.shift().reject(new Error('quote timeout'));await tick();
+ assert.equal(render().error,'quote timeout');assert.deepEqual(render().upstoxQuotes,[quote]);
+ render().retry();render();h.flush();pending.shift().resolve({quotes:[],missing:['NSE:AAA'],upstox_quotes:[]});await tick();
+ assert.deepEqual(render().upstoxQuotes,[],'a successful missing quote supersedes the old one');
+ render().retry();render();h.flush();pending.shift().resolve({quotes:[quote],missing:[],upstox_quotes:[quote]});await tick();
+ now=Date.parse(end)+120_001;
+ render().retry();render();h.flush();pending.shift().reject(new Error('quote timeout'));await tick();assert.deepEqual(render().upstoxQuotes,[]);
+ render().retry();render();h.flush();pending.shift().resolve({quotes:[quote],missing:[],upstox_quotes:[quote]});await tick();
+ const switched=render('after');h.flush();assert.deepEqual(switched.upstoxQuotes,[]);assert.equal(switched.loading,true);
+ pending.shift().reject(new Error('quote timeout'));await tick();assert.deepEqual(render('after').upstoxQuotes,[]);
+ h.unmount();
+});
+
 test('India issuer policy sizes dual listings once and floors the post-rounding exposure', () => {
   const rows = [
     {key:'BSE:TWIN', isin:'IN0000000001', score:1, price:37, holding:34},
@@ -1610,6 +1634,18 @@ test('funding respects issuer caps and fails closed when fees make the cash floo
   assert.match(capped.reason, /could not reach/);
   assert.equal(cashMath.planZerodhaCash([{...r,holding:1, budget:0}], 100000, 90000, 100, 0), null);
   assert.equal(cashMath.planZerodhaCash([r,r], 100000, 100000, 5, 10), null);
+});
+
+test('Zerodha selection cannot count an unavailable sell or spend the reserve on delivery charges',()=>{
+ const sell={id:'sell',side:'SELL',exchange:'BSE',amount:5000};
+ const buy1={id:'first-buy',side:'BUY',exchange:'NSE',amount:4000};
+ const buy2={id:'second-buy',side:'BUY',exchange:'NSE',amount:500};
+ const buy3={id:'third-buy',side:'BUY',exchange:'NSE',amount:100};
+ const fit=cashMath.fundedZerodhaSelection;
+ assert.deepEqual(fit([sell,buy1,buy2,buy3],500,20000,5),['sell','first-buy','third-buy']);
+ assert.deepEqual(fit([buy1,buy2,buy3],500,20000,5),[]);
+ assert.deepEqual(fit([sell,buy1,buy2,buy3],null,20000,5),['sell']);
+ assert.deepEqual(fit([buy1],5000,20000,5),[],'the buy would breach the floor after fees');
 });
 
 test('shared profile defaults once, autosaves tab changes and manages a named package', async () => {
