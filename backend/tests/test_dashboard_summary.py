@@ -693,12 +693,19 @@ async def test_saved_dashboard_reads_use_cached_data_without_queueing_provider_w
 
 
 @pytest.mark.anyio
-async def test_existing_us_chart_fetch_also_captures_regular_trade_and_exact_previous_close():
+async def test_existing_us_chart_fetch_also_captures_regular_trade_and_exact_previous_close(monkeypatch):
     import httpx
-    from app.domains.dashboard.distribution_prices import public_chart, us_price_observation
+    from app.domains.dashboard import distribution_prices
 
     now = datetime(2026, 12, 7, 16, tzinfo=UTC)
-    traded = now - timedelta(minutes=1)
+    traded = now + timedelta(seconds=15)
+
+    class ReceiptClock(datetime):
+        @classmethod
+        def now(cls, tz=UTC):
+            return (traded + timedelta(seconds=1)).astimezone(tz)
+
+    monkeypatch.setattr(distribution_prices, "datetime", ReceiptClock)
     # Include a live Monday bar and enough earlier closes to use a single chart request.
     friday = datetime(2026, 12, 4, 15, tzinfo=UTC)
     closes = [100] * 200 + [110]
@@ -717,15 +724,15 @@ async def test_existing_us_chart_fetch_also_captures_regular_trade_and_exact_pre
         return httpx.Response(200, json={"chart": {"result": [result]}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        prices, mark = await public_chart(client, "NASDAQ:ABC", now, include_us_price=True)
+        prices, mark = await distribution_prices.public_chart(client, "NASDAQ:ABC", now, include_us_price=True)
     assert len(requests) == 1
     assert mark == {"listing": "NASDAQ:ABC", "traded_at": traded.isoformat(), "session": "2026-12-07",
                     "last_price": 110, "previous_session": "2026-12-04", "previous_close": 100}
     assert "2026-12-07" not in prices
-    assert not us_price_observation(result, "NYSE:ABC", "ABC", "NYSE", prices, now)
+    assert not distribution_prices.us_price_observation(result, "NYSE:ABC", "ABC", "NYSE", prices, now)
     after_early_close = datetime(2026, 11, 27, 18, 1, tzinfo=UTC)
     result["meta"]["regularMarketTime"] = int(after_early_close.timestamp())
-    assert not us_price_observation(result, "NASDAQ:ABC", "ABC", "NASDAQ", prices, now)
+    assert not distribution_prices.us_price_observation(result, "NASDAQ:ABC", "ABC", "NASDAQ", prices, now)
 
 
 @pytest.mark.anyio

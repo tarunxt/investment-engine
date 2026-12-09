@@ -116,7 +116,7 @@ async def public_chart(client, listing, now, completed_day=None, *, include_us_p
             result = reply.json()["chart"]["result"][0]
             prices = chart_prices(result, ticker, venue, now, completed_day)
             if include_us_price:
-                mark = us_price_observation(result, listing, ticker, venue, prices, now)
+                mark = us_price_observation(result, listing, ticker, venue, prices, datetime.now(UTC))
                 if mark and (latest is None or mark["traded_at"] >= latest["traded_at"]):
                     latest = mark
             recent = sorted(prices)[-200:]
