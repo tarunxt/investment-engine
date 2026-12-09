@@ -23,7 +23,7 @@ import {bulkScreenerId, csvScreenerId} from "@/lib/screenerLibrary";
 import {date,stageLastRun,stageOutput,latestOutput,route,stages,titles,type Manual,type Stage} from "./bottomFishing/model";
 import {useBottomFishing} from "./bottomFishing/useBottomFishing";
 import {Inputs} from "./bottomFishing/Inputs";
-import {CloudResults,StageOutput,StockFlow} from "./bottomFishing/StageOutput";
+import {StageOutput,StockFlow} from "./bottomFishing/StageOutput";
 import {Basket} from "./bottomFishing/Basket";
 import {StrategyRiskHorizon} from "./StrategyRiskHorizon";
 import {formatCompactStageTime} from "@/lib/datetime";
@@ -32,11 +32,11 @@ import {useScorecardBoard} from "./useScorecardBoard";
 import {useScorecardRemoval} from "./useScorecardRemoval";
 import {scorecardButton} from "./ScorecardPresentation";
 
-type Section = "Live results"|"Inputs"|"Weights"|"Saved output"|"Stock Flow";
+type Section = "Inputs"|"Saved output"|"Stock Flow";
 type Selection = {stage:Stage;section:Section};
 const headings = ["Sync portfolio","Screeners","Scorecards","Final Actionables"];
 const details = ["Sync Kite holdings, positions and margins for the connected account.","Screen against the prior 20 completed NSE sessions.","Eight technical and fundamental factors total 100 points.","Review entry decisions, quantities, stops and targets."];
-const viewNames = {"Live results":"","Inputs":"inputs","Weights":"weights","Stock Flow":"stock-flow","Saved output":""};
+const viewNames = {"Inputs":"inputs","Stock Flow":"stock-flow","Saved output":""};
 
 function kiteSyncInfo(manual: Manual | undefined, capturedAt?: string): StageInfo {
   if (capturedAt) return {state:"completed"};
@@ -156,8 +156,8 @@ function Board({owner}:{owner:WorkflowOwner}){
       const remove=stage==="screen" && assigned ? {onSelect:()=>void removeScreener("bottom","bfs"),disabled:busy||removingScreener}
         : stage==="score" && assigned ? {onSelect:()=>void scorecards.remove("bottom"),disabled:busy||scorecards.removing} : undefined;
       const dialogAction=(section:Section):TileAction=>({label:section,onSelect:()=>setSelection({stage,section})});
-      const actions:TileAction[]=[dialogAction("Inputs"),...(stage==="score"?[dialogAction("Weights")]:[]),dialogAction(stage==="screen"?"Live results":"Saved output"),dialogAction("Stock Flow"),
-        {label:"History",href:stageHref+"?view=history"},...(stage==="score"?[{label:"Scorecard history",href:route+"/score?view=scorecard-history"}]:[])];
+      const actions:TileAction[]=ruleTile?[]:[dialogAction("Inputs"),dialogAction("Saved output"),dialogAction("Stock Flow"),
+        {label:"History",href:stageHref+"?view=history"}];
       return <section key={stage} className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-3">
         <h3 className="mb-3 font-semibold">{i+1} · {headings[i]}</h3>
         {showTile && <article className={`rounded-lg p-3 ${stageTileBorder(tileInfo,"border border-slate-200")} ${getStageLedgerTone(tileInfo)}`}>
@@ -193,11 +193,11 @@ function Board({owner}:{owner:WorkflowOwner}){
     })}</div>
     {basket&&<Basket key={output.request_id ?? output.state.at ?? "pending"} owner={owner} output={output} onClose={()=>setBasket(false)}/>}
     {selection&&<SavedOutputDialog title={titles[selection.stage]+" · "+selection.section} sectionLabel={selection.section}
-      savedAt={selection.section==="Live results"||selection.section==="Inputs"||selection.section==="Weights"?undefined:selected.finished_at??selected.state.at} provenance={selection.section==="Live results"?selected.mode:selection.section==="Inputs"||selection.section==="Weights"?"Current strategy settings":selected.mode}
+      savedAt={selection.section==="Inputs"?undefined:selected.finished_at??selected.state.at} provenance={selection.section==="Inputs"?"Current strategy settings":selected.mode}
       routeUrl={sectionRoute} onClose={()=>setSelection(null)} onRetry={()=>void model.refresh()} loading={!data}>
-      <div className="space-y-3 p-5 text-sm">{!data?<p>Loading strategy…</p>:selection.section==="Inputs"||selection.section==="Weights"?
-        <Inputs stage={selection.stage} weights={selection.section==="Weights"} data={data} save={model.save} run={model.run} active={model.active||model.sending}/>:
-        selection.section==="Live results"?<CloudResults output={screen} model={model}/>:selection.section==="Stock Flow"?<StockFlow output={selected} stage={selection.stage}/>:<StageOutput stage={selection.stage} output={stageOutput(data,selection.stage)}/>}</div>
+      <div className="space-y-3 p-5 text-sm">{!data?<p>Loading strategy…</p>:selection.section==="Inputs"?
+        <Inputs stage={selection.stage} data={data} save={model.save} run={model.run} active={model.active||model.sending}/>:
+        selection.section==="Stock Flow"?<StockFlow output={selected} stage={selection.stage}/>:<StageOutput stage={selection.stage} output={stageOutput(data,selection.stage)}/>}</div>
     </SavedOutputDialog>}
   </section></TileRunSelection.Provider>;
 }

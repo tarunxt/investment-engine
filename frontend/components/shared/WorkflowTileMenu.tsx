@@ -32,12 +32,14 @@ export function WorkflowTileHeader({ tileId, title, status, openStage, actions =
   const titleClass = "cursor-pointer rounded-sm text-left underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-indigo-600";
   let heading = label;
   const destination = navigation ? { href: stageSectionHref(navigation, "output"), navigation } : openStage;
+  const sections = navigation ? stageSections[navigation.kind] : [];
+  const sectionLabels = new Set<string>([...sections.map(section => stageSectionLabels[section]), "Saved output", "Duration"]);
   const menu: TileAction[] = navigation ? [
     { label: "Open Stage", href: stageSectionHref(navigation, "output"), navigation },
-    ...stageSections[navigation.kind].map(section => ({
+    ...sections.map(section => ({
       label: stageSectionLabels[section], href: stageSectionHref(navigation, section),
     })),
-    ...actions,
+    ...actions.filter(action => !sectionLabels.has(action.label)),
     { label: "Run This Stage", href: stageRunHref(navigation) },
   ] : stageMenuActions(actions, openStage);
   if (destination) {
