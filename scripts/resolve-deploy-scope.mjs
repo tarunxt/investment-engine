@@ -12,6 +12,9 @@ export const REVIEWED_ORCHESTRATION_PATHS = new Set([
   'scripts/detect-deploy-scope.test.mjs',
   'deploy/no-docker/test_contained_recovery_deployment.py',
   'deploy/no-docker/deploy-storage-safety.test.mjs',
+  'deploy/no-docker/production-deploy.sh',
+  'deploy/no-docker/credx-ssm-deploy.yml',
+  'scripts/wait-for-ssm-command.sh',
 ]);
 const shaPattern = /^[0-9a-f]{40}$/;
 export function frontendProofPaths(paths) {
@@ -32,9 +35,7 @@ export function resolveReleaseScope(input, io) {
   if (event === 'workflow_dispatch') {
     if (ref !== 'refs/heads/main') throw new Error('Manual deployment requires main');
     if (!['auto', 'frontend', 'backend', 'full'].includes(requestedScope)) throw new Error('Unknown manual scope');
-    if (input.runnerSshWindow && (!['frontend', 'full'].includes(requestedScope) || input.expectedSha !== sha)) {
-      throw new Error('Runner SSH window requires explicit frontend or full scope and the exact reviewed SHA');
-    }
+    if (input.expectedSha && input.expectedSha !== sha) throw new Error('Manual deployment requires the exact reviewed SHA');
     if (requestedScope === 'frontend') {
       if (input.expectedSha !== sha) throw new Error('Frontend release requires the exact reviewed SHA');
       // Successful scope-detection-only holds are not deployment evidence.
@@ -46,7 +47,7 @@ export function resolveReleaseScope(input, io) {
     }
     if (requestedScope === 'auto' || requestedScope === 'full') return result('full-stack');
     let currentDeployed = false;
-    try { currentDeployed = runs(`head_sha=${sha}&event=push`).some(run => run.head_sha === sha && deployed(run)); } catch { /* existing contained full-stack recovery */ }
+    try { currentDeployed = runs(`head_sha=${sha}`).some(run => run.head_sha === sha && deployed(run)); } catch { /* existing contained full-stack recovery */ }
     return result(currentDeployed ? 'backend-only' : 'full-stack');
   }
   if (event !== 'push' || ref !== 'refs/heads/main') throw new Error('Unsupported production event');
@@ -55,7 +56,7 @@ export function resolveReleaseScope(input, io) {
   if (paths.some(path => REVIEWED_ORCHESTRATION_PATHS.has(path))) return result('held', '', 'Orchestration change requires reviewed manual scope');
   let scope = classifyDeploymentScope(paths);
   let previousDeployed = false;
-  try { previousDeployed = runs(`head_sha=${before}&event=push`).some(run => run.head_sha === before && deployed(run)); } catch { /* fail closed for frontend */ }
+  try { previousDeployed = runs(`head_sha=${before}`).some(run => run.head_sha === before && deployed(run)); } catch { /* fail closed for frontend */ }
   if (scope === 'frontend-only' && !previousDeployed) return result('held', '', 'Previous deployment unverified; frontend scope will not broaden');
   if (scope !== 'none' && !previousDeployed) scope = 'full-stack';
   const directive = io.git(['log', '-1', '--pretty=%B']).match(/^\[deploy-scope:(frontend|backend|full)\]$/gm)?.at(-1);
@@ -69,7 +70,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const result = resolveReleaseScope({ sha: process.env.GITHUB_SHA, before: process.env.BEFORE_SHA,
       event: process.env.GITHUB_EVENT_NAME, ref: process.env.GITHUB_REF,
-      runnerSshWindow: process.env.RUNNER_SSH_WINDOW === 'true',
       requestedScope: process.env.REQUESTED_SCOPE, expectedSha: process.env.EXPECTED_RELEASE_SHA, repository: process.env.GITHUB_REPOSITORY }, {
       git: args => execFileSync('git', args, { encoding: 'utf8' }),
       api: path => JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8' })),

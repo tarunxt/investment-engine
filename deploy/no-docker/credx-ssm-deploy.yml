@@ -1,0 +1,269 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: GitHub OIDC and Systems Manager release transport for the Cred-X Mumbai EC2 instance
+
+Parameters:
+  ProductionInstance:
+    Type: AWS::EC2::Instance::Id
+  InstanceRoleName:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,64}$'
+
+Resources:
+  GitHubIdentity:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  ReleaseBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub credx-production-deploy-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireReleaseTransportFiles
+            Prefix: releases/
+            Status: Enabled
+            ExpirationInDays: 2
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  ReleaseBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ReleaseBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ReleaseBucket.Arn
+              - !Sub ${ReleaseBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  AmazonEc2DeployAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: CredXSystemsManagerReleaseTransport
+      Roles:
+        - !Ref InstanceRoleName
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RegisterAndOpenSystemsManagerChannels
+            Effect: Allow
+            Action:
+              - ssm:UpdateInstanceInformation
+              - ssmmessages:CreateControlChannel
+              - ssmmessages:CreateDataChannel
+              - ssmmessages:OpenControlChannel
+              - ssmmessages:OpenDataChannel
+              - ec2messages:AcknowledgeMessage
+              - ec2messages:DeleteMessage
+              - ec2messages:FailMessage
+              - ec2messages:GetEndpoint
+              - ec2messages:GetMessages
+              - ec2messages:SendReply
+            Resource: '*'
+            Condition:
+              ArnEquals:
+                ec2:SourceInstanceARN: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${ProductionInstance}
+          - Sid: ReadPrivateReleaseFiles
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub ${ReleaseBucket.Arn}/releases/*
+            Condition:
+              ArnEquals:
+                ec2:SourceInstanceARN: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${ProductionInstance}
+
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: CredXGitHubProductionDeploy
+      MaxSessionDuration: 7200
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubIdentity
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:tarunxt/investment-engine:environment:credx-production
+      Policies:
+        - PolicyName: CredXReleaseActions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${ProductionInstance}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${ReadPublicBuildFlag}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${DeployRelease}
+              - Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub ${ReleaseBucket.Arn}/releases/*
+
+  ReadPublicBuildFlag:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: CredXReadPublicBuildFlag
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Read only the non-secret Cred-X frontend audit build flag
+        mainSteps:
+          - action: aws:runShellScript
+            name: readFlag
+            inputs:
+              timeoutSeconds: '30'
+              runCommand:
+                - |
+                  python3 -B - <<'PY'
+                  import re
+                  from pathlib import Path
+
+                  matches = []
+                  for line in Path('/etc/investor/frontend.env').read_text().splitlines():
+                      match = re.fullmatch(r'\s*NEXT_PUBLIC_RECOMMENDATION_AUDIT_ENABLED\s*=\s*(.*?)\s*', line)
+                      if match:
+                          value = match.group(1)
+                          if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                              value = value[1:-1]
+                          if value not in {'true', 'false'}:
+                              raise SystemExit('Invalid public audit flag')
+                          matches.append(value)
+                  if len(matches) > 1:
+                      raise SystemExit('Duplicate public audit flag')
+                  print('CREDX_PUBLIC_AUDIT_FLAG=' + (matches[0] if matches else 'false'))
+                  PY
+
+  DeployRelease:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: CredXDeployRelease
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Stage the private artifact and run the reviewed Cred-X deployment transaction
+        parameters:
+          ReleaseSha:
+            type: String
+            default: none
+            allowedPattern: '^(none|[0-9a-f]{40})$'
+            interpolationType: ENV_VAR
+          Scope:
+            type: String
+            allowedValues: [frontend-only, backend-only, full-stack, verify]
+            interpolationType: ENV_VAR
+          FrontendBaseSha:
+            type: String
+            default: none
+            allowedPattern: '^(none|[0-9a-f]{40})$'
+            interpolationType: ENV_VAR
+          RunId:
+            type: String
+            allowedPattern: '^[1-9][0-9]{0,20}$'
+            interpolationType: ENV_VAR
+          RunAttempt:
+            type: String
+            allowedPattern: '^[1-9][0-9]{0,8}$'
+            interpolationType: ENV_VAR
+          UpstoxUsernames:
+            type: String
+            default: tarunxtcrypto
+            allowedPattern: '^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$'
+            interpolationType: ENV_VAR
+          AppRoot:
+            type: String
+            default: /srv/investment-engine
+            allowedValues: [/srv/investment-engine, /srv/investor]
+            interpolationType: ENV_VAR
+          AppUser:
+            type: String
+            default: investment-engine
+            allowedValues: [investment-engine, investor]
+            interpolationType: ENV_VAR
+        mainSteps:
+          - action: aws:runShellScript
+            name: deployRelease
+            inputs:
+              timeoutSeconds: '3600'
+              runCommand:
+                - !Sub |
+                    #!/usr/bin/env bash
+                    set -euo pipefail
+                    [[ "$SSM_RunId" =~ ^[1-9][0-9]{0,20}$ && "$SSM_RunAttempt" =~ ^[1-9][0-9]{0,8}$ ]]
+                    prefix="releases/$SSM_RunId/$SSM_RunAttempt"
+                    bucket='${ReleaseBucket}'
+                    export AWS_DEFAULT_REGION='${AWS::Region}'
+                    export AWS_PAGER=''
+                    export DEPLOY_COMMIT_SHA="$SSM_ReleaseSha" DEPLOY_SCOPE="$SSM_Scope"
+                    export FRONTEND_BASE_SHA="$SSM_FrontendBaseSha"
+                    export APP_ROOT="$SSM_AppRoot" APP_USER="$SSM_AppUser"
+                    export UPSTOX_LTP_ALLOWED_USERNAMES="$SSM_UpstoxUsernames"
+                    if [[ ! -d "$APP_ROOT" ]]; then export APP_ROOT=/srv/investor; fi
+                    if ! id "$APP_USER" >/dev/null 2>&1; then export APP_USER=investor; fi
+                    test -d "$APP_ROOT/.git"
+                    id "$APP_USER" >/dev/null
+                    command -v aws >/dev/null
+                    stage=$(mktemp -d /tmp/investor-deploy-ssm.XXXXXXXX)
+                    trap 'rm -rf -- "$stage"' EXIT
+                    fetch_object() {
+                      aws s3api get-object --bucket "$bucket" --key "$prefix/$1" "$stage/$1" >/dev/null
+                    }
+                    if [[ "$DEPLOY_SCOPE" == verify ]]; then
+                      command -v flock >/dev/null
+                      fetch_object transport-probe
+                      grep -Fxq 'Cred-X deployment transport probe' "$stage/transport-probe"
+                      echo CREDX_DEPLOY_TRANSPORT_OK
+                      exit 0
+                    fi
+                    [[ "$DEPLOY_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
+                    sudo -u "$APP_USER" -H git -C "$APP_ROOT" fetch origin refs/heads/main:refs/remotes/origin/main
+                    sudo -u "$APP_USER" -H git -C "$APP_ROOT" merge-base --is-ancestor "$DEPLOY_COMMIT_SHA" refs/remotes/origin/main
+                    sudo -u "$APP_USER" -H git -C "$APP_ROOT" show "$DEPLOY_COMMIT_SHA:deploy/no-docker/production-deploy.sh" > "$stage/production-deploy.sh"
+                    export REMOTE_ARTIFACT_DIR="$stage"
+                    export REMOTE_ARTIFACT_FILE="frontend-runtime-$DEPLOY_COMMIT_SHA.tar.gz"
+                    if [[ "$DEPLOY_SCOPE" != backend-only ]]; then
+                      fetch_object "$REMOTE_ARTIFACT_FILE"
+                      fetch_object "$REMOTE_ARTIFACT_FILE.sha256"
+                    fi
+                    bash "$stage/production-deploy.sh"
+Outputs:
+  DeployRoleArn:
+    Value: !GetAtt GitHubDeployRole.Arn
+  ArtifactBucket:
+    Value: !Ref ReleaseBucket
+  ProductionInstanceId:
+    Value: !Ref ProductionInstance

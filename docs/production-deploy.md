@@ -1,6 +1,6 @@
 # Production deploy runbook
 
-This repo deploys production through GitHub Actions over SSH. Codex should change code in GitHub; GitHub Actions then syncs `main` to the EC2 checkout and restarts the production services.
+GitHub Actions deploys the reviewed commit from `main` through AWS Systems Manager Run Command in Mumbai. The deployment uses short-lived AWS credentials from GitHub OpenID Connect (OIDC).
 
 ## Production target
 
@@ -18,17 +18,26 @@ This repo deploys production through GitHub Actions over SSH. Codex should chang
   - `investor-celery-beat-worker` — `beat` periodic-dispatch queue
   - `investor-frontend` for full-stack deploys
 
-## Required GitHub repository secrets
+## AWS and GitHub setup
 
-Set these under GitHub repo settings → Secrets and variables → Actions → Repository secrets:
+An AWS administrator provisions `deploy/no-docker/credx-ssm-deploy.yml` in
+`ap-south-1` using the existing EC2 instance ID and its IAM role name.
+The instance must be online in Systems Manager with an agent that supports
+`ENV_VAR` interpolation (3.3.2746.0 or newer) and have the AWS CLI installed.
+The stack grants the existing instance role only the Systems Manager actions
+needed for this connection and read access to the deployment files.
 
-- `EC2_HOST`: production EC2 public IP or hostname
-- `EC2_USER`: SSH user, normally `ubuntu`
-- `EC2_SSH_KEY`: private SSH key with access to the EC2 host
-- `EC2_SSH_FINGERPRINT`: optional but recommended SHA256 host-key fingerprint;
-  both artifact transfer and remote execution verify it when configured
+Create the GitHub environment `credx-production` with deployment branch
+policy restricted to the `main` branch. Set its environment variables
+`CREDX_DEPLOY_ROLE_ARN`, `CREDX_DEPLOY_INSTANCE_ID` and
+`CREDX_DEPLOY_BUCKET` from the stack outputs. The IAM trust policy requires
+this repository and this environment. The deployment role can call only the
+two Cred-X command documents against the production instance.
 
-Do not commit the SSH key to the repo.
+Run the workflow on `main` with scope `verify` to test OIDC, the public
+build flag lookup and an S3 write/read round trip. This scope does not
+change the checkout or restart services. The workflow prints the Systems
+Manager invocation ID. Full command output is available in the AWS account.
 
 ## Optional GitHub repository variables
 
@@ -67,7 +76,7 @@ can also be run manually from `main` with `auto`, `frontend`, `backend`, or
 `full` scope. A push following a failed, cancelled, or unverifiable deploy is
 forced to full-stack so a skipped deployment cannot leave backend migrations
 or services behind. A manually requested narrow scope is also broadened to
-full-stack unless the current `main` SHA already has a successful push
+full-stack unless the current `main` SHA already has a successful
 deployment. `scripts/release-prod.sh --scope` adds a visible commit directive;
 the workflow combines it with detected changes and never lets it mask a broader
 required scope.
@@ -91,7 +100,7 @@ For frontend and full-stack scopes, GitHub Actions:
    dependencies, deduplicated `public` files, static assets, build fingerprint,
    and a non-secret deployment manifest. Tests, build caches, and development
    configuration files are excluded.
-5. Transfers the checksummed artifact to EC2.
+5. Uploads the checksummed artifact to the private deployment bucket. EC2 downloads it using its instance role. S3 expires the transfer files after two days.
 
 EC2 syncs the exact commit that produced the artifact, not whichever commit is
 newest when a queued deploy starts. The artifact is extracted directly into

@@ -1,4 +1,4 @@
-"""Execute the real SSH workflow script against temporary source and fake services.
+"""Execute the real production deployment driver against temporary source and fake services.
 
 No SSH, systemd, git checkout, network, migration or credential access occurs.
 """
@@ -12,6 +12,7 @@ import shutil
 import secrets
 import subprocess
 import sys
+import textwrap
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -58,11 +59,9 @@ fi
         virtual_time = self.root / "virtual-time.bash"
         virtual_time.write_text('sleep() { SECONDS=$((SECONDS + $1)); }\n')
         self.make_shims()
-        workflow=yaml.load((REPO/".github/workflows/deploy.yml").read_text(),Loader=yaml.BaseLoader)
-        step=next(s for s in workflow["jobs"]["deploy-production"]["steps"] if s.get("id")=="deploy-ssh")
-        script=step["with"]["script"]
-        script=re.sub(r'\$\{\{ vars\.EC2_APP_PATH.*?\}\}',str(self.app),script)
-        script=re.sub(r'\$\{\{ vars\.EC2_APP_USER.*?\}\}',getpass.getuser(),script)
+        script=(REPO/"deploy/no-docker/production-deploy.sh").read_text()
+        script=script.replace('APP_ROOT="${APP_ROOT:-/srv/investment-engine}"', f'APP_ROOT="{self.app}"')
+        script=script.replace('APP_USER="${APP_USER:-investment-engine}"', f'APP_USER="{getpass.getuser()}"')
         script=script.replace('/etc/investor/backend.env',str(self.envfile)).replace('/run/investor-production-deploy.lock',str(self.root/"lock"))
         self.script=self.root/"workflow.sh";self.script.write_text(script)
         artifacts=self.app/"artifacts";(artifacts/"frontend.tar.gz").write_text("fixture");(artifacts/"frontend.tar.gz.sha256").write_text("fixture")
@@ -352,9 +351,9 @@ else: print('401',end='')
                     with self.assertRaises(SystemExit): exec(compile(probe,'runtime-probe','exec'),{})
 
     def test_public_build_probe_redacts_other_keys_and_refuses_invalid_flags(self):
-        workflow=yaml.load((REPO/'.github/workflows/deploy.yml').read_text(),Loader=yaml.BaseLoader)
-        step=next(s for s in workflow['jobs']['build-frontend']['steps'] if s.get('id')=='audit-public-flag')
-        probe=step['with']['script'].split("<<'PY'\n",1)[1].split('\nPY',1)[0]
+        template=(REPO/'deploy/no-docker/credx-ssm-deploy.yml').read_text()
+        lines=template.split("<<'PY'\n",1)[1].split('                  PY',1)[0]
+        probe=textwrap.dedent(lines)
         for content,expected in [('NEXTAUTH_SECRET=fixture-never-output\n','false'),('NEXT_PUBLIC_RECOMMENDATION_AUDIT_ENABLED="true"\nNEXTAUTH_SECRET=fixture-never-output','true'),('NEXT_PUBLIC_RECOMMENDATION_AUDIT_ENABLED=false','false'),('NEXT_PUBLIC_RECOMMENDATION_AUDIT_ENABLED=$(invalid)',None),('NEXT_PUBLIC_RECOMMENDATION_AUDIT_ENABLED=true\nNEXT_PUBLIC_RECOMMENDATION_AUDIT_ENABLED=false',None)]:
             with self.subTest(expected=expected),patch.object(Path,'read_text',return_value=content),patch('sys.stdout',new_callable=io.StringIO) as output:
                 if expected is None:
