@@ -153,15 +153,15 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
   const openDuration = (item: Stage) => {
     setDurationStage(item);
   };
-  const evidenceActions = (item: Stage): TileAction[] => {
+  const evidenceActions = (item: Stage, includeLegacyViews = true): TileAction[] => {
     const controls: [string, (() => void) | undefined][] = [
       ["Inputs", item.onInputClick], ["Models", item.onInfoClick], ["Prompt", item.onPromptClick],
       ["Saved output", item.onOutputClick],
       ["Duration", getIdleStageRows(item.stage, item.info, item.now).some(row => row.label === "Duration") ? () => openDuration(item) : undefined],
       ["Calculation", item.onCalculationsClick], ["Stock Flow", onStockFlowClick],
     ];
-    const actions: TileAction[] = controls.flatMap(([label, onSelect]) => onSelect ? [{ label, onSelect }] : []);
-    actions.push({ label: "History", href: historyHref });
+    const actions: TileAction[] = includeLegacyViews ? controls.flatMap(([label, onSelect]) => onSelect ? [{ label, onSelect }] : []) : [];
+    if (includeLegacyViews) actions.push({ label: "History", href: historyHref });
     const card = item.stage;
     if (market && isCard(card)) {
       actions.push({label:"Scorecard history",href:scorecardHref(market,card)});
@@ -222,15 +222,15 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           const ranking = item.info.frozenFinal?.actionable_ranking as { rows?: RankedListing[] } | undefined;
           const label = evidenceLabel(item);
           const upcoming = active && (item.info.state === "idle" || item.info.state === "queued");
-          const actions = evidenceActions(item);
           const remove = key === "swing" ? swingRemoval : isCard(key) ? scorecardRemoval?.(key) : undefined;
-          if (item.onSyncNowClick) actions.push({ label: "Sync Now", onSelect: item.onSyncNowClick });
           const sequence = item.info.workflowSequence ?? workflowSequence;
           const navigation = market && isCard(key)
             ? { kind: "ai-scorecard" as const, href: scorecardHref(market, key, sequence) }
             : market && key === "swing"
               ? { kind: "ai-screener" as const, href: "/console/" + (market === "zerodha" ? "zerodha" : "indmoney-us") +
                 "/swing-trade" + (sequence ? "?sequence=" + sequence : "") } : undefined;
+          const actions = evidenceActions(item, !navigation);
+          if (item.onSyncNowClick) actions.push({ label: "Sync Now", onSelect: item.onSyncNowClick });
           return <div key={key} className="mb-3">
             <article className={`rounded-lg p-3 ${stageTileBorder(item.info, "border border-slate-200")} ${getStageLedgerTone(item.info)}`}>
               {tileHeader(key, title, actions, item.info, stageDestination(item), remove, navigation)}
