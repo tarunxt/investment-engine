@@ -58,7 +58,44 @@ def move_positions(positions, events, direction):
     return result
 
 
-def replay_positions(market, days, anchors, trades):
+def reconcile_kite_anchors(days, known, changes, unsettled):
+    """Keep same-day delivery fills only when another holdings capture corroborates them."""
+    steps = sorted(known)
+    # Each path ends at one interpretation of the last anchor. Prefer the path
+    # that verifies the most sessions, then the one with fewer adjustments.
+    paths = [(0, 0, [known[steps[0]]])]
+    first = steps[0]
+    if first in unsettled and changes[first]:
+        adjusted = move_positions(known[first], changes[first], 1)
+        if adjusted != known[first] and all(qty >= 0 for qty in adjusted.values()):
+            paths.append((0, -1, [adjusted]))
+
+    for left, right in zip(steps, steps[1:]):
+        interval = [day for day in days if left < day <= right]
+        predictions = []
+        for score, edits, path in paths:
+            expected = path[-1]
+            for day in interval:
+                expected = move_positions(expected, changes[day], 1)
+                if any(qty < 0 for qty in expected.values()):
+                    expected = None
+                    break
+            predictions.append((score, edits, path, expected))
+
+        choices = [(0, known[right])]
+        if right in unsettled and changes[right]:
+            adjusted = move_positions(known[right], changes[right], 1)
+            if adjusted != known[right] and all(qty >= 0 for qty in adjusted.values()):
+                choices.append((-1, adjusted))
+        paths = [max(
+            ((score + (len(interval) if expected == choice else 0), edits + adjustment, [*path, choice])
+             for score, edits, path, expected in predictions), key=lambda candidate: candidate[:2],
+        ) for adjustment, choice in choices]
+
+    return dict(zip(steps, max(paths, key=lambda candidate: candidate[:2])[2]))
+
+
+def replay_positions(market, days, anchors, trades, *, unsettled=()):
     """Validate replay between independent broker holdings, preserving verified intervals."""
     if not anchors or not days:
         return {}, {}
@@ -91,6 +128,8 @@ def replay_positions(market, days, anchors, trades):
             trade.quantity if trade.side == "BUY" else -trade.quantity
         )
 
+    if market == "india" and unsettled:
+        known = reconcile_kite_anchors(days, known, changes, unsettled)
     latest = max(known)
     confirmed = dict(known)
     inferred = {}
@@ -120,16 +159,24 @@ def replay_positions(market, days, anchors, trades):
     return confirmed, securities
 
 
-def price_portfolio(positions, closes, prior, day):
+def closing_pair(key, closes, prior, day):
+    series, split = closes.get(key, ({}, None))
+    if split and prior < split:
+        return None
+    pair = series.get(prior.isoformat()), series.get(day.isoformat())
+    if all(type(price) in (float, int) and isfinite(price) and price > 0 for price in pair):
+        return pair
+    return None
+
+
+def price_portfolio(positions, closes, prior, day, *, official=None):
     """Use identical quantities on both sides of the close-to-close comparison."""
     baseline, moves = [], []
     for key, qty in positions.items():
-        series, split = closes.get(key, ({}, None))
-        if split and prior < split:
+        pair = (official or {}).get(key) or closing_pair(key, closes, prior, day)
+        if pair is None:
             return None
-        before, after = series.get(prior.isoformat()), series.get(day.isoformat())
-        if not all(type(price) in (float, int) and isfinite(price) and price > 0 for price in (before, after)):
-            return None
+        before, after = pair
         baseline.append(float(qty) * before)
         moves.append(float(qty) * (after - before))
     pnl = fsum(moves)

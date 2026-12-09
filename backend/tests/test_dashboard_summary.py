@@ -960,3 +960,37 @@ def test_portfolio_replay_reverses_trades_and_rejects_a_divergent_holdings_inter
     assert price_portfolio(positions[days[2]], {}, days[1], days[2]) is None
     mismatched, _ = replay_positions("india", days, holdings, [])
     assert set(mismatched) == set(holdings)
+
+
+def test_kite_replay_reconciles_pending_delivery_fills_against_next_capture():
+    from decimal import Decimal
+    from app.domains.dashboard.pnl_replay import Equity, replay_positions
+
+    days = [date(2026, 12, day) for day in (1, 2, 3, 4)]
+    bought = Equity("BUY", "NSE", "INE123A01010")
+    sold = Equity("SELL", "NSE", "INE123A01028")
+    opening = [(bought, Decimal(3)), (sold, Decimal(4))]
+    settled = [(bought, Decimal(5)), (sold, Decimal(1))]
+    trades = [SimpleNamespace(symbol=stock.symbol, exchange="NSE", isin=stock.isin, trade_date=days[0],
+                              side=side, quantity=Decimal(qty))
+              for stock, side, qty in [(bought, "BUY", 2), (sold, "SELL", 3)]]
+    anchors = {days[0]: opening, days[3]: settled}
+    positions, _ = replay_positions("india", days, anchors, trades, unsettled={days[0]})
+    assert set(positions) == set(days)
+    assert positions[days[0]] == {bought.isin: 5, sold.isin: 1}
+    unsupported, _ = replay_positions("india", days, {days[0]: opening}, trades, unsettled={days[0]})
+    assert unsupported[days[0]] == {bought.isin: 3, sold.isin: 4}
+
+
+def test_india_backfill_values_both_sides_of_a_missing_close_from_one_exchange():
+    from decimal import Decimal
+    from app.domains.dashboard.pnl_backfill_prices import quote_pair
+    from app.domains.dashboard.pnl_replay import price_portfolio
+
+    isin = "INE123A01010"
+    report = {f"NSE_EQ|{isin}": {"price": 125, "day_return": 25}}
+    pair = quote_pair(report, "NSE", isin)
+    assert pair == (100, 125)
+    assert quote_pair(report, "BSE", isin) is None
+    mark = price_portfolio({isin: Decimal(2)}, {}, date(2026, 12, 8), date(2026, 12, 9), official={isin: pair})
+    assert mark == {"pnl": 50, "return_pct": 25}
