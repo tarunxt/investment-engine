@@ -1402,8 +1402,9 @@ test('quote effect fixture owns polling timers, visibility listeners and aborted
 });
 
 test('India quote retries retain only failed-batch prices from the same preview with their original timestamp',async()=>{
- const h=hooks(),pending=[];
- const component=load('../components/BasketDisplayCalculations.tsx',{...h.bindings,apiService:{
+ const h=hooks(),pending=[];let now=Date.parse(end)+30_000;
+ const FakeDate=class extends Date {static now(){return now;}};
+ const component=load('../components/BasketDisplayCalculations.tsx',{...h.bindings,Date:FakeDate,apiService:{
    zerodhaDisplayQuotes:(keys,signal)=>new Promise((resolve,reject)=>pending.push({keys,signal,resolve,reject})),
  }});
  const quote={instrument:'NSE:AAA',price:100,as_of:end,source:'Upstox exact venue'};
@@ -1415,6 +1416,9 @@ test('India quote retries retain only failed-batch prices from the same preview 
  assert.equal(render().error,'quote timeout');assert.deepEqual(render().upstoxQuotes,[quote]);
  render().retry();render();h.flush();pending.shift().resolve({quotes:[],missing:['NSE:AAA'],upstox_quotes:[]});await tick();
  assert.deepEqual(render().upstoxQuotes,[],'a successful missing quote supersedes the old one');
+ render().retry();render();h.flush();pending.shift().resolve({quotes:[quote],missing:[],upstox_quotes:[quote]});await tick();
+ now=Date.parse(end)+120_001;
+ render().retry();render();h.flush();pending.shift().reject(new Error('quote timeout'));await tick();assert.deepEqual(render().upstoxQuotes,[]);
  render().retry();render();h.flush();pending.shift().resolve({quotes:[quote],missing:[],upstox_quotes:[quote]});await tick();
  const switched=render('after');h.flush();assert.deepEqual(switched.upstoxQuotes,[]);assert.equal(switched.loading,true);
  pending.shift().reject(new Error('quote timeout'));await tick();assert.deepEqual(render('after').upstoxQuotes,[]);

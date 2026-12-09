@@ -53,11 +53,15 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
         const result = await load();
         if (active && result) {
           const { failed, quotes, upstoxQuotes, ...data } = result;
-          setState(previous => ({
-            request, attempt, ...data,
-            quotes: [...quotes, ...(previous.request === request ? previous.quotes.filter(row => failed.has(row.instrument)) : [])],
-            upstoxQuotes: [...upstoxQuotes, ...(previous.request === request ? (previous.upstoxQuotes ?? []).filter(row => failed.has(row.instrument)) : [])],
-          }));
+          const now = Date.now();
+          setState(previous => {
+            const retain = (rows: typeof quotes = []) => previous.request === request ? rows.filter(row => {
+              const age = now - Date.parse(row.as_of);
+              return failed.has(row.instrument) && age >= 0 && age <= 120_000;
+            }) : [];
+            return { request, attempt, ...data, quotes: [...quotes, ...retain(previous.quotes)],
+              upstoxQuotes: [...upstoxQuotes, ...retain(previous.upstoxQuotes)] };
+          });
         }
         failures = result?.failed.size ? failures + 1 : 0;
       } catch (error: unknown) {
