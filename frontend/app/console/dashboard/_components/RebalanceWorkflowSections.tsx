@@ -2067,13 +2067,11 @@ function getWorkflowRunCost(state: WorkflowState, sequence: number | null, fx: n
   return sumRebalanceCosts(stages, fx);
 }
 
-function getWorkflowRunDuration(state: WorkflowState, now = Date.now()) {
-  const starts = COST_BEARING_STAGES.map((stage) =>
-    parseTimestampMs(state[stage].startedAt),
-  ).filter(Boolean);
-  const ends = COST_BEARING_STAGES.map((stage) =>
-    parseTimestampMs(state[stage].endedAt ?? state[stage].completedAt),
-  ).filter(Boolean);
+function getWorkflowRunDuration(state: WorkflowState, now = Date.now(), modelStagesOnly = false) {
+  const stages = COST_BEARING_STAGES.map(stage => state[stage])
+    .filter(info => !modelStagesOnly || (info.totalLlms ?? 0) > 0);
+  const starts = stages.map(info => parseTimestampMs(info.startedAt)).filter(Boolean);
+  const ends = stages.map(info => parseTimestampMs(info.endedAt ?? info.completedAt)).filter(Boolean);
   if (!starts.length) return null;
   return formatDuration(
     new Date(Math.min(...starts)).toISOString(),
@@ -3131,7 +3129,9 @@ function ScopedZerodhaBasketPreviewDialog({
     const quote = verifiedFetchedDisplayQuote(tradingViewMarket === "india" ? (quoteRead.upstoxQuotes ?? []).filter(row => row.source.startsWith("Upstox ")) : quoteRead.quotes, symbol, exchange);
     const stale = tradingViewMarket === "us" && quoteRead.vendorQuotes?.some(row => row.instrument === stockIdentity(symbol, exchange) && row.stale);
     return <td className="whitespace-nowrap px-4 py-3 text-slate-700" data-sort-value={usBasket ? quote?.price : undefined} data-provider={tradingViewMarket === "india" ? "upstox" : "alpaca-iex"} title={quote ? `${quote.source} · As of ${quote.asOf}` : tradingViewMarket === "india" ? "No Upstox quote available for this exact listing" : "No verified Alpaca IEX trade available for this exact listing"}>
-      {quote ? <><div>{formatBasketCurrency(quote.price, basketCurrency)}</div><time dateTime={quote.asOf} className="block text-[10px] text-slate-500">{formatCompactQuoteTime(quote.asOf)}</time>{stale && <span className="block text-xs text-amber-700">Stale last trade</span>}</> : "Unavailable"}
+      {quote ? <><div>{usBasket && Math.round(quote.price * 100) / 100 !== quote.price ? quote.price.toLocaleString("en-US", {
+        style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
+      }) : formatBasketCurrency(quote.price, basketCurrency)}</div><time dateTime={quote.asOf} className="block text-[10px] text-slate-500">{formatCompactQuoteTime(quote.asOf)}</time>{stale && <span className="block text-xs text-amber-700">Stale last trade</span>}</> : "Unavailable"}
     </td>;
   };
   const displayQuote = (symbol: string, exchange: string) => {
@@ -3339,7 +3339,7 @@ function ScopedZerodhaBasketPreviewDialog({
     const group = isZerodhaPreview ? historyGroup ?? basketActionGroup(action, metrics?.comparison.current, metrics?.target) : parseActionLabel(row.action ?? "") ?? "Unavailable";
     return { id: `review:${row.listing}`, row, stock, action, units, amount, group };
   });
-  const allSelected = selectableIds.length ? selectableIds.every(id => selectedIds.has(id)) : !savedSwingRun && selectAllIntent;
+  const allSelected = selectableIds.length ? selectableIds.every(id => selectedIds.has(id)) : !usBasket && !savedSwingRun && selectAllIntent;
   const selectedOrders = selectableRows.filter(order => selectedIds.has(order.id));
   const selectedEstimates = selectedOrders;
   const kiteHoldings = editStrategySetups && currentWeights.portfolioValue != null
@@ -3359,11 +3359,11 @@ function ScopedZerodhaBasketPreviewDialog({
     setup: setupForHolding(stockIdentity(order.symbol, order.exchange)),
     amount: order.side === "SELL" ? -order.amount : order.amount,
   }]) : [];
-  const selectedSellScoreConflicts = isZerodhaPreview && !savedSwingRun ? selectedOrders.filter(order => {
+  const sellScoreConflicts = (usBasket ? basketRows : isZerodhaPreview && !savedSwingRun ? selectedOrders : []).filter(order => {
     if (order.side !== "SELL") return false;
     const action = scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange))?.action;
     return action === "Hold" || action === "Add more";
-  }).length : 0;
+  }).length;
   const selectedFees = isZerodhaPreview && !savedSwingRun ? selectedEstimates.reduce<number | null>((sum, item) => {
     if (sum == null || item.amount == null || !Number.isFinite(item.amount)) return null;
     const trade = Math.round(item.amount * 100) * (item.side === "SELL" ? -1 : 1);
@@ -3458,12 +3458,25 @@ function ScopedZerodhaBasketPreviewDialog({
       .sort(savedSwingRun ? (left, right) => (swingRows.get(left.id)?.rank ?? Infinity) - (swingRows.get(right.id)?.rank ?? Infinity) || left.id.localeCompare(right.id) : compareZerodhaBasketOrdersByScore),
   })).filter((group) => group.orders.length > 0 || group.review.length > 0);
 
+  const usSelectionBlockers = (() => {
+    if (!usBasket || selectedCount) return [];
+    if (selectableIds.length) return ["Select at least one stock."];
+    if (loading || quoteRead.loading || quoteRead.refreshing) return ["Checking saved allocation and IEX prices."];
+    const quotes = quoteRead.vendorQuotes ?? [];
+    const stale = quotes.filter(quote => quote.stale).length;
+    const withoutQuote = new Set(quoteInstruments).size - quotes.length;
+    return [
+      "No basket rows are eligible for order review.",
+      ...(stale > 0 ? [`${stale} ${stale === 1 ? "listing has" : "listings have"} stale IEX prices.`] : []),
+      ...(withoutQuote > 0 ? [`${withoutQuote} ${withoutQuote === 1 ? "listing lacks" : "listings lack"} a verified IEX price.`] : []),
+    ];
+  })();
   const orderBlockers = savedSwingRun ? [orderSubmissionBlockedReason || swingBasketBlocker] : [
     ...(isZerodhaPreview && weightBoard?.version && !weightBoard.enabled.length ? ["Add a scorecard to this strategy before placing an order."] : []),
     ...(profilePending ? ["Finish updating Strategy Risk & Horizon before placing an order."] : []),
     ...(editStrategySetups && strategyInputTotal !== 10000 ? ["Recommended strategy allocations must add up to 100%."] : []),
     ...(historyGroup ? ["The current basket requires complete score history before placing an order."] : []),
-    ...(!selectedCount ? ["Select at least one stock."] : []),
+    ...(usBasket ? usSelectionBlockers : !selectedCount ? ["Select at least one stock."] : []),
     ...(placing ? ["Order submission is in progress."] : []),
     ...(ltpRefreshing ? ["Quote refresh is in progress."] : []),
     ...(orderSubmissionBlockedReason ? [orderSubmissionBlockedReason] : []),
@@ -3747,8 +3760,10 @@ function ScopedZerodhaBasketPreviewDialog({
                 </p>}
               </div>
               <h3 className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
-              {selectedSellScoreConflicts > 0 && <p role="status" className="sticky left-5 mb-3 max-w-3xl rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                {selectedSellScoreConflicts === 1 ? "One selected sell has" : `${selectedSellScoreConflicts} selected sells have`} a scorecard action of Hold or Add more. The proposed trades use allocation targets based on the {displayCalculations.parameters.days}-day mean of workflow final scores.
+              {sellScoreConflicts > 0 && <p role="status" className="sticky left-5 mb-3 max-w-3xl rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                {usBasket
+                  ? sellScoreConflicts === 1 ? "One sell estimate has" : `${sellScoreConflicts} sell estimates have`
+                  : sellScoreConflicts === 1 ? "One selected sell has" : `${sellScoreConflicts} selected sells have`} a scorecard action of Hold or Add more. The proposed trades use allocation targets based on the {displayCalculations.parameters.days}-day mean of workflow final scores.
               </p>}
               {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
@@ -3761,7 +3776,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     <thead className="bg-slate-50">
                       <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                         <th className="px-4 py-3 font-semibold" data-column-label="Selection">
-                          <input type="checkbox" disabled={placing || Boolean(historyGroup) || Boolean(savedSwingRun && !selectableIds.length)} checked={!historyGroup && allSelected} onChange={() => { setSelectAllIntent(!allSelected); selectionEdited.current = (isZerodhaPreview && !savedSwingRun) || allSelected; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                          <input type="checkbox" disabled={placing || Boolean(historyGroup) || ((usBasket || Boolean(savedSwingRun)) && !selectableIds.length)} checked={!historyGroup && allSelected} onChange={() => { setSelectAllIntent(!allSelected); selectionEdited.current = (isZerodhaPreview && !savedSwingRun) || allSelected; onToggleAll(selectableIds); }} aria-label="Select or deselect all basket rows" className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                         </th>
                         <th className="px-4 py-3 font-semibold">Stock</th>
                         {!savedSwingRun && buyHistoryHeaders(buyHistory.shown, buyHistory.bodyId, () => buyHistory.setShown(!buyHistory.shown))}
@@ -8406,6 +8421,10 @@ ${zerodhaExecutionMode === "direct_market"
               blocked: final.rows.filter(row => !row.trade_eligible && row.action !== "Hold").length,
               rebalance_output: final.attempts.rebalance ?? null,
               rebalance_inputs: final.attempts.rebalance ? final.rows.filter(row => row.scores?.rebalance != null).length : null,
+              ...(broker === "indmoney_us" ? {
+                action_signals: final.rows.filter(row => row.status === "Complete" && row.action && row.action !== "Hold").length,
+                pending_cards: pending,
+              } : {}),
             };
             const labels = pending.map(card => board ? cardLabel(board, card) : card).join(", ");
             const partialNotice = pending.length
@@ -9009,6 +9028,7 @@ ${zerodhaExecutionMode === "direct_market"
       typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0,
     );
     const isUs = section.portfolio === "indmoneyUs";
+    const modelStageTime = getWorkflowRunDuration(states[section.portfolio], now, isUs);
     const broker = isUs ? "indmoney_us" : "india";
     const latestWorkflow = isUs ? latestUsWorkflow : latestIndiaWorkflow;
     const displayedWorkflowSequence =
@@ -9064,9 +9084,12 @@ ${zerodhaExecutionMode === "direct_market"
       specificMode,
       selectedStages,
     );
+    const onActivityBoard = (stage: WorkflowStageKey) =>
+      !isUs || !isCard(stage) || !board || board.enabled.includes(stage);
     const activeStages: {name: string; status: string}[] = savedActive
-      ? savedActive.stages.filter(row => activeExecution(row.status)).map(row => ({name:getStageTileLabel(row.stage),status:row.status}))
+      ? savedActive.stages.filter(row => onActivityBoard(row.stage) && activeExecution(row.status)).map(row => ({name:getStageTileLabel(row.stage),status:row.status}))
       : STAGE_ORDER.flatMap(stage => {
+        if (!onActivityBoard(stage)) return [];
         const state = queuedStages.has(stage) ? "queued" : states[section.portfolio][stage].state;
         return activeExecution(state) ? [{name:getStageTileLabel(stage),status:state}] : [];
       });
@@ -9475,8 +9498,8 @@ ${zerodhaExecutionMode === "direct_market"
               onClick={() => setStockFlowPortfolio(section.portfolio)}
             />
             <div>
-              {getWorkflowRunDuration(states[section.portfolio], now)
-                ? `Cumulative LLM time: ${getWorkflowRunDuration(states[section.portfolio], now)} · `
+              {modelStageTime
+                ? `${isUs ? "LLM stage elapsed" : "Cumulative LLM time"}: ${modelStageTime} · `
                 : ""}
               <span title={costRateLabel}>Total cost incurred in last Auto-rebalance:{" "}
               {formatRebalanceCost(

@@ -432,7 +432,7 @@ for (const screenStatus of ["completed", "failed"]) {
   test(`US Stage 2 records the Bottom Fishing batch when discovery ${screenStatus}`, async () => {
     const result = await executeWorkflow({screenStatus});
     assert.deepEqual(result.errors, []);
-    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"]}}]);
+    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"], us_rule_capture:true}}]);
     assert.equal(result.publications[0].workflow_screen_batch, true);
     assert.deepEqual(result.publications[0].swing_job_ids.sort(), [501, 502, 503]);
     assert.equal(Object.keys(result.results.at(-1)).length, 4);

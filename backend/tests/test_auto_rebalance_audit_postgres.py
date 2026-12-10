@@ -121,6 +121,8 @@ async def test_screener_start_can_overlap_swing_insert(postgres_db, monkeypatch,
     screener_locked_owner = asyncio.Event()
     wake = asyncio.Event()
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=wake)))
+    native_us = portfolio == "indmoney_us"
+    screen_ids = ["csv", "trend-pullback", "tight-base", "base-reclaim"] if native_us else ["bottom"]
 
     async def screener_guard(*args):
         screener_locked_owner.set()
@@ -132,7 +134,8 @@ async def test_screener_start_can_overlap_swing_insert(postgres_db, monkeypatch,
         await swing_locked_workflow.wait()
         async with postgres_db.sessions() as db:
             return await workflow_screeners.start_workflow_runs(
-                42, request, db, OWNER, workflow_screeners.ScreenSelection(screen_ids=["bottom"]), portfolio,
+                42, request, db, OWNER,
+                workflow_screeners.ScreenSelection(screen_ids=screen_ids, us_rule_capture=native_us), portfolio,
             )
 
     async def create_swing():
@@ -148,7 +151,8 @@ async def test_screener_start_can_overlap_swing_insert(postgres_db, monkeypatch,
 
     run_id, screens = await asyncio.wait_for(asyncio.gather(create_swing(), start_screener()), timeout=5)
     assert run_id is not None
-    assert screens["bottom"]["status"] == "queued"
+    assert set(screens) == set(screen_ids)
+    assert all(screen["status"] == "queued" for screen in screens.values())
     assert wake.is_set()
 
 
