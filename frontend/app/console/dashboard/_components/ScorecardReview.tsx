@@ -329,7 +329,11 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       }}>{workflowSequence && <option value="latest">Follow workflow #{workflowSequence}</option>}<option value={0}>Select final</option>{detail?.finals.map(f=><option value={f.id} key={f.id}>Final #{f.id}</option>)}</select>
       {followLatest && !final && <p role="status">Waiting for this run’s first usable scorecard.</p>}
       {final&&<>{!followLatest && cards.some(c=>chosen[c] && final.attempts[c]!==chosen[c])&&<p>Selected scorecard outputs have changed. Recalculate to save a new final.</p>}
-      {!!final.pending_cards?.length && <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>}
+      {!!final.pending_cards?.length && (broker === "indmoney_us"
+        ? <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-2 text-amber-900">
+          <strong>Provisional publication #{final.id}.</strong> Awaiting {final.pending_cards.map(nameOf).join(", ")}. Row coverage refers to the scorecards available in this revision.
+        </p>
+        : <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>)}
       <p>Final #{final.id} · Stage 2 #{final.revision_id} · {meanForFinal
         ? "Simple average of available scores for each listing"
         : Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
