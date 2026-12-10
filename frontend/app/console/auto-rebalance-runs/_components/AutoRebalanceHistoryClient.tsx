@@ -238,7 +238,7 @@ export function AutoRebalanceHistoryListClient({
             </div>
             <div className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
               <div><p className="text-xs text-slate-500">Last recorded stage</p><p className="mt-1 font-semibold text-slate-900">{item.current_stage ? STAGE_LABELS[item.current_stage] : "Not recorded"}</p></div>
-              <div><p className="text-xs text-slate-500">Stages</p><p className="mt-1 font-semibold text-slate-900">{item.stages.filter((stage) => ["completed", "partial"].includes(stage.status)).length}/{item.stages.length || 6}</p></div>
+              <div><p className="text-xs text-slate-500">{item.portfolio === "indmoney_us" ? "System and AI stages" : "Stages"}</p><p className="mt-1 font-semibold text-slate-900">{item.stages.filter((stage) => ["completed", "partial"].includes(stage.status)).length}/{item.stages.length || 6}</p></div>
               <div><p className="text-xs text-slate-500">LLM cost</p><p className="mt-1 font-semibold text-slate-900">{formatCost(item.total_estimated_cost)}</p></div>
               <div><p className="text-xs text-slate-500">Finished</p><p className="mt-1 font-semibold text-slate-900">{item.completed_at ? formatTime(item.completed_at) : "Not recorded"}</p></div>
             </div>

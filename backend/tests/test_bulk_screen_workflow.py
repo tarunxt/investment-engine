@@ -50,7 +50,8 @@ async def test_bulk_workflow_is_opt_in_and_keeps_its_frozen_market_when_deferred
         else:
             await screener_library.add_us(screener_library.AddUsScreener(strategy="og", version=0, existing=BULK), db, OWNER)
         default = await workflow_screeners.start_workflow_runs(44, workflow_request, db, OWNER, None, portfolio)
-        assert set(default) == {"bottom"}
+        expected = {"bottom"} if market == "india" else {"trend-pullback", "tight-base", "base-reclaim"}
+        assert set(default) == expected
         freeze.assert_not_awaited()
         selected = workflow_screeners.ScreenSelection(screen_ids=[BULK])
         explicit = await workflow_screeners.start_workflow_runs(45, workflow_request, db, OWNER, selected, portfolio)
@@ -60,8 +61,9 @@ async def test_bulk_workflow_is_opt_in_and_keeps_its_frozen_market_when_deferred
         freeze.assert_awaited_once()
         assert freeze.await_args.args[1:3] == (OWNER.id, market)
         remember.assert_awaited_once_with(db, OWNER.id, market, plan)
-    legacy, bulk = await screener_runs.claim(audit_db.sessions), await screener_runs.claim(audit_db.sessions)
-    assert legacy[0] == default["bottom"]["id"] and "bulk" not in legacy[2]
+    default_job, bulk = await screener_runs.claim(audit_db.sessions), await screener_runs.claim(audit_db.sessions)
+    assert {default_job[0]} == {item["id"] for item in default.values()}
+    assert "bulk" not in default_job[2]
     assert bulk[0] == explicit[BULK]["id"] and bulk[2]["rule_hash"] == "frozen"
     await screener_runs.execute(audit_db.sessions, *bulk)
     evaluate.assert_awaited_once_with(audit_db.sessions, OWNER.id, market, bulk[2])

@@ -336,6 +336,7 @@ export function getStageOutcome(info: StageInfo) {
     return status==="completed" ? "completed" : status==="unassessed" ? "unassessed" : "partial";
   }
   if (info.finalSummary && info.state !== "failed" && info.finalSummary.assessed > 0) {
+    if (info.finalSummary.action_signals != null && info.finalSummary.pending_cards?.length) return "partial";
     return info.finalSummary.complete === info.finalSummary.assessed ? "completed" : "partial";
   }
   if (info.published) {
@@ -359,7 +360,7 @@ export function getStageOutcome(info: StageInfo) {
   if (status.startsWith("paused")) return "paused";
   if (["pending", "queued"].includes(status)) return "queued";
   if (["processing", "running"].includes(status)) return "running";
-  if (info.state === "completed" || ["completed", "saved calculation", "synced", "last synced portfolio", "succeeded", "success"].includes(status)) return "completed";
+  if (info.state === "completed" || ["completed", "saved calculation", "synced", "parsed", "last synced portfolio", "succeeded", "success"].includes(status)) return "completed";
   return "idle";
 }
 
@@ -557,10 +558,13 @@ export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
       ...(info.finalSummary.pairwise && info.finalSummary.pairwise.judged<info.finalSummary.pairwise.expected ? [{label:"Pairwise input",value:`Pending · ${info.finalSummary.pairwise.judged}/${info.finalSummary.pairwise.expected} judged in #${info.finalSummary.pairwise.used}${info.finalSummary.pairwise.completed_output ? " · completed output #"+info.finalSummary.pairwise.completed_output+" available for recalculation" : ""}`}] : []),
       ...(info.finalSummary.scored!=null ? [{label:"Listings with a final score",value:`${info.finalSummary.scored}/${info.finalSummary.assessed}`}] : []),
       ...(info.finalSources ? [{label:"Saved inputs",value:`Final #${info.finalSummary.id}`,detail:Object.entries(info.finalSources).map(([card,id]) => `${card} · ${id == null ? "No output selected" : "Output #"+id}`).join("\n")}] : []),
-      {label:"Fully assessed",value:`${info.finalSummary.complete}/${info.finalSummary.assessed}`},
+      {label:info.finalSummary.action_signals != null && info.finalSummary.pending_cards?.length ? "Assessed with available scorecards" : "Fully assessed",value:`${info.finalSummary.complete}/${info.finalSummary.assessed}`},
       {label:"Eligibility",value:`${info.finalSummary.eligible} trade-eligible · ${info.finalSummary.holds} Hold · ${info.finalSummary.blocked} blocked`},
     ] : [{ label: "Rebalance inputs", value: info.rebalanceInputs?.toString() ?? "n/a" }]),
-    { label: "Stocks recommended", value: info.recommendedStocks?.toString() ?? "n/a" },
+    ...(info.finalSummary?.action_signals == null ? [{ label: "Stocks recommended", value: info.recommendedStocks?.toString() ?? "n/a" }] : [
+      { label: "Stocks with action signals", value: String(info.finalSummary.action_signals) },
+      { label: "Sized workflow actions", value: String(info.finalSummary.eligible) },
+    ]),
     ...(info.finalSummary && info.finalSummary.complete < info.finalSummary.assessed && (!getTileErrorDetail(info.error) || /partial/i.test(info.error ?? "")) ?
       [{label:"Assessment",value:info.finalSummary.rebalance_output == null ? "Rebalance input missing" : "Incomplete scorecard inputs",detail:`Final #${info.finalSummary.id} · ${info.finalSummary.complete}/${info.finalSummary.assessed} fully assessed. Open Final Actionables to inspect the frozen inputs and individual scores.`}] : stageErrorRows(info)),
   ];

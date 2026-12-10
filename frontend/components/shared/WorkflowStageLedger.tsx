@@ -26,6 +26,7 @@ const compactFields = new Set([
   "Workflow", "Model jobs launched", "Model batches", "LLMs Used", "Model jobs", "Model coverage", "Score coverage",
   "With usable category evidence", "Sources for ≥3 categories",
   "Leading blocker", "Commentary", "Rebalance inputs", "Stocks recommended", "Duration", "Cost incurred",
+  "Stocks with action signals", "Sized workflow actions", "Assessed with available scorecards",
   "Fully assessed", "Score Quality", "Stage 4 score coverage", "Next evidence retry", "Next check", "Error", "Assessment", "Evidence status", "Coverage issue",
 ]);
 
@@ -304,7 +305,8 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
           const time = rows[0].value;
           const inspecting = selected.stage === item.stage;
           const usesSyncStockCount = market === "zerodha" && item.stage === "sync";
-          const stockCell = usesSyncStockCount ? String(syncedStockCount ?? "n/a") : rowValue(item, "Stocks recommended");
+          const stockCell = usesSyncStockCount ? String(syncedStockCount ?? "n/a")
+            : rowValue(item, "Stocks with action signals", rowValue(item, "Stocks recommended"));
           return <tr key={item.stage} className={`border-t border-slate-200 align-top ${getStageLedgerTone(item.info)}`}>
             <th scope="row" className={`px-3 py-2 font-normal ${inspecting ? "bg-blue-100 shadow-[inset_3px_0_0_var(--color-blue-600)] dark:bg-blue-950/65" : ""}`}>
               <div className="flex items-start gap-2">

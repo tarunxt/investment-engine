@@ -32,6 +32,7 @@ function ParameterTable({ market, initial, waitingOnly }: {
   const [issue, setIssue] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const timezone = market === "india" ? "Asia/Kolkata" : "America/New_York";
+  const runTime = (stamp: string) => csvDate(stamp, timezone) + (market === "us" ? " ET" : "");
   const rows = data.rows.filter(row => row.sources.some(source => selected.has(source)));
   const counts = new Map<string, number>();
   for (const row of data.rows) for (const source of row.sources) counts.set(source, (counts.get(source) ?? 0) + 1);
@@ -72,7 +73,7 @@ function ParameterTable({ market, initial, waitingOnly }: {
       <div className="space-y-1 text-sm text-slate-700">
         <h2 className="text-base font-semibold text-slate-950">Run #{data.sequence}</h2>
         <p>{data.rows.length.toLocaleString()} unique listings · 33 parameters · {data.blank_values.toLocaleString()} blank values</p>
-        <p>Stage 1 snapshot · <time dateTime={data.holdings_as_of}>{csvDate(data.holdings_as_of, timezone)}</time></p>
+        <p>Stage 1 snapshot · <time dateTime={data.holdings_as_of}>{runTime(data.holdings_as_of)}</time></p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <input className="sr-only" ref={fileInput} tabIndex={-1} type="file" accept=".csv,text/csv" aria-label="Run CSV file"
@@ -112,7 +113,7 @@ function ParameterTable({ market, initial, waitingOnly }: {
     {busy && <p role="status" className="text-sm text-slate-600">Saving run CSV…</p>}
     {issue && <p role="alert" className="text-sm text-red-700">{issue}</p>}
     <div className="text-sm text-slate-700" role="status">
-      {data.upload ? <p className="break-words">{data.upload.filename} · Saved {csvDate(data.upload.uploaded_at, timezone)} · Stage 3 input revision #{data.revision_id}</p>
+      {data.upload ? <p className="break-words">{data.upload.filename} · Saved <time dateTime={data.upload.uploaded_at}>{runTime(data.upload.uploaded_at)}</time> · Stage 3 input revision #{data.revision_id}</p>
         : <p>Run CSV awaiting upload. Showing data already saved with the merged listings.</p>}
     </div>
     {selected.size ? <PortfolioCsvTable key={[...selected].join("/")} data={{ ...data, rows }} market={market} />

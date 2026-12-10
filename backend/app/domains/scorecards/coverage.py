@@ -300,6 +300,11 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
                 len(await read_rows(used,("coverage",),"attempt")) if used else None)
         rows=await read_rows(final[0],("status","action","sizing_reason","final","scores","contributions"),"final")
         summary={"id":final[0],"rebalance_output":used,"rebalance_inputs":inputs,**final_counts(rows)}
+        if portfolio == "indmoney_us":
+            summary["action_signals"] = sum(
+                row.get("status") == "Complete" and row.get("action") in {"Buy New", "Add more", "Trim", "Sell All"}
+                for row in rows
+            )
         if final[2] is not None:
             summary["contributors"] = {}
         for card, attempt_id in (final[3] or {}).items():

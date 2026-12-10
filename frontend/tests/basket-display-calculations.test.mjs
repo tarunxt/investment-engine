@@ -1729,6 +1729,31 @@ test('Zerodha selection cannot count an unavailable sell or spend the reserve on
  assert.deepEqual(fit([buy1],5000,20000,5),[],'the buy would breach the floor after fees');
 });
 
+test('Zerodha defaults fund only trades aligned with the saved complete score action', () => {
+  const source = readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx', import.meta.url), 'utf8');
+  const logic = source.slice(source.indexOf('  const finalRows = scoreRevision?.finalRows;'), source.indexOf('  const selectionEdited = useRef(false);'));
+  const choose = new Function('scoreRevision', 'selectableRows', 'fundSelection', 'stockIdentity', 'draftDirection',
+    'const isZerodhaPreview = true, savedSwingRun = undefined, availableSelection = "[]";\n' + logic + '\nreturn JSON.parse(defaultIds);');
+  const orders = [
+    { id: 'hold', symbol: 'HOLD', exchange: 'NSE', side: 'SELL', amount: 5000 },
+    { id: 'add', symbol: 'ADD', exchange: 'NSE', side: 'SELL', amount: 5000 },
+    { id: 'provisional', symbol: 'PROVISIONAL', exchange: 'NSE', side: 'SELL', amount: 5000 },
+    { id: 'trim', symbol: 'TRIM', exchange: 'NSE', side: 'SELL', amount: 3000 },
+    { id: 'buy', symbol: 'BUY', exchange: 'NSE', side: 'BUY', amount: 2500 },
+  ];
+  const finalRows = new Map([
+    ['NSE:HOLD', { status: 'Complete', action: 'Hold' }],
+    ['NSE:ADD', { status: 'Complete', action: 'Add more' }],
+    ['NSE:PROVISIONAL', { status: 'Provisional', action: 'Sell All' }],
+    ['NSE:TRIM', { status: 'Complete', action: 'Trim' }],
+    ['NSE:BUY', { status: 'Complete', action: 'Buy New' }],
+  ]);
+  const fundSelection = rows => cashMath.fundedZerodhaSelection(rows, 200, 10000, 5);
+  const identity = (symbol, exchange) => exchange + ':' + symbol;
+  assert.deepEqual(choose({ finalRows }, orders, fundSelection, identity, draftMath.draftDirection), ['trim', 'buy']);
+  assert.deepEqual(choose({ finalRows }, orders.filter(order => order.id !== 'trim'), fundSelection, identity, draftMath.draftDirection), []);
+});
+
 test('shared profile defaults once, autosaves tab changes and manages a named package', async () => {
   const h=hooks(), calls=[];
   const base="Moderately aggressive / 3–6 months", other="Moderately aggressive / 1–3 months";
