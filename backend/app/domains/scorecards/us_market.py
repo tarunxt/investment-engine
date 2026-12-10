@@ -63,13 +63,14 @@ def sessions(cutoff, count):
     return dict(completed[-count:])
 
 
-def chart_records(result, listing, cutoff, schedule, url):
+def chart_records(result, listing, cutoff, schedule, url, *, first_trades=None):
     venue, symbol = listing.split(":", 1)
     ticker = us_ticker(symbol)
     if chart_timezone(result, ticker, venue) != NEW_YORK:
         return {}
     first_trade = result["meta"].get("firstTradeDate")
-    if first_trade is not None and datetime.fromtimestamp(first_trade, NEW_YORK) > cutoff:
+    first_trade = datetime.fromtimestamp(first_trade, NEW_YORK) if first_trade is not None else None
+    if first_trade is not None and first_trade > cutoff:
         return {}
     timestamps = result["timestamp"]
     values = result["indicators"]["quote"][0]
@@ -96,6 +97,10 @@ def chart_records(result, listing, cutoff, schedule, url):
     for event in result.get("events", {}).get("splits", {}).values():
         if datetime.fromtimestamp(event["date"], NEW_YORK) > cutoff:
             return {}
+    if first_trades is not None and first_trade is not None and rows:
+        first_day = first_trade.date().isoformat()
+        if first_day == min(rows):
+            first_trades.setdefault(listing, first_day)
     return rows
 
 
@@ -133,7 +138,8 @@ def recent_window_quality(rows, schedule):
     return sum(1 for _ in takewhile(rows.__contains__, reversed(schedule))), len(rows)
 
 
-async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_nasdaq=True, rule_inputs=False):
+async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_nasdaq=True, rule_inputs=False,
+                  first_trades=None):
     if not schedule:
         return {}
     ticker = us_ticker(listing.split(":", 1)[1])
@@ -145,6 +151,10 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
     def quality(rows):
         return recent_window_quality(rows, schedule) if rule_inputs else (latest in rows, len(rows))
 
+    def complete(rows):
+        first_day = (first_trades or {}).get(listing, "")
+        return all(day in rows for day in schedule if day >= first_day)
+
     best = {}
     for host in ("query2", "query1"):
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
@@ -153,16 +163,17 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
                 telemetry["public_archive_http_requests"] += 1
             response = await client.get(url, params=params)
             response.raise_for_status()
-            rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule, str(response.request.url))
+            rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule,
+                                 str(response.request.url), first_trades=first_trades)
         except ERRORS:
             continue
         if rule_inputs and reconciled(best, rows):
             best = {**rows, **best}
         elif quality(rows) > quality(best):
             best = rows
-        if len(best) == len(schedule):
+        if complete(best):
             break
-    if len(best) == len(schedule) or not allow_nasdaq:
+    if complete(best) or not allow_nasdaq:
         return best
     venue, symbol = listing.split(":", 1)
     security = "etf" if listing == BENCHMARK or venue == "NYSEARCA" else "stocks"
@@ -178,6 +189,8 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
         rows = nasdaq_records(response.json()["data"], listing, cutoff, schedule, str(response.request.url))
     except ERRORS:
         return best
+    if first_trades is not None and listing in first_trades:
+        rows = {day: row for day, row in rows.items() if day >= first_trades[listing]}
     return max((best, rows), key=quality)
 
 
@@ -337,7 +350,7 @@ def in_progress_open(cutoff, schedule):
 
 
 async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None,
-                    archive_stats=None, rule_inputs=False, prior_public=None):
+                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     prior = (previous or {}).get("listings", {})
@@ -347,6 +360,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
     persisted = {}
     basis_check_at = in_progress_open(cutoff, schedule) if durable else None
     last = next(reversed(schedule), None)
+    if rule_inputs and first_trades is None:
+        first_trades = {}
 
     def quality(rows):
         return recent_window_quality(rows, schedule) if rule_inputs else (last in rows, len(rows))
@@ -422,13 +437,18 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                 query = {day: schedule[day] for day in days[max(0, missing[0] - 1):missing[-1] + 2]}
             options = {"telemetry": archive_stats} if durable else {}
             if rule_inputs:
-                options["rule_inputs"] = True
+                options.update(rule_inputs=True, first_trades=first_trades)
             async with gate:
                 fresh = captured_history(await history(client, key, cutoff, query, **options), identity)
+                listing_start = (first_trades or {}).get(key, "")
+                gap_left = any(day >= listing_start and day not in saved and day not in fresh for day in schedule)
                 if query != schedule and (not reconciled(saved, fresh)
-                                          or (not recheck_basis and not (fresh.keys() - saved.keys()))):
+                                          or (not recheck_basis and gap_left and not (fresh.keys() - saved.keys()))):
                     # A source change or split can restate the entire window.
                     fresh = captured_history(await history(client, key, cutoff, schedule, **options), identity)
+            if first_trades is not None and (listing_start := first_trades.get(key)):
+                saved = {day: row for day, row in saved.items() if day >= listing_start}
+                fresh = {day: row for day, row in fresh.items() if day >= listing_start}
             if key in cache_keys and fresh:
                 fetched[key] = fresh
             same = reconciled(saved, fresh)
@@ -463,8 +483,11 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             closes = {datetime.fromisoformat(close).date(): datetime.fromisoformat(close) for close in schedule.values()}
             # Keep each provider on its own adjustment and volume basis.
             for feed in ("sip", "iex") if rule_inputs else ("iex",):
-                pending = {key for key, rows in observed.items() if len(rows) != len(schedule)
-                           and (feed == "sip" or not rule_inputs or last not in rows)}
+                pending = {
+                    key for key, rows in observed.items()
+                    if (feed == "sip" or not rule_inputs or last not in rows)
+                    and any(day not in rows for day in schedule if day >= (first_trades or {}).get(key, ""))
+                }
                 if not pending:
                     continue
                 options = {"feed": "sip", "identities": identities} if feed == "sip" else {}
@@ -479,10 +502,11 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                     log.exception("US fallback price feed unavailable")
                     fallback = {}
                 for key in pending & fallback.keys():
+                    listing_start = (first_trades or {}).get(key, "")
                     rows = captured_history({
                         day.isoformat(): {**item, "listing": key, "basis": "provider-split-adjusted",
                                           "feed": f"alpaca-{feed}"}
-                        for day, item in fallback[key].items() if item
+                        for day, item in fallback[key].items() if item and day.isoformat() >= listing_start
                     }, identities.get(key))
                     if quality(rows) > quality(observed[key]):
                         observed[key] = rows

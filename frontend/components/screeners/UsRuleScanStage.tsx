@@ -36,6 +36,7 @@ type ListingCoverage = {
   source: string | null;
   restored_fields: string[];
   backfilled_sessions: string[];
+  history_wait?: { first_trade: string; completed: number; required: number };
 };
 
 type CaptureRefresh = {
@@ -74,6 +75,9 @@ function ListingCoverageTable({ items }: { items: ListingCoverage[] }) {
         <td className="p-2">
           {item.missing_fields.join(", ") || "—"}
           {item.iex_volume && <div className="mt-1 text-amber-900">Full-market volume unavailable</div>}
+          {item.history_wait && <div className="mt-1 text-amber-900">
+            First trade {item.history_wait.first_trade} · {item.history_wait.completed} of {item.history_wait.required} sessions required
+          </div>}
           {item.missing_sessions.length > 0 && <div className="mt-1 text-slate-600">
             <SessionDates dates={item.missing_sessions}/>
           </div>}

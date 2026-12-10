@@ -38,8 +38,9 @@ async def collect(owner, listings, cutoff, queries=None, *, evidence=None):
     ciks = {key: int(row["security_id"].split(":")[1]) for key, row in references.items()
             if row["security_id"].startswith("SEC:") and row["security_id"].split(":")[1].isdigit()}
     archived = {} if evidence is not None else None
+    first_trades = {} if evidence is not None else None
     schedule, bars = await histories(by_key, cutoff, SESSION_COUNT, owner=owner, identities=identities,
-                                     archive_stats={}, rule_inputs=True, prior_public=archived)
+                                     archive_stats={}, rule_inputs=True, prior_public=archived, first_trades=first_trades)
     if not schedule:
         raise ValueError("The latest completed US market session could not be established.")
     close = next(reversed(schedule.values()))
@@ -51,7 +52,7 @@ async def collect(owner, listings, cutoff, queries=None, *, evidence=None):
         cap = listing.get("cap") if session <= listing.get("as_of", "") <= cutoff.astimezone(NEW_YORK).date().isoformat() else None
         values[key] = {**prices, "market capitalization": cap}
     if evidence is not None:
-        evidence.update(days=list(schedule), bars=bars, archive=archived,
+        evidence.update(days=list(schedule), bars=bars, archive=archived, first_trades=first_trades,
                         previous={key: price_metrics(rows, schedule) for key, rows in archived.items()})
     compiled = [screener_queries.compile_us_query(query) for query in queries.values()] if queries else []
     candidates = [key for key, raw in values.items() if "current price" in raw
@@ -73,6 +74,14 @@ def listing_coverage(key, raw, compiled, fields, evidence):
     days = evidence.get("days", [])
     rows = evidence.get("bars", {}).get(key, {})
     absent, iex_volume = price_session_gaps(rows, days, fields)
+    start = evidence.get("first_trades", {}).get(key)
+    required = max((PRICE_LOOKBACKS.get(field, 0) for field in fields), default=0)
+    history_wait = {}
+    if start:
+        completed = sum(day >= start for day in days)
+        if completed < required:
+            absent = [day for day in absent if day >= start]
+            history_wait = {"history_wait": {"first_trade": start, "completed": completed, "required": required}}
     restored, filled = [], []
     if key in evidence.get("previous", {}):
         before = {field: value for field, value in raw.items() if field not in PRICE_LOOKBACKS}
@@ -87,6 +96,7 @@ def listing_coverage(key, raw, compiled, fields, evidence):
             "listing": key, "missing_fields": fields, "missing_sessions": absent, "iex_volume": iex_volume,
             "source": rows.get(days[-1], {}).get("feed") if days else None,
             "restored_fields": restored, "backfilled_sessions": filled,
+            **history_wait,
         }
     return None
 

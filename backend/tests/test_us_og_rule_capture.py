@@ -11,6 +11,7 @@ from fastapi import FastAPI, Response
 from app.core.recovery import RecoveryMiddleware
 from app.domains.auth.dependencies import get_current_user
 from app.domains.bottom_fishing import store
+from app.domains.dashboard.distribution_us import common_equity
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import board, router, screener_parameters_routes, screener_queries
@@ -66,6 +67,40 @@ def test_rule_coverage_distinguishes_gaps_from_recovered_inputs():
         "source": "yahoo-venue-chart", "restored_fields": ["return over 1week", "volume 1month average"],
         "backfilled_sessions": [added],
     }]
+
+
+def test_us_equity_universe_filters_registered_debt_issue_names():
+    assert not common_equity({"name": "Comcast Holdings ZONES", "cap": 1_000_000_000})
+    assert not common_equity({"name": "Exchangeable Subordinated Debentures due 2029", "cap": 1_000_000_000})
+    assert common_equity({"name": "Zones Inc. Common Stock", "cap": 1_000_000_000})
+
+
+def test_listing_date_separates_pre_ipo_history_from_missing_candles():
+    now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
+    schedule = us_market.sessions(now, 252)
+    days = list(schedule)
+    trading_days = days[-14:]
+    first = trading_days[0]
+    times = [int(datetime.fromisoformat(schedule[day]).timestamp()) for day in trading_days]
+    listing = "NASDAQ:NEW"
+    chart = {"meta": {"currency": "USD", "exchangeName": "NMS", "symbol": "NEW", "instrumentType": "EQUITY",
+                      "firstTradeDate": times[0]}, "timestamp": times,
+             "indicators": {"quote": [{"open": [10] * 14, "high": [11] * 14, "low": [9] * 14,
+                                       "close": [10] * 14, "volume": [60_000] * 14}]}}
+    starts = {}
+    rows = us_market.chart_records(chart, listing, now, schedule, "https://query1.finance.yahoo.com/v8/finance/chart/NEW",
+                                   first_trades=starts)
+    assert starts == {listing: first}
+    raw = price_metrics(rows, days)
+    rule = screener_queries.compile_us_query("High price > Current price AND RSI > 48")
+    report = us_rule_screeners.listing_coverage(listing, raw, rule, ["high price", "rsi"],
+                                               {"days": days, "bars": {listing: rows}, "first_trades": starts})
+    assert report["missing_sessions"] == []
+    assert report["history_wait"] == {"first_trade": first, "completed": 14, "required": 252}
+    del rows[trading_days[2]]
+    report = us_rule_screeners.listing_coverage(listing, raw, rule, ["high price", "rsi"],
+                                               {"days": days, "bars": {listing: rows}, "first_trades": starts})
+    assert report["missing_sessions"] == [trading_days[2]]
 
 
 @pytest.mark.anyio
