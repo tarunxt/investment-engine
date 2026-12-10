@@ -622,11 +622,8 @@ test('actual broker preview renders US copy and labels without India routing con
    assert.equal(checkbox('Select NSE '+symbol).props.disabled,true);
    assert.equal(checkbox('Select NSE '+symbol).props.checked,false);
  }
- assert.equal(checkbox('Select or deselect all basket rows').props.disabled,false);
- assert.equal(checkbox('Select or deselect all basket rows').props.checked,true);
- const master=()=>find(preview(),n=>n.props?.['aria-label']==='Select or deselect all basket rows');
- assert.equal(master().props.checked,true);master().props.onChange();assert.equal(master().props.checked,false);
- master().props.onChange();assert.equal(master().props.checked,true);
+ assert.equal(checkbox('Select or deselect all basket rows').props.disabled,true);
+ assert.equal(checkbox('Select or deselect all basket rows').props.checked,false);
  const selectedHtml=renderToStaticMarkup(selectionPreview);
  assert.match(selectedHtml,/0 selected/);
  assert.match(selectedHtml,/Buy Basket \(0 stocks\)<[^>]+><div[^>]*>INR 0/);
@@ -1129,6 +1126,29 @@ test('zero targets remain zero with holdings/missing price while Units share sig
  const action=find(state.cells(stock),n=>n.props?.['aria-label']==='HAL Action Zerodha Stocks calculation'),units=state.units(stock,'Units action');assert.equal(units.props.children,action.props.children);
  for(let i=0;i<3;i++){state.units(stock,'Units action').props.onClick();state=render();assert.equal(state.renderPopup().props.title,'Action Zerodha Stocks');assert.equal(state.renderPopup().props.calculation.stocks,state.metrics(stock).actionSizing.stocks);state.renderPopup().props.onClose();state=render();assert.equal(state.renderPopup(),null);}
  }
+});
+
+test('Zerodha allocation distinguishes loading prices from missing prices', async () => {
+  const stock = { symbol: 'HAL', exchange: 'NSE', isin: 'INE066F01020', score: -1, currentValue: 500,
+    holdingQuantity: 5, ltp: null, limitPrice: null };
+  const h = hooks();
+  const component = load('../components/BasketDisplayCalculations.tsx', {
+    ...h.bindings, ...math, apiService: { getBasketScoreHistory: async () => ({
+      ...history([]), basis: 'workflow_final', workflow_finals: [{ sequence: 1, symbol: 'HAL', exchange: 'NSE', covered_at: end, score: 60 }],
+    }) },
+  });
+  const render = (pending, listing = stock) => {
+    h.start();
+    return component.useBasketDisplayCalculations(true, 'india', [listing], 1000, end, 'Zerodha',
+      { portfolioValue: 500, availableMargin: 500 }, 'issuer-v2', undefined, undefined, undefined, undefined, undefined, pending);
+  };
+  render(true);
+  h.flush();
+  await tick();
+  const pending = render(true);
+  assert.equal(pending.units(stock).props.children, 'Calculating…');
+  assert.equal(find(pending.cells(stock), node => node.type === 'td' && node.props.children === 'Calculating…').props.children, 'Calculating…');
+  assert.equal(render(false).units(stock).props.children, 'Unavailable');
 });
 
 test('Action New group identity is independent of original Side/action and mismatched executable drafts fail closed',()=>{

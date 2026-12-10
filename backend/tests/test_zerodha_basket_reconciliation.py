@@ -52,6 +52,28 @@ def test_duplicate_or_unreviewed_broker_orders_keep_the_attempt_pending():
     assert result["conflict"] and not result["resolved"]
 
 
+def test_legacy_missing_receipt_remains_unverified_after_submission_finishes():
+    receipt = reconcile_basket(TAG, REVIEWED, [kite(0)], {"placed": [{**REVIEWED[0], "order_id": "1"}], "skipped": []})
+    assert receipt["submission_finished"] and not receipt["resolved"]
+    assert receipt["unresolved"] == 1
+    assert receipt["rows"][0]["filled_quantity"] == 5
+    assert receipt["rows"][1]["state"] == "unverified"
+    assert "without a recorded Kite order ID" in receipt["rows"][1]["reason"]
+
+
+def test_only_proven_declines_count_as_terminal_without_an_order_id():
+    for declined in (False, True):
+        finished = {
+            "failed": [{**REVIEWED[1], "quantity": 2, "error": "Recorded response", "declined": declined}],
+            "skipped": [{**REVIEWED[1], "quantity": 1, "error": "Reduced to affordable quantity"}],
+        }
+        result = reconcile_basket(TAG, REVIEWED, [kite(0)], finished)
+        assert result["resolved"] is declined
+        assert result["rows"][1]["reason"] == "Recorded response"
+        assert result["rows"][1]["state"] == ("declined" if declined else "unverified")
+    assert not reconcile_basket(TAG, REVIEWED, [kite(0), kite(1, quantity=2, filled_quantity=2)], finished)["resolved"]
+
+
 @pytest.mark.anyio
 async def test_missing_order_book_never_passes_as_an_empty_book(monkeypatch):
     service = ZerodhaService()

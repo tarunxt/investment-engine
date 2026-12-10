@@ -25,7 +25,8 @@ def order_key(order):
 
 def reconcile_basket(tag, reviewed, order_book, finished):
     expected = {order_key(order): order["quantity"] for order in reviewed}
-    skipped = {order_key(order): order["quantity"] for order in finished.get("skipped", [])}
+    skipped = {order_key(order): order for order in finished.get("skipped", [])}
+    failed = {order_key(order): order for order in finished.get("failed", [])}
     receipt_ids = {order_key(order): order["order_id"] for order in finished.get("placed", []) if order["order_id"]}
     known_ids = set(receipt_ids.values())
     candidates = {key: [] for key in expected}
@@ -43,27 +44,61 @@ def reconcile_basket(tag, reviewed, order_book, finished):
         candidates[key].append(order)
 
     results = []
+    rows = []
     unresolved = 0
+    declined = 0
     for key, quantity in expected.items():
-        omitted = skipped.get(key, 0)
-        if not candidates[key] and omitted == quantity:
+        exchange, symbol, side = key
+        omitted = skipped.get(key, {}).get("quantity", 0)
+        failure = failed.get(key, {})
+        row = {
+            "exchange": exchange, "tradingsymbol": symbol, "transaction_type": side,
+            "reviewed_quantity": quantity, "skipped_quantity": omitted, "state": "unverified",
+        }
+        rows.append(row)
+        matches = candidates[key]
+        if not matches and not failure and key not in receipt_ids and omitted == quantity:
+            row.update(state="skipped", filled_quantity=0,
+                       reason=skipped[key].get("error") or "Cred-X skipped this row before submitting it to Kite.")
             continue
-        if len(candidates[key]) != 1:
+        if not matches and key not in receipt_ids and failure.get("declined") and failure["quantity"] + omitted == quantity:
+            row.update(state="declined", filled_quantity=0, reason=failure["error"])
+            declined += 1
+            continue
+        if len(matches) != 1:
+            row["reason"] = (
+                "Multiple Kite orders match this listing and side." if matches else
+                "Kite has yet to return a matching order for the saved order ID." if key in receipt_ids else
+                failure.get("error") or ("Submission ended without a recorded Kite order ID or a complete skip for this row."
+                                         if finished else "No matching Kite order or completed submission record is available.")
+            )
             unresolved += 1
             continue
-        order = candidates[key][0]
+        order = matches[0]
         order_id = str(order["order_id"])
         status = order.get("status")
         filled = order.get("filled_quantity")
         submitted = order.get("quantity")
         if (order.get("product") != "CNC" or
-                status not in TERMINAL or type(submitted) is not int or submitted <= 0 or
+                failure.get("declined") or type(submitted) is not int or submitted <= 0 or
                 submitted + omitted != quantity or type(filled) is not int or not 0 <= filled <= submitted or
                 (status == "COMPLETE" and filled != submitted) or
                 (key in receipt_ids and order_id != receipt_ids[key])):
+            row["reason"] = "The Kite receipt conflicts with the saved basket quantity, order ID or submission outcome."
             unresolved += 1
             continue
-        exchange, symbol, side = key
+        row.update(order_id=order_id, broker_status=status, submitted_quantity=submitted, filled_quantity=filled)
+        if status not in TERMINAL:
+            row.update(state="open", reason="The matching Kite order has yet to reach a terminal status.")
+            unresolved += 1
+            continue
+        row["state"] = "verified"
+        if order.get("status_message"):
+            row["reason"] = str(order["status_message"])[:300]
+        elif omitted and skipped[key].get("error"):
+            row["reason"] = skipped[key]["error"]
+        if type(order.get("average_price")) in {int, float}:
+            row["average_price"] = order["average_price"]
         results.append({
             "exchange": exchange, "tradingsymbol": symbol, "transaction_type": side,
             "order_id": order_id, "status": status, "quantity": submitted, "filled_quantity": filled,
@@ -73,5 +108,6 @@ def reconcile_basket(tag, reviewed, order_book, finished):
     return {
         "resolved": bool(expected) and not unresolved and not conflicts,
         "expected": len(expected), "unresolved": unresolved, "conflict": conflicts,
-        "skipped": len(skipped), "orders": results,
+        "skipped": len(skipped), "declined": declined,
+        "submission_finished": bool(finished), "orders": results, "rows": rows,
     }
