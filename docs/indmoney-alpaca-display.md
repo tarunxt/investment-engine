@@ -1,21 +1,20 @@
-# Dormant Alpaca IEX display adapter
+# Alpaca IEX display adapter
 
 `GET /indmoney-us/prices/display?instruments=NASDAQ:ABC` is authenticated and
 owner scoped. It never calls account, assets, orders, paper or live trading APIs.
-It uses only `GET https://data.alpaca.markets/v2/stocks/trades/latest` with explicit
+It uses only `GET https://data.alpaca.markets/v2/stocks/snapshots` with explicit
 `feed=iex` and `currency=USD`; it never falls back to paid SIP or another vendor.
 IEX is one exchange, not consolidated US-market LTP. Paper keys are not inherently
 read-only: this adapter's fixed endpoint restriction is an application restraint,
 not a claim about the key's account permissions.
 
-The documented latest-trades endpoint excludes trade conditions that do not update
-bar prices. Returned source trade time, server receipt time, listing MIC, execution
-venue, vendor symbol, security identity, share class, currency, coverage, session
-window, staleness and missing/error reason remain distinct. A source price older
-than 120 seconds is marked stale, never freshened by a cache read. Regular-hours
-classification only checks local time and weekday; it is explicitly not a verified
-holiday calendar. `eligible_for_readiness` remains false until a proper calendar
-and readiness policy are implemented. All displayed prices are estimates.
+Each batch uses one snapshot request. The API keeps the original last trades in
+`quotes` and exposes valid two-sided IEX midpoints in `quote_estimates`. The basket
+uses a midpoint when a recent trade is unavailable. It displays the price source
+and uses the trade or quote timestamp to expire eligibility after 120 seconds,
+including while the basket stays open. Cache reads preserve source timestamps.
+`eligible_for_readiness` remains false. Both kinds of price are estimates for
+manual review.
 
 Sources checked 2026-11-02:
 - https://docs.alpaca.markets/us/reference/stocklatesttrades-1
@@ -38,7 +37,7 @@ resolve credentials at runtime, bind the verified owner, and test a small
 read-only data request. Do not accept terms, subscribe, fund, trade or register
 OAuth infrastructure as part of this code change.
 
-The dormant adapter expects runtime names `ALPACA_DATA_KEY_ID`,
+The adapter expects runtime names `ALPACA_DATA_KEY_ID`,
 `ALPACA_DATA_SECRET_KEY`, `ALPACA_LTP_OWNER_USER_ID` and an explicit
 `ALPACA_LTP_ENABLED=true`. It also needs a separately verified, nonsecret security
 master in `ALPACA_LTP_LISTINGS_JSON`. Nothing in this task sets these names.

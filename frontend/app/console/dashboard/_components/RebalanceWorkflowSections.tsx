@@ -67,7 +67,7 @@ import { draftDirection, suggestedDraftUnits, editableDraftAmount, editableDraft
 import { useAuth } from "@/hooks/useAuth";
 import { readBasketColumnLayout, writeBasketColumnLayout, emptyBasketColumnLayout, type BasketColumnLayout } from "@/lib/basketColumnPreferences";
 import { useBasketDisplayQuotes, useBasketDisplayCalculations } from "@/components/BasketDisplayCalculations";
-import { basketActionGroup, indmoneyBasketHolding, kiteWeightContext, kiteHoldingQuantity, stockIdentity, validDisplayPrice, verifiedFetchedDisplayQuote, formatBasketDisplayCurrency, displayScoreAccepted, toggleVisibleSelection, verifiedDisplayQuote } from "@/lib/basketDisplayCalculations";
+import { BASKET_QUOTE_MAX_AGE_MS, basketActionGroup, indmoneyBasketHolding, kiteWeightContext, kiteHoldingQuantity, stockIdentity, validDisplayPrice, verifiedFetchedDisplayQuote, formatBasketDisplayCurrency, displayScoreAccepted, toggleVisibleSelection, verifiedDisplayQuote } from "@/lib/basketDisplayCalculations";
 import { PortfolioParametersTile } from "@/components/PortfolioParametersTile";
 import { portfolioParameterAssets, portfolioParameterMargin } from "@/lib/portfolioParameters";
 import { checkSwingRequestBudget, collectPreflightErrors, parseWorkflowSpendLimit, type PreflightCheck } from "@/lib/rebalancePreflight";
@@ -3110,7 +3110,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const quoteInstruments = (tradingViewMarket === "us" ? [...quoteRows, ...orders] : indiaListings)
     .map(row => `${row.exchange.toUpperCase()}:${row.symbol.toUpperCase()}`);
   const columnNames = { ...(tradingViewMarket === "india" ? { "Score": "Current Workflow final score", "Consensus": "Votes for proposed trade", "Action": "Score-based action", "Side": "Trade side", "Action New": "Proposed trade" } : {}), ...(usBasket ? {
-    "Score": "Current Workflow final score", "Vendor LTP": "Alpaca IEX LTP",
+    "Score": "Current Workflow final score", "Vendor LTP": "Alpaca IEX price",
     "Action": "Saved workflow action", "Action New": "Allocation estimate",
     "Action Indmoney Stocks": "Action IndMoney Stocks", "Action Indmoney Amount": "Action IndMoney Amount",
     "Target Indmoney Stocks": "Target IndMoney Stocks", "Target Indmoney Amount": "Target IndMoney Amount",
@@ -3119,6 +3119,8 @@ function ScopedZerodhaBasketPreviewDialog({
   const usQuote = (symbol: string, exchange: string) => quoteRead.vendorQuotes?.find(
     quote => quote.instrument === stockIdentity(symbol, exchange)
   );
+  const marketStatus = getIndiaMarketStatus();
+  const usSession = usBasket ? usEquitySession() : null;
   const providerPriceCell = (symbol: string, exchange: string) => {
     if (savedSwingRun) {
       const row = swingRows.get(stockIdentity(symbol, exchange));
@@ -3129,11 +3131,16 @@ function ScopedZerodhaBasketPreviewDialog({
       </td>;
     }
     const quote = verifiedFetchedDisplayQuote(tradingViewMarket === "india" ? (quoteRead.upstoxQuotes ?? []).filter(row => row.source.startsWith("Upstox ")) : quoteRead.quotes, symbol, exchange);
-    const stale = tradingViewMarket === "us" && quoteRead.vendorQuotes?.some(row => row.instrument === stockIdentity(symbol, exchange) && row.stale);
-    return <td className="whitespace-nowrap px-4 py-3 text-slate-700" data-sort-value={usBasket ? quote?.price : undefined} data-provider={tradingViewMarket === "india" ? "upstox" : "alpaca-iex"} title={quote ? `${quote.source} · As of ${quote.asOf}` : tradingViewMarket === "india" ? "No Upstox quote available for this exact listing" : "No verified Alpaca IEX trade available for this exact listing"}>
+    const vendor = usBasket ? usQuote(symbol, exchange) : undefined;
+    const stale = vendor?.stale ?? (isZerodhaPreview && quote && Date.now() - Date.parse(quote.asOf) > BASKET_QUOTE_MAX_AGE_MS);
+    const priceStatus = stale
+      ? vendor?.price_kind ? "IEX quote over 2 min old"
+        : usBasket || marketStatus.open ? "Last trade over 2 min old" : "Last trade before market close"
+      : vendor?.price_kind ? "IEX bid/ask midpoint" : null;
+    return <td className="whitespace-nowrap px-4 py-3 text-slate-700" data-sort-value={usBasket ? quote?.price : undefined} data-provider={tradingViewMarket === "india" ? "upstox" : "alpaca-iex"} title={quote ? `${quote.source} · As of ${quote.asOf}` : tradingViewMarket === "india" ? "No Upstox quote available for this exact listing" : "No verified Alpaca IEX price available for this exact listing"}>
       {quote ? <><div>{usBasket && Math.round(quote.price * 100) / 100 !== quote.price ? quote.price.toLocaleString("en-US", {
         style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
-      }) : formatBasketCurrency(quote.price, basketCurrency)}</div><time dateTime={quote.asOf} className="block text-[10px] text-slate-500">{formatCompactQuoteTime(quote.asOf)}</time>{stale && <span className="block text-xs text-amber-700">Stale last trade</span>}</> : isZerodhaPreview && quoteRead.loading ? "Loading…" : "Unavailable"}
+      }) : formatBasketCurrency(quote.price, basketCurrency)}</div><time dateTime={quote.asOf} className="block text-[10px] text-slate-500">{formatCompactQuoteTime(quote.asOf)}</time>{priceStatus && <span className={cn("block text-xs", stale ? "text-amber-700" : "text-slate-600")}>{priceStatus}</span>}</> : quoteRead.loading ? "Loading…" : "Unavailable"}
     </td>;
   };
   const displayQuote = (symbol: string, exchange: string) => {
@@ -3292,8 +3299,6 @@ function ScopedZerodhaBasketPreviewDialog({
   const indiaSource = (order: ZerodhaBasketPreviewOrder) => calculationStocks.find(stock => stockIdentity(stock.symbol, stock.exchange) === stockIdentity(order.symbol, order.exchange));
   const priceReviewKey = (order: ZerodhaBasketPreviewOrder) => JSON.stringify([order.exchange, order.symbol, order.price, order.draftContext?.asOf, indiaSource(order)?.modelPrices]);
   const divergent = (order: ZerodhaBasketPreviewOrder) => indiaSource(order)?.modelPrices.some(model => model.price && order.price && Math.abs(order.price / model.price - 1) >= 0.10);
-  const marketStatus = getIndiaMarketStatus();
-  const usSession = usBasket ? usEquitySession() : null;
   const kiteNetPositions = isZerodhaPreview ? (detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null)?.positions?.net : undefined;
   const selectableRows = savedSwingRun ? basketRows : isZerodhaPreview ? basketRows.filter(order => {
     if (selectionLocked || historyGroup || unsettledDeliveryBuy(order, kiteNetPositions)) return false;
@@ -3430,7 +3435,7 @@ function ScopedZerodhaBasketPreviewDialog({
     ...(!draftDirection(order.draftContext?.action) ? ["No calculated buy or sell quantity is available."] : []),
     ...(order.units == null || !Number.isFinite(order.units) || order.units <= 0 ? ["A positive fractional or whole quantity is required."] : []),
     ...(order.price == null || order.amount == null ? ["Verified US vendor price and calculated amount are required."] : []),
-    ...(usQuote(order.symbol, order.exchange)?.stale ? ["The Alpaca IEX last trade is stale."] : []),
+    ...(usQuote(order.symbol, order.exchange)?.stale ? ["Refresh IEX prices. This listing needs a trade or a bid/ask quote from the past 2 minutes."] : []),
     ...(order.draftContext?.directionConflict ? ["The snapshot and quote indicate different trade directions."] : []),
     ...(order.side === "SELL" && (order.currentUnits == null || order.units == null || order.units > order.currentUnits) ? ["Sell estimate exceeds known holdings or holdings are unavailable; review the saved snapshot."] : []),
     ...(displayCalculations.loading || displayCalculations.error ? ["Complete score history is required."] : []),
@@ -3473,7 +3478,7 @@ function ScopedZerodhaBasketPreviewDialog({
     const withoutQuote = new Set(quoteInstruments).size - quotes.length;
     return [
       "No basket rows are eligible for order review.",
-      ...(stale > 0 ? [`${stale} ${stale === 1 ? "listing has" : "listings have"} stale IEX prices.`] : []),
+      ...(stale > 0 ? [`${stale} ${stale === 1 ? "listing needs" : "listings need"} an IEX trade or bid/ask quote from the past 2 minutes.`] : []),
       ...(withoutQuote > 0 ? [`${withoutQuote} ${withoutQuote === 1 ? "listing lacks" : "listings lack"} a verified IEX price.`] : []),
     ];
   })();
@@ -3484,6 +3489,7 @@ function ScopedZerodhaBasketPreviewDialog({
     ...(historyGroup ? ["The current basket requires complete score history before placing an order."] : []),
     ...(usBasket ? usSelectionBlockers : !selectedCount && !selectionLocked ? ["Select at least one stock."] : []),
     ...(placing ? ["Order submission is in progress."] : []),
+    ...(usBasket && selectedCount > 0 && quoteRead.refreshing ? ["IEX price refresh is in progress."] : []),
     ...(ltpRefreshing ? ["Quote refresh is in progress."] : []),
     ...(orderSubmissionBlockedReason ? [orderSubmissionBlockedReason] : []),
     ...selectedDraftIssues,
@@ -3755,11 +3761,14 @@ function ScopedZerodhaBasketPreviewDialog({
                     <button type="button" onClick={quoteRead.retry} className="underline">Retry prices</button>
                   </p>
                 )}
+                {isZerodhaPreview && !savedSwingRun && quoteRead.upstoxQuotes?.length > 0 && (
+                  <button type="button" className="mb-3 text-sm text-indigo-800 underline" onClick={quoteRead.retry} disabled={quoteRead.refreshing}>Refresh Upstox prices</button>
+                )}
                 {usBasket && quoteRead.error && !quoteRead.loading && <div role="alert" className="mb-3 text-amber-800">
-                  {quoteRead.error} <button type="button" className="underline" onClick={quoteRead.retry}>Retry quotes</button>
+                  {quoteRead.error} <button type="button" className="underline" onClick={quoteRead.retry} disabled={quoteRead.refreshing}>Retry quotes</button>
                 </div>}
                 {usBasket && quoteInstruments.length > 0 && !quoteRead.error && !quoteRead.loading &&
-                  <button type="button" className="mb-3 text-sm text-indigo-800 underline" onClick={quoteRead.retry}>Refresh IEX prices</button>}
+                  <button type="button" className="mb-3 text-sm text-indigo-800 underline" onClick={quoteRead.retry} disabled={quoteRead.refreshing}>Refresh IEX prices</button>}
                 {historyGroup && displayCalculations.loading && <p role="status" className="mb-3 text-slate-600">Updating score history and basket allocations. Current scorecard results are ready to review.</p>}
                 {!savedSwingRun && (displayCalculations.error || (historyGroup && displayCalculations.historyIncomplete)) && <p role="alert" className="mb-3 text-red-700">
                   {historyGroup && "Basket allocations are paused while score history is unavailable. "}
@@ -3797,7 +3806,7 @@ function ScopedZerodhaBasketPreviewDialog({
                         {displayCalculations.headers}
                         <th className="px-4 py-3 font-semibold">Units</th>
                         <th className="px-4 py-3 font-semibold">%</th>
-                        <th className="px-4 py-3 font-semibold" data-column-label={tradingViewMarket === "us" ? "Vendor LTP" : undefined}>{tradingViewMarket === "india" ? "Upstox LTP" : "Alpaca IEX LTP"}</th>
+                        <th className="px-4 py-3 font-semibold" data-column-label={usBasket ? "Vendor LTP" : undefined}>{isZerodhaPreview ? "Upstox LTP" : "Alpaca IEX price"}</th>
                         <th className="px-4 py-3 font-semibold">Quoted LTP</th>
                         <th className="px-4 py-3 font-semibold">Limit Price</th>
                         <th className="px-4 py-3 font-semibold">Amount</th>
@@ -3837,6 +3846,8 @@ function ScopedZerodhaBasketPreviewDialog({
                               const isSkipped = skippedOrderIds.has(order.id);
                               const isPlaced = placedOrderIds.has(order.id) || (submission?.executionMode === "publisher_limit" && isSubmitted);
                               const executionPrice = executionPricesByOrderId[order.id] ?? null;
+                              const waitingForUsPrice = usBasket && !quoteRead.loading && draftDirection(order.draftContext?.action)
+                                && (usQuote(order.symbol, order.exchange)?.stale ?? true);
                               return (
                               <Fragment key={order.id}>
                               <tr className={cn("transition", isSkipped ? "bg-orange-50/80 ring-1 ring-inset ring-orange-100" : isPlaced ? "bg-emerald-50/80 ring-1 ring-inset ring-emerald-100" : isSubmitted ? "bg-amber-50/70" : "bg-white")}>
@@ -3872,6 +3883,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                     {savedRow?.research_listing && savedRow.research_listing!==savedRow.listing && <small>Order via {order.exchange}</small>}
                                     {aggregateLabel(history)}
                                   </div>
+                                  {waitingForUsPrice && <small className="block font-normal text-amber-800">Needs a fresh IEX price</small>}
                                 </td>
                                 {!swingRow && historyCells(history)}
                                 {screenerCell(labels, stockIdentity(order.symbol, order.exchange))}
@@ -4073,10 +4085,11 @@ function ScopedZerodhaBasketPreviewDialog({
       </>}>
       <p className="mb-3">Verify these USD estimates against the prices and quantities shown in IndMoney before entering the orders.</p>
       <SortableDataTable className="w-full border-collapse text-left text-sm">
-        <thead><tr>{["Stock", "Side", "Units", "Estimated Amount (USD)", "Order Type"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+        <thead><tr>{["Stock", "Side", "Units", "Estimated Amount (USD)", "Price source", "Order Type"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
         <tbody>{selectedOrders.map(order => <tr key={order.id} className="border-t">
           <td className="p-2">{stockIdentity(order.symbol, order.exchange)}</td><td>{order.side}</td>
-          <td>{formatBasketQuantity(order.units)}</td><td>{formatBasketCurrency(order.amount, "USD")}</td><td>{order.orderKind}</td>
+          <td>{formatBasketQuantity(order.units)}</td><td>{formatBasketCurrency(order.amount, "USD")}</td>
+          <td>{usQuote(order.symbol, order.exchange)?.price_kind ? "IEX bid/ask midpoint" : "IEX last trade"}</td><td>{order.orderKind}</td>
         </tr>)}</tbody>
       </SortableDataTable>
       {usCopyStatus && <p role="status" className="mt-3 text-sm">{usCopyStatus}</p>}

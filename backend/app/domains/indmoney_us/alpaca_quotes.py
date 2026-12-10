@@ -15,9 +15,11 @@ from zoneinfo import ZoneInfo
 import httpx
 
 logger = logging.getLogger(__name__)
-URL = "https://data.alpaca.markets/v2/stocks/trades/latest"
+URL = "https://data.alpaca.markets/v2/stocks/snapshots"
 MIC = {"NASDAQ": "XNAS", "NYSE": "XNYS", "NYSEARCA": "ARCX", "NYSEAMERICAN": "XASE"}
 MAX_AGE_SECONDS = 120
+LAST_TRADE_SOURCE = "US vendor Alpaca · IEX only · not consolidated US LTP · source last-trade time · display estimate"
+MIDPOINT_SOURCE = "US vendor Alpaca · IEX only · bid/ask midpoint · display estimate"
 
 
 def validate_instruments(instruments):
@@ -109,37 +111,61 @@ def build_request(client, symbols, key_id, secret):
     return client.build_request("GET", URL, params={"symbols": ",".join(sorted(set(symbols))), "feed": "iex", "currency": "USD"}, headers={"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret, "Accept": "application/json"})
 
 
-def normalize_quotes(payload, mapping, received_at):
-    trades = payload.get("trades") if isinstance(payload, dict) else None
-    if not isinstance(trades, dict) or set(trades) - {row["vendor_symbol"] for row in mapping.values()}:
+def positive_number(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 < value < math.inf
+
+
+def display_price(instrument, listing, price, stamp, received_at, midpoint=False):
+    if not positive_number(price) or not isinstance(stamp, str):
+        return None
+    try:
+        observed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if observed.tzinfo is None:
+            return None
+        observed = observed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    if observed > received_at or observed.timestamp() <= 0:
+        return None
+
+    local = observed.astimezone(ZoneInfo("America/New_York"))
+    minute = local.hour * 60 + local.minute
+    session = "regular_hours_time_window_unverified_calendar" if local.weekday() < 5 and 570 <= minute < 960 else "outside_regular_hours_time_window"
+    return {
+        "instrument": instrument, "security_id": listing["security_id"], "symbol": listing["symbol"],
+        "listing_mic": listing["listing_mic"], "share_class": listing["share_class"],
+        "vendor_symbol": listing["vendor_symbol"], "currency": "USD", "provider": "Alpaca", "feed": "iex",
+        "coverage": "IEX only; not consolidated US market LTP", "price": price, "as_of": observed.isoformat(),
+        "received_at": received_at.isoformat(), "session": session, "eligible_for_readiness": False,
+        "source": MIDPOINT_SOURCE if midpoint else LAST_TRADE_SOURCE,
+        **({"price_kind": "bid_ask_midpoint"} if midpoint else {}),
+    }
+
+
+def normalize_snapshots(payload, mapping, received_at):
+    if not isinstance(payload, dict) or set(payload) - {row["vendor_symbol"] for row in mapping.values()}:
         return []
     result = []
     for instrument, listing in mapping.items():
-        trade = trades.get(listing["vendor_symbol"])
-        if not isinstance(trade, dict):
+        snapshot = payload.get(listing["vendor_symbol"])
+        if not isinstance(snapshot, dict):
             continue
-        price = trade.get("p")
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
-            continue
-        stamp = trade.get("t")
-        try:
-            if not isinstance(stamp, str):
-                continue
-            traded = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-            if traded.tzinfo is None:
-                continue
-            traded = traded.astimezone(timezone.utc)
-        except (ValueError, OverflowError):
-            continue
-        age = (received_at - traded).total_seconds()
         # IEX execution venue is distinct from the security's primary listing MIC.
-        if age < 0 or traded.timestamp() <= 0 or trade.get("x") != "V":
+        trade = snapshot.get("latestTrade")
+        if isinstance(trade, dict) and trade.get("x") == "V":
+            row = display_price(instrument, listing, trade.get("p"), trade.get("t"), received_at)
+            if row:
+                result.append(row)
+
+        quote = snapshot.get("latestQuote")
+        if not isinstance(quote, dict) or quote.get("bx") != "V" or quote.get("ax") != "V":
             continue
-        local = traded.astimezone(ZoneInfo("America/New_York"))
-        minute = local.hour * 60 + local.minute
-        session = "regular_hours_time_window_unverified_calendar" if local.weekday() < 5 and 570 <= minute < 960 else "outside_regular_hours_time_window"
-        stale = age > MAX_AGE_SECONDS
-        result.append({"instrument": instrument, "security_id": listing["security_id"], "symbol": listing["symbol"], "listing_mic": listing["listing_mic"], "share_class": listing["share_class"], "vendor_symbol": listing["vendor_symbol"], "currency": "USD", "provider": "Alpaca", "feed": "iex", "coverage": "IEX only; not consolidated US market LTP", "price": price, "as_of": traded.isoformat(), "received_at": received_at.isoformat(), "session": session, "stale": stale, "delay_reason": "older IEX last trade" if stale else None, "eligible_for_readiness": False, "source": "US vendor Alpaca · IEX only · not consolidated US LTP · source last-trade time · display estimate"})
+        bid, ask = quote.get("bp"), quote.get("ap")
+        if not all(positive_number(value) for value in (bid, ask, quote.get("bs"), quote.get("as"))) or bid > ask:
+            continue
+        row = display_price(instrument, listing, bid + (ask - bid) / 2, quote.get("t"), received_at, midpoint=True)
+        if row:
+            result.append(row)
     return result
 
 
@@ -154,7 +180,7 @@ async def read_alpaca_quotes(user_id, instruments):
     # Reuse the existing shared Redis guard's conservative sliding budget,
     # short cache, coalescing and 429 cooldown, with isolated Alpaca keys.
     from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
-    generation = hashlib.sha256((os.environ["ALPACA_DATA_KEY_ID"] + os.environ["ALPACA_DATA_SECRET_KEY"] + json.dumps(requested, sort_keys=True)).encode()).hexdigest()
+    generation = hashlib.sha256(("snapshots:" + os.environ["ALPACA_DATA_KEY_ID"] + os.environ["ALPACA_DATA_SECRET_KEY"] + json.dumps(requested, sort_keys=True)).encode()).hexdigest()
     async def fetch(guard):
         try:
             async with asyncio.timeout(15):
@@ -166,7 +192,7 @@ async def read_alpaca_quotes(user_id, instruments):
                     await guard.backoff(response.headers.get("Retry-After"))
                     return []
                 response.raise_for_status()
-                return normalize_quotes(response.json(), requested, datetime.now(timezone.utc))
+                return normalize_snapshots(response.json(), requested, datetime.now(timezone.utc))
         except (httpx.HTTPError, TimeoutError, ValueError):
             logger.warning("Alpaca IEX display read unavailable")
             return []
@@ -181,9 +207,17 @@ async def read_alpaca_quotes(user_id, instruments):
         return missing("Shared quote coordination unavailable")
     # Recompute age after cache reads. Preserve the original source/receipt times.
     now = datetime.now(timezone.utc)
-    for quote in quotes:
-        quote["stale"] = (now - datetime.fromisoformat(quote["as_of"])).total_seconds() > MAX_AGE_SECONDS
-        quote["delay_reason"] = "older IEX last trade" if quote["stale"] else None
-        quote["eligible_for_readiness"] = quote["eligible_for_readiness"] and not quote["stale"]
-    found = {quote["instrument"] for quote in quotes}
-    return {"quotes": quotes, "missing": [{"instrument": key, "reason": "Verified listing mapping required" if key not in requested else "IEX trade unavailable, invalid, quota limited or provider rejected"} for key in keys if key not in found], "provider": "Alpaca", "feed": "iex"}
+    trades, estimates = [], []
+    for row in quotes:
+        age = (now - datetime.fromisoformat(row["as_of"])).total_seconds()
+        stale = not 0 <= age <= MAX_AGE_SECONDS
+        midpoint = row.get("price_kind") == "bid_ask_midpoint"
+        row["stale"] = stale
+        row["delay_reason"] = ("older IEX bid/ask quote" if midpoint else "older IEX last trade") if stale else None
+        (estimates if midpoint else trades).append(row)
+    found = {row["instrument"] for row in trades}
+    return {
+        "quotes": trades, "quote_estimates": estimates, "checked_at": now.isoformat(),
+        "missing": [{"instrument": key, "reason": "Verified listing mapping required" if key not in requested else "IEX trade unavailable, invalid, quota limited or provider rejected"} for key in keys if key not in found],
+        "provider": "Alpaca", "feed": "iex",
+    }

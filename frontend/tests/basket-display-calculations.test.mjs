@@ -478,7 +478,7 @@ test('actual broker preview renders US copy and labels without India routing con
  let sizingAssets;let providerQuotes=[];let historyState={};const tileComponent=()=>null;
  const bindings={usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
    const delta=reviewDeltas.get(stock.symbol);
-   return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{}};
+   return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{holdingQuantity:stock.exchange==='NASDAQ'?1:null}};
  } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},...historyState});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
  Object.assign(bindings, buyHistoryMath, load('../components/BasketBuyHistory.tsx', {
    Fragment: React.Fragment, Image: () => null,
@@ -658,7 +658,8 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(providerHtml,/data-provider="upstox"[^>]*><div>INR 123.45/);
  assert.match(providerHtml,/28 Oct: 17:30:00 IST/);assert.match(providerHtml,/older last trade display only/);
  assert.match(providerHtml,/(?:dateTime|datetime)="2026-10-28T12:00:00Z"/);
- assert.doesNotMatch(providerHtml,/Last trade|>Display only</);
+ assert.match(providerHtml,/>Last trade before market close</);
+ assert.match(providerHtml,/>Refresh Upstox prices</);
  assert.equal(comparisonProps.orders[0].lastPrice,20);assert.equal(comparisonProps.orders[0].units,1);assert.equal(executions,0);
  for(const rows of [[],[{...providerQuotes[0],instrument:'BSE:ABC'}],[{...providerQuotes[0],price:0}],[{...providerQuotes[0],source:'Kite exact venue'}]]){
    providerQuotes=rows;const partial=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog(comparisonProps));assert.match(partial,/data-provider="upstox"[^>]*>Unavailable/);
@@ -666,9 +667,27 @@ test('actual broker preview renders US copy and labels without India routing con
  providerQuotes=[{instrument:'NASDAQ:ABC',price:42.25,as_of:end,source:'US vendor Alpaca · IEX only',stale:true}];
  const usQuoted=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'us',basketBrokerLabel:'IndMoney',basketCurrency:'USD',onPlaceOrder}));
  assert.match(usQuoted,/data-provider="alpaca-iex"[^>]*><div>USD 42.25/);
- assert.match(usQuoted,/>Stale last trade</);
+ assert.match(usQuoted,/>Last trade over 2 min old</);
+ historyState={historyReady:true};
+ reviewDeltas.set('ABC',-.25);
+ const usListing={listing:'NASDAQ:ABC',symbol:'ABC',exchange:'NASDAQ',status:'Complete',final:72,signed:72,settled:1,action:'Trim',scores:{}};
+ const usPricePreview=()=>result.exports.ScopedZerodhaBasketPreviewDialog({
+   ...props,tradingViewMarket:'us',basketBrokerLabel:'IndMoney',basketCurrency:'USD',onPlaceOrder,
+   scoreRevision:{...scoreRevision,finalRows:new Map([[usListing.listing,usListing]])},selectedIds:new Set(['row']),
+ });
+ const selectAbc=tree=>find(tree,node=>node.props?.['aria-label']==='Select NASDAQ ABC');
+ const blocked=usPricePreview();
+ assert.equal(selectAbc(blocked).props.disabled,true);
+ assert.match(renderToStaticMarkup(blocked),/Needs a fresh IEX price/);
+ providerQuotes=[{...providerQuotes[0],price:42.26,stale:false,price_kind:'bid_ask_midpoint'}];
+ const recovered=usPricePreview();
+ assert.equal(selectAbc(recovered).props.disabled,false);
+ assert.equal(selectAbc(recovered).props.checked,true);
+ assert.match(renderToStaticMarkup(recovered),/>IEX bid\/ask midpoint</);
+ reviewDeltas.clear();
+ historyState={};
  providerQuotes=[];
- assert.match(html,/>Alpaca IEX LTP<\/th>/);assert.match(html,/data-provider="alpaca-iex"[^>]*>Unavailable/);assert.match(html,/Verified US vendor price/);assert.match(html,/No calculated buy or sell quantity is available/);
+ assert.match(html,/>Alpaca IEX price<\/th>/);assert.match(html,/data-provider="alpaca-iex"[^>]*>Unavailable/);assert.match(html,/Verified US vendor price/);assert.match(html,/No calculated buy or sell quantity is available/);
  bindings.ZERODHA_BASKET_SECTION_ORDER.push('Sell All','Trim','Add more');
  const actions=['Sell All','Trim','Buy New','Add more','Hold'];
  const allocationUniverse=actions.map((action,index)=>({id:`display-${index}`,formulaAction:action,formulaScore:index/10,stock:{key:`NSE:FIXTURE${index}`,symbol:`FIXTURE${index}`,exchange:'NSE',rows:[]},detail:{calculatedScore:index/10}}));
@@ -1338,6 +1357,39 @@ test('unconfigured Alpaca quote adapter fails closed without Google Finance or I
  const h=hooks();let forbidden=0,reads=0;const component=load('../components/BasketDisplayCalculations.tsx',{...h.bindings,...math,apiService:{indmoneyDisplayQuotes:async()=>{reads++;return {provider:'Alpaca',feed:'iex',quotes:[],missing:[{instrument:'NASDAQ:ABC',reason:'Alpaca IEX display data is not configured for this owner'}]};},zerodhaDisplayQuotes:()=>{forbidden++;},indmoneyUsCurrentPrices:()=>{forbidden++;}}});const render=()=>{h.start();return component.useBasketDisplayQuotes(true,'us',['NASDAQ:ABC']);};render();h.flush();await tick();const result=render();assert.equal(reads,1);assert.equal(forbidden,0);assert.deepEqual(result.quotes,[]);assert.match(result.error,/not configured/);assert.equal(result.loading,false);
 });
 
+test('US basket uses a fresh trade, falls back to the IEX midpoint, and expires that quote without another request',async()=>{
+ const h=hooks();
+ const checked=Date.parse(end);
+ let now=checked+3600000, reads=0; // The device clock is an hour ahead of the server.
+ class DeviceDate extends Date { static now(){return now;} }
+ const makeQuote=(instrument,age,price)=>({instrument,provider:'Alpaca',feed:'iex',currency:'USD',
+   listing_mic:'XNYS',security_id:'fixture:'+instrument,share_class:'common',price,
+   as_of:new Date(checked-age).toISOString(),received_at:end,stale:age>120000,source:'US vendor Alpaca fixture',session:'regular'});
+ const trade=makeQuote('NYSE:AAA',110000,40), oldTrade=makeQuote('NYSE:BBB',180000,50);
+ const midpoint=(instrument,price)=>({...makeQuote(instrument,100000,price),price_kind:'bid_ask_midpoint'});
+ const response={provider:'Alpaca',feed:'iex',checked_at:end,quotes:[trade,oldTrade,makeQuote('NYSE:CCC',180000,60)],
+   quote_estimates:[midpoint('NYSE:AAA',41),midpoint('NYSE:BBB',51),midpoint('NYSE:DDD',71)],
+   missing:[{instrument:'NYSE:DDD',reason:'IEX trade unavailable'}]};
+ const component=load('../components/BasketDisplayCalculations.tsx',{...h.bindings,...math,Date:DeviceDate,
+   apiService:{indmoneyDisplayQuotes:async()=>{reads++;return response;}}});
+ const render=()=>{h.start();const state=component.useBasketDisplayQuotes(true,'us',['NYSE:AAA','NYSE:BBB','NYSE:CCC','NYSE:DDD']);h.flush();return state;};
+ render();await tick();let state=render();
+ const row=(key)=>state.vendorQuotes.find(item=>item.instrument==='NYSE:'+key);
+ assert.equal(row('AAA').price,40);
+ assert.equal(row('BBB').price,51);
+ assert.equal(row('CCC').stale,true);
+ assert.equal(row('DDD').price,71);
+ assert.equal(state.error,undefined);
+ now+=10000;assert.equal(h.fireTimer(),10000);state=render();
+ assert.equal(row('AAA').price,41);
+ now+=10000;assert.equal(h.fireTimer(),10000);state=render();
+ assert.equal(row('BBB').price,50);
+ assert.equal(row('BBB').stale,true);
+ assert.equal(row('DDD').stale,true);
+ assert.equal(reads,1);
+ h.unmount();
+});
+
 test('US shared columns and calculation dialogs use exact USD formulas and relocate score context',async()=>{
  const stock={symbol:'ABC',exchange:'NASDAQ',score:2,action:'Buy New',currentValue:20,investedValue:75,ltp:900,vendorLtp:400,vendorAsOf:end,vendorSource:'US vendor fixture'};
  const data={...history([{...observation(1,2),symbol:'ABC',exchange:'NASDAQ'}]),market:'us',symbols:['ABC']};
@@ -1434,7 +1486,7 @@ test('quote effect fixture owns polling timers, visibility listeners and aborted
 test('India quote retries retain only failed-batch prices from the same preview with their original timestamp',async()=>{
  const h=hooks(),pending=[];let now=Date.parse(end)+30_000;
  const FakeDate=class extends Date {static now(){return now;}};
- const component=load('../components/BasketDisplayCalculations.tsx',{...h.bindings,Date:FakeDate,apiService:{
+ const component=load('../components/BasketDisplayCalculations.tsx',{...h.bindings,...math,Date:FakeDate,apiService:{
    zerodhaDisplayQuotes:(keys,signal)=>new Promise((resolve,reject)=>pending.push({keys,signal,resolve,reject})),
  }});
  const quote={instrument:'NSE:AAA',price:100,as_of:end,source:'Upstox exact venue'};
