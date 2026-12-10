@@ -32,7 +32,8 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
   const at = workflow ? workflow.finished_at ?? workflow.last_run_at : latest?.uploaded_at;
   const captured = workflow ? workflow.market_as_of : latest?.data_as_of;
   const href = market === "us" ? usRuleCaptureHref(scan, workflow?.native_capture ? workflow.id : undefined)
-    : screenerHref("og", scan) + (workflow?.portfolio_upload_id ? "&record=" + workflow.portfolio_upload_id : "");
+    : waiting ? portfolioCsvHref("india")
+      : screenerHref("og", scan) + (workflow?.portfolio_upload_id ? "&record=" + workflow.portfolio_upload_id : "");
   return <WorkflowDetailTile
     className={`mt-2 rounded-lg p-3 ${stageTileBorder(tileStatus, "border border-slate-200")} ${getStageLedgerTone(tileStatus)}`}
     tileId={"screen/" + scan} title={playbookScans[scan]} status={info && <StageStatusIcon info={tileStatus}/>}

@@ -152,8 +152,9 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
     className={`mt-2 rounded-lg p-3 ${stageTileBorder(tileStatus, "border border-slate-200")} ${getStageLedgerTone(tileStatus)}`}
     tileId={scope.strategy === "og" ? `screen/${csvScreenerId}` : undefined}
     title="CSV Screener" status={info && <StageStatusIcon info={tileStatus}/>}
-    navigation={{kind:"rule-screener",href:native ? usRuleCaptureHref(csvScreenerId, workflow?.native_capture ? workflow.id : undefined)
-      : csvHref(scope,undefined,waiting ? undefined : workflow?.id),parameter:"view"}} remove={remove}
+    openStage={waiting ? {href:portfolioCsvHref(scope.market)} : undefined}
+    navigation={waiting ? undefined : {kind:"rule-screener",href:native ? usRuleCaptureHref(csvScreenerId, workflow?.native_capture ? workflow.id : undefined)
+      : csvHref(scope,undefined,workflow?.id),parameter:"view"}} remove={remove}
     actions={scope.market === "india" || native ? [{ label: "Query", onSelect: () => setQueryOpen(true) }] : []}
     summary={waiting && workflow ? <FreshScanActivity workflow={workflow}/>
       : <>
@@ -170,7 +171,8 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
       {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}
       {native && <Link href={usRuleCaptureHref(csvScreenerId, workflow?.native_capture ? workflow.id : undefined)}
         className={csvButton}>View Screener Output</Link>}
-      <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={waiting || native ? undefined : workflow?.id}/>
+      {waiting ? <Link className={csvButton} href={portfolioCsvHref(scope.market)}>View Fresh Scan requests</Link>
+        : <CsvScreenerControls scope={scope} model={model} assigned tile workflowRecord={native ? undefined : workflow?.id}/>}
     </>}>
     {(scope.market === "india" || native) && <ScreenerQueryEditor scan={csvScreenerId} market={scope.market} client={client} open={queryOpen} onOpenChange={setQueryOpen}/>}
   </WorkflowDetailTile>;

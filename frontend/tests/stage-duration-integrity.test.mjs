@@ -14,6 +14,13 @@ const { build, parse } = new Function(stripTypeScriptTypes(dateSource + helpers)
 const tileSource = read('../components/shared/WorkflowStageTile.tsx');
 const tileHelpers = tileSource.slice(tileSource.indexOf('export function parseTimestampMs'), tileSource.indexOf('export function formatInrCost')).replaceAll('export function', 'function');
 const tileDuration = new Function(stripTypeScriptTypes(tileHelpers) + '\nreturn formatDuration;')();
+const workflowSource = read('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx');
+const workflowTiming = workflowSource.slice(workflowSource.indexOf('function getWorkflowRunDuration'), workflowSource.indexOf('function getRunDuration'));
+const workflowDuration = new Function(stripTypeScriptTypes(tileHelpers + workflowTiming) + `
+  const COST_BEARING_STAGES = ['swing', 'technical', 'rebalance'];
+  const activeExecution = status => status === 'processing';
+  return getWorkflowRunDuration;
+`)();
 const info = {state:'completed',startedAt:'2026-01-01T00:00:00Z',endedAt:'2026-01-01T00:03:00Z'};
 const job = (id, start, end) => ({job:{id,status:'completed',provider:'Synthetic',model:'Fixture',created_at:start,updated_at:end}});
 
@@ -28,6 +35,17 @@ test('negative intervals remain explicit in both the tile and popup', () => {
   const bad = {...info,endedAt:'2025-12-31T23:59:59Z'};
   assert.match(build(bad,null,0).totalDuration,/Invalid interval/);
   assert.match(tileDuration(bad.startedAt,bad.endedAt),/Invalid interval/);
+});
+test('the workflow timer uses active elapsed time and excludes skipped and other-run stages', () => {
+  const state = {
+    swing: { ...info, workflowSequence: 12, totalLlms: 2 },
+    technical: { state: 'completed', workflowSequence: 12, startedAt: '2026-01-01T00:25:00Z', endedAt: '2026-01-01T00:25:00Z' },
+    rebalance: { ...info, workflowSequence: 11, totalLlms: 1, endedAt: '2026-01-01T00:45:00Z' },
+  };
+  assert.equal(workflowDuration(state, 12), '00:03:00');
+  state.swing.state = 'running';
+  state.swing.endedAt = '2025-12-31T23:59:00Z';
+  assert.equal(workflowDuration(state, 12, Date.parse('2026-01-01T00:00:30Z')), '00:00:30');
 });
 test('parallel job rows are individual windows and the residual is unattributed', () => {
   const run={run_jobs:[job(1,'2026-01-01T00:00:00Z','2026-01-01T00:02:00Z'),job(2,'2026-01-01T00:00:30Z','2026-01-01T00:02:30Z')]};

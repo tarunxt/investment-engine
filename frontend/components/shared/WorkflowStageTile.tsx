@@ -534,7 +534,7 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
       Object.entries(info.published.phase_seconds ?? {}).map(([phase,seconds])=>
         `${({sources:"Evidence collection",model:"Initial model calls",retry:"Retry calls"} as Record<string,string>)[phase]} ${seconds}s`
       ).join(" · ") || "Unavailable for this output",detail:"Model times are summed across calls and may overlap across jobs."}] : []),
-    ...(!evidenceOnly ? [{ label: "Duration", value: formatDuration(info.startedAt, info.endedAt ?? (running ? null : info.completedAt), running ? now : 0) ?? "n/a" }] : []),
+    ...(!evidenceOnly ? [{ label: "Duration", value: formatDuration(info.startedAt, running ? null : info.endedAt ?? info.completedAt, running ? now : 0) ?? "n/a" }] : []),
     { label: "Cost incurred", value: evidenceOnly ? "₹0.00 · evidence only" : running ? (cost === "Usage unavailable" ? "Awaiting token usage" : cost) + " · still running" : cost },
     ...(pairs && info.published?.recovery?.error ? [{label:"Judgment blocker",value:info.published.recovery.error}] : []),
     ...(pairs && pairs.ready<pairs.listings && !getTileErrorDetail(info.error)

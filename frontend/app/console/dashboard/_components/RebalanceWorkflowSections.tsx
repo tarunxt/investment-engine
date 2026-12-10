@@ -1978,19 +1978,12 @@ function summarizeAutoRebalanceHistoryStage(
     null;
   const costUsd =
     item.estimated_cost > 0 ? item.estimated_cost : getAutoRebalanceSummaryNumber(summary, "cost_usd");
+  const finishedAt = item.completed_at ?? null;
   return withInrCost(
     {
-      startedAt: item.started_at ?? history?.created_at ?? null,
-      endedAt:
-        item.completed_at ??
-        history?.completed_at ??
-        history?.updated_at ??
-        null,
-      completedAt:
-        item.completed_at ??
-        history?.completed_at ??
-        history?.updated_at ??
-        null,
+      startedAt: item.started_at ?? null,
+      endedAt: finishedAt,
+      completedAt: finishedAt,
       runStatus:
         (typeof summary.run_status === "string" && summary.run_status.trim()
           ? summary.run_status
@@ -2067,16 +2060,18 @@ function getWorkflowRunCost(state: WorkflowState, sequence: number | null, fx: n
   return sumRebalanceCosts(stages, fx);
 }
 
-function getWorkflowRunDuration(state: WorkflowState, now = Date.now(), modelStagesOnly = false) {
-  const stages = COST_BEARING_STAGES.map(stage => state[stage])
-    .filter(info => !modelStagesOnly || (info.totalLlms ?? 0) > 0);
+function getWorkflowRunDuration(state: WorkflowState, sequence: number | null, now = Date.now()) {
+  const stages = COST_BEARING_STAGES.map(stage => state[stage]).filter(info =>
+    (info.workflowSequence === sequence || (info.workflowSequence == null && info.state === "running")) &&
+    ((info.totalLlms ?? 0) > 0 || (info.costUsd ?? 0) > 0 || (info.costInr ?? 0) > 0));
+  const running = stages.some(info => info.state === "running" || activeExecution(info.runStatus ?? ""));
   const starts = stages.map(info => parseTimestampMs(info.startedAt)).filter(Boolean);
   const ends = stages.map(info => parseTimestampMs(info.endedAt ?? info.completedAt)).filter(Boolean);
   if (!starts.length) return null;
   return formatDuration(
     new Date(Math.min(...starts)).toISOString(),
-    ends.length ? new Date(Math.max(...ends)).toISOString() : null,
-    now,
+    !running && ends.length ? new Date(Math.max(...ends)).toISOString() : null,
+    running ? now : 0,
   );
 }
 
@@ -3317,7 +3312,12 @@ function ScopedZerodhaBasketPreviewDialog({
   const fundSelection = (rows: ZerodhaBasketPreviewOrder[]) => fundedZerodhaSelection(
     [...rows].sort(compareZerodhaBasketOrdersByScore), availableMargin, portfolioAssets.totalAssets, displayCalculations.parameters.cash,
   );
-  const defaultIds = isZerodhaPreview && !savedSwingRun ? JSON.stringify(fundSelection(selectableRows)) : availableSelection;
+  const finalRows = scoreRevision?.finalRows;
+  const defaultRows = isZerodhaPreview && !savedSwingRun && finalRows ? selectableRows.filter(order => {
+    const row = finalRows.get(stockIdentity(order.symbol, order.exchange));
+    return row?.status === "Complete" && draftDirection(row.action) === order.side;
+  }) : selectableRows;
+  const defaultIds = isZerodhaPreview && !savedSwingRun ? JSON.stringify(fundSelection(defaultRows)) : availableSelection;
   const selectionEdited = useRef(false);
   const [selectAllIntent,setSelectAllIntent] = useState(true);
   const staleIds = [...selectedIds].some(id=>!selectableIds.includes(id));
@@ -6957,7 +6957,7 @@ ${zerodhaExecutionMode === "direct_market"
         {
         ...infoWithInrCost,
         startedAt: infoWithInrCost.startedAt,
-        endedAt: timestamp,
+        endedAt: infoWithInrCost.endedAt ?? timestamp,
         completedAt: infoWithInrCost.completedAt ?? timestamp,
         },
       );
@@ -8276,9 +8276,11 @@ ${zerodhaExecutionMode === "direct_market"
                 : checkpoint ? await retryWorkflowRead(launch, "Swing start confirmation", stopped, undefined,
                   traceRetry("swing", "swing_dispatch")) : await launch();
               if (checkpoint) { checkpoint.swingRunId = swingRun.id; saveIndiaCheckpoint(checkpoint); }
-              const run = await waitForRunWithStageHandling(portfolio, "swing", swingRun.id);
+              const run = await waitForRunWithStageHandling(portfolio, "swing", swingRun.id, false,
+                progress => updateStage(portfolio, "swing", { startedAt: progress.created_at }));
               await markCompleted(portfolio, "swing", {
                 ...summarizeRun(run), ...getRunProgress(run), lastRunId: run.id, ...swingRecommendationCounts(run),
+                startedAt: run.created_at,
               });
               return run;
             };
@@ -9028,7 +9030,6 @@ ${zerodhaExecutionMode === "direct_market"
       typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0,
     );
     const isUs = section.portfolio === "indmoneyUs";
-    const modelStageTime = getWorkflowRunDuration(states[section.portfolio], now, isUs);
     const broker = isUs ? "indmoney_us" : "india";
     const latestWorkflow = isUs ? latestUsWorkflow : latestIndiaWorkflow;
     const displayedWorkflowSequence =
@@ -9056,6 +9057,7 @@ ${zerodhaExecutionMode === "direct_market"
       else navigateForStage(section.portfolio, stage);
     };
     const finalStage = states[section.portfolio].actionables;
+    const llmElapsed = getWorkflowRunDuration(states[section.portfolio], displayedWorkflowSequence, now);
     const board = isUs ? usBoard : indiaBoard;
     const screenerSettings = isUs ? usScreeners : indiaScreeners;
     const {library: screeners} = screenerSettings;
@@ -9498,9 +9500,7 @@ ${zerodhaExecutionMode === "direct_market"
               onClick={() => setStockFlowPortfolio(section.portfolio)}
             />
             <div>
-              {modelStageTime
-                ? `${isUs ? "LLM stage elapsed" : "Cumulative LLM time"}: ${modelStageTime} · `
-                : ""}
+              {llmElapsed ? `LLM stage elapsed time: ${llmElapsed} · ` : ""}
               <span title={costRateLabel}>Total cost incurred in last Auto-rebalance:{" "}
               {formatRebalanceCost(
                 !isSectionRunning && savedRunCosts[section.portfolio]?.sequence === displayedWorkflowSequence
