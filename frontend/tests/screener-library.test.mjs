@@ -127,6 +127,14 @@ const mocks = {
         name_column:0, rows, warnings:[], blank_values:0, holdings_as_of:"2026-12-03T21:00:00Z",
         upload:saved?{filename:saved,uploaded_at:"2026-12-03T21:30:00Z",records:4}:null};
     }
+    let savedRunReads = 0;
+    function savedScreenerStatus() {
+      savedRunReads++;
+      if (savedRunReads === 2) throw Error("Temporary workflow read failure");
+      return {csv: savedRunReads === 1
+        ? {id: 747, status:"running", waiting_for_fresh_scan:true, captures_received:0, captures_total:1}
+        : {id: 73, status:"completed", count:37, portfolio_upload_id:72}};
+    }
     export const apiService={get:async path=>path.endsWith("/board") && location.pathname.endsWith("/test-strategies")?
       {catalog:[{id:"csv-scorecard",name:"CSV Scorecard"}],custom:[]}:
       path.includes("/screener-parameters")?readParameters(path):path.endsWith("/workflow-selection")?
@@ -134,8 +142,9 @@ const mocks = {
       {columns:archivedCsv.columns,name_column:0,warnings:[],upload:null,holdings_as_of:"2026-12-03T09:30:00Z",rows:[
         {line:2,cells:["Active HAL","HAL","Held data"],listing:"NSE:HAL",holding:true},
         {line:3,cells:["Active RELIANCE","RELIANCE","More held data"],listing:"NSE:RELIANCE",holding:true}]}:
-      path.endsWith("/gpt-output-2/fresh-scan-requests")?(sessionStorage.freshScanPublished?[]:[
-        {sequence:42,requested_at:"2026-12-04T09:00:00Z"}]):
+      path.endsWith("/gpt-output-2/fresh-scan-requests")?(sessionStorage.freshScanReadFailure
+        ? Promise.reject(Error("Temporary fresh scan queue failure")) : sessionStorage.freshScanPublished?[]:[
+        {sequence:42,request_id:747,scan:"csv",name:"CSV Screener",query:"Current price > 100",requested_at:"2026-12-04T09:00:00Z"}]):
       path.endsWith("/gpt-output-2")?(sessionStorage.freshScanPublished?[latestUpload,firstUpload]:[firstUpload]):
       path.endsWith("/gpt-output-2/72")?archivedCsv:
       path.endsWith("/gpt-output-2/73")?publishedCsv:
@@ -145,6 +154,7 @@ const mocks = {
       path.includes("/bottom-bulk/result")?bulkResult(path):path.includes("/bottom/history")?{items:[
       {id:123,sequence:42,finished_at:"2026-11-30T21:30:00Z",status:"completed",total:1,unknown:0},
       {id:110,sequence:null,finished_at:"2026-11-29T21:30:00Z",status:"partial",total:1,unknown:1}]}:
+      path.includes("/workflow/") && location.pathname==="/saved-screener-run" ? savedScreenerStatus() :
       path.includes("/workflow/") ? { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
         last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
         ...(window.screenStatus && hasWorkflowCsv() ? {csv:{id:73,status:"completed",count:37,last_run_at:"2026-12-04T18:07:00+00:00",
@@ -260,6 +270,7 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  createRoot(document.querySelector("main")).render(location.pathname.endsWith("/test-strategies")?<StrategyBoard us={market==="us"}/>:location.pathname.endsWith("/screener-parameters")?<RunScreenerParameters market={market}/>:location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
    manifest={{stocks:[],screener_runs:{"csv:42":{csv:{portfolio_upload_id:72,filename:"frozen.csv",records:2}}}}}/>:location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
+   : location.pathname==="/saved-screener-run" ? <ScreenerLane strategy="og" sequence={42}/>
    : market==="us"? <RunBoard us/> : <><section aria-label="OG"><ScreenerLane strategy="og"/></section><section aria-label="BFS"><ScreenerLane strategy="bfs"/></section></>);
  `,resolveDir:frontend,loader:"tsx"}, define:{"process.env":"{}"},jsx:"automatic",bundle:true,outdir:"out",write:false,plugins:[{
   name:"mock-api",setup(b) {
@@ -276,6 +287,12 @@ try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined),args:["--no-sandbox"]});
   const page=await browser.newPage();
   const originForSelection = "http://127.0.0.1:"+server.address().port;
+  await page.goto(originForSelection+"/saved-screener-run");
+  await page.getByText("0 of 1 snapshots received",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Retry screener status"}).waitFor({timeout:7000});
+  const recoveredScreener = page.locator("article").filter({has:page.getByRole("heading",{name:/CSV Screener/})});
+  await recoveredScreener.getByRole("img",{name:"completed",exact:true}).waitFor({timeout:7000});
+  assert.equal(await page.getByRole("button",{name:"Retry screener status"}).count(),0);
   for (const start of ["/og-run", "/console/indmoney-us"]) {
     for (const [status, message, fill] of [
       ["requesting", "Requesting run CSV… · 72 listings", "bg-yellow-50"],
@@ -404,14 +421,23 @@ try {
   const freshTab = page.getByRole("button",{name:"Fresh Scan",exact:true});
   const heldTab = page.getByRole("button",{name:"Current Portfolio",exact:true});
   await page.getByRole("link",{name:"Example",exact:true}).waitFor();
-  const freshScanWait = page.getByText(/Run #42 is waiting for a new Screener.in capture/);
+  const freshScanWait = page.getByRole("region",{name:"Runs waiting for Screener.in captures"});
   await freshScanWait.waitFor();
   await page.evaluate(() => {
-    sessionStorage.freshScanPublished = "true";
+    sessionStorage.freshScanReadFailure = "true";
     document.dispatchEvent(new Event("visibilitychange"));
   });
+  const retryRequests = page.getByRole("button",{name:"Retry requests",exact:true});
+  await retryRequests.waitFor();
+  assert.equal(await freshScanWait.isVisible(), true);
+  await page.evaluate(() => {
+    sessionStorage.removeItem("freshScanReadFailure");
+    sessionStorage.freshScanPublished = "true";
+  });
+  await retryRequests.click();
   await page.getByRole("link",{name:"Latest example",exact:true}).waitFor();
   await freshScanWait.waitFor({state:"hidden"});
+  assert.equal(await retryRequests.count(), 0);
   assert.equal(await page.getByLabel("Saved CSV").inputValue(),"");
   await page.getByText(/Data as of 4 Dec 2026/).waitFor();
   await heldTab.click();

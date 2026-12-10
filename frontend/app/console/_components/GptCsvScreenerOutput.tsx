@@ -30,6 +30,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   const [emptyCapture, setEmptyCapture] = useState(false);
   const [feeds, setFeeds] = useState<Record<Feed, boolean>>({ fresh: true, holdings: false });
   const [freshScanRequests, setFreshScanRequests] = useState<FreshScanRequest[]>([]);
+  const [freshScanError, setFreshScanError] = useState(false);
   const capture = freshScanRequests.find(item => item.request_id === requestId && item.scan === scan);
   const [destination, setDestination] = useState<Feed>("fresh");
   const [holdings, setHoldings] = useState<PortfolioHoldingsCsv>();
@@ -63,8 +64,13 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
       }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
       const requests = market === "india" && feeds.fresh
         ? apiService.get<FreshScanRequest[]>(endpoint + "/fresh-scan-requests", options)
-            .then(items => { if (!controller.signal.aborted) setFreshScanRequests(Array.isArray(items) ? items : []); })
-            .catch(() => { if (!controller.signal.aborted) setFreshScanRequests([]); })
+            .then(items => {
+              if (controller.signal.aborted) return;
+              if (!Array.isArray(items)) throw new Error("Invalid Screener.in request list");
+              setFreshScanRequests(items);
+              setFreshScanError(false);
+            })
+            .catch(() => { if (!controller.signal.aborted) setFreshScanError(true); })
         : Promise.resolve();
       await Promise.all([history, requests]);
       loading = false;
@@ -200,6 +206,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
           }}>{feedNames[feed]}</button>)}
       </div>
       {market === "india" && feeds.fresh && <>
+        {freshScanError && <p role="alert" className="text-sm text-rose-800">Couldn’t refresh waiting Screener.in requests. <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Retry requests</button></p>}
         <label className="flex flex-wrap items-center gap-2 text-sm font-medium">Screener.in scan
           <select className={fieldStyle} value={scan} disabled={busy}
             onChange={event => selectScan(event.target.value as ScreenerInScan)}>
