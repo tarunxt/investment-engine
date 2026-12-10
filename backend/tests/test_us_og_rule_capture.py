@@ -180,12 +180,28 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
     listing = {"venue": "NASDAQ", "symbol": "ABC", "name": "ABC Inc", "identity": {"instrument": key}}
     monkeypatch.setattr(us_rule_screeners, "current_universe", AsyncMock(return_value=([listing], set())))
     monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {key: {"current price": 45}})))
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
-    async with audit_db.sessions() as db:
-        first = await us_rule_screeners.queue_refresh(request, db, owner)
-        assert first["id"] == (await us_rule_screeners.queue_refresh(request, db, owner))["id"]
-        for scan in screener_queries.NAMES:
-            assert first["scans"][scan] == "queued"
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    app = FastAPI()
+    app.add_middleware(RecoveryMiddleware)
+    app.include_router(us_rule_screeners.us_router)
+    app.state.screener_wake = asyncio.Event()
+    app.dependency_overrides[get_current_user] = lambda: owner
+
+    async def session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = session
+    refresh = "/runs/scorecards/indmoney_us/screeners/capture-refresh"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(refresh)
+        assert response.status_code == 202
+        first = response.json()
+        assert first == (await client.post(refresh)).json()
+        assert set(first["scans"]) == set(screener_queries.NAMES)
+        assert set(first["scans"].values()) == {"queued"}
+        assert (await client.get(refresh)).json() == first
+        assert (await client.post(refresh + "/orders")).status_code == 503
     job = await screener_runs.claim(audit_db.sessions)
     await screener_runs.execute(audit_db.sessions, *job)
     async with audit_db.sessions() as db:

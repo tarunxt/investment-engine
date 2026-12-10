@@ -268,8 +268,8 @@ def recovery_http_allowed(method, path):
         if re.fullmatch(r"/runs/scorecards/india/screeners/(?:workflow/[1-9][0-9]*|bfs/(?:custom-[a-f0-9]{32}|bottom-upstox)/run)", path):
             # Queue the authenticated workflow’s assigned market-data scans alongside Swing.
             return True
-        if re.fullmatch(r"/runs/scorecards/indmoney_us/screeners(?:/bottom/run|/workflow/[1-9][0-9]*)?", path):
-            # Account-owned screener settings and public market-data analysis.
+        if re.fullmatch(r"/runs/scorecards/indmoney_us/screeners(?:/bottom/run|/capture-refresh|/workflow/[1-9][0-9]*)?", path):
+            # Account-owned screener settings and market-data analysis.
             return True
         if path in {"/runs/scorecards/india/screeners/bottom-bulk/run",
                     "/runs/scorecards/indmoney_us/screeners/bottom-bulk/run"}:
