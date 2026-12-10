@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import logging
 import re
+from itertools import takewhile
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -62,13 +63,14 @@ def sessions(cutoff, count):
     return dict(completed[-count:])
 
 
-def chart_records(result, listing, cutoff, schedule, url):
+def chart_records(result, listing, cutoff, schedule, url, *, first_trades=None):
     venue, symbol = listing.split(":", 1)
     ticker = us_ticker(symbol)
     if chart_timezone(result, ticker, venue) != NEW_YORK:
         return {}
     first_trade = result["meta"].get("firstTradeDate")
-    if first_trade is not None and datetime.fromtimestamp(first_trade, NEW_YORK) > cutoff:
+    first_trade = datetime.fromtimestamp(first_trade, NEW_YORK) if first_trade is not None else None
+    if first_trade is not None and first_trade > cutoff:
         return {}
     timestamps = result["timestamp"]
     values = result["indicators"]["quote"][0]
@@ -95,6 +97,10 @@ def chart_records(result, listing, cutoff, schedule, url):
     for event in result.get("events", {}).get("splits", {}).values():
         if datetime.fromtimestamp(event["date"], NEW_YORK) > cutoff:
             return {}
+    if first_trades is not None and first_trade is not None and rows:
+        first_day = first_trade.date().isoformat()
+        if first_day == min(rows):
+            first_trades.setdefault(listing, first_day)
     return rows
 
 
@@ -128,13 +134,27 @@ def nasdaq_records(payload, listing, cutoff, schedule, url):
     return {key: tail[key] for key in reversed(tail)}
 
 
-async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_nasdaq=True):
+def recent_window_quality(rows, schedule):
+    return sum(1 for _ in takewhile(rows.__contains__, reversed(schedule))), len(rows)
+
+
+async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_nasdaq=True, rule_inputs=False,
+                  first_trades=None):
     if not schedule:
         return {}
     ticker = us_ticker(listing.split(":", 1)[1])
-    start = datetime.fromisoformat(next(iter(schedule))).replace(hour=0, minute=0, second=0)
+    start = datetime.fromisoformat(next(iter(schedule))).replace(tzinfo=NEW_YORK)
     end = datetime.now(NEW_YORK).replace(hour=0, minute=0, second=0) + timedelta(days=1)
     params = {"period1": int(start.timestamp()), "period2": int(end.timestamp()), "interval": "1d", "events": "splits"}
+    latest = next(reversed(schedule))
+
+    def quality(rows):
+        return recent_window_quality(rows, schedule) if rule_inputs else (latest in rows, len(rows))
+
+    def complete(rows):
+        first_day = (first_trades or {}).get(listing, "")
+        return all(day in rows for day in schedule if day >= first_day)
+
     best = {}
     for host in ("query2", "query1"):
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
@@ -143,15 +163,17 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
                 telemetry["public_archive_http_requests"] += 1
             response = await client.get(url, params=params)
             response.raise_for_status()
-            rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule, str(response.request.url))
+            rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule,
+                                 str(response.request.url), first_trades=first_trades)
         except ERRORS:
             continue
-        last = next(reversed(schedule))
-        if (last in rows, len(rows)) > (last in best, len(best)):
+        if rule_inputs and reconciled(best, rows):
+            best = {**rows, **best}
+        elif quality(rows) > quality(best):
             best = rows
-        if len(best) == len(schedule):
+        if complete(best):
             break
-    if len(best) == len(schedule) or not allow_nasdaq:
+    if complete(best) or not allow_nasdaq:
         return best
     venue, symbol = listing.split(":", 1)
     security = "etf" if listing == BENCHMARK or venue == "NYSEARCA" else "stocks"
@@ -167,8 +189,9 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
         rows = nasdaq_records(response.json()["data"], listing, cutoff, schedule, str(response.request.url))
     except ERRORS:
         return best
-    latest = next(reversed(schedule))
-    return max((best, rows), key=lambda series: (latest in series, len(series)))
+    if first_trades is not None and listing in first_trades:
+        rows = {day: row for day, row in rows.items() if day >= first_trades[listing]}
+    return max((best, rows), key=quality)
 
 
 def bottom_price_cache_keys(identities, schedule):
@@ -327,7 +350,7 @@ def in_progress_open(cutoff, schedule):
 
 
 async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None,
-                    archive_stats=None):
+                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     prior = (previous or {}).get("listings", {})
@@ -337,9 +360,11 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
     persisted = {}
     basis_check_at = in_progress_open(cutoff, schedule) if durable else None
     last = next(reversed(schedule), None)
+    if rule_inputs and first_trades is None:
+        first_trades = {}
 
     def quality(rows):
-        return last in rows, len(rows)
+        return recent_window_quality(rows, schedule) if rule_inputs else (last in rows, len(rows))
 
     if durable:
         if BENCHMARK in keys:
@@ -349,6 +374,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         # A later capture may have restated prices around a split.
         shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, cutoff)
         shared = {key: rows for key, rows in shared.items() if coherent(rows)}
+        if prior_public is not None:
+            prior_public.update(shared)
         archive_stats.update(market="us", sessions=len(schedule), exact_listings=len(exact),
                              bars_requested=len(schedule) * len(exact), public_archive_http_requests=0,
                              supplemental_history_requests=0, basis_refreshes=0)
@@ -409,17 +436,25 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                 missing = [index for index, day in enumerate(days) if day not in saved]
                 query = {day: schedule[day] for day in days[max(0, missing[0] - 1):missing[-1] + 2]}
             options = {"telemetry": archive_stats} if durable else {}
+            if rule_inputs:
+                options.update(rule_inputs=True, first_trades=first_trades)
             async with gate:
                 fresh = captured_history(await history(client, key, cutoff, query, **options), identity)
+                listing_start = (first_trades or {}).get(key, "")
+                gap_left = any(day >= listing_start and day not in saved and day not in fresh for day in schedule)
                 if query != schedule and (not reconciled(saved, fresh)
-                                          or (not recheck_basis and not (fresh.keys() - saved.keys()))):
+                                          or (not recheck_basis and gap_left and not (fresh.keys() - saved.keys()))):
                     # A source change or split can restate the entire window.
                     fresh = captured_history(await history(client, key, cutoff, schedule, **options), identity)
+            if first_trades is not None and (listing_start := first_trades.get(key)):
+                saved = {day: row for day, row in saved.items() if day >= listing_start}
+                fresh = {day: row for day, row in fresh.items() if day >= listing_start}
             if key in cache_keys and fresh:
                 fetched[key] = fresh
             same = reconciled(saved, fresh)
             if durable and key in exact and fresh and (not public or public.keys() <= fresh.keys() or reconciled(public, fresh)):
-                persisted[key] = fresh
+                persisted[key] = ({day: row for day, row in fresh.items() if day not in public}
+                                  if rule_inputs and public and reconciled(public, fresh) else fresh)
             if recheck_basis and not same:
                 # A complete revised window can tie the saved window's quality.
                 # The open-session basis check supersedes that stale vintage.
@@ -443,30 +478,38 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             key: available[key] if key in available else timed_out(key)
             for key in keys
         }
-        pending = [key for key, rows in observed.items() if len(rows) != len(schedule)]
-        if owner is not None and pending and schedule:
+        if owner is not None and schedule:
             from .us_technical import alpaca_history
             closes = {datetime.fromisoformat(close).date(): datetime.fromisoformat(close) for close in schedule.values()}
             # Keep each provider on its own adjustment and volume basis.
-            try:
-                if durable:
-                    archive_stats["supplemental_history_requests"] += 1
-                fallback = await asyncio.wait_for(alpaca_history(client, owner, pending, cutoff, closes), timeout=9)
-            except (TimeoutError, *ERRORS):
-                fallback = {}
-            except Exception:
-                log.exception("US fallback price feed unavailable")
-                fallback = {}
-            latest = next(reversed(schedule))
-            for key, raw in fallback.items():
-                if key not in pending:
+            for feed in ("sip", "iex") if rule_inputs else ("iex",):
+                pending = {
+                    key for key, rows in observed.items()
+                    if (feed == "sip" or not rule_inputs or last not in rows)
+                    and any(day not in rows for day in schedule if day >= (first_trades or {}).get(key, ""))
+                }
+                if not pending:
                     continue
-                rows = captured_history({day.isoformat(): {**item, "listing": key,
-                                         "basis": "provider-split-adjusted", "feed": "alpaca-iex"}
-                                         for day, item in raw.items() if item}, identities.get(key))
-                earlier = observed[key]
-                if (latest in rows, len(rows)) > (latest in earlier, len(earlier)):
-                    observed[key] = rows
+                options = {"feed": "sip", "identities": identities} if feed == "sip" else {}
+                try:
+                    if durable:
+                        archive_stats["supplemental_history_requests"] += 1
+                    fallback = await asyncio.wait_for(
+                        alpaca_history(client, owner, pending, cutoff, closes, **options), timeout=9)
+                except (TimeoutError, *ERRORS):
+                    fallback = {}
+                except Exception:
+                    log.exception("US fallback price feed unavailable")
+                    fallback = {}
+                for key in pending & fallback.keys():
+                    listing_start = (first_trades or {}).get(key, "")
+                    rows = captured_history({
+                        day.isoformat(): {**item, "listing": key, "basis": "provider-split-adjusted",
+                                          "feed": f"alpaca-{feed}"}
+                        for day, item in fallback[key].items() if item and day.isoformat() >= listing_start
+                    }, identities.get(key))
+                    if quality(rows) > quality(observed[key]):
+                        observed[key] = rows
     short = {key: {day: rows[day] for day in short_schedule if day in rows}
              for key, rows in fetched.items() if key in short_keys}
     await asyncio.gather(save_bottom_prices(cache_keys, schedule, fetched, cutoff),

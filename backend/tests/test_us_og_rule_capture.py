@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import mean
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,10 +11,12 @@ from fastapi import FastAPI, Response
 from app.core.recovery import RecoveryMiddleware
 from app.domains.auth.dependencies import get_current_user
 from app.domains.bottom_fishing import store
+from app.domains.dashboard.distribution_us import common_equity
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import board, router, screener_parameters_routes, screener_queries
 from app.domains.scorecards import screener_runs, storage, us_market, us_rule_screeners, workflow_screeners
+from app.domains.scorecards import us_technical
 from app.domains.scorecards.csv_scorecard_themes import US_OG_CARDS
 from app.domains.scorecards.final import SCORECARD_MEAN
 from app.domains.scorecards.us_rule_metrics import price_metrics
@@ -35,6 +37,164 @@ def test_us_metrics_use_one_consecutive_split_consistent_window():
     assert "dma 200" not in price_metrics(rows, days)
     rows[days[-1]]["feed"] = "alpaca-iex"
     assert price_metrics(rows, days)["volume"] is None
+
+
+def test_rule_coverage_distinguishes_gaps_from_recovered_inputs():
+    now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
+    schedule = us_market.sessions(now, 23)
+    keys = list(schedule)
+    close = schedule[keys[-1]]
+    added = keys[-3]
+    listing = {"venue": "NASDAQ", "symbol": "ABC", "name": "ABC Inc", "identity": {"instrument": "NASDAQ:ABC"}}
+    key = listing["identity"]["instrument"]
+    rows = {day: {"close": 25 + i / 10, "high": 26 + i / 10, "low": 24 + i / 10, "volume": 100_000,
+                  "feed": "yahoo-venue-chart"} for i, day in enumerate(keys)}
+    archive = {day: row for day, row in rows.items() if day != added}
+    prior = price_metrics(archive, keys)
+    coverage = {"days": keys, "bars": {key: archive}}
+    query = "Return over 1week > 0 AND Volume 1month average > 50000"
+    incomplete = us_rule_screeners.capture(query, [listing], {key: prior}, close, now, set(), coverage)
+    assert incomplete["status"] == "partial"
+    assert incomplete["unassessed_listings"] == 1
+    assert incomplete["listing_coverage"][0]["missing_sessions"] == [added]
+    coverage.update(bars={key: rows}, archive={key: archive}, previous={key: prior})
+    restored = us_rule_screeners.capture(query, [listing], {key: price_metrics(rows, keys)},
+                                         close, now, set(), coverage)
+    assert restored["status"] == "completed"
+    assert restored["total"] == 1
+    assert restored["listing_coverage"] == [{
+        "listing": key, "missing_fields": [], "missing_sessions": [], "iex_volume": False,
+        "source": "yahoo-venue-chart", "restored_fields": ["return over 1week", "volume 1month average"],
+        "backfilled_sessions": [added],
+    }]
+
+
+def test_us_equity_universe_filters_registered_debt_issue_names():
+    assert not common_equity({"name": "Comcast Holdings ZONES", "cap": 1_000_000_000})
+    assert not common_equity({"name": "Exchangeable Subordinated Debentures due 2029", "cap": 1_000_000_000})
+    assert common_equity({"name": "Zones Inc. Common Stock", "cap": 1_000_000_000})
+
+
+def test_listing_date_separates_pre_ipo_history_from_missing_candles():
+    now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
+    schedule = us_market.sessions(now, 252)
+    days = list(schedule)
+    trading_days = days[-14:]
+    first = trading_days[0]
+    times = [int(datetime.fromisoformat(schedule[day]).timestamp()) for day in trading_days]
+    listing = "NASDAQ:NEW"
+    chart = {"meta": {"currency": "USD", "exchangeName": "NMS", "symbol": "NEW", "instrumentType": "EQUITY",
+                      "firstTradeDate": times[0]}, "timestamp": times,
+             "indicators": {"quote": [{"open": [10] * 14, "high": [11] * 14, "low": [9] * 14,
+                                       "close": [10] * 14, "volume": [60_000] * 14}]}}
+    starts = {}
+    rows = us_market.chart_records(chart, listing, now, schedule, "https://query1.finance.yahoo.com/v8/finance/chart/NEW",
+                                   first_trades=starts)
+    assert starts == {listing: first}
+    raw = price_metrics(rows, days)
+    rule = screener_queries.compile_us_query("High price > Current price AND RSI > 48")
+    report = us_rule_screeners.listing_coverage(listing, raw, rule, ["high price", "rsi"],
+                                               {"days": days, "bars": {listing: rows}, "first_trades": starts})
+    assert report["missing_sessions"] == []
+    assert report["history_wait"] == {"first_trade": first, "completed": 14, "required": 252}
+    del rows[trading_days[2]]
+    report = us_rule_screeners.listing_coverage(listing, raw, rule, ["high price", "rsi"],
+                                               {"days": days, "bars": {listing: rows}, "first_trades": starts})
+    assert report["missing_sessions"] == [trading_days[2]]
+
+
+@pytest.mark.anyio
+async def test_og_preserves_consolidated_volume_and_prefers_the_contiguous_window(monkeypatch):
+    now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
+    schedule = us_market.sessions(now, 8)
+    keys = list(schedule)
+    listing = "NASDAQ:ABC"
+    identity = 'us:["SEC:1:ABC","XNAS","ABC"]'
+    quote = {"basis": "provider-split-adjusted", "feed": "yahoo-venue-chart", "volume": 200_000}
+    gaps = {day: quote for day in keys if day != keys[-2]}
+    tail = {day: quote for day in keys[-5:]}
+    monkeypatch.setattr(us_market.market_archive, "read_cached", AsyncMock(return_value={listing: gaps}))
+    write = AsyncMock(return_value=1)
+    monkeypatch.setattr(us_market.market_archive, "write_cached", write)
+    monkeypatch.setattr(us_market, "history", AsyncMock(return_value=tail))
+    # The shorter public window joins on identical observations; SIP is unnecessary.
+    fallback = AsyncMock()
+    monkeypatch.setattr(us_technical, "alpaca_history", fallback)
+    baseline = {}
+    _, selected = await us_market.histories([listing], now, len(keys), owner=7, identities={listing: identity},
+                                           rule_inputs=True, archive_stats={}, prior_public=baseline)
+    assert selected[listing].keys() == schedule.keys()
+    assert baseline[listing] == gaps
+    assert write.await_args.args[-1][listing].keys() == {keys[-2]}
+    fallback.assert_not_called()
+
+    # A different price basis cannot be merged. Try the full-market fallback while
+    # retaining an available consolidated close if that source is unavailable.
+    fresh = {day: {**row, "basis": "nasdaq-continuous", "feed": "nasdaq-history"} for day, row in tail.items()}
+    monkeypatch.setattr(us_market, "history", AsyncMock(return_value=fresh))
+    fallback.return_value = {}
+    _, selected = await us_market.histories([listing], now, len(keys), owner=7, identities={listing: identity},
+                                           rule_inputs=True, archive_stats={})
+    assert list(selected[listing]) == keys[-5:]
+    assert fallback.await_count == 1 and fallback.await_args.kwargs["feed"] == "sip"
+
+
+@pytest.mark.anyio
+async def test_sip_only_requests_eligible_exact_historical_listings(monkeypatch):
+    listing = "NASDAQ:ABC"
+    identity = 'us:["SEC:1:ABC","XNAS","ABC"]'
+    rows = [{"instrument": listing, "symbol": "ABC", "security_id": "SEC:1:ABC",
+             "listing_mic": "XNAS", "share_class": "ABC", "vendor_symbol": "ABC"}]
+    monkeypatch.setattr(us_technical.alpaca_quotes, "configured_for", lambda owner: owner == 7)
+    monkeypatch.setattr(us_technical.alpaca_quotes, "read_verified_listings", lambda _: {"listings": rows})
+    monkeypatch.setenv("ALPACA_DATA_KEY_ID", "test-key")
+    monkeypatch.setenv("ALPACA_DATA_SECRET_KEY", "test-secret")
+    close = datetime.fromisoformat("2026-12-09T16:00:00-05:00")
+    closes = {close.date(): close}
+    requests = []
+
+    def transport(request):
+        requests.append(request)
+        return httpx.Response(200, json={"bars": {"ABC": [
+            {"t": "2026-12-09T05:00:00Z", "o": 5, "h": 7, "l": 4, "c": 6, "v": 200_000},
+        ]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        now = close + timedelta(minutes=20)
+        assert not await us_technical.alpaca_history(client, 7, [listing], close, closes, feed="sip",
+                                                     identities={listing: identity})
+        assert not await us_technical.alpaca_history(client, 7, [listing], now, closes, feed="sip",
+                                                     identities={listing: identity.replace("SEC:1", "SEC:2")})
+        result = await us_technical.alpaca_history(client, 7, [listing], now, closes, feed="sip",
+                                                  identities={listing: identity})
+    assert len(requests) == 1 and requests[0].url.params["feed"] == "sip"
+    assert datetime.fromisoformat(requests[0].url.params["end"]) == close + timedelta(minutes=4)
+    assert result[listing][close.date()]["volume"] == 200_000
+
+
+@pytest.mark.anyio
+async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audit_db, monkeypatch):
+    owner = SimpleNamespace(id=7)
+    close = next(reversed(us_market.sessions(datetime.now(timezone.utc), 1).values()))
+    key = "NASDAQ:ABC"
+    listing = {"venue": "NASDAQ", "symbol": "ABC", "name": "ABC Inc", "identity": {"instrument": key}}
+    monkeypatch.setattr(us_rule_screeners, "current_universe", AsyncMock(return_value=([listing], set())))
+    monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {key: {"current price": 45}})))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    async with audit_db.sessions() as db:
+        first = await us_rule_screeners.queue_refresh(request, db, owner)
+        assert first["id"] == (await us_rule_screeners.queue_refresh(request, db, owner))["id"]
+        for scan in screener_queries.NAMES:
+            assert first["scans"][scan] == "queued"
+    job = await screener_runs.claim(audit_db.sessions)
+    await screener_runs.execute(audit_db.sessions, *job)
+    async with audit_db.sessions() as db:
+        saved = await us_rule_screeners.read_refresh(db, owner)
+        assert saved["id"] == first["id"] and set(saved["scans"].values()) == {"partial"}
+        assert await us_rule_screeners.read_refresh(db, SimpleNamespace(id=8)) is None
+        row = await screener_runs.latest_run(db, owner.id, us_rule_screeners.RESOURCE)
+        assert row.resource_id is None
+        assert (await us_rule_screeners.saved_capture("trend-pullback", row.id, db, owner))["unassessed_listings"] == 1
 
 
 @pytest.mark.anyio

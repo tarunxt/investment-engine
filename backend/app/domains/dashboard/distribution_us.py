@@ -202,8 +202,11 @@ async def sec_directory(client, cache, today):
 
 def common_equity(row, *, require_cap=True):
     name = row.get("name") or ""
+    # Nasdaq abbreviates this NYSE-listed Comcast debt issue to "Comcast Holdings ZONES".
+    if name.strip().casefold() == "comcast holdings zones":
+        return False
     return (not require_cap or number(row.get("cap")) is not None) and not re.search(
-        r"\b(?:ETF|ETN|warrants?|depositary shares|preferred (?:stock|shares)|senior notes|subordinated notes)\b|\b(?:units|rights)$",
+        r"\b(?:ETF|ETN|warrants?|depositary shares|preferred (?:stock|shares)|senior notes|subordinated notes|debentures?)\b|\b(?:units|rights)$",
         name, re.IGNORECASE,
     )
 

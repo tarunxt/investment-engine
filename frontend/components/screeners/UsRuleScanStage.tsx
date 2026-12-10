@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
-import { WorkflowStageTabs, StageEvidence } from "@/components/shared/WorkflowStageNavigation";
+import { WorkflowStageTabs, StageEvidence, StageRun } from "@/components/shared/WorkflowStageNavigation";
 import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import { readStageSection } from "@/lib/workflowStageNavigation";
 import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, type ScreenerInScan } from "@/lib/screenerLibrary";
@@ -21,10 +21,77 @@ type Capture = PortfolioCsvDataset & {
   universe_size: number;
   query: string;
   error?: string;
+  unassessed_listings?: number | null;
+  listing_coverage?: ListingCoverage[] | null;
   started_at?: string;
   finished_at: string;
   history: { id: number; market_as_of: string; count: number; status: string }[];
 };
+
+type ListingCoverage = {
+  listing: string;
+  missing_fields: string[];
+  missing_sessions: string[];
+  iex_volume: boolean;
+  source: string | null;
+  restored_fields: string[];
+  backfilled_sessions: string[];
+  history_wait?: { first_trade: string; completed: number; required: number };
+};
+
+type CaptureRefresh = {
+  id: number;
+  status: string;
+  error: string | null;
+  scans: Partial<Record<ScreenerInScan, string>>;
+};
+
+const refreshPath = screenerApi("us") + "/capture-refresh";
+const feedNames: Record<string, string> = {
+  "yahoo-venue-chart": "Yahoo Finance",
+  "nasdaq-history": "Nasdaq",
+  "alpaca-sip": "Alpaca SIP",
+  "alpaca-iex": "Alpaca IEX",
+};
+
+function SessionDates({ dates }: { dates: string[] }) {
+  return dates.length > 5 ? <details>
+    <summary className="cursor-pointer">{dates.length} sessions</summary>
+    {dates.join(", ")}
+  </details> : <>{dates.join(", ")}</>;
+}
+
+function ListingCoverageTable({ items }: { items: ListingCoverage[] }) {
+  if (!items.length) return null;
+  return <div className="overflow-x-auto">
+    <table aria-label="Listing input coverage" className="w-full min-w-[38rem] text-left text-sm">
+      <thead className="border-b border-slate-200 bg-slate-50">
+        <tr>{["Listing", "Daily data source", "Missing inputs", "Recovered inputs"].map(column =>
+          <th key={column} scope="col" className="p-2">{column}</th>)}</tr>
+      </thead>
+      <tbody>{items.map(item => <tr key={item.listing} className="border-b border-slate-100 align-top">
+        <th scope="row" className="whitespace-nowrap p-2 font-medium">{item.listing}</th>
+        <td className="p-2">{item.source ? feedNames[item.source] ?? item.source : "Unavailable"}</td>
+        <td className="p-2">
+          {item.missing_fields.join(", ") || "—"}
+          {item.iex_volume && <div className="mt-1 text-amber-900">Full-market volume unavailable</div>}
+          {item.history_wait && <div className="mt-1 text-amber-900">
+            First trade {item.history_wait.first_trade} · {item.history_wait.completed} of {item.history_wait.required} sessions required
+          </div>}
+          {item.missing_sessions.length > 0 && <div className="mt-1 text-slate-600">
+            <SessionDates dates={item.missing_sessions}/>
+          </div>}
+        </td>
+        <td className="p-2">
+          {item.restored_fields.join(", ") || "—"}
+          {item.backfilled_sessions.length > 0 && <div className="mt-1 text-slate-600">
+            <SessionDates dates={item.backfilled_sessions}/>
+          </div>}
+        </td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
 
 export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   client: CsvClient; scan: ScreenerInScan; record?: number; view?: string; assignment: ReactNode;
@@ -33,6 +100,30 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   const [error, setError] = useState("");
   const [queryOpen, setQueryOpen] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [refresh, setRefresh] = useState<CaptureRefresh | null>();
+  const [refreshError, setRefreshError] = useState("");
+  const tab = readStageSection("rule-screener", view, "output");
+  const refreshing = refresh?.status === "queued" || refresh?.status === "running";
+  useEffect(() => {
+    if (tab !== "duration") return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll() {
+      try {
+        const task = await client.get<CaptureRefresh | null>(refreshPath);
+        if (!active) return;
+        setRefresh(task);
+        setRefreshError("");
+        if (task?.status === "queued" || task?.status === "running") timer = setTimeout(poll, 2000);
+      } catch (reason) {
+        if (!active) return;
+        setRefreshError(String(reason));
+        if (refreshing) timer = setTimeout(poll, 4000);
+      }
+    }
+    timer = setTimeout(poll, refreshing ? 2000 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [client, tab, refreshing]);
   useEffect(() => {
     let active = true;
     client.get<Capture | null>(screenerApi("us") + "/capture/" + scan + (record ? "?record=" + record : ""))
@@ -40,7 +131,6 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
       .catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
   }, [client, scan, record, retry]);
-  const tab = readStageSection("rule-screener", view, "output");
   const navigation = { kind: "rule-screener", href: usRuleCaptureHref(scan, record), parameter: "view" } as const;
   const stamp = (value?: string) => value ? csvDate(value, "America/New_York") : undefined;
   return <main className="mx-auto max-w-6xl space-y-4 p-4 text-slate-900 sm:p-7">
@@ -66,7 +156,8 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     ]}/>}
     {tab === "coverage" && <StageEvidence title="Data Coverage" rows={[
       ["Universe", capture?.universe_size], ["Matched listings", capture?.records], ["Input parameters", capture?.parameters],
-    ]}/>}
+      ["Unassessed listings", capture?.unassessed_listings],
+    ]}>{capture?.listing_coverage && <ListingCoverageTable items={capture.listing_coverage}/>}</StageEvidence>}
     {tab === "rules" && <StageEvidence title="Rules & Filters">
       {capture?.query && <pre className="whitespace-pre-wrap break-words text-sm">{capture.query}</pre>}
     </StageEvidence>}
@@ -75,7 +166,19 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     ]}/>}
     {tab === "duration" && <StageEvidence title="Run Details" rows={[
       ["Capture started", stamp(capture?.started_at)], ["Capture finished", stamp(capture?.finished_at)],
-    ]}><Link id="run-stage" className={csvButton} href="/console/indmoney-us#us-screeners">Open run controls</Link></StageEvidence>}
+    ]}/>}
+    {tab === "duration" && <div id="run-stage">
+      <StageRun label="Refresh US rule screeners" disabled={refreshing || refresh === undefined && !refreshError} run={async () => {
+        setRefresh(await client.post<CaptureRefresh>(refreshPath, {}));
+        setRefreshError("");
+        return false;
+      }}>
+        {refreshing && <p role="status" className="text-sm">Refresh {refresh.status} · Capture #{refresh.id}</p>}
+        {!refreshing && refresh?.scans[scan] && !refresh.error && <Link className={csvButton}
+          href={usRuleCaptureHref(scan, refresh.id) + "&view=coverage"}>View refreshed coverage · {refresh.scans[scan]}</Link>}
+        {(refreshError || refresh?.error) && <p role="alert" className="text-sm text-rose-800">{refreshError || refresh?.error}</p>}
+      </StageRun>
+    </div>}
     {tab === "history" && <StageEvidence title="History">
       {record && <Link className={csvButton} href={usRuleCaptureHref(scan) + "&view=history"}>Show other captures</Link>}
       {capture?.history.map(item => <div key={item.id} className="py-1 text-sm">
