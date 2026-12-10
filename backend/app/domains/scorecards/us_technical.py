@@ -3,7 +3,7 @@ import asyncio
 import math
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from statistics import mean
 
 import httpx
@@ -22,24 +22,42 @@ ALPACA_BARS = "https://data.alpaca.markets/v2/stocks/bars"
 LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, OSError, OverflowError)
 
 
-async def alpaca_history(client, owner, listings, cutoff, closes):
+async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex", identities=None):
     if not alpaca_quotes.configured_for(owner):
         return {}
-    verified = {r["instrument"]: r["vendor_symbol"] for r in alpaca_quotes.read_verified_listings(owner)["listings"]}
-    # SPY is the fixed market benchmark and can be fetched even if the portfolio does not hold it.
-    from .us_market import BENCHMARK
-    verified.setdefault(BENCHMARK, "SPY")
+    first, last = min(closes), max(closes)
+    end = (last + timedelta(days=1)).isoformat()
+    manifest = alpaca_quotes.read_verified_listings(owner)["listings"]
+    if feed == "sip":
+        from app.domains.runs.final_us_positions import resolve_listing
+
+        # Delay the historical request as required by the basic SIP data tier.
+        # Its complete daily candle needs to have been available at the decision cutoff.
+        delayed = cutoff - timedelta(minutes=16)
+        if delayed < closes[last]:
+            return {}
+        end = min(delayed, datetime.combine(last + timedelta(days=1), time.min, NEW_YORK)).isoformat()
+        manifest = [
+            row for row in manifest
+            if resolve_listing(tuple(row["instrument"].split(":", 1)), [row])[1]
+            == (identities or {}).get(row["instrument"])
+        ]
+    verified = {r["instrument"]: r["vendor_symbol"] for r in manifest}
+    if feed == "iex":
+        from .us_market import BENCHMARK
+
+        # SPY is the fixed market benchmark even if the portfolio does not hold it.
+        verified.setdefault(BENCHMARK, "SPY")
     symbols = {verified[key]: key for key in listings if key in verified}
     if not symbols:
         return {}
-    first, last = min(closes), max(closes)
     headers = {"APCA-API-KEY-ID": os.environ["ALPACA_DATA_KEY_ID"], "APCA-API-SECRET-KEY": os.environ["ALPACA_DATA_SECRET_KEY"]}
 
     async def batch(vendors):
         params = {
-            "symbols": ",".join(vendors), "timeframe": "1Day", "feed": "iex", "currency": "USD",
+            "symbols": ",".join(vendors), "timeframe": "1Day", "feed": feed, "currency": "USD",
             "adjustment": "split", "asof": last.isoformat(), "start": first.isoformat(),
-            "end": (last + timedelta(days=1)).isoformat(), "limit": 1000,
+            "end": end, "limit": 1000,
         }
         observed, duplicates, tokens = {}, set(), set()
         try:

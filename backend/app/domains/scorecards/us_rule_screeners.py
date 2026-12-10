@@ -4,21 +4,22 @@ from collections import Counter
 from datetime import datetime, timezone
 
 import httpx
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy import select
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import ActivityLog
+from app.domains.bottom_fishing import store
 from app.domains.bottom_fishing.query import evaluate, unresolved_fields
 from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.infrastructure.database.session import get_async_db
 from . import csv_scorecard_schema as schema, screener_queries
 from .research import NEW_YORK
-from .screener_library import us_router
+from .screener_library import read_us_library, us_router
 from .us_bottom_screener import REQUEST_HEADERS, current_universe
 from .us_market import histories, issuer_packets
-from .us_rule_metrics import financial_metrics, price_metrics
+from .us_rule_metrics import PRICE_LOOKBACKS, financial_metrics, price_metrics, price_session_gaps
 
 RESOURCE = "us-og-rule-capture"
 SOURCE = "US daily market data and SEC EDGAR"
@@ -30,13 +31,15 @@ def query_values(raw):
             for field, _, measure in schema.US_INPUTS if (value := raw.get(field)) is not None}
 
 
-async def collect(owner, listings, cutoff, queries=None):
+async def collect(owner, listings, cutoff, queries=None, *, evidence=None):
     by_key = {row["identity"]["instrument"]: row for row in listings}
     references = {key: row["identity"] for key, row in by_key.items()}
     identities = {key: resolve_listing(tuple(key.split(":", 1)), [row])[1] for key, row in references.items()}
     ciks = {key: int(row["security_id"].split(":")[1]) for key, row in references.items()
             if row["security_id"].startswith("SEC:") and row["security_id"].split(":")[1].isdigit()}
-    schedule, bars = await histories(by_key, cutoff, SESSION_COUNT, owner=owner, identities=identities, archive_stats={})
+    archived = {} if evidence is not None else None
+    schedule, bars = await histories(by_key, cutoff, SESSION_COUNT, owner=owner, identities=identities,
+                                     archive_stats={}, rule_inputs=True, prior_public=archived)
     if not schedule:
         raise ValueError("The latest completed US market session could not be established.")
     close = next(reversed(schedule.values()))
@@ -47,6 +50,9 @@ async def collect(owner, listings, cutoff, queries=None):
         # Nasdaq market cap is independently dated and must belong to the captured period.
         cap = listing.get("cap") if session <= listing.get("as_of", "") <= cutoff.astimezone(NEW_YORK).date().isoformat() else None
         values[key] = {**prices, "market capitalization": cap}
+    if evidence is not None:
+        evidence.update(days=list(schedule), bars=bars, archive=archived,
+                        previous={key: price_metrics(rows, schedule) for key, rows in archived.items()})
     compiled = [screener_queries.compile_us_query(query) for query in queries.values()] if queries else []
     candidates = [key for key, raw in values.items() if "current price" in raw
                   and (not compiled or any(evaluate(rule, query_values(raw)) is not False for rule in compiled))]
@@ -57,26 +63,55 @@ async def collect(owner, listings, cutoff, queries=None):
     return close, values
 
 
-def capture(query, listings, values, close, now, missing_venues):
+def rule_missing_inputs(compiled, raw):
+    if "current price" not in raw:
+        return ["current price"]
+    return sorted(field.replace("_", " ") for field in unresolved_fields(compiled, query_values(raw)))
+
+
+def listing_coverage(key, raw, compiled, fields, evidence):
+    days = evidence.get("days", [])
+    rows = evidence.get("bars", {}).get(key, {})
+    absent, iex_volume = price_session_gaps(rows, days, fields)
+    restored, filled = [], []
+    if key in evidence.get("previous", {}):
+        before = {field: value for field, value in raw.items() if field not in PRICE_LOOKBACKS}
+        before.update(evidence["previous"][key])
+        prior_gaps = [field for field in rule_missing_inputs(compiled, before) if field in PRICE_LOOKBACKS]
+        restored = [field for field in prior_gaps if raw.get(field) is not None]
+        archive = evidence["archive"][key]
+        repaired, _ = price_session_gaps(archive, days, restored)
+        filled = [day for day in repaired if day in rows]
+    if fields or restored:
+        return {
+            "listing": key, "missing_fields": fields, "missing_sessions": absent, "iex_volume": iex_volume,
+            "source": rows.get(days[-1], {}).get("feed") if days else None,
+            "restored_fields": restored, "backfilled_sessions": filled,
+        }
+    return None
+
+
+def capture(query, listings, values, close, now, missing_venues, evidence=None):
     from .screener_parameters import display_value, metric_columns, receipt
     from .csv_import_format import normalize
 
     compiled = screener_queries.compile_us_query(query)
-    rows, counts = [], Counter()
+    rows, counts, coverage = [], Counter(), []
+    undecided = 0
     metrics = schema.US_INPUTS
     columns = metric_columns("us")
     for security in listings:
         identity = security["identity"]
         key = identity["instrument"]
         raw = values[key]
-        searchable = query_values(raw)
         # A listing with no verified latest close cannot enter any fresh scan, even an edited financial-only query.
-        if "current price" not in raw:
-            counts["current price"] += 1
-            continue
-        matched = evaluate(compiled, searchable)
+        matched = evaluate(compiled, query_values(raw)) if "current price" in raw else None
+        fields = rule_missing_inputs(compiled, raw) if matched is None else []
         if matched is None:
-            counts.update(field.replace("_", " ") for field in unresolved_fields(compiled, searchable))
+            counts.update(fields)
+            undecided += 1
+        if evidence is not None and (item := listing_coverage(key, raw, compiled, fields, evidence)):
+            coverage.append(item)
         if matched is not True:
             continue
         cells = [normalize(display_value(raw.get(field), measure, "us"), column, "us")
@@ -85,15 +120,18 @@ def capture(query, listings, values, close, now, missing_venues):
                    "identity": identity, "csv": receipt(len(rows) + 2, close, key, cells)}
         rows.append(listing)
     fully_missing = all("current price" not in values[listing["identity"]["instrument"]] for listing in listings)
-    status = "failed" if fully_missing else "partial" if counts or missing_venues else "completed"
+    status = "failed" if fully_missing else "partial" if undecided or missing_venues else "completed"
     error = "US daily price evidence is unavailable for all listings." if fully_missing else None
-    if not error and (counts or missing_venues):
+    if not error and (undecided or missing_venues):
         inputs = ", ".join(f"{key} ({value})" for key, value in counts.most_common())
         venues = ", ".join(sorted(missing_venues))
         error = " · ".join(part for part in (f"Missing inputs: {inputs}" if inputs else "",
                                              f"Unavailable venues: {venues}" if venues else "") if part)
+        if undecided and not counts:
+            error = " · ".join(filter(None, (error, f"Rule could not be evaluated for {undecided} listings.")))
     return {"status": status, "query": query, "error": error, "rows": rows, "total": len(rows),
             "universe_size": len(listings), "missing_counts": dict(counts), "market_as_of": close,
+            "unassessed_listings": undecided, "listing_coverage": coverage,
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
@@ -101,11 +139,54 @@ async def execute(owner, queries):
     now = datetime.now(timezone.utc)
     async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
         listings, missing_venues = await current_universe(client, cache, now.astimezone(NEW_YORK).date())
-    close, values = await collect(owner, listings, now, queries)
-    results = {scan: capture(query, listings, values, close, now, missing_venues)
+    evidence = {}
+    close, values = await collect(owner, listings, now, queries, evidence=evidence)
+    results = {scan: capture(query, listings, values, close, now, missing_venues, evidence)
                for scan, query in queries.items()}
     return {"status": "failed" if all(result["status"] == "failed" for result in results.values()) else "completed",
             "market_as_of": close, "report": {"scans": results}}
+
+
+def refresh_status(row):
+    if row is None:
+        return None
+    data = json.loads(row.details)
+    scans = (data.get("report") or {}).get("scans", {})
+    return {"id": row.id, "status": data["status"], "error": data.get("error"),
+            "scans": {scan: scans.get(scan, {}).get("status", data["status"])
+                      for scan in data.get("us_rule_queries", {})}}
+
+
+@us_router.get("/capture-refresh")
+async def read_refresh(db=Depends(get_async_db), user=Depends(get_current_user)):
+    from .screener_runs import latest_run
+
+    return refresh_status(await latest_run(db, user.id, RESOURCE))
+
+
+@us_router.post("/capture-refresh", status_code=202)
+async def queue_refresh(request: Request, db=Depends(get_async_db), user=Depends(get_current_user)):
+    from .screener_runs import FINISHED, PENDING, latest_run
+
+    await store.lock(db, user.id)
+    previous = await latest_run(db, user.id, RESOURCE)
+    if previous and previous.action != FINISHED:
+        return refresh_status(previous)
+    _, library = await read_us_library(db, user.id)
+    queries = {}
+    for scan in screener_queries.NAMES:
+        if scan in library["assigned"]["og"]:
+            queries[scan] = (await screener_queries.configuration(db, user.id, scan, "us"))["query"]
+    if not queries:
+        raise HTTPException(409, "Add a US rule screener to OG Strategy before refreshing.")
+    row = ActivityLog(user_id=user.id, action=PENDING, resource_type=RESOURCE,
+                      details=json.dumps({"market": "us", "status": "queued", "us_rule_queries": queries}))
+    db.add(row)
+    await db.flush()
+    result = refresh_status(row)
+    await db.commit()
+    request.app.state.screener_wake.set()
+    return result
 
 
 @us_router.get("/capture/{scan}")
@@ -142,4 +223,6 @@ async def saved_capture(scan: screener_queries.ScanId, record: int | None = Quer
             "records": result["total"], "valid": result["total"], "parameters": len(schema.US_INPUTS),
             "columns": list(schema.US_CSV_HEADERS), "rows": rows, "name_column": 0, "warnings": [],
             "universe_size": result["universe_size"], "query": result["query"], "error": result["error"],
+            "unassessed_listings": result.get("unassessed_listings"),
+            "listing_coverage": result.get("listing_coverage"),
             "started_at": data.get("started_at"), "finished_at": data["finished_at"], "history": history}

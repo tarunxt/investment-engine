@@ -13,6 +13,28 @@ FINANCIAL_TAGS = {
     "pretax": ("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",),
     "cash": ("NetCashProvidedByUsedInOperatingActivities",),
 }
+PRICE_LOOKBACKS = {
+    "current price": 1, "high price": 252, "low price": 252,
+    "return over 1day": 2, "return over 1week": 6, "return over 1month": 22,
+    "volume": 1, "volume 1week average": 5, "volume 1month average": 21,
+    "dma 50": 50, "dma 200": 200, "rsi": 15,
+    "macd": 35, "macd previous day": 35, "macd signal": 35, "macd signal previous day": 35,
+}
+VOLUME_FIELDS = {"volume", "volume 1week average", "volume 1month average"}
+
+
+def price_session_gaps(rows, days, fields):
+    """Identify absent observations in the windows these fields require."""
+    missing, iex_volume = set(), False
+    for field in fields:
+        if field not in PRICE_LOOKBACKS:
+            continue
+        span = days[-PRICE_LOOKBACKS[field]:]
+        missing.update(day for day in span if day not in rows)
+        if field in VOLUME_FIELDS:
+            iex_volume |= any(rows[day].get("feed") == "alpaca-iex" for day in span if day in rows)
+            missing.update(day for day in span if day in rows and rows[day].get("volume") is None)
+    return sorted(missing), iex_volume
 
 
 def ema(values, length):
@@ -37,9 +59,10 @@ def price_metrics(rows, days):
     if bars[-1].get("feed") == "alpaca-iex":
         volumes = [None] * len(bars)
     result = {"current price": closes[-1], "volume": volumes[-1]}
-    if len(bars) >= 252:
-        result.update({"high price": max(bar["high"] for bar in bars[-252:]),
-                       "low price": min(bar["low"] for bar in bars[-252:])})
+    annual_window = PRICE_LOOKBACKS["high price"]
+    if len(bars) >= annual_window:
+        result.update({"high price": max(bar["high"] for bar in bars[-annual_window:]),
+                       "low price": min(bar["low"] for bar in bars[-annual_window:])})
     for period, span in (("1day", 1), ("1week", 5), ("1month", 21)):
         if len(closes) > span:
             result[f"return over {period}"] = 100 * (closes[-1] / closes[-1 - span] - 1)
@@ -49,7 +72,7 @@ def price_metrics(rows, days):
     for span in (50, 200):
         if len(closes) >= span:
             result[f"dma {span}"] = mean(closes[-span:])
-    if len(closes) >= 15:
+    if len(closes) >= PRICE_LOOKBACKS["rsi"]:
         changes = [right - left for left, right in zip(closes, closes[1:])]
         gains = mean(max(change, 0) for change in changes[:14])
         losses = mean(max(-change, 0) for change in changes[:14])
@@ -57,7 +80,7 @@ def price_metrics(rows, days):
             gains = (13 * gains + max(change, 0)) / 14
             losses = (13 * losses + max(-change, 0)) / 14
         result["rsi"] = 100 * gains / (gains + losses) if gains or losses else 50
-    if len(closes) >= 35:
+    if len(closes) >= PRICE_LOOKBACKS["macd"]:
         slow = ema(closes, 26)
         macd = [fast - value for fast, value in zip(ema(closes, 12)[14:], slow)]
         signal = ema(macd, 9)
