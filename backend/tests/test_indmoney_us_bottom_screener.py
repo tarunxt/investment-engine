@@ -201,9 +201,14 @@ async def test_us_screener_assignment_queue_and_frozen_merge_are_broker_scoped(a
                                   swing_job_ids=[], workflow_screen_batch=True,
                                   verified_listings=[router.VerifiedListing(symbol="REV", venue="NASDAQ",
                                       security_id="REV", share_class="REV", source_url="https://www.nasdaq.com/market-activity/stocks/rev")])
-        assert (await screener_library.us_library(db, OWNER))["assigned"]["og"] == ["swing", "bottom", "csv"]
+        default = ["swing", "csv", "trend-pullback", "tight-base", "base-reclaim"]
+        assert (await screener_library.us_library(db, OWNER))["assigned"]["og"] == default
+        assigned = await screener_library.add_us(
+            screener_library.AddUsScreener(strategy="og", version=0, existing="bottom"), db, OWNER,
+        )
+        assert assigned["assigned"]["og"] == [*default, "bottom"]
         selected = workflow_screeners.ScreenSelection(screen_ids=["bottom"])
-        assert (await screener_library.us_library(db, OTHER))["assigned"]["og"] == ["swing", "bottom", "csv"]
+        assert (await screener_library.us_library(db, OTHER))["assigned"]["og"] == default
         assert await workflow_screeners.read_runs(42, db, OWNER) == {}
         batch = await workflow_screeners.start_us_runs(42, request, db, OWNER, selected)
         assert wake.is_set() and batch["bottom"]["status"] == "queued"

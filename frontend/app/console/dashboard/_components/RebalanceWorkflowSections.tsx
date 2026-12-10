@@ -2067,13 +2067,11 @@ function getWorkflowRunCost(state: WorkflowState, sequence: number | null, fx: n
   return sumRebalanceCosts(stages, fx);
 }
 
-function getWorkflowRunDuration(state: WorkflowState, now = Date.now()) {
-  const starts = COST_BEARING_STAGES.map((stage) =>
-    parseTimestampMs(state[stage].startedAt),
-  ).filter(Boolean);
-  const ends = COST_BEARING_STAGES.map((stage) =>
-    parseTimestampMs(state[stage].endedAt ?? state[stage].completedAt),
-  ).filter(Boolean);
+function getWorkflowRunDuration(state: WorkflowState, now = Date.now(), modelStagesOnly = false) {
+  const stages = COST_BEARING_STAGES.map(stage => state[stage])
+    .filter(info => !modelStagesOnly || (info.totalLlms ?? 0) > 0);
+  const starts = stages.map(info => parseTimestampMs(info.startedAt)).filter(Boolean);
+  const ends = stages.map(info => parseTimestampMs(info.endedAt ?? info.completedAt)).filter(Boolean);
   if (!starts.length) return null;
   return formatDuration(
     new Date(Math.min(...starts)).toISOString(),
@@ -3131,7 +3129,9 @@ function ScopedZerodhaBasketPreviewDialog({
     const quote = verifiedFetchedDisplayQuote(tradingViewMarket === "india" ? (quoteRead.upstoxQuotes ?? []).filter(row => row.source.startsWith("Upstox ")) : quoteRead.quotes, symbol, exchange);
     const stale = tradingViewMarket === "us" && quoteRead.vendorQuotes?.some(row => row.instrument === stockIdentity(symbol, exchange) && row.stale);
     return <td className="whitespace-nowrap px-4 py-3 text-slate-700" data-sort-value={usBasket ? quote?.price : undefined} data-provider={tradingViewMarket === "india" ? "upstox" : "alpaca-iex"} title={quote ? `${quote.source} · As of ${quote.asOf}` : tradingViewMarket === "india" ? "No Upstox quote available for this exact listing" : "No verified Alpaca IEX trade available for this exact listing"}>
-      {quote ? <><div>{formatBasketCurrency(quote.price, basketCurrency)}</div><time dateTime={quote.asOf} className="block text-[10px] text-slate-500">{formatCompactQuoteTime(quote.asOf)}</time>{stale && <span className="block text-xs text-amber-700">Stale last trade</span>}</> : "Unavailable"}
+      {quote ? <><div>{usBasket && Math.round(quote.price * 100) / 100 !== quote.price ? quote.price.toLocaleString("en-US", {
+        style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
+      }) : formatBasketCurrency(quote.price, basketCurrency)}</div><time dateTime={quote.asOf} className="block text-[10px] text-slate-500">{formatCompactQuoteTime(quote.asOf)}</time>{stale && <span className="block text-xs text-amber-700">Stale last trade</span>}</> : "Unavailable"}
     </td>;
   };
   const displayQuote = (symbol: string, exchange: string) => {
@@ -9028,6 +9028,7 @@ ${zerodhaExecutionMode === "direct_market"
       typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0,
     );
     const isUs = section.portfolio === "indmoneyUs";
+    const modelStageTime = getWorkflowRunDuration(states[section.portfolio], now, isUs);
     const broker = isUs ? "indmoney_us" : "india";
     const latestWorkflow = isUs ? latestUsWorkflow : latestIndiaWorkflow;
     const displayedWorkflowSequence =
@@ -9497,8 +9498,8 @@ ${zerodhaExecutionMode === "direct_market"
               onClick={() => setStockFlowPortfolio(section.portfolio)}
             />
             <div>
-              {getWorkflowRunDuration(states[section.portfolio], now)
-                ? `Cumulative LLM time: ${getWorkflowRunDuration(states[section.portfolio], now)} · `
+              {modelStageTime
+                ? `${isUs ? "LLM stage elapsed" : "Cumulative LLM time"}: ${modelStageTime} · `
                 : ""}
               <span title={costRateLabel}>Total cost incurred in last Auto-rebalance:{" "}
               {formatRebalanceCost(
