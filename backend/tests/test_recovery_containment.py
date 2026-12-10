@@ -579,6 +579,8 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/base-reclaim-scorecard/start", True),
     ("POST", "/runs/scorecards/indmoney_us/trend-pullback-scorecard/weights", True),
     ("POST", "/runs/scorecards/indmoney_us/screeners/query/base-reclaim", True),
+    ("POST", "/runs/scorecards/indmoney_us/screeners/capture-refresh", True),
+    ("POST", "/runs/scorecards/indmoney_us/screeners/capture-refresh/orders", False),
     ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/base-reclaim-scorecard/order", False),
     ("POST", "/runs/scorecards/india/revisions/7/custom/custom-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/start", False),
     ("POST", "/runs/scorecards/india/finals/271/profile-preview", True),
