@@ -268,7 +268,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const apiService = {
     post: async (path, body) => {
       screenerRequests.push({path, body});
-      return {bottom: {status: screenStatus}};
+      return {csv: {status: screenStatus}};
     },
     indmoneyVerifiedListings: async () => ({listings:[]}),
     getProviders: async () => [],
@@ -321,7 +321,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
     usBoard:{version:bottom ? 8 : 0,enabled:bottom ? [...cards,"bottom"] : cards,custom:[],catalog:[],
       weights:bottom ? {rebalance:45,technical:20,threats:20,pairwise:5,bottom:10} : {rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
-    usScreenLibrary:{assigned:{og:screenStatus ? ["swing","bottom"] : ["swing"]}},
+    usScreenLibrary:{assigned:{og:screenStatus ? ["swing","csv"] : ["swing"]}},
     screenerApi:market=>"/screeners/"+market,
     boardApi:(_,broker)=>({read:async()=>bindings.usBoard,start:async(revision,card,sequence,version)=>{
       bottomStarts.push({broker,revision,card,sequence,version});return {id:81,run_id:null};
@@ -429,10 +429,10 @@ test('one Stage 2 publication feeds four independent scorecards including model-
 });
 
 for (const screenStatus of ["completed", "failed"]) {
-  test(`US Stage 2 records the Bottom Fishing batch when discovery ${screenStatus}`, async () => {
+  test(`US Stage 2 records the native rule batch when discovery ${screenStatus}`, async () => {
     const result = await executeWorkflow({screenStatus});
     assert.deepEqual(result.errors, []);
-    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["bottom"]}}]);
+    assert.deepEqual(result.screenerRequests, [{path:"/screeners/us/workflow/100", body:{screen_ids:["csv"], us_rule_capture:true}}]);
     assert.equal(result.publications[0].workflow_screen_batch, true);
     assert.deepEqual(result.publications[0].swing_job_ids.sort(), [501, 502, 503]);
     assert.equal(Object.keys(result.results.at(-1)).length, 4);
