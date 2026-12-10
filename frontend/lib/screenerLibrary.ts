@@ -87,3 +87,13 @@ export type WorkflowScreens = Record<string, ClosingStatus & {
   capture_received_at?: string; captures_received?: number; captures_total?: number;
   native_capture?: boolean;
 }>;
+
+export type UsRuleCaptureRefresh = {
+  id: number;
+  status: string;
+  error: string | null;
+  scans: Partial<Record<ScreenerInScan, string>>;
+  outputs?: WorkflowScreens;
+};
+
+export const usRuleCaptureRefreshPath = screenerApi("us") + "/capture-refresh";

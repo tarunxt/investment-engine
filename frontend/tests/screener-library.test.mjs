@@ -25,11 +25,20 @@ const mocks = {
     const initialUs={version:0, fields:[], assigned:{og:["swing","csv"],bfs:["csv"]},
       screeners:[{id:"swing",name:"Swing Scan",summary:"US research"},{id:"bottom",name:"Bottom Fishing Screener",summary:"US reversals",methodology:"Completed closes"},bulkCard,csvCard]};
     const market=path=>path.includes("/indmoney_us/")?"us":"india";
+    const captureFixture=location.pathname.endsWith("/test-us-capture");
     const read=path=>{
       const data=JSON.parse(sessionStorage[market(path)+"board"]||JSON.stringify(market(path)==="us"?initialUs:initial));
       if(location.pathname.endsWith("/test-selection")) data.assigned.og=[...new Set([...data.assigned.og,"bottom"])];
+      if (captureFixture) {
+        data.assigned.og.push("base-reclaim");
+        data.screeners.push({id:"base-reclaim",name:"Base & Reclaim Scan",summary:"US rule scan"});
+      }
       return data;
     };
+    const savedCapture={id:31,status:"partial",count:3,error:"Missing inputs: rsi (1)",native_capture:true,parameters:33,
+      last_run_at:"2026-12-10T14:00:00Z",market_as_of:"2026-12-09T21:00:00Z"};
+    const standaloneCapture={...savedCapture,id:32,status:"completed",error:null,finished_at:"2026-12-10T15:00:00Z",
+      market_as_of:location.search.includes("stale")?"2026-12-08T21:00:00Z":savedCapture.market_as_of};
     function bulkResult(path) {
       const country=market(path);
       if (sessionStorage[country+"privateBulk"]) {
@@ -154,6 +163,9 @@ const mocks = {
       path.includes("/bottom-bulk/result")?bulkResult(path):path.includes("/bottom/history")?{items:[
       {id:123,sequence:42,finished_at:"2026-11-30T21:30:00Z",status:"completed",total:1,unknown:0},
       {id:110,sequence:null,finished_at:"2026-11-29T21:30:00Z",status:"partial",total:1,unknown:1}]}:
+      path.endsWith("/capture-refresh") ? (captureFixture ? {id:32,status:"completed",error:null,
+        scans:{"base-reclaim":"completed"},outputs:{"base-reclaim":standaloneCapture}} : null) :
+      path.includes("/workflow/") && captureFixture ? {"base-reclaim":savedCapture} :
       path.includes("/workflow/") && location.pathname==="/saved-screener-run" ? savedScreenerStatus() :
       path.includes("/workflow/") ? { ...(window.screenStatus ? {bottom:{id:123,status:window.screenStatus,market_as_of:"2026-11-27T10:00:00Z",
         last_run_at:"2026-11-29T08:58:00Z",count:window.screenStatus==="completed"?4:null,error:null}} : {}),
@@ -267,7 +279,9 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
  const query=new URLSearchParams(location.search);
  const strategy=query.get("strategy")||"og";
  if(market==="us")window.screenStatus="completed";
- createRoot(document.querySelector("main")).render(location.pathname.endsWith("/test-strategies")?<StrategyBoard us={market==="us"}/>:location.pathname.endsWith("/screener-parameters")?<RunScreenerParameters market={market}/>:location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
+ createRoot(document.querySelector("main")).render(location.pathname.endsWith("/test-us-capture")?
+   <ScreenerLane market="us" strategy="og" sequence={42} active={location.search.includes("active")}/>:
+   location.pathname.endsWith("/test-strategies")?<StrategyBoard us={market==="us"}/>:location.pathname.endsWith("/screener-parameters")?<RunScreenerParameters market={market}/>:location.pathname.endsWith("/test-selection")?<SelectionBoard us={market==="us"}/>:location.pathname==="/gpt-output-2"?<GptCsvScreenerOutput market="india"/>:location.pathname==="/csv-scorecard"?<CsvScorecardInputs market="india"
    manifest={{stocks:[],screener_runs:{"csv:42":{csv:{portfolio_upload_id:72,filename:"frozen.csv",records:2}}}}}/>:location.pathname==="/og-run"?<RunBoard/>:location.pathname==="/inputs"?<ScorecardInputs strategy="og" card={new URLSearchParams(location.search).get("card")}/>:location.pathname.endsWith("/test-standalone")?<UsBottomFishingBoard/>:location.pathname.startsWith(route)
    ? <ScreenerLibrary screen={screen} strategy={strategy} market={market} sequence={Number(query.get("sequence"))||undefined} record={Number(query.get("record"))||undefined} view={query.get("view")??undefined}/>
    : location.pathname==="/saved-screener-run" ? <ScreenerLane strategy="og" sequence={42}/>
@@ -287,6 +301,21 @@ try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined),args:["--no-sandbox"]});
   const page=await browser.newPage();
   const originForSelection = "http://127.0.0.1:"+server.address().port;
+  for (const view of ["", "?active", "?stale"]) {
+    await page.goto(originForSelection + "/console/indmoney-us/test-us-capture" + view);
+    const tile = page.getByRole("article").filter({has:page.getByRole("heading",{name:/Base & Reclaim Scan/})});
+    const status = view ? /partial/ : "completed";
+    await tile.getByRole("img",{name:status}).waitFor();
+    assert.match(await tile.getByRole("link",{name:/Base & Reclaim Scan/}).getAttribute("href"),view ? /record=31/ : /record=32/);
+    assert.match(await tile.getAttribute("class"),view ? /bg-amber-50/ : /bg-emerald-50/);
+    if (!view) {
+      await tile.getByText("Standalone refresh").waitFor();
+      assert.match(await tile.getByRole("link",{name:"Workflow capture"}).getAttribute("href"),/record=31&view=coverage/);
+    } else {
+      assert.equal(await tile.getByText("Standalone refresh").count(),0);
+    }
+  }
+  console.log("PASS Newer standalone rule capture is visible without replacing saved workflow evidence.");
   await page.goto(originForSelection+"/saved-screener-run");
   await page.getByText("0 of 1 snapshots received",{exact:true}).waitFor();
   await page.getByRole("button",{name:"Retry screener status"}).waitFor({timeout:7000});

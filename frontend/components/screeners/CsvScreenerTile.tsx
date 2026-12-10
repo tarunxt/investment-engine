@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { TileRemoval } from "@/components/shared/WorkflowTileMenu";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import { RuleTileMetrics } from "@/components/shared/RuleTileMetrics";
@@ -126,8 +126,9 @@ export function CsvScreenerControls({ scope, model, onRemove, assigned, workflow
   </div>;
 }
 
-export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
+export function CsvScreenerTile({ scope, client, workflow, info, remove, captureSource }: {
   scope: CsvScope; client: CsvClient; workflow?: WorkflowScreens[string]; info: StageInfo | null; remove: TileRemoval;
+  captureSource?: ReactNode;
 }) {
   const model = useCsvScreener(client, scope);
   const [queryOpen, setQueryOpen] = useState(false);
@@ -166,6 +167,7 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove }: {
         {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
           <span>Data as of</span><time dateTime={captured}>{csvDate(captured, timezone)}</time>
         </p>}
+        {captureSource}
       </>}
     details={<>
       {status.error && <p role="alert" className="mt-2 text-xs text-rose-800">{status.error}</p>}

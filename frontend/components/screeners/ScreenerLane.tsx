@@ -10,7 +10,7 @@ import {ClosingProgress} from "@/components/scorecards/bottomFishing/ClosingProg
 import Link from "next/link";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureWorkflowOwner, onWorkflowOwnerInvalidated, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
-import { bulkScreenerId, csvScreenerId, isPlaybookScan, nativeScreen, nativeScreeners, screenerHref, screenerApi, screenerOnBoard, upstoxScreenerId, upstoxScreenerRoute, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
+import { bulkScreenerId, csvScreenerId, isPlaybookScan, nativeScreen, nativeScreeners, screenerHref, screenerApi, screenerOnBoard, upstoxScreenerId, upstoxScreenerRoute, usRuleCaptureHref, usRuleCaptureRefreshPath, type UsRuleCaptureRefresh, type WorkflowScreens, type Strategy } from "@/lib/screenerLibrary";
 import { getIdleStageRows, getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { useScreenerLibrary } from "./useScreenerLibrary";
 import { WorkflowTileGroup } from "@/components/shared/WorkflowTileGroup";
@@ -40,10 +40,13 @@ function screenInfo(status: string): StageInfo {
 function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflowActive, waitingState, market, groupLabel }: LaneProps & { owner: WorkflowOwner; market: "india" | "us" }) {
   const selection = useContext(TileRunSelection);
   const { library, client, error, reload, remove, removing, removeError } = useScreenerLibrary(owner, market);
-  const [outputs, setOutputs] = useState<WorkflowScreens>({});
+  const [outputs, setOutputs] = useState<WorkflowScreens | null>(null);
+  const [standalone, setStandalone] = useState<WorkflowScreens>({});
   const [readFailed, setReadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const pending = useRef(false);
+  const showLatestUsCapture = market === "us" && strategy === "og" && !workflowActive && !waitingState
+    && Boolean(library?.assigned.og.some(id => id === csvScreenerId || isPlaybookScan(id)));
   useEffect(() => {
     if (waitingState || strategy !== "og" || !sequence || !library?.assigned.og.some(id => id !== "swing")) return;
     let active = true;
@@ -69,6 +72,23 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     void read();
     return () => { active = false; clearTimeout(timer); };
   }, [client, library, market, retry, sequence, strategy, workflowActive, waitingState]);
+  useEffect(() => {
+    if (!showLatestUsCapture) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        const refresh = await client.get<UsRuleCaptureRefresh | null>(usRuleCaptureRefreshPath, { cache: "no-store" });
+        if (!active) return;
+        setStandalone(refresh?.outputs ?? {});
+        if (refresh?.status === "queued" || refresh?.status === "running") timer = setTimeout(read, 5000);
+      } catch {
+        if (active) setStandalone({});
+      }
+    };
+    void read();
+    return () => { active = false; clearTimeout(timer); };
+  }, [client, showLatestUsCapture]);
   const assigned = library?.assigned?.[strategy] ?? [];
   const ids = assigned.filter(id => id !== nativeScreeners[strategy] && library?.screeners.some(card => card.id === id));
   const removal = (id: string) => ({ onSelect: () => void remove(id, strategy), disabled: removing || workflowActive || selection?.disabled });
@@ -78,15 +98,25 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
     {library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy] && id !== bulkScreenerId).map(id => {
     const card = library.screeners.find(item => item.id === id);
     if (!card) return null;
-    const output = outputs[id];
+    const saved = outputs?.[id];
+    const latest = showLatestUsCapture && (!sequence || outputs) ? standalone[id] : undefined;
+    const refreshed = latest && (!saved || (
+      Date.parse(latest.finished_at ?? "") > Date.parse(saved.last_run_at ?? "") &&
+      (!saved.market_as_of || Date.parse(latest.market_as_of ?? "") >= Date.parse(saved.market_as_of))
+    ));
+    const output = refreshed ? latest : saved;
     const local = extraStatus?.[id];
     const skipped = workflowActive && selection && !selection.checked("screen/"+id);
     const info = skipped ? {state:"idle" as const} : local ? { ...screenInfo(local.status), error: local.error, ...local.info }
       : waitingState ? { state: waitingState } : output ? { ...screenInfo(output.status), error:output.error }
       : workflowActive ? { state: "queued" as const } : null;
-    if (id === csvScreenerId) return <CsvScreenerTile key={id} scope={{ market, strategy }} client={client}
+    const captureSource = refreshed && (id === csvScreenerId || isPlaybookScan(id)) ? <p className="mt-1 text-xs text-slate-700">
+      Standalone refresh{saved?.native_capture && <> · <Link className="text-indigo-700 underline"
+        href={usRuleCaptureHref(id, saved.id) + "&view=coverage"}>Workflow capture</Link></>}
+    </p> : undefined;
+    if (id === csvScreenerId) return <CsvScreenerTile key={id} scope={{ market, strategy }} client={client} captureSource={captureSource}
       remove={removal(id)} workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
-    if (isPlaybookScan(id)) return <PlaybookScanTile key={id} scan={id} market={market} client={client} remove={removal(id)}
+    if (isPlaybookScan(id)) return <PlaybookScanTile key={id} scan={id} market={market} client={client} remove={removal(id)} captureSource={captureSource}
       workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
     const detail = skipped ? "Skipped for this run" : local ? [local.status, local.error].filter(Boolean).join(" · ") : (waitingState ? null
       : output ? [output.status, output.count != null ? output.count + " matches" : null, output.error].filter(Boolean).join(" · ")
@@ -134,7 +164,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
   })}
     {library && library.screeners.some(item => item.id === bulkScreenerId) && screenerOnBoard(library, market, strategy, bulkScreenerId)
       && <BulkScreenerTile client={client} market={market} strategy={strategy} remove={removal(bulkScreenerId)}
-      assigned={library.assigned[strategy].includes(bulkScreenerId)} sequence={sequence ?? undefined} workflow={outputs[bulkScreenerId]}/>}
+      assigned={library.assigned[strategy].includes(bulkScreenerId)} sequence={sequence ?? undefined} workflow={outputs?.[bulkScreenerId]}/>}
   </>;
   return groupLabel ? <WorkflowTileGroup title={groupLabel} ids={error ? [] : ids.map(id => "screen/" + id)}>{content}</WorkflowTileGroup>
     : content;

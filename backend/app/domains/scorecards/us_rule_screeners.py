@@ -17,6 +17,7 @@ from app.infrastructure.database.session import get_async_db
 from . import csv_scorecard_schema as schema, screener_queries
 from .research import NEW_YORK
 from .screener_library import read_us_library, us_router
+from .universe import utc
 from .us_bottom_screener import REQUEST_HEADERS, current_universe
 from .us_market import histories, issuer_packets
 from .us_rule_metrics import PRICE_LOOKBACKS, financial_metrics, price_metrics, price_session_gaps
@@ -77,7 +78,7 @@ def listing_coverage(key, raw, compiled, fields, evidence):
     start = evidence.get("first_trades", {}).get(key)
     required = max((PRICE_LOOKBACKS.get(field, 0) for field in fields), default=0)
     history_wait = {}
-    if start:
+    if start in days:
         completed = sum(day >= start for day in days)
         if completed < required:
             absent = [day for day in absent if day >= start]
@@ -107,20 +108,31 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None):
 
     compiled = screener_queries.compile_us_query(query)
     rows, counts, coverage = [], Counter(), []
-    undecided = 0
+    undecided = history_ineligible = 0
     metrics = schema.US_INPUTS
     columns = metric_columns("us")
     for security in listings:
         identity = security["identity"]
         key = identity["instrument"]
         raw = values[key]
+        observed = query_values(raw)
         # A listing with no verified latest close cannot enter any fresh scan, even an edited financial-only query.
-        matched = evaluate(compiled, query_values(raw)) if "current price" in raw else None
+        matched = evaluate(compiled, observed) if "current price" in raw else None
         fields = rule_missing_inputs(compiled, raw) if matched is None else []
+        item = listing_coverage(key, raw, compiled, fields, evidence) if evidence is not None else None
         if matched is None:
-            counts.update(fields)
-            undecided += 1
-        if evidence is not None and (item := listing_coverage(key, raw, compiled, fields, evidence)):
+            waiting = item and item.get("history_wait")
+            # A verified first trade and a complete post-listing series distinguish age from a feed gap.
+            if (waiting and not item["missing_sessions"] and not item["iex_volume"]
+                    and all(PRICE_LOOKBACKS.get(field, 0) > waiting["completed"] for field in fields)
+                    and evaluate(compiled, observed, ineligible_fields={screener_queries.US_FIELDS[field] for field in fields}) is False):
+                waiting["fields"] = fields
+                item["missing_fields"] = []
+                history_ineligible += 1
+            else:
+                counts.update(fields)
+                undecided += 1
+        if item:
             coverage.append(item)
         if matched is not True:
             continue
@@ -141,7 +153,7 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None):
             error = " · ".join(filter(None, (error, f"Rule could not be evaluated for {undecided} listings.")))
     return {"status": status, "query": query, "error": error, "rows": rows, "total": len(rows),
             "universe_size": len(listings), "missing_counts": dict(counts), "market_as_of": close,
-            "unassessed_listings": undecided, "listing_coverage": coverage,
+            "unassessed_listings": undecided, "history_ineligible_listings": history_ineligible, "listing_coverage": coverage,
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
@@ -157,6 +169,15 @@ async def execute(owner, queries):
             "market_as_of": close, "report": {"scans": results}}
 
 
+def stage_output(row, data, captured):
+    return dict(id=row.id, status=captured.get("status", data["status"]),
+                count=captured.get("total"), market_as_of=data.get("market_as_of"),
+                error=captured.get("error") or data.get("error"),
+                started_at=data.get("started_at") or utc(row.created_at).isoformat(),
+                finished_at=data.get("finished_at"), last_run_at=data.get("finished_at"),
+                parameters=len(schema.US_INPUTS), native_capture=bool(captured))
+
+
 def refresh_status(row):
     if row is None:
         return None
@@ -164,7 +185,8 @@ def refresh_status(row):
     scans = (data.get("report") or {}).get("scans", {})
     return {"id": row.id, "status": data["status"], "error": data.get("error"),
             "scans": {scan: scans.get(scan, {}).get("status", data["status"])
-                      for scan in data.get("us_rule_queries", {})}}
+                      for scan in data.get("us_rule_queries", {})},
+            "outputs": {scan: stage_output(row, data, result) for scan, result in scans.items()}}
 
 
 @us_router.get("/capture-refresh")
@@ -234,5 +256,6 @@ async def saved_capture(scan: screener_queries.ScanId, record: int | None = Quer
             "columns": list(schema.US_CSV_HEADERS), "rows": rows, "name_column": 0, "warnings": [],
             "universe_size": result["universe_size"], "query": result["query"], "error": result["error"],
             "unassessed_listings": result.get("unassessed_listings"),
+            "history_ineligible_listings": result.get("history_ineligible_listings"),
             "listing_coverage": result.get("listing_coverage"),
             "started_at": data.get("started_at"), "finished_at": data["finished_at"], "history": history}

@@ -60,14 +60,14 @@ def compile_expression(text, fields):
     validate(root, True)
     return root
 
-def evaluate(node, values):
-    """Unknown inputs propagate unless another clause already determines the result."""
+def evaluate(node, values, *, ineligible_fields=frozenset()):
+    """Unknowns propagate. A comparison requires every field to be eligible."""
     if isinstance(node, ast.BoolOp):
         is_and = isinstance(node.op, ast.And)
         decisive = not is_and
         unknown = False
         for child in node.values:
-            result = evaluate(child, values)
+            result = evaluate(child, values, ineligible_fields=ineligible_fields)
             if result is decisive:
                 return result
             unknown |= result is None
@@ -81,6 +81,10 @@ def evaluate(node, values):
         v = evaluate(node.operand, values)
         return -v if v is not None and isinstance(node.op, ast.USub) else v
     compared = isinstance(node, ast.Compare)
+    if compared and ineligible_fields and any(
+        isinstance(child, ast.Name) and child.id[1:] in ineligible_fields for child in ast.walk(node)
+    ):
+        return False
     left = evaluate(node.left, values)
     right = evaluate(node.comparators[0] if compared else node.right, values)
     if left is None or right is None:

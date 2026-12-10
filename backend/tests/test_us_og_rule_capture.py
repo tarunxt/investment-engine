@@ -103,6 +103,56 @@ def test_listing_date_separates_pre_ipo_history_from_missing_candles():
     assert report["missing_sessions"] == [trading_days[2]]
 
 
+def test_base_reclaim_excludes_new_listing_only_when_all_available_sessions_are_captured():
+    now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
+    schedule = us_market.sessions(now, 252)
+    days = list(schedule)
+    key = "NASDAQ:NEW"
+    listing = {"venue": "NASDAQ", "symbol": "NEW", "name": "New Inc", "identity": {"instrument": key}}
+    rows = {day: {"close": 20 + i / 10, "high": 21 + i / 10, "low": 19 + i / 10,
+                  "volume": 170_000, "feed": "yahoo-venue-chart"} for i, day in enumerate(days[-14:])}
+    evidence = {"days": days, "bars": {key: rows}, "first_trades": {key: days[-14]}}
+    query = screener_queries.US_DEFAULTS["base-reclaim"]
+
+    def run(text=query):
+        raw = {**price_metrics(rows, days), "market capitalization": 500_000_000}
+        return us_rule_screeners.capture(text, [listing], {key: raw}, schedule[days[-1]], now, set(), evidence)
+
+    result = run()
+    assert result["status"] == "completed" and result["error"] is None
+    assert result["total"] == result["unassessed_listings"] == 0
+    assert result["history_ineligible_listings"] == 1 and result["missing_counts"] == {}
+    coverage = result["listing_coverage"][0]
+    assert coverage["missing_fields"] == coverage["missing_sessions"] == []
+    assert coverage["history_wait"] == {
+        "first_trade": days[-14], "completed": 14, "required": 252,
+        "fields": ["dma 50", "high price", "low price", "macd", "macd previous day", "rsi", "volume 1month average"],
+    }
+
+    alternate = run("(High price > 5 AND DMA 50 > 5) OR Current price > 5")
+    assert alternate["total"] == 1 and alternate["history_ineligible_listings"] == 0
+    mixed = run("High price > 5 OR Debt to equity < 1")
+    assert mixed["status"] == "partial" and mixed["history_ineligible_listings"] == 0
+    assert run("High price > 5 OR Current price / 0 > 1")["status"] == "partial"
+
+    evidence["first_trades"] = {}
+    assert run()["status"] == "partial"
+    evidence["first_trades"] = {key: days[-14]}
+
+    missing = days[-8]
+    candle = rows.pop(missing)
+    incomplete = run()
+    assert incomplete["status"] == "partial" and incomplete["history_ineligible_listings"] == 0
+    assert incomplete["listing_coverage"][0]["missing_sessions"] == [missing]
+    rows[missing] = candle
+    assert run()["status"] == "completed"
+
+    for row in rows.values():
+        row["feed"] = "alpaca-iex"
+    limited = run()
+    assert limited["status"] == "partial" and limited["listing_coverage"][0]["iex_volume"]
+
+
 @pytest.mark.anyio
 async def test_og_preserves_consolidated_volume_and_prefers_the_contiguous_window(monkeypatch):
     now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
@@ -200,6 +250,7 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
         assert first == (await client.post(refresh)).json()
         assert set(first["scans"]) == set(screener_queries.NAMES)
         assert set(first["scans"].values()) == {"queued"}
+        assert first["outputs"] == {}
         assert (await client.get(refresh)).json() == first
         assert (await client.post(refresh + "/orders")).status_code == 503
     job = await screener_runs.claim(audit_db.sessions)
@@ -207,6 +258,8 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
     async with audit_db.sessions() as db:
         saved = await us_rule_screeners.read_refresh(db, owner)
         assert saved["id"] == first["id"] and set(saved["scans"].values()) == {"partial"}
+        assert {scan: output["status"] for scan, output in saved["outputs"].items()} == saved["scans"]
+        assert saved["outputs"]["base-reclaim"]["id"] == first["id"]
         assert await us_rule_screeners.read_refresh(db, SimpleNamespace(id=8)) is None
         row = await screener_runs.latest_run(db, owner.id, us_rule_screeners.RESOURCE)
         assert row.resource_id is None

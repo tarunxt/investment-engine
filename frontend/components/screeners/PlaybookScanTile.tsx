@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { RuleTileMetrics } from "@/components/shared/RuleTileMetrics";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
 import type { TileRemoval } from "@/components/shared/WorkflowTileMenu";
@@ -11,8 +11,9 @@ import { csvDate, portfolioCsvApi, portfolioCsvChanged, portfolioCsvHref, scanCs
 import { captureTileStatus, FreshScanActivity, UnmatchedScanRows } from "./FreshScanActivity";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 
-export function PlaybookScanTile({ scan, market = "india", client, workflow, info, remove }: {
+export function PlaybookScanTile({ scan, market = "india", client, workflow, info, remove, captureSource }: {
   scan: PlaybookScan; market?: "india" | "us"; client: CsvClient; workflow?: WorkflowScreens[string]; info: StageInfo | null; remove: TileRemoval;
+  captureSource?: ReactNode;
 }) {
   const [queryOpen, setQueryOpen] = useState(false);
   const [latest, setLatest] = useState<PortfolioCsvUpload>();
@@ -48,6 +49,7 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
       {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
         <span>Data as of</span><time dateTime={captured}>{csvDate(captured, market === "us" ? "America/New_York" : "Asia/Kolkata")}</time>
       </p>}
+      {captureSource}
     </>}
     details={<>
       {status.error && <p role="alert" className="text-xs text-rose-800">{status.error}</p>}

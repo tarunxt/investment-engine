@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { WorkflowStageTabs, StageEvidence, StageRun } from "@/components/shared/WorkflowStageNavigation";
 import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import { readStageSection } from "@/lib/workflowStageNavigation";
-import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, type ScreenerInScan } from "@/lib/screenerLibrary";
+import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 import { csvButton } from "./CsvScreenerTile";
@@ -22,6 +22,7 @@ type Capture = PortfolioCsvDataset & {
   query: string;
   error?: string;
   unassessed_listings?: number | null;
+  history_ineligible_listings?: number | null;
   listing_coverage?: ListingCoverage[] | null;
   started_at?: string;
   finished_at: string;
@@ -36,17 +37,9 @@ type ListingCoverage = {
   source: string | null;
   restored_fields: string[];
   backfilled_sessions: string[];
-  history_wait?: { first_trade: string; completed: number; required: number };
+  history_wait?: { first_trade: string; completed: number; required: number; fields?: string[] };
 };
 
-type CaptureRefresh = {
-  id: number;
-  status: string;
-  error: string | null;
-  scans: Partial<Record<ScreenerInScan, string>>;
-};
-
-const refreshPath = screenerApi("us") + "/capture-refresh";
 const feedNames: Record<string, string> = {
   "yahoo-venue-chart": "Yahoo Finance",
   "nasdaq-history": "Nasdaq",
@@ -66,17 +59,18 @@ function ListingCoverageTable({ items }: { items: ListingCoverage[] }) {
   return <div className="overflow-x-auto">
     <table aria-label="Listing input coverage" className="w-full min-w-[38rem] text-left text-sm">
       <thead className="border-b border-slate-200 bg-slate-50">
-        <tr>{["Listing", "Daily data source", "Missing inputs", "Recovered inputs"].map(column =>
+        <tr>{["Listing", "Daily data source", "Input coverage", "Recovered inputs"].map(column =>
           <th key={column} scope="col" className="p-2">{column}</th>)}</tr>
       </thead>
       <tbody>{items.map(item => <tr key={item.listing} className="border-b border-slate-100 align-top">
         <th scope="row" className="whitespace-nowrap p-2 font-medium">{item.listing}</th>
         <td className="p-2">{item.source ? feedNames[item.source] ?? item.source : "Unavailable"}</td>
         <td className="p-2">
-          {item.missing_fields.join(", ") || "—"}
+          {item.missing_fields.length ? item.missing_fields.join(", ") : !item.history_wait && "—"}
           {item.iex_volume && <div className="mt-1 text-amber-900">Full-market volume unavailable</div>}
-          {item.history_wait && <div className="mt-1 text-amber-900">
-            First trade {item.history_wait.first_trade} · {item.history_wait.completed} of {item.history_wait.required} sessions required
+          {item.history_wait && <div className={item.history_wait.fields ? "text-slate-700" : "mt-1 text-amber-900"}>
+            {item.history_wait.fields && <div>Excluded until enough history · {item.history_wait.fields.join(", ")}</div>}
+            First trade {item.history_wait.first_trade} · {item.history_wait.completed} of {item.history_wait.required} required sessions
           </div>}
           {item.missing_sessions.length > 0 && <div className="mt-1 text-slate-600">
             <SessionDates dates={item.missing_sessions}/>
@@ -100,7 +94,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   const [error, setError] = useState("");
   const [queryOpen, setQueryOpen] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [refresh, setRefresh] = useState<CaptureRefresh | null>();
+  const [refresh, setRefresh] = useState<UsRuleCaptureRefresh | null>();
   const [refreshError, setRefreshError] = useState("");
   const tab = readStageSection("rule-screener", view, "output");
   const refreshing = refresh?.status === "queued" || refresh?.status === "running";
@@ -110,7 +104,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function poll() {
       try {
-        const task = await client.get<CaptureRefresh | null>(refreshPath);
+        const task = await client.get<UsRuleCaptureRefresh | null>(usRuleCaptureRefreshPath);
         if (!active) return;
         setRefresh(task);
         setRefreshError("");
@@ -156,7 +150,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     ]}/>}
     {tab === "coverage" && <StageEvidence title="Data Coverage" rows={[
       ["Universe", capture?.universe_size], ["Matched listings", capture?.records], ["Input parameters", capture?.parameters],
-      ["Unassessed listings", capture?.unassessed_listings],
+      ["Unassessed listings", capture?.unassessed_listings], ["Awaiting trading history", capture?.history_ineligible_listings],
     ]}>{capture?.listing_coverage && <ListingCoverageTable items={capture.listing_coverage}/>}</StageEvidence>}
     {tab === "rules" && <StageEvidence title="Rules & Filters">
       {capture?.query && <pre className="whitespace-pre-wrap break-words text-sm">{capture.query}</pre>}
@@ -169,7 +163,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     ]}/>}
     {tab === "duration" && <div id="run-stage">
       <StageRun label="Refresh US rule screeners" disabled={refreshing || refresh === undefined && !refreshError} run={async () => {
-        setRefresh(await client.post<CaptureRefresh>(refreshPath, {}));
+        setRefresh(await client.post<UsRuleCaptureRefresh>(usRuleCaptureRefreshPath, {}));
         setRefreshError("");
         return false;
       }}>
