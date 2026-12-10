@@ -42,33 +42,38 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
   const { library, client, error, reload, remove, removing, removeError } = useScreenerLibrary(owner, market);
   const [outputs, setOutputs] = useState<WorkflowScreens>({});
   const [readFailed, setReadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const pending = useRef(false);
   useEffect(() => {
     if (waitingState || strategy !== "og" || !sequence || !library?.assigned.og.some(id => id !== "swing")) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const data = await client.get<WorkflowScreens>(screenerApi(market) + "/workflow/" + sequence);
+        const data = await client.get<WorkflowScreens>(screenerApi(market) + "/workflow/" + sequence, { cache: "no-store" });
         if (!active) return;
         setOutputs(data);
         setReadFailed(false);
         const rows = Object.values(data);
-        if (rows.length && rows.every(row => ["completed", "partial", "failed", "cancelled"].includes(row.status))) return;
+        pending.current = rows.some(row => !["completed", "partial", "failed", "cancelled"].includes(row.status));
+        if (rows.length && !pending.current) return;
         if (!workflowActive && !rows.length) return;
       } catch {
         if (!active) return;
         setReadFailed(true);
-        if (!workflowActive) return;
+        // A saved run can still be progressing in another tab or on the server.
+        if (!workflowActive && !pending.current) return;
       }
       timer = setTimeout(read, 5000);
     };
     void read();
     return () => { active = false; clearTimeout(timer); };
-  }, [client, library, market, sequence, strategy, workflowActive, waitingState]);
+  }, [client, library, market, retry, sequence, strategy, workflowActive, waitingState]);
   const assigned = library?.assigned?.[strategy] ?? [];
   const ids = assigned.filter(id => id !== nativeScreeners[strategy] && library?.screeners.some(card => card.id === id));
   const removal = (id: string) => ({ onSelect: () => void remove(id, strategy), disabled: removing || workflowActive || selection?.disabled });
   const content = error ? <p role="alert" className="my-2 text-xs text-rose-800">Couldn’t load added screeners. <button className="underline" onClick={reload}>Retry</button></p> : <>
+    {readFailed && <p role="alert" className="my-2 text-xs text-rose-800">Couldn’t refresh screener status. <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>Retry screener status</button></p>}
     {removeError && <p role="alert" className="my-2 text-xs text-rose-800">{removeError}</p>}
     {library?.assigned?.[strategy]?.filter(id => id !== nativeScreeners[strategy] && id !== bulkScreenerId).map(id => {
     const card = library.screeners.find(item => item.id === id);
@@ -83,7 +88,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       remove={removal(id)} workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
     if (isPlaybookScan(id)) return <PlaybookScanTile key={id} scan={id} market={market} client={client} remove={removal(id)}
       workflow={skipped ? undefined : output} info={skipped ? { state: "idle", runStatus: "skipped" } : info}/>;
-    const detail = skipped ? "Skipped for this run" : local ? [local.status, local.error].filter(Boolean).join(" · ") : (waitingState ? null : readFailed ? "Couldn’t refresh screener status."
+    const detail = skipped ? "Skipped for this run" : local ? [local.status, local.error].filter(Boolean).join(" · ") : (waitingState ? null
       : output ? [output.status, output.count != null ? output.count + " matches" : null, output.error].filter(Boolean).join(" · ")
       : workflowActive ? "Waiting for screener launch" : card.summary);
     const tone = info ? getStageLedgerTone(info) : "bg-slate-50";
@@ -113,7 +118,7 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
       summary={id === "swing" ? <TileMetrics rows={compactAiTileRows(getIdleStageRows("swing", aiInfo, 0), aiInfo, false)
         .map(row => [row.label, row.value])}/> : <>
         {activeRule && <p role="status" className="mt-2 text-xs text-slate-700">
-          {readFailed ? "Couldn’t refresh screener status." : running ? "Evaluating screener rules…" : "Waiting for screener launch…"}
+          {running ? "Evaluating screener rules…" : "Waiting for screener launch…"}
         </p>}
         <RuleTileMetrics kind="screener" at={output?.last_run_at ?? local?.at}
           llms={output || local ? "0" : null} stocks={output?.count ?? local?.count} parameters={output?.parameters}
