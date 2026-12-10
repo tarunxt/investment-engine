@@ -1572,12 +1572,31 @@ export interface ZerodhaOrder {
   pending_quantity: number;
 }
 
+export interface ZerodhaBasketReceiptRow {
+  exchange: string;
+  tradingsymbol: string;
+  transaction_type: string;
+  reviewed_quantity: number;
+  skipped_quantity: number;
+  state: 'unverified' | 'open' | 'skipped' | 'declined' | 'verified';
+  order_id?: string;
+  broker_status?: string;
+  submitted_quantity?: number;
+  filled_quantity?: number;
+  average_price?: number;
+  reason?: string;
+}
+
 export interface ZerodhaBasketReconciliation {
   resolved: boolean;
   expected: number;
   unresolved: number;
   conflict: boolean;
   skipped: number;
+  declined?: number;
+  checked_at?: string;
+  submission_finished?: boolean;
+  rows?: ZerodhaBasketReceiptRow[];
   orders: Pick<ZerodhaOrder, 'order_id' | 'exchange' | 'tradingsymbol' | 'transaction_type' | 'quantity' | 'filled_quantity' | 'status' | 'average_price'>[];
 }
 

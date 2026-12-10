@@ -10,6 +10,10 @@ export function basketAffordabilityIssue(orders: { side: string; amount: number 
     ? 'Selected buys exceed available margin plus estimated selected sales after the safety buffer. Reduce buy Units or review the sell-first basket.' : null;
 }
 export const UNCERTAIN_BASKET_MESSAGE = 'A previous order attempt is awaiting Kite verification.';
+export function kiteOrderReadNeedsConnection(error: unknown) {
+  return error instanceof Error && /Reconnect Zerodha to verify orders|Not connected to Zerodha/i.test(error.message);
+}
+
 export type BasketAttempt = { startedAt: string; state: 'in_flight' | 'uncertain' | 'reconciled'; tag?: string; reconciledAt?: number };
 export function basketAttemptKey(owner: number) { return `credx:zerodha:basket-attempt:v1:${owner}`; }
 

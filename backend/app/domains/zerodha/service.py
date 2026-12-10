@@ -17,10 +17,19 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 class KiteError(Exception):
-    def __init__(self, message: str, error_type: str = "GeneralException") -> None:
+    def __init__(self, message: str, error_type: str = "GeneralException", *, status_code: int | None = None) -> None:
         self.message = message
         self.error_type = error_type
+        self.status_code = status_code
         super().__init__(message)
+
+    @property
+    def order_declined(self) -> bool:
+        return (
+            self.status_code == 429
+            or (self.status_code == 400 and self.error_type in {"InputException", "HoldingException", "MarginException"})
+            or (self.status_code == 403 and self.error_type == "TokenException")
+        )
 
 
 class ZerodhaService:
@@ -85,6 +94,7 @@ class ZerodhaService:
             raise KiteError(
                 body.get("message", "Unknown Kite error"),
                 body.get("error_type", "GeneralException"),
+                status_code=resp.status_code,
             )
         resp.raise_for_status()
 

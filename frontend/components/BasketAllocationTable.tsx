@@ -17,6 +17,7 @@ export function renderAllocationBalance(amount: Amount, totalAssets: Amount, cur
 
 export function renderBasketAllocation(
   current: Allocation, recommended: Allocation, selected: Allocation, totalAssets: Amount, currency: "INR" | "USD",
+  recommendedPending = false,
 ) {
   const columns = [
     { label: "Current", tone: "bg-sky-100 text-sky-950", bar: "bg-sky-600", ...current },
@@ -30,7 +31,9 @@ export function renderBasketAllocation(
             {columns.flatMap(column => [
               <td key={column.label + "-label"} className="border-t border-slate-200 px-3 py-2 text-slate-600">{key === "investments" ? "Investments" : "Cash"}</td>,
               <td key={column.label} className="whitespace-nowrap border-t border-slate-200 px-3 py-2 text-right font-semibold">
-                {renderAllocationBalance(column[key], totalAssets, currency, column.bar)}
+                {column.label === "Recommended" && recommendedPending
+                  ? "Calculating…"
+                  : renderAllocationBalance(column[key], totalAssets, currency, column.bar)}
               </td>
             ])}
           </tr>)}</tbody>

@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -65,6 +66,48 @@ async def test_tagged_basket_reserves_the_attempt_and_does_not_submit_it_twice(m
         await zerodha_router.place_protected_market_orders_sequenced(FakeRequest(), body, db, user)
     assert error.value.status_code == 409
     assert len(svc.placed) == 2
+
+
+@pytest.mark.anyio
+async def test_tagged_basket_records_declines_and_keeps_uncertain_buys_reserved(monkeypatch):
+    tag = "cx1234567890abcdef12"
+    logs = []
+    calls = []
+
+    class TaggedDb(FakeDb):
+        def add(self, event):
+            logs.append(event)
+
+    class FailingSvc(FakeSvc):
+        async def place_order(self, token, order_data, *, variety="regular"):
+            calls.append(asyncio.get_running_loop().time())
+            if order_data["transaction_type"] == "SELL":
+                raise zerodha_router.KiteError("Too many requests", status_code=429)
+            return {}
+
+    async def no_attempt(*_):
+        return None
+
+    monkeypatch.setattr(zerodha_router, "_svc", FailingSvc(margin=275, quote=100))
+    monkeypatch.setattr(zerodha_router, "lock_connection", no_attempt)
+    monkeypatch.setattr(zerodha_router, "readable_token", lambda _: "token")
+    monkeypatch.setattr(zerodha_router, "basket_event", no_attempt)
+    monkeypatch.setattr(zerodha_router, "ZerodhaAuditLog", SimpleNamespace)
+    other_buy = order("OTHER", "BUY", 1).model_copy(update={"estimated_price": 100})
+    body = req(order("SELLME", "SELL"), order("BUYME", "BUY", 4), other_buy, basket_attempt=tag)
+    response = await zerodha_router.place_protected_market_orders_sequenced(
+        FakeRequest(), body, TaggedDb(), SimpleNamespace(id=1),
+    )
+    assert response.failed_count == 2 and response.skipped_count == 2
+    assert len(calls) == 2 and calls[-1] - calls[0] >= 0.12
+    finished = logs[-1].details
+    assert finished["placed"] == []
+    assert [(row["tradingsymbol"], row["quantity"], row["declined"]) for row in finished["failed"]] == [
+        ("SELLME", 10, True), ("BUYME", 2, False),
+    ]
+    assert [(row["tradingsymbol"], row["quantity"]) for row in finished["skipped"]] == [
+        ("BUYME", 2), ("OTHER", 1),
+    ]
 
 
 class FakeRequest:

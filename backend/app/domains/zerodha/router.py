@@ -61,6 +61,8 @@ from app.infrastructure.database.session import get_async_db
 logger = logging.getLogger(__name__)
 
 ZERODHA_AUTO_MARKET_PROTECTION = -1
+# Leave headroom below Kite's ten placements per second across both basket phases.
+KITE_BASKET_ORDER_INTERVAL_SECONDS = 0.125
 
 router = APIRouter(prefix="/zerodha", tags=["zerodha"])
 _svc = ZerodhaService()
@@ -589,6 +591,8 @@ async def get_orders(
             current_user.id, "get_orders_failed", ip, {"error": exc.message}
         )
         await db.commit()
+        if exc.error_type == "TokenException":
+            raise HTTPException(409, detail="Kite session expired. Reconnect Zerodha to verify orders.") from exc
         raise HTTPException(400, detail=exc.message)
     except Exception:
         logger.exception("Failed to fetch Zerodha orders for user %s", current_user.id)
@@ -600,6 +604,7 @@ async def get_orders(
 
     if basket_attempt:
         result = reconcile_basket(basket_attempt, started.details["orders"], orders, finished.details if finished else {})
+        result["checked_at"] = checked_at.isoformat()
         if result["resolved"]:
             await lock_connection(db, current_user.id)
             saved = await basket_event(db, current_user.id, RECONCILED, basket_attempt)
@@ -899,20 +904,40 @@ async def place_protected_market_orders_sequenced(
     buy_results: list[ZerodhaProtectedMarketOrderResult] = []
     skipped_buy_results: list[ZerodhaProtectedMarketOrderResult] = []
     sell_order_ids: set[str] = set()
+    failed_orders: list[dict] = []
+    identity_fields = {"exchange", "tradingsymbol", "transaction_type", "quantity"}
+    clock = asyncio.get_running_loop()
+    next_placement = clock.time()
 
-    for order in sell_orders:
+    async def submit(order):
+        nonlocal next_placement
+        wait = next_placement - clock.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        next_placement = clock.time() + KITE_BASKET_ORDER_INTERVAL_SECONDS
+        declined = False
         try:
             with manual_zerodha_order_scope():
-                result = await svc.place_order(token, {**_build_protected_market_order_data(order), **tag_data}, variety="regular")
-            order_id = result.get("order_id", "")
+                response = await svc.place_order(token, {**_build_protected_market_order_data(order), **tag_data}, variety="regular")
+            order_id = str(response.get("order_id") or "").strip()
             if order_id:
-                sell_order_ids.add(str(order_id))
-            sell_results.append(_order_result_from_request(order, "placed", order_id=str(order_id)))
+                return _order_result_from_request(order, "placed", order_id=order_id), False
+            message = "Kite returned no order ID. Execution requires verification."
         except KiteError as exc:
-            sell_results.append(_order_result_from_request(order, "failed", error=exc.message))
+            message = str(exc.message)[:300]
+            declined = exc.order_declined
         except Exception:
-            logger.exception("Failed to place sequenced Zerodha SELL order for user %s", current_user.id)
-            sell_results.append(_order_result_from_request(order, "failed", error="Failed to place sell order on Zerodha"))
+            logger.exception("Failed to place sequenced Zerodha %s order for user %s", order.transaction_type, current_user.id)
+            message = "The Kite placement response was unavailable. Execution requires verification."
+        outcome = _order_result_from_request(order, "failed", error=message)
+        failed_orders.append({**outcome.model_dump(include=identity_fields | {"error"}), "declined": declined})
+        return outcome, declined
+
+    for order in sell_orders:
+        outcome, _ = await submit(order)
+        sell_results.append(outcome)
+        if outcome.order_id:
+            sell_order_ids.add(outcome.order_id)
 
     await audit.log(current_user.id, "place_protected_market_sell_phase", ip, {"placed_count": len(sell_order_ids), "failed_count": sum(1 for r in sell_results if r.status == "failed")})
 
@@ -982,18 +1007,13 @@ async def place_protected_market_orders_sequenced(
                 continue
             buy_phase_attempted = True
             buy_order = order.model_copy(update={"quantity": affordable_qty})
-            try:
-                with manual_zerodha_order_scope():
-                    result = await svc.place_order(token, {**_build_protected_market_order_data(buy_order), **tag_data}, variety="regular")
-                buy_results.append(_order_result_from_request(buy_order, "placed", order_id=str(result.get("order_id", ""))))
+            outcome, declined = await submit(buy_order)
+            buy_results.append(outcome)
+            if not declined:
+                # A missing receipt can still consume buying power.
                 remaining -= affordable_qty * unit_price
-                if affordable_qty < order.quantity:
-                    skipped_buy_results.append(_order_result_from_request(order, "skipped", quantity=order.quantity - affordable_qty, error="Reduced to refreshed affordable quantity"))
-            except KiteError as exc:
-                buy_results.append(_order_result_from_request(buy_order, "failed", error=exc.message))
-            except Exception:
-                logger.exception("Failed to place sequenced Zerodha BUY order for user %s", current_user.id)
-                buy_results.append(_order_result_from_request(buy_order, "failed", error="Failed to place buy order on Zerodha"))
+            if affordable_qty < order.quantity:
+                skipped_buy_results.append(_order_result_from_request(order, "skipped", quantity=order.quantity - affordable_qty, error="Reduced to refreshed affordable quantity"))
     elif buy_orders:
         skipped_buy_results = [_order_result_from_request(order, "skipped", error="No refreshed available margin for buy phase") for order in buy_orders]
 
@@ -1010,11 +1030,11 @@ async def place_protected_market_orders_sequenced(
     skipped_count = len(skipped_buy_results)
     await audit.log(current_user.id, "place_protected_market_sequenced", ip, {"placed_count": placed_count, "failed_count": failed_count, "skipped_count": skipped_count, "sell_phase_complete": sell_phase_complete, "buy_phase_attempted": buy_phase_attempted})
     if attempt:
-        identity_fields = {"exchange", "tradingsymbol", "transaction_type", "quantity"}
         db.add(ZerodhaAuditLog(user_id=current_user.id, action=FINISH, details={
             "tag": attempt,
             "placed": [row.model_dump(include=identity_fields | {"order_id"}) for row in sell_results + buy_results if row.status == "placed"],
-            "skipped": [row.model_dump(include=identity_fields) for row in skipped_buy_results],
+            "failed": failed_orders,
+            "skipped": [row.model_dump(include=identity_fields | {"error"}) for row in skipped_buy_results],
         }))
     await db.commit()
     return ZerodhaSequencedProtectedMarketResponse(

@@ -200,7 +200,7 @@ function meanWithBasketScores(data: BasketScoreHistory, stock: HistoryStock, fin
   } : undefined);
 }
 
-export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?: Map<string, FinalRow>, workflow?: HistoryWorkflow, historyAt?: string | null, setupAllocation?: StrategyAllocation) {
+export function useBasketDisplayCalculations(open: boolean, market: "india" | "us", stocks: Stock[], totalAssets: number | null, snapshot: string | null, broker: string, assetInputs?: { portfolioValue: number | null; availableMargin: number | null }, policy: "listing-v1" | "issuer-v2" | "listing-final" = "listing-v1", finalId?: number, finalRows?: Map<string, FinalRow>, workflow?: HistoryWorkflow, historyAt?: string | null, setupAllocation?: StrategyAllocation, indiaQuotesLoading = false) {
   const [parameters, setParameters] = useState(defaultDisplayParameters);
   const [result, setResult] = useState<{ request: object | null; data?: BasketScoreHistory; error?: string; lastVerified?: VerifiedHistory }>({ request: null });
   const [retry, setRetry] = useState(0);
@@ -300,6 +300,8 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   } : us?.allocation ?? allocateDisplayScores(usFinals ? [] : listingScores, parameters);
   const loading = Boolean(open && symbols && parameters.valid && !data && !error);
   const historyIncomplete = Boolean(data?.truncated);
+  const allocationPending = Boolean(india && (loading || indiaQuotesLoading && !error && !historyIncomplete));
+  const missingAllocation = allocationPending ? "Calculating…" : "Unavailable";
   const metrics = (stock: Stock) => {
     const key = stockIdentity(stock.symbol, stock.exchange), mean = means.get(key), weight = allocation.weights.get(key);
     const sourceStock = stocks.find(row => stockIdentity(row.symbol, row.exchange) === key) ?? stock;
@@ -360,9 +362,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         {
           investments: assetInputs?.portfolioValue != null && netPurchases != null ? assetInputs.portfolioValue + netPurchases : null,
           cash: assetInputs?.availableMargin != null && netPurchases != null && selectedFees != null ? assetInputs.availableMargin - netPurchases - selectedFees : null,
-        }, totalAssets, market === "india" ? "INR" : "USD",
+        }, totalAssets, market === "india" ? "INR" : "USD", allocationPending,
       )}
-    {india && open && data && !loading && <p className="mb-3 text-sm" aria-label="Whole-share cash allocation">
+    {india && open && data && !allocationPending && <p className="mb-3 text-sm" aria-label="Whole-share cash allocation">
       {india.cashPlan && recommendedInvestments != null ? <>Preferred cash {parameters.cash}%–{Math.min(100, parameters.cash + 0.25)}% after estimated delivery charges.
         {" "}Recommended charges {formatBasketDisplayCurrency(india.cashPlan.fees, "INR")}. {india.cashPlan.reason}</>
         : noEligibleTargets ? "No listings qualify for a funded order in this basket. Holdings and cash carry forward at their current values."
@@ -402,7 +404,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   const units = (stock: Stock, label = market === 'india' ? 'Action Zerodha Stocks' : 'Action Indmoney Stocks', draftUnits?: number | null) => {
     const suggested = metrics(stock).actionSizing.stocks;
     const quantity = draftUnits !== undefined ? draftUnits : suggested;
-    return <button type="button" className={draftUnits !== undefined ? "min-w-10 px-2 py-2 text-inherit transition-colors hover:brightness-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" : "whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"} aria-label={`${stock.symbol} ${label} calculation`} onClick={() => setPopup({ stock, kind: market === "india" ? "Action Zerodha Stocks" : "Action Indmoney Stocks", request, ...(draftUnits !== undefined && draftUnits !== null ? { draftUnits } : {}) })}>{quantity === null ? "Unavailable" : `${draftUnits === undefined && quantity > 0 ? "+" : ""}${number(quantity)}`}</button>;
+    return <button type="button" className={draftUnits !== undefined ? "min-w-10 px-2 py-2 text-inherit transition-colors hover:brightness-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" : "whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"} aria-label={`${stock.symbol} ${label} calculation`} onClick={() => setPopup({ stock, kind: market === "india" ? "Action Zerodha Stocks" : "Action Indmoney Stocks", request, ...(draftUnits !== undefined && draftUnits !== null ? { draftUnits } : {}) })}>{quantity === null ? missingAllocation : `${draftUnits === undefined && quantity > 0 ? "+" : ""}${number(quantity)}`}</button>;
   };
   const issuerPeers = (stock: Stock) => stock.isin ? stocks.filter(other => other.isin === stock.isin && other.exchange !== stock.exchange) : [];
   const cells = (stock: Stock) => {
@@ -420,7 +422,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const button = (kind: string, value: number | null | undefined, text?: string) => <button type="button" className="text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" title={kind === "Target Zerodha Stocks" || kind === "Target Zerodha Amount" ? pricing.label : undefined} aria-label={`${stock.symbol} ${kind} calculation`} onClick={() => setPopup({ stock, kind, request })}>{(loading || stock.quoteLoading && pricing.basis !== "limit_estimate" && (kind === "Target Zerodha Stocks" || kind === "Target Zerodha Amount")) ? <span role="status">Loading…</span> : text ?? number(value)}</button>;
     const labels = { actionStocks: `Action ${sizingBroker} Stocks`, actionAmount: `Action ${sizingBroker} Amount`, targetStocks: `Target ${sizingBroker} Stocks`, targetAmount: `Target ${sizingBroker} Amount` };
     const targetShown = market === "india" ? shown : usTarget;
-    const actionAmount = market === "india" ? formatBasketIntegerCurrency(actionSizing.amount, true) : actionSizing.amount === null ? "Unavailable" : `${actionSizing.amount > 0 ? "+" : ""}${formatBasketDisplayCurrency(actionSizing.amount, "USD")}`;
+    const actionAmount = actionSizing.amount === null ? missingAllocation : market === "india"
+      ? formatBasketIntegerCurrency(actionSizing.amount, true)
+      : `${actionSizing.amount > 0 ? "+" : ""}${formatBasketDisplayCurrency(actionSizing.amount, "USD")}`;
     const targetAmount = market === "india" ? formatBasketIntegerCurrency(targetShown?.amount) : formatBasketDisplayCurrency(targetShown?.amount, "USD");
     return <>
       <td className="whitespace-nowrap px-4 py-3" data-sort-value={mean?.score ?? previousScore ?? ""}>
@@ -435,18 +439,18 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         })}
       </td>
       <td className="whitespace-nowrap px-4 py-3" title={market === "india" ? "Stock current value (settled + T1 units) ÷ (portfolio exposure (settled + T1) + available margin)" : "Stock current holdings value ÷ (Current Portfolio Holdings Value + Available Margin)"}>{pct(comparison.current)}</td>
-      <td className="whitespace-nowrap px-4 py-3">{target === null ? "Unavailable" : button("Target Weight", target, pct(target))}</td>
-      <td className={`whitespace-nowrap px-4 py-3 ${comparison.difference !== null && comparison.difference > 0 ? "text-emerald-600" : comparison.difference !== null && comparison.difference < 0 ? "text-red-600" : ""}`} title="Target Weight minus Current Weight (percentage points)">{comparison.difference !== null && comparison.difference > 0 ? "+" : ""}{pct(comparison.difference)}</td>
-      <td className="whitespace-nowrap px-4 py-3"><span className={`rounded-full px-3 py-1 text-xs font-bold ${comparison.action === "Buy New" || comparison.action === "Add More" ? "bg-emerald-100 text-emerald-700" : comparison.action === "Sell All" || comparison.action === "Trim" ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700"}`}>{comparison.action ?? "Unavailable"}</span>
-        {india && <small className="block text-slate-600">
+      <td className="whitespace-nowrap px-4 py-3">{target === null ? missingAllocation : button("Target Weight", target, pct(target))}</td>
+      <td className={`whitespace-nowrap px-4 py-3 ${comparison.difference !== null && comparison.difference > 0 ? "text-emerald-600" : comparison.difference !== null && comparison.difference < 0 ? "text-red-600" : ""}`} title="Target Weight minus Current Weight (percentage points)">{comparison.difference !== null && comparison.difference > 0 ? "+" : ""}{comparison.difference === null ? missingAllocation : pct(comparison.difference)}</td>
+      <td className="whitespace-nowrap px-4 py-3"><span className={`rounded-full px-3 py-1 text-xs font-bold ${comparison.action === "Buy New" || comparison.action === "Add More" ? "bg-emerald-100 text-emerald-700" : comparison.action === "Sell All" || comparison.action === "Trim" ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700"}`}>{comparison.action ?? missingAllocation}</span>
+        {india && !allocationPending && <small className="block text-slate-600">
           Model mean change {sourceStock.modelUnits ?? "—"} shares<br />
           Target {pct(target)} · {actionSizing.stocks == null ? "Quantity unavailable" : actionSizing.stocks === 0 ? "Hold" : `${actionSizing.stocks < 0 ? "Sell" : "Buy"} ${Math.abs(actionSizing.stocks)} shares`}
         </small>}
       </td>
       <td className="px-4 py-3">{units(stock)}</td>
       <td className="whitespace-nowrap px-4 py-3"><button type="button" className="whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" aria-label={`${stock.symbol} ${labels.actionAmount} calculation`} onClick={() => setPopup({ stock, kind: labels.actionAmount, request })}>{actionAmount}</button></td>
-      <td className="whitespace-nowrap px-4 py-3">{weight !== undefined || target === 0 ? button(labels.targetStocks, targetShown?.stocks) : "—"}</td>
-      <td className="whitespace-nowrap px-4 py-3">{weight !== undefined || target === 0 ? button(labels.targetAmount, targetShown?.amount, targetShown?.amount == null ? "Unavailable" : targetAmount) : "—"}</td>
+      <td className="whitespace-nowrap px-4 py-3">{targetShown?.stocks == null && allocationPending ? missingAllocation : weight !== undefined || target === 0 ? button(labels.targetStocks, targetShown?.stocks) : "—"}</td>
+      <td className="whitespace-nowrap px-4 py-3">{targetShown?.amount == null && allocationPending ? missingAllocation : weight !== undefined || target === 0 ? button(labels.targetAmount, targetShown?.amount, targetShown?.amount == null ? "Unavailable" : targetAmount) : "—"}</td>
     </>;
   };
 
