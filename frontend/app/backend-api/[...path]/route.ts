@@ -33,6 +33,8 @@ const ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS = 16_000;
 const ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS = 18_000;
 const ZERODHA_QUOTES_PROXY_ATTEMPT_TIMEOUT_MS = 20_000;
 const ZERODHA_QUOTES_PROXY_TOTAL_TIMEOUT_MS = 22_000;
+const INDMONEY_LISTINGS_PROXY_TIMEOUT_MS = 22_000;
+const INDMONEY_QUOTES_PROXY_TIMEOUT_MS = 37_000;
 const DEFAULT_BACKEND_PROXY_ATTEMPT_TIMEOUT_MS = 1_200;
 const DEFAULT_BACKEND_PROXY_TOTAL_TIMEOUT_MS = 4_000;
 // These reports replay saved comparisons and forward outcomes across a bounded history.
@@ -367,7 +369,15 @@ function isPairwiseValidationRead(method: string, path: string) {
     /^runs\/scorecards\/(india|indmoney_us)\/pairwise-(rollout|ranking-validation)$/.test(path);
 }
 
+function indmoneyPricingTimeoutMs(method: string, path: string) {
+  if (!SAFE_FALLBACK_METHODS.has(method)) return undefined;
+  if (path === "indmoney-us/prices/listings") return INDMONEY_LISTINGS_PROXY_TIMEOUT_MS;
+  if (path === "indmoney-us/prices/display") return INDMONEY_QUOTES_PROXY_TIMEOUT_MS;
+}
+
 function getProxyAttemptTimeoutMs(method: string, path: string) {
+  const pricingTimeout = indmoneyPricingTimeoutMs(method, path);
+  if (pricingTimeout !== undefined) return pricingTimeout;
   if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
@@ -426,6 +436,8 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
 }
 
 function getProxyTotalTimeoutMs(method: string, path: string) {
+  const pricingTimeout = indmoneyPricingTimeoutMs(method, path);
+  if (pricingTimeout !== undefined) return pricingTimeout + 2_000;
   if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;

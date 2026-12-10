@@ -5928,20 +5928,28 @@ export function RebalanceWorkflowSections({
           : "There is no published IndMoney workflow final yet.");
         return;
       }
-      const [runs, savedSnapshot] = await Promise.all([
+      const configured = stockFlow.verifiedUsListings ?? [];
+      const mapped = new Set(configured.map(row => row.instrument));
+      const missing = [...new Set(final.rows.map(row => row.listing))].filter(listing =>
+        !mapped.has(listing) && /^(NASDAQ|NYSE|NYSEARCA|NYSEAMERICAN):[A-Z0-9]{1,24}$/.test(listing));
+      const listingRequests = Array.from({ length: Math.ceil(missing.length / 50) }, (_, index) =>
+        apiService.indmoneyVerifiedListings(missing.slice(index * 50, index * 50 + 50)).catch(() => null));
+      const [runs, savedSnapshot, listingResults] = await Promise.all([
         Promise.all(basketSourceRunIds(final).map(id => apiService.getRun(id))),
         final.snapshot_id ? apiService.indmoneyUsPortfolioSnapshot(final.snapshot_id) : Promise.resolve(null),
+        Promise.all(listingRequests),
       ]);
       if (generation !== indmoneyPreparation.current) return;
       const snapshot = savedSnapshot && (!final.snapshot_at || Date.parse(savedSnapshot.captured_at) === Date.parse(final.snapshot_at)) ? savedSnapshot : null;
       if (!snapshot) {
         setIndmoneyBasketError(`Workflow #${final.sequence} has no matching saved IndMoney snapshot. Quantities are unavailable.`);
       }
+      const verifiedListings = [...configured, ...listingResults.flatMap(result => result?.listings ?? [])];
       const technical = buildTechnicalScanMap(runs);
-      const stocks = buildConsensusRows(getLatestMatchingRebalanceRuns(runs, "us"), "us", snapshot, runs, stockFlow.verifiedUsListings ?? []);
+      const stocks = buildConsensusRows(getLatestMatchingRebalanceRuns(runs, "us"), "us", snapshot, runs, verifiedListings);
       const all = includeFinalListings(stocks, final, true).map(stock => {
         if (stock.usIdentity) return stock;
-        const identity = resolveUsIdentity(stock, stockFlow.verifiedUsListings ?? []);
+        const identity = resolveUsIdentity(stock, verifiedListings);
         return {...stock, usIdentity: identity, identityIssue: stock.identityIssue ?? identity.issue};
       });
       const bound = bindIndependentBasket(buildDashboardActionRows(all, "us", technical, formula), final, formula);

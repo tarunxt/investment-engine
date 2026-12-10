@@ -1,7 +1,6 @@
 """Owner-scoped IEX display estimates. No account, asset, paper or trading API calls.
 
-Configured listing records must come from a separately verified security master.
-No generic US alias, guessed listing, currency, or share class is inferred here.
+Quote keys come from the owner’s security master or the US equity directories.
 """
 import asyncio
 import hashlib
@@ -68,6 +67,35 @@ def read_verified_listings(user_id):
     return {"listings": [{key: row[key] for key in allowed} for row in rows], "reason": None if rows else "Verified US listing MIC, symbol and share-class metadata unavailable"}
 
 
+async def resolve_display_listings(user_id, instruments):
+    """Fill gaps in the owner’s mappings from the existing Nasdaq and SEC directory."""
+    if str(user_id) != os.getenv("ALPACA_LTP_OWNER_USER_ID", ""):
+        return {}
+    configured = read_verified_listings(user_id)["listings"]
+    mappings = {row["instrument"]: row for row in configured}
+    occupied = {row[field] for row in configured for field in ("symbol", "vendor_symbol")}
+    missing = {key for key in instruments if key not in mappings and key.split(":")[1] not in occupied}
+    if missing:
+        from app.domains.scorecards.csv_import_identity import directory_for
+
+        directory, _ = await directory_for("us", user_id, datetime.now(timezone.utc))
+        by_symbol = {}
+        for row in directory:
+            by_symbol.setdefault(row["symbol"], []).append(row)
+        for key in missing:
+            symbol = key.split(":")[1]
+            candidates = by_symbol.get(symbol, [])
+            # Require exact exchange agreement and a ticker with no vendor-specific class syntax.
+            if len(candidates) != 1 or not re.fullmatch(r"[A-Z0-9]+", symbol):
+                continue
+            row = candidates[0]
+            if row["directory"] == "Nasdaq and SEC equity directories" and row["identity"]["instrument"] == key:
+                mappings.update(verified_listings([
+                    {**row["identity"], "vendor_symbol": symbol, "currency": "USD", "verified": True},
+                ]))
+    return {key: mappings[key] for key in instruments if key in mappings}
+
+
 def configured_for(user_id):
     # This is an application restraint. Paper keys may still permit paper trades.
     return (os.getenv("ALPACA_LTP_ENABLED") == "true"
@@ -120,11 +148,7 @@ async def read_alpaca_quotes(user_id, instruments):
     missing = lambda reason: {"quotes": [], "missing": [{"instrument": key, "reason": reason} for key in keys], "provider": "Alpaca", "feed": "iex"}
     if not configured_for(user_id):
         return missing("Alpaca IEX display data is not configured for this owner")
-    try:
-        mapping = verified_listings(json.loads(os.getenv("ALPACA_LTP_LISTINGS_JSON", "[]")))
-    except (ValueError, TypeError):
-        return missing("Verified listing mapping unavailable")
-    requested = {key: mapping[key] for key in keys if key in mapping}
+    requested = await resolve_display_listings(user_id, keys)
     if not requested:
         return missing("Verified listing MIC, share class, symbol and USD mapping required")
     # Reuse the existing shared Redis guard's conservative sliding budget,

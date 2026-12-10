@@ -151,7 +151,9 @@ test('actual filtered-group handlers toggle only visible selectable IDs and pres
 });
 
 test("IndMoney loads a pinned US final and ignores a response from a superseded basket", async () => {
-  const pending = new Map(), state = {};
+  const pending = new Map(), state = {}, listingRequests = [];
+  const listing = {instrument:"NASDAQ:ONE", symbol:"ONE", listing_mic:"XNAS", share_class:"ONE",
+    security_id:"SEC:123:ONE", vendor_symbol:"ONE", currency:"USD", verified:true};
   const final = {
     id: 51, sequence: 42, snapshot_id: 16, snapshot_at: end, updated_at: end, schema: "independent-scorecards-v1",
     rows: [{listing:"NASDAQ:ONE", exchange:"NASDAQ", symbol:"ONE", settled:.75, final:70, status:"Provisional"}],
@@ -168,10 +170,11 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
     apiService:{
       getRun:()=>{throw new Error("The final contains only evidence sources");},
       indmoneyUsPortfolioSnapshot:async id=>({id,captured_at:end}),
+      indmoneyVerifiedListings:async keys=>{listingRequests.push(keys);return {listings:[listing]};},
       indmoneyUsEventsLatest:async()=>null, indmoneyUsThreatsLatest:async()=>null,
     },
     ...scorecardBasket,
-    resolveUsIdentity:()=>({holdingSafe:false,issue:"Mapping missing"}),
+    resolveUsIdentity:load('../lib/usSecurityIdentity.ts').resolveUsIdentity,
     getLatestMatchingRebalanceRuns: rows=>rows, buildConsensusRows:()=>[], buildTechnicalScanMap:()=>({}),
     buildDashboardActionRows: stocks=>stocks.map(stock=>({stock,detail:{}})),
     normalizeError:error=>error.message,
@@ -185,6 +188,8 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
   assert.equal(state.UsRevision.sequence,42);
   assert.equal(state.IndmoneyBasketDetailsData.portfolioSnapshot.id,16);
   assert.equal(state.IndmoneyAllocationUniverse[0].stock.key,"NASDAQ:ONE");
+  assert.equal(state.IndmoneyAllocationUniverse[0].stock.usIdentity.holdingSafe,true);
+  assert.deepEqual(listingRequests, [["NASDAQ:ONE"]]);
   assert.equal(state.IndmoneyBasketLoading,false);
   const failed = prepare(43);
   pending.get(43)(null);
