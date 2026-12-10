@@ -67,12 +67,7 @@ async def outputs(db, owner, key):
         if record.resource_type == us_rule_screeners.RESOURCE:
             for scan in data.get("us_rule_queries", {}):
                 captured = report.get("scans", {}).get(scan, {})
-                result[scan] = dict(id=record.id, status=captured.get("status", data["status"]),
-                    count=captured.get("total"), market_as_of=data.get("market_as_of"),
-                    error=captured.get("error") or data.get("error"),
-                    started_at=data.get("started_at") or utc(record.created_at).isoformat(),
-                    finished_at=data.get("finished_at"), last_run_at=data.get("finished_at"),
-                    parameters=len(us_rule_screeners.schema.US_INPUTS), native_capture=bool(captured))
+                result[scan] = us_rule_screeners.stage_output(record, data, captured)
             continue
         bulk = record.resource_type == BULK_SCREENER
         review_only = report.get("stale") or screen_review_only(report)
