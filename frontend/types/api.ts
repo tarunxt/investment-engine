@@ -4100,8 +4100,10 @@ export interface UsVendorDisplayQuote {
   vendor_symbol: string; currency: 'USD'; provider: 'Alpaca'; feed: 'iex'; coverage: string;
   price: number; as_of: string; received_at: string; session: string; stale: boolean;
   delay_reason: string | null; eligible_for_readiness: boolean; source: string;
+  price_kind?: 'bid_ask_midpoint';
 }
 export interface UsVendorDisplayQuotes {
   quotes: UsVendorDisplayQuote[]; missing: { instrument: string; reason: string }[];
   provider: 'Alpaca'; feed: 'iex';
+  quote_estimates?: UsVendorDisplayQuote[]; checked_at?: string;
 }

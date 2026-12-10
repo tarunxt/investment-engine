@@ -15,7 +15,7 @@ import { basketActionSizing } from "@/lib/basketActionSizing";
 import type { UsVendorDisplayQuote } from "@/types/api";
 import { apiService } from "@/services/api";
 import { stockStrategyMatches, type StrategyAllocation } from "@/lib/basketStrategyAllocation";
-import { ALLOCATION_SCORE_POLICY, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateUsWorkflowBasket, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
+import { ALLOCATION_SCORE_POLICY, BASKET_QUOTE_MAX_AGE_MS, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateUsWorkflowBasket, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
 
 function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: string }[], timezone: string) {
   const current = rows.filter(row => Array.isArray(row.source_run_ids)).length;
@@ -28,12 +28,15 @@ function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: 
 import type {FinalRow} from "@/lib/independentScorecards";
 
 type Stock = { savedComparison?: {score: number; divisor?: number; currentDivisor: number}; modelUnits?: number | null; isin?: string | null; verifiedUsIdentity?: {securityId:string;exchangeAliases:readonly string[]}; identityIssue?: string | null; investedValue?: number | null; vendorReady?: boolean; vendorLtp?: number | null; vendorAsOf?: string; vendorSource?: string; holdingQuantity?: number | null; holdingAsOf?: string; holdingSource?: string; upstoxLtp?: number | null; upstoxAsOf?: string; upstoxSource?: string; currentValue?: number | null; symbol: string; exchange: string; score: number | null; action?: string | null; ltp: number | null; limitPrice?: number | null; ltpAsOf?: string; ltpSource?: string; quoteLoading?: boolean; scoreSources?: CurrentScoreCalculation['sources']; screeners?: readonly string[] };
+type TimedUsPrice = { quote: UsVendorDisplayQuote; expiresAt: number };
+
 export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", instruments: string[], scope: string | null = null) {
   const keys = [...new Set(instruments)].sort().join(",");
   const [attempt, setAttempt] = useState(0);
   const request = useMemo(() => ({ open, market, keys, scope }), [open, market, keys, scope]);
   const [capabilities, setCapabilities] = useState<{ request: object | null; enabled: boolean | null }>({ request: null, enabled: null });
-  const [state, setState] = useState<{ request: object | null; attempt: number; quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; vendorQuotes?: UsVendorDisplayQuote[]; upstoxQuotes?: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; error?: string }>({ request: null, attempt: 0, quotes: [] });
+  const [state, setState] = useState<{ request: object | null; attempt: number; quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; vendorPrices?: TimedUsPrice[]; upstoxQuotes?: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; error?: string }>({ request: null, attempt: 0, quotes: [] });
+  const [, expireQuotes] = useState(0);
   useEffect(() => {
     if (!open || !keys) return;
     let active = true;
@@ -58,7 +61,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
           setState(previous => {
             const retain = (missing: Set<string>, rows: typeof quotes = []) => previous.request === request ? rows.filter(row => {
               const age = now - Date.parse(row.as_of);
-              return missing.has(row.instrument) && age >= 0 && age <= 120_000;
+              return missing.has(row.instrument) && age >= 0 && age <= BASKET_QUOTE_MAX_AGE_MS;
             }) : [];
             return { request, attempt, ...data, quotes: [...quotes, ...retain(failed, previous.quotes)],
               upstoxQuotes: [...upstoxQuotes, ...retain(missingUpstox, previous.upstoxQuotes)] };
@@ -79,7 +82,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
     const load = async () => {
       const quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[] = [];
       const upstoxQuotes: typeof quotes = [];
-      const vendorQuotes: UsVendorDisplayQuote[] = [];
+      const vendorPrices: TimedUsPrice[] = [];
       const warnings: string[] = [];
       const failed = new Set<string>();
       const missingUpstox = new Set<string>();
@@ -91,14 +94,26 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
           const supported = batch.filter(key => /^(NASDAQ|NYSE|NYSEARCA|NYSEAMERICAN):[A-Z0-9.-]{1,24}$/.test(key));
           if (supported.length !== batch.length) warnings.push("Some US listing identities are unsupported or ambiguous; verified listing mapping is required.");
           if (!supported.length) continue;
+          const requestedAt = Date.now();
           const data = await apiService.indmoneyDisplayQuotes(supported);
-          if (data.provider !== "Alpaca" || data.feed !== "iex" || !Array.isArray(data.quotes) || !Array.isArray(data.missing)) throw new Error("US vendor quote response scope is invalid.");
-          for (const quote of data.quotes) {
-            if (!supported.includes(quote.instrument) || quote.provider !== "Alpaca" || quote.feed !== "iex" || quote.currency !== "USD" || !quote.security_id || ({NASDAQ:"XNAS",NYSE:"XNYS",NYSEARCA:"ARCX",NYSEAMERICAN:"XASE"} as Record<string,string>)[quote.instrument.split(":")[0]] !== quote.listing_mic || !quote.share_class || !Number.isFinite(Date.parse(quote.as_of)) || !Number.isFinite(Date.parse(quote.received_at)) || Date.parse(quote.as_of) > Date.parse(quote.received_at) || !Number.isFinite(quote.price) || quote.price <= 0 || !quote.source?.startsWith("US vendor Alpaca")) throw new Error("US vendor quote identity, time or price is invalid.");
-            vendorQuotes.push(quote);
-            quotes.push({ instrument: quote.instrument, price: quote.price, as_of: quote.as_of, source: `${quote.source} · received ${quote.received_at} · ${quote.delay_reason ?? "IEX last trade"} · ${quote.session}` });
+          const estimates = data.quote_estimates ?? [];
+          if (data.provider !== "Alpaca" || data.feed !== "iex" || !Array.isArray(data.quotes) || !Array.isArray(data.missing)
+            || !Array.isArray(estimates) || data.quotes.some(quote => quote.price_kind !== undefined)
+            || estimates.some(quote => quote.price_kind !== "bid_ask_midpoint")
+            || [data.quotes, estimates].some(rows => new Set(rows.map(row => row.instrument)).size !== rows.length)) {
+            throw new Error("US vendor quote response scope is invalid.");
           }
-          warnings.push(...data.missing.map(row => row.reason));
+          const checkedAt = Date.parse(data.checked_at ?? "");
+          for (const quote of [...data.quotes, ...estimates]) {
+            const observed = Date.parse(quote.as_of), received = Date.parse(quote.received_at);
+            if (!supported.includes(quote.instrument) || quote.provider !== "Alpaca" || quote.feed !== "iex" || quote.currency !== "USD" || !quote.security_id || ({NASDAQ:"XNAS",NYSE:"XNYS",NYSEARCA:"ARCX",NYSEAMERICAN:"XASE"} as Record<string,string>)[quote.instrument.split(":")[0]] !== quote.listing_mic || !quote.share_class || !Number.isFinite(observed) || !Number.isFinite(received) || observed > received || !Number.isFinite(quote.price) || quote.price <= 0 || !quote.source?.startsWith("US vendor Alpaca")) throw new Error("US vendor quote identity, time or price is invalid.");
+            // Anchor lifetime to the server's check, allowing for request travel time.
+            const sourceDeadline = observed + BASKET_QUOTE_MAX_AGE_MS;
+            const expiresAt = checkedAt >= received ? requestedAt + sourceDeadline - checkedAt : sourceDeadline;
+            vendorPrices.push({ quote, expiresAt });
+          }
+          const estimated = new Set(estimates.map(row => row.instrument));
+          warnings.push(...data.missing.filter(row => !estimated.has(row.instrument)).map(row => row.reason));
           continue;
         }
         try {
@@ -122,7 +137,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
           warnings.push(error instanceof Error ? error.message : 'Quote request failed.');
         }
       }
-      return { quotes, upstoxQuotes, vendorQuotes, failed, missingUpstox, ...(warnings.length ? { error: [...new Set(warnings)].join("; ") } : {}) };
+      return { quotes, upstoxQuotes, vendorPrices, failed, missingUpstox, ...(warnings.length ? { error: [...new Set(warnings)].join("; ") } : {}) };
     };
     const visibilityChanged = () => {
       if (timer) clearTimeout(timer);
@@ -154,10 +169,34 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
     }).catch(() => { if (active) setCapabilities({ request, enabled: false }); });
     return () => { active = false; };
   }, [open, market, request]);
-  const current = open && state.request === request && (market === "india" || state.attempt === attempt);
+  const current = open && state.request === request;
   const pending = Boolean(open && keys && (!current || state.attempt !== attempt));
-  const hasPrices = current && Boolean(state.quotes.length || state.upstoxQuotes?.length);
-  return { retry: () => setAttempt(value => value + 1), quotes: current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], vendorQuotes: current ? state.vendorQuotes ?? [] : [], upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, error: current ? state.error : undefined, loading: pending && !hasPrices, refreshing: pending && hasPrices };
+  const byInstrument = new Map<string, UsVendorDisplayQuote>();
+  let nextExpiry = Infinity;
+  const now = Date.now();
+  for (const { quote, expiresAt } of current ? state.vendorPrices ?? [] : []) {
+    const stale = quote.stale || now >= expiresAt;
+    if (!stale) nextExpiry = Math.min(nextExpiry, expiresAt);
+    const previous = byInstrument.get(quote.instrument);
+    // A current trade takes precedence. A current midpoint can replace an old trade.
+    if (previous && (!previous.stale || stale)) continue;
+    byInstrument.set(quote.instrument, {
+      ...quote, stale,
+      delay_reason: stale ? (quote.price_kind ? "older IEX bid/ask quote" : "older IEX last trade") : null,
+    });
+  }
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(() => expireQuotes(version => version + 1), Math.max(1, nextExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextExpiry]);
+  const vendorQuotes = Array.from(byInstrument.values());
+  const usPrices = vendorQuotes.map(quote => ({
+    instrument: quote.instrument, price: quote.price, as_of: quote.as_of,
+    source: `${quote.source} · received ${quote.received_at} · ${quote.delay_reason ?? (quote.price_kind ? "IEX quote time" : "IEX trade time")} · ${quote.session}`,
+  }));
+  const hasPrices = current && Boolean(usPrices.length || state.quotes.length || state.upstoxQuotes?.length);
+  return { retry: () => setAttempt(value => value + 1), quotes: market === "us" ? usPrices : current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], vendorQuotes, upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, error: current ? state.error : undefined, loading: pending && !hasPrices, refreshing: pending && hasPrices };
 }
 
 export function CalculationPopup({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {

@@ -33,6 +33,7 @@ export type BasketScoreHistory = { basis?: 'workflow_final'; workflow_finals?: W
 export type DisplayParameters = { maximumStocks: number; days: number; cash: number; normalised: number; valid: boolean };
 export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: 20, days: 5, cash: 5, normalised: 9.5, valid: true });
 export const stockIdentity = (symbol: string, exchange: string) => `${exchange.toUpperCase()}:${symbol.toUpperCase()}`;
+export const BASKET_QUOTE_MAX_AGE_MS = 120_000;
 export function workflowFinalMean(history: BasketScoreHistory, symbol: string, exchange: string, current?: WorkflowFinalObservation) {
   const start = Date.parse(history.window_start), end = Date.parse(history.as_of);
   const eligible = (row: WorkflowFinalObservation): row is WorkflowFinalObservation & {score:number} =>
