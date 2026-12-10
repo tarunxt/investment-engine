@@ -1586,14 +1586,20 @@ class apiServiceClass implements IApiService {
     return this.post<IndMoneyUsPortfolioSnapshotDetail>(URLs.indmoneyUs.portfolio(), data).then(recoverIndmoneyWallet);
   }
 
-  indmoneyVerifiedListings(): Promise<{ listings: VerifiedUsListing[]; reason: string | null }> {
-    return this.get(`${URLs.indmoneyUs.displayListings()}`, { skipUnauthorizedRefresh: true });
+  indmoneyVerifiedListings(instruments?: string[]): Promise<{ listings: VerifiedUsListing[]; reason: string | null }> {
+    const query = new URLSearchParams(instruments?.map(instrument => ["instruments", instrument]));
+    const url = URLs.indmoneyUs.displayListings();
+    return this.get(query.size ? `${url}?${query}` : url, {
+      skipUnauthorizedRefresh: true, ...(query.size ? { timeoutMs: 26_000 } : {}),
+    });
   }
 
   indmoneyDisplayQuotes(instruments: string[]): Promise<UsVendorDisplayQuotes> {
     const query = new URLSearchParams();
     instruments.forEach(instrument => query.append("instruments", instrument));
-    return this.get<UsVendorDisplayQuotes>(`${URLs.indmoneyUs.displayQuotes()}?${query}`, { skipUnauthorizedRefresh: true });
+    return this.get<UsVendorDisplayQuotes>(`${URLs.indmoneyUs.displayQuotes()}?${query}`, {
+      skipUnauthorizedRefresh: true, timeoutMs: 41_000,
+    });
   }
 
   indmoneyUsCurrentPrices(

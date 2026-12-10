@@ -120,3 +120,35 @@ def test_existing_nonsecret_listing_metadata_is_owner_bound_and_does_not_read_cr
     assert quotes.read_verified_listings(456)["listings"] == []
     monkeypatch.setenv("ALPACA_LTP_LISTINGS_JSON", "invalid")
     assert quotes.read_verified_listings(123)["listings"] == []
+
+
+def test_display_listing_fallback_uses_only_unique_exact_equity_rows(monkeypatch):
+    import json
+    from app.domains.scorecards import csv_import_identity
+
+    monkeypatch.setenv("ALPACA_LTP_OWNER_USER_ID", "123")
+    monkeypatch.setenv("ALPACA_LTP_LISTINGS_JSON", json.dumps([LISTING]))
+    reads = []
+
+    def equity(instrument):
+        venue, symbol = instrument.split(":")
+        return {"symbol": symbol, "directory": "Nasdaq and SEC equity directories", "identity": {
+            "instrument": instrument, "symbol": symbol, "listing_mic": quotes.MIC[venue],
+            "security_id": f"SEC:1000:{symbol}", "share_class": symbol,
+        }}
+
+    async def directory_for(market, owner, now):
+        reads.append((market, owner))
+        return [equity(key) for key in ("NASDAQ:NEW", "NASDAQ:MOVED", "NASDAQ:DUAL", "NYSE:DUAL", "NYSE:ABC", "NYSE:CL.A")], []
+
+    monkeypatch.setattr(csv_import_identity, "directory_for", directory_for)
+    requested = ["NASDAQ:ABC", "NASDAQ:NEW", "NYSE:MOVED", "NYSE:DUAL", "NYSE:ABC", "NYSE:CL.A"]
+    assert asyncio.run(quotes.resolve_display_listings(321, requested)) == {}
+    assert asyncio.run(quotes.resolve_display_listings(123, ["NASDAQ:ABC"])) == {"NASDAQ:ABC": LISTING}
+    assert reads == []
+
+    result = asyncio.run(quotes.resolve_display_listings(123, requested))
+    assert reads == [("us", 123)]
+    assert result == {"NASDAQ:ABC": LISTING, "NASDAQ:NEW": {
+        **equity("NASDAQ:NEW")["identity"], "vendor_symbol": "NEW", "verified": True, "currency": "USD",
+    }}
