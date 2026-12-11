@@ -159,7 +159,9 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         refs[reference] = {"jobs": [], "csv": csv["csv"]}
         states[CSV_SCREENER] = {"id": csv_import["id"],
                                 "status": "partial" if csv_import["unmatched"] else "completed", "error": None}
-    manifest = await publish_manifest(db, owner, workflow, body, us_screeners=screeners)
+    native_og = og_capture and (body.strategy or "og") == "og"
+    manifest = await publish_manifest(db, owner, workflow, body, us_screeners=screeners,
+                                      verify_us_holdings=native_og)
     if og_capture and body.workflow_swing_id is not None:
         swing_jobs = sorted({item["job_id"] for item in manifest["evidence"]
                              if item["run_id"] == body.workflow_swing_id})
@@ -168,7 +170,7 @@ async def publish_us_with_screeners(db, owner, workflow, body):
         manifest["unresolved"].extend(csv_evidence.unresolved(reference, csv))
     manifest.update(workflow_screen_batch=True, workflow_swing_id=body.workflow_swing_id,
                     workflow_screener_runs=states, screener_runs=refs)
-    if og_capture and (body.strategy or "og") == "og":
+    if native_og:
         manifest["us_og_rule_capture"] = True
     if csv_scorecard.CARD in (await board.read_board(db, owner, "indmoney_us"))["enabled"]:
         await portfolio_csv_holdings.attach(db, owner, manifest)
