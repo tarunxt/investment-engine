@@ -1,11 +1,40 @@
 export type Market = "india" | "us";
 export type Benchmark = "nifty" | "sensex" | "nasdaq";
+export type LiveSource = "kite" | "upstox" | "alpaca_iex" | "yahoo_finance";
 
 export type Mover = {
   symbol: string;
   name: string;
   exchange: string;
   change_pct: number;
+};
+
+export type MoversData = {
+  captured_at: string;
+  gainers: Mover[];
+  losers: Mover[];
+  missing_changes: number;
+  partial_holdings: boolean;
+};
+
+type LiveIndex = { level: number; change_pct: number; as_of: string; source: LiveSource };
+type LivePortfolio = {
+  as_of: string;
+  sources: LiveSource[];
+  day_pnl: number | null;
+  day_pct: number | null;
+  total_pnl: number | null;
+  total_pct: number | null;
+  holdings_as_of: string | null;
+  movers: MoversData | null;
+};
+export type LivePerformance = {
+  day: string | null;
+  market_open: boolean;
+  checked_at: string;
+  indices: Partial<Record<Benchmark, LiveIndex>>;
+  portfolio: LivePortfolio | null;
+  portfolio_status: "waiting" | "ready" | "reconnect_kite" | "import_holdings";
 };
 
 export type UsPortfolioEstimate = {
@@ -27,17 +56,13 @@ export type Session = {
   portfolio_captured_at: string | null;
   benchmarks: Partial<Record<Benchmark, number>>;
   us_estimate?: UsPortfolioEstimate | null;
+  live_indices?: LivePerformance["indices"];
+  live_portfolio?: LivePortfolio;
 };
 
 export type Performance = {
   market: Market;
-  movers: {
-    captured_at: string;
-    gainers: Mover[];
-    losers: Mover[];
-    missing_changes: number;
-    partial_holdings: boolean;
-  } | null;
+  movers: MoversData | null;
   sessions: Session[];
   benchmark_status: "pending" | "ready" | "unavailable";
 };
@@ -45,6 +70,52 @@ export type Performance = {
 export type MarketState = {
   data?: Performance;
   failed?: boolean;
+};
+
+export function mergeLivePerformance(market: Market, state: MarketState, live?: LivePerformance): MarketState {
+  if (!live?.day || (!state.data && !live.market_open && !live.portfolio && !Object.keys(live.indices).length)) return state;
+  const data: Performance = state.data ?? { market, movers: null, sessions: [], benchmark_status: "pending" };
+  const day = live.day;
+  const saved = data.sessions.find(item => item.day === day);
+  if (data.sessions.some(item => item.day > day)) return state;
+  const session: Session = saved ?? {
+    day, basis: "intraday", portfolio_pct: null, portfolio_captured_at: null, benchmarks: {},
+  };
+  const liveIndices: LivePerformance["indices"] = {};
+  const values = { ...session.benchmarks };
+  for (const key of markets[market].benchmarks) {
+    const mark = live.indices[key];
+    if (mark && (live.market_open || session.basis === "intraday" || values[key] == null)) {
+      liveIndices[key] = mark;
+      values[key] = mark.change_pct;
+    }
+  }
+  const savedAt = session.portfolio_captured_at ?? session.us_estimate?.first_price_at;
+  const portfolio = live.portfolio ?? undefined;
+  const useLiveDay = portfolio?.day_pct != null && (!savedAt || Date.parse(portfolio.as_of) >= Date.parse(savedAt));
+  const next: Session = {
+    ...session, benchmarks: values, live_indices: liveIndices, live_portfolio: portfolio,
+    ...(useLiveDay ? {
+      basis: "intraday", portfolio_pct: portfolio.day_pct, portfolio_day_pnl: portfolio.day_pnl,
+      portfolio_captured_at: portfolio.as_of, us_estimate: null,
+    } : {}),
+  };
+  const useLiveMovers = portfolio?.movers && (!data.movers
+    || Date.parse(portfolio.movers.captured_at) >= Date.parse(data.movers.captured_at));
+  return {
+    ...state,
+    data: {
+      ...data, movers: useLiveMovers ? portfolio.movers : data.movers,
+      sessions: [next, ...data.sessions.filter(item => item.day !== day)].slice(0, 30),
+    },
+  };
+}
+
+export const liveSourceLabels: Record<LiveSource, string> = {
+  kite: "Kite",
+  upstox: "Upstox",
+  alpaca_iex: "Alpaca IEX",
+  yahoo_finance: "Yahoo Finance",
 };
 
 export const pnlPeriods = {
@@ -90,7 +161,7 @@ export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHist
   const previous = history.days[index - 1];
   const pnl = close ? close.pnl : session.portfolio_day_pnl ?? null;
   const dailyReturn = close ? close.return_pct ?? null : session.portfolio_pct;
-  const source = pnl == null ? null : close?.source ?? (session.us_estimate ? "estimate" : "broker");
+  const source = pnl == null ? null : close?.source ?? (session.us_estimate || session.live_portfolio?.holdings_as_of ? "estimate" : "broker");
 
   return {
     ...history,
@@ -164,3 +235,8 @@ const stampFormat = new Intl.DateTimeFormat("en-IN", {
   hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata",
 });
 export const formatCapture = (stamp: string) => stampFormat.format(new Date(stamp)) + " IST";
+
+const quoteTime = new Intl.DateTimeFormat("en-IN", {
+  hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata",
+});
+export const formatQuoteTime = (stamp: string) => quoteTime.format(new Date(stamp)) + " IST";

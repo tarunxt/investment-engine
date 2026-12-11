@@ -232,6 +232,15 @@ def collect_benchmark_history(market, indices=None):
         asyncio.run(refresh_plot_benchmarks(market, indices))
 
 
+@celery.task(soft_time_limit=30, time_limit=35, ignore_result=True)
+def collect_live_performance(owner, username, market, day):
+    from .live_performance import REFRESH_SECONDS, refresh_live_performance
+
+    if market not in REFRESH_SECONDS:
+        raise ValueError("Unknown live portfolio market")
+    asyncio.run(refresh_live_performance(owner, username, market, day))
+
+
 @celery.task(soft_time_limit=255, time_limit=265, ignore_result=True)
 def backfill_portfolio_pnl(owner, market, requested_at):
     from .pnl_backfill import run_backfill

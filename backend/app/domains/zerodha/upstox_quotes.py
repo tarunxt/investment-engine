@@ -18,6 +18,7 @@ _technical_instruments = {}
 _master_observed_at = None
 MASTER_TTL = 6 * 60 * 60
 RECENT_TRADE_AGE = 120
+INDEX_KEYS = {"nifty": "NSE_INDEX|Nifty 50", "sensex": "BSE_INDEX|SENSEX"}
 
 
 
@@ -161,14 +162,45 @@ async def read_upstox_quotes(user_id, instruments, username=None):
     return await guarded_quotes(quota_owner, instruments, lambda guard: _fetch_quotes(instruments, guard))
 
 
-async def _fetch_quotes(instruments, guard):
+async def read_upstox_indices(user_id, username=None):
+    if not configured_for(user_id, username):
+        return []
+    from .upstox_quote_guard import guarded_quotes
+
+    quota_owner = os.getenv("UPSTOX_LTP_OWNER_USER_ID", "").strip() or str(user_id)
+    return await guarded_quotes(
+        quota_owner, list(INDEX_KEYS.values()),
+        lambda guard: _fetch_quotes(INDEX_KEYS, guard, indices=True),
+    )
+
+
+def normalize_indices(data, requested):
+    if not isinstance(data, dict):
+        return []
+    quotes = []
+    for name, key in requested.items():
+        rows = [row for row in data.values() if isinstance(row, dict) and row.get("instrument_token") == key]
+        if len(rows) != 1 or not isinstance(rows[0].get("ohlc"), dict):
+            continue
+        row = rows[0]
+        price, close, stamp = row.get("last_price"), row["ohlc"].get("close"), row.get("timestamp")
+        if (isinstance(stamp, str)
+                and all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in (price, close))):
+            quotes.append(dict(instrument=name, price=price, close=close, as_of=stamp, source="Upstox"))
+    return quotes
+
+
+async def _fetch_quotes(instruments, guard, *, indices=False):
     try:
         # Mapping is public; reserve quote quota immediately before dispatch so
         # a slow mapping download cannot bunch previously admitted requests.
         async with asyncio.timeout(15):
             async with httpx.AsyncClient(timeout=6, follow_redirects=False) as client:
-                mapping = await load_instruments(client)
-                requested = {key: mapping[key] for key in instruments if key in mapping}
+                if indices:
+                    requested = instruments
+                else:
+                    mapping = await load_instruments(client)
+                    requested = {key: mapping[key] for key in instruments if key in mapping}
                 if not requested:
                     await guard.count("unmapped")
                     return []
@@ -186,7 +218,10 @@ async def _fetch_quotes(instruments, guard):
                     await guard.count("invalid_response")
                     logger.warning("Upstox read-only quote fallback returned invalid status")
                     return []
-                rows = normalize_quotes(payload.get("data"), requested, datetime.now(timezone.utc))
+                data = payload.get("data")
+                rows = normalize_indices(data, requested) if indices else normalize_quotes(
+                    data, requested, datetime.now(timezone.utc),
+                )
                 await guard.count("success" if rows else "empty_response")
                 return rows
     except (httpx.HTTPError, TimeoutError, ValueError, OSError, EOFError):

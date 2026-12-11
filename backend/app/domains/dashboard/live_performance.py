@@ -1,0 +1,334 @@
+"""Read-only, market-hours dashboard refresh with per-account cached valuations."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+import logging
+from uuid import uuid4
+
+import httpx
+from pydantic import ValidationError
+from redis.exceptions import RedisError
+
+from app.domains.bottom_fishing.archive_calendar import reviewed_events
+from app.domains.indmoney_us.alpaca_quotes import MIC, configured_for, read_alpaca_quotes
+from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
+from app.domains.scorecards.technical_sources import verified_calendar_events
+from app.domains.zerodha.portfolio import kite_holdings_totals, normalize_holding
+from app.domains.zerodha.repository import ZerodhaCredentialRepository, token_for_credential
+from app.domains.zerodha.service import KiteError, ZerodhaService, service_for_user
+from app.domains.zerodha.upstox_quote_guard import RELEASE, redis_client, retry_after_seconds
+from app.domains.zerodha.upstox_quotes import read_upstox_indices
+from app.infrastructure.database.session import AsyncSessionLocal, async_engine
+from app.shared.portfolio_summary import daily_return_percent
+
+from .benchmarks import INDICES, session_closes
+from .distribution_cache import read_us_prices
+from .distributions import finite
+from .live_quotes import (
+    KITE_INDICES, SessionWindow, broker_indices, iso_stamp, positive,
+    public_quote, source_mark, upstox_indices,
+)
+from .market_sessions import session_open
+from .pnl_benchmarks import current_holidays
+from .portfolio_performance import holding_movers
+from .schemas import DashboardLiveData, DashboardLivePerformance, DashboardLivePortfolio, Market
+from .us_portfolio_estimate import us_positions
+
+log = logging.getLogger(__name__)
+kite_service = ZerodhaService()
+REFRESH_SECONDS = {"india": 15, "us": 45}
+RETENTION_SECONDS = 7 * 86400
+RECENT_QUOTE = timedelta(minutes=2)
+
+
+def latest_window(market, now, holidays=()):
+    events = list((reviewed_events() | verified_calendar_events(holidays)).values()) if market == "india" else ()
+    closes = session_closes(market, now, events, include_open=True)
+    started = sorted(day for day, close in closes.items() if session_open(market, day, close) <= now)
+    if len(started) < 2:
+        return None
+    previous, day = started[-2:]
+    return SessionWindow(day, previous, session_open(market, day, closes[day]), closes[day])
+
+
+def live_key(owner, market, day):
+    return f"dashboard:live:v1:{owner}:{market}:{day}"
+
+
+def cached_data(raw):
+    try:
+        return DashboardLiveData.model_validate_json(raw) if raw else DashboardLiveData()
+    except ValidationError:
+        log.warning("Dashboard live data cache was invalid")
+        return DashboardLiveData()
+
+
+async def read_live_performance(owner: int, username: str | None, market: Market):
+    from .tasks import collect_live_performance
+
+    now = datetime.now(UTC)
+    window = None
+    data = DashboardLiveData()
+    try:
+        async with redis_client() as cache:
+            window = latest_window(market, now, await current_holidays(cache, market, now))
+            if window:
+                key = live_key(owner, market, window.day)
+                data = cached_data(await cache.get(key))
+                if (now < window.close and not await cache.exists(key + ":working")
+                        and await cache.set(key + ":queued", "1", nx=True, ex=REFRESH_SECONDS[market])):
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(
+                            collect_live_performance.apply_async,
+                            args=(owner, username, market, window.day.isoformat()), expires=8, retry=False,
+                        ), timeout=1.2)
+                    except TimeoutError:
+                        # The publisher may still finish. Leave its short queue lease in place.
+                        log.warning("Dashboard live refresh publication timed out for %s", market)
+                    except Exception:
+                        log.exception("Dashboard live refresh could not be queued for %s", market)
+    except (RedisError, RuntimeError, OSError):
+        log.warning("Dashboard live data coordination unavailable")
+        window = window or latest_window(market, now)
+    return DashboardLivePerformance(
+        **data.model_dump(), day=window.day if window else None,
+        market_open=bool(window and now < window.close), checked_at=now,
+    )
+
+
+def portfolio_values(value, day_pnl, cost):
+    total = finite(value - cost) if value is not None and cost is not None else None
+    return dict(
+        day_pnl=day_pnl, day_pct=daily_return_percent(value, day_pnl),
+        total_pnl=total, total_pct=daily_return_percent(value, total),
+    )
+
+
+async def kite_request(cache, owner, operation, read):
+    key = f"dashboard:kite-live:v1:{owner}:{operation}:cooldown"
+    if await cache.get(key):
+        return None
+    try:
+        async with asyncio.timeout(5):
+            return await read()
+    except KiteError as exc:
+        kind = exc.error_type
+        delay = 900 if kind == "PermissionException" else 60 if kind in {"TokenException", "RateLimitException"} else 20
+        await cache.set(key, "1", ex=delay)
+        log.info("Dashboard Kite %s read unavailable (%s)", operation, kind)
+        if operation == "holdings" and kind == "TokenException":
+            return "reconnect_kite"
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            await cache.set(key, "1", ex=retry_after_seconds(exc.response.headers.get("Retry-After")))
+        log.info("Dashboard Kite %s request failed (%d)", operation, exc.response.status_code)
+    except (httpx.HTTPError, TimeoutError, ValueError):
+        log.info("Dashboard Kite %s read unavailable", operation)
+    return None
+
+
+async def india_portfolio(raw, window, observed):
+    if not isinstance(raw, list) or not raw or not window.includes(observed, observed):
+        return None
+    if any(not isinstance(row, dict) for row in raw):
+        return None
+    rows = [normalize_holding(row) for row in raw]
+    totals = kite_holdings_totals(rows, len(rows))
+    if totals["market_value"] is None:
+        return None
+    return DashboardLivePortfolio(
+        as_of=observed, sources=["kite"], movers=await holding_movers(rows, "india", observed),
+        **portfolio_values(totals["market_value"], totals["day_change_value"], totals["invested_value"]),
+    )
+
+
+async def public_indices(cache, client, market, window, present):
+    cutoff = datetime.now(UTC) - RECENT_QUOTE
+    specs = [spec for spec in INDICES[market] if spec.key not in present or present[spec.key].as_of < cutoff]
+    marks = await asyncio.gather(*(public_quote(cache, client, spec, window) for spec in specs))
+    return {spec.key: mark for spec, mark in zip(specs, marks, strict=True)
+            if mark and (spec.key not in present or mark.as_of > present[spec.key].as_of)}
+
+
+async def collect_india(cache, client, owner, username, window):
+    token = None
+    try:
+        async with AsyncSessionLocal() as db:
+            cred = await ZerodhaCredentialRepository(db).get_by_user(owner)
+            if cred and cred.expires_at > datetime.now(UTC):
+                token = token_for_credential(cred)
+    except (RuntimeError, ValueError):
+        log.warning("Dashboard could not use the existing Kite connection")
+    service = service_for_user(owner, kite_service) if token else None
+
+    async def holdings():
+        if not service:
+            return None, "reconnect_kite"
+        raw = await kite_request(cache, owner, "holdings", lambda: service.get_holdings(token))
+        observed = datetime.now(UTC)
+        portfolio = await india_portfolio(raw, window, observed)
+        status = "reconnect_kite" if raw == "reconnect_kite" else "ready" if portfolio else "waiting"
+        return portfolio, status
+
+    async def indices():
+        marks = {}
+        if service:
+            raw = await kite_request(cache, owner, "indices", lambda: service.get_quotes(token, list(KITE_INDICES.values())))
+            marks = broker_indices(raw, window, datetime.now(UTC))
+        cutoff = datetime.now(UTC) - RECENT_QUOTE
+        if not KITE_INDICES.keys() <= marks.keys() or any(mark.as_of < cutoff for mark in marks.values()):
+            try:
+                async with asyncio.timeout(4):
+                    rows = await read_upstox_indices(owner, username)
+                    for key, mark in upstox_indices(rows, window, datetime.now(UTC)).items():
+                        if key not in marks or mark.as_of > marks[key].as_of:
+                            marks[key] = mark
+            except TimeoutError:
+                log.info("Dashboard Upstox index read timed out")
+        return marks | await public_indices(cache, client, "india", window, marks)
+
+    (portfolio, status), marks = await asyncio.gather(holdings(), indices())
+    return make_data(marks, portfolio, status)
+
+
+async def us_iex_quotes(owner, positions, window):
+    if not configured_for(owner):
+        return {}
+    keys = [key for key in positions if key.partition(":")[0] in MIC]
+    replies = await asyncio.gather(
+        *(read_alpaca_quotes(owner, keys[start:start + 50]) for start in range(0, len(keys), 50)),
+        return_exceptions=True,
+    )
+    now = datetime.now(UTC)
+    marks = {}
+    for reply in replies:
+        if not isinstance(reply, dict):
+            log.info("Dashboard IEX quote batch unavailable")
+            continue
+        for row in reply["quotes"]:
+            mark = source_mark(row["price"], None, iso_stamp(row["as_of"]), "alpaca_iex", window, now)
+            if mark:
+                marks[row["instrument"]] = mark
+    return marks
+
+
+async def us_prices(cache, client, owner, positions, rows, window):
+    gate = asyncio.Semaphore(8)
+    public = {}
+    iex = {}
+
+    async def load_public(key, cutoff):
+        async with gate:
+            close_only = key in iex and iex[key].as_of >= cutoff
+            if mark := await public_quote(cache, client, key, window, close_only=close_only):
+                public[key] = mark
+
+    try:
+        async with asyncio.timeout(8):
+            iex = await us_iex_quotes(owner, positions, window)
+    except TimeoutError:
+        log.info("Dashboard IEX quotes timed out")
+    cutoff = datetime.now(UTC) - RECENT_QUOTE
+    try:
+        async with asyncio.timeout(15):
+            await asyncio.gather(*(load_public(key, cutoff) for key in positions))
+    except TimeoutError:
+        log.info("Dashboard US live prices reached their refresh budget")
+    saved = await read_us_prices(cache, owner, rows, window.day.isoformat())
+    marks = public.copy()
+    for key, current in iex.items():
+        yahoo = public.get(key)
+        if yahoo and yahoo.as_of > current.as_of:
+            continue
+        cached = saved.get(key, {})
+        close = positive(cached.get("previous_close")) if cached.get("previous_session") == window.previous.isoformat() else None
+        current.previous_close = (yahoo.previous_close if yahoo else None) or close
+        marks[key] = current
+    return marks
+
+
+async def us_portfolio(snapshot, positions, rows, marks):
+    if not positions.keys() <= marks.keys():
+        return None
+    held = [marks[key] for key in positions]
+    observed = min(mark.as_of for mark in held)
+    value = finite(sum(positions[key] * marks[key].price for key in positions))
+    cost = finite(sum(row["cost"] for row in rows)) if all(row["cost"] is not None for row in rows) else None
+    day_pnl = None
+    if all(mark.previous_close is not None for mark in held):
+        day_pnl = finite(sum(positions[key] * (marks[key].price - marks[key].previous_close) for key in positions))
+    moves = [
+        dict(symbol=row["symbol"], company_name=row["name"], quantity=positions[row["listing"]],
+             exchange=row["listing"].partition(":")[0],
+             market_change_percent=100 * (mark.price / mark.previous_close - 1) if mark.previous_close else None)
+        for row in rows if (mark := marks[row["listing"]])
+    ]
+    return DashboardLivePortfolio(
+        as_of=observed, sources=sorted({mark.source for mark in held}),
+        holdings_as_of=snapshot.captured_at if snapshot.captured_at.tzinfo else snapshot.captured_at.replace(tzinfo=UTC),
+        movers=await holding_movers(moves, "us", observed),
+        **portfolio_values(value, day_pnl, cost),
+    )
+
+
+async def collect_us(cache, client, owner, window):
+    async def holdings():
+        async with AsyncSessionLocal() as db:
+            snapshot = await IndMoneyUsPortfolioSnapshotRepository(db).get_latest_by_user(owner)
+        now = datetime.now(UTC)
+        existing = us_positions(owner, snapshot) if snapshot and iso_stamp(snapshot.captured_at.isoformat(), UTC) <= now else None
+        if existing is None:
+            return None, "import_holdings"
+        positions, rows = existing
+        marks = await us_prices(cache, client, owner, positions, rows, window)
+        portfolio = await us_portfolio(snapshot, positions, rows, marks)
+        return portfolio, "ready" if portfolio else "waiting"
+
+    (portfolio, status), marks = await asyncio.gather(holdings(), public_indices(cache, client, "us", window, {}))
+    return make_data(marks, portfolio, status)
+
+
+def make_data(marks, portfolio, status):
+    return DashboardLiveData(
+        indices={key: value for key, mark in marks.items() if (value := mark.benchmark()) is not None},
+        portfolio=portfolio, portfolio_status=status,
+    )
+
+
+def keep_newest(existing: DashboardLiveData, data: DashboardLiveData):
+    for name, mark in existing.indices.items():
+        new = data.indices.get(name)
+        if new is None or new.as_of < mark.as_of:
+            data.indices[name] = mark
+    old, new = existing.portfolio, data.portfolio
+    if old and (
+        (new is None and data.portfolio_status == "waiting")
+        or (new is not None and old.holdings_as_of == new.holdings_as_of and old.as_of > new.as_of)
+    ):
+        data.portfolio = old
+    return data
+
+
+async def refresh_live_performance(owner, username, market, day):
+    now = datetime.now(UTC)
+    key = live_key(owner, market, day)
+    lease = uuid4().hex
+    try:
+        async with redis_client() as cache:
+            window = latest_window(market, now, await current_holidays(cache, market, now))
+            if not window or window.day.isoformat() != day or now >= window.close:
+                return
+            if not await cache.set(key + ":working", lease, nx=True, ex=37):
+                return
+            try:
+                async with httpx.AsyncClient(
+                    timeout=3, headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio research (https://cred-x.in)"},
+                ) as client:
+                    data = await (collect_india(cache, client, owner, username, window) if market == "india"
+                                  else collect_us(cache, client, owner, window))
+                data = keep_newest(cached_data(await cache.get(key)), data)
+                await cache.set(key, data.model_dump_json(), ex=RETENTION_SECONDS)
+            finally:
+                await cache.eval(RELEASE, 1, key + ":working", lease)
+    finally:
+        await async_engine.dispose()

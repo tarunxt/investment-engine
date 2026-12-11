@@ -451,6 +451,29 @@ try {
   await pastePage.close();
   results.push({state: "us-paste-prices", passed: true});
 
+  const liveComparisonPage = await newDashboardPage();
+  await liveComparisonPage.goto(`${origin}/?state=live-performance`);
+  const liveIndia = liveComparisonPage.getByRole("region", {name: "India performance"});
+  const liveUs = liveComparisonPage.getByRole("region", {name: "US performance"});
+  await liveIndia.getByText("₹100.00 (+1.00%)", {exact: true}).waitFor();
+  await liveUs.getByText("$10.00 (+1.00%)", {exact: true}).waitFor();
+  await liveComparisonPage.evaluate(() => { window.liveTick = 1; });
+  await liveIndia.getByText("25,402.00", {exact: true}).waitFor({timeout: 9000});
+  await liveIndia.getByText("83,402.00", {exact: true}).waitFor();
+  await liveIndia.getByText("₹101.00 (+1.10%)", {exact: true}).waitFor();
+  await liveIndia.getByText("₹501.00 (+5.10%)", {exact: true}).waitFor();
+  await liveUs.getByText("22,002.00", {exact: true}).waitFor();
+  await liveUs.getByText("$11.00 (+1.10%)", {exact: true}).waitFor();
+  await liveUs.getByText("$51.00 (+5.10%)", {exact: true}).waitFor();
+  await liveIndia.getByLabel("India trading session").selectOption("2026-12-01");
+  await liveIndia.getByText("₹58.10 (+1.36%)", {exact: true}).waitFor();
+  assert.equal(await liveIndia.getByText("25,402.00").count(), 0);
+  await liveComparisonPage.getByRole("button", {name: "Hide investment numbers"}).click();
+  assert.equal(await liveUs.getByText("$51.00 (+5.10%)").count(), 0);
+  await liveUs.getByText("22,002.00", {exact: true}).waitFor();
+  await liveComparisonPage.close();
+  results.push({state: "live-performance", passed: true});
+
   await writeFile(
     path.join(out, "results.json"),
     JSON.stringify(results, null, 2),

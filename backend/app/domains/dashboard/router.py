@@ -18,6 +18,7 @@ from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotReposi
 from app.domains.polymarket.access import user_can_access_singleton_bullpen_runtime
 from app.domains.dashboard.schemas import (
     DashboardFxRate,
+    DashboardLivePerformance,
     DashboardPerformanceResponse,
     DashboardPortfolioRevisions,
     DashboardSummaryResponse,
@@ -25,6 +26,7 @@ from app.domains.dashboard.schemas import (
     Market,
 )
 from app.domains.dashboard.service import build_dashboard_summary, load_dashboard_fx
+from app.domains.dashboard.live_performance import read_live_performance
 from app.domains.dashboard.market_reviews import router as market_review_router
 from app.domains.dashboard.distributions import load_distribution
 from app.domains.dashboard.pnl_benchmarks import CATALOG
@@ -120,6 +122,14 @@ async def portfolio_performance(market: Market, response: Response, db=Depends(g
     response.headers["Cache-Control"] = "private, no-store"
     await require_market_enabled(db, current_user.id, market)
     return await load_performance(db, current_user.id, market, saved_only=saved_only)
+
+
+@router.get("/performance/{market}/live", response_model=DashboardLivePerformance)
+async def portfolio_live_performance(market: Market, response: Response, db=Depends(get_async_db),
+                                     current_user: User = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    await require_market_enabled(db, current_user.id, market)
+    return await read_live_performance(current_user.id, getattr(current_user, "username", None), market)
 
 
 @router.get("/pnl-history/{market}", response_model=PnlHistory)

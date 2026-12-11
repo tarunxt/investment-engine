@@ -22,12 +22,13 @@ SWING_PLAYBOOKS_TASK = "app.domains.swing_playbooks.tasks.execute_run"
 PAPER_TASK = "app.domains.bottom_fishing.tasks.advance_paper"
 DISTRIBUTION_TASK = "app.domains.dashboard.tasks.collect_distribution_evidence"
 BENCHMARK_TASK = "app.domains.dashboard.tasks.collect_benchmark_history"
+LIVE_PERFORMANCE_TASK = "app.domains.dashboard.tasks.collect_live_performance"
 PNL_BACKFILL_TASK = "app.domains.dashboard.tasks.backfill_portfolio_pnl"
 SCORECARD_WAKEUP_TASK = "app.domains.mails.tasks.deliver_scorecard_wakeup"
 RECOVERY_TASKS = frozenset({
     ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK,
     US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
-    SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, PNL_BACKFILL_TASK,
+    SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, PNL_BACKFILL_TASK, LIVE_PERFORMANCE_TASK,
 })
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
@@ -180,6 +181,7 @@ def recovery_http_allowed(method, path):
         "/auth/google/config", "/dashboard/fx", "/dashboard/portfolio-revisions",
         "/dashboard/distributions/india", "/dashboard/distributions/us",
         "/dashboard/performance/india", "/dashboard/performance/us",
+        "/dashboard/performance/india/live", "/dashboard/performance/us/live",
         "/dashboard/pnl-history/india", "/dashboard/pnl-history/us",
     }:
         return True

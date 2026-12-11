@@ -14,6 +14,8 @@ const ids = ["india-portfolio", "us-portfolio"];
 if (scenario === "enabled") ids.push("bullpen-ai-review");
 window.reads = [];
 window.projections = [];
+window.liveTick = 0;
+window.liveReads = [];
 window.fail = scenario === "cached";
 window.kiteConnected = scenario === "kite-connected";
 window.kiteEvents = [];
@@ -113,6 +115,29 @@ window.readDashboard=async url=>{
           return_pct: domestic ? 0.083 : -0.35, cumulative_pct: domestic ? 2.56 : 0.746 },
       ].slice(0, intraday ? 2 : 3),
       options, benchmarks: indices.map(key => ({key, status: "ready", points: {"2026-11-30": 2, "2026-12-01": 1, "2026-12-02": 3}})),
+    };
+  }
+  if (/\/dashboard\/performance\/(india|us)\/live$/.test(pathname)) {
+    if (scenario !== "live-performance") return {day:null, market_open:false, indices:{}, portfolio:null, portfolio_status:"waiting"};
+    const market = pathname.split("/").at(-2);
+    const domestic = market === "india";
+    const tick = window.liveTick;
+    const captured = domestic ? `2026-12-02T03:46:0${tick}Z` : `2026-12-02T14:32:0${tick}Z`;
+    window.liveReads.push({market, tick});
+    return {
+      day:"2026-12-02", market_open:true, checked_at:captured, portfolio_status:"ready",
+      indices: domestic ? {
+        nifty:{level:25401 + tick, change_pct:0.11 + tick / 100, as_of:captured, source:"kite"},
+        sensex:{level:83401 + tick, change_pct:0.12 + tick / 100, as_of:captured, source:"upstox"},
+      } : {
+        nasdaq:{level:22001 + tick, change_pct:0.21 + tick / 100, as_of:captured, source:"yahoo_finance"},
+      },
+      portfolio: {
+        as_of:captured, sources:domestic ? ["kite"] : ["alpaca_iex", "yahoo_finance"],
+        day_pnl:domestic ? 100 + tick : 10 + tick, day_pct:1 + tick / 10,
+        total_pnl:domestic ? 500 + tick : 50 + tick, total_pct:5 + tick / 10,
+        holdings_as_of:domestic ? null : "2026-12-01T21:00:00Z", movers:null,
+      },
     };
   }
   if(url.includes("/dashboard/performance/")){
