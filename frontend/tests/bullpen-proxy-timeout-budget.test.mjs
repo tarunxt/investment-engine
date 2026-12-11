@@ -199,7 +199,7 @@ test("clustering progress uses a bounded dedicated circuit across scan IDs", () 
 test("only saved Pairwise validation reads get the longer proxy budget", () => {
   const source = read("../app/backend-api/[...path]/route.ts");
   const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
-  const names = ["isPairwiseValidationRead", "isScorecardEvidenceRecovery", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
+  const names = ["indmoneyPricingTimeoutMs", "isPairwiseValidationRead", "isScorecardEvidenceRecovery", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
   const functions = names.map(name => {
     const declaration = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration);
