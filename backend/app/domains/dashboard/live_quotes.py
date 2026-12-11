@@ -38,12 +38,8 @@ class SessionQuote(BaseModel):
     source: DashboardLiveSource
 
     def benchmark(self):
-        if not self.previous_close:
-            return None
-        change = finite(100 * (self.price / self.previous_close - 1))
-        if change is not None:
-            return DashboardLiveIndex(level=self.price, change_pct=change, as_of=self.as_of, source=self.source)
-        return None
+        change = finite(100 * (self.price / self.previous_close - 1)) if self.previous_close else None
+        return DashboardLiveIndex(level=self.price, change_pct=change, as_of=self.as_of, source=self.source)
 
 
 def positive(value):
@@ -84,8 +80,8 @@ def broker_indices(raw, window, now):
 def upstox_indices(rows, window, now):
     result = {}
     for row in rows:
-        mark = source_mark(row["price"], row["close"], iso_stamp(row["as_of"]), "upstox", window, now)
-        if mark and mark.previous_close and row["instrument"] in KITE_INDICES:
+        mark = source_mark(row["price"], None, iso_stamp(row["as_of"]), "upstox", window, now)
+        if mark and row["instrument"] in KITE_INDICES:
             result[row["instrument"]] = mark
     return result
 

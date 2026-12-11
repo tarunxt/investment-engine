@@ -45,6 +45,7 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
     })),
   ];
   const missingBenchmarks = config.benchmarks.some(index => session?.benchmarks[index] == null);
+  const waitingForClose = rows.some(row => row.quote && row.quote.change_pct == null);
   const extent = Math.ceil(Math.max(1, ...rows.map(row => Math.abs(row.value ?? 0))) * 2) / 2;
   const chartId = `performance-${market}`;
   return (
@@ -98,7 +99,10 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
                     {row.label}
                   </span>
                   <span className="text-right font-semibold tabular-nums">
-                    {row.quote && <span className="mr-2 text-xs font-normal text-slate-600">{indexLevel.format(row.quote.level)}</span>}
+                    {row.quote && <>
+                      <span className="text-xs font-normal text-slate-600">{indexLevel.format(row.quote.level)}</span>
+                      <span className="mx-1.5 text-slate-400">·</span>
+                    </>}
                     {row.private && !visible ? "Hidden" : row.value == null ? "—" : (
                       row.private && session?.portfolio_day_pnl != null
                         ? `${formatDayPnl(market, session.portfolio_day_pnl)} (${percentChange(row.value)})`
@@ -181,7 +185,7 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
             {visible && marketOpen && liveSession?.portfolio_status === "import_holdings" && <p>Import your latest INDmoney holdings to refresh your portfolio estimate.</p>}
             {visible && marketOpen && liveSession?.portfolio_status === "waiting" && <p>Waiting for updated portfolio prices.</p>}
             {state?.failed ? <p>Saved comparison could not be refreshed.</p>
-              : missingBenchmarks && (marketOpen ? <p>Waiting for current benchmark quotes.</p>
+              : missingBenchmarks && (marketOpen ? <p>{waitingForClose ? "Waiting for the previous closing price." : "Waiting for current benchmark quotes."}</p>
                 : data.benchmark_status === "pending" ? <p>Refreshing benchmarks…</p>
                 : data.benchmark_status === "unavailable" ? <p>Benchmark prices are temporarily unavailable.</p>
                 : <p>Some benchmark prices are unavailable for this snapshot.</p>)}

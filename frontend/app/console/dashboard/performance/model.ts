@@ -17,7 +17,7 @@ export type MoversData = {
   partial_holdings: boolean;
 };
 
-type LiveIndex = { level: number; change_pct: number; as_of: string; source: LiveSource };
+type LiveIndex = { level: number; change_pct: number | null; as_of: string; source: LiveSource };
 type LivePortfolio = {
   as_of: string;
   sources: LiveSource[];
@@ -87,7 +87,7 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
     const mark = live.indices[key];
     if (mark && (live.market_open || session.basis === "intraday" || values[key] == null)) {
       liveIndices[key] = mark;
-      values[key] = mark.change_pct;
+      values[key] = mark.change_pct ?? undefined;
     }
   }
   const savedAt = session.portfolio_captured_at ?? session.us_estimate?.first_price_at;

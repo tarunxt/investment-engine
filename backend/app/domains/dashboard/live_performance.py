@@ -29,7 +29,7 @@ from .live_quotes import (
     public_quote, source_mark, upstox_indices,
 )
 from .market_sessions import session_open
-from .pnl_benchmarks import current_holidays
+from .pnl_benchmarks import closing_prices, current_holidays, history_closes
 from .portfolio_performance import holding_movers
 from .schemas import DashboardLiveData, DashboardLivePerformance, DashboardLivePortfolio, Market
 from .us_portfolio_estimate import us_positions
@@ -52,7 +52,8 @@ def latest_window(market, now, holidays=()):
 
 
 def live_key(owner, market, day):
-    return f"dashboard:live:v1:{owner}:{market}:{day}"
+    version = "v2" if market == "india" else "v1"
+    return f"dashboard:live:{version}:{owner}:{market}:{day}"
 
 
 def cached_data(raw):
@@ -150,6 +151,26 @@ async def public_indices(cache, client, market, window, present):
             if mark and (spec.key not in present or mark.as_of > present[spec.key].as_of)}
 
 
+async def add_india_index_closes(cache, client, marks, window, now):
+    # The full Upstox index quote can report the current level in OHLC close.
+    missing = [spec for spec in INDICES["india"] if spec.key in marks and marks[spec.key].previous_close is None]
+    if not missing:
+        return
+    holidays = await current_holidays(cache, "india", now)
+
+    async def add_close(spec):
+        venue = "BSE" if spec.key == "sensex" else "NSE"
+        closes = {
+            day: end for day, end in history_closes("india", now, holidays, venue=venue).items()
+            if day < window.day
+        }
+        if closes:
+            prices = await closing_prices(cache, client, "india", spec, closes)
+            marks[spec.key].previous_close = positive(prices.get(max(closes)))
+
+    await asyncio.gather(*(add_close(spec) for spec in missing))
+
+
 async def collect_india(cache, client, owner, username, window):
     token = None
     try:
@@ -185,7 +206,9 @@ async def collect_india(cache, client, owner, username, window):
                             marks[key] = mark
             except TimeoutError:
                 log.info("Dashboard Upstox index read timed out")
-        return marks | await public_indices(cache, client, "india", window, marks)
+        marks.update(await public_indices(cache, client, "india", window, marks))
+        await add_india_index_closes(cache, client, marks, window, datetime.now(UTC))
+        return marks
 
     (portfolio, status), marks = await asyncio.gather(holdings(), indices())
     return make_data(marks, portfolio, status)
@@ -290,7 +313,7 @@ async def collect_us(cache, client, owner, window):
 
 def make_data(marks, portfolio, status):
     return DashboardLiveData(
-        indices={key: value for key, mark in marks.items() if (value := mark.benchmark()) is not None},
+        indices={key: mark.benchmark() for key, mark in marks.items()},
         portfolio=portfolio, portfolio_status=status,
     )
 

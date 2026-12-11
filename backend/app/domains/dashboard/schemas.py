@@ -189,7 +189,7 @@ DashboardLiveSource = Literal["kite", "upstox", "alpaca_iex", "yahoo_finance"]
 
 class DashboardLiveIndex(BaseModel):
     level: FiniteFloat
-    change_pct: FiniteFloat
+    change_pct: FiniteFloat | None = None
     as_of: AwareDatetime
     source: DashboardLiveSource
 

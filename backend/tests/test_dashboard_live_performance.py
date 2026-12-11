@@ -10,7 +10,8 @@ from app.core.recovery import recovery_http_allowed
 from app.domains.dashboard import live_performance, tasks
 from app.domains.dashboard.benchmarks import INDICES
 from app.domains.dashboard.live_performance import india_portfolio, keep_newest, latest_window, live_key, us_portfolio
-from app.domains.dashboard.live_quotes import broker_indices, source_mark, yahoo_mark
+from app.domains.dashboard.live_quotes import broker_indices, source_mark, upstox_indices, yahoo_mark
+from app.domains.dashboard.pnl_benchmarks import PRICE_MAP, index_key
 from app.domains.dashboard.schemas import DashboardLiveData, DashboardLiveIndex, DashboardLivePortfolio
 from app.domains.zerodha.upstox_quotes import INDEX_KEYS, normalize_indices
 
@@ -34,6 +35,32 @@ def test_first_india_quotes_and_sensex_identity():
                last_price=83000, ohlc={"close": 82900})
     assert normalize_indices({"BSE_INDEX:SENSEX": row}, INDEX_KEYS)[0]["instrument"] == "sensex"
     assert normalize_indices({"first": row, "duplicate": row}, INDEX_KEYS) == []
+
+
+@pytest.mark.asyncio
+async def test_upstox_index_moves_use_the_previous_session_close():
+    window = latest_window("india", INDIA_NOW)
+    levels = {"nifty": 25_649.70, "sensex": 83_625.26}
+    previous_closes = {"nifty": 25_719.45, "sensex": 83_839.77}
+    raw = {
+        key: dict(instrument_token=instrument, last_price=levels[key],
+                  timestamp="2026-12-11T09:18:59+05:30", ohlc={"close": levels[key]})
+        for key, instrument in INDEX_KEYS.items()
+    }
+    marks = upstox_indices(normalize_indices(raw, INDEX_KEYS), window, INDIA_NOW)
+    assert {key: mark.benchmark().level for key, mark in marks.items()} == levels
+    assert all(mark.benchmark().change_pct is None for mark in marks.values())
+
+    async with FakeRedis(decode_responses=True) as cache:
+        for key, close in previous_closes.items():
+            await cache.set(index_key("india", key), PRICE_MAP.dump_json({
+                window.previous: close, window.day: levels[key],
+            }))
+        await live_performance.add_india_index_closes(cache, None, marks, window, INDIA_NOW)
+
+    for key, mark in marks.items():
+        assert mark.previous_close == previous_closes[key]
+        assert mark.benchmark().change_pct == pytest.approx(100 * (levels[key] / previous_closes[key] - 1))
 
 
 def test_us_index_uses_regular_market_time_before_first_complete_bar():
