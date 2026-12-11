@@ -140,6 +140,7 @@ class ListingIndex:
         if not hints and not clean.get("name"):
             return None, None, "No stock identifier was mapped or supplied."
         candidates = []
+        listing_hints = []
         for field, value in hints:
             venue = field.upper() if field in ("nse", "bse") else exchange
             prefix, sep, ticker = value.upper().partition(":")
@@ -161,6 +162,8 @@ class ListingIndex:
             if not matches:
                 return None, None, "A supplied stock identifier could not be verified in this market."
             candidates.append(matches)
+            if field != "isin":
+                listing_hints.append(matches)
         name = clean.get("name", "")
         named = self.names.get(label(name)) or self.names.get(company_key(name, self.market)) or set()
         if exchange:
@@ -174,7 +177,9 @@ class ListingIndex:
             return None, None, "Stock identifiers disagree or match multiple securities. Check the ticker, exchange or company name."
         identity = identities.pop()
         listings = self.ids[identity]
-        matching = set.union(*candidates) & listings
+        # Name and ISIN verify the issuer. They can match both venues and must
+        # not erase the venue stated by a ticker or exchange code in the CSV.
+        matching = set.union(*(listing_hints or candidates)) & listings
         reported = next(iter(matching)) if len(matching) == 1 else None
         # Equal ISIN verifies the venue relationship. Only one NSE listing can be preferred.
         nse = sorted(key for key in listings if key[0] == "NSE")

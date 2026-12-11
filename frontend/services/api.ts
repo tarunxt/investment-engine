@@ -6,8 +6,8 @@ import type { LogoutResponse } from "@/lib/logoutOutcome";
 import type { StockSourceObservationPage } from "@/types/api";
 
 import type { BasketScoreHistory, WorkflowFinalObservation, WorkflowScoreChartData } from "@/lib/basketDisplayCalculations";
-import { resolveApiReadTransportCandidates, URLs } from "@/lib/urls";
-import { deriveApiErrorMessage } from "@/lib/apiErrors";
+import { BROWSER_API_PROXY_BASE, resolveApiReadTransportCandidates, URLs } from "@/lib/urls";
+import { deriveApiErrorMessage, SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
 import {
   ApiReadCircuitBreaker,
   getApiReadAttemptBudget,
@@ -521,6 +521,7 @@ class apiServiceClass implements IApiService {
   ): Promise<T> {
     const method = options.method || "GET";
     const timeoutMs = options.timeoutMs ?? DEFAULT_API_REQUEST_TIMEOUT_MS;
+    const sessionGeneration = this.readDeduplicator.generation;
     const startedAt =
       typeof performance !== "undefined" ? performance.now() : Date.now();
     let abortContext: RequestAbortContext | null = null;
@@ -563,11 +564,23 @@ class apiServiceClass implements IApiService {
         hasBody: Boolean(options.body),
       });
 
-      const response = await fetch(url, {
+      const signal = abortContext.signal;
+      const send = () => fetch(url, {
         ...requestInit,
         headers,
-        signal: abortContext.signal,
+        signal,
       });
+      let response = await send();
+      if (method === "GET" && url.startsWith(BROWSER_API_PROXY_BASE + "/") &&
+          response.status === 409 && response.headers.get("X-CredX-Error") === SESSION_REFRESH_CONFLICT) {
+        // Let an in-flight rotation deliver its HttpOnly cookie before a read
+        // checks again. Use the original deadline and never replay a mutation.
+        await waitForBoundedFallback(750);
+        if (signal.aborted) throw new DOMException("Request aborted", "AbortError");
+        if (!this.logoutInProgress && this.readDeduplicator.generation === sessionGeneration) {
+          response = await send();
+        }
+      }
 
       if (this.logoutInProgress && !options.logoutRequest) {
         throw new APIError(401, "Sign-out is in progress.");

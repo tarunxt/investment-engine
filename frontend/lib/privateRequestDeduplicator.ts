@@ -9,6 +9,10 @@ export class PrivateRequestDeduplicator {
   private readonly inFlight = new Map<string, Promise<unknown>>();
   private sessionGeneration = "anonymous";
 
+  get generation() {
+    return this.sessionGeneration;
+  }
+
   setSessionGeneration(generation: string) {
     const normalized = generation.trim() || "anonymous";
     if (normalized === this.sessionGeneration) return;
