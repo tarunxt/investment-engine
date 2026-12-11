@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from . import storage
 from .storage import Stage
-from .final import technical_stage4_score
+from .final import SCORECARD_MEAN, technical_stage4_score
 
 
 def summary(card, rows):
@@ -259,7 +259,9 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
     latest = (await db.execute(scoped(Stage.id,Stage.run_id, result["phase_seconds"].label("phase_seconds"),readiness["leading_factor"].as_string().label("leading_factor"),readiness["affected"].as_integer().label("affected"), *(readiness[k].as_integer().label(k) for k in ("ready","provisional","awaiting"))).where(storage.of_kind("attempt",revision),
               data["card"].as_string()=="rebalance", result["status"].as_string().in_(["completed","partial","unassessed"]))
               .order_by(Stage.id.desc()).limit(1))).first()
-    final = (await db.execute(scoped(Stage.id,result["attempts"]["rebalance"].as_integer(),result["policy"]["weights"],result["attempts"]).where(storage.of_kind("final",revision))
+    final = (await db.execute(scoped(Stage.id, result["attempts"]["rebalance"].as_integer(),
+              result["policy"]["weights"], result["attempts"], result["policy"]["aggregation"].as_string())
+              .where(storage.of_kind("final",revision))
               .order_by(Stage.id.desc()).limit(1))).first()
     async def read_rows(record,fields, kind):
         def specific(*columns):
@@ -305,12 +307,13 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
                 row.get("status") == "Complete" and row.get("action") in {"Buy New", "Add more", "Trim", "Sell All"}
                 for row in rows
             )
-        if final[2] is not None:
+        mean_policy = final[4] == SCORECARD_MEAN
+        if final[2] is not None or mean_policy:
             summary["contributors"] = {}
         for card, attempt_id in (final[3] or {}).items():
             weight = (final[2] or {}).get(card, 0)
             count = sum((r.get("contributions") or r.get("scores") or {}).get(card) is not None and r.get("final") is not None for r in rows)
-            if weight > 0 and count:
+            if (mean_policy or weight > 0) and count:
                 summary["contributors"][card] = {"output_id": attempt_id, "listings": count}
         if any(r.get("final") is not None for r in rows):
             summary["scored"]=sum(r.get("final") is not None for r in rows)
