@@ -6660,9 +6660,12 @@ ${zerodhaExecutionMode === "direct_market"
           .filter(([,out]) => out.final_id === f.id).map(([card,out]) => [card,out.used_output_id]));
         const scorecardBoard = portfolio === "zerodha" ? indiaBoard : usBoard;
         const waiting = f.pending_cards?.map(card => scorecardBoard ? cardLabel(scorecardBoard, card) : card).join(", ");
-        Object.assign(nextByPortfolio[portfolio].actionables,{workflowSequence:sequence,finalSummary:f,finalSources,rebalanceInputs:f.rebalance_inputs,recommendedStocks:f.eligible,
-          ...(waiting ? {runStatus:"Results updating",partialNotice:`Results available. Waiting for ${waiting}.`,
-            frozenFinal:{schema:"independent-scorecards-v1",final_id:f.id,workflow_sequence:sequence}} : {})});
+        Object.assign(nextByPortfolio[portfolio].actionables, {
+          workflowSequence: sequence, finalSummary: f, finalSources, rebalanceInputs: f.rebalance_inputs,
+          recommendedStocks: f.eligible,
+          frozenFinal: {schema: "independent-scorecards-v1", final_id: f.id, workflow_sequence: sequence},
+          ...(waiting ? {runStatus: "Results updating", partialNotice: `Results available. Waiting for ${waiting}.`} : {}),
+        });
       }
       for(const card of ["pairwise","rebalance","threats"] as const){
         const output=saved?.cards[card];

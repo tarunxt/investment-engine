@@ -243,6 +243,18 @@ test('an evidence-only Threats attempt explains its own threshold and a saved fi
   assert.equal(final.find(r=>r.label==='Fully assessed').value,'0/34');
 });
 
+test('an independent saved final shows its own coverage without a Rebalance input row', () => {
+  const info = {
+    state: 'partial',
+    frozenFinal: {schema: 'independent-scorecards-v1', final_id: 2010, workflow_sequence: 316},
+    finalSummary: {id: 2010, assessed: 286, complete: 284, scored: 284, rebalance_output: null},
+  };
+  const rows = Object.fromEntries(ui.getActionablesStageTileRows(info).map(row => [row.label, row.value]));
+  assert.equal(rows['Rebalance inputs'], undefined);
+  assert.equal(rows['Fully assessed'], '284/286');
+  assert.equal(rows['Assessment'], 'Incomplete scorecard coverage');
+});
+
 test("Threats tile tracks pending table rows separately from paid assignments and verified cells", () => {
   const info = {state:"idle", published:{output_id:600,run_id:null,covered:0,expected:19,preview:true},
     threatCounts:{expected:19,rendered:19,assigned:7,returned:3,verified_cells:4,scored:0,complete:0,status:"processing"}};

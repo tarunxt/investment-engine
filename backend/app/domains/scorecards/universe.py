@@ -65,7 +65,33 @@ async def publication_snapshot(db, owner, workflow, body, *, latest):
     return snap
 
 
-async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
+def us_holding_key(holding):
+    venue, separator, symbol = str(holding.get("symbol") or "").strip().upper().partition(":")
+    return (venue, symbol) if separator else ("US", venue)
+
+
+async def add_us_holding_directory(owner, holdings, registry, now):
+    """Admit holdings outside the selected scans using the existing listing directory."""
+    from .csv_import_identity import directory_for
+
+    registered = {row["symbol"] for row in registry}
+    missing = {us_holding_key(holding)[1] for holding in holdings} - registered
+    missing = {symbol for symbol in missing if re.fullmatch(r"[A-Z0-9.-]{1,24}", symbol)}
+    if not missing:
+        return {}
+    directory, _ = await directory_for("us", owner, now)
+    sources = {}
+    for row in directory:
+        if row["symbol"] in missing and row["directory"] == "Nasdaq and SEC equity directories":
+            identity = row["identity"]
+            registry.append(identity)
+            sources[identity["instrument"]] = row["directory"]
+    # Keep every exact listing here so the resolver can reject a ticker-only
+    # holding when the directory has more than one possible venue.
+    return sources
+
+
+async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
     latest = uses_latest_snapshot(body, workflow.portfolio)
@@ -110,6 +136,9 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
                 registered.add(instrument)
             verified_candidates.append((reference, candidate))
 
+    holding_sources = (await add_us_holding_directory(owner, snap.holdings, registry, datetime.now(timezone.utc))
+                       if verify_us_holdings and not india else {})
+
     def listing(venue, ticker, name, origin, *, job_id=None, screener_run=None):
         venue, ticker = str(venue or "").strip().upper(), str(ticker or "").strip().upper()
         identity = f"{venue}:{ticker}"
@@ -127,11 +156,15 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=()):
             "name": name or ticker, "origin": "contender", "units": 0, "settled": 0, "average_cost": None,
             "price": None, "value": 0, "weight": 0, "sector": None, "sources": []})
     for holding in snap.holdings:
-        symbol = holding.get("tradingsymbol") if india else holding.get("symbol", "")
-        venue = holding.get("exchange") if india else (symbol.split(":")[0] if ":" in symbol else "US")
-        row = listing(venue, symbol.split(":")[-1] if symbol else "", holding.get("company_name") or holding.get("name"), "holding")
+        if india:
+            venue, symbol = holding.get("exchange"), (holding.get("tradingsymbol") or "").split(":")[-1]
+        else:
+            venue, symbol = us_holding_key(holding)
+        row = listing(venue, symbol, holding.get("company_name") or holding.get("name"), "holding")
         if not row:
             continue
+        if source := holding_sources.get(row["listing"]):
+            row["listing_identity_source"] = source
         isin = holding.get("isin") if india else None
         if isinstance(isin,str) and re.fullmatch(r"IN[A-Z0-9]{10}",isin):
             row["isin"] = isin

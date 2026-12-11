@@ -15,6 +15,7 @@ from app.domains.dashboard.distribution_us import common_equity
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import board, router, screener_parameters_routes, screener_queries
+from app.domains.scorecards import csv_import_identity, universe
 from app.domains.scorecards import screener_runs, storage, us_market, us_rule_screeners, workflow_screeners
 from app.domains.scorecards import us_technical
 from app.domains.scorecards.csv_scorecard_themes import US_OG_CARDS
@@ -264,6 +265,52 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
         row = await screener_runs.latest_run(db, owner.id, us_rule_screeners.RESOURCE)
         assert row.resource_id is None
         assert (await us_rule_screeners.saved_capture("trend-pullback", row.id, db, owner))["unassessed_listings"] == 1
+
+
+@pytest.mark.anyio
+async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monkeypatch):
+    owner = 7
+    now = datetime.now(timezone.utc)
+
+    def listing(venue, symbol, cik):
+        return {"instrument": f"{venue}:{symbol}", "symbol": symbol, "listing_mic": csv_import_identity.MIC[venue],
+                "security_id": f"SEC:{cik}:{symbol}", "share_class": symbol}
+
+    known = listing("NASDAQ", "KNOWN", 1)
+    directory_rows = [
+        {"symbol": identity["symbol"], "identity": identity, "directory": "Nasdaq and SEC equity directories"}
+        for identity in (listing("NYSE", "KNOWN", 2), listing("NYSE", "HELD", 3),
+                         listing("NASDAQ", "AMBIG", 4), listing("NYSE", "AMBIG", 5))
+    ]
+    directory = AsyncMock(return_value=(directory_rows, []))
+    monkeypatch.setattr(csv_import_identity, "directory_for", directory)
+    monkeypatch.setattr(universe, "read_verified_listings", lambda _: {"listings": [known]})
+    async with audit_db.engine.begin() as connection:
+        await connection.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create)
+    async with audit_db.sessions() as db:
+        workflow = AutoRebalanceWorkflow(user_id=owner, portfolio="indmoney_us", sequence=43,
+                                         label="US OG #43", status="running")
+        holdings = [{"symbol": symbol, "quantity": 0.5, "market_price": 40, "current_value": 20}
+                    for symbol in ("KNOWN", "HELD", "AMBIG", "NASDAQ:OTHER")]
+        snapshot = IndMoneyUsPortfolioSnapshot(user_id=owner, captured_at=now, snapshot_date=now.date(),
+            raw_text="Test", holdings_count=len(holdings), holdings=holdings)
+        db.add_all([workflow, snapshot])
+        await db.flush()
+        body = router.Publication(sequence=43, request_key="holding-directory", captured_at=now,
+                                  snapshot_id=snapshot.id, swing_job_ids=[])
+        manifest = await universe.publish_manifest(db, owner, workflow, body, verify_us_holdings=True)
+
+    directory.assert_awaited_once()
+    assert directory.await_args.args[:2] == ("us", owner)
+    stocks = {stock["listing"]: stock for stock in manifest["stocks"]}
+    assert set(stocks) == {"NASDAQ:KNOWN", "NYSE:HELD"}
+    assert stocks["NYSE:HELD"]["units"] == 0.5
+    assert stocks["NYSE:HELD"]["listing_identity_source"] == "Nasdaq and SEC equity directories"
+    assert "listing_identity_source" not in stocks["NASDAQ:KNOWN"]
+    assert {(row["exchange"], row["symbol"], row["origin"]) for row in manifest["unresolved"]} == {
+        ("US", "AMBIG", "holding"), ("NASDAQ", "OTHER", "holding"),
+    }
+    assert "spendable_cash" not in manifest
 
 
 @pytest.mark.anyio
