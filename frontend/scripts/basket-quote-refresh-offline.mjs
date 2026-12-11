@@ -12,11 +12,22 @@ const frontend=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),t
 let browser,server;
 try{
  const mock=path.join(temporary,'api.ts');
- await writeFile(mock,`export const apiService={zerodhaQuoteCapabilities:async()=>{window.capabilities++;return{upstox_ltp_enabled:true}},zerodhaDisplayQuotes:(keys,signal)=>{window.calls.push({keys,signal});return new Promise((resolve,reject)=>window.pending.push({resolve,reject}))}};`);
- const entry=`import React,{useState}from'react';import{createRoot}from'react-dom/client';import{useBasketDisplayQuotes}from'./components/BasketDisplayCalculations';import{editableDraftIssues}from'./lib/basketEditableDraft';
+ await writeFile(mock,`
+const capture = details => {
+  window.calls.push(details);
+  return new Promise((resolve,reject) => window.pending.push({resolve,reject}));
+};
+export const apiService = {
+  zerodhaQuoteCapabilities:async()=>{window.capabilities++;return{upstox_ltp_enabled:true}},
+  zerodhaDisplayQuotes:(keys,signal,upstoxOnly)=>capture({keys,signal,upstoxOnly}),
+  indmoneyDisplayQuotes:(keys,signal)=>capture({keys,signal,feed:'iex'}),
+};`);
+ const entry=`import React,{useState,useCallback}from'react';import{createRoot}from'react-dom/client';import{useBasketDisplayQuotes}from'./components/BasketDisplayCalculations';import{editableDraftIssues}from'./lib/basketEditableDraft';
  window.calls=[];window.pending=[];window.capabilities=0;
  window.reply=(i,kind='ok')=>{if(kind==='error'){window.pending[i].reject(new Error('HTTP 429'));return}window.pending[i].resolve({quotes:[],missing:[],upstox_quotes:kind==='missing'?[]:window.calls[i].keys.map(instrument=>({instrument,price:100+i,source:'Upstox mock',as_of:new Date(Date.now()-(kind==='old'?180000:0)).toISOString()}))})};
- function Basket({open,scope,keys}){const q=useBasketDisplayQuotes(open,'india',keys,scope);const[units,setUnits]=useState(9),[selected,setSelected]=useState(true);window.result=q;window.edit=()=>{setUnits(17);setSelected(false)};const quote=q.upstoxQuotes[0];window.issues=editableDraftIssues({units,price:quote?.price??null,currentUnits:100,exchange:'NSE',draftContext:{action:'Add More',suggestedUnits:9,source:quote?.source,asOf:quote?.as_of}});return <output>{JSON.stringify({units,selected})}</output>}
+ function Basket({open,scope,keys,market='india',upstoxOnly=false,sessionOpen=true}){
+  const marketOpen=useCallback(()=>sessionOpen,[sessionOpen]);
+  const q=useBasketDisplayQuotes(open,market,keys,scope,{upstoxOnly,marketOpen});const[units,setUnits]=useState(9),[selected,setSelected]=useState(true);window.result=q;window.edit=()=>{setUnits(17);setSelected(false)};const quote=q.upstoxQuotes[0];window.issues=editableDraftIssues({units,price:quote?.price??null,currentUnits:100,exchange:'NSE',draftContext:{action:'Add More',suggestedUnits:9,source:quote?.source,asOf:quote?.as_of}});return <output>{JSON.stringify({units,selected})}</output>}
  function App(){const[props,setProps]=useState({open:true,scope:'A',keys:['NSE:AAA']}),[mounted,setMounted]=useState(true);window.configure=p=>setProps(v=>({...v,...p}));window.unmount=()=>setMounted(false);return mounted?<Basket {...props}/>:null}createRoot(document.getElementById('root')).render(<App/>);`;
  const bundle=await build({stdin:{contents:entry,loader:'tsx',resolveDir:frontend},bundle:true,write:false,outfile:path.join(temporary,'bundle.js'),format:'iife',alias:{'@/services/api':mock,'@':frontend},loader:{'.css':'empty'},define:{'process.env.NODE_ENV':'"production"'}});
  server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="root"></div><script>${bundle.outputFiles[0].text}</script>`)});await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -47,5 +58,30 @@ try{
  await change({scope:'backoff',keys:['NSE:CCC']});assert.equal(await count(),5);
  for(const [index,delay] of [[4,60000],[5,120000],[6,240000],[7,300000],[8,300000]]){await reply(index,'error');await advance(delay-1000);assert.equal(await count(),index+1);await advance(1000);assert.equal(await count(),index+2)}
  await reply(9);await advance(30000);assert.equal(await count(),11,'success restores 30 second interval');await change({open:false});
+ await change({open:true,scope:'closed',upstoxOnly:true,sessionOpen:false});
+ assert.equal(await count(),12);
+ assert.equal(await page.evaluate(()=>window.calls[11].upstoxOnly),true);
+ await reply(11);
+ const firstCheck=await page.evaluate(()=>window.result.checkedAt);
+ await advance(299000);assert.equal(await count(),12);
+ await advance(1000);assert.equal(await count(),13);
+ assert.equal(await page.evaluate(()=>window.calls[12].upstoxOnly),true);
+ await reply(12);assert.ok(Date.parse(await page.evaluate(()=>window.result.checkedAt))>Date.parse(firstCheck));
+ await change({market:'us',keys:['NASDAQ:AAA'],scope:'us',sessionOpen:true,upstoxOnly:false});
+ assert.equal(await page.evaluate(()=>window.calls[13].feed),'iex');
+ const replyIex=async i=>{
+   await page.evaluate(index=>{
+     const now=new Date().toISOString();
+     window.pending[index].resolve({provider:'Alpaca',feed:'iex',checked_at:now,missing:[],quotes:[{
+       instrument:'NASDAQ:AAA',provider:'Alpaca',feed:'iex',currency:'USD',security_id:'fixture',listing_mic:'XNAS',
+       share_class:'common',price:100+index,as_of:now,received_at:now,source:'US vendor Alpaca fixture',
+     }]});
+   },i);
+   await settle();
+ };
+ await replyIex(13);assert.equal(await page.evaluate(()=>window.result.vendorQuotes[0].price),113);
+ await advance(30000);assert.equal(await page.evaluate(()=>window.calls[14].feed),'iex');
+ await replyIex(14);assert.equal(await page.evaluate(()=>window.result.vendorQuotes[0].price),114);
+ await change({open:false});
  console.log('PASS: periodic refresh, no overlap, preserved edits/selection, capability stability, visibility pause/resume, 429 backoff/recovery, old/missing/fresh quote gating, scope race, close/reopen, retry, unmount. No broker or execution calls.');
 }finally{await browser?.close();if(server)await new Promise(r=>server.close(r));await rm(temporary,{recursive:true,force:true})}

@@ -1395,9 +1395,10 @@ class apiServiceClass implements IApiService {
     });
   }
 
-  zerodhaDisplayQuotes(instruments: string[], signal?: AbortSignal): Promise<ZerodhaDisplayQuoteResponse> {
+  zerodhaDisplayQuotes(instruments: string[], signal?: AbortSignal, upstoxOnly = false): Promise<ZerodhaDisplayQuoteResponse> {
     const query = new URLSearchParams();
     instruments.forEach(instrument => query.append("instruments", instrument));
+    if (upstoxOnly) query.set("upstox_only", "true");
     return this.get<ZerodhaDisplayQuoteResponse>(`${URLs.zerodha.portfolio()}/quotes?${query}`, {
       cache: "no-store", skipUnauthorizedRefresh: true, signal, timeoutMs: 24_000,
     });

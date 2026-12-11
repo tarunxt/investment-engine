@@ -62,8 +62,7 @@ export function portfolioParameterAssets(snapshot: ZerodhaPortfolioSnapshotDetai
   return { portfolioValue, availableMargin, totalAssets: total !== null && Number.isFinite(total) ? total : null };
 }
 
-// A local display preference only; no selection or allocation consumers.
-export const DEFAULT_MAXIMUM_STOCKS = 20;
+export const DEFAULT_MAXIMUM_STOCKS = 25;
 export function parseMaximumStocks(value: string): number | null {
   if (!/^\d+$/.test(value)) return null;
   const number = Number(value);

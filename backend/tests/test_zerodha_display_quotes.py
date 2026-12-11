@@ -54,6 +54,34 @@ def test_existing_recovery_read_boundary_remains_intact(monkeypatch):
     assert not recovery_http_allowed('POST', '/zerodha/portfolio/quotes')
 
 
+def test_upstox_only_preview_uses_guarded_quotes_without_a_kite_session(monkeypatch):
+    from app.domains.zerodha import upstox_quote_guard
+
+    def unexpected_kite_access(*args):
+        pytest.fail("An Upstox-only refresh accessed Kite")
+
+    calls = []
+    quote = {"instrument": "NSE:CDSL", "price": 100, "source": "Upstox fixture"}
+
+    async def guarded(owner, instruments, fetch):
+        calls.append((owner, instruments))
+        return [quote]
+
+    monkeypatch.setenv("UPSTOX_LTP_OWNER_USER_ID", "73")
+    monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "fixture")
+    monkeypatch.delenv("UPSTOX_LTP_ALLOWED_USERNAMES", raising=False)
+    monkeypatch.setattr(upstox_quote_guard, "guarded_quotes", guarded)
+    monkeypatch.setattr(router, "ZerodhaCredentialRepository", unexpected_kite_access)
+    monkeypatch.setattr(router, "service_for_user", unexpected_kite_access)
+
+    keys = ["NSE:CDSL", "BSE:CDSL", "NSE:CDSL"]
+    allowed = asyncio.run(router.portfolio_display_quotes(keys, object(), SimpleNamespace(id=73), upstox_only=True))
+    assert allowed == {"quotes": [], "missing": ["BSE:CDSL"], "upstox_quotes": [quote]}
+    denied = asyncio.run(router.portfolio_display_quotes(keys, object(), SimpleNamespace(id=74), upstox_only=True))
+    assert denied == {"quotes": [], "missing": ["BSE:CDSL", "NSE:CDSL"], "upstox_quotes": []}
+    assert calls == [("73", ["BSE:CDSL", "NSE:CDSL"])]
+
+
 def test_quote_permission_failure_never_becomes_requested_limit_price(monkeypatch):
     class Repo:
         def __init__(self, db): pass

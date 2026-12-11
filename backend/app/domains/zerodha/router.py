@@ -448,19 +448,31 @@ async def portfolio_quote_capabilities(current_user: User = Depends(get_current_
 
 
 @router.get("/portfolio/quotes")
-async def portfolio_display_quotes(instruments: list[str] = Query(min_length=1, max_length=500), db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user)):
+async def portfolio_display_quotes(
+    instruments: list[str] = Query(min_length=1, max_length=500),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+    upstox_only: bool = False,
+):
     """Authenticated read-only quote batch; never prepare, modify or submit orders."""
-    svc = service_for_user(current_user.id, _svc)
     from .display_quotes import validate_instruments, read_display_quotes, quote_failure_detail
     try:
         keys = validate_instruments(instruments)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    username = getattr(current_user, "username", None)
+    if upstox_only:
+        from .upstox_quotes import read_upstox_quotes
+
+        quotes = await read_upstox_quotes(current_user.id, keys, username=username)
+        found = {row["instrument"] for row in quotes}
+        return {"quotes": [], "missing": [key for key in keys if key not in found], "upstox_quotes": quotes}
+
+    svc = service_for_user(current_user.id, _svc)
     token = await ZerodhaCredentialRepository(db).get_plaintext_token(current_user.id)
     if not token:
         raise HTTPException(401, "Not connected to Zerodha. Please login first.")
     try:
-        username = getattr(current_user, "username", None)
         if username is None:
             return await read_display_quotes(svc, token, keys, user_id=current_user.id)
         return await read_display_quotes(svc, token, keys, user_id=current_user.id, username=username)
