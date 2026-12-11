@@ -9014,22 +9014,6 @@ ${zerodhaExecutionMode === "direct_market"
     return ensureZerodhaConnectedForSync(popup);
   }, [buildZerodhaPopupFeatures, ensureZerodhaConnectedForSync]);
 
-  const lastRunByPortfolio = useMemo(() => {
-    const result: Record<WorkflowPortfolio, string | null> = {
-      zerodha: null,
-      indmoneyUs: null,
-    };
-    (Object.keys(states) as WorkflowPortfolio[]).forEach((portfolio) => {
-      const latest = STAGE_ORDER.map(
-        (stage) => states[portfolio][stage].completedAt,
-      )
-        .filter(Boolean)
-        .sort((a, b) => parseTimestampMs(b) - parseTimestampMs(a))[0];
-      result[portfolio] = latest ?? null;
-    });
-    return result;
-  }, [states]);
-
   const sections = useMemo(
     () => [
       {
@@ -9064,6 +9048,9 @@ ${zerodhaExecutionMode === "direct_market"
       (runningPortfolio === section.portfolio ? activeAutoRebalanceMetadata[section.portfolio]?.auto_rebalance_sequence : null) ??
       (isUs ? latestWorkflow?.sequence : undefined) ??
       (savedWorkflowSequences.length ? Math.max(...savedWorkflowSequences) : null);
+    const workflowStartedAt = latestWorkflow?.sequence === displayedWorkflowSequence
+      ? latestWorkflow.created_at
+      : null;
     const recoverable = section.portfolio === "zerodha" && latestIndiaWorkflow?.sequence === displayedWorkflowSequence &&
       ["interrupted", "failed"].includes(latestIndiaWorkflow.status) &&
       latestIndiaWorkflow.stages.some(row => row.stage === "sync" && row.status === "completed") &&
@@ -9197,8 +9184,8 @@ ${zerodhaExecutionMode === "direct_market"
               </Link>
             </div>
             <p className="mt-2 text-base leading-6 text-slate-500">
-              Last/Current run{displayedWorkflowSequence !== null ? ` #${displayedWorkflowSequence}` : ""}:{" "}
-              {formatCompactStageTime(lastRunByPortfolio[section.portfolio])}
+              Last/Current run{displayedWorkflowSequence !== null ? ` #${displayedWorkflowSequence}` : ""}: Start time (IST){" "}
+              {formatCompactStageTime(workflowStartedAt)}
             </p>
             {(showPauseKillControls || savedActive || isUs) &&
               <div role="status" aria-label="Workflow activity" className="mt-2 space-y-1 text-sm text-slate-700">

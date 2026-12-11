@@ -199,7 +199,7 @@ test("clustering progress uses a bounded dedicated circuit across scan IDs", () 
 test("only saved Pairwise validation reads get the longer proxy budget", () => {
   const source = read("../app/backend-api/[...path]/route.ts");
   const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
-  const names = ["indmoneyPricingTimeoutMs", "isPairwiseValidationRead", "isScorecardEvidenceRecovery", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
+  const names = ["isPairwiseValidationRead", "isScorecardEvidenceRecovery", "indmoneyPricingTimeoutMs", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
   const functions = names.map(name => {
     const declaration = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration);
@@ -207,11 +207,21 @@ test("only saved Pairwise validation reads get the longer proxy budget", () => {
   }).join("\n");
   const proxyBudget = Number(source.match(/PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
   const recoveryBudget = Number(source.match(/REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
+  const listingBudget = Number(source.match(/INDMONEY_LISTINGS_PROXY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
+  const quotesBudget = Number(source.match(/INDMONEY_QUOTES_PROXY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
   const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const budgets = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
     const PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ${proxyBudget};
     const REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = ${recoveryBudget};
+    const INDMONEY_LISTINGS_PROXY_TIMEOUT_MS = ${listingBudget};
+    const INDMONEY_QUOTES_PROXY_TIMEOUT_MS = ${quotesBudget};
     ${js}; return [getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs];`)();
+
+  const [attempt, total] = budgets;
+  for (const [path, limit] of [["indmoney-us/prices/listings", 22_000], ["indmoney-us/prices/display", 37_000]]) {
+    assert.equal(attempt("GET", path), limit);
+    assert.equal(total("GET", path), limit + 2_000);
+  }
 
   for (const budget of budgets) {
     for (const market of ["india", "indmoney_us"]) {
