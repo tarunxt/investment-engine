@@ -61,11 +61,15 @@ test('readonly assets use selected holdings and the same margin, never positions
   assert.equal(math.portfolioParameterAssets({ ...india, holdings_count: 0, holdings: [], holdings_market_value: 0 }, 'india', 0).totalAssets, 0);
 });
 
-function harness() {
+function harness(savedPreferences = new Map()) {
   const slots = []; let cursor = 0; let effect;
   return { start() { cursor = 0; }, effect() { return effect?.(); }, hooks: {
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }]; },
     useRef(initial) { const i = cursor++; if (!(i in slots)) slots[i] = { current: initial }; return slots[i]; }, useEffect(fn) { effect = fn; },
+    useMaximumStocksPreference(market) {
+      const field = market + 'MaximumStocks';
+      return [savedPreferences.get(field) ?? math.DEFAULT_MAXIMUM_STOCKS, value => savedPreferences.set(field, value)];
+    },
   } };
 }
 function find(node, predicate) { if (!node || typeof node !== 'object') return null; if (predicate(node)) return node; return React.Children.toArray(node.props?.children).map(child => find(child, predicate)).find(Boolean) ?? null; }
@@ -100,27 +104,37 @@ test('local modal edits, readonly totals, vertical steppers, outside/inside clos
 });
 
 
-test('Maximum Stocks defaults to 20, accepts only safe positive integers and stays scoped local state', () => {
-  assert.equal(math.DEFAULT_MAXIMUM_STOCKS, 20);
+test('Maximum Stocks defaults to 25 and persists valid committed edits per market', () => {
+  assert.equal(math.DEFAULT_MAXIMUM_STOCKS, 25);
   for (const text of ['1', '25', '100']) assert.equal(math.parseMaximumStocks(text), Number(text));
   for (const text of ['', '0', '-1', '1.5', '1e2', 'Infinity', '9007199254740992']) assert.equal(math.parseMaximumStocks(text), null);
-  const h = harness();
+  const savedPreferences = new Map(), h = harness(savedPreferences);
   const component = load('../components/PortfolioParametersTile.tsx', { ...math, ...h.hooks, createPortal: node => node, document: { body: {} } }).PortfolioParametersTile;
   const render = () => { h.start(); return component({ currency: 'INR', portfolioValue: null, availableMargin: null, totalAssets: null, capturedAt: null }); };
   const open = () => find(render(), node => node.props?.['aria-haspopup'] === 'dialog').props.onClick();
   const input = () => find(render(), node => node.props?.id === 'portfolio-maximum-stocks');
   const outside = () => find(render(), node => node.props?.id === 'basket-maximum-stocks');
-  assert.equal(outside().props.value, 20);
+  assert.equal(outside().props.value, 25);
   outside().props.onChange({target:{value:'23'}});
+  assert.equal(savedPreferences.size, 0);
   outside().props.onBlur();
+  assert.equal(savedPreferences.get('indiaMaximumStocks'), 23);
   open(); assert.equal(input().props.value, 23); assert.equal(input().props.type, 'number'); assert.equal(input().props.step, '1'); assert.equal(input().props.min, '1');
   input().props.onChange({ target: { value: '27' } }); input().props.onBlur(); assert.equal(input().props.value, 27); assert.equal(outside().props.value, 27);
   for (const value of ['1.5', '-2', '']) { input().props.onChange({ target: { value } }); assert.equal(input().props['aria-invalid'], true); input().props.onBlur(); assert.equal(input().props.value, value); assert.ok(find(render(), node => node.props?.id === 'portfolio-maximum-stocks-error')); }
+  assert.equal(savedPreferences.get('indiaMaximumStocks'), 27);
   input().props.onChange({ target: { value: '30' } }); assert.equal(input().props['aria-invalid'], false); input().props.onBlur();
   find(render(), node => node.props?.['aria-label'] === 'Close Portfolio Parameters').props.onClick(); open(); assert.equal(input().props.value, 30);
   assert.equal(find(render(), node => node.props?.id === 'portfolio-parameter-normalised').props.value, '9.50');
-  const other = harness(); const isolated = load('../components/PortfolioParametersTile.tsx', { ...math, ...other.hooks, createPortal: node => node, document: { body: {} } }).PortfolioParametersTile;
-  other.start(); isolated({ currency: "USD", portfolioValue: null, availableMargin: null, totalAssets: null }).props.children[0].props.onClick(); other.start(); assert.equal(find(isolated({ currency: "USD", portfolioValue: null, availableMargin: null, totalAssets: null }), node => node.props?.id === 'portfolio-maximum-stocks').props.value, 20);
+  const other = harness(savedPreferences);
+  const reopened = load('../components/PortfolioParametersTile.tsx', { ...math, ...other.hooks, createPortal: node => node, document: { body: {} } }).PortfolioParametersTile;
+  const reopenedInput = currency => {
+    other.start();
+    return find(reopened({ currency, inline: true, portfolioValue: null, availableMargin: null, totalAssets: null }),
+      node => node.props?.id === 'basket-maximum-stocks');
+  };
+  assert.equal(reopenedInput('INR').props.value, 30);
+  assert.equal(reopenedInput('USD').props.value, 25);
   const source = readFileSync(new URL('../components/PortfolioParametersTile.tsx', import.meta.url), 'utf8');
   assert.match(source, /stocksInput\("portfolio-maximum-stocks"\)/);
 });

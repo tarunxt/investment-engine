@@ -26,6 +26,7 @@ import {BasketDraftUnits} from ${modulePath('components/BasketDraftUnits.tsx')};
 import {BasketMarketClosedNotice} from ${modulePath('components/BasketMarketClosedNotice.tsx')};
 import {suggestedDraftUnits,editableDraftAmount,editableDraftIssues} from ${modulePath('lib/basketEditableDraft.ts')};
 import {PortfolioParametersTile} from ${modulePath('components/PortfolioParametersTile.tsx')};
+import {DashboardPreferences} from ${modulePath('app/console/dashboard/preferences.tsx')};
 import {basketActionGroup,kiteWeightContext,kiteHoldingQuantity,verifiedFetchedDisplayQuote} from ${modulePath('lib/basketDisplayCalculations.ts')};
 import {AuthContext,useAuth} from ${modulePath('hooks/useAuth.ts')};
 import {readBasketColumnLayout,writeBasketColumnLayout,emptyBasketColumnLayout} from ${modulePath('lib/basketColumnPreferences.ts')};
@@ -49,19 +50,38 @@ function ScopedZerodhaBasketPreviewDialog({open,onClose,columnPreferences}){
  </section>{c.renderPopup()}{menu&&<BasketColumnPicker covered={Boolean(renaming)} labels={menu} order={columnPreferences.order} names={columnPreferences.names} onReorder={columnPreferences.reorder} onRequestRename={setRenaming} hidden={columnPreferences.hiddenColumns} onToggle={columnPreferences.toggle} onClose={()=>setMenu(null)}/>} {renaming&&<BasketColumnRename key={renaming} id={renaming} name={columnPreferences.names[renaming]??renaming} onSave={name=>columnPreferences.rename(renaming,name)} onClose={()=>setRenaming(null)}/>}</>;
 }
 function Fixture(){const[open,setOpen]=useState(true);return <><button onClick={()=>setOpen(true)}>Open fixture basket</button><ZerodhaBasketPreviewDialog open={open} onClose={()=>setOpen(false)} detailsData={{portfolioSnapshot:snapshot}} basketBrokerLabel='Zerodha' tradingViewMarket='india'/></>;}
-const user=Number(new URL(location.href).searchParams.get('user')??71);createRoot(document.getElementById('root')).render(<AuthContext.Provider value={{user:{id:user}}}><Fixture/></AuthContext.Provider>);`;
+const user=Number(new URL(location.href).searchParams.get('user')??71);createRoot(document.getElementById('root')).render(<AuthContext.Provider value={{user:{id:user}}}><DashboardPreferences owner={user}><Fixture/></DashboardPreferences></AuthContext.Provider>);`;
 await writeFile(path.join(temporary,'entry.tsx'),entry);
-await writeFile(path.join(temporary,'api.ts'),`export const apiService={zerodhaDisplayQuotes:keys=>fetch('/fixtures/quotes?symbols='+encodeURIComponent(keys.map(k=>k.split(':')[1]).join(','))).then(r=>r.json()),zerodhaQuoteCapabilities:()=>fetch('/fixtures/capabilities').then(r=>r.json()),getBasketScoreHistory:p=>fetch('/fixtures/history?'+new URLSearchParams({symbols:p.symbols.join(','),days:String(p.days)})).then(r=>r.json())};`);
+await writeFile(path.join(temporary,'api.ts'),`
+const preferenceUrl = '/fixtures/preferences?user='+encodeURIComponent(new URL(location.href).searchParams.get('user')??'71');
+export const apiService={
+  get:()=>fetch(preferenceUrl).then(r=>r.json()),
+  put:(_url,body)=>fetch(preferenceUrl,{method:'PUT',body:JSON.stringify(body)}).then(r=>r.json()),
+  zerodhaDisplayQuotes:keys=>fetch('/fixtures/quotes?symbols='+encodeURIComponent(keys.map(k=>k.split(':')[1]).join(','))).then(r=>r.json()),
+  zerodhaQuoteCapabilities:()=>fetch('/fixtures/capabilities').then(r=>r.json()),
+  getBasketScoreHistory:p=>fetch('/fixtures/history?'+new URLSearchParams({symbols:p.symbols.join(','),days:String(p.days)})).then(r=>r.json()),
+};`);
 await writeFile(path.join(temporary,'loader.cjs'),`const ts=require(${JSON.stringify(require.resolve('typescript'))});module.exports=function(s){return ts.transpileModule(s,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2020},fileName:this.resourcePath}).outputText;};`);
 await writeFile(path.join(temporary,'css-loader.cjs'),`module.exports=function(s){const names=[...s.matchAll(/\\.([a-zA-Z_][\\w-]*)/g)].map(m=>m[1]);return 'module.exports='+JSON.stringify(Object.fromEntries(names.map(n=>[n,n])))+';';};`);
 let browser,server;
 try{
- const w=require('next/dist/compiled/webpack/webpack');await new Promise((resolve,reject)=>w.webpack({mode:'development',devtool:false,entry:path.join(temporary,'entry.tsx'),output:{path:temporary,filename:'bundle.js'},resolve:{extensions:['.tsx','.ts','.js'],modules:[path.join(frontend,'node_modules'),'node_modules'],alias:{'@/services/api$':path.join(temporary,'api.ts'),'@':frontend}},module:{rules:[{test:/\.tsx?$/,use:path.join(temporary,'loader.cjs')},{test:/\.css$/,use:path.join(temporary,'css-loader.cjs')}]},plugins:[new w.webpack.DefinePlugin({'process.env.NODE_ENV':JSON.stringify('development')})]},(e,s)=>e?reject(e):s.hasErrors()?reject(new Error(s.toString({all:false,errors:true}))):resolve()));
+ const w=require('next/dist/compiled/webpack/webpack');await new Promise((resolve,reject)=>w.webpack({mode:'development',devtool:false,entry:path.join(temporary,'entry.tsx'),output:{path:temporary,filename:'bundle.js'},resolve:{extensions:['.tsx','.ts','.js'],modules:[path.join(frontend,'node_modules'),'node_modules'],alias:{'@/services/api$':path.join(temporary,'api.ts'),'@':frontend}},module:{rules:[{test:/\.tsx?$/,use:path.join(temporary,'loader.cjs')},{test:/\.css$/,use:path.join(temporary,'css-loader.cjs')}]},plugins:[new w.webpack.DefinePlugin({'process.env.NODE_ENV':JSON.stringify('development'),'process.env.NEXT_PUBLIC_DISABLE_AUTH':JSON.stringify('false')})]},(e,s)=>e?reject(e):s.hasErrors()?reject(new Error(s.toString({all:false,errors:true}))):resolve()));
  const bundle=await readFile(path.join(temporary,'bundle.js')),styles=(await readFile(path.join(frontend,'components/BasketMetricPopup.module.css'),'utf8')).replaceAll(':global(.dark)','.dark');
  const html=`<!doctype html><meta charset='utf-8'><style>${styles}body{font:14px sans-serif}button,input{padding:8px;margin:3px}td,th{padding:8px;border:1px solid #ccc}section[data-testid=basket]{position:relative;background:white;padding:16px}.fixed{position:fixed}.inset-0{inset:0}.z-\\[90\\]{z-index:90}.flex{display:flex}.items-center{align-items:center}.justify-center{justify-content:center}.bg-white{background:white}.overflow-auto{overflow:auto}.max-h-\\[85vh\\]{max-height:85vh}</style><div id='root'></div><script src='/bundle.js'></script>`;
- server=createServer((req,res)=>{const url=new URL(req.url,'http://127.0.0.1');if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}if(url.pathname==='/bundle.js'){res.setHeader('Content-Type','text/javascript');return res.end(bundle);}let data;
+ const savedPreferences = new Map();
+ server=createServer(async (req,res)=>{const url=new URL(req.url,'http://127.0.0.1');if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}if(url.pathname==='/bundle.js'){res.setHeader('Content-Type','text/javascript');return res.end(bundle);}let data;
  if(url.pathname==='/fixtures/quotes'){counters.quotes++;const symbols=url.searchParams.get('symbols').split(',');data={quotes:symbols.map(s=>({instrument:'NSE:'+s,price:100,as_of:asOf,source:'Kite offline fixture'})),missing:[],upstox_quotes:symbols.filter(s=>s!=='CCC').map(s=>({instrument:'NSE:'+s,price:s==='HAL'?4853.7:100,as_of:asOf,source:'Upstox offline fixture · older last trade · display only'}))};}
  else if(url.pathname==='/fixtures/capabilities'){counters.capabilities++;data={upstox_ltp_enabled:true};}
+ else if(url.pathname==='/fixtures/preferences'){
+   const owner=url.searchParams.get('user'), preferences=savedPreferences.get(owner)??{};
+   if(req.method==='PUT'){
+     const chunks=[];
+     for await (const chunk of req) chunks.push(chunk);
+     const {field,value}=JSON.parse(Buffer.concat(chunks).toString());
+     savedPreferences.set(owner,{...preferences,[field]:value});
+   }
+   data=savedPreferences.get(owner)??{};
+ }
  else if(url.pathname==='/fixtures/history'){counters.history++;const days=Number(url.searchParams.get('days'));data={market:'india',symbols:url.searchParams.get('symbols').split(','),days,as_of:asOf,window_start:new Date(Date.parse(asOf)-days*86400000).toISOString(),timezone:'Asia/Kolkata',truncated:false,notes:['OFFLINE fixture'],observations:Object.entries(scores).map(([symbol,score],i)=>({id:i+1,run_id:i+1,symbol,exchange:'NSE',score,covered_at:asOf,completed:true,coverage_status:'suggested',formula_version:'offline-fixture'}))};}
  else{counters.denied++;res.writeHead(404);return res.end('Unexpected fixture request');}res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
@@ -70,6 +90,7 @@ try{
  await context.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin!==origin){denied.push(url.origin);return route.abort('blockedbyclient');}return route.continue();});
  const page=await context.newPage(),errors=[];await page.clock.install();page.on('pageerror',e=>errors.push(e.message));
  await page.goto(origin);await page.getByLabel('AAA Historical Weighted Score calculation').filter({hasText:'3.0'}).waitFor();await page.getByLabel('AAA Action Zerodha Stocks calculation').filter({hasText:'+1'}).waitFor();
+ assert.equal(await page.getByLabel('Maximum Stocks',{exact:true}).inputValue(),'25');
  const disclosure=page.getByRole('region',{name:'Allocation disclosure'});
  assert.doesNotMatch(await disclosure.textContent(),/Min Cash 5% is a minimum input|Weight cap 9.5%|Independent rounding can change aggregate exposure|Inputs needed for rounded allocation totals/);
  const aggregateRows=await disclosure.locator('tr').allTextContents();
@@ -144,5 +165,19 @@ try{
  assert.equal(counters.quotes,fullQuoteBaseline+1);assert.equal(await page.getByLabel('HAL Units action calculation',{exact:true}).textContent(),'6');for(const symbol of Object.keys(scores))assert.equal(await page.getByLabel('Select fixture '+symbol,{exact:true}).isChecked(),true);
  assert.deepEqual(await page.locator('tbody tr[data-symbol]').evaluateAll(rows=>rows.map(row=>row.dataset.symbol)),stableAfterParameters);results.push('automatic quote-only refresh preserves edited Units, selected rows, parameter settings and row identity in basket fixture');
  await page.goto(origin+'/?market=open');await page.getByLabel('AAA Historical Weighted Score calculation').filter({hasText:'3.0'}).waitFor();assert.equal(await page.getByRole('button',{name:'Markets closed',exact:true}).count(),0);results.push('Markets closed tag is absent for an open-session fixture');
+ const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/fixtures/preferences'&&response.request().method()==='PUT'&&response.ok());
+ const cap=page.getByLabel('Maximum Stocks',{exact:true});
+ await cap.fill('24');
+ await cap.press('Enter');
+ await saved;
+ await page.getByRole('button',{name:'Close fixture basket'}).click();
+ await page.getByRole('button',{name:'Open fixture basket'}).click();
+ assert.equal(await page.getByLabel('Maximum Stocks',{exact:true}).inputValue(),'24');
+ await page.evaluate(()=>localStorage.removeItem('credx:dashboard:preferences:v1:71:indiaMaximumStocks'));
+ await page.reload();
+ await page.waitForFunction(()=>document.querySelector('#basket-maximum-stocks')?.value==='24');
+ await page.goto(origin+'/?user=72');
+ assert.equal(await page.getByLabel('Maximum Stocks',{exact:true}).inputValue(),'25');
+ results.push('Maximum Stocks defaults to 25, saves when committed, reloads from the server and stays scoped to the account');
  assert.deepEqual(denied,[]);assert.equal(counters.denied,0);assert.deepEqual(errors,[]);console.log(JSON.stringify({kind:'OFFLINE component/browser evidence only',passed:results.length,results,counters,externalRequests:denied.length,productionCalls:0},null,2));
 }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await rm(temporary,{recursive:true,force:true});}

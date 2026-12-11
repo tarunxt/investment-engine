@@ -265,6 +265,9 @@ def test_dashboard_preferences_are_typed_and_available_in_recovery():
     assert valid("positions", 20) and valid("edition","2026-11-27")
     assert not valid("positions", True) and not valid("cash","true")
     assert not valid("edition","2026-11-31")
+    for field in ("indiaMaximumStocks", "usMaximumStocks"):
+        assert valid(field, 25) and valid(field, 32)
+        assert all(not valid(field, value) for value in (True, "25", 1.5, 0, -1, 2**53))
     assert recovery_http_allowed("PUT","/dashboard/preferences")
     assert not recovery_http_allowed("DELETE","/dashboard/preferences")
 

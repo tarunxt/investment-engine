@@ -15,7 +15,8 @@ const reviewDialogHooks=load('../hooks/useReviewDialog.ts',{useRef:initial=>({cu
 const draftMath=load('../lib/basketEditableDraft.ts');
 const cashMath = load('../lib/zerodhaCashAllocation.ts');
 const strategyMath = load('../lib/basketStrategyAllocation.ts');
-Object.assign(sharedColumnBindings, cashMath, strategyMath);
+const parameterMath=load('../lib/portfolioParameters.ts');
+Object.assign(sharedColumnBindings, cashMath, strategyMath, parameterMath);
 const math=load('../lib/basketDisplayCalculations.ts');
 const buyHistoryMath = load('../lib/basketBuyHistory.ts', math);
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useMemo:React.useMemo,useState:React.useState}));
@@ -94,19 +95,24 @@ test('calculation popup traps focus, closes only its own layer and restores its 
  popup.props.onClick({stopPropagation(){stopped++;}});assert.equal(closed,2);h.unmount();assert.equal(restored,1);assert.equal(prevented,3);assert.equal(stopped,5);
 });
 
-test('actual parameter edits feed only display inputs, reject invalid drafts and reset with a new scoped instance',()=>{
- const parameterMath=load('../lib/portfolioParameters.ts'),h=hooks(),updates=[];
- const {PortfolioParametersTile}=load('../components/PortfolioParametersTile.tsx',{...parameterMath,...h.bindings,createPortal:n=>n,document:{body:{},activeElement:null}});
+test('committed stock caps feed display calculations and survive reopening independently of other settings',()=>{
+ const h=hooks(),updates=[],saved=new Map();
+ const useMaximumStocksPreference=market=>[saved.get(market)??25,next=>saved.set(market,next)];
+ const {PortfolioParametersTile}=load('../components/PortfolioParametersTile.tsx',{...h.bindings,useMaximumStocksPreference,createPortal:n=>n,document:{body:{},activeElement:null}});
  const props={currency:'INR',portfolioValue:100,availableMargin:50,totalAssets:150,capturedAt:end,onDisplayParametersChange:value=>updates.push(value)};
  const render=()=>{h.start();return PortfolioParametersTile(props);};
- render();h.flush();assert.equal(updates.at(-1).maximumStocks,20);assert.equal(updates.at(-1).days,5);
+ render();h.flush();assert.equal(updates.at(-1).maximumStocks,25);assert.equal(updates.at(-1).days,5);
  find(render(),n=>n.props?.['aria-haspopup']==='dialog').props.onClick();render();h.flush();
  find(render(),n=>n.props?.id==='portfolio-parameter-cash').props.onChange({target:{value:'10'}});render();h.flush();assert.equal(updates.at(-1).cash,10);assert.equal(updates.at(-1).normalised,9);
  find(render(),n=>n.props?.id==='portfolio-history-days').props.onChange({target:{value:'10'}});render();h.flush();assert.equal(updates.at(-1).days,10);
- find(render(),n=>n.props?.id==='portfolio-maximum-stocks').props.onChange({target:{value:'30'}});render();h.flush();assert.equal(updates.at(-1).maximumStocks,30);
+ const maximum=()=>find(render(),n=>n.props?.id==='portfolio-maximum-stocks');
+ maximum().props.onChange({target:{value:'30'}});h.flush();assert.equal(updates.at(-1).maximumStocks,25);
+ maximum().props.onBlur();render();h.flush();assert.equal(updates.at(-1).maximumStocks,30);
+ maximum().props.onChange({target:{value:''}});maximum().props.onBlur();render();h.flush();
+ assert.equal(updates.at(-1).maximumStocks,30);assert.equal(updates.at(-1).valid,true);
  find(render(),n=>n.props?.id==='portfolio-history-days').props.onChange({target:{value:''}});render();h.flush();assert.equal(updates.at(-1).valid,false);
- const other=hooks(),otherUpdates=[];const isolated=load('../components/PortfolioParametersTile.tsx',{...parameterMath,...other.bindings,createPortal:n=>n,document:{body:{},activeElement:null}}).PortfolioParametersTile;
- other.start();isolated({...props,onDisplayParametersChange:value=>otherUpdates.push(value)});other.flush();assert.equal(otherUpdates.at(-1).maximumStocks,20);assert.equal(otherUpdates.at(-1).days,5);
+ const other=hooks(),otherUpdates=[];const reopened=load('../components/PortfolioParametersTile.tsx',{...other.bindings,useMaximumStocksPreference,createPortal:n=>n,document:{body:{},activeElement:null}}).PortfolioParametersTile;
+ other.start();reopened({...props,onDisplayParametersChange:value=>otherUpdates.push(value)});other.flush();assert.equal(otherUpdates.at(-1).maximumStocks,30);assert.equal(otherUpdates.at(-1).days,5);
 });
 
 
@@ -668,7 +674,7 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(providerHtml,/28 Oct: 17:30:00 IST/);assert.match(providerHtml,/older last trade display only/);
  assert.match(providerHtml,/(?:dateTime|datetime)="2026-10-28T12:00:00Z"/);
  assert.match(providerHtml,/>Last trade before market close</);
- assert.match(providerHtml,/>Refresh Upstox prices</);
+ assert.match(providerHtml,/Upstox prices refresh automatically while this basket is visible/);
  assert.equal(comparisonProps.orders[0].lastPrice,20);assert.equal(comparisonProps.orders[0].units,1);assert.equal(executions,0);
  for(const rows of [[],[{...providerQuotes[0],instrument:'BSE:ABC'}],[{...providerQuotes[0],price:0}],[{...providerQuotes[0],source:'Kite exact venue'}]]){
    providerQuotes=rows;const partial=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog(comparisonProps));assert.match(partial,/data-provider="upstox"[^>]*>Unavailable/);
@@ -1654,7 +1660,7 @@ test('basket width restores after the parent attaches its ref and stays scoped t
   }
 });
 
-test('Zerodha setup quotas reallocate live from 20 to 30 using saved mean ranks and the highest available setup score', async () => {
+test('Zerodha setup quotas reallocate live from 25 to 30 using saved mean ranks and the highest available setup score', async () => {
  const h = hooks();
  const { strategySetups, defaultStrategyAllocation } = strategyMath;
  const [swing, trend, tight] = strategySetups;
@@ -1692,11 +1698,11 @@ test('Zerodha setup quotas reallocate live from 20 to 30 using saved mean ranks 
  };
  render(); h.flush(); await tick();
  let basket = render();
- assert.deepEqual(Object.values(basket.strategies.filled), [2,6,6,6]);
+ assert.deepEqual(Object.values(basket.strategies.filled), [3,8,7,7]);
  assert.equal(basket.strategies.listingTags.get('NSE:OVERLAP'), trend.id);
  assert.equal(basket.strategies.listingTags.get('NSE:LATER'), swing.id);
  assert.equal(basket.metrics(stocks.at(-1)).target, 0);
- assert.equal(stocks.filter(stock => basket.metrics(stock).shown.stocks > 0).length, 20);
+ assert.equal(stocks.filter(stock => basket.metrics(stock).shown.stocks > 0).length, 25);
  basket.setParameters({...basket.parameters, maximumStocks:30});
  basket = render(); h.flush();
  assert.equal(reads, 1);
@@ -1826,7 +1832,11 @@ test('whole-share funding uses the reserve and costs across the 20-stock Zerodha
   assert.equal(result.venues.get('NSE:SOLARINDS').shares, 1);
   assert.equal(result.cashPlan.cash, 21813.09);
   assert.equal(result.cashPlan.fees, 517.10);
+  const { components, rounding, buyTurnover, sellTurnover, saleListings } = result.cashPlan.feeBreakdown;
+  assert.equal(Object.values(components).reduce((sum,value) => sum+value, 0) + rounding, 51_710);
+  assert.equal(components.dp, 1534 * saleListings);
   const gross = rows.reduce((sum,r) => sum+(result.venues.get(r.key).shares-r.holding)*r.price, 0);
+  assert.equal(buyTurnover - sellTurnover, Math.round(gross*100));
   assert.equal(Math.round((264318.20-gross-result.cashPlan.fees)*100), Math.round(result.cashPlan.cash*100));
   assert.ok(rows.every(r => result.venues.get(r.key).shares*r.price <= 418132.19*0.095));
 });
@@ -1975,7 +1985,7 @@ test('Zerodha includes provisional saved listings for funding without requiring 
  assert.equal(scorecardBasket.usableIndiaBasketScore({...base,sizing_reason:'Reversal entry needs a qualified support setup and breakout'}),false);
 });
 
-test('dashboard uses basket ranks and order amounts, including previously unheld listings', async () => {
+test('dashboard uses the saved stock cap, basket ranks and order amounts, including previously unheld listings', async () => {
   for (const market of ['india', 'us']) {
     const h = hooks(), updates = [];
     const india = market === 'india', count = india ? 22 : 2;
@@ -2006,6 +2016,7 @@ test('dashboard uses basket ranks and order amounts, including previously unheld
     const parameterMath=load('../lib/portfolioParameters.ts');
     const app=load('../app/console/dashboard/distributions/ActionAllocation.tsx',{
       ...h.bindings,...math,...parameterMath,...draftMath,...dateMath,...load('../lib/actionColorScheme.ts'),
+      useMaximumStocksPreference:()=>[20],
       useBasketDisplayCalculations:shared.useBasketDisplayCalculations,
       useBasketDisplayQuotes:()=>({loading:false,quotes:india?[]:quoteRows.map(quote=>({
         ...quote,price:100,source:'US vendor Alpaca',

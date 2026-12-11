@@ -19,6 +19,7 @@ OPTIONS = {
     "sectorRating": {"", "Strong Positive", "Positive", "Neutral", "Cautious", "Negative"},
 }
 FLAGS = {"cash", "numbers", "sourcesOpen", "mathOpen", "allocationHistory", "reviewHistory"}
+BASKET_MAXIMUM_STOCKS = {"indiaMaximumStocks", "usMaximumStocks"}
 
 class Preference(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -29,6 +30,8 @@ class Preference(BaseModel):
 def valid(field, value):
     if field in FLAGS:
         return type(value) is bool
+    if field in BASKET_MAXIMUM_STOCKS:
+        return type(value) is int and 1 <= value <= 2**53 - 1
     if field in OPTIONS:
         return value in OPTIONS[field] and type(value) is (int if field == "positions" else str)
     if field == "archiveSearch":

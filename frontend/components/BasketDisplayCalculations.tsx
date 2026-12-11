@@ -15,6 +15,7 @@ import { basketActionSizing } from "@/lib/basketActionSizing";
 import type { UsVendorDisplayQuote } from "@/types/api";
 import { apiService } from "@/services/api";
 import { stockStrategyMatches, type StrategyAllocation } from "@/lib/basketStrategyAllocation";
+import type { CashPlan } from "@/lib/zerodhaCashAllocation";
 import { ALLOCATION_SCORE_POLICY, BASKET_QUOTE_MAX_AGE_MS, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateUsWorkflowBasket, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
 
 function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: string }[], timezone: string) {
@@ -30,12 +31,18 @@ import type {FinalRow} from "@/lib/independentScorecards";
 type Stock = { savedComparison?: {score: number; divisor?: number; currentDivisor: number}; modelUnits?: number | null; isin?: string | null; verifiedUsIdentity?: {securityId:string;exchangeAliases:readonly string[]}; identityIssue?: string | null; investedValue?: number | null; vendorReady?: boolean; vendorLtp?: number | null; vendorAsOf?: string; vendorSource?: string; holdingQuantity?: number | null; holdingAsOf?: string; holdingSource?: string; upstoxLtp?: number | null; upstoxAsOf?: string; upstoxSource?: string; currentValue?: number | null; symbol: string; exchange: string; score: number | null; action?: string | null; ltp: number | null; limitPrice?: number | null; ltpAsOf?: string; ltpSource?: string; quoteLoading?: boolean; scoreSources?: CurrentScoreCalculation['sources']; screeners?: readonly string[] };
 type TimedUsPrice = { quote: UsVendorDisplayQuote; expiresAt: number };
 
-export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", instruments: string[], scope: string | null = null) {
+export function useBasketDisplayQuotes(
+  open: boolean,
+  market: "india" | "us",
+  instruments: string[],
+  scope: string | null = null,
+  { upstoxOnly = false, marketOpen }: { upstoxOnly?: boolean; marketOpen?: () => boolean } = {},
+) {
   const keys = [...new Set(instruments)].sort().join(",");
   const [attempt, setAttempt] = useState(0);
-  const request = useMemo(() => ({ open, market, keys, scope }), [open, market, keys, scope]);
+  const request = useMemo(() => ({ open, market, keys, scope, upstoxOnly }), [open, market, keys, scope, upstoxOnly]);
   const [capabilities, setCapabilities] = useState<{ request: object | null; enabled: boolean | null }>({ request: null, enabled: null });
-  const [state, setState] = useState<{ request: object | null; attempt: number; quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; vendorPrices?: TimedUsPrice[]; upstoxQuotes?: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; error?: string }>({ request: null, attempt: 0, quotes: [] });
+  const [state, setState] = useState<{ request: object | null; attempt: number; quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; vendorPrices?: TimedUsPrice[]; upstoxQuotes?: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; error?: string; checkedAt?: string }>({ request: null, attempt: 0, quotes: [] });
   const [, expireQuotes] = useState(0);
   useEffect(() => {
     if (!open || !keys) return;
@@ -67,7 +74,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
             const lastKnownUsPrices = previous.request === request
               ? (previous.vendorPrices ?? []).filter(({ quote }) => !pricedUsListings.has(quote.instrument))
               : [];
-            return { request, attempt, ...data, quotes: [...quotes, ...retain(failed, previous.quotes)],
+            return { request, attempt, ...data, checkedAt: new Date(now).toISOString(), quotes: [...quotes, ...retain(failed, previous.quotes)],
               vendorPrices: [...data.vendorPrices, ...lastKnownUsPrices],
               upstoxQuotes: [...upstoxQuotes, ...retain(missingUpstox, previous.upstoxQuotes)] };
           });
@@ -78,8 +85,8 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
         if (active) setState({ request, attempt, quotes: [], error: error instanceof Error ? error.message : "Live display quotes are unavailable." });
       } finally {
         running = false;
-        // HTTP failures (including rate limits) back off up to five minutes.
-        const delay = failures ? Math.min(300_000, 30_000 * 2 ** Math.min(failures, 4)) : 30_000;
+        // Back off failed reads and check less often outside regular trading hours.
+        const delay = marketOpen?.() === false ? 300_000 : Math.min(300_000, 30_000 * 2 ** Math.min(failures, 4));
         nextRefresh = Date.now() + delay;
         if (active && requested.length <= 500 && visible()) timer = setTimeout(refresh, delay);
       }
@@ -121,9 +128,10 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
             vendorPrices.push(...batchPrices);
             const estimated = new Set(estimates.map(row => row.instrument));
             warnings.push(...data.missing.filter(row => !estimated.has(row.instrument)).map(row => row.reason));
+            if (marketOpen && !batchPrices.length) for (const key of supported) failed.add(key);
             continue;
           }
-          const data = await apiService.zerodhaDisplayQuotes(batch, controller.signal);
+          const data = await apiService.zerodhaDisplayQuotes(batch, controller.signal, upstoxOnly);
           if (!Array.isArray(data.quotes) || !Array.isArray(data.missing) || data.quotes.some(quote => !batch.includes(quote.instrument))) throw new Error("Quote response does not match this basket.");
           if (data.upstox_quotes !== undefined && (!Array.isArray(data.upstox_quotes) || data.upstox_quotes.some(quote => !batch.includes(quote.instrument) || !quote.source?.startsWith("Upstox ")))) throw new Error("Upstox response does not match this basket.");
           quotes.push(...data.quotes);
@@ -132,7 +140,8 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
           const availableUpstox = new Set(batchUpstox.map(quote => quote.instrument));
           const unavailable = new Set(data.missing);
           for (const key of batch) {
-            if (!availableUpstox.has(key) && !unavailable.has(key)) missingUpstox.add(key);
+            if (!availableUpstox.has(key) && (upstoxOnly || !unavailable.has(key))) missingUpstox.add(key);
+            if (upstoxOnly && !batchUpstox.length) failed.add(key);
           }
         } catch (error) {
           if (!active || controller.signal.aborted) return null;
@@ -162,7 +171,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [open, market, keys, request, attempt]);
+  }, [open, market, keys, request, attempt, upstoxOnly, marketOpen]);
   useEffect(() => {
     if (!open || market !== "india") return;
     let active = true;
@@ -198,7 +207,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
     source: `${quote.source} · received ${quote.received_at} · ${quote.delay_reason ?? (quote.price_kind ? "IEX quote time" : "IEX trade time")} · ${quote.session}`,
   }));
   const hasPrices = current && Boolean(usPrices.length || state.quotes.length || state.upstoxQuotes?.length);
-  return { retry: () => setAttempt(value => value + 1), quotes: market === "us" ? usPrices : current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], vendorQuotes, upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, error: current ? state.error : undefined, loading: pending && !hasPrices, refreshing: pending && hasPrices };
+  return { retry: () => setAttempt(value => value + 1), quotes: market === "us" ? usPrices : current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], vendorQuotes, upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, checkedAt: current ? state.checkedAt : undefined, error: current ? state.error : undefined, loading: pending && !hasPrices, refreshing: pending && hasPrices };
 }
 
 export function CalculationPopup({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
@@ -211,6 +220,33 @@ export function CalculationPopup({ title, children, onClose }: { title: string; 
   }}><section className="max-h-[85vh] w-full max-w-4xl overflow-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()}><div className="flex items-start justify-between gap-4"><h2 className="text-lg font-bold">{title}</h2><button type="button" onClick={onClose} className="rounded border px-3 py-2">Close</button></div>{children}</section></div>, document.body);
 }
 const number = (value: number | null | undefined) => value === null || value === undefined ? "Unavailable" : value.toLocaleString("en-IN", { maximumFractionDigits: 12 });
+
+function ZerodhaDeliveryFeeDetails({ breakdown, selectedFees }: {
+  breakdown: CashPlan["feeBreakdown"];
+  selectedFees: number | null;
+}) {
+  const { buyTurnover, sellTurnover, saleListings, components, rounding } = breakdown;
+  const fees: Array<[string, number]> = [
+    ["Securities transaction tax (STT)", components.stt],
+    ["Exchange transaction charges", components.exchange],
+    ["SEBI charges", components.sebi],
+    ["GST on exchange and SEBI charges", components.gst],
+    ["Stamp duty on buys", components.stamp],
+    [`Depository participant (DP) charges incl. GST · ${saleListings} sale listing(s)`, components.dp],
+  ];
+  if (rounding !== 0) fees.push(["Rounding adjustment", rounding]);
+  const rupees = (paise: number) => formatBasketDisplayCurrency(paise / 100, "INR");
+  return <div className="mt-2 space-y-2 rounded-lg border border-slate-200 p-3">
+    <p>Estimated charges on all recommended trades at preview prices. Recommended buys {rupees(buyTurnover)} · recommended sells {rupees(sellTurnover)}.</p>
+    <dl className="space-y-1">
+      {fees.map(([label, amount]) => <div key={label} className="flex justify-between gap-3">
+        <dt>{label}</dt><dd className="shrink-0 tabular-nums">{rupees(amount)}</dd>
+      </div>)}
+    </dl>
+    {selectedFees != null && <p className="font-semibold">Selected delivery charges {formatBasketDisplayCurrency(selectedFees, "INR")}</p>}
+    <p className="text-slate-600">The estimate budgets ₹15.34 in DP charges per sale listing. Final charges depend on fills and the <a className="underline" href="https://zerodha.com/charges" target="_blank" rel="noreferrer">Zerodha tariff</a>.</p>
+  </div>;
+}
 
 type HistoryStock = Pick<Stock, "symbol" | "exchange">;
 type HistoryWorkflow = { sequence: number; at: string | null; policyKey?: string };
@@ -396,6 +432,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     return [{ setup: us.strategies!.listingTags.get(key), amount: (us.allocation.weights.get(key) ?? 0) * totalAssets - stock.currentValue! }];
   }) : null;
   const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
+    const cashPlan = india?.cashPlan;
     return <section aria-label="Allocation disclosure" className="my-3 text-sm">
       {renderBasketAllocation(
         { investments: assetInputs?.portfolioValue, cash: assetInputs?.availableMargin },
@@ -405,12 +442,18 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
           cash: assetInputs?.availableMargin != null && netPurchases != null && selectedFees != null ? assetInputs.availableMargin - netPurchases - selectedFees : null,
         }, totalAssets, market === "india" ? "INR" : "USD", allocationPending,
       )}
-    {india && open && data && !allocationPending && <p className="mb-3 text-sm" aria-label="Whole-share cash allocation">
-      {india.cashPlan && recommendedInvestments != null ? <>Preferred cash {parameters.cash}%–{Math.min(100, parameters.cash + 0.25)}% after estimated delivery charges.
-        {" "}Recommended charges {formatBasketDisplayCurrency(india.cashPlan.fees, "INR")}. {india.cashPlan.reason}</>
-        : noEligibleTargets ? "No listings qualify for a funded order in this basket. Holdings and cash carry forward at their current values."
-        : "Cash allocation unavailable. Check score coverage, holdings, prices and whether available funds can cover the reserve and estimated charges."}
-    </p>}
+    {india && open && data && !allocationPending && <section className="mb-3 text-sm" aria-label="Whole-share cash allocation">
+      {cashPlan && recommendedInvestments != null ? <>
+        <p>Preferred cash {parameters.cash}%–{Math.min(100, parameters.cash + 0.25)}% after estimated delivery charges. {cashPlan.reason}</p>
+        <details className="mt-1 max-w-2xl">
+          <summary className="cursor-pointer font-semibold text-indigo-800 underline">
+            Recommended delivery charges {formatBasketDisplayCurrency(cashPlan.fees, "INR")}
+          </summary>
+          <ZerodhaDeliveryFeeDetails breakdown={cashPlan.feeBreakdown} selectedFees={selectedFees} />
+        </details>
+      </> : <p>{noEligibleTargets ? "No listings qualify for a funded order in this basket. Holdings and cash carry forward at their current values."
+        : "Cash allocation unavailable. Check score coverage, holdings, prices and whether available funds can cover the reserve and estimated charges."}</p>}
+    </section>}
     {us && us.carried > 0 && <p className="mb-3" aria-label="Unchanged US holdings">
       Recommended investments include {formatBasketDisplayCurrency(us.carried, "USD")} in holdings carried at their saved values.
     </p>}

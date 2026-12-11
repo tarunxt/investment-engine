@@ -11,6 +11,7 @@ import { routeIndiaFinal } from "@/lib/scorecardBasket";
 import { resolveUsIdentity, type VerifiedUsListing } from "@/lib/usSecurityIdentity";
 import { parseApiTimestamp } from "@/lib/datetime";
 import { apiService } from "@/services/api";
+import { useMaximumStocksPreference } from "../preferences";
 import type { IndMoneyUsPortfolioSnapshotDetail, ZerodhaPortfolioSnapshotDetail } from "@/types/api";
 import type { Market, OrderBasketRow } from "./model";
 
@@ -99,9 +100,11 @@ export default function ActionAllocation(props: Props) {
 
 export function CalculatedAllocation({market, snapshotAt, onChange, source}: Props & {source: Source}) {
   const india = market === "india";
+  const [maximumStocks] = useMaximumStocksPreference(market);
   const {final, snapshot, listings} = source;
   const {rows} = final;
-  const quote = useBasketDisplayQuotes(true, market, rows.map(row => row.listing), String(final.id ?? final.updated_at ?? final.revision_id));
+  const quote = useBasketDisplayQuotes(true, market, rows.map(row => row.listing),
+    String(final.id ?? final.updated_at ?? final.revision_id), { upstoxOnly: india });
   const indiaSnapshot = india ? snapshot as ZerodhaPortfolioSnapshotDetail : null;
   const context = useMemo(() => kiteWeightContext(indiaSnapshot), [indiaSnapshot]);
   const assets = india
@@ -146,6 +149,10 @@ export function CalculatedAllocation({market, snapshotAt, onChange, source}: Pro
     final.id ?? undefined, finalRows, india ? undefined : {
       sequence: final.sequence, at: final.updated_at ?? null, policyKey: JSON.stringify(final.policy?.weights),
     });
+  const { setParameters } = calculations;
+  useEffect(() => {
+    setParameters(previous => previous.maximumStocks === maximumStocks ? previous : { ...previous, maximumStocks });
+  }, [maximumStocks, setParameters]);
   const asOf = final.updated_at ?? snapshot.captured_at;
   const revision = final.id ?? final.revision_id;
   const orders = stocks.flatMap((stock): OrderBasketRow[] => {

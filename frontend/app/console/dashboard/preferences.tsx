@@ -11,6 +11,7 @@ import {
 
 import { apiService } from "@/services/api";
 import { URLs } from "@/lib/urls";
+import { DEFAULT_MAXIMUM_STOCKS, parseMaximumStocks } from "@/lib/portfolioParameters";
 const DashboardOwner = createContext<number | null>(null);
 const changed = "credx-dashboard-preference";
 const memory = new Map<string, string>();
@@ -156,4 +157,10 @@ export function useDashboardPreference<T extends string | number | boolean>(
     [key, owner, persist, field],
   );
   return [value, save];
+}
+
+export function useMaximumStocksPreference(market: "india" | "us") {
+  const [saved, setMaximumStocks] = useDashboardPreference<number>(`${market}MaximumStocks`, DEFAULT_MAXIMUM_STOCKS);
+  const maximumStocks = parseMaximumStocks(String(saved)) ?? DEFAULT_MAXIMUM_STOCKS;
+  return [maximumStocks, setMaximumStocks] as const;
 }

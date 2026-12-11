@@ -1,11 +1,18 @@
+const STT_RATE = 0.001;
+const SEBI_RATE = 0.000001;
+const STAMP_RATE = 0.00015;
+const GST_RATE = 0.18;
+const DP_FEE_PAISE = 1534;
+const exchangeRate = (listing: string) => listing.startsWith("BSE:") ? 0.0000375 : 0.0000307;
+
 // Equity delivery estimate in paise. Standard resident tariff: https://zerodha.com/charges
 export function deliveryCostPaise(listing: string, trade: number) {
   if (trade === 0) return 0;
   const turnover = Math.abs(trade);
-  const exchangeRate = listing.startsWith("BSE:") ? 0.0000375 : 0.0000307;
-  const stt = 0.001, sebi = 0.000001, stamp = trade > 0 ? 0.00015 : 0;
+  const stampRate = trade > 0 ? STAMP_RATE : 0;
   // Budget a DP debit per sale listing (conservative for a dual-listed ISIN).
-  return Math.ceil(turnover * (stt + stamp + (exchangeRate + sebi) * 1.18)) + (trade < 0 ? 1534 : 0);
+  return Math.ceil(turnover * (STT_RATE + stampRate + (exchangeRate(listing) + SEBI_RATE) * (1 + GST_RATE)))
+    + (trade < 0 ? DP_FEE_PAISE : 0);
 }
 
 export function zerodhaMinimumCashPaise(assets: number, cashPct: number) {
@@ -51,7 +58,34 @@ type Position = {
   key: string; issuer: string; holding: number; price: number; budget: number; shares: number;
 };
 type Totals = { cash: number; fees: number; buys: number };
-export type CashPlan = { cash: number; fees: number; reason: string; quantities: Map<string, number> };
+export type CashPlan = {
+  cash: number; fees: number; reason: string; quantities: Map<string, number>;
+  feeBreakdown: ReturnType<typeof deliveryFeeBreakdown>;
+};
+
+function deliveryFeeBreakdown(rows: Position[], quantities: Map<string, number>, feesPaise: number) {
+  let buyTurnover = 0, sellTurnover = 0, exchangeCharges = 0, saleListings = 0;
+  for (const row of rows) {
+    const trade = (quantities.get(row.key)! - row.holding) * row.price;
+    buyTurnover += Math.max(0, trade);
+    sellTurnover += Math.max(0, -trade);
+    exchangeCharges += Math.abs(trade) * exchangeRate(row.key);
+    if (trade < 0) saleListings++;
+  }
+  const turnover = buyTurnover + sellTurnover;
+  const sebiCharges = turnover * SEBI_RATE;
+  const components = {
+    stt: Math.round(turnover * STT_RATE),
+    exchange: Math.round(exchangeCharges),
+    sebi: Math.round(sebiCharges),
+    gst: Math.round((exchangeCharges + sebiCharges) * GST_RATE),
+    stamp: Math.round(buyTurnover * STAMP_RATE),
+    dp: saleListings * DP_FEE_PAISE,
+  };
+  // Reconcile rounded component totals to the cash planner's per-listing estimate.
+  const rounding = feesPaise - Object.values(components).reduce((sum, value) => sum + value, 0);
+  return { buyTurnover, sellTurnover, saleListings, components, rounding };
+}
 
 // Inputs and cash constraints are integer paise. Tracking error is the sum of
 // squared rupee deviations, equivalent to squared weight errors at fixed NAV.
@@ -148,5 +182,6 @@ export function planZerodhaCash(rows: Position[], assets: number, margin: number
   const reason = best.cash <= upper ? "Within the preferred cash range." : visits > 250000
     ? "The bounded whole-share search retained the best feasible basket it found."
     : "Additional eligible whole shares within the target allocations, issuer caps and buying power could not reach the preferred range.";
-  return {quantities, cash: best.cash / 100, fees: best.fees / 100, reason};
+  return {quantities, cash: best.cash / 100, fees: best.fees / 100, reason,
+    feeBreakdown: deliveryFeeBreakdown(rows, quantities, best.fees)};
 }

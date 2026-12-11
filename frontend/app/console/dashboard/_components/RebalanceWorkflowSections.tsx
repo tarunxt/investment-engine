@@ -3108,7 +3108,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const quoteRows = allocationUniverse.map(row => row.stock);
   const screenerLabels = (row?: FinalRow, hasSwing = false) => row?.screeners ?? (hasSwing ? ["Swing Scan"] : []);
   const indiaListings = [...quoteRows, ...finalListings];
-  const quoteInstruments = (tradingViewMarket === "us" ? [...quoteRows, ...orders] : indiaListings)
+  const quoteInstruments = [...(usBasket ? quoteRows : indiaListings), ...orders]
     .map(row => `${row.exchange.toUpperCase()}:${row.symbol.toUpperCase()}`);
   const columnNames = { ...(tradingViewMarket === "india" ? { "Score": "Current Workflow final score", "Consensus": "Votes for proposed trade", "Action": "Score-based action", "Side": "Trade side", "Action New": "Proposed trade" } : {}), ...(usBasket ? {
     "Score": "Current Workflow final score", "Vendor LTP": "Alpaca IEX price",
@@ -3116,7 +3116,9 @@ function ScopedZerodhaBasketPreviewDialog({
     "Action Indmoney Stocks": "Action IndMoney Stocks", "Action Indmoney Amount": "Action IndMoney Amount",
     "Target Indmoney Stocks": "Target IndMoney Stocks", "Target Indmoney Amount": "Target IndMoney Amount",
   } : {}), ...(savedSwingRun ? {Consensus: "Evidence review", "Historical Weighted Score": "Historical Swing rank", "Screener": "Playbook", "Upstox LTP": "Saved price"} : {}), ...columnPreferences?.names } as Record<string, string>;
-  const quoteRead = useBasketDisplayQuotes(open && !savedSwingRun, tradingViewMarket, quoteInstruments, detailsData.portfolioSnapshot ? `${tradingViewMarket}:${detailsData.portfolioSnapshot.snapshot_date}:${detailsData.portfolioSnapshot.captured_at}:${ltpRefreshedAt ?? "initial"}` : null);
+  const marketOpenForQuotes = useCallback(() => usBasket ? usEquitySession() !== "closed" : getIndiaMarketStatus().open, [usBasket]);
+  const quoteRead = useBasketDisplayQuotes(open && !savedSwingRun, tradingViewMarket, quoteInstruments,
+    detailsData.portfolioSnapshot?.captured_at ?? null, { upstoxOnly: isZerodhaPreview, marketOpen: marketOpenForQuotes });
   const usQuote = (symbol: string, exchange: string) => quoteRead.vendorQuotes?.find(
     quote => quote.instrument === stockIdentity(symbol, exchange)
   );
@@ -3761,13 +3763,12 @@ function ScopedZerodhaBasketPreviewDialog({
                     <button type="button" onClick={quoteRead.retry} className="underline">Retry prices</button>
                   </p>
                 )}
-                {isZerodhaPreview && !savedSwingRun && quoteRead.upstoxQuotes?.length > 0 && (
-                  <button type="button" className="mb-3 text-sm text-indigo-800 underline" onClick={quoteRead.retry} disabled={quoteRead.refreshing}>Refresh Upstox prices</button>
-                )}
-                {usBasket && quoteInstruments.length > 0 && <div className="mb-3 text-sm text-slate-600">
-                  IEX prices refresh automatically while this basket is open.{" "}
-                  <button type="button" className="text-indigo-800 underline" onClick={quoteRead.retry} disabled={quoteRead.loading || quoteRead.refreshing}>Refresh IEX prices</button>
-                  {quoteRead.error && !quoteRead.loading && <p className="mt-1 text-amber-800">{quoteRead.error}</p>}
+                {!savedSwingRun && quoteInstruments.length > 0 && <div className="mb-3 text-sm text-slate-600">
+                  {`${isZerodhaPreview ? "Upstox" : "IEX"} prices refresh automatically while this basket is visible.`}
+                  {quoteRead.checkedAt && <> Last checked <time dateTime={quoteRead.checkedAt}>{formatCompactQuoteTime(quoteRead.checkedAt)}</time>.</>}
+                  {usBasket && quoteRead.error && !quoteRead.loading && <p className="mt-1 text-amber-800">{quoteRead.error}{" "}
+                    <button type="button" className="underline" onClick={quoteRead.retry} disabled={quoteRead.refreshing}>Retry prices</button>
+                  </p>}
                 </div>}
                 {historyGroup && displayCalculations.loading && <p role="status" className="mb-3 text-slate-600">Updating score history and basket allocations. Current scorecard results are ready to review.</p>}
                 {!savedSwingRun && (displayCalculations.error || (historyGroup && displayCalculations.historyIncomplete)) && <p role="alert" className="mb-3 text-red-700">

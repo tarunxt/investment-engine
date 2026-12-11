@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { DEFAULT_MAXIMUM_STOCKS, parseMaximumStocks, defaultPortfolioParameters, displayPortfolioParameter, editPortfolioParameter, stepPortfolioParameter, type PortfolioParameterKey } from "@/lib/portfolioParameters";
+import { useMaximumStocksPreference } from "@/app/console/dashboard/preferences";
+import { parseMaximumStocks, defaultPortfolioParameters, displayPortfolioParameter, editPortfolioParameter, stepPortfolioParameter, type PortfolioParameterKey } from "@/lib/portfolioParameters";
 
 import type { DisplayParameters } from "@/lib/basketDisplayCalculations";
 
@@ -11,17 +12,21 @@ export function PortfolioParametersTile(props: Props) {
   const [open, setOpen] = useState(false);
   const [pastDays, setPastDays] = useState("5");
   const pastDaysInvalid = parseMaximumStocks(pastDays) === null || Number(pastDays) > 3650;
-  const [maximumStocks, setMaximumStocks] = useState(DEFAULT_MAXIMUM_STOCKS);
+  const [maximumStocks, saveMaximumStocks] = useMaximumStocksPreference(props.currency === "INR" ? "india" : "us");
   const [maximumStocksDraft, setMaximumStocksDraft] = useState<string | null>(null);
   const maximumStocksInvalid = maximumStocksDraft !== null && parseMaximumStocks(maximumStocksDraft) === null;
+  const close = () => {
+    setOpen(false);
+    setMaximumStocksDraft(null);
+  };
   const [parameters, setParameters] = useState(defaultPortfolioParameters);
   const [draft, setDraft] = useState<{ key: PortfolioParameterKey; value: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const onDisplayParametersChange = props.onDisplayParametersChange;
   useEffect(() => {
-    onDisplayParametersChange?.({ maximumStocks, days: parseMaximumStocks(pastDays) ?? 5, cash: Number(parameters.cash.n) / Number(parameters.cash.d), normalised: Number(parameters.normalised.n) / Number(parameters.normalised.d), valid: !maximumStocksInvalid && !pastDaysInvalid && Number(pastDays) <= 3650 && !error });
-  }, [maximumStocks, pastDays, parameters, maximumStocksInvalid, pastDaysInvalid, error, onDisplayParametersChange]);
+    onDisplayParametersChange?.({ maximumStocks, days: parseMaximumStocks(pastDays) ?? 5, cash: Number(parameters.cash.n) / Number(parameters.cash.d), normalised: Number(parameters.normalised.n) / Number(parameters.normalised.d), valid: !pastDaysInvalid && !error });
+  }, [maximumStocks, pastDays, parameters, pastDaysInvalid, error, onDisplayParametersChange]);
   useEffect(() => {
     if (!open) return;
     const opener = document.activeElement as HTMLElement | null;
@@ -34,9 +39,26 @@ export function PortfolioParametersTile(props: Props) {
     setParameters(result.state); setDraft(null); setError(null);
   };
   const stocksInput = (id: string) => (
-<div className="mt-5"><label htmlFor={id} className="font-semibold">Maximum Stocks</label>
-        <input id={id} type="number" inputMode="numeric" min="1" step="1" value={maximumStocksDraft ?? maximumStocks} aria-invalid={maximumStocksInvalid} aria-describedby={maximumStocksInvalid ? id + "-error" : undefined} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" onChange={event => { const value = event.target.value; setMaximumStocksDraft(value); const parsed = parseMaximumStocks(value); if (parsed !== null) setMaximumStocks(parsed); }} onBlur={() => { if (!maximumStocksInvalid) setMaximumStocksDraft(null); }} />
-        {maximumStocksInvalid ? <p id={id + "-error"} role="alert" className="mt-1 text-sm text-red-700">Enter a positive whole number of stocks.</p> : null}
+      <div className="mt-5"><label htmlFor={id} className="font-semibold">Maximum Stocks</label>
+        <input id={id} type="number" inputMode="numeric" min="1" step="1"
+          value={maximumStocksDraft ?? maximumStocks} aria-invalid={maximumStocksInvalid}
+          aria-describedby={maximumStocksInvalid ? id + "-error" : undefined}
+          className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
+          onChange={event => setMaximumStocksDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
+          }}
+          onBlur={() => {
+            if (maximumStocksDraft === null) return;
+            const parsed = parseMaximumStocks(maximumStocksDraft);
+            if (parsed === null) return;
+            saveMaximumStocks(parsed);
+            setMaximumStocksDraft(null);
+          }} />
+        {maximumStocksInvalid ? <p id={id + "-error"} role="alert" className="mt-1 text-sm text-red-700">Enter a positive whole number of stocks. This basket uses {maximumStocks}.</p> : null}
       </div>
   );
   const weightInput = (key: PortfolioParameterKey, prefix: string) => {
@@ -55,17 +77,17 @@ export function PortfolioParametersTile(props: Props) {
       <span className="block text-xs font-bold uppercase tracking-wide text-violet-800">Portfolio Parameters</span>
       <span className="mt-2 block text-sm text-violet-950">Min Cash {displayPortfolioParameter(parameters, "cash").text}% · Max Weight {displayPortfolioParameter(parameters, "max").text}%</span>
     </button>}
-    {open ? createPortal(<div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="portfolio-parameters-title" className="fixed inset-0 z-[90] flex items-center justify-center overflow-auto bg-slate-950/55 p-4" onClick={event => { event.stopPropagation(); setOpen(false); }} onKeyDown={event => {
+    {open ? createPortal(<div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="portfolio-parameters-title" className="fixed inset-0 z-[90] flex items-center justify-center overflow-auto bg-slate-950/55 p-4" onClick={event => { event.stopPropagation(); close(); }} onKeyDown={event => {
       event.stopPropagation();
-      if (event.key === "Escape") { event.preventDefault(); setOpen(false); }
+      if (event.key === "Escape") { event.preventDefault(); close(); }
       if (event.key === "Tab") {
         const nodes = Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? []), first = nodes[0], last = nodes[nodes.length - 1];
         if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && (document.activeElement === last || document.activeElement === panel.current)) { event.preventDefault(); first?.focus(); }
       }
     }}><div className="max-h-[85vh] w-full max-w-lg overflow-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()}>
-      <div className="flex items-center justify-between gap-3"><h2 id="portfolio-parameters-title" className="text-xl font-bold">Portfolio Parameters</h2><button type="button" onClick={() => setOpen(false)} aria-label="Close Portfolio Parameters" className="rounded border px-3 py-2">Close</button></div>
-      <p className="mt-2 text-sm text-slate-600">These values update displayed calculations only. Order selections, executable quantities and order amounts remain under the existing controls.</p>
+      <div className="flex items-center justify-between gap-3"><h2 id="portfolio-parameters-title" className="text-xl font-bold">Portfolio Parameters</h2><button type="button" onClick={close} aria-label="Close Portfolio Parameters" className="rounded border px-3 py-2">Close</button></div>
+      <p className="mt-2 text-sm text-slate-600">These settings size the recommended basket. Cred-X saves Maximum Stocks for this portfolio.</p>
       {stocksInput("portfolio-maximum-stocks")}
       <div className="mt-5 space-y-4">{(Object.keys(labels) as PortfolioParameterKey[]).map(key => weightInput(key, "portfolio-parameter"))}</div>
       <div className="mt-4"><label htmlFor="portfolio-history-days" className="font-semibold">Past days considered for Weighted Score</label><div className="mt-1 flex items-center gap-2"><input id="portfolio-history-days" type="number" inputMode="numeric" min="1" max="3650" step="1" value={pastDays} aria-invalid={pastDaysInvalid} className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2" onChange={event => setPastDays(event.target.value)} /><span>Days</span></div>{pastDaysInvalid ? <p role="alert" className="mt-1 text-sm text-red-700">Enter between 1 and 3650 whole days.</p> : null}</div>

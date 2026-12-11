@@ -1,5 +1,6 @@
 import { planZerodhaCash, type CashPlan } from "./zerodhaCashAllocation.ts";
 import { allocateStrategySlots, type StrategyAllocation, type StrategyMatches } from "./basketStrategyAllocation.ts";
+import { DEFAULT_MAXIMUM_STOCKS } from "./portfolioParameters.ts";
 /** Versioned allocation interpretation only. Raw formula arithmetic and frozen snapshots are unchanged. */
 export const ALLOCATION_SCORE_POLICY = 'score-matrix-raw-effective-v2' as const;
 export function allocationScoreContract(rawScore: number | null | undefined) {
@@ -31,7 +32,7 @@ export type WorkflowScoreChartData = {
 };
 export type BasketScoreHistory = { basis?: 'workflow_final'; workflow_finals?: WorkflowFinalObservation[]; market: 'india' | 'us'; symbols: string[]; as_of: string; window_start: string; timezone: string; days: number; truncated: boolean; observations: SavedScoreObservation[]; notes: string[] };
 export type DisplayParameters = { maximumStocks: number; days: number; cash: number; normalised: number; valid: boolean };
-export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: 20, days: 5, cash: 5, normalised: 9.5, valid: true });
+export const defaultDisplayParameters = (): DisplayParameters => ({ maximumStocks: DEFAULT_MAXIMUM_STOCKS, days: 5, cash: 5, normalised: 9.5, valid: true });
 export const stockIdentity = (symbol: string, exchange: string) => `${exchange.toUpperCase()}:${symbol.toUpperCase()}`;
 export const BASKET_QUOTE_MAX_AGE_MS = 120_000;
 export function workflowFinalMean(history: BasketScoreHistory, symbol: string, exchange: string, current?: WorkflowFinalObservation) {
