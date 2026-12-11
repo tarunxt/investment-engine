@@ -381,6 +381,8 @@ export const URLs = {
       `${resolveApiBaseUrl()}/dashboard/distributions/${market}${savedOnly ? "?saved_only=true" : ""}`,
     performance: (market: "india" | "us", savedOnly = false) =>
       `${resolveApiBaseUrl()}/dashboard/performance/${market}${savedOnly ? "?saved_only=true" : ""}`,
+    livePerformance: (market: "india" | "us") =>
+      `${resolveApiBaseUrl()}/dashboard/performance/${market}/live`,
     pnlHistory: (market: "india" | "us", period: string, indices?: string[]) => {
       const query = new URLSearchParams({ period });
       if (indices) query.set("indices", indices.join(","));

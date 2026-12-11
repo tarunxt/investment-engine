@@ -182,3 +182,36 @@ class DashboardPerformanceResponse(BaseModel):
     movers: DashboardMovers | None
     sessions: list[DashboardSessionPerformance] = Field(max_length=30)
     benchmark_status: Literal["pending", "ready", "unavailable"]
+
+
+DashboardLiveSource = Literal["kite", "upstox", "alpaca_iex", "yahoo_finance"]
+
+
+class DashboardLiveIndex(BaseModel):
+    level: FiniteFloat
+    change_pct: FiniteFloat | None = None
+    as_of: AwareDatetime
+    source: DashboardLiveSource
+
+
+class DashboardLivePortfolio(BaseModel):
+    as_of: AwareDatetime
+    sources: list[DashboardLiveSource]
+    day_pnl: FiniteFloat | None = None
+    day_pct: FiniteFloat | None = None
+    total_pnl: FiniteFloat | None = None
+    total_pct: FiniteFloat | None = None
+    holdings_as_of: AwareDatetime | None = None
+    movers: DashboardMovers | None = None
+
+
+class DashboardLiveData(BaseModel):
+    indices: dict[Benchmark, DashboardLiveIndex] = Field(default_factory=dict)
+    portfolio: DashboardLivePortfolio | None = None
+    portfolio_status: Literal["waiting", "ready", "reconnect_kite", "import_holdings"] = "waiting"
+
+
+class DashboardLivePerformance(DashboardLiveData):
+    day: date | None = None
+    market_open: bool = False
+    checked_at: AwareDatetime

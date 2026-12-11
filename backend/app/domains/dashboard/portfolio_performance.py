@@ -103,12 +103,7 @@ def rank_movers(rows: list[dict], market: Market):
     return gainers, losers, sum(row.change is None for row in distinct.values())
 
 
-async def saved_movers(snapshot, market: Market):
-    if snapshot is None:
-        return None
-    rows = snapshot.holdings or []
-    if market == "us":
-        rows = indmoney.holdings_with_day_moves(rows, snapshot.raw_text)
+async def holding_movers(rows, market: Market, captured_at, *, partial=False):
     gainers, losers, missing = rank_movers(rows, market)
     names = await read_india_company_names({row.isin for row in gainers + losers if row.isin}) if market == "india" else {}
 
@@ -118,16 +113,23 @@ async def saved_movers(snapshot, market: Market):
         )
 
     return DashboardMovers(
-        captured_at=snapshot.captured_at,
+        captured_at=captured_at,
         gainers=[display(row) for row in gainers],
         losers=[display(row) for row in losers],
         missing_changes=missing,
-        partial_holdings=len(rows) != snapshot.holdings_count or (
-            market == "us" and (
-                snapshot.parse_status != "parsed" or snapshot.reported_holdings_count not in (None, len(rows))
-            )
-        ),
+        partial_holdings=partial,
     )
+
+
+async def saved_movers(snapshot, market: Market):
+    if snapshot is None:
+        return None
+    rows = snapshot.holdings or []
+    partial = len(rows) != snapshot.holdings_count
+    if market == "us":
+        rows = indmoney.holdings_with_day_moves(rows, snapshot.raw_text)
+        partial = partial or snapshot.parse_status != "parsed" or snapshot.reported_holdings_count not in (None, len(rows))
+    return await holding_movers(rows, market, snapshot.captured_at, partial=partial)
 
 
 def portfolio_returns(
