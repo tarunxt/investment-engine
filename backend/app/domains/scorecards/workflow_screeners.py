@@ -175,7 +175,8 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                     queries[screen] = configuration["query"]
             if queries:
                 db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=us_rule_screeners.RESOURCE,
-                    action=PENDING, details=json.dumps(dict(status="queued", workflow_id=key, market="us", us_rule_queries=queries))))
+                    action=PENDING, details=json.dumps(dict(status="queued", workflow_id=key, market="us",
+                                                            **screener_queries.us_run_queries(queries)))))
         for screen in chosen:
             if screen in screener_queries.NAMES:
                 continue

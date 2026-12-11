@@ -20,6 +20,7 @@ from app.domains.scorecards import screener_runs, storage, us_market, us_rule_sc
 from app.domains.scorecards import us_technical
 from app.domains.scorecards.csv_scorecard_themes import US_OG_CARDS
 from app.domains.scorecards.final import SCORECARD_MEAN
+from app.domains.scorecards.us_bottom_screener import eligible_listings
 from app.domains.scorecards.us_rule_metrics import price_metrics
 from app.infrastructure.database.session import get_async_db
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
@@ -74,6 +75,64 @@ def test_us_equity_universe_filters_registered_debt_issue_names():
     assert not common_equity({"name": "Comcast Holdings ZONES", "cap": 1_000_000_000})
     assert not common_equity({"name": "Exchangeable Subordinated Debentures due 2029", "cap": 1_000_000_000})
     assert common_equity({"name": "Zones Inc. Common Stock", "cap": 1_000_000_000})
+
+
+def test_rule_capture_has_its_own_market_cap_universe_limit():
+    today = datetime.fromisoformat("2026-12-10").date()
+    directory = {f"NASDAQ:S{i}": [{"venue": "NASDAQ", "symbol": f"S{i}", "as_of": today.isoformat(),
+                                   "name": f"Company {i} Common Stock", "cap": 1_000_000_000 + i}]
+                 for i in range(1, 511)}
+    issuers = {key: i for i, key in enumerate(directory, 1)}
+    assert len(eligible_listings(directory, issuers, today)) == 100
+    universe = eligible_listings(directory, issuers, today, limit=us_rule_screeners.UNIVERSE_LIMIT)
+    assert len(universe) == 500
+    assert [universe[0]["symbol"], universe[-1]["symbol"]] == ["S510", "S11"]
+
+
+@pytest.mark.parametrize("scan,weak_rsi,strong_rsi", [
+    ("trend-pullback", 43, 47), ("tight-base", 43, 47), ("base-reclaim", 39, 42),
+])
+def test_rule_capture_keeps_strict_matches_and_ranks_the_relaxed_top_up(scan, weak_rsi, strong_rsi):
+    now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
+    close = next(reversed(us_market.sessions(now, 1).values()))
+    strict = screener_queries.US_DEFAULTS[scan]
+    fallback = screener_queries.US_RELAXED[scan]
+    base = {"current price": 104, "market capitalization": 5_000_000_000, "dma 50": 103, "dma 200": 99,
+            "low price": 85, "high price": 125, "volume 1month average": 100_000, "volume 1week average": 78_000,
+            "return over 1week": 2, "return over 1month": 4, "rsi": 55, "macd": 1.1, "macd previous day": 0.8}
+    raw = {f"NASDAQ:R{i:02}": {**base, "rsi": weak_rsi} for i in range(30)}
+    raw["NASDAQ:R99"] = {**base, "rsi": strong_rsi}
+    raw["NASDAQ:STRICT"] = base
+    raw["NASDAQ:ILLIQUID"] = {**base, "volume 1month average": 50_000}
+    raw["NASDAQ:UNVERIFIED"] = {field: value for field, value in base.items() if field != "current price"}
+
+    def capture(values):
+        listings = [{"venue": "NASDAQ", "symbol": key.split(":")[1], "name": key,
+                     "identity": {"instrument": key}} for key in values]
+        return us_rule_screeners.capture(strict, listings, values, close, now, set(),
+                                        scan=scan, relaxed_query=fallback)
+
+    result = capture(raw)
+    assert result["selection"] == {"target": 25, "strict_matches": 1, "relaxed_matches": 24,
+                                   "shortfall": 0, "relaxed_query": fallback}
+    assert [row["symbol"] for row in result["rows"]] == ["STRICT", "R99", *(f"R{i:02}" for i in range(23))]
+    assert [row["match_tier"] for row in result["rows"]] == ["strict"] + ["relaxed"] * 24
+    assert result["unassessed_listings"] == 1
+    assert capture({"NASDAQ:STRICT": base})["selection"]["shortfall"] == 24
+
+    enough = capture({**raw, **{f"NASDAQ:S{i:02}": base for i in range(25)}})
+    assert enough["total"] == enough["selection"]["strict_matches"] == 26
+    assert enough["selection"]["relaxed_matches"] == 0
+
+
+def test_us_relaxation_preserves_custom_and_india_queries():
+    scan = "trend-pullback"
+    strict = screener_queries.US_DEFAULTS[scan]
+    assert screener_queries.us_run_queries({scan: strict.lower().replace("\n", " ")})["us_relaxed_queries"] == {
+        scan: screener_queries.US_RELAXED[scan],
+    }
+    assert screener_queries.us_run_queries({scan: strict + " AND RSI < 60"})["us_relaxed_queries"] == {}
+    assert screener_queries.us_run_queries({scan: screener_queries.DEFAULTS[scan]})["us_relaxed_queries"] == {}
 
 
 def test_listing_date_separates_pre_ipo_history_from_missing_candles():
@@ -229,7 +288,8 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
     close = next(reversed(us_market.sessions(datetime.now(timezone.utc), 1).values()))
     key = "NASDAQ:ABC"
     listing = {"venue": "NASDAQ", "symbol": "ABC", "name": "ABC Inc", "identity": {"instrument": key}}
-    monkeypatch.setattr(us_rule_screeners, "current_universe", AsyncMock(return_value=([listing], set())))
+    universe = AsyncMock(return_value=([listing], set()))
+    monkeypatch.setattr(us_rule_screeners, "current_universe", universe)
     monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {key: {"current price": 45}})))
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     app = FastAPI()
@@ -255,7 +315,9 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
         assert (await client.get(refresh)).json() == first
         assert (await client.post(refresh + "/orders")).status_code == 503
     job = await screener_runs.claim(audit_db.sessions)
+    assert job[2]["us_relaxed_queries"] == screener_queries.US_RELAXED
     await screener_runs.execute(audit_db.sessions, *job)
+    assert universe.await_args.kwargs["limit"] == 500
     async with audit_db.sessions() as db:
         saved = await us_rule_screeners.read_refresh(db, owner)
         assert saved["id"] == first["id"] and set(saved["scans"].values()) == {"partial"}
@@ -264,7 +326,9 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
         assert await us_rule_screeners.read_refresh(db, SimpleNamespace(id=8)) is None
         row = await screener_runs.latest_run(db, owner.id, us_rule_screeners.RESOURCE)
         assert row.resource_id is None
-        assert (await us_rule_screeners.saved_capture("trend-pullback", row.id, db, owner))["unassessed_listings"] == 1
+        capture = await us_rule_screeners.saved_capture("trend-pullback", row.id, db, owner)
+        assert capture["unassessed_listings"] == 1
+        assert capture["selection"]["shortfall"] == 25
 
 
 @pytest.mark.anyio

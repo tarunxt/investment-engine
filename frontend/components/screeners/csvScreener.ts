@@ -9,7 +9,8 @@ export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: st
 export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "records"> & { portfolio_upload_id?: number };
 export type PortfolioCsvDataset = {
   columns: string[]; name_column: number | null; warnings: string[];
-  rows: { line: number; cells: string[]; listing: string | null; identity?: string | null; holding?: boolean }[];
+  rows: { line: number; cells: string[]; listing: string | null; identity?: string | null; holding?: boolean;
+    match_tier?: "strict" | "relaxed" }[];
 };
 export type PortfolioHoldingsCsv = PortfolioCsvDataset & { upload: PortfolioCsvUpload | null; holdings_as_of: string | null };
 export type RunParameterCsv = Omit<PortfolioCsvDataset, "rows"> & {

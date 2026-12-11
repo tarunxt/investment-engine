@@ -12,6 +12,7 @@ CARD = "csv-scorecard"
 NAME = "CSV Scorecard"
 SUMMARY = "Ranks active holdings and selected screener listings using 13 weighted technical and fundamental factors."
 VERSION = "csv-reversal-v2"
+US_TURNOVER_TARGET = 500_000
 FACTORS = (
     ("pullback", "Pullback / proximity", 15), ("bounce", "Short-term bounce", 15),
     ("rsi", "RSI setup", 10), ("macd", "MACD improvement", 15),
@@ -248,7 +249,7 @@ def score_factors(v, *, turnover_target=50_000_000):
 def calculation_methods(market, card=CARD):
     fields = US_INPUTS if market == "indmoney_us" else INPUTS
     labels = {key: {"label": label, "unit": unit} for key, label, unit in fields}
-    target = 500_000 if market == "indmoney_us" else 50_000_000
+    target = US_TURNOVER_TARGET if market == "indmoney_us" else 50_000_000
     return {"fields": labels, "factors": {
         key: [{field: part[field] for field in ("label", "share", "expression", "keys", "bounds", "unit", "rule")}
               for part in parts]
@@ -346,7 +347,7 @@ def calculate(manifest, weights, card=CARD):
     inputs, currency = (US_INPUTS, "USD") if us else (INPUTS, "INR")
     sources = input_sources(manifest, card)
     columns = factors_for(card)
-    target = 500_000 if us else 50_000_000
+    target = US_TURNOVER_TARGET if us else 50_000_000
     ranked = []
     for stock, reference, row, universe, title in scoring_inputs(manifest, sources, currency, card):
         values = imported_values(row, sources[reference], currency) if row else {}
@@ -397,7 +398,7 @@ def explain(manifest, result, saved_row, requested_factor=None):
     if not row or not positions or set(weights) != set(DEFAULTS):
         raise ValueError("The frozen inputs or saved weights for this score are unavailable.")
     values = imported_values(row, positions, currency)
-    parts = parts_for(card, values, 500_000 if us else 50_000_000)
+    parts = parts_for(card, values, US_TURNOVER_TARGET if us else 50_000_000)
     scores = scores_from_parts(parts)
     columns = factors_for(card)
     total = sum(scores[key] * weights[key] for key in weights) / 100

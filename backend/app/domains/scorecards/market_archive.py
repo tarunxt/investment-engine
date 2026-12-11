@@ -317,18 +317,18 @@ async def read_action_windows(db, identities, windows, known_at):
     return result
 
 
-async def read_cached(reader, *args):
+async def read_cached(reader, *args, timeout=2):
     try:
-        async with asyncio.timeout(2), AsyncSessionLocal() as db:
+        async with asyncio.timeout(timeout), AsyncSessionLocal() as db:
             return await reader(db, *args)
     except (SQLAlchemyError, OSError, TimeoutError, ValueError, TypeError, KeyError, OverflowError):
         log.warning("Public market evidence archive read unavailable", exc_info=True)
         return {}
 
 
-async def write_cached(writer, *args):
+async def write_cached(writer, *args, timeout=4):
     try:
-        async with asyncio.timeout(4), AsyncSessionLocal.begin() as db:
+        async with asyncio.timeout(timeout), AsyncSessionLocal.begin() as db:
             return await writer(db, *args)
     except (SQLAlchemyError, OSError, TimeoutError, ValueError, TypeError, KeyError, OverflowError):
         log.warning("Public market evidence archive write unavailable", exc_info=True)

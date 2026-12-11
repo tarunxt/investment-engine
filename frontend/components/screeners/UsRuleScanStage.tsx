@@ -24,6 +24,7 @@ type Capture = PortfolioCsvDataset & {
   unassessed_listings?: number | null;
   history_ineligible_listings?: number | null;
   listing_coverage?: ListingCoverage[] | null;
+  selection?: { target: number; strict_matches: number; relaxed_matches: number; shortfall: number; relaxed_query: string };
   started_at?: string;
   finished_at: string;
   history: { id: number; market_as_of: string; count: number; status: string }[];
@@ -127,6 +128,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   }, [client, scan, record, retry]);
   const navigation = { kind: "rule-screener", href: usRuleCaptureHref(scan, record), parameter: "view" } as const;
   const stamp = (value?: string) => value ? csvDate(value, "America/New_York") : undefined;
+  const selection = capture?.selection;
   return <main className="mx-auto max-w-6xl space-y-4 p-4 text-slate-900 sm:p-7">
     <div className="flex flex-wrap gap-4 text-sm font-medium text-indigo-700">
       <Link className="hover:underline" href="/console/indmoney-us#us-screeners">Back to OG Strategy · Stage 2</Link>
@@ -145,6 +147,9 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     {capture === undefined && !error && <p role="status">Loading screener results…</p>}
     {capture === null && <p>No saved US capture for this scan. Select the scan on the OG Strategy board and run it.</p>}
     {capture?.error && <p className="text-sm text-amber-900">{capture.error}</p>}
+    {!!selection?.shortfall && <p role="status" className="text-sm text-amber-900">
+      {capture?.records} of {selection.target} candidates qualified. This scan is short by {selection.shortfall}.
+    </p>}
     {tab === "inputs" && <StageEvidence title="Inputs" rows={[
       ["Source", capture?.source], ["Completed session", stamp(capture?.data_as_of)], ["Currency", "USD"],
     ]}/>}
@@ -153,10 +158,18 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
       ["Unassessed listings", capture?.unassessed_listings], ["Awaiting trading history", capture?.history_ineligible_listings],
     ]}>{capture?.listing_coverage && <ListingCoverageTable items={capture.listing_coverage}/>}</StageEvidence>}
     {tab === "rules" && <StageEvidence title="Rules & Filters">
+      {selection && <h3 className="font-medium">Strict query</h3>}
       {capture?.query && <pre className="whitespace-pre-wrap break-words text-sm">{capture.query}</pre>}
+      {selection && <>
+        <h3 className="font-medium">Relaxed query</h3>
+        <p className="text-sm">Applies below {selection.target} strict matches. Candidates are ranked by the scorecard’s technical factors.</p>
+        <pre className="whitespace-pre-wrap break-words text-sm">{selection.relaxed_query}</pre>
+      </>}
     </StageEvidence>}
     {tab === "flow" && <StageEvidence title="Stock Flow" rows={[
       ["Verified universe", capture?.universe_size], ["Passed the query", capture?.records],
+      ["Candidate target", selection?.target], ["Strict matches", selection?.strict_matches],
+      ["Relaxed matches added", selection?.relaxed_matches],
     ]}/>}
     {tab === "duration" && <StageEvidence title="Run Details" rows={[
       ["Capture started", stamp(capture?.started_at)], ["Capture finished", stamp(capture?.finished_at)],
@@ -182,6 +195,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
       </div>)}
     </StageEvidence>}
     {tab === "output" && capture && <>
+      {selection && <p className="text-sm">{selection.strict_matches} strict matches · {selection.relaxed_matches} relaxed matches</p>}
       <StageCsvExport name={capture.filename.replace(/\.csv$/, "")} rows={capture.rows.map(row => Object.fromEntries(
         capture.columns.map((column, index) => [column, index >= 4 && row.cells[index] !== "" ? Number(row.cells[index]) : row.cells[index]]),
       ))}/>

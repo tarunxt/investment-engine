@@ -1,5 +1,6 @@
 """Account-owned queries shared by the two Stage 2 markets."""
 
+from ast import dump
 from functools import lru_cache
 from typing import Literal
 
@@ -70,9 +71,45 @@ US_FIELDS = {key: key.replace(" ", "_") for key, _, _ in US_INPUTS}
 US_DEFAULTS = {scan: query.replace("Market Capitalization > 300", "Market Capitalization > 300\nAND Current price >= 5")
                for scan, query in DEFAULTS.items()}
 
+US_LIQUIDITY_FILTERS = """Market Capitalization > 300 AND
+Current price >= 5 AND
+Volume 1month average > 50000 AND
+"""
+US_RELAXED = {
+    "trend-pullback": US_LIQUIDITY_FILTERS + """DMA 50 > DMA 200 AND
+Current price >= 0.94 * DMA 50 AND
+Current price <= 1.18 * DMA 50 AND
+Return over 1month > -5 AND
+Return over 1week < 8 AND
+RSI >= 42 AND RSI <= 72""",
+    "tight-base": US_LIQUIDITY_FILTERS + """Current price >= 0.95 * DMA 50 AND
+DMA 50 >= 0.97 * DMA 200 AND
+Return over 1week >= -5 AND Return over 1week <= 5 AND
+Return over 1month >= -8 AND Return over 1month <= 12 AND
+Volume 1week average <= 1.15 * Volume 1month average AND
+RSI >= 42 AND RSI <= 70""",
+    "base-reclaim": US_LIQUIDITY_FILTERS + """Current price <= 0.92 * High price AND
+Current price > Low price AND
+Current price >= 0.90 * DMA 50 AND
+RSI >= 38 AND RSI <= 68 AND
+(Return over 1week > 0 OR MACD > MACD Previous Day)""",
+}
+
+
 @lru_cache(maxsize=64)
 def compile_us_query(query):
     return compile_expression(query, US_FIELDS)
+
+
+def us_run_queries(queries):
+    # A custom strict query may impose different limits. Relax only a built-in playbook.
+    return {
+        "us_rule_queries": queries,
+        "us_relaxed_queries": {
+            scan: US_RELAXED[scan] for scan, query in queries.items()
+            if scan in US_RELAXED and dump(compile_us_query(query)) == dump(compile_us_query(US_DEFAULTS[scan]))
+        },
+    }
 
 
 def action(scan, market="india"):

@@ -22,6 +22,7 @@ export function PortfolioCsvTable({ data, market }: { data: PortfolioCsvDataset;
           {row.listing
           ? <TradingViewSymbolLink symbol={row.listing} market={market}>{value || row.listing}</TradingViewSymbolLink>
           : value}
+          {row.match_tier === "relaxed" && <span className="whitespace-nowrap text-xs text-slate-600">Relaxed</span>}
         </span>
       ) : value),
     }))} empty="No records in this CSV." />
