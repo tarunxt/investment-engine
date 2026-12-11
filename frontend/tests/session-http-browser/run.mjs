@@ -30,7 +30,33 @@ try{
  browser=await chromium.launch({executablePath:process.env.SESSION_PROOF_CHROMIUM||'/usr/bin/chromium',headless:true,args:['--no-sandbox','--disable-background-networking','--disable-component-update']});receipt.browser=await browser.version();
  await run('cookie flags, trusted update and client update rejection',async()=>{const f=await fixture();assert.equal((await counts()).claims,0,'SSR must not refresh');const before=await f.cookie();assert.ok(before.httpOnly&&before.secure&&before.sameSite==='Lax');assert.equal(await read(f.pages[0]),200);const after=await f.cookie();assert.notEqual(hash(after.value),hash(before.value));const decoded=await decode({secret,salt:after.name,token:after.value});assert.equal(decoded.sessionGeneration,f.token.sessionGeneration);const session=await f.pages[0].evaluate(()=>fetch('/api/auth/session').then(r=>r.text()));assert.ok(!session.includes(decoded.refreshToken)&&!session.includes(decoded.accessToken));await f.pages[0].locator('#client-update').click();await pause(300);assert.equal(await read(f.pages[1]),200);assert.equal((await counts()).refreshes,1);});
  await run('missing access uses refresh exchange',async()=>{const f=await fixture({missing:true});assert.equal(await read(f.pages[0]),200);assert.equal((await counts()).refreshes,1);});
- await run('two-process concurrent refresh and late stale cookie',async()=>{const f=await fixture();await control('mode',{mode:'concurrent'});const statuses=await Promise.all(f.pages.map(read));const c=await counts();receipt.concurrency={statuses,refreshes:c.refreshes,claims:c.claims};assert.deepEqual([...statuses].sort(),[200,409]);assert.equal(c.refreshes,1);assert.equal(c.families[f.record.sid].active,true);const latest=await f.cookie();const stale=await wire(origins[1],'/backend-api/__proof/private',{cookie:`${latest.name}=${f.original}`});assert.equal(stale.status,409);assert.equal(stale.headers['set-cookie'],undefined);assert.equal(hash((await f.cookie()).value),hash(latest.value));assert.equal(await read(f.pages[1]),200);});
+ await run('two-process concurrent refresh and late stale cookie', async () => {
+  const f = await fixture();
+  const wireStatuses = [];
+  for (const page of f.pages) {
+   page.on('response', response => {
+    if (new URL(response.url()).pathname === '/backend-api/__proof/private') {
+     wireStatuses.push(response.status());
+    }
+   });
+  }
+  await control('mode', {mode: 'concurrent'});
+  const statuses = await Promise.all(f.pages.map(read));
+  const c = await counts();
+  receipt.concurrency = {statuses, wireStatuses: [...wireStatuses], refreshes: c.refreshes, claims: c.claims};
+  assert.deepEqual([...wireStatuses].sort(), [200, 200, 409]);
+  assert.deepEqual(statuses, [200, 200]);
+  assert.equal(c.refreshes, 1);
+  assert.equal(c.families[f.record.sid].active, true);
+  const latest = await f.cookie();
+  const stale = await wire(origins[1], '/backend-api/__proof/private', {
+   cookie: `${latest.name}=${f.original}`
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.headers['set-cookie'], undefined);
+  assert.equal(hash((await f.cookie()).value), hash(latest.value));
+  assert.equal(await read(f.pages[1]), 200);
+ });
  for(const mode of ['lost_claim','lost_refresh'])await run(mode+' forbids takeover and permits explicit reauthentication',async()=>{const f=await fixture(),before=hash((await f.cookie()).value);await control('mode',{mode});assert.equal(await read(f.pages[0]),504);assert.equal(await read(f.pages[1]),409);await pause(1500);assert.equal(hash((await f.cookie()).value),before);assert.equal((await counts()).refreshes,mode==='lost_claim'?0:1);await control('mode',{mode:'normal'});const status=await f.pages[0].evaluate(async()=>{const {csrfToken}=await fetch('/api/auth/csrf').then(r=>r.json());const r=await fetch('/api/auth/callback/credentials',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded','X-Auth-Return-Redirect':'1'},body:new URLSearchParams({csrfToken,email:'proof42@example.com',password:'SyntheticSession42!',callbackUrl:location.origin+'/session-proof'})});return r.status;});assert.equal(status,200);await f.pages[0].goto(origins[0]+'/session-proof');assert.equal(await read(f.pages[0]),200);});
  await run('expired logout with reserved intent revokes only current family',async()=>{const f=await fixture(),other=await control('issue',{uid:42,expired:false});const claim=await fetch('http://127.0.0.1:24381/auth/refresh-intent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({refresh_token:f.record.pair.refresh_token})});assert.equal(claim.status,200);await f.pages[0].evaluate(()=>{localStorage.setItem('investment-engine:dashboard-overview-cache:synthetic','private');localStorage.setItem('investment-engine:theme-preference','dark');});await f.pages[0].locator('#logout').click();await f.pages[0].waitForURL('**/login*');const c=await counts();assert.equal(c.families[f.record.sid].active,false);assert.equal(c.families[other.sid].active,true);assert.equal(c.refreshes,0);assert.equal((await f.context.cookies()).some(c=>c.name.startsWith('__Secure-authjs.session-token')),false);assert.equal(await f.pages[0].evaluate(()=>localStorage.getItem('investment-engine:dashboard-overview-cache:synthetic')),null);assert.equal(await f.pages[0].evaluate(()=>localStorage.getItem('investment-engine:theme-preference')),'dark');});
  await run('held SDK signout and generic 401 preserve finite retry and acknowledgement',async()=>{const f=await fixture({expired:false});let release;const held=new Promise(r=>{release=r;});await f.context.route('**/api/auth/signout',async r=>{if(r.request().method()==='POST')await held;await r.continue();});await f.pages[0].locator('#logout').click();await f.pages[0].waitForFunction(()=>document.querySelector('#identity')?.textContent==='anonymous');await f.pages[0].waitForFunction(()=>document.querySelector('#error')?.textContent?.includes('server confirmed revocation'),{},{timeout:12000});assert.equal(await read(f.pages[0]),401);assert.equal(new URL(f.pages[0].url()).pathname,'/session-proof');const n=(await counts()).events.filter(x=>x.path==='/auth/logout-refresh').length;assert.equal(n,1);release();await pause(300);await f.pages[0].locator('#logout').click();await f.pages[0].waitForURL('**/login*');assert.equal((await counts()).events.filter(x=>x.path==='/auth/logout-refresh').length,n);});
