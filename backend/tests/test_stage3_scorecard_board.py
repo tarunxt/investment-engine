@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from app.domains.scorecards import board, custom, router, storage
-from app.domains.scorecards.final import calculate_final, policy
+from app.domains.scorecards.final import SCORECARD_MEAN, calculate_final, policy
 from test_auto_rebalance_audit_durability import audit_db, anyio_backend
 
 KEY = "custom-" + "a" * 32
@@ -133,12 +133,14 @@ def test_incomplete_custom_evidence_and_methodologies():
 
 
 @pytest.mark.anyio
-async def test_partial_final_reports_only_positive_weight_numeric_contributors(audit_db):
+@pytest.mark.parametrize("aggregation", [None, SCORECARD_MEAN])
+async def test_final_reports_numeric_contributors_for_the_saved_aggregation(audit_db, aggregation):
     from app.domains.scorecards import coverage
     owner = SimpleNamespace(id=7)
     stocks = [{"listing":"NSE:A","settled":0,"units":0}, {"listing":"NSE:B","settled":0,"units":0}]
+    manifest = {"stocks": stocks, **({"strategy": "og"} if aggregation == SCORECARD_MEAN else {})}
     async with audit_db.sessions() as db:
-        rev = await storage.append(db,7001,"revision","weights",{"digest":"weights","manifest":{"stocks":stocks}})
+        rev = await storage.append(db,7001,"revision","weights",{"digest":"weights","manifest":manifest})
         attempts = {}
         for card, values in {"rebalance":[None,None], "technical":[60,70], "threats":[0,None], "pairwise":[99,99]}.items():
             result = {"status":"completed","rows":[{"listing":s["listing"],"score":v,"coverage":"Complete" if v is not None else "Unassessed"} for s,v in zip(stocks,values)]}
@@ -147,17 +149,23 @@ async def test_partial_final_reports_only_positive_weight_numeric_contributors(a
         final = await router.finalize("india",rev.id,router.Finalize(sequence=42,attempts=attempts,
             weights={"rebalance":50,"technical":25,"threats":25,"pairwise":0}),db,owner)
         listing = {r["listing"]:r for r in final["rows"]}
-        assert listing["NSE:A"]["final"] == 30 and listing["NSE:A"]["available_weight"] == 50
-        assert listing["NSE:B"]["final"] == 70 and listing["NSE:B"]["available_weight"] == 25
-        assert all(r["status"]=="Provisional" and not r["trade_eligible"] for r in listing.values())
+        if aggregation == SCORECARD_MEAN:
+            assert listing["NSE:A"]["final"] == 53 and listing["NSE:B"]["final"] == 84.5
+        else:
+            assert listing["NSE:A"]["final"] == 30 and listing["NSE:A"]["available_weight"] == 50
+            assert listing["NSE:B"]["final"] == 70 and listing["NSE:B"]["available_weight"] == 25
+            assert all(r["status"]=="Provisional" and not r["trade_eligible"] for r in listing.values())
         # No Pairwise packet is needed to compute the frozen final provenance.
         from sqlalchemy import select
         from app.domains.scorecards.coverage import Stage, Workflow
         def scoped(*columns):
             return select(*columns).select_from(Stage).join(Workflow).where(Workflow.id==7001)
         _,summary = await coverage.rebalance_summary(db,scoped,rev.id,False,7,"india")
-        assert summary["contributors"] == {"technical":{"output_id":attempts["technical"],"listings":2},
-                                           "threats":{"output_id":attempts["threats"],"listings":1}}
+        expected = {"technical":{"output_id":attempts["technical"],"listings":2},
+                    "threats":{"output_id":attempts["threats"],"listings":1}}
+        if aggregation == SCORECARD_MEAN:
+            expected["pairwise"] = {"output_id": attempts["pairwise"], "listings": 2}
+        assert summary["contributors"] == expected
 
 
 @pytest.mark.anyio
