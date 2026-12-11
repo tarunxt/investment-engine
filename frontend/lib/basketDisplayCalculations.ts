@@ -319,14 +319,16 @@ export function indmoneyActionSizing(targetWeight: number | null, totalAssets: n
 }
 
 /** Size the US workflow draft from actual held shares at the same quote as the target. */
-export function indmoneyPositionSizing(targetWeight: number | null, totalAssets: number | null, held: number | null, vendorLtp: number | null, weightDifference: number | null) {
+export function indmoneyPositionSizing(targetWeight: number | null, totalAssets: number | null, held: number | null, vendorLtp: number | null, weightDifference: number | null, snapshotValue: number | null = null) {
   const { targetAmount, targetStocks: quotedTarget, price } = indmoneyActionSizing(targetWeight, totalAssets, null, vendorLtp);
   const targetStocks = targetAmount === 0 ? 0 : quotedTarget;
   const raw = targetStocks !== null && held !== null && Number.isFinite(held) && held >= 0 ? targetStocks - held : null;
   const stocks = raw !== null && Math.abs(raw) < 1e-10 ? 0 : raw;
   const difference = stocks !== null && weightDifference !== null && Math.sign(stocks) !== Math.sign(weightDifference);
   const directionConflict = Boolean(difference && stocks !== 0);
-  const amount = stocks === 0 ? 0 : stocks !== null && price !== null ? stocks * price : null;
+  const snapshotDelta = price === null && targetAmount !== null && snapshotValue !== null
+    && Number.isFinite(snapshotValue) && snapshotValue >= 0 ? targetAmount - snapshotValue : null;
+  const amount = stocks === 0 ? 0 : stocks !== null && price !== null ? stocks * price : snapshotDelta;
   return { targetAmount, targetStocks, stocks, amount, price, directionConflict };
 }
 

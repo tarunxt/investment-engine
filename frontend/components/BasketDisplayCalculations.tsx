@@ -58,12 +58,17 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
         if (active && result) {
           const { failed, missingUpstox, quotes, upstoxQuotes, ...data } = result;
           const now = Date.now();
+          const pricedUsListings = new Set(data.vendorPrices.map(({ quote }) => quote.instrument));
           setState(previous => {
             const retain = (missing: Set<string>, rows: typeof quotes = []) => previous.request === request ? rows.filter(row => {
               const age = now - Date.parse(row.as_of);
               return missing.has(row.instrument) && age >= 0 && age <= BASKET_QUOTE_MAX_AGE_MS;
             }) : [];
+            const lastKnownUsPrices = previous.request === request
+              ? (previous.vendorPrices ?? []).filter(({ quote }) => !pricedUsListings.has(quote.instrument))
+              : [];
             return { request, attempt, ...data, quotes: [...quotes, ...retain(failed, previous.quotes)],
+              vendorPrices: [...data.vendorPrices, ...lastKnownUsPrices],
               upstoxQuotes: [...upstoxQuotes, ...retain(missingUpstox, previous.upstoxQuotes)] };
           });
         }
@@ -76,7 +81,7 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
         // HTTP failures (including rate limits) back off up to five minutes.
         const delay = failures ? Math.min(300_000, 30_000 * 2 ** Math.min(failures, 4)) : 30_000;
         nextRefresh = Date.now() + delay;
-        if (active && market === "india" && requested.length <= 500 && visible()) timer = setTimeout(refresh, delay);
+        if (active && requested.length <= 500 && visible()) timer = setTimeout(refresh, delay);
       }
     };
     const load = async () => {
@@ -88,35 +93,36 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
       const missingUpstox = new Set<string>();
       if (requested.length > 500) throw new Error("Display quote batch exceeds 500 instruments.");
       for (let offset = 0; offset < requested.length; offset += 50) {
-        if (!active || market === "india" && !visible()) return null;
+        if (!active || !visible()) return null;
         const batch = requested.slice(offset, offset + 50);
-        if (market === "us") {
-          const supported = batch.filter(key => /^(NASDAQ|NYSE|NYSEARCA|NYSEAMERICAN):[A-Z0-9.-]{1,24}$/.test(key));
-          if (supported.length !== batch.length) warnings.push("Some US listing identities are unsupported or ambiguous; verified listing mapping is required.");
-          if (!supported.length) continue;
-          const requestedAt = Date.now();
-          const data = await apiService.indmoneyDisplayQuotes(supported);
-          const estimates = data.quote_estimates ?? [];
-          if (data.provider !== "Alpaca" || data.feed !== "iex" || !Array.isArray(data.quotes) || !Array.isArray(data.missing)
-            || !Array.isArray(estimates) || data.quotes.some(quote => quote.price_kind !== undefined)
-            || estimates.some(quote => quote.price_kind !== "bid_ask_midpoint")
-            || [data.quotes, estimates].some(rows => new Set(rows.map(row => row.instrument)).size !== rows.length)) {
-            throw new Error("US vendor quote response scope is invalid.");
-          }
-          const checkedAt = Date.parse(data.checked_at ?? "");
-          for (const quote of [...data.quotes, ...estimates]) {
-            const observed = Date.parse(quote.as_of), received = Date.parse(quote.received_at);
-            if (!supported.includes(quote.instrument) || quote.provider !== "Alpaca" || quote.feed !== "iex" || quote.currency !== "USD" || !quote.security_id || ({NASDAQ:"XNAS",NYSE:"XNYS",NYSEARCA:"ARCX",NYSEAMERICAN:"XASE"} as Record<string,string>)[quote.instrument.split(":")[0]] !== quote.listing_mic || !quote.share_class || !Number.isFinite(observed) || !Number.isFinite(received) || observed > received || !Number.isFinite(quote.price) || quote.price <= 0 || !quote.source?.startsWith("US vendor Alpaca")) throw new Error("US vendor quote identity, time or price is invalid.");
-            // Anchor lifetime to the server's check, allowing for request travel time.
-            const sourceDeadline = observed + BASKET_QUOTE_MAX_AGE_MS;
-            const expiresAt = checkedAt >= received ? requestedAt + sourceDeadline - checkedAt : sourceDeadline;
-            vendorPrices.push({ quote, expiresAt });
-          }
-          const estimated = new Set(estimates.map(row => row.instrument));
-          warnings.push(...data.missing.filter(row => !estimated.has(row.instrument)).map(row => row.reason));
-          continue;
-        }
         try {
+          if (market === "us") {
+            const supported = batch.filter(key => /^(NASDAQ|NYSE|NYSEARCA|NYSEAMERICAN):[A-Z0-9.-]{1,24}$/.test(key));
+            if (supported.length !== batch.length) warnings.push("Some US listing identities are unsupported or ambiguous; verified listing mapping is required.");
+            if (!supported.length) continue;
+            const requestedAt = Date.now();
+            const data = await apiService.indmoneyDisplayQuotes(supported, controller.signal);
+            const estimates = data.quote_estimates ?? [];
+            if (data.provider !== "Alpaca" || data.feed !== "iex" || !Array.isArray(data.quotes) || !Array.isArray(data.missing)
+              || !Array.isArray(estimates) || data.quotes.some(quote => quote.price_kind !== undefined)
+              || estimates.some(quote => quote.price_kind !== "bid_ask_midpoint")
+              || [data.quotes, estimates].some(rows => new Set(rows.map(row => row.instrument)).size !== rows.length)) {
+              throw new Error("US vendor quote response scope is invalid.");
+            }
+            const checkedAt = Date.parse(data.checked_at ?? "");
+            const batchPrices = [...data.quotes, ...estimates].map(quote => {
+              const observed = Date.parse(quote.as_of), received = Date.parse(quote.received_at);
+              if (!supported.includes(quote.instrument) || quote.provider !== "Alpaca" || quote.feed !== "iex" || quote.currency !== "USD" || !quote.security_id || ({NASDAQ:"XNAS",NYSE:"XNYS",NYSEARCA:"ARCX",NYSEAMERICAN:"XASE"} as Record<string,string>)[quote.instrument.split(":")[0]] !== quote.listing_mic || !quote.share_class || !Number.isFinite(observed) || !Number.isFinite(received) || observed > received || !Number.isFinite(quote.price) || quote.price <= 0 || !quote.source?.startsWith("US vendor Alpaca")) throw new Error("US vendor quote identity, time or price is invalid.");
+              // Anchor lifetime to the server's check, allowing for request travel time.
+              const sourceDeadline = observed + BASKET_QUOTE_MAX_AGE_MS;
+              const expiresAt = checkedAt >= received ? requestedAt + sourceDeadline - checkedAt : sourceDeadline;
+              return { quote, expiresAt };
+            });
+            vendorPrices.push(...batchPrices);
+            const estimated = new Set(estimates.map(row => row.instrument));
+            warnings.push(...data.missing.filter(row => !estimated.has(row.instrument)).map(row => row.reason));
+            continue;
+          }
           const data = await apiService.zerodhaDisplayQuotes(batch, controller.signal);
           if (!Array.isArray(data.quotes) || !Array.isArray(data.missing) || data.quotes.some(quote => !batch.includes(quote.instrument))) throw new Error("Quote response does not match this basket.");
           if (data.upstox_quotes !== undefined && (!Array.isArray(data.upstox_quotes) || data.upstox_quotes.some(quote => !batch.includes(quote.instrument) || !quote.source?.startsWith("Upstox ")))) throw new Error("Upstox response does not match this basket.");
@@ -141,19 +147,15 @@ export function useBasketDisplayQuotes(open: boolean, market: "india" | "us", in
     };
     const visibilityChanged = () => {
       if (timer) clearTimeout(timer);
-      if (visible() && market === "india" && !running && requested.length <= 500) {
+      if (visible() && !running && requested.length <= 500) {
         // Returning to a visible tab refreshes when due. Repeated tab switches
         // cannot bypass the normal interval or an error cooldown.
         if (Date.now() < nextRefresh) timer = setTimeout(refresh, nextRefresh - Date.now());
         else void refresh();
       }
     };
-    if (market === "india") document.addEventListener("visibilitychange", visibilityChanged);
-    // US quotes retain their existing one-shot behavior, even in hidden tabs.
-    if (market === "us") {
-      void load().then(result => { if (active && result) setState({ request, attempt, ...result }); })
-        .catch((error: unknown) => { if (active) setState({ request, attempt, quotes: [], error: error instanceof Error ? error.message : "Live display quotes are unavailable." }); });
-    } else void refresh();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    void refresh();
     return () => {
       active = false;
       controller.abort();
@@ -356,7 +358,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const shown = india ? {stocks: target == null ? null : venue?.shares ?? null, amount: target == null || venue?.shares == null ? null : venue.shares === 0 ? 0 : venue.shares * venue.price!} : market === "india" && target === 0 ? {stocks: 0, amount: 0} : amount;
     const priceEvidence = sourceStock.upstoxSource?.startsWith("Upstox ") && Number.isFinite(Date.parse(sourceStock.upstoxAsOf ?? ""));
     const actionSizing = market === "india" ? basketActionSizing({ totalAssets, currentWeight: comparison.current, targetWeight: target, holdingQuantity: sourceStock.holdingQuantity ?? null, targetShares: india ? target == null ? null : venue?.shares : undefined, upstoxLtp: priceEvidence ? sourceStock.upstoxLtp ?? null : null }) : usFinals
-      ? indmoneyPositionSizing(target, totalAssets, sourceStock.holdingQuantity ?? null, pricing.price, comparison.difference)
+      ? indmoneyPositionSizing(target, totalAssets, sourceStock.holdingQuantity ?? null, pricing.price, comparison.difference, sourceStock.currentValue ?? null)
       : indmoneyActionSizing(target, totalAssets, sourceStock.investedValue ?? null, pricing.price);
     const usTarget = market === "us" && "targetStocks" in actionSizing
       ? { stocks: actionSizing.targetStocks, amount: actionSizing.targetAmount } : null;
@@ -538,11 +540,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       status: loading ? "loading" as const : error || data?.truncated ? "error" as const : undefined,
     };
     const held = market === "india" && (popup.kind === "Target Zerodha Stocks" || popup.kind === "Target Zerodha Amount") ? sellHoldingDisplay(stock) : null;
-    if (market === "us" && /^(Action|Target) Indmoney/.test(popup.kind)) {
-      const values = metrics(stock), source = values.sourceStock;
-      const usd = usFinals
-        ? indmoneyPositionSizing(values.target, totalAssets, source.holdingQuantity ?? null, values.actionSizing.price, values.comparison.difference)
-        : indmoneyActionSizing(values.target, totalAssets, source.investedValue ?? null, values.actionSizing.price);
+    if (market === "us" && "targetAmount" in values.actionSizing && /^(Action|Target) Indmoney/.test(popup.kind)) {
+      const source = values.sourceStock;
+      const usd = values.actionSizing;
       const action = popup.kind.startsWith("Action"), shares = popup.kind.endsWith("Stocks");
       const value = action ? shares ? usd.stocks : usd.amount : shares ? usd.targetStocks : usd.targetAmount;
       popupContent = <BasketMetricPopup title={india && history ? meanLabel : popup.kind} eyebrow={`${stock.exchange}:${stock.symbol} / ${broker}`} summary={{ label: popup.kind, value: shares ? concise(value) : currency(value), subtitle: "USD allocation estimate · fractional shares", metrics: [{ label: "Target Weight", value: percent(values.target) }, { label: usFinals ? "Shares held" : "Current invested amount", value: usFinals ? concise(source.holdingQuantity) : currency(source.investedValue) }, { label: "Alpaca IEX LTP", value: currency(usd.price) }], notice: "Display estimate only. Vendor quote time and source must be verified before execution.", warning: value === null }} onClose={() => setPopup(null)}>
@@ -550,7 +550,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         <p>Target Indmoney Stocks = Target Indmoney Amount / Alpaca IEX LTP = {number(usd.targetStocks)}.</p>
         {usFinals ? <>
           <p>Action IndMoney Stocks = Target fractional shares − Shares held = {number(usd.targetStocks)} − {number(source.holdingQuantity)} = {number(usd.stocks)}.</p>
-          <p>Action IndMoney Amount = Action IndMoney Stocks × Alpaca IEX LTP = {currency(usd.amount)}.</p>
+          {usd.price === null && usd.amount !== null
+            ? <p>Estimated action amount = target amount − saved holding value = {currency(usd.targetAmount)} − {currency(source.currentValue)} = {currency(usd.amount)}.</p>
+            : <p>Action IndMoney Amount = Action IndMoney Stocks × Alpaca IEX LTP = {currency(usd.amount)}.</p>}
           {"directionConflict" in usd && usd.directionConflict && <p role="alert">The snapshot weights and quote-based sizing disagree on trade direction. Review the holding and the quote.</p>}
           {popup.draftUnits != null && <p>Selected draft · {number(popup.draftUnits)} shares · {currency(usd.price == null ? null : popup.draftUnits * usd.price)}</p>}
         </> : <><p>Action Indmoney Amount ($) = Target Indmoney Amount − Current invested amount in this stock = {currency(usd.targetAmount)} − {currency(source.investedValue)} = {currency(usd.amount)}.</p>
