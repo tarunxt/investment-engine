@@ -353,6 +353,9 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                     archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
+    # A 500-listing daily scan can read and write 126,000 candle observations.
+    # Give wide rule captures more time inside the existing screener job deadline.
+    wide_rule_capture = rule_inputs and len(keys) > 100
     prior = (previous or {}).get("listings", {})
     identities = {**(bottom_identities or {}), **(identities or {})}
     durable = archive_stats is not None
@@ -372,7 +375,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         exact = {key: identities[key] for key in keys if key in identities
                  and market_archive.identity_matches("us", key, identities[key])}
         # A later capture may have restated prices around a split.
-        shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, cutoff)
+        shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, cutoff,
+                                                  timeout=8 if wide_rule_capture else 2)
         shared = {key: rows for key, rows in shared.items() if coherent(rows)}
         if prior_public is not None:
             prior_public.update(shared)
@@ -464,7 +468,7 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             return max((saved, fresh), key=quality)
 
         tasks = {key: asyncio.create_task(load(key)) for key in keys}
-        available = await source_results(tasks, timeout=38)
+        available = await source_results(tasks, timeout=110 if wide_rule_capture else 38)
 
         def timed_out(key):
             bars = shared.get(key) or archived.get(key, {})
@@ -518,6 +522,7 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         archive_stats["bars_available"] = sum(len(observed[key]) for key in exact)
         archive_stats["bars_written"] = await market_archive.write_cached(
             market_archive.store_bars, "us", exact, persisted,
+            timeout=25 if wide_rule_capture else 4,
         ) if persisted else 0
     return schedule, observed
 

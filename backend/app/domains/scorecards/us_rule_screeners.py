@@ -14,7 +14,7 @@ from app.domains.bottom_fishing.query import evaluate, unresolved_fields
 from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.infrastructure.database.session import get_async_db
-from . import csv_scorecard_schema as schema, screener_queries
+from . import csv_scorecard, csv_scorecard_schema as schema, screener_queries
 from .research import NEW_YORK
 from .screener_library import read_us_library, us_router
 from .universe import utc
@@ -25,6 +25,8 @@ from .us_rule_metrics import PRICE_LOOKBACKS, financial_metrics, price_metrics, 
 RESOURCE = "us-og-rule-capture"
 SOURCE = "US daily market data and SEC EDGAR"
 SESSION_COUNT = 252
+UNIVERSE_LIMIT = 500
+CANDIDATE_TARGET = 25
 
 
 def query_values(raw):
@@ -32,7 +34,36 @@ def query_values(raw):
             for field, _, measure in schema.US_INPUTS if (value := raw.get(field)) is not None}
 
 
-async def collect(owner, listings, cutoff, queries=None, *, evidence=None):
+def rule_match(compiled, raw):
+    # A verified latest close is required for both passes, including financial-only queries.
+    return evaluate(compiled, query_values(raw)) if "current price" in raw else None
+
+
+def relaxed_matches(scan, query, values, strict):
+    needed = CANDIDATE_TARGET - len(strict)
+    if needed <= 0:
+        return []
+    compiled = screener_queries.compile_us_query(query)
+    card = f"{scan}-scorecard"
+    theme = csv_scorecard.THEMES[card]
+    weights = csv_scorecard.factors_for(card)[:len(theme.technical_labels)]
+    strict_keys = set(strict)
+
+    def rank(key):
+        raw = values[key]
+        inputs = {}
+        for field, _, measure in schema.US_INPUTS:
+            value = raw.get(field)
+            inputs[field] = value / 100 if measure == "%" and value is not None else value
+        parts = csv_scorecard.parts_for(card, inputs, csv_scorecard.US_TURNOVER_TARGET)
+        scores = csv_scorecard.scores_from_parts(parts)
+        return -sum(weight * scores[factor] for factor, _, weight in weights), key
+
+    eligible = (key for key, raw in values.items() if key not in strict_keys and rule_match(compiled, raw) is True)
+    return sorted(eligible, key=rank)[:needed]
+
+
+async def collect(owner, listings, cutoff, queries=None, *, evidence=None, relaxed_queries=None):
     by_key = {row["identity"]["instrument"]: row for row in listings}
     references = {key: row["identity"] for key, row in by_key.items()}
     identities = {key: resolve_listing(tuple(key.split(":", 1)), [row])[1] for key, row in references.items()}
@@ -55,11 +86,14 @@ async def collect(owner, listings, cutoff, queries=None, *, evidence=None):
     if evidence is not None:
         evidence.update(days=list(schedule), bars=bars, archive=archived, first_trades=first_trades,
                         previous={key: price_metrics(rows, schedule) for key, rows in archived.items()})
-    compiled = [screener_queries.compile_us_query(query) for query in queries.values()] if queries else []
-    candidates = [key for key, raw in values.items() if "current price" in raw
-                  and (not compiled or any(evaluate(rule, query_values(raw)) is not False for rule in compiled))]
+    compiled = {scan: screener_queries.compile_us_query(query) for scan, query in (queries or {}).items()}
+    candidates = {key for key, raw in values.items() if "current price" in raw
+                  and (not compiled or any(rule_match(rule, raw) is not False for rule in compiled.values()))}
+    for scan, relaxed_query in (relaxed_queries or {}).items():
+        strict = [key for key, raw in values.items() if rule_match(compiled[scan], raw) is True]
+        candidates.update(relaxed_matches(scan, relaxed_query, values, strict))
     if candidates:
-        issuers = await issuer_packets(candidates, cutoff, facts=True, expected_ciks=ciks)
+        issuers = await issuer_packets([key for key in values if key in candidates], cutoff, facts=True, expected_ciks=ciks)
         for key, issuer in issuers.items():
             values[key].update(financial_metrics(issuer, cutoff, values[key]["market capitalization"]))
     return close, values
@@ -102,22 +136,25 @@ def listing_coverage(key, raw, compiled, fields, evidence):
     return None
 
 
-def capture(query, listings, values, close, now, missing_venues, evidence=None):
+def capture(query, listings, values, close, now, missing_venues, evidence=None, *, scan=None, relaxed_query=None):
     from .screener_parameters import display_value, metric_columns, receipt
     from .csv_import_format import normalize
 
     compiled = screener_queries.compile_us_query(query)
+    by_key = {security["identity"]["instrument"]: security for security in listings}
+    strict_results = {key: rule_match(compiled, values[key]) for key in by_key}
+    strict = [key for key, match in strict_results.items() if match is True]
+    use_relaxed = relaxed_query is not None and len(strict) < CANDIDATE_TARGET
+    relaxed = relaxed_matches(scan, relaxed_query, values, strict) if use_relaxed else []
+    if use_relaxed:
+        compiled = screener_queries.compile_us_query(f"({query}) OR ({relaxed_query})")
     rows, counts, coverage = [], Counter(), []
     undecided = history_ineligible = 0
     metrics = schema.US_INPUTS
     columns = metric_columns("us")
-    for security in listings:
-        identity = security["identity"]
-        key = identity["instrument"]
+    for key in by_key:
         raw = values[key]
-        observed = query_values(raw)
-        # A listing with no verified latest close cannot enter any fresh scan, even an edited financial-only query.
-        matched = evaluate(compiled, observed) if "current price" in raw else None
+        matched = rule_match(compiled, raw) if use_relaxed else strict_results[key]
         fields = rule_missing_inputs(compiled, raw) if matched is None else []
         item = listing_coverage(key, raw, compiled, fields, evidence) if evidence is not None else None
         if matched is None:
@@ -125,7 +162,8 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None):
             # A verified first trade and a complete post-listing series distinguish age from a feed gap.
             if (waiting and not item["missing_sessions"] and not item["iex_volume"]
                     and all(PRICE_LOOKBACKS.get(field, 0) > waiting["completed"] for field in fields)
-                    and evaluate(compiled, observed, ineligible_fields={screener_queries.US_FIELDS[field] for field in fields}) is False):
+                    and evaluate(compiled, query_values(raw),
+                                 ineligible_fields={screener_queries.US_FIELDS[field] for field in fields}) is False):
                 waiting["fields"] = fields
                 item["missing_fields"] = []
                 history_ineligible += 1
@@ -134,13 +172,16 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None):
                 undecided += 1
         if item:
             coverage.append(item)
-        if matched is not True:
-            continue
-        cells = [normalize(display_value(raw.get(field), measure, "us"), column, "us")
-                 for (field, _, measure), column in zip(metrics, columns, strict=True)]
-        listing = {"exchange": security["venue"], "symbol": security["symbol"], "name": security["name"],
-                   "identity": identity, "csv": receipt(len(rows) + 2, close, key, cells)}
-        rows.append(listing)
+    for tier, keys in (("strict", strict), ("relaxed", relaxed)):
+        for key in keys:
+            security = by_key[key]
+            cells = [normalize(display_value(values[key].get(field), measure, "us"), column, "us")
+                     for (field, _, measure), column in zip(metrics, columns, strict=True)]
+            listing = {"exchange": security["venue"], "symbol": security["symbol"], "name": security["name"],
+                       "identity": security["identity"], "csv": receipt(len(rows) + 2, close, key, cells)}
+            if relaxed_query is not None:
+                listing["match_tier"] = tier
+            rows.append(listing)
     fully_missing = all("current price" not in values[listing["identity"]["instrument"]] for listing in listings)
     status = "failed" if fully_missing else "partial" if undecided or missing_venues else "completed"
     error = "US daily price evidence is unavailable for all listings." if fully_missing else None
@@ -151,19 +192,24 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None):
                                              f"Unavailable venues: {venues}" if venues else "") if part)
         if undecided and not counts:
             error = " · ".join(filter(None, (error, f"Rule could not be evaluated for {undecided} listings.")))
+    selection = {"target": CANDIDATE_TARGET, "strict_matches": len(strict), "relaxed_matches": len(relaxed),
+                 "shortfall": max(0, CANDIDATE_TARGET - len(rows)), "relaxed_query": relaxed_query}
     return {"status": status, "query": query, "error": error, "rows": rows, "total": len(rows),
             "universe_size": len(listings), "missing_counts": dict(counts), "market_as_of": close,
             "unassessed_listings": undecided, "history_ineligible_listings": history_ineligible, "listing_coverage": coverage,
+            **({"selection": selection} if relaxed_query is not None else {}),
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
-async def execute(owner, queries):
+async def execute(owner, queries, *, relaxed_queries=None):
     now = datetime.now(timezone.utc)
     async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
-        listings, missing_venues = await current_universe(client, cache, now.astimezone(NEW_YORK).date())
+        listings, missing_venues = await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=UNIVERSE_LIMIT)
     evidence = {}
-    close, values = await collect(owner, listings, now, queries, evidence=evidence)
-    results = {scan: capture(query, listings, values, close, now, missing_venues, evidence)
+    relaxed_queries = relaxed_queries or {}
+    close, values = await collect(owner, listings, now, queries, evidence=evidence, relaxed_queries=relaxed_queries)
+    results = {scan: capture(query, listings, values, close, now, missing_venues, evidence,
+                             scan=scan, relaxed_query=relaxed_queries.get(scan))
                for scan, query in queries.items()}
     return {"status": "failed" if all(result["status"] == "failed" for result in results.values()) else "completed",
             "market_as_of": close, "report": {"scans": results}}
@@ -212,7 +258,7 @@ async def queue_refresh(request: Request, db=Depends(get_async_db), user=Depends
     if not queries:
         raise HTTPException(409, "Add a US rule screener to OG Strategy before refreshing.")
     row = ActivityLog(user_id=user.id, action=PENDING, resource_type=RESOURCE,
-                      details=json.dumps({"market": "us", "status": "queued", "us_rule_queries": queries}))
+                      details=json.dumps({"market": "us", "status": "queued", **screener_queries.us_run_queries(queries)}))
     db.add(row)
     await db.flush()
     result = refresh_status(row)
@@ -249,12 +295,14 @@ async def saved_capture(scan: screener_queries.ScanId, record: int | None = Quer
         rows.append({"line": row["line"], "cells": [item["name"], item["symbol"], item["exchange"], row["as_of"],
                                 *(display_value(value, field[2], "us")
                                   for field, value in zip(schema.US_INPUTS, row["values"], strict=True))],
-                     "listing": item["identity"]["instrument"]})
+                     "listing": item["identity"]["instrument"],
+                     **({"match_tier": item["match_tier"]} if "match_tier" in item else {})})
     return {"id": entry.id, "filename": f"us-{scan}-{result['market_as_of'][:10]}.csv",
             "source": SOURCE, "data_as_of": result["market_as_of"], "uploaded_at": data["finished_at"],
             "records": result["total"], "valid": result["total"], "parameters": len(schema.US_INPUTS),
             "columns": list(schema.US_CSV_HEADERS), "rows": rows, "name_column": 0, "warnings": [],
             "universe_size": result["universe_size"], "query": result["query"], "error": result["error"],
+            **({"selection": result["selection"]} if "selection" in result else {}),
             "unassessed_listings": result.get("unassessed_listings"),
             "history_ineligible_listings": result.get("history_ineligible_listings"),
             "listing_coverage": result.get("listing_coverage"),

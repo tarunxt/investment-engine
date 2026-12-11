@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 PUBLIC_ERRORS = (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, OSError, OverflowError, etree.LxmlError)
 
 
-def eligible_listings(directory, issuers, today, *, earliest=None):
+def eligible_listings(directory, issuers, today, *, earliest=None, limit=UNIVERSE_LIMIT):
     rows = []
     for group in directory.values():
         # If a provider-normalized ticker is ambiguous, never pick a share class by guesswork.
@@ -50,7 +50,7 @@ def eligible_listings(directory, issuers, today, *, earliest=None):
             "instrument": f"{venue}:{symbol}", "symbol": symbol, "listing_mic": MIC[venue],
             "security_id": f"SEC:{cik}:{symbol}", "share_class": symbol,
         }})
-    return sorted(rows, key=lambda row: (-row["cap"], row["venue"], row["symbol"]))[:UNIVERSE_LIMIT]
+    return sorted(rows, key=lambda row: (-row["cap"], row["venue"], row["symbol"]))[:limit]
 
 
 def daily_closes(result, venue, ticker, end):
@@ -257,11 +257,11 @@ async def serve(sessions):
     await us_bottom_edition.serve(sessions)
 
 
-async def current_universe(client, cache, today, *, earliest=None):
+async def current_universe(client, cache, today, *, earliest=None, limit=UNIVERSE_LIMIT):
     directory, issuers = await asyncio.gather(us_directory(client, cache, today), sec_directory(client, cache, today))
     if not directory or not issuers:
         raise ValueError("The Nasdaq or SEC US listing directory is unavailable.")
-    candidates = eligible_listings(directory, issuers, today, earliest=earliest)
+    candidates = eligible_listings(directory, issuers, today, earliest=earliest, limit=limit)
     if not candidates:
         raise ValueError("No current US equities could be verified against both listing directories.")
     oldest = earliest or today - timedelta(days=7)
