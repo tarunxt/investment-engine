@@ -108,6 +108,8 @@ test('committed stock caps feed display calculations and survive reopening indep
  const maximum=()=>find(render(),n=>n.props?.id==='portfolio-maximum-stocks');
  maximum().props.onChange({target:{value:'30'}});h.flush();assert.equal(updates.at(-1).maximumStocks,25);
  maximum().props.onBlur();render();h.flush();assert.equal(updates.at(-1).maximumStocks,30);
+ maximum().props.onChange({target:{value:''}});maximum().props.onBlur();render();h.flush();
+ assert.equal(updates.at(-1).maximumStocks,30);assert.equal(updates.at(-1).valid,true);
  find(render(),n=>n.props?.id==='portfolio-history-days').props.onChange({target:{value:''}});render();h.flush();assert.equal(updates.at(-1).valid,false);
  const other=hooks(),otherUpdates=[];const reopened=load('../components/PortfolioParametersTile.tsx',{...other.bindings,useMaximumStocksPreference,createPortal:n=>n,document:{body:{},activeElement:null}}).PortfolioParametersTile;
  other.start();reopened({...props,onDisplayParametersChange:value=>otherUpdates.push(value)});other.flush();assert.equal(otherUpdates.at(-1).maximumStocks,30);assert.equal(otherUpdates.at(-1).days,5);

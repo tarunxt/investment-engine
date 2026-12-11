@@ -25,8 +25,8 @@ export function PortfolioParametersTile(props: Props) {
   const panel = useRef<HTMLDivElement | null>(null);
   const onDisplayParametersChange = props.onDisplayParametersChange;
   useEffect(() => {
-    onDisplayParametersChange?.({ maximumStocks, days: parseMaximumStocks(pastDays) ?? 5, cash: Number(parameters.cash.n) / Number(parameters.cash.d), normalised: Number(parameters.normalised.n) / Number(parameters.normalised.d), valid: !maximumStocksInvalid && !pastDaysInvalid && Number(pastDays) <= 3650 && !error });
-  }, [maximumStocks, pastDays, parameters, maximumStocksInvalid, pastDaysInvalid, error, onDisplayParametersChange]);
+    onDisplayParametersChange?.({ maximumStocks, days: parseMaximumStocks(pastDays) ?? 5, cash: Number(parameters.cash.n) / Number(parameters.cash.d), normalised: Number(parameters.normalised.n) / Number(parameters.normalised.d), valid: !pastDaysInvalid && !error });
+  }, [maximumStocks, pastDays, parameters, pastDaysInvalid, error, onDisplayParametersChange]);
   useEffect(() => {
     if (!open) return;
     const opener = document.activeElement as HTMLElement | null;
@@ -58,7 +58,7 @@ export function PortfolioParametersTile(props: Props) {
             saveMaximumStocks(parsed);
             setMaximumStocksDraft(null);
           }} />
-        {maximumStocksInvalid ? <p id={id + "-error"} role="alert" className="mt-1 text-sm text-red-700">Enter a positive whole number of stocks.</p> : null}
+        {maximumStocksInvalid ? <p id={id + "-error"} role="alert" className="mt-1 text-sm text-red-700">Enter a positive whole number of stocks. This basket uses {maximumStocks}.</p> : null}
       </div>
   );
   const weightInput = (key: PortfolioParameterKey, prefix: string) => {
