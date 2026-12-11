@@ -1607,11 +1607,11 @@ class apiServiceClass implements IApiService {
     });
   }
 
-  indmoneyDisplayQuotes(instruments: string[]): Promise<UsVendorDisplayQuotes> {
+  indmoneyDisplayQuotes(instruments: string[], signal?: AbortSignal): Promise<UsVendorDisplayQuotes> {
     const query = new URLSearchParams();
     instruments.forEach(instrument => query.append("instruments", instrument));
     return this.get<UsVendorDisplayQuotes>(`${URLs.indmoneyUs.displayQuotes()}?${query}`, {
-      skipUnauthorizedRefresh: true, timeoutMs: 41_000,
+      skipUnauthorizedRefresh: true, timeoutMs: 41_000, signal,
     });
   }
 
