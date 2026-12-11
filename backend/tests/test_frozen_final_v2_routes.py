@@ -9,10 +9,10 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy import select
 
 # Reuse the existing isolated SQLite/no-network route fixture and its writers.
-from test_auto_rebalance_audit_durability import OWNER, audit_db, write
+from test_auto_rebalance_audit_durability import FINISH, OWNER, audit_db, write
 from test_final_recompute import inputs as calculation_inputs, capture
 from app.domains.jobs.models import Job
-from app.domains.runs.models import Run, RunJob, AutoRebalanceWorkflowStage
+from app.domains.runs.models import AutoRebalanceWorkflow, Run, RunJob, AutoRebalanceWorkflowStage
 from app.domains.runs.final_recompute import source_calculations
 from app.shared.types import JobStatus
 
@@ -20,6 +20,36 @@ from app.shared.types import JobStatus
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_verify_terminal_independent_final_with_unassessed_listings(audit_db):
+    from app.domains.runs.router import verify_saved_india_score
+    from app.domains.scorecards import storage
+
+    async with audit_db.sessions() as db:
+        workflow = await db.get(AutoRebalanceWorkflow, 7001)
+        result = {"schema": "independent-scorecards-v1", "sequence": 42,
+                  "rows": [{"status": "Complete", "final": 75}, {"status": "Unassessed", "final": None}]}
+        final = await storage.append(db, workflow.id, "final", "independent", {"result": result})
+        capture = {"schema": result["schema"], "final_id": final.id, "workflow_sequence": 42}
+        actionables = AutoRebalanceWorkflowStage(workflow_id=workflow.id, stage="actionables", status="partial",
+                                                 completed_at=FINISH, summary_json={"frozen_final": capture})
+        db.add(actionables)
+        workflow.status = "running"
+        await db.commit()
+        assert not (await verify_saved_india_score(42, db, OWNER))["verified"]
+
+        workflow.status, workflow.completed_at = "partial", FINISH
+        await db.commit()
+        verified = await verify_saved_india_score(42, db, OWNER)
+        assert verified["verified"] and verified["record"]["rows"] == result["rows"]
+        assert verified["record"]["id"] == final.id
+
+        final.row.summary_json = {"result": {**result, "pending_cards": ["csv-scorecard"]}}
+        await db.commit()
+        waiting = await verify_saved_india_score(42, db, OWNER)
+        assert not waiting["verified"] and "waiting for additional scorecards" in waiting["reason"]
 
 
 @pytest.fixture

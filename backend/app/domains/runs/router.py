@@ -1117,12 +1117,19 @@ async def verify_saved_india_score(sequence: int, db: AsyncSession = Depends(get
     summary = (stage.summary_json or {}) if stage is not None else {}
     corrected = summary.get("corrected_final_v2")
     record = corrected or summary.get("frozen_final")
-    if not record or (not corrected and stage.status != "completed"):
+    if not record:
         return {"verified": False, "reason": "No completed original calculation or saved replay"}
     if not isinstance(record, dict):
         return {"verified": False, "reason": "Saved score revision has an invalid format"}
-    if record.get("schema")=="independent-scorecards-v1":
+    independent = record.get("schema") == "independent-scorecards-v1"
+    terminal_partial = (independent and stage.status == "partial" and stage.completed_at is not None
+                        and workflow.status in {"completed", "partial"} and workflow.completed_at is not None)
+    if not corrected and stage.status != "completed" and not terminal_partial:
+        return {"verified": False, "reason": "No completed original calculation or saved replay"}
+    if independent:
         final=await validate_frozen_final(db,record,user_id=current_user.id,portfolio=portfolio,sequence=sequence)
+        if final.result_json.get("pending_cards"):
+            return {"verified": False, "reason": "The saved calculation is waiting for additional scorecards"}
         return {"verified":True,"record":{"id":final.id,**final.result_json},"replayed":False,"evidence":{}}
     if record.get("formula_version") != "score-matrix-v2":
         return {"verified": False, "reason": "Original formula requires a saved-input v2 replay"}
