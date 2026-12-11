@@ -451,7 +451,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       specificMode: { zerodha: false }, selectedStages: { zerodha: new Set() },
       shouldShowQuotaLlmSwitchWarning: () => false, Link: "a", History: "span", Loader2: "span", Play: "span", Button: "button",
       URLs: { routes: { console: { autoRebalanceRuns: () => "/console/auto-rebalance-runs?portfolio=zerodha" } } },
-      formatTimestamp: () => "03 Oct", formatCompactStageTime: () => "03 Oct 00:00", lastRunByPortfolio: { zerodha: null }, isBusy: false, STAGE_ORDER: stages, now: 0,
+      formatTimestamp: () => "03 Oct", formatCompactStageTime: value => value ?? "Not available", isBusy: false, STAGE_ORDER: stages, now: 0,
       ZerodhaRunGate: ({ children }) => children, getBrokerStatus: () => {}, connectBroker: () => {},
       WorkflowStageTile: ({ stage, onPlaceOrderClick, placeOrderLabel }) => createElement("div", null,
         createElement("button", null, `View output ${stage}`),
@@ -481,7 +481,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       technical: { state: "idle", workflowSequence: 42, published: { technical_recovery: { state: "scheduled", next_retry: "2026-11-30T13:00:00Z" } } },
       pairwise: { state: "idle", workflowSequence: 42 },
     };
-    const recovered = { ...restored, latestIndiaWorkflow: { sequence: 42, status: "partial", stages: [] },
+    const recovered = { ...restored, latestIndiaWorkflow: { sequence: 42, status: "partial", stages: [], created_at: "2026-12-11T03:16:49Z" },
       states: { zerodha: backoffStates }, technicalRecoveryActive: true, pairRecoveryActive: true,
       pairRecovery: { phase: "waiting for market evidence", next_at: 1796043600 }, stageLedger: true,
       StrategyRiskHorizon: ({market})=>createElement("button",null,"Strategy Risk & Horizon for "+market) };
@@ -490,6 +490,11 @@ test("workflow card retains pending status and omits the failed-history banner",
     assert.doesNotMatch(recoveredHtml,/Background work|Technical Scan evidence retry|Pairwise next check/);
     assert.doesNotMatch(recoveredHtml,/Pause and Kill/);
     assert.match(recoveredHtml,/Last\/Current run #42:.*Strategy Risk &amp; Horizon for india.*aria-label="Run controls"/);
+    assert.match(recoveredHtml, /Last\/Current run #42: Start time \(IST\) 2026-12-11T03:16:49Z/);
+    const staleHistoryBindings = { ...recovered, latestIndiaWorkflow: { ...recovered.latestIndiaWorkflow, sequence: 41 } };
+    const staleHistoryCard = new Function(...Object.keys(staleHistoryBindings), source)(...Object.values(staleHistoryBindings));
+    const staleHistoryHtml = renderToStaticMarkup(staleHistoryCard({ portfolio: "zerodha", title: "OG Strategy", buttonLabel: "Run" }));
+    assert.match(staleHistoryHtml, /Last\/Current run #42: Start time \(IST\) Not available/);
     const specificBindings = { ...bindings, specificMode: { zerodha: true }, selectedStages: { zerodha: new Set(["technical"]) } };
     const specificCard = new Function(...Object.keys(specificBindings), source)(...Object.values(specificBindings));
     const specificHtml = renderToStaticMarkup(specificCard({ portfolio: "zerodha", title: "Run Zerodha Auto-Rebalance", buttonLabel: "Run" }));
