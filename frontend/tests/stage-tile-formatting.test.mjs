@@ -272,6 +272,7 @@ test('cause borders distinguish saved coverage, handoff, terminal failure and re
     [{published:{run_id:591,expected:85,counts:{assessed:51,complete:1,unassessed:34},leading_factor:'fundamentals-short'}},'evidence','Fundamentals missing'],
     [{threatCounts:{expected:85,scored:1,complete:0,status:'partial'}},'evidence','Risk coverage low'],
     [{finalSummary:{assessed:85,complete:0,rebalance_output:null}},'dependency','Rebalance input missing'],
+    [{frozenFinal:{schema:"independent-scorecards-v1"},finalSummary:{assessed:286,complete:284,rebalance_output:null}},'dependency','Incomplete scorecard coverage'],
     [{runStatus:'partial',error:'Partial output · row_width: expected 29 cells'},'validation','Rows rejected'],
     [{state:'failed',error:'No verified all-in INR ceiling; dispatch declined'},'failure','Spend limit blocked dispatch'],
     [{state:'running',runStatus:'confirming execution'},'recovery','Confirming execution'],

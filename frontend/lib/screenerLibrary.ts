@@ -85,6 +85,7 @@ export type WorkflowScreens = Record<string, ClosingStatus & {
   parameters?: number; portfolio_upload_id?: number; duration_seconds?: number; unmatched?: number;
   started_at?: string; finished_at?: string; waiting_for_fresh_scan?: boolean;
   capture_received_at?: string; captures_received?: number; captures_total?: number;
+  capture_overdue?: boolean; relay_retried?: boolean;
   native_capture?: boolean;
 }>;
 

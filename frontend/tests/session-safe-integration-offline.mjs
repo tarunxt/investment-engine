@@ -208,12 +208,14 @@ function genericClient(fetchImpl, signOutImpl) {
   const context=vm.createContext({fetch:fetchImpl,signOut:async options=>{sdkCalls.push(options);return signOutImpl?.();},
     window:{location},APIError,NetworkError,InvalidAPIResponseError:class extends Error{},RequestTimeoutError:class extends Error{},
     DEFAULT_API_REQUEST_TIMEOUT_MS:20000,SLOW_API_REQUEST_THRESHOLD_MS:2000,devAuthDisabled:false,
+    BROWSER_API_PROXY_BASE:'/backend-api',SESSION_REFRESH_CONFLICT:'AUTH_SESSION_REFRESH_CONFLICT',
+    waitForBoundedFallback:async()=>{},
     process:{env:{NODE_ENV:'test'}},console:{debug:()=>{}},performance,
     createCorrelationId:()=> 'synthetic-correlation',hasHeader:(headers,name)=>Object.keys(headers).some(k=>k.toLowerCase()===name.toLowerCase()),
     createRequestAbortContext:()=>({signal:new AbortController().signal,didTimeout:()=>false,cleanup:()=>{}}),
     deriveApiErrorMessage:(data,fallback)=>data.detail||fallback,
   });
-  vm.runInContext(stripTypeScriptTypes(`class Api {logoutInProgress=false;readDeduplicator={setSessionGeneration:()=>{}};${begin}${body}};globalThis.api=new Api();`,{mode:'transform'}),context);
+  vm.runInContext(stripTypeScriptTypes(`class Api {logoutInProgress=false;readDeduplicator={generation:'user-a',setSessionGeneration:()=>{}};${begin}${body}};globalThis.api=new Api();`,{mode:'transform'}),context);
   for(const name of ['groupCollapsed','log','error','warn','groupEnd'])context.api[name]=()=>{};
   context.api.parseErrorResponse=async response=>response.json();
   return {api:context.api,location,sdkCalls};
@@ -285,6 +287,27 @@ test('generic 401 outside logout retains ordinary navigation', async () => {
   await client.api.fetch('/synthetic/dashboard').catch(error=>error);
   assert.equal(client.sdkCalls.length,1);
   assert.equal(client.location.href,'/login');
+});
+
+test('an authenticated same-origin read retries a refresh conflict once', async () => {
+  const conflict = () => Response.json({detail:'Session update in progress'}, {
+    status:409,headers:{'X-CredX-Error':'AUTH_SESSION_REFRESH_CONFLICT'},
+  });
+  let reads = 0;
+  const client = genericClient(async () => ++reads === 1 ? conflict() : Response.json({ok:true}));
+  assert.deepEqual(await client.api.fetch('/backend-api/synthetic/fresh-scan-requests'), {ok:true});
+  assert.equal(reads, 2);
+  assert.equal(client.sdkCalls.length, 0);
+
+  for (const [method, tagged, expectedReads] of [['GET',false,1],['POST',true,1],['GET',true,2]]) {
+    let attempts = 0;
+    const failing = genericClient(async () => {
+      attempts++;
+      return tagged ? conflict() : Response.json({detail:'Revision changed'}, {status:409});
+    });
+    await assert.rejects(failing.api.fetch('/backend-api/synthetic/fresh-scan-requests', {method}), {status:409});
+    assert.equal(attempts, expectedReads);
+  }
 });
 
 test('actual API logout opts out of generic automatic 401 sign-out', async () => {

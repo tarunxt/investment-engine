@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
 
 import {
   ApiOriginCircuitBreaker,
@@ -668,8 +669,8 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
     if (error instanceof BackendRuntimeHttpError && error.status === 409) {
       outcome = "refresh_coordination_required";
       return NextResponse.json(
-        { message: "Your session update is in progress or could not be confirmed. Reload this page, or sign in again." },
-        { status: 409, headers: { "X-Correlation-ID": correlationId } },
+        { code: SESSION_REFRESH_CONFLICT, message: "Your session update is in progress or could not be confirmed. Reload this page, or sign in again." },
+        { status: 409, headers: { "X-Correlation-ID": correlationId, "X-CredX-Error": SESSION_REFRESH_CONFLICT } },
       );
     }
     if (error instanceof BackendRuntimeHttpError && error.status === 401) {

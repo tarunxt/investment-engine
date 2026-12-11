@@ -1,6 +1,6 @@
 """Pin a separate Screener.in capture for each selected India scan."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -15,6 +15,7 @@ from . import csv_scorecard_schema, screener_queries, storage
 from .csv_import_format import CSV_SCREENER
 
 KIND = "fresh_scan_request"
+RELAY_RETRY_AFTER = timedelta(minutes=12)
 
 
 def qualifies(upload, requested_at):
@@ -47,6 +48,17 @@ async def accepted_capture(db, owner, request_id, details):
     return upload if qualifies(upload, details["requested_at"]) else None
 
 
+def queue_relay(db, user, workflow_id, request, scans, *, retry=False):
+    add_completion_event(db.sync_session, user_id=user.id, resource_id=workflow_id,
+                         payload={"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": request.id})
+    record(db, workflow_id, "fresh_scan.wakeup_queued", "csv", request_id=request.id, scans=scans,
+           **({"retry": True} if retry else {}))
+
+
+def capture_overdue(request, now):
+    return now - datetime.fromisoformat(request.data["requested_at"]) >= RELAY_RETRY_AFTER
+
+
 async def resolve(db, user, workflow_id, chosen):
     """Freeze the selected queries together before emitting the existing scheduler wake-up."""
     scans = [scan for scan in chosen if scan in screener_queries.NAMES]
@@ -56,15 +68,18 @@ async def resolve(db, user, workflow_id, chosen):
     existing = next((item for item in requests.values() if item), None)
     if existing and existing.data.get("selected", chosen) != chosen:
         raise HTTPException(409, "This workflow already has a different screener selection.")
-    if not existing:
+    now = datetime.now(timezone.utc)
+    retry_due = existing and capture_overdue(existing, now) and not existing.data.get("relay_retried_at")
+    if not existing or retry_due:
         inbox = scorecard_wakeup.recipient(user)
         relay_enabled = await db.run_sync(
             lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
         )
+    if not existing:
         configurations = {scan: await screener_queries.configuration(db, user.id, scan) for scan in scans}
         if scans == [CSV_SCREENER] and not (inbox or relay_enabled or configurations[CSV_SCREENER]["version"]):
             return {}
-        requested_at = datetime.now(timezone.utc).isoformat()
+        requested_at = now.isoformat()
         for scan, config in configurations.items():
             key = str(workflow_id) if scan == CSV_SCREENER else f"{workflow_id}:{scan}"
             requests[scan] = await storage.append(db, workflow_id, KIND, key, {
@@ -72,16 +87,23 @@ async def resolve(db, user, workflow_id, chosen):
                 "requested_at": requested_at, "selected": chosen,
             })
         if inbox and relay_enabled:
-            first = next(iter(requests.values()))
-            add_completion_event(db.sync_session, user_id=user.id, resource_id=workflow_id,
-                                 payload={"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": first.id})
-            record(db, workflow_id, "fresh_scan.wakeup_queued", "csv", request_id=first.id, scans=scans)
-    return {scan: (request, await accepted_capture(db, user.id, request.id, request.data))
-            for scan, request in requests.items() if request}
+            queue_relay(db, user, workflow_id, next(iter(requests.values())), scans)
+    captures = {scan: (request, await accepted_capture(db, user.id, request.id, request.data))
+                for scan, request in requests.items() if request}
+    if retry_due and inbox and relay_enabled:
+        remaining = {scan: request for scan, (request, upload) in captures.items() if upload is None}
+        if remaining:
+            # The workflow dispatch holds the per-owner lock. Record one second
+            # handoff and its outbox event together, using the original requests.
+            existing.row.summary_json = {**existing.data, "relay_retried_at": now.isoformat()}
+            queue_relay(db, user, workflow_id, next(iter(remaining.values())), list(remaining), retry=True)
+    return captures
 
 
 def workflow_progress(captures):
     received = sum(upload is not None for _, upload in captures.values())
+    now = datetime.now(timezone.utc)
+    relay_retried = any(request.data.get("relay_retried_at") for request, _ in captures.values())
     progress = {}
     for scan, (request, upload) in captures.items():
         progress[scan] = {
@@ -93,6 +115,8 @@ def workflow_progress(captures):
         if upload:
             progress[scan].update(capture_received_at=upload["uploaded_at"],
                                   count=upload.get("records"), parameters=upload["parameters"])
+        elif capture_overdue(request, now):
+            progress[scan].update(capture_overdue=True, relay_retried=relay_retried)
     return progress
 
 

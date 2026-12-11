@@ -32,6 +32,11 @@ const rules: [RegExp, Family, string, string][] = [
   [/timeout|time.?out|timed out|\b504\b/i, "failure", "◷", "Request timed out"],
 ];
 
+export function actionablesCoverageLabel(info: StageInfo) {
+  if (info.frozenFinal?.schema === "independent-scorecards-v1") return "Incomplete scorecard coverage";
+  return info.finalSummary?.rebalance_output == null ? "Rebalance input missing" : "Incomplete scorecard inputs";
+}
+
 export function stageDiagnostic(info: StageInfo, outcome: Outcome): Cause | null {
   const published = info.published;
   const status = info.runStatus?.toLowerCase() ?? "";
@@ -54,7 +59,7 @@ export function stageDiagnostic(info: StageInfo, outcome: Outcome): Cause | null
     return {family:"recovery", icon:"◷", label:tech?.state === "recovering" ? "Recovering evidence" : "Evidence retry scheduled", spinning:tech?.state === "recovering"};
   }
   if (!failed && info.finalSummary && info.finalSummary.complete < info.finalSummary.assessed) {
-    return cause("dependency", "⛓", info.finalSummary.rebalance_output == null ? "Rebalance input missing" : "Incomplete scorecard inputs");
+    return cause("dependency", "⛓", actionablesCoverageLabel(info));
   }
   const factor = published?.leading_factor;
   if (!failed && factor && published?.counts) {

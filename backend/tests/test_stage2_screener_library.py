@@ -19,6 +19,19 @@ OTHER = SimpleNamespace(id=8, username="other")
 DEFINITION = dict(name="Value candidates", summary="Test positive prices.", query="Current price > 0")
 CSV_FIXTURES = Path(__file__).parent / "fixtures" / "csv_screeners"
 
+
+def test_csv_identifies_the_explicit_venue_when_company_name_matches_both_exchanges():
+    from app.domains.scorecards.csv_import_identity import ListingIndex
+
+    nse = {"exchange": "NSE", "symbol": "EXAMPLE", "name": "Example Ltd", "isin": "INE123A01016"}
+    bse = {**nse, "exchange": "BSE", "exchange_token": "500001"}
+    index = ListingIndex([nse, bse], "india")
+    assert index.resolve({"nse": "EXAMPLE", "name": "Example Ltd"}) == (nse, nse, None)
+    assert index.resolve({"bse": "500001", "name": "Example Ltd"}) == (nse, bse, None)
+    assert index.resolve({"nse": "EXAMPLE", "bse": "500001", "name": "Example Ltd"}) == (nse, None, None)
+    assert index.resolve({"isin": "INE123A01016", "name": "Example Ltd"}) == (nse, None, None)
+
+
 @pytest.mark.anyio
 async def test_saved_screener_history_and_receipts_are_owner_scoped(audit_db):
     from app.domains.auth.models import ActivityLog
@@ -372,6 +385,7 @@ async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monke
         assert await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected) == waiting
         assert len(calls) == 1
         event = await db.scalar(select(ActivityLog).where(ActivityLog.id == calls[0]))
+        relay_workflow_id = event.resource_id
         message = json.loads(event.details)
         assert message == {"kind": scorecard_wakeup.FRESH_SCAN_KIND, "request_id": waiting["csv"]["id"]}
         assert tasks.build_completion_email(message)[0] == scorecard_wakeup.FRESH_SCAN_SUBJECT
@@ -380,6 +394,18 @@ async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monke
         )
         assert await gpt_csv_output.publish(portfolio, old_payload, Response(), db, OWNER) == old
         assert await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected) == waiting
+
+        with monkeypatch.context() as clock:
+            clock.setattr(fresh_scan, "RELAY_RETRY_AFTER", timedelta(0))
+            overdue = await workflow_screeners.read_runs(42, db, OWNER)
+            assert overdue["csv"]["capture_overdue"] and not overdue["csv"]["relay_retried"]
+            retried = await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected)
+            assert retried["csv"]["id"] == pending["request_id"] and retried["csv"]["relay_retried"]
+            assert await workflow_screeners.start_runs(42, workflow_req, db, OWNER, selected) == retried
+            assert len(calls) == 2
+            retry_event = await db.get(ActivityLog, calls[1])
+            assert retry_event.resource_id == relay_workflow_id
+            assert json.loads(retry_event.details) == message
 
         new_payload = snapshot("Hindustan Aeronautics", "HAL", datetime.now(timezone.utc))
         new = await gpt_csv_output.publish(portfolio, new_payload, Response(), db, OWNER)
@@ -398,7 +424,7 @@ async def test_new_india_og_runs_wait_for_a_new_screener_capture(audit_db, monke
         await db.commit()
         assert (await workflow_screeners.start_runs(43, workflow_req, db, OWNER, selected))["csv"]["waiting_for_fresh_scan"]
         assert await workflow_screeners.read_runs(42, db, OWNER) == accepted
-        assert len(calls) == 2
+        assert len(calls) == 3
         next_run.status = "cancelled"
         await db.commit()
         assert await gpt_csv_output.fresh_scan_requests(portfolio, Response(), db, OWNER) == []

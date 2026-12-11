@@ -8446,17 +8446,15 @@ ${zerodhaExecutionMode === "direct_market"
           function updateActionables(final: CardFinal, pending: string[], savedSummary?: FinalCounts) {
             const finalSummary = savedSummary ?? {
               id: final.id, scored: final.rows.filter(row => row.final != null).length,
-              assessed: final.rows.filter(row => row.final != null).length,
+              assessed: final.rows.length,
               complete: final.rows.filter(row => row.status === "Complete").length,
               holds: final.rows.filter(row => row.action === "Hold").length,
               eligible: final.rows.filter(row => row.trade_eligible).length,
               blocked: final.rows.filter(row => !row.trade_eligible && row.action !== "Hold").length,
               rebalance_output: final.attempts.rebalance ?? null,
               rebalance_inputs: final.attempts.rebalance ? final.rows.filter(row => row.scores?.rebalance != null).length : null,
-              ...(broker === "indmoney_us" ? {
-                action_signals: final.rows.filter(row => row.status === "Complete" && row.action && row.action !== "Hold").length,
-                pending_cards: pending,
-              } : {}),
+              action_signals: final.rows.filter(row => row.status === "Complete" && row.action && row.action !== "Hold").length,
+              pending_cards: pending,
             };
             const labels = pending.map(card => board ? cardLabel(board, card) : card).join(", ");
             const partialNotice = pending.length

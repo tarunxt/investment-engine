@@ -1,9 +1,11 @@
+import Link from "next/link";
 import { RuleTileDuration, TileMetrics } from "@/components/shared/RuleTileMetrics";
 import type { StageInfo } from "@/components/shared/WorkflowStageTile";
 import type { WorkflowScreens } from "@/lib/screenerLibrary";
+import { portfolioCsvHref } from "./csvScreener";
 
 export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[string] }) {
-  const { capture_received_at, captures_received, captures_total, started_at, count } = workflow;
+  const { capture_received_at, captures_received, captures_total, started_at, count, capture_overdue, relay_retried } = workflow;
   const message = capture_received_at
     ? `Screener.in snapshot received${count == null ? "" : ` · ${count.toLocaleString("en-IN")} ${count === 1 ? "listing" : "listings"}`}`
     : "Waiting for a fresh Screener.in snapshot…";
@@ -13,6 +15,10 @@ export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[stri
     <p role="status" className="mt-2 text-xs text-slate-700">
       {message}{progress && <span className="block">{progress}</span>}
     </p>
+    {capture_overdue && <p className="mt-1 text-xs text-amber-900">
+      {relay_retried ? "Capture delayed. Scheduler retry queued. " : "Capture delayed. "}
+      <Link href={portfolioCsvHref("india")} className="font-medium underline">Review pending requests</Link>
+    </p>}
     <TileMetrics rows={[["Duration", <RuleTileDuration startedAt={started_at} finishedAt={capture_received_at} live/>]]}/>
   </>;
 }

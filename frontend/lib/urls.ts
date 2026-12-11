@@ -6,7 +6,7 @@ import { UserResponse } from "@/types/api";
  */
 const LOCAL_API_FALLBACK = "http://localhost:8000";
 const LOCAL_FRONTEND_FALLBACK = "http://localhost:3000";
-const BROWSER_API_PROXY_BASE = "/backend-api";
+export const BROWSER_API_PROXY_BASE = "/backend-api";
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0"]);
 const PLACEHOLDER_HOST_SNIPPETS = ["yourdomain.com", "example.com"];
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { stageDiagnostic, diagnosticColors } from "@/lib/stageDiagnostic";
+import { actionablesCoverageLabel, stageDiagnostic, diagnosticColors } from "@/lib/stageDiagnostic";
 import { technicalReason } from "@/lib/technicalReason";
 import { activePairRecovery } from "@/lib/pairwisePresentation";
 
@@ -547,10 +547,12 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
 
 export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
   const threats = info.finalSummary?.threats;
+  const showRebalance = info.frozenFinal?.schema !== "independent-scorecards-v1" ||
+    info.finalSummary?.rebalance_output != null || info.finalSummary?.pending_cards?.includes("rebalance");
   return [
     { label: "Last update", value: formatCompactStageTime(info.completedAt ?? info.startedAt) },
     ...(info.finalSummary ? [
-      {label:"Rebalance inputs",value:info.finalSummary.rebalance_output ? `${info.finalSummary.rebalance_inputs ?? "—"} listings · Output #${info.finalSummary.rebalance_output}` : "No Rebalance output selected"},
+      ...(showRebalance ? [{label:"Rebalance inputs",value:info.finalSummary.rebalance_output ? `${info.finalSummary.rebalance_inputs ?? "—"} listings · Output #${info.finalSummary.rebalance_output}` : "No Rebalance output selected"}] : []),
       ...(threats ? [{label:"Threats input",value:threats.scoring_output_id != null
         ? `Output #${threats.scoring_output_id} · ${threats.scoring_freshness}`
         : threats.assessment_output_id != null ? `Assessment #${threats.assessment_output_id} · no score contribution` : "No verified score contribution",
@@ -566,7 +568,7 @@ export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
       { label: "Sized workflow actions", value: String(info.finalSummary.eligible) },
     ]),
     ...(info.finalSummary && info.finalSummary.complete < info.finalSummary.assessed && (!getTileErrorDetail(info.error) || /partial/i.test(info.error ?? "")) ?
-      [{label:"Assessment",value:info.finalSummary.rebalance_output == null ? "Rebalance input missing" : "Incomplete scorecard inputs",detail:`Final #${info.finalSummary.id} · ${info.finalSummary.complete}/${info.finalSummary.assessed} fully assessed. Open Final Actionables to inspect the frozen inputs and individual scores.`}] : stageErrorRows(info)),
+      [{label:"Assessment",value:actionablesCoverageLabel(info),detail:`Final #${info.finalSummary.id} · ${info.finalSummary.complete}/${info.finalSummary.assessed} fully assessed. Open Final Actionables to inspect the frozen inputs and individual scores.`}] : stageErrorRows(info)),
   ];
 }
 

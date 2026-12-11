@@ -1,3 +1,5 @@
+export const SESSION_REFRESH_CONFLICT = "AUTH_SESSION_REFRESH_CONFLICT";
+
 type ApiErrorLike = {
   details?: unknown;
   message?: string | null;
