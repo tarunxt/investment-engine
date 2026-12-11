@@ -295,6 +295,20 @@ def make_data(marks, portfolio, status):
     )
 
 
+def keep_newest(existing: DashboardLiveData, data: DashboardLiveData):
+    for name, mark in existing.indices.items():
+        new = data.indices.get(name)
+        if new is None or new.as_of < mark.as_of:
+            data.indices[name] = mark
+    old, new = existing.portfolio, data.portfolio
+    if old and (
+        (new is None and data.portfolio_status == "waiting")
+        or (new is not None and old.holdings_as_of == new.holdings_as_of and old.as_of > new.as_of)
+    ):
+        data.portfolio = old
+    return data
+
+
 async def refresh_live_performance(owner, username, market, day):
     now = datetime.now(UTC)
     key = live_key(owner, market, day)
@@ -312,13 +326,7 @@ async def refresh_live_performance(owner, username, market, day):
                 ) as client:
                     data = await (collect_india(cache, client, owner, username, window) if market == "india"
                                   else collect_us(cache, client, owner, window))
-                existing = cached_data(await cache.get(key))
-                for name, mark in existing.indices.items():
-                    new = data.indices.get(name)
-                    if new is None or new.as_of < mark.as_of:
-                        data.indices[name] = mark
-                if data.portfolio is None and data.portfolio_status == "waiting":
-                    data.portfolio = existing.portfolio
+                data = keep_newest(cached_data(await cache.get(key)), data)
                 await cache.set(key, data.model_dump_json(), ex=RETENTION_SECONDS)
             finally:
                 await cache.eval(RELEASE, 1, key + ":working", lease)

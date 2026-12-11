@@ -9,9 +9,9 @@ import pytest
 from app.core.recovery import recovery_http_allowed
 from app.domains.dashboard import live_performance, tasks
 from app.domains.dashboard.benchmarks import INDICES
-from app.domains.dashboard.live_performance import india_portfolio, latest_window, live_key, us_portfolio
+from app.domains.dashboard.live_performance import india_portfolio, keep_newest, latest_window, live_key, us_portfolio
 from app.domains.dashboard.live_quotes import broker_indices, source_mark, yahoo_mark
-from app.domains.dashboard.schemas import DashboardLiveData, DashboardLiveIndex
+from app.domains.dashboard.schemas import DashboardLiveData, DashboardLiveIndex, DashboardLivePortfolio
 from app.domains.zerodha.upstox_quotes import INDEX_KEYS, normalize_indices
 
 
@@ -86,6 +86,16 @@ async def test_us_daily_and_total_estimates_require_complete_quotes():
     assert model.as_of == window.opening
     assert model.sources == ["alpaca_iex", "yahoo_finance"]
     assert len(model.movers.gainers) == 2
+
+
+def test_lagging_feed_cannot_replace_fresher_us_pnl_for_the_same_holdings():
+    window = latest_window("us", US_NOW)
+    good = DashboardLivePortfolio(as_of=US_NOW, holdings_as_of=window.opening, sources=["alpaca_iex"], day_pnl=3)
+    older = DashboardLivePortfolio(as_of=window.opening, holdings_as_of=window.opening, sources=["yahoo_finance"], day_pnl=2)
+    existing = DashboardLiveData(portfolio=good, portfolio_status="ready")
+    assert keep_newest(existing, DashboardLiveData(portfolio=older, portfolio_status="ready")).portfolio == good
+    changed = older.model_copy(update={"holdings_as_of": US_NOW})
+    assert keep_newest(existing, DashboardLiveData(portfolio=changed, portfolio_status="ready")).portfolio == changed
 
 
 @pytest.mark.asyncio
