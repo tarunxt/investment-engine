@@ -180,13 +180,12 @@ def normalize_indices(data, requested):
     quotes = []
     for name, key in requested.items():
         rows = [row for row in data.values() if isinstance(row, dict) and row.get("instrument_token") == key]
-        if len(rows) != 1 or not isinstance(rows[0].get("ohlc"), dict):
+        if len(rows) != 1:
             continue
         row = rows[0]
-        price, close, stamp = row.get("last_price"), row["ohlc"].get("close"), row.get("timestamp")
-        if (isinstance(stamp, str)
-                and all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in (price, close))):
-            quotes.append(dict(instrument=name, price=price, close=close, as_of=stamp, source="Upstox"))
+        price, stamp = row.get("last_price"), row.get("timestamp")
+        if isinstance(stamp, str) and type(price) in (int, float) and math.isfinite(price) and price > 0:
+            quotes.append(dict(instrument=name, price=price, as_of=stamp, source="Upstox"))
     return quotes
 
 
