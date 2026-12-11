@@ -7,8 +7,9 @@ import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
 import { BenchmarkComparison } from "./BenchmarkComparison";
 import { CumulativePnl } from "./CumulativePnl";
+import { useLivePerformance } from "./useLivePerformance";
 import { usePnlHistory } from "./usePnlHistory";
-import { formatCapture, isPnlPeriod, markets, percentChange, type Market, type MarketState, type Performance } from "./model";
+import { formatCapture, isPnlPeriod, markets, mergeLivePerformance, percentChange, type Market, type MarketState, type Performance } from "./model";
 
 const directions = {
   gainers: {
@@ -162,9 +163,17 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
     india: usePnlHistory("india", india, periods.india, indices.india, kiteSnapshotAt, refresh, backfillRefresh.india),
     us: usePnlHistory("us", us, periods.us, indices.us, indmoneyRevision, refresh, backfillRefresh.us),
   };
-  const state = {
+  const saved = {
     india: useMarketPerformance("india", india, refresh, kiteSnapshotAt),
     us: useMarketPerformance("us", us, refresh, indmoneyRevision, savedUsPrices),
+  };
+  const live = {
+    india: useLivePerformance("india", india, refresh),
+    us: useLivePerformance("us", us, refresh),
+  };
+  const state = {
+    india: mergeLivePerformance("india", saved.india, live.india),
+    us: mergeLivePerformance("us", saved.us, live.us),
   };
   const enabled: Market[] = [];
   if (india) enabled.push("india");
@@ -174,7 +183,7 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
     <section className="space-y-5 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-white via-white to-indigo-50/70 p-3 text-slate-900 sm:p-5" aria-label="Portfolio market performance">
       <div>
         <h2 className="text-lg font-semibold tracking-tight">Portfolio movers</h2>
-        <p className="mb-3 text-sm text-slate-600">Largest daily price moves in your latest saved holdings, up to five per table.</p>
+        <p className="mb-3 text-sm text-slate-600">Largest daily price moves in your holdings, up to five per table.</p>
         <div className={`grid gap-4 ${enabled.length === 2 ? "lg:grid-cols-2" : ""}`}>
           {enabled.map(market => <Movers key={market} market={market} state={state[market]} visible={visible} />)}
         </div>
@@ -186,14 +195,13 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
           {enabled.map(market => (
             <BenchmarkComparison key={market} market={market} state={state[market]} visible={visible}
               selected={selection[market]} onSelect={value => setSelection(previous => ({ ...previous, [market]: value }))}
-              history={history[market]}
+              history={history[market]} live={live[market]}
               onPricesSaved={market === "us" ? () => setSavedUsPrices(revision => revision + 1) : undefined} />
           ))}
         </div>
         <p className="mt-2 text-xs text-slate-600">
-          {india && "India uses the price change of saved holdings. "}
-          {us && "US estimates use saved INDmoney quantities and regular-session prices. "}
-          Index returns use Yahoo Finance closing prices or the latest completed 15-minute bar near an intraday snapshot.
+          {us && "US estimates use your latest saved INDmoney quantities. "}
+          The dashboard refreshes during regular trading hours. Quote sources and times appear with the values.
         </p>
       </div>
       <div className={`grid gap-3 ${enabled.length === 2 ? "xl:grid-cols-2" : ""}`}>

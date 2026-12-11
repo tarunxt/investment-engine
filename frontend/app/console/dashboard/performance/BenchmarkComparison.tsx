@@ -1,8 +1,10 @@
-import { benchmarks, formatCapture, formatDayPnl, formatSession, isPnlPeriod, markets, percentChange, type Market, type MarketState, type PnlState } from "./model";
+import { benchmarks, formatCapture, formatDayPnl, formatQuoteTime, formatSession, isPnlPeriod, liveSourceLabels, markets, percentChange, type LivePerformance, type Market, type MarketState, type PnlState } from "./model";
 import { PerformanceRangeOptions } from "./PerformanceRangeOptions";
 import { UsPricePaste } from "./UsPricePaste";
 
-export function BenchmarkComparison({ market, state, visible, onPricesSaved, selected, onSelect, history }: {
+const indexLevel = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function BenchmarkComparison({ market, state, visible, onPricesSaved, selected, onSelect, history, live }: {
   market: Market;
   state?: MarketState;
   visible: boolean;
@@ -10,6 +12,7 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
   selected: string;
   onSelect: (dayOrPeriod: string) => void;
   history: PnlState;
+  live?: LivePerformance;
 }) {
   const config = markets[market];
   const data = state?.data;
@@ -17,20 +20,31 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
   const automatic = sessions[0];
   const isPeriod = isPnlPeriod(selected);
   const session = sessions.find(row => row.day === selected) ?? automatic;
+  const liveSession = live?.day === session?.day ? live : undefined;
+  const livePortfolio = session?.live_portfolio;
+  const usesLivePnl = Boolean(livePortfolio && session?.portfolio_captured_at === livePortfolio.as_of);
+  const marketOpen = liveSession?.market_open;
+  const delayed = (stamp: string) => liveSession && marketOpen &&
+    Date.parse(liveSession.checked_at) - Date.parse(stamp) > 120_000;
   const estimate = session?.us_estimate;
   const marketValue = estimate?.market_value;
+  const estimatedPnl = usesLivePnl ? market === "us" : marketValue != null && session?.portfolio_pct != null;
   const priceSources = estimate?.price_sources?.map(source =>
     source === "imported" ? "Imported public quotes" : "Yahoo Finance prices",
   ).join(" and ");
   const rows = [
     {
-      label: config.name + (marketValue != null && session?.portfolio_pct != null ? " portfolio estimate" : " portfolio"),
+      label: config.name + (estimatedPnl ? " portfolio estimate" : " portfolio"),
       color: config.color,
       value: visible ? session?.portfolio_pct : null,
       private: true,
+      quote: undefined,
     },
-    ...config.benchmarks.map(index => ({ ...benchmarks[index], value: session?.benchmarks[index], private: false })),
+    ...config.benchmarks.map(index => ({
+      ...benchmarks[index], value: session?.benchmarks[index], private: false, quote: session?.live_indices?.[index],
+    })),
   ];
+  const missingBenchmarks = config.benchmarks.some(index => session?.benchmarks[index] == null);
   const extent = Math.ceil(Math.max(1, ...rows.map(row => Math.abs(row.value ?? 0))) * 2) / 2;
   const chartId = `performance-${market}`;
   return (
@@ -38,7 +52,9 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold text-slate-900" id={chartId}>{config.name} performance</h3>
-          <p className="text-xs text-slate-600">{config.currency} · {isPeriod ? "Period P&L" : "Daily change"}</p>
+          <p className="text-xs text-slate-600">{config.currency} · {isPeriod ? "Period P&L" : "Daily change"}
+            {!isPeriod && liveSession && (marketOpen ? " · Market open" : " · Market closed")}
+          </p>
         </div>
         <label className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
             <span className="sr-only">{config.name} trading session</span>
@@ -82,12 +98,17 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
                     {row.label}
                   </span>
                   <span className="text-right font-semibold tabular-nums">
+                    {row.quote && <span className="mr-2 text-xs font-normal text-slate-600">{indexLevel.format(row.quote.level)}</span>}
                     {row.private && !visible ? "Hidden" : row.value == null ? "—" : (
                       row.private && session?.portfolio_day_pnl != null
                         ? `${formatDayPnl(market, session.portfolio_day_pnl)} (${percentChange(row.value)})`
                         : percentChange(row.value)
                     )}
                   </span>
+                  {row.quote && <span className="col-span-2 text-xs text-slate-600">
+                    {liveSourceLabels[row.quote.source]} · <time dateTime={row.quote.as_of}>{formatQuoteTime(row.quote.as_of)}</time>
+                    {delayed(row.quote.as_of) && " · Delayed"}
+                  </span>}
                   <div className="relative col-span-2 h-2.5 rounded-full bg-slate-100" aria-hidden="true">
                     {row.value != null && row.value !== 0 && (
                       <span className="absolute inset-y-0 rounded-full" style={{
@@ -105,7 +126,27 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
               <span>{percentChange(-extent)}</span><span className="text-center">0%</span><span className="text-right">{percentChange(extent)}</span>
             </div>
           </div>
-          <div className="mt-3 space-y-1 text-xs text-slate-600" aria-live="polite">
+          <div className="mt-3 space-y-1 text-xs text-slate-600">
+            {visible && livePortfolio && (
+              <>
+                {livePortfolio.total_pnl != null && <p>
+                  Total holdings P&amp;L{" "}
+                  <strong className="tabular-nums">{formatDayPnl(market, livePortfolio.total_pnl)}
+                    {livePortfolio.total_pct != null && ` (${percentChange(livePortfolio.total_pct)})`}
+                  </strong>
+                </p>}
+                {(usesLivePnl || livePortfolio.total_pnl != null) && <p>
+                  {livePortfolio.sources.map(source => liveSourceLabels[source]).join(" and ")}{" "}
+                  {market === "india" ? "holdings read" : "prices as of"}{" "}
+                  <time dateTime={livePortfolio.as_of}>{formatQuoteTime(livePortfolio.as_of)}</time>
+                  {delayed(livePortfolio.as_of) && " · Delayed"}
+                </p>}
+                {livePortfolio.holdings_as_of && <p>INDmoney quantities from{" "}
+                  <time dateTime={livePortfolio.holdings_as_of}>{formatCapture(livePortfolio.holdings_as_of)}</time>
+                </p>}
+                {marketOpen && livePortfolio.day_pct == null && <p>Daily P&amp;L awaits previous closing prices.</p>}
+              </>
+            )}
             {visible && estimate && marketValue != null && (
               <>
                 <p>Estimated holdings value <strong className="tabular-nums">{formatDayPnl("us", marketValue)}</strong></p>
@@ -130,16 +171,20 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
                 )}
               </>
             )}
-            {visible && session && !estimate && (
+            {visible && session && !estimate && !usesLivePnl && (
               <p>{session.portfolio_captured_at ? <>
                 <time dateTime={session.day}>{formatSession(session.day)}</time> {session.basis === "intraday" ? "intraday" : "session"} · Captured{" "}
                 <time dateTime={session.portfolio_captured_at}>{formatCapture(session.portfolio_captured_at)}</time>
               </> : <>Awaiting broker data for <time dateTime={session.day}>{formatSession(session.day)}</time>.</>}</p>
             )}
-            {state?.failed ? <p>Refresh failed. Showing the last loaded comparison.</p>
-              : data.benchmark_status === "pending" ? <p>Refreshing benchmarks…</p>
-              : data.benchmark_status === "unavailable" ? <p>Benchmark prices are temporarily unavailable.</p>
-              : config.benchmarks.some(index => session?.benchmarks[index] == null) && <p>Some benchmark prices are unavailable for this snapshot.</p>}
+            {visible && marketOpen && liveSession?.portfolio_status === "reconnect_kite" && <p>Reconnect Kite to refresh your portfolio.</p>}
+            {visible && marketOpen && liveSession?.portfolio_status === "import_holdings" && <p>Import your latest INDmoney holdings to refresh your portfolio estimate.</p>}
+            {visible && marketOpen && liveSession?.portfolio_status === "waiting" && <p>Waiting for updated portfolio prices.</p>}
+            {state?.failed ? <p>Saved comparison could not be refreshed.</p>
+              : missingBenchmarks && (marketOpen ? <p>Waiting for current benchmark quotes.</p>
+                : data.benchmark_status === "pending" ? <p>Refreshing benchmarks…</p>
+                : data.benchmark_status === "unavailable" ? <p>Benchmark prices are temporarily unavailable.</p>
+                : <p>Some benchmark prices are unavailable for this snapshot.</p>)}
           </div>
         </>
       ) : <p role="status" className="text-sm text-slate-600">{state?.failed ? "Comparison unavailable. Use Refresh Portfolios to retry." : "Loading session comparison…"}</p>}
