@@ -1,19 +1,24 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
 import { portfolioCsvApi, scanCsvPath, type CsvClient, type PortfolioCsvDataset, type PortfolioCsvUpload } from "./csvScreener";
-import type { PlaybookScan } from "@/lib/screenerLibrary";
+import { screenerHref, type PlaybookScan } from "@/lib/screenerLibrary";
+import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
+import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 
-export function PlaybookScanResults({ client, scan, record }: { client: CsvClient; scan: PlaybookScan; record?: number }) {
-  const [result, setResult] = useState<PortfolioCsvDataset | null>();
+export function PlaybookScanResults({ client, scan, record, showResults = true }: {
+  client: CsvClient; scan: PlaybookScan; record?: number; showResults?: boolean;
+}) {
+  const [result, setResult] = useState<{ id: number; data: PortfolioCsvDataset } | null>();
   const [issue, setIssue] = useState("");
   useEffect(() => {
     let active = true;
     const base = portfolioCsvApi("india");
     const id = record ? Promise.resolve(record)
       : client.get<PortfolioCsvUpload[]>(scanCsvPath(base, scan)).then(items => items[0]?.id);
-    id.then(id => id ? client.get<PortfolioCsvDataset>(scanCsvPath(base + "/" + id, scan)) : null)
+    id.then(async id => id ? { id, data: await client.get<PortfolioCsvDataset>(scanCsvPath(base + "/" + id, scan)) } : null)
       .then(data => { if (active) setResult(data); })
       .catch(error => { if (active) setIssue(String(error)); });
     return () => { active = false; };
@@ -21,5 +26,16 @@ export function PlaybookScanResults({ client, scan, record }: { client: CsvClien
   if (issue) return <p role="alert" className="text-sm text-rose-800">{issue}</p>;
   if (result === undefined) return <p role="status" className="text-sm">Loading Screener.in results…</p>;
   if (!result) return <p className="text-sm">No Screener.in capture has been published for this scan.</p>;
-  return <PortfolioCsvTable data={result} market="india"/>;
+  if (!showResults) return <StageEvidence title="Rules & Filters">
+    {result.data.capture?.query
+      ? <pre className="whitespace-pre-wrap break-words text-sm">{result.data.capture.query}</pre>
+      : <p className="text-sm text-slate-600">Saved query unavailable for this capture.</p>}
+    {chartFitScan(scan) && <ChartFitPanel client={client} market="india" scan={scan}
+      record={result.id} listings={result.data.rows.map(row => row.listing)}/>}
+  </StageEvidence>;
+  return <>
+    <CaptureSourceDisclosure id={result.id} source={result.data.capture?.source} at={result.data.capture?.data_as_of}
+      market="india" href={screenerHref("og", scan) + "&record=" + result.id}/>
+    <PortfolioCsvTable data={result.data} market="india"/>
+  </>;
 }

@@ -7,6 +7,25 @@ import ts from 'typescript';
 const require=createRequire(import.meta.url);
 function load(file,bindings={}){const ast=ts.createSourceFile(file,readFileSync(new URL(file,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);const text=ast.statements.filter(n=>!ts.isImportDeclaration(n)).map(n=>n.getText(ast)).join('\n');const js=ts.transpileModule(text,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const module={exports:{}};new Function('module','exports','require',...Object.keys(bindings),js)(module,module.exports,require,...Object.values(bindings));return module.exports;}
 const safety=load('../lib/basketSubmissionSafety.ts');
+const pilot = load('../lib/basketSelectionPilot.ts');
+
+test('reviewed-buy defaults remove only parked buys after funding and preserve the original rows', () => {
+  const rows = [
+    {id: 'sell', listing: 'NYSE:SELL', side: 'SELL', ready: false, units: 2},
+    {id: 'wait', listing: 'NASDAQ:UAL', side: 'BUY', ready: false, units: 3},
+    {id: 'ready', listing: 'NYSE:READY', side: 'BUY', ready: true, units: 4},
+    {id: 'unfunded', listing: 'NYSE:OTHER', side: 'BUY', ready: true, units: 9},
+  ];
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const ordinary = ['sell', 'wait', 'ready'];
+  assert.deepEqual(pilot.restrictPilotDefaults(ordinary, byId, null), ordinary);
+  const readyBuys = pilot.initialReadyBuys(rows);
+  assert.deepEqual(pilot.restrictPilotDefaults(ordinary, byId, readyBuys), ['sell', 'ready']);
+  assert.equal(rows[1].units, 3);
+  rows[1].ready = true;
+  assert.equal(pilot.parkedPilotBuy(rows[1], readyBuys), true);
+  assert.equal(pilot.parkedPilotBuy(rows[1], pilot.initialReadyBuys(rows)), false);
+});
 test('affordability rejects missing/nonfinite funds and totals, includes buffer, and preserves funded sell-first',()=>{
  const buy=amount=>({side:'BUY',amount}),sell=amount=>({side:'SELL',amount});
  assert.equal(safety.basketAffordabilityIssue([buy(500)],550),null);

@@ -3,6 +3,7 @@ from sqlalchemy import or_, select
 
 from . import board, storage
 from .basket_screeners import final_response, row_labels
+from .discovery_provenance import row_provenance, saved_native_tiers
 from .final import (
     SCORECARD_MEAN, available_card_weights, calculate_final, compare_rebalance_sizing, pin_rebalance_policy,
     policy, published_score, technical_stage4_score, usable_card_row, uses_scorecard_mean,
@@ -107,7 +108,7 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
 
     # Each output contributes only its own rows. Prefer the newest input revision
     # when two publications describe the same exchange-qualified listing.
-    stocks, screeners = {}, {}
+    stocks, screeners, discovery = {}, {}, {}
     input_listings = set()
     cutoffs = {key: revision.manifest.get("as_of") for key, revision in revisions.items()}
     _, library = await read_library(db, owner)
@@ -122,6 +123,8 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
                 stocks[listing] = row, item.data["revision_id"]
                 labels = row_labels(row, set(manifest.get("swing_job_ids", [])), names)
                 screeners.setdefault(listing, {}).update(dict.fromkeys(labels))
+                for source in row_provenance(row, manifest.get("screener_runs", {}), names, "india"):
+                    discovery.setdefault(listing, {})[source["scan"], source["capture_id"], source["listing"]] = source
     if sources:
         latest_source, sequence = max(sources.values(), key=lambda source: source[0].id)
     else:
@@ -138,6 +141,8 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
                 stocks[key] = stock, assessment_revision.id
                 identity_inputs[key] = stocks[key]
                 screeners[key] = dict.fromkeys(row_labels(stock, set(manifest.get("swing_job_ids", [])), names))
+                discovery[key] = {(source["scan"], source["capture_id"], source["listing"]): source
+                                  for source in row_provenance(stock, manifest.get("screener_runs", {}), names, "india")}
             if key in identity_inputs and identity_inputs[key][1] < assessment_revision.id:
                 identity_inputs[key] = stock, assessment_revision.id
     current_revision = max(cutoffs)
@@ -181,7 +186,8 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
         **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {}),
         "dual_venues": {row["listing"]: {"isin": row["isin"], "listings": row["venue_listings"]}
                         for row in rows if row.get("isin") and row.get("venue_listings")},
-        "rows": [{**row, "trade_eligible": False, "screeners": list(screeners[row["listing"]])} for row in rows],
+        "rows": [{**row, "trade_eligible": False, "screeners": list(screeners[row["listing"]]),
+                 "screener_provenance": list(discovery.get(row["listing"], {}).values())} for row in rows],
     }
 
 
@@ -247,6 +253,8 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
             rollout=rollout, exclusion_reason="stage4_consumption_disabled" if not rollout.consume else None,
         )
     jobs = set(manifest.get("swing_job_ids", []))
+    refs = manifest.get("screener_runs", {})
+    tiers = await saved_native_tiers(db, owner, portfolio, rows, refs)
     return {
         "id": None, "preview": True, "schema": "independent-scorecards-v1", "portfolio": portfolio,
         "sequence": sequence, "revision_id": revision.id, "snapshot_id": manifest["snapshot_id"],
@@ -256,7 +264,8 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
         "source_runs": {card: item.row.run_id for card, item in sources.items()}, "policy": config, **threat_sources,
         "selected_cards": list(saved_weights), "assigned_weights": saved_weights,
         **({"rebalance_sizing_shadow": sizing_shadow} if sizing_shadow else {}),
-        "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, CSV_SCAN_NAMES)} for row in rows],
+        "rows": [{**row, "trade_eligible": False, "screeners": row_labels(row, jobs, CSV_SCAN_NAMES),
+                 "screener_provenance": row_provenance(row, refs, CSV_SCAN_NAMES, portfolio, tiers)} for row in rows],
     }
 
 
@@ -336,14 +345,15 @@ async def recovered_basket_preview(db, pinned, owner, portfolio):
     if rows == result.get("rows"):
         return None
     original = await final_response(db, pinned, owner, portfolio)
-    screeners = {row["listing"]: row.get("screeners", []) for row in original["rows"]}
+    discovery = {row["listing"]: {key: row.get(key, []) for key in ("screeners", "screener_provenance")}
+                 for row in original["rows"]}
     preview = {
         **original, "id": None, "preview": True, "preview_from_final_id": pinned.id,
         "recovered_technical_output_id": recovered.id, "updated_at": utc(recovered.row.updated_at),
         "attempts": {**attempt_ids, "technical": recovered.id},
         "source_runs": {**(result.get("source_runs") or {}), "technical": recovered.row.run_id},
         **threat_sources,
-        "rows": [{**row, "trade_eligible": False, "screeners": screeners.get(row["listing"], [])} for row in rows],
+        "rows": [{**row, "trade_eligible": False, "screeners": [], **discovery.get(row["listing"], {})} for row in rows],
     }
     if config.get("redistribute_unavailable"):
         preview["available_weights"] = weights

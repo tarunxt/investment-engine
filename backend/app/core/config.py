@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     recommendation_audit_daily_cap_usd: float = Field(default=0, ge=0, le=100)
     recommendation_audit_kite_incremental_cost_usd: float | None = Field(default=None, ge=0, le=100)
 
+    # Advisory portfolio monitoring feature toggles.
+    portfolio_overnight_risk_enabled: bool = True
+    portfolio_held_risk_enabled: bool = True
+
     # API Keys
     openai_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None

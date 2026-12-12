@@ -14,6 +14,7 @@ from .research import INDIA, NEW_YORK, download
 
 log = logging.getLogger(__name__)
 SESSIONS = 20
+REPLAY_HORIZONS = (1, 5, SESSIONS)
 
 
 @dataclass(frozen=True)
@@ -147,7 +148,7 @@ def outcome(decision, calendar, bars, action_window, *, us, observed_at, india_o
     if not all(isclose(anchor[k], decision.bar[k], rel_tol=1e-8, abs_tol=1e-6)
                for k in market_archive.OHLCV):
         return None
-    factor = entry_factor = 1.
+    adjustments = {}
     if us:
         # Nasdaq's continuity heuristic cannot rule out a smaller split. A
         # verified adjusted capture can still label a Nasdaq decision when its
@@ -170,18 +171,41 @@ def outcome(decision, calendar, bars, action_window, *, us, observed_at, india_o
                 multiplier = action.get("multiplier")
                 if not positive(multiplier):
                     return None
-                factor *= multiplier
-                if entry_day < effective:
-                    entry_factor *= multiplier
+                adjustments[effective] = adjustments.get(effective, 1.) * multiplier
+
+    def multiplier(start, end):
+        factor = 1.
+        for day, value in sorted(adjustments.items()):
+            if start < day <= end:
+                factor *= value
+        return factor
+
+    factor = multiplier(decision_day, exit_day)
+    entry_factor = multiplier(entry_day, exit_day)
     exit_ref = exit_quote["close"]
     observed_close_return = exit_ref * factor / decision.bar["close"] - 1
     entry_return = exit_ref * entry_factor / entry["open"] - 1
     if not all(isfinite(value) for value in (observed_close_return, entry_return)):
         return None
+    marks = {}
+    for span in REPLAY_HORIZONS:
+        day = days[span]
+        bar = bars.get(day) or {}
+        if not verified_price(bar, day, calendar, decision, us=us, as_of=observed_at):
+            continue
+        if us and (bar["received_at"], bar["basis"], bar["feed"]) != (entry["received_at"], entry["basis"], entry["feed"]):
+            continue
+        close_return = bar["close"] * multiplier(decision_day, day) / anchor["close"] - 1
+        open_return = bar["close"] * multiplier(entry_day, day) / entry["open"] - 1
+        if all(isfinite(value) for value in (close_return, open_return)):
+            marks[str(span)] = {"session": day, "decision_close_return": close_return,
+                                "next_open_return": open_return, "source": bar["url"]}
+    gap = entry["open"] * multiplier(decision_day, entry_day) / anchor["close"] - 1
     return {
         "decision_hash": decision.decision_hash, "listing": decision.listing, "identity": decision.identity,
         "decision_session": decision_day, "entry_session": entry_day, "exit_session": exit_day,
         "decision_close_return": observed_close_return, "next_open_return": entry_return,
+        "overnight_gap": gap if isfinite(gap) else None, "session_marks": marks,
         "share_multiplier": None if us else entry_factor, "observed_at": observed_at.isoformat(),
         "evidence": [
             {"session": day, **{key: b.get(key) for key in ("url", "as_of", "basis", "feed", "received_at", "published_at", "open", "close")}}

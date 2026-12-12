@@ -6002,9 +6002,9 @@ export function ScoreMatrixModal({
               <span className="text-lg font-bold text-slate-800"><TradingViewSymbolLink symbol={editedDetail.stockSymbol} exchange={editedDetail.stockExchange}>{editedDetail.stockName}</TradingViewSymbolLink></span>
             </div>
             <p className="mt-1 text-sm text-slate-500">
-              {editedDetail.stockExchange || "Unknown exchange"} · <TradingViewSymbolLink symbol={editedDetail.stockSymbol} exchange={editedDetail.stockExchange} /> · {frozen ? "saved calculated score" : "calculated score"} <span title={`Unrounded score: ${validationSummary.displayScore ?? "unavailable"}`}>{formatActionScore(validationSummary.displayScore)}</span> · {frozen ? "saved action" : "formula action"}{" "}
-              <FinalActionTag action={editedDetail.calculatedAction} />
-              {" "}with units change {formatSignedQuantity(editedDetail.calculatedUnitsChange)}.
+              {editedDetail.stockExchange || "Unknown exchange"} · <TradingViewSymbolLink symbol={editedDetail.stockSymbol} exchange={editedDetail.stockExchange} /> · {frozen ? "saved calculated score" : "calculated score"} <span title={`Unrounded score: ${validationSummary.displayScore ?? "unavailable"}`}>{formatActionScore(validationSummary.displayScore)}</span>
+              {!frozen && <> · formula action <FinalActionTag action={editedDetail.calculatedAction} /></>}
+              {" "}· units change {formatSignedQuantity(editedDetail.calculatedUnitsChange)}.
             </p>
             <PopupDragHint />
           </div>

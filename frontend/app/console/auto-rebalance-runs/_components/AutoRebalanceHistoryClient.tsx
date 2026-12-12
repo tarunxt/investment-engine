@@ -31,6 +31,7 @@ import type {
   AutoRebalanceStageResponse,
 } from "@/types/api";
 import { WorkflowEventLog } from "./WorkflowEventLog";
+import { ChartRiskReplay } from "./ChartRiskReplay";
 
 export type AutoRebalanceHistoryPortfolio = "zerodha" | "indmoneyUs";
 
@@ -382,6 +383,8 @@ export function AutoRebalanceHistoryDetailClient({
         ))}
         <WorkflowEventLog key={portfolio + ":" + sequence} portfolio={apiPortfolio(portfolio)} sequence={sequence}
           active={["queued", "pending", "processing", "running"].includes(run.status)} />
+        {run.stages.some(stage => stage.stage === "actionables") &&
+          <ChartRiskReplay key={portfolio + ":" + sequence} portfolio={apiPortfolio(portfolio)} sequence={sequence} />}
         <div><h2 className="text-xl font-bold text-slate-950">Stage timeline</h2><p className="mt-1 text-sm text-slate-600">Color indicates completion (green), active work (yellow), queued stages (blue), and the exact failure point (red).</p><div className="mt-4 grid gap-3 lg:grid-cols-2">{run.stages.map((stage) => <StageSummary key={stage.stage} stage={stage} portfolio={run.portfolio} sequence={run.sequence} />)}</div></div>
         <div><h2 className="text-xl font-bold text-slate-950">LLM diagnostics and saved output</h2><p className="mt-1 text-sm text-slate-600">Outputs are preserved per provider/model; failed work remains visible with its error rather than disappearing from the audit trail.</p><div className="mt-4 space-y-3">{jobs.length ? jobs.map((job) => <JobDetails key={job.id} job={job} />) : <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">No LLM job was created for this run yet.</div>}</div></div>
       </> : null}

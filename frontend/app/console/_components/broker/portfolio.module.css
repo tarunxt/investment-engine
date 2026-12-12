@@ -342,3 +342,22 @@
 .board [data-slot="tabs"] { flex-direction: column; min-width: 0; }
 .board [role="tabpanel"][hidden] { display: none; }
 .board [role="tabpanel"] { min-width: 0; }
+
+.riskMonitor .tools h3 {
+  margin-bottom: 0;
+}
+.riskTable {
+  overflow-x: auto;
+}
+.riskTable table {
+  min-width: 525px;
+}
+.riskTable td,
+.riskTable th {
+  text-align: left;
+  vertical-align: top;
+}
+.riskTable a {
+  color: #4b2a99;
+  text-decoration: underline;
+}

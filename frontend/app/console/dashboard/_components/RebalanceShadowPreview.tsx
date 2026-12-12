@@ -56,7 +56,7 @@ export function RebalanceShadowPreview({ result, read }: {
         <SortableDataTable className="w-full text-left">
           <caption className="sr-only">Rule-based and saved scores by listing</caption>
           <thead><tr>
-            {["Listing", "Saved /100", "Rule-based /100", "Change", "Saved action", "Rule-based action", "Evidence"].map(label =>
+            {["Listing", "Saved /100", "Rule-based /100", "Change", "Rule-based action", "Evidence"].map(label =>
               <th key={label} scope="col" className="p-2">{label}</th>)}
           </tr></thead>
           <tbody>{comparison.map(row => <tr key={row.listing} className="border-t">
@@ -65,7 +65,7 @@ export function RebalanceShadowPreview({ result, read }: {
               aria-label={`Rule-based calculation for ${row.listing}`} onClick={() => { setListing(row.listing); dialog.current?.showModal(); }}>
               {score(row.ruleScore)}</button></td>
             <td>{row.difference == null ? "—" : (row.difference > 0 ? "+" : "") + row.difference.toFixed(1)}</td>
-            <td>{row.savedAction ?? "—"}</td><td>{row.ruleAction ?? "—"}</td>
+            <td>{row.ruleAction ?? "—"}</td>
             <td className="py-1">{row.coverage === "Partial" ? "Provisional" : row.coverage}
               {!!row.reasons.length && <small className="block text-slate-600">{row.reasons.join(" · ")}</small>}</td>
           </tr>)}</tbody>

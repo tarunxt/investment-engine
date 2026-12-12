@@ -16,6 +16,7 @@ import { CsvScreenerStage } from "./CsvScreenerStage";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 import { PlaybookScanResults } from "./PlaybookScanResults";
 import { UsRuleScanStage } from "./UsRuleScanStage";
+import { chartFitScan } from "./ChartFitPanel";
 
 const button = "inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:opacity-50";
 const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white";
@@ -142,7 +143,15 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
       {isPlaybookScan(card.id) && <>
         <button type="button" className={button} onClick={() => setQueryOpen(true)}>Query</button>
         <ScreenerQueryEditor scan={card.id} client={client} open={queryOpen} onOpenChange={setQueryOpen}/>
-        <PlaybookScanResults key={card.id + "/" + record} client={client} scan={card.id} record={record}/>
+        {market === "india" && strategy === "og" && chartFitScan(card.id) && <nav aria-label="Scan sections" className="flex flex-wrap gap-2">
+          {([["rules", "Rules & Filters"], ["output", "Results"]] as const).map(([key, label]) => {
+            const isCurrent = key === (view === "rules" ? "rules" : "output");
+            return <Link key={key} href={screenerHref(strategy, card.id, market) + (record ? "&record=" + record : "") + "&view=" + key}
+              aria-current={isCurrent ? "page" : undefined} className={isCurrent ? active : button}>{label}</Link>;
+          })}
+        </nav>}
+        <PlaybookScanResults key={card.id + "/" + record} client={client} scan={card.id} record={record}
+          showResults={!(market === "india" && strategy === "og" && chartFitScan(card.id) && view === "rules")}/>
       </>}
       <div className="flex flex-wrap items-center gap-4">{(!isPlaybookScan(card.id) || strategy === "og") && assign(card)}
         {nativeScreen(card.id, market) && <Link href={nativeScreen(card.id, market)!} className={button}>Open {card.name}</Link>}

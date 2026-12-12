@@ -15,6 +15,7 @@ import { balanceTotal } from "../../dashboard/_components/dashboardBalances";
 import { BrokerDistributions } from "./BrokerDistributions";
 import { CaptureHistory } from "./CaptureHistory";
 import { Holdings } from "./Holdings";
+import { RiskMonitor } from "./RiskMonitor";
 import { money, percentage, type Portfolio } from "./portfolio";
 import s from "./portfolio.module.css";
 
@@ -377,7 +378,8 @@ function PortfolioView({
                 openRow={open}
               />
             </TabsContent>
-            <TabsContent value="holdings">
+            <TabsContent value="holdings" className={s.stack}>
+              <RiskMonitor key={`${p.market}-${p.key}-${p.at}`} market={p.market} captureKey={p.key} capturedAt={p.at} latest={p.latest} />
               <Holdings p={p} query={query} onQuery={setQuery} />
             </TabsContent>
             <TabsContent value="sources" className={s.stack}>

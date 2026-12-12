@@ -115,7 +115,7 @@ async def collect_group(sessions, client, decisions, calendar, *, us, india_open
     identities = {listing: identity for listing, identity in identities.items() if listing not in conflicts}
     days = list(calendar)
     start, entry, end = days[0], days[1], days[-1]
-    points = calendar if us else {day: calendar[day] for day in (start, entry, end)}
+    points = calendar if us else {day: calendar[day] for day in (start, entry, days[5], end)}
     now = datetime.now(timezone.utc)
     try:
         async with sessions() as db:
