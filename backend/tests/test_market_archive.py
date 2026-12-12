@@ -145,6 +145,34 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
 
 
 @pytest.mark.asyncio
+async def test_tight_base_reuses_overlapping_saved_exchange_action_receipts(db_factory):
+    from app.domains.bottom_fishing.closing_inputs import save_session
+    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
+    from app.domains.scorecards.india_tight_base_archive import retain_closing_action_windows
+
+    first, last = "2026-06-11", "2026-12-11"
+    observed = STAMP("2026-12-12T18:06:00+05:30")
+    keys, windows = {INDIA: ISIN}, {INDIA: (first, last)}
+    async with db_factory.begin() as db:
+        await (await db.connection()).run_sync(BottomFishingSessionInput.__table__.create)
+        for start, end, face_value in ((first, "2026-09-01", 5), ("2026-08-30", last, 2)):
+            await save_session(db, date.fromisoformat(end), f"close-actions:{start}", {
+                "evidence": [{"isin": ISIN, "exDate": "31-Aug-2026",
+                              "subject": f"Face Value Split from Rs. 10 to Rs. {face_value}"}],
+            }, STAMP(end + "T18:00:00+05:30"))
+
+        early = STAMP("2026-12-11T17:00:00+05:30")
+        await retain_closing_action_windows(db, keys, first, last, early)
+        assert await market_archive.read_action_windows(db, keys, windows, early, combine=True) == {}
+        await retain_closing_action_windows(db, keys, first, last, observed)
+        assert await market_archive.read_action_windows(db, keys, windows, observed) == {}
+        reused = (await market_archive.read_action_windows(db, keys, windows, observed, combine=True))[INDIA]
+        assert reused["actions"][0]["date"] == "2026-08-31"
+        assert [event["multiplier"] for event in reused["actions"]] == [5]
+        assert len(reused["sources"]) == 2
+
+
+@pytest.mark.asyncio
 async def test_bar_versions_move_forward_only_with_exact_identity_and_known_vintage(db_factory):
     day, close = "2026-11-25", "2026-11-25T15:30:00+05:30"
     first = india_candle(INDIA, ISIN, day, close, "2026-11-25T12:01:00+00:00",
