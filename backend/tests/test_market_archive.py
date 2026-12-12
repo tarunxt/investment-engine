@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from email.utils import format_datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -54,6 +56,7 @@ def us_candle(listing, close, observed, **extras):
 async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_basis(db_factory, monkeypatch):
     from app.domains.bottom_fishing.archive_calendar import reviewed_events
     from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
+    from app.domains.scorecards import india_tight_base_archive
     from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
     from app.domains.scorecards.og_chart_advice import CHANNEL_HISTORY_SESSIONS
 
@@ -90,7 +93,7 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         start, end = dates[0], dates[-1]
         source = market_archive.nse_action_url(date.fromisoformat(start), date.fromisoformat(end))
         await market_archive.store_action_windows(db, identities, start, end,
-            {isin: [{"date": split, "kind": "split", "multiplier": 2}] for isin in identities.values()}, source, captured)
+            {identities[key]: [{"date": split, "kind": "split", "multiplier": 2}] for key in (INDIA, top)}, source, captured)
         network = AsyncMock(side_effect=AssertionError("Archive eligibility must not fetch market data"))
         monkeypatch.setattr(httpx.AsyncClient, "send", network)
         resolutions = [({"symbol": listing.split(":")[1], "exchange": "NSE", "isin": isin}, None, None)
@@ -100,6 +103,41 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         assert set(charts) == {INDIA}
         assert charts[INDIA]["metrics"]["channel_position_pct"] == 12.5
         assert charts[INDIA]["metrics"]["channel_high"] == 108
+        network.assert_not_awaited()
+
+        saved = {}
+
+        async def set_value(key, value, *, nx=False, ex=None):
+            if nx and key in saved:
+                return False
+            saved[key] = value
+            return True
+
+        @asynccontextmanager
+        async def cache():
+            yield SimpleNamespace(get=AsyncMock(side_effect=saved.get), set=set_value)
+
+        day = dates[1]
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as zipped:
+            zipped.writestr("cash.csv", "TradDt,SctySrs,TckrSymb,ISIN,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n"
+                             f"{day},EQ,MISSING,{identities[missing]},208,216,200,208,100000\n")
+        download = AsyncMock(return_value=buffer.getvalue())
+        actions = AsyncMock(return_value=([{"isin": identities[missing],
+            "exDate": date.fromisoformat(split).strftime("%d-%b-%Y"), "subject": "Face Value Split from Rs. 10 to Rs. 5"}], source))
+        monkeypatch.setattr(india_tight_base_archive, "redis_client", cache)
+        monkeypatch.setattr(india_tight_base_archive, "download", download)
+        monkeypatch.setattr(technical_sources, "fetch_nse_action_window", actions)
+        charts, coverage = await india_tight_base_assessment(db, resolutions, captured, recover=True)
+        assert coverage == {"qualified": 2, "candidates": 3, "unverified": 0}
+        assert charts[missing]["metrics"]["channel_position_pct"] == 12.5
+        assert STAMP(charts[missing]["known_at"]) > captured
+        warm_charts, warm_coverage = await india_tight_base_assessment(db, resolutions, captured, recover=True)
+        assert warm_coverage == coverage and set(warm_charts) == set(charts)
+        assert (await india_tight_base_assessment(db, resolutions, captured))[1]["unverified"] == 1
+        download.assert_awaited_once()
+        assert download.await_args.args[1] == market_archive.india_bar_url("NSE", day)
+        actions.assert_awaited_once()
         network.assert_not_awaited()
 
 

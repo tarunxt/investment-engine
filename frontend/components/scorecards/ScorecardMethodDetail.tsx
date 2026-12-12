@@ -132,7 +132,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
             {method.id !== "bottom" && <StageCsvExport name={method.id + "-" + saved.id}
               rows={saved.rows.map(row => ({ Listing: row.listing, "Score /100": row.score, Coverage: row.coverage,
                 ...row.output as Record<string, unknown> | undefined }))}/>}
-            {csv && <p className="text-sm text-slate-600">Select a factor or total score to open its Score Breakdown.</p>}
+            {csv && saved.rows.length > 0 && <p className="text-sm text-slate-600">Select a factor or total score to open its Score Breakdown.</p>}
             {method.id === "bottom" ? <BottomScoreResults result={saved} market={market}/>
               : saved.rows.length ? <Grid rows={saved.rows.map(row => Object.keys(row.output ?? {}).length
                 ? row.output as Record<string, unknown> : { Listing: row.listing, "Score /100": row.score, Coverage: row.coverage })}
@@ -147,7 +147,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
                     {value.toFixed(2)}
                   </button>;
                 }}/>
-              : <p>No listings were recorded for this attempt.</p>}
+              : <p>{saved.no_matches ? "Chart coverage complete. Zero qualifying listings." : "No listings were recorded for this attempt."}</p>}
           </> : <>{empty}<p className="text-sm text-slate-600">Output columns include {method.columns.join(", ")}.</p></>}
         </>}
         {tab === "duration" && <>

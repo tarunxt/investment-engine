@@ -98,7 +98,7 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
       }}>Saved output · workflow #{last.sequence}</button>}
       {!bottom && last&&result?.id===last.id&&(result.native_output ? <StageOutput stage="score" output={result.native_output}/> : result.rows.length
         ? <Grid rows={result.rows.map(r=>Object.keys(r.output??{}).length?r.output as Record<string,unknown>:{"Listing":r.listing,"Score /100":r.score,"Coverage":r.coverage})}/>
-        : <p>{result.error ?? "No listings in this run."}</p>)}
+        : <p>{result.error ?? (result.no_matches ? "Chart coverage complete. Zero qualifying listings." : "No listings in this run.")}</p>)}
       </>}
       </div>
     </article>;

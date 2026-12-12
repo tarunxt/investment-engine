@@ -271,6 +271,9 @@ def recovery_http_allowed(method, path):
         # Recalculate a preview from the owner's saved scorecards without persisting it.
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/finals/[1-9][0-9]*/profile-preview", path):
             return True
+        if re.fullmatch(r"/runs/scorecards/india/gpt-output-2/[1-9][0-9]*/recheck-tight-base", path):
+            # Recheck an owned capture with bounded shared public archive repair.
+            return True
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/screeners/query/(?:csv|trend-pullback|tight-base|base-reclaim)", path):
             # Save the authenticated owner's query for a later analysis run.
             return True

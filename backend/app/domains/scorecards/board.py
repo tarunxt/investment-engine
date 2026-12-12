@@ -390,9 +390,10 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
         legacy_rows = case((expected.is_(None), result["rows"]))
         rows = await db.execute(select(card, stage.id, Workflow.sequence, stage.status, stage.created_at,
             stage.updated_at, result["error"].as_string(), legacy_rows, expected, result["assessment"],
-            stage.summary_json["recovered_from"].as_integer(), stage.summary_json["revision_id"].as_integer())
+            stage.summary_json["recovered_from"].as_integer(), stage.summary_json["revision_id"].as_integer(),
+            result["no_matches"].as_boolean())
             .join(Workflow).where(stage.id.in_(ids)))
-        for key, i, seq, status, started, updated_at, error, saved, expected_count, counts, recovery_parent, revision_id in rows:
+        for key, i, seq, status, started, updated_at, error, saved, expected_count, counts, recovery_parent, revision_id, no_matches in rows:
             entry = {"id": i, "sequence": seq, "status": status,
                      "started_at": started.replace(tzinfo=timezone.utc).isoformat()}
             if status in ("completed", "partial", "failed", "cancelled", "unassessed") and updated_at:
@@ -441,6 +442,8 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
                 entry["scored"] = assessed
                 entry["expected"] = len(saved)
                 entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
+            if no_matches:
+                entry["quality"] = "Complete · zero qualifying listings"
             if error:
                 entry["error"] = error
             latest[key] = entry

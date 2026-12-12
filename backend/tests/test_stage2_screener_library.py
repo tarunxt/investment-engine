@@ -963,6 +963,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
     app = FastAPI()
     app.add_middleware(RecoveryMiddleware)
     app.include_router(library.router)
+    app.include_router(gpt_csv_output.router)
 
     async def db_session():
         async with audit_db.sessions() as db:
@@ -1044,6 +1045,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                     assert [row["listing"] for row in dataset["rows"]] == ["NSE:RELIANCE"]
                     assert "126 day channel position <= 25" in dataset["capture"]["required_query"]
                     assert dataset["capture"]["tight_base_coverage"]["unverified"] == 1
+                    recheck_path = f"/runs/scorecards/india/gpt-output-2/{saved['id']}/recheck-tight-base"
                 else:
                     assert len(dataset["rows"]) == len(symbols)
                 if scan == "csv":
@@ -1082,4 +1084,14 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                 "id": 1, "weights": weights, "card": card, "method": csv_scorecard.CHANNEL_SCORE_VERSION,
             }, scored, "moving_average")
             assert explanation["inputs"]["channel position"]["value"] == 0.125
-    india_assessment.assert_awaited_once()
+        india_assessment.assert_awaited_once()
+        assert india_assessment.await_args.kwargs == {"recover": True, "directory_unavailable": False}
+        india_assessment.return_value = ({}, {"candidates": 2, "qualified": 0, "unverified": 0})
+        rechecked = await client.post(recheck_path)
+        assert rechecked.status_code == 200
+        assert rechecked.json()["coverage"]["unverified"] == 0
+        assert rechecked.json()["error"] is None
+        async with audit_db.sessions() as db:
+            assert (await workflow_screeners.read_runs(42, db, OWNER))["tight-base"]["status"] == "partial"
+        app.dependency_overrides[get_current_user] = lambda: OTHER
+        assert (await client.post(recheck_path)).status_code == 404

@@ -3,6 +3,7 @@ from app.domains.bottom_fishing.actionables import screen_review_only
 
 from . import board, csv_evidence, csv_scorecard, portfolio_csv_holdings
 from .csv_scorecard_themes import THEMES
+from .og_advice_sources import india_tight_base_error
 from .screener_inputs import selections, swing_runs
 from .screener_library import BULK_SCREENER, CSV_SCREENER
 from .universe import publish_manifest
@@ -48,6 +49,8 @@ async def publish_with_screeners(db, owner, workflow, body):
         for run_id, output in runs.items():
             key = f"{screener}:{run_id}"
             refs[key] = {name: value for name, value in output.items() if name not in {"rows", "unmatched"}}
+            if coverage := output.get("csv", {}).get("tight_base_coverage"):
+                refs[key]["verified_empty"] = not output["rows"] and coverage["qualified"] == 0 and not india_tight_base_error(coverage)
             if screener in CSV_SCAN_NAMES:
                 manifest["unresolved"].extend(csv_evidence.unresolved(key, output))
             for row in output["rows"]:
@@ -130,6 +133,7 @@ async def publish_us_with_screeners(db, owner, workflow, body):
                          "universe_size": captured["universe_size"], "total": captured["total"]}
             if policy := captured.get("tight_base_policy"):
                 refs[ref]["tight_base_policy"] = policy
+                refs[ref]["verified_empty"] = captured["status"] == "completed" and captured["total"] == 0
             states[source] = {"id": record_id, "status": captured["status"], "error": captured["error"]}
     for source in ("bottom", BULK_SCREENER):
         if source not in batch:

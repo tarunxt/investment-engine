@@ -2,11 +2,42 @@
 
 import { useEffect, useState } from "react";
 import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
-import { portfolioCsvApi, scanCsvPath, type CsvClient, type PortfolioCsvDataset, type PortfolioCsvUpload } from "./csvScreener";
+import { csvDate, portfolioCsvApi, scanCsvPath, type CsvClient, type PortfolioCsvDataset, type PortfolioCsvUpload,
+  type TightBaseCoverage } from "./csvScreener";
 import { screenerHref, type PlaybookScan } from "@/lib/screenerLibrary";
 import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
 import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
+
+function ChartCoverage({ client, capture, coverage }: { client: CsvClient; capture: number; coverage: TightBaseCoverage }) {
+  const [recheck, setRecheck] = useState<{ coverage: TightBaseCoverage; error?: string; checked_at: string }>();
+  const [checking, setChecking] = useState(false);
+  const [issue, setIssue] = useState("");
+  const stats = recheck?.coverage ?? coverage;
+  const check = async () => {
+    setChecking(true);
+    setIssue("");
+    try {
+      setRecheck(await client.post(portfolioCsvApi("india") + `/${capture}/recheck-tight-base`, {}, { timeoutMs: 30_000 }));
+    } catch (error) {
+      setIssue(String(error));
+    } finally {
+      setChecking(false);
+    }
+  };
+  return <StageEvidence title={recheck ? "Rechecked chart coverage" : "Chart coverage"} rows={[
+    ["Screener.in candidates", stats.candidates], ["Qualified", stats.qualified],
+    ["Six-month history unverified", stats.unverified], ["Source rows excluded", stats.excluded],
+    ["Missing exchange sessions", stats.gaps?.bars], ["Missing corporate-action evidence", stats.gaps?.actions],
+    ["Exchange calendar incomplete", stats.gaps?.calendar], ["Unusable price basis or volume", stats.gaps?.basis_or_volume],
+  ]}>
+    {stats.unverified > 0 && <button type="button" className="text-sm text-indigo-700 underline disabled:opacity-60"
+      onClick={check} disabled={checking}>{checking ? "Rechecking chart coverage…" : "Recheck chart coverage"}</button>}
+    {recheck && <p role="status" className="text-sm">{csvDate(recheck.checked_at, "Asia/Kolkata")} · {recheck.error || "Chart coverage complete"}.
+      {" "}The saved output below reflects the original run.</p>}
+    {issue && <p role="alert" className="text-sm text-rose-800">{issue}</p>}
+  </StageEvidence>;
+}
 
 export function PlaybookScanResults({ client, scan, record, showResults = true }: {
   client: CsvClient; scan: PlaybookScan; record?: number; showResults?: boolean;
@@ -41,10 +72,7 @@ export function PlaybookScanResults({ client, scan, record, showResults = true }
   return <>
     <CaptureSourceDisclosure id={result.id} source={result.data.capture?.source} at={result.data.capture?.data_as_of}
       market="india" href={screenerHref("og", scan) + "&record=" + result.id}/>
-    {coverage && <StageEvidence title="Chart coverage" rows={[
-      ["Screener.in candidates", coverage.candidates], ["Qualified", coverage.qualified],
-      ["Six-month history unverified", coverage.unverified],
-    ]}/>}
+    {coverage && <ChartCoverage key={result.id} client={client} capture={result.id} coverage={coverage}/>}
     <PortfolioCsvTable data={result.data} market="india"/>
   </>;
 }

@@ -7,6 +7,10 @@ export type CsvClient = Pick<typeof apiService, "get" | "post">;
 export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: string; source: string; records: number;
   request_id?: number; query?: string; valid?: number; parameters?: number; data_as_of?: string; duration_seconds?: number };
 export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "records"> & { portfolio_upload_id?: number };
+export type TightBaseCoverage = {
+  candidates: number; qualified: number; unverified: number; excluded?: number;
+  gaps?: { calendar?: number; bars?: number; actions?: number; basis_or_volume?: number };
+};
 export type PortfolioCsvDataset = {
   columns: string[]; name_column: number | null; warnings: string[];
   capture?: {
@@ -15,7 +19,7 @@ export type PortfolioCsvDataset = {
     data_as_of: string | null;
     query?: string | null;
     required_query?: string;
-    tight_base_coverage?: { candidates: number; qualified: number; unverified: number };
+    tight_base_coverage?: TightBaseCoverage;
   };
   rows: { line: number; cells: string[]; listing: string | null; identity?: string | null; holding?: boolean;
     match_tier?: "strict" | "relaxed" }[];

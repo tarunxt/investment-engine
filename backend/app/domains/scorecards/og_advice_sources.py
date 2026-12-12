@@ -1,6 +1,7 @@
 """Read the existing public archive for OG advisories at an owned saved decision."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
 
 from . import market_archive, technical_v3
 from .og_chart_advice import (
@@ -34,7 +35,8 @@ def _contiguous_same_feed(history, schedule):
     return rows[::-1]
 
 
-async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None):
+async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
+                           gaps=None):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -48,18 +50,28 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
     for venue, exact in groups.items():
         schedule = (archive_schedule(market, venue, decision, calendar_events)
                     if schedules is None else schedules.get(venue, {}))
+        if gaps is not None and len(schedule) < CHANNEL_HISTORY_SESSIONS:
+            gaps.update(dict.fromkeys(exact, "calendar"))
+            continue
         if not schedule:
             continue
         archive = await market_archive.read_bars(db, market, exact, schedule, observed)
         windows = {}
         for listing in exact:
-            if rows := _contiguous_same_feed(archive.get(listing, {}), schedule):
+            rows = _contiguous_same_feed(archive.get(listing, {}), schedule)
+            if gaps is not None and len(rows) < CHANNEL_HISTORY_SESSIONS:
+                gaps[listing] = "bars"
+            elif rows:
+                if gaps is not None:
+                    gaps.pop(listing, None)
                 windows[listing] = rows
         if market == "india":
             dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()}
             action_windows = await market_archive.read_action_windows(db, exact, dates, observed)
         for listing, rows in windows.items():
             if market == "india" and not (actions := action_windows.get(listing)):
+                if gaps is not None:
+                    gaps[listing] = "actions"
                 continue
             days, raw = zip(*rows, strict=True)
             basis = actions["actions"] if market == "india" else ()
@@ -82,15 +94,43 @@ def india_listing(security):
     return f"{security['exchange']}:{security['symbol']}" if security else None
 
 
-async def india_tight_base_assessment(db, resolutions, captured_at):
+def india_tight_base_error(coverage):
+    if coverage.get("directory_unavailable"):
+        return "The India listing directory was unavailable."
+    if unverified := coverage["unverified"]:
+        return f"{unverified} candidates lacked verified six-month chart data."
+    if coverage["candidates"] and coverage["candidates"] == coverage.get("excluded"):
+        return "No source candidate could be matched to a verified India listing."
+    return None
+
+
+async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, directory_unavailable=False):
     from app.domains.bottom_fishing.archive_readiness import archive_scope
     from .research import INDIA
 
-    identities = {india_listing(security): security.get("isin") for security, _, _ in resolutions if security}
+    identities = {}
+    excluded = 0
+    for security, _, _ in resolutions:
+        listing, isin = india_listing(security), (security or {}).get("isin")
+        if listing and market_archive.identity_matches("india", listing, isin):
+            identities[listing] = isin
+        else:
+            excluded += 1
+    gaps = {}
     if identities:
-        schedules, _, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(), captured_at,
-                                                 None, None, CHANNEL_HISTORY_SESSIONS)
-        windows = await archived_windows(db, "india", identities, captured_at, captured_at, schedules=schedules)
+        known_at = datetime.now(timezone.utc) if recover else captured_at
+        schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
+                                                        min(known_at, captured_at), None, None, CHANNEL_HISTORY_SESSIONS)
+        windows = await archived_windows(db, "india", identities, captured_at, known_at, schedules=schedules, gaps=gaps)
+        missing = {key: isin for key, isin in identities.items()
+                   if len(windows.get(key, {}).get("bars", ())) < CHANNEL_HISTORY_SESSIONS}
+        if recover and missing:
+            from .india_tight_base_archive import repair_india_tight_base_archive
+
+            master = (manifest.payload.get("instruments") or {}) if manifest else {}
+            await repair_india_tight_base_archive(db, missing, schedules, master, known_at)
+            windows.update(await archived_windows(db, "india", missing, captured_at, datetime.now(timezone.utc),
+                                                  schedules=schedules, gaps=gaps))
     else:
         windows = {}
     measured, eligible = 0, {}
@@ -102,8 +142,18 @@ async def india_tight_base_assessment(db, resolutions, captured_at):
         if eligible_tight_base_channel(chart):
             eligible[listing] = {**chart, "listing": listing,
                                  **{name: value for name, value in observation.items() if name != "bars"}}
-    total = len(identities) + sum(security is None for security, _, _ in resolutions)
-    return eligible, {"candidates": total, "qualified": len(eligible), "unverified": total - measured}
+    unverified = len(identities) - measured
+    coverage = {"candidates": len(identities) + excluded, "qualified": len(eligible), "unverified": unverified}
+    if excluded:
+        coverage["excluded"] = excluded
+    if directory_unavailable:
+        coverage["directory_unavailable"] = True
+    if recover and unverified:
+        reasons = Counter(gaps.values())
+        if unresolved := unverified - sum(reasons.values()):
+            reasons["basis_or_volume"] = unresolved
+        coverage["gaps"] = dict(reasons)
+    return eligible, coverage
 
 
 def manifest_identity(stock, market):
