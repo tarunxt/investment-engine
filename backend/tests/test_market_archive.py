@@ -135,9 +135,12 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         warm_charts, warm_coverage = await india_tight_base_assessment(db, resolutions, captured, recover=True)
         assert warm_coverage == coverage and set(warm_charts) == set(charts)
         assert (await india_tight_base_assessment(db, resolutions, captured))[1]["unverified"] == 1
-        download.assert_awaited_once()
-        assert download.await_args.args[1] == market_archive.india_bar_url("NSE", day)
+        assert download.await_count == 2
+        assert {call.args[1] for call in download.await_args_list} == {
+            market_archive.india_bar_url("NSE", day), india_tight_base_archive.NSE_ACTION_PAGE,
+        }
         actions.assert_awaited_once()
+        assert actions.await_args.kwargs["headers"]["Referer"] == india_tight_base_archive.NSE_ACTION_PAGE
         network.assert_not_awaited()
 
 
