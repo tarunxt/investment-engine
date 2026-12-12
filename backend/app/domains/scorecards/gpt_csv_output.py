@@ -192,7 +192,8 @@ async def recheck_tight_base(portfolio: Portfolio, upload_id: int, response: Res
     data = await archived_file(db, owner, market, upload_id, scope=scope)
     cutoff = datetime.fromisoformat(saved["data_as_of"])
     charts, coverage = await india_tight_base_assessment(db, data["resolutions"], cutoff, recover=True,
-                                                         directory_unavailable=bool(data.get("directory_warnings")))
+                                                         directory_unavailable=bool(data.get("directory_warnings")),
+                                                         owner=owner)
     await db.commit()
     return {"coverage": coverage, "error": india_tight_base_error(coverage),
             "checked_at": datetime.now(timezone.utc).isoformat(), "qualified_listings": sorted(charts)}
@@ -273,7 +274,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
                 # Keep the per-owner lock off the public downloads. Recheck the frozen request before publishing.
                 await db.commit()
                 tight_base_charts, coverage = await india_tight_base_assessment(
-                    db, resolutions, as_of, recover=True, directory_unavailable=bool(directory_warnings))
+                    db, resolutions, as_of, recover=True, directory_unavailable=bool(directory_warnings), owner=owner)
                 await db.commit()
                 await store.lock(db, owner)
                 latest = await latest_upload(db, owner, market, scope=scope, request_id=request_id)

@@ -1090,7 +1090,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             }, scored, "moving_average")
             assert explanation["inputs"]["channel position"]["value"] == 0.125
         india_assessment.assert_awaited_once()
-        assert india_assessment.await_args.kwargs == {"recover": True, "directory_unavailable": False}
+        assert india_assessment.await_args.kwargs == {"recover": True, "directory_unavailable": False, "owner": OWNER.id}
         india_assessment.return_value = ({}, {"candidates": 2, "qualified": 0, "unverified": 0})
         rechecked = await client.post(recheck_path)
         assert rechecked.status_code == 200

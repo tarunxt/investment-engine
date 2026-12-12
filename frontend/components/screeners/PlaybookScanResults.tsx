@@ -10,6 +10,13 @@ import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
 import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 
+const recoveryStatus = {
+  budget: "Read quota reached",
+  rate_limit: "Provider requested a retry later",
+  access: "Upstox rejected the read connection",
+  connection: "Private Upstox connection unavailable",
+};
+
 function ChartCoverage({ client, capture, coverage }: { client: CsvClient; capture: number; coverage: TightBaseCoverage }) {
   const [recheck, setRecheck] = useState<{ coverage: TightBaseCoverage; error?: string; checked_at: string;
     qualified_listings?: string[] }>();
@@ -20,7 +27,7 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
     setChecking(true);
     setIssue("");
     try {
-      setRecheck(await client.post(portfolioCsvApi("india") + `/${capture}/recheck-tight-base`, {}, { timeoutMs: 30_000 }));
+      setRecheck(await client.post(portfolioCsvApi("india") + `/${capture}/recheck-tight-base`, {}, { timeoutMs: 40_000 }));
     } catch (error) {
       setIssue(String(error));
     } finally {
@@ -31,10 +38,14 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
     ["Screener.in candidates", stats.candidates], ["Qualified", stats.qualified],
     ["Six-month history unverified", stats.unverified], ["Source rows excluded", stats.excluded],
     ["Listings with fewer than 127 sessions", stats.history_ineligible],
+    ["Rejected by verified compression or volume checks", stats.verified_short_window_rejections],
     ["Missing exchange sessions", stats.gaps?.bars], ["Missing corporate-action evidence", stats.gaps?.actions],
     ["Exchange calendar incomplete", stats.gaps?.calendar], ["Unusable price basis or volume", stats.gaps?.basis_or_volume],
     ["NSE action archive", stats.archive_check?.actions],
     ["Corporate-action dates requested", stats.archive_check?.action_window],
+    ["Corporate-action histories verified via Upstox", stats.archive_check?.private_action_windows],
+    ["Candle histories verified via Upstox", stats.archive_check?.private_candle_windows],
+    ["Upstox recovery status", stats.archive_check?.private_stop && recoveryStatus[stats.archive_check.private_stop]],
     ["Session files needed at start of check", stats.archive_check?.session_files_needed],
     ["Session files checked", stats.archive_check?.session_files_attempted],
     ["Session files used in check", stats.archive_check?.session_files_used],

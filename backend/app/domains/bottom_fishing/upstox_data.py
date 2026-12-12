@@ -309,14 +309,25 @@ async def fundamentals(client, guard, token, isin, fields, *, as_of=None):
     return result
 
 
+async def corporate_actions(client, guard, token, isin):
+    payload = await _get(client, guard, token, f"{FUNDAMENTALS_URL}/{isin}/corporate-actions")
+    if not isinstance(payload["data"], list):
+        raise UpstoxUnavailable("invalid_response")
+    return payload["data"]
+
+
+async def daily_candles(client, guard, token, instrument, start, end):
+    url = f"{HISTORY_URL}/{quote(instrument, safe='')}/days/1/{end}/{start}"
+    payload = await _get(client, guard, token, url)
+    try:
+        return unpack_history(payload, start, end), url
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise UpstoxUnavailable("invalid_response") from None
+
+
 async def history(client, guard, token, instrument, as_of):
     """Read completed daily candles, with no quote substituted for a missing last close."""
     end = as_of.isoformat()
     start = (as_of - timedelta(days=370)).isoformat()
-    url = f"{HISTORY_URL}/{quote(instrument, safe='')}/days/1/{end}/{start}"
-    payload = await _get(client, guard, token, url)
-    try:
-        candles = unpack_history(payload, start, end)
-    except (KeyError, TypeError, ValueError, OverflowError):
-        raise UpstoxUnavailable("invalid_response") from None
+    candles, _ = await daily_candles(client, guard, token, instrument, start, end)
     return {date.fromisoformat(day): row[4] for day, row in candles.items()}

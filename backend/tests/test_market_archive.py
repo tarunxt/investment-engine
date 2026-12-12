@@ -12,6 +12,7 @@ import pytest_asyncio
 from fakeredis.aioredis import FakeRedis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+import app.models  # noqa: F401  Import related models for standalone mapper configuration.
 from app.domains.scorecards import market_archive, technical_sources, us_market
 from app.domains.scorecards.market_archive_models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity
 from app.domains.scorecards.technical_v3 import BENCHMARK
@@ -51,6 +52,46 @@ def us_candle(listing, close, observed, **extras):
     return {**candle(close, observed), "listing": listing, "basis": "provider-split-adjusted",
             "feed": "yahoo-venue-chart", "url": f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}",
             "security_identity": US_IDENTITY, **extras}
+
+
+@pytest.mark.asyncio
+async def test_india_tight_base_can_reject_a_verified_local_range_without_longer_history(db_factory, monkeypatch):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards import india_tight_base_archive, india_tight_base_upstox, og_advice_sources
+
+    end = date(2026, 12, 11)
+    schedule = {day.isoformat(): day.isoformat() + "T15:30:00+05:30"
+                for day in (end - timedelta(days=offset) for offset in reversed(range(127)))}
+    captured = STAMP("2026-12-12T12:00:00+05:30")
+    recent = dict(list(schedule.items())[-28:])
+    awaitable_scope = AsyncMock(return_value=({"NSE": schedule}, None, None, None))
+    monkeypatch.setattr(archive_readiness, "archive_scope", awaitable_scope)
+    monkeypatch.setattr(india_tight_base_archive, "repair_india_tight_base_archive", AsyncMock(return_value={}))
+
+    class Provider:
+        calls = 0
+        stop = None
+        stats = {"private_action_windows": 1}
+
+        async def fill(self, identities, calendar, archive, actions):
+            actions[INDIA] = {"actions": [], "sources": ["Upstox test receipt"]}
+
+    @asynccontextmanager
+    async def provider(owner):
+        assert owner == 42
+        yield Provider()
+
+    monkeypatch.setattr(india_tight_base_upstox, "private_recovery", provider)
+    async with db_factory.begin() as db:
+        observations = {day: india_candle(INDIA, ISIN, day, close, captured.isoformat(), high=120.0)
+                        for day, close in recent.items()}
+        await market_archive.store_bars(db, "india", {INDIA: ISIN}, {INDIA: observations})
+        resolution = {"exchange": "NSE", "symbol": "ENRIN", "isin": ISIN}
+        charts, coverage = await og_advice_sources.india_tight_base_assessment(
+            db, [(resolution, None, None)], captured, recover=True, owner=42)
+        assert charts == {}
+        assert coverage["unverified"] == 0
+        assert coverage["verified_short_window_rejections"] == 1
 
 
 @pytest.mark.asyncio

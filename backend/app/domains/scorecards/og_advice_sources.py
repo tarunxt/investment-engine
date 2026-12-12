@@ -2,12 +2,17 @@
 
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+import logging
+
+from redis.exceptions import RedisError
 
 from . import market_archive, technical_v3
 from .og_chart_advice import (
-    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, chart_summary, eligible_tight_base_channel, fit, setup_fit,
-    tight_base_channel,
+    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE_SESSIONS, chart_summary, eligible_tight_base_channel,
+    fit, setup_fit, tight_base, tight_base_channel,
 )
+
+log = logging.getLogger(__name__)
 
 
 def archive_schedule(market, venue, cutoff, calendar_events=None):
@@ -36,7 +41,7 @@ def _contiguous_same_feed(history, schedule):
 
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
-                           gaps=None):
+                           gaps=None, private=None):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -56,19 +61,28 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
         if not schedule:
             continue
         archive = await market_archive.read_bars(db, market, exact, schedule, observed)
-        windows = {}
-        for listing in exact:
-            rows = _contiguous_same_feed(archive.get(listing, {}), schedule)
-            if gaps is not None and len(rows) < CHANNEL_HISTORY_SESSIONS:
-                gaps[listing] = "bars"
-            elif rows:
-                if gaps is not None:
-                    gaps.pop(listing, None)
-                windows[listing] = rows
+        windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
         if market == "india":
-            dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()}
+            if private:
+                dates = dict.fromkeys(exact, (next(iter(schedule)), next(reversed(schedule))))
+            else:
+                dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()
+                         if rows and (gaps is None or len(rows) >= CHANNEL_HISTORY_SESSIONS)}
             action_windows = await market_archive.read_action_windows(db, exact, dates, observed, combine=gaps is not None)
+            if private:
+                await private.fill(exact, schedule, archive, action_windows)
+                observed = datetime.now(timezone.utc)
+                windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
         for listing, rows in windows.items():
+            if gaps is not None:
+                if len(rows) < CHANNEL_HISTORY_SESSIONS:
+                    gaps[listing] = "bars"
+                    if not (private and len(rows) >= TIGHT_BASE_SESSIONS and listing in action_windows):
+                        continue
+                else:
+                    gaps.pop(listing, None)
+            if not rows:
+                continue
             if market == "india" and not (actions := action_windows.get(listing)):
                 if gaps is not None:
                     gaps[listing] = "actions"
@@ -89,6 +103,8 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                                "received_at": last["received_at"]}
             if market == "india" and gaps is not None:
                 result[listing]["action_sources"] = actions["sources"]
+                if sources := sorted({bar["url"] for bar in raw if bar.get("provider_verified")}):
+                    result[listing]["history_sources"] = sources
     return result
 
 
@@ -106,7 +122,8 @@ def india_tight_base_error(coverage):
     return None
 
 
-async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, directory_unavailable=False):
+async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, directory_unavailable=False,
+                                    owner=None):
     from app.domains.bottom_fishing.archive_readiness import archive_scope
     from .research import INDIA
 
@@ -119,6 +136,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         else:
             excluded += 1
     gaps, archive_check, history_ineligible = {}, {}, set()
+    private_report = {}
     if identities:
         known_at = datetime.now(timezone.utc) if recover else captured_at
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
@@ -135,14 +153,35 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
             for key in history_ineligible:
                 missing.pop(key, None)
                 gaps.pop(key, None)
-            windows.update(await archived_windows(db, "india", missing, captured_at, datetime.now(timezone.utc),
-                                                  schedules=schedules, gaps=gaps))
+            if missing:
+                from .india_tight_base_upstox import private_recovery
+
+                try:
+                    async with private_recovery(owner) as private:
+                        windows.update(await archived_windows(db, "india", missing, captured_at,
+                                                              datetime.now(timezone.utc), schedules=schedules,
+                                                              gaps=gaps, private=private))
+                        if private:
+                            private_report.update(private.stats, private_requests=private.calls)
+                            if private.stop:
+                                private_report["private_stop"] = private.stop
+                        elif owner is not None and any(key in gaps for key in missing):
+                            private_report["private_stop"] = "connection"
+                except (RedisError, RuntimeError):
+                    log.warning("India private Tight Base evidence unavailable", exc_info=True)
+                    windows.update(await archived_windows(db, "india", missing, captured_at,
+                                                          datetime.now(timezone.utc), schedules=schedules, gaps=gaps))
     else:
         windows = {}
-    measured, eligible = 0, {}
+    measured, early_rejected, eligible = 0, 0, {}
     for listing, observation in windows.items():
         chart = tight_base_channel(observation["bars"])
         if chart is None:
+            if (len(observation["bars"]) < CHANNEL_HISTORY_SESSIONS
+                    and tight_base(observation["bars"])["status"] in {"Partial", "Does not fit"}):
+                measured += 1
+                early_rejected += 1
+                gaps.pop(listing, None)
             continue
         measured += 1
         if eligible_tight_base_channel(chart):
@@ -150,6 +189,8 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                                  **{name: value for name, value in observation.items() if name != "bars"}}
     unverified = len(identities) - measured - len(history_ineligible)
     coverage = {"candidates": len(identities) + excluded, "qualified": len(eligible), "unverified": unverified}
+    if early_rejected:
+        coverage["verified_short_window_rejections"] = early_rejected
     if history_ineligible:
         coverage["history_ineligible"] = len(history_ineligible)
     if excluded:
@@ -161,8 +202,8 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         if unresolved := unverified - sum(reasons.values()):
             reasons["basis_or_volume"] = unresolved
         coverage["gaps"] = dict(reasons)
-        if archive_check:
-            coverage["archive_check"] = archive_check
+    if private_report or (unverified and archive_check):
+        coverage["archive_check"] = {**archive_check, **private_report}
     return eligible, coverage
 
 
