@@ -4,13 +4,15 @@ import asyncio
 import base64
 import json
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
+from zipfile import BadZipFile
 
 import httpx
 from redis.exceptions import RedisError
 from sqlalchemy import select
 
+from app.domains.bottom_fishing import market as closing_market
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from . import market_archive, technical_sources
 from .research import download
@@ -18,6 +20,7 @@ from .research import download
 log = logging.getLogger(__name__)
 MAX_DATES_PER_CHECK = 8
 PUBLIC_TIMEOUT = 16
+RETRY_DELAY = 300
 NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
 
 
@@ -74,14 +77,25 @@ async def action_file(client, cache, first, last, isins):
                 return technical_sources.nse_actions(data["rows"], isins), data["url"], observed
         except (KeyError, TypeError, ValueError):
             pass
-    if not await cache.set(key + ":fetch", "1", nx=True, ex=300):
+    if not await cache.set(key + ":fetch", "1", nx=True, ex=RETRY_DELAY):
         return None
     url = market_archive.nse_action_url(start, end)
-    # Use the same public page and same-origin request as the exchange's action viewer.
-    await download(client, NSE_ACTION_PAGE, limit=6_000_000, timeout=6)
-    rows, source = await technical_sources.fetch_nse_action_window(
-        client, url, start, end, headers={"Referer": NSE_ACTION_PAGE, "Accept": "application/json"}, timeout=6)
-    actions = technical_sources.nse_actions(rows, isins)
+    primary = url.replace("www.nseindia.in", "www.nseindia.com")
+    try:
+        async with asyncio.timeout(6):
+            rows, source = await technical_sources.fetch_nse_action_window(
+                client, primary, start, end, headers={"Accept": "application/json"}, timeout=5)
+            actions = technical_sources.nse_actions(rows, isins)
+    except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError):
+        # The other official host may require its public action viewer's session.
+        try:
+            async with asyncio.timeout(3):
+                await download(client, NSE_ACTION_PAGE, timeout=3)
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            pass
+        rows, source = await technical_sources.fetch_nse_action_window(
+            client, url, start, end, headers={"Referer": NSE_ACTION_PAGE, "Accept": "application/json"}, timeout=6)
+        actions = technical_sources.nse_actions(rows, isins)
     observed = datetime.now(timezone.utc)
     await cache.set(key, json.dumps({"rows": rows, "url": source, "observed_at": observed.isoformat()}), ex=3600)
     return actions, source, observed
@@ -95,11 +109,13 @@ async def bar_file(client, cache, venue, day, close, identities):
         receipt = json.loads(saved)
         raw = base64.b64decode(receipt["zip"], validate=True)
     else:
-        if not await cache.set(f"bottom:archive-prep:v1:{venue}:{day}", "1", nx=True, ex=300):
-            return {}
+        if not await cache.set(f"bottom:archive-prep:v1:{venue}:{day}", "1", nx=True, ex=RETRY_DELAY):
+            return None
         if not await cache.set("tech3:fetch:" + file_key, "1", nx=True, ex=25):
-            return {}
-        raw = await download(client, url, limit=6_000_000)
+            return None
+        # Match the closing archive's working source order and keep its canonical file identity.
+        raw = await (closing_market.archive_download(client, url.replace("nsearchives.", "archives."), url)
+                     if venue == "NSE" else download(client, url))
         receipt = {"zip": base64.b64encode(raw).decode("ascii"),
                    "received_at": datetime.now(timezone.utc).isoformat(), "published_at": None}
     found = await asyncio.to_thread(technical_sources.extract_archive, raw, venue, day, close, identities, url)
@@ -107,6 +123,21 @@ async def bar_file(client, cache, venue, day, close, identities):
         await cache.set("tech3:" + file_key, json.dumps(receipt), ex=86400 * 7)
     return {key: {**rows[0], "received_at": receipt["received_at"], "published_at": receipt.get("published_at")}
             for key, rows in found.items() if len(rows) == 1}
+
+
+async def recover_bar_file(client, cache, venue, day, close, identities):
+    try:
+        async with asyncio.timeout(12):
+            rows = await bar_file(client, cache, venue, day, close, identities)
+        if rows:
+            return rows, None
+        failure = "Archive check already in progress" if rows is None else "No matching bars"
+    except BadZipFile:
+        rows, failure = {}, "Response was not an exchange archive"
+    except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError) as exc:
+        rows, failure = {}, technical_sources.action_failure_reason(exc)
+    await cache.set(f"tech3:bar-retry:{venue}:{day}", "1", ex=RETRY_DELAY)
+    return {}, failure
 
 
 async def repair_india_tight_base_archive(db, identities, schedules, master, known_at):
@@ -136,16 +167,24 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
     if not needed_bars and not missing_actions:
         return {}
 
-    planned = sorted(needed_bars, key=lambda item: (len(needed_bars[item]), item[1], item[0]), reverse=True)
+    # Complete near-full listing windows first. A cooled-off date must not block other dates.
+    gaps = Counter(key for listings in needed_bars.values() for key in listings)
+    planned = sorted(needed_bars, key=lambda item: (
+        min(gaps[key] for key in needed_bars[item]), -len(needed_bars[item]), item[1], item[0],
+    ))
     tasks = {}
     report = {"session_files_needed": len(planned)}
     try:
         async with redis_client() as cache, httpx.AsyncClient(
             timeout=3.5, follow_redirects=False, headers={"User-Agent": "Cred-X market research (https://cred-x.in)"},
         ) as client:
-            for venue, day in planned[:MAX_DATES_PER_CHECK]:
+            deferred = await cache.mget([f"tech3:bar-retry:{venue}:{day}" for venue, day in planned]) if planned else []
+            ready = [item for item, wait in zip(planned, deferred, strict=True) if not wait]
+            report["session_files_deferred"] = len(planned) - len(ready)
+            for venue, day in ready[:MAX_DATES_PER_CHECK]:
                 tasks[venue, day] = asyncio.create_task(
-                    bar_file(client, cache, venue, day, schedules[venue][day], needed_bars[venue, day]))
+                    recover_bar_file(client, cache, venue, day, schedules[venue][day], needed_bars[venue, day]))
+            report["session_files_attempted"] = len(tasks)
             if missing_actions:
                 first = min(windows[key][0] for key in missing_actions)
                 last = max(windows[key][1] for key in missing_actions)
@@ -163,11 +202,15 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
 
     histories = {}
     received = 0
+    failures = Counter()
     for source, outcome in zip(tasks, outcomes, strict=True):
         if isinstance(outcome, BaseException):
             log.info("Tight Base public history source %s unavailable (%s)", source, type(outcome).__name__)
             if source == "actions":
                 report["actions"] = "NSE " + technical_sources.action_failure_reason(outcome)
+            else:
+                failures["Archive check timed out" if isinstance(outcome, asyncio.CancelledError)
+                         else technical_sources.action_failure_reason(outcome)] += 1
         elif source == "actions":
             if outcome:
                 actions, url, observed = outcome
@@ -175,10 +218,14 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                 report["actions"] = "NSE ledger received"
             else:
                 report["actions"] = "NSE ledger retry already requested"
-        elif outcome:
-            received += 1
-            _, day = source
-            for listing, row in outcome.items():
-                histories.setdefault(listing, {})[day] = row
+        else:
+            rows, failure = outcome
+            if failure:
+                failures[failure] += 1
+            else:
+                received += 1
+                _, day = source
+                for listing, row in rows.items():
+                    histories.setdefault(listing, {})[day] = row
     await market_archive.store_bars(db, "india", identities, histories)
-    return {**report, "session_files_used": received}
+    return {**report, "session_files_used": received, "session_file_failures": dict(failures)}

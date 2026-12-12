@@ -10,7 +10,8 @@ export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "recor
 export type TightBaseCoverage = {
   candidates: number; qualified: number; unverified: number; excluded?: number;
   gaps?: { calendar?: number; bars?: number; actions?: number; basis_or_volume?: number };
-  archive_check?: { actions?: string; session_files_needed?: number; session_files_used?: number };
+  archive_check?: { actions?: string; session_files_needed?: number; session_files_used?: number;
+    session_files_attempted?: number; session_files_deferred?: number; session_file_failures?: Record<string, number> };
 };
 export type PortfolioCsvDataset = {
   columns: string[]; name_column: number | null; warnings: string[];
@@ -23,7 +24,7 @@ export type PortfolioCsvDataset = {
     tight_base_coverage?: TightBaseCoverage;
   };
   rows: { line: number; cells: string[]; listing: string | null; identity?: string | null; holding?: boolean;
-    match_tier?: "strict" | "relaxed" }[];
+    match_tier?: "strict" | "relaxed"; listing_issue?: string }[];
 };
 export type PortfolioHoldingsCsv = PortfolioCsvDataset & { upload: PortfolioCsvUpload | null; holdings_as_of: string | null };
 export type RunParameterCsv = Omit<PortfolioCsvDataset, "rows"> & {
@@ -69,6 +70,13 @@ export function portfolioCsvApi(market: CsvScope["market"]) {
 
 export function scanCsvPath(path: string, scan: ScreenerInScan) {
   return scan === csvScreenerId ? path : `${path}?scan=${scan}`;
+}
+
+export function tightBaseEmptyMessage(coverage: TightBaseCoverage) {
+  if (!coverage.candidates) return "Screener.in returned zero matches.";
+  return coverage.unverified || coverage.excluded
+    ? "No verified Tight Base matches. Some source candidates could not be assessed."
+    : "No candidates passed the Tight Base chart filter.";
 }
 
 export function portfolioCsvHref(market: CsvScope["market"]) {

@@ -976,7 +976,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
              "metrics": {"channel_position_pct": 12.5, "channel_low": 100, "channel_high": 108,
                          "width_pct": 3.0, "range_ratio": .7, "true_range_ratio": .7, "volume_ratio": .8}}
     india_assessment = AsyncMock(return_value=(
-        {"NSE:RELIANCE": chart}, {"candidates": 2, "qualified": 1, "unverified": 1},
+        {"NSE:RELIANCE": chart}, {"candidates": 3, "qualified": 1, "unverified": 1, "excluded": 1},
     ))
     monkeypatch.setattr(og_advice_sources, "india_tight_base_assessment", india_assessment)
     async with audit_db.engine.begin() as conn:
@@ -1022,7 +1022,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             waiting = {row["scan"]: row for row in await gpt_csv_output.fresh_scan_requests("india", Response(), db, OWNER)}
             assert waiting["trend-pullback"]["query"] == "Current price > 60"
             assert await gpt_csv_output.fresh_scan_requests("india", Response(), db, OTHER) == []
-            for scan, symbols in zip(selected, [("HAL",), ("HAL", "RELIANCE"), ("HAL", "RELIANCE"), ()], strict=True):
+            for scan, symbols in zip(selected, [("HAL",), ("HAL", "RELIANCE"), ("HAL", "RELIANCE", "UNKNOWN"), ()], strict=True):
                 captured = datetime.now(timezone.utc)
                 data = io.StringIO(newline="")
                 csv.writer(data).writerows([CSV_HEADERS, *[[code, code, "", captured.isoformat(),
@@ -1045,7 +1045,12 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                     assert [row["listing"] for row in dataset["rows"]] == ["NSE:RELIANCE"]
                     assert "126 day channel position <= 25" in dataset["capture"]["required_query"]
                     assert dataset["capture"]["tight_base_coverage"]["unverified"] == 1
-                    recheck_path = f"/runs/scorecards/india/gpt-output-2/{saved['id']}/recheck-tight-base"
+                    result_path = f"/runs/scorecards/india/gpt-output-2/{saved['id']}"
+                    source = (await client.get(result_path, params={"scan": scan, "view": "source"})).json()
+                    assert [row["listing"] for row in source["rows"]] == ["NSE:HAL", "NSE:RELIANCE", None]
+                    assert "could not be verified" in source["rows"][2]["listing_issue"]
+                    assert source["capture"] == dataset["capture"]
+                    recheck_path = result_path + "/recheck-tight-base"
                 else:
                     assert len(dataset["rows"]) == len(symbols)
                 if scan == "csv":
@@ -1091,6 +1096,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
         assert rechecked.status_code == 200
         assert rechecked.json()["coverage"]["unverified"] == 0
         assert rechecked.json()["error"] is None
+        assert rechecked.json()["qualified_listings"] == []
         async with audit_db.sessions() as db:
             assert (await workflow_screeners.read_runs(42, db, OWNER))["tight-base"]["status"] == "partial"
         app.dependency_overrides[get_current_user] = lambda: OTHER

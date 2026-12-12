@@ -1,9 +1,10 @@
+import Link from 'next/link';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 
 import { csvDate, encodeCsv, portfolioCsvApi, portfolioCsvChanged, scanCsvPath, type PortfolioCsvDataset, type PortfolioCsvUpload, type PortfolioHoldingsCsv } from '@/components/screeners/csvScreener';
 import { PortfolioCsvTable } from '@/components/screeners/PortfolioCsvTable';
 import { scorecardButton, scorecardPanel, scorecardTab } from '@/components/scorecards/ScorecardPresentation';
-import { csvScreenerId, playbookScans, type ScreenerInScan } from '@/lib/screenerLibrary';
+import { csvScreenerId, playbookScans, screenerHref, type ScreenerInScan } from '@/lib/screenerLibrary';
 import { SESSION_REFRESH_CONFLICT } from '@/lib/apiErrors';
 import { APIError, apiService } from '@/services/api';
 
@@ -96,7 +97,9 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
   useEffect(() => {
     if (!uploadId) return;
     const controller = new AbortController();
-    apiService.get<PortfolioCsvDataset>(scanCsvPath(`${endpoint}/${uploadId}`, scan), { signal: controller.signal })
+    const path = scanCsvPath(`${endpoint}/${uploadId}`, scan);
+    const preview = scan === "tight-base" ? path + "&view=source" : path;
+    apiService.get<PortfolioCsvDataset>(preview, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
         setSnapshot({ id: uploadId, data });
@@ -176,6 +179,7 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
     || (feeds.holdings && holdingsError);
   const visible = both && holdings && dataset ? combineFeeds(holdings, dataset)
     : feeds.holdings && holdings ? holdings : feeds.fresh ? dataset : undefined;
+  const chartCoverage = dataset?.capture?.tight_base_coverage;
   return (
     <section aria-labelledby="gpt-csv-screener-title" className={`${scorecardPanel} space-y-4`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -286,8 +290,14 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
         <span className="break-all font-medium">{upload.filename}</span>
         <span>{upload.source} · Saved <time dateTime={upload.uploaded_at}>{csvDate(upload.uploaded_at, timezone)}</time></span>
         {upload.data_as_of && <span>Data as of <time dateTime={upload.data_as_of}>{csvDate(upload.data_as_of, timezone)}</time></span>}
-        <span className="font-medium">{upload.records.toLocaleString()} records</span>
+        <span className="font-medium">{upload.records.toLocaleString()} {scan === "tight-base" ? "Screener.in source rows" : "records"}</span>
         {upload.request_id && <span>Request #{upload.request_id}</span>}
+        {chartCoverage && <>
+          <span>{chartCoverage.qualified.toLocaleString()} chart-qualified in the saved run</span>
+          <Link className="text-indigo-700 underline" href={screenerHref("og", scan) + "&record=" + upload.id + "&view=output"}>
+            View chart coverage
+          </Link>
+        </>}
       </div>}
       {feeds.holdings && holdings && <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
         <span className="font-medium">{holdings.rows.length.toLocaleString()} active holdings</span>
@@ -297,7 +307,8 @@ export function GptCsvScreenerOutput({ market }: { market: 'india' | 'us' }) {
       {!feeds.fresh && !feeds.holdings && <p className="text-sm text-slate-600">Select a list to view its stocks.</p>}
       {((feeds.fresh && upload && !dataset) || (feeds.holdings && !holdings)) && !showError &&
         <p role="status" className="text-sm text-slate-600">Loading CSV data…</p>}
-      {visible && <PortfolioCsvTable key={`${uploadId}/${feeds.fresh}/${feeds.holdings}`} data={visible} market={market} />}
+      {visible && <PortfolioCsvTable key={`${uploadId}/${feeds.fresh}/${feeds.holdings}`} data={visible} market={market}
+        empty={scan === "tight-base" && !feeds.holdings ? "Screener.in returned zero matches." : undefined} />}
     </section>
   );
 }

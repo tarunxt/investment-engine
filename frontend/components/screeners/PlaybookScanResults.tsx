@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
-import { csvDate, portfolioCsvApi, scanCsvPath, type CsvClient, type PortfolioCsvDataset, type PortfolioCsvUpload,
+import { csvDate, portfolioCsvApi, scanCsvPath, tightBaseEmptyMessage, type CsvClient, type PortfolioCsvDataset, type PortfolioCsvUpload,
   type TightBaseCoverage } from "./csvScreener";
 import { screenerHref, type PlaybookScan } from "@/lib/screenerLibrary";
 import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
@@ -10,7 +11,8 @@ import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 
 function ChartCoverage({ client, capture, coverage }: { client: CsvClient; capture: number; coverage: TightBaseCoverage }) {
-  const [recheck, setRecheck] = useState<{ coverage: TightBaseCoverage; error?: string; checked_at: string }>();
+  const [recheck, setRecheck] = useState<{ coverage: TightBaseCoverage; error?: string; checked_at: string;
+    qualified_listings?: string[] }>();
   const [checking, setChecking] = useState(false);
   const [issue, setIssue] = useState("");
   const stats = recheck?.coverage ?? coverage;
@@ -32,12 +34,19 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
     ["Exchange calendar incomplete", stats.gaps?.calendar], ["Unusable price basis or volume", stats.gaps?.basis_or_volume],
     ["NSE action archive", stats.archive_check?.actions],
     ["Session files needed at start of check", stats.archive_check?.session_files_needed],
+    ["Session files checked", stats.archive_check?.session_files_attempted],
     ["Session files used in check", stats.archive_check?.session_files_used],
+    ["Session files waiting to retry", stats.archive_check?.session_files_deferred],
+    ...Object.entries(stats.archive_check?.session_file_failures ?? {}),
   ]}>
     {stats.unverified > 0 && <button type="button" className="text-sm text-indigo-700 underline disabled:opacity-60"
       onClick={check} disabled={checking}>{checking ? "Rechecking chart coverage…" : "Recheck chart coverage"}</button>}
     {recheck && <p role="status" className="text-sm">{csvDate(recheck.checked_at, "Asia/Kolkata")} · {recheck.error || "Chart coverage complete."}
       {" "}The saved output below reflects the original run.</p>}
+    {!!recheck?.qualified_listings?.length && <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span>Qualified on recheck</span>
+      {recheck.qualified_listings.map(listing => <TradingViewSymbolLink key={listing} symbol={listing} market="india"/>)}
+    </div>}
     {issue && <p role="alert" className="text-sm text-rose-800">{issue}</p>}
   </StageEvidence>;
 }
@@ -76,6 +85,6 @@ export function PlaybookScanResults({ client, scan, record, showResults = true }
     <CaptureSourceDisclosure id={result.id} source={result.data.capture?.source} at={result.data.capture?.data_as_of}
       market="india" href={screenerHref("og", scan) + "&record=" + result.id}/>
     {coverage && <ChartCoverage key={result.id} client={client} capture={result.id} coverage={coverage}/>}
-    <PortfolioCsvTable data={result.data} market="india"/>
+    <PortfolioCsvTable data={result.data} market="india" empty={coverage && tightBaseEmptyMessage(coverage)}/>
   </>;
 }
