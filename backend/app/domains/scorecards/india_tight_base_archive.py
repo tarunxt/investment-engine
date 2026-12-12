@@ -4,11 +4,12 @@ import asyncio
 import base64
 import json
 import logging
-from collections import Counter
-from datetime import date, datetime, timezone
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from redis.exceptions import RedisError
+from sqlalchemy import select
 
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from . import market_archive, technical_sources
@@ -18,6 +19,46 @@ log = logging.getLogger(__name__)
 MAX_DATES_PER_CHECK = 8
 PUBLIC_TIMEOUT = 16
 NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
+
+
+async def retain_closing_action_windows(db, identities, first, last, known_at):
+    """Reuse the market-wide NSE receipts already captured by the closing screener."""
+    from app.domains.bottom_fishing.closing_inputs import get_session
+    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
+
+    model = BottomFishingSessionInput
+    start, end = date.fromisoformat(first), date.fromisoformat(last)
+    records = await db.execute(select(model.session, model.kind, model.revision, model.observed_at).where(
+        model.kind.startswith("close-actions:"), model.session >= start, model.observed_at <= known_at,
+    ).order_by(model.session.desc(), model.observed_at.desc(), model.revision))
+    candidates = []
+    for session, kind, revision, observed_at in records:
+        try:
+            opening = date.fromisoformat(kind.removeprefix("close-actions:"))
+        except ValueError:
+            continue
+        if opening <= min(end, session):
+            candidates.append((opening, session, kind, revision, market_archive.utc_stamp(observed_at)))
+    cursor = start
+    isins = set(identities.values())
+    while cursor <= end and candidates:
+        selected = next((item for item in candidates if item[0] <= cursor <= item[1]), None)
+        if selected is None:
+            future = [item[0] for item in candidates if cursor < item[0] <= end]
+            if not future:
+                break
+            cursor = min(future)
+            continue
+        candidates.remove(selected)
+        opening, closing, kind, revision, observed = selected
+        saved = await get_session(db, closing, kind, revision=revision)
+        try:
+            actions = technical_sources.nse_actions(saved.payload["evidence"], isins)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        source = market_archive.nse_action_url(opening, closing).replace("www.nseindia.in", "www.nseindia.com")
+        await market_archive.store_action_windows(db, identities, opening.isoformat(), closing.isoformat(), actions, source, observed)
+        cursor = closing + timedelta(days=1)
 
 
 async def action_file(client, cache, first, last, isins):
@@ -70,25 +111,32 @@ async def bar_file(client, cache, venue, day, close, identities):
 
 async def repair_india_tight_base_archive(db, identities, schedules, master, known_at):
     """Fill shared venue-date gaps and fetch at most one corporate-action window."""
-    windows, needed_bars, venue_identities = {}, Counter(), {}
+    windows, needed_bars = {}, defaultdict(dict)
     for venue, schedule in schedules.items():
         exact = {key: isin for key, isin in identities.items() if key.startswith(venue + ":")}
         if not exact or not schedule:
             continue
-        venue_identities[venue] = exact
         windows.update({key: (next(iter(schedule)), next(reversed(schedule))) for key in exact})
         bars = await market_archive.read_bars(db, "india", exact, schedule, known_at)
-        needed_bars.update((venue, day) for key in exact for day in schedule if day not in bars.get(key, {}))
+        for key, isin in exact.items():
+            for day in schedule.keys() - bars.get(key, {}).keys():
+                needed_bars[venue, day][key] = isin
     if not windows:
         return {}
-    archived_actions = await market_archive.read_action_windows(db, identities, windows, known_at)
+    archived_actions = await market_archive.read_action_windows(db, identities, windows, known_at, combine=True)
     nse_isins = {row.get("isin") for key, row in master.items() if key.startswith("NSE:")}
     missing_actions = {key: isin for key, isin in identities.items() if key in windows and key not in archived_actions
                        and (key.startswith("NSE:") or isin in nse_isins)}
+    if missing_actions:
+        first = min(windows[key][0] for key in missing_actions)
+        last = max(windows[key][1] for key in missing_actions)
+        await retain_closing_action_windows(db, missing_actions, first, last, known_at)
+        restored = await market_archive.read_action_windows(db, missing_actions, windows, known_at, combine=True)
+        missing_actions = {key: isin for key, isin in missing_actions.items() if key not in restored}
     if not needed_bars and not missing_actions:
         return {}
 
-    planned = sorted(needed_bars, key=lambda item: (needed_bars[item], item[1], item[0]), reverse=True)
+    planned = sorted(needed_bars, key=lambda item: (len(needed_bars[item]), item[1], item[0]), reverse=True)
     tasks = {}
     report = {"session_files_needed": len(planned)}
     try:
@@ -97,7 +145,7 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         ) as client:
             for venue, day in planned[:MAX_DATES_PER_CHECK]:
                 tasks[venue, day] = asyncio.create_task(
-                    bar_file(client, cache, venue, day, schedules[venue][day], venue_identities[venue]))
+                    bar_file(client, cache, venue, day, schedules[venue][day], needed_bars[venue, day]))
             if missing_actions:
                 first = min(windows[key][0] for key in missing_actions)
                 last = max(windows[key][1] for key in missing_actions)

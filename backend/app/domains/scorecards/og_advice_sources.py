@@ -67,7 +67,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 windows[listing] = rows
         if market == "india":
             dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()}
-            action_windows = await market_archive.read_action_windows(db, exact, dates, observed)
+            action_windows = await market_archive.read_action_windows(db, exact, dates, observed, combine=gaps is not None)
         for listing, rows in windows.items():
             if market == "india" and not (actions := action_windows.get(listing)):
                 if gaps is not None:
@@ -87,6 +87,8 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             result[listing] = {"bars": adjusted[::-1], "source": last["url"], "session": session,
                                "decision_at": last["as_of"], "known_at": observed.isoformat(),
                                "received_at": last["received_at"]}
+            if market == "india" and gaps is not None:
+                result[listing]["action_sources"] = actions["sources"]
     return result
 
 

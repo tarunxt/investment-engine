@@ -288,7 +288,25 @@ async def store_action_windows(db, identities, start_day, end_day, actions, sour
     return await _write(db, MarketActionWindow, values)
 
 
-async def read_action_windows(db, identities, windows, known_at):
+def combine_action_receipts(receipts, start, end):
+    """Use the latest verified receipt for each day and require uninterrupted coverage."""
+    remaining = {(start + timedelta(days=offset)).isoformat() for offset in range((end - start).days + 1)}
+    actions, sources = [], {}
+    for row in receipts:
+        first, last = row.start_day.isoformat(), row.end_day.isoformat()
+        covered = {day for day in remaining if first <= day <= last}
+        if not covered:
+            continue
+        sources.setdefault(row.source, utc_stamp(row.observed_at).isoformat())
+        actions.extend(event for event in row.actions if event["date"] in covered)
+        remaining.difference_update(covered)
+        if not remaining:
+            return {"actions": sorted(actions, key=lambda event: (event["date"], event["kind"])),
+                    "url": next(iter(sources)), "observed_at": max(sources.values()), "sources": list(sources)}
+    return None
+
+
+async def read_action_windows(db, identities, windows, known_at, *, combine=False):
     known = timestamp(known_at)
     requested = {key: (identity, date.fromisoformat(windows[key][0]), date.fromisoformat(windows[key][1]))
                  for key, identity in identities.items()
@@ -298,19 +316,25 @@ async def read_action_windows(db, identities, windows, known_at):
     table = MarketActionWindow.__table__
     window = table.c
     exact = list({identity for identity, _, _ in requested.values()})
+    lower = min((start if combine else end) for _, start, end in requested.values())
+    upper = max((end if combine else start) for _, start, end in requested.values())
     observed = {}
     for start in range(0, len(exact), 200):
         query = select(table).where(
             window.security_identity.in_(exact[start:start + 200]), window.observed_at <= known,
-            window.start_day <= max(start for _, start, _ in requested.values()),
-            window.end_day >= min(end for _, _, end in requested.values()),
+            window.start_day <= upper, window.end_day >= lower,
         ).order_by(window.observed_at.desc(), window.version)
         for row in await db.execute(query):
             observed.setdefault(row.security_identity, []).append(row)
     result = {}
     for key, (identity, start, end) in requested.items():
-        for row in observed.get(identity, ()):
-            if row.start_day <= start <= end <= row.end_day and verified_action_source(row.source, row.start_day, row.end_day):
+        receipts = [row for row in observed.get(identity, ()) if verified_action_source(row.source, row.start_day, row.end_day)]
+        if combine:
+            if assembled := combine_action_receipts(receipts, start, end):
+                result[key] = assembled
+            continue
+        for row in receipts:
+            if row.start_day <= start <= end <= row.end_day:
                 result[key] = {"actions": [event for event in row.actions if start.isoformat() <= event["date"] <= end.isoformat()],
                                "url": row.source, "observed_at": utc_stamp(row.observed_at).isoformat()}
                 break
