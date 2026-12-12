@@ -89,6 +89,11 @@ async def india_setup_fit(
         raise HTTPException(404, "The saved Screener.in capture is unavailable.")
     metadata = json.loads(saved.details)
     contents = await archived_file(db, user.id, "india", record, scope=scope)
+    if "tight_base_charts" in contents:
+        chart = contents["tight_base_charts"].get(listing)
+        if not chart:
+            raise HTTPException(404, "This listing did not qualify for the saved chart filter.")
+        return {**chart, "capture": record}
     identity = None
     for chart, (verified, reported, _) in zip(contents.get("charts", ()), contents.get("resolutions", ())):
         if chart == listing and verified:

@@ -23,6 +23,7 @@ from . import portfolio_csv_holdings as holdings
 from .universe import utc
 from .screener_queries import ScanId
 from .csv_import_format import CSV_SCREENER
+from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 
 router = APIRouter(prefix="/runs/scorecards/{portfolio}/gpt-output-2", tags=["portfolio-screener-output"])
 SCOPE = "gpt-output-2"
@@ -138,19 +139,32 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
     data, headers, body, warnings = await load_upload(db, user.id, market, upload_id, scope=scope)
     resolutions = data.get("resolutions", ())
     capture = {}
+    qualified = data.get("tight_base_charts")
     if market == "india" and scan != CSV_SCREENER:
         summary = await db.scalar(records(user.id, market, scope, "upload").where(ActivityLog.id == upload_id)
                                   .with_only_columns(ActivityLog.details))
         if summary:
             values = json.loads(summary)
             capture = {"capture": {"id": upload_id, "source": values.get("source"),
-                                   "data_as_of": values.get("data_as_of"), "query": values.get("query")}}
+                                   "data_as_of": values.get("data_as_of"), "query": values.get("query"),
+                                   **({field: values[field] for field in ("required_query", "tight_base_coverage")}
+                                      if qualified is not None else {})}}
+    from .og_advice_sources import india_listing
+
+    selected, seen = [], set()
+    for index, ((line, cells), chart) in enumerate(zip(body, data["charts"], strict=True)):
+        if qualified is not None:
+            chart = india_listing(resolutions[index][0])
+            if chart not in qualified or chart in seen:
+                continue
+            seen.add(chart)
+        selected.append({"line": line, "cells": cells + [""] * (len(headers) - len(cells)), "listing": chart,
+                         "identity": holdings.source_key(resolutions[index][0], market)
+                         if index < len(resolutions) else chart})
     return {"columns": [header or f"Column {index + 1}" for index, header in enumerate(headers)],
             **capture,
             "name_column": data["name_column"], "warnings": [*warnings, *data["warnings"]],
-            "rows": [{"line": line, "cells": cells + [""] * (len(headers) - len(cells)), "listing": chart,
-                      "identity": holdings.source_key(resolutions[index][0], market) if index < len(resolutions) else chart}
-                     for index, ((line, cells), chart) in enumerate(zip(body, data["charts"], strict=True))]}
+            "rows": selected}
 
 
 @router.post("", status_code=201)
@@ -177,6 +191,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     if empty_as_of and rows:
         raise HTTPException(422, "A zero-match CSV must contain only the header.")
     as_of = digest = None
+    tight_base_charts = None
     if scope == HOLDINGS_SCOPE or filename.startswith(csv_scorecard_schema.EDITION_PREFIX) or tuple(headers) == csv_scorecard_schema.headers_for(market):
         if tuple(headers) != csv_scorecard_schema.headers_for(market) or any(len(cells) != len(headers) for _, cells in rows):
             raise HTTPException(422, "Use the 33 input columns and four metadata columns for this market.")
@@ -220,6 +235,13 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
 
             query = await validate_publication(db, owner, scan, request_id, as_of)
             summary.update(request_id=request_id, scan=scan, query=query)
+            if scan == TIGHT_BASE:
+                from .og_advice_sources import india_tight_base_assessment
+                from .screener_queries import TIGHT_BASE_GATE
+
+                tight_base_charts, coverage = await india_tight_base_assessment(db, resolutions, as_of)
+                summary.update(valid=coverage["qualified"], tight_base_policy=TIGHT_BASE_CHANNEL_POLICY,
+                               tight_base_coverage=coverage, required_query=TIGHT_BASE_GATE)
         if scope == HOLDINGS_SCOPE:
             active = holdings.broker_holdings(await holdings.latest_snapshot(db, owner, market), market)
             keys = [holdings.matched_key(security, active, market, reported) for security, reported, _ in resolutions]
@@ -233,6 +255,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     add(db, owner, market, scope, "raw", {
         "content": body.content, "name_column": name_column, "charts": charts, "warnings": warnings,
         "resolutions": resolutions, "directory_warnings": directory_warnings, "verified_empty": not rows,
+        **({"tight_base_charts": tight_base_charts} if tight_base_charts is not None else {}),
     }, record.id)
     result = {**summary, "id": record.id}
     await db.commit()

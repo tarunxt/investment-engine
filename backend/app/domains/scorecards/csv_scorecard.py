@@ -246,7 +246,7 @@ def parts_for(card, values, turnover_target):
 
 
 def channel_scoring(market, card, references):
-    return market == "us" and card == CHANNEL_CARD and any(
+    return market in ("us", "india") and card == CHANNEL_CARD and any(
         key.startswith(f"{TIGHT_BASE}:") and receipt.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
         for key, receipt in references.items())
 
@@ -255,7 +255,7 @@ def channel_chart(stock, references):
     for key in stock.get("screener_runs", ()):
         if key.startswith(f"{TIGHT_BASE}:") and references.get(key, {}).get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY:
             chart = stock.get("csv_inputs", {}).get(key, {}).get("tight_base_chart")
-            if eligible_tight_base_channel(chart):
+            if eligible_tight_base_channel(chart) and chart.get("listing", stock["listing"]) == stock["listing"]:
                 return chart
     return None
 
@@ -273,7 +273,7 @@ def score_factors(v, *, turnover_target=50_000_000):
 def calculation_methods(market, card=CARD):
     fields = US_INPUTS if market == "indmoney_us" else INPUTS
     labels = {key: {"label": label, "unit": unit} for key, label, unit in fields}
-    if market == "indmoney_us" and card == CHANNEL_CARD:
+    if card == CHANNEL_CARD:
         labels.update({key: {"label": label, "unit": unit} for key, (label, unit) in CHANNEL_SCORE_FIELDS.items()})
     target = US_TURNOVER_TARGET if market == "indmoney_us" else 50_000_000
     return {"fields": labels, "factors": {

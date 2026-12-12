@@ -71,8 +71,8 @@ class QueryUpdate(BaseModel):
 US_FIELDS = {key: key.replace(" ", "_") for key, _, _ in US_INPUTS}
 US_CHANNEL_FIELDS = (CHANNEL_POSITION_FIELD, "tight base chart fit")
 US_FIELDS.update({field: field.replace(" ", "_") for field in US_CHANNEL_FIELDS})
-US_TIGHT_BASE_GATE = (f"Tight base chart fit = 1 AND {CHANNEL_POSITION_FIELD} >= 0 "
-                      f"AND {CHANNEL_POSITION_FIELD} <= {CHANNEL_BOTTOM_PERCENT}")
+TIGHT_BASE_GATE = (f"Tight base chart fit = 1 AND {CHANNEL_POSITION_FIELD} >= 0 "
+                   f"AND {CHANNEL_POSITION_FIELD} <= {CHANNEL_BOTTOM_PERCENT}")
 US_DEFAULTS = {scan: query.replace("Market Capitalization > 300", "Market Capitalization > 300\nAND Current price >= 5")
                for scan, query in DEFAULTS.items()}
 
@@ -108,11 +108,11 @@ def compile_us_query(query):
 
 def compile_us_run_query(query, channel):
     compiled = compile_us_query(query)
-    return BoolOp(op=And(), values=[compiled, compile_us_query(US_TIGHT_BASE_GATE)]) if channel else compiled
+    return BoolOp(op=And(), values=[compiled, compile_us_query(TIGHT_BASE_GATE)]) if channel else compiled
 
 
 def applied_us_query(query, channel):
-    return f"({query}) AND\n({US_TIGHT_BASE_GATE})" if channel else query
+    return f"({query}) AND\n({TIGHT_BASE_GATE})" if channel else query
 
 
 def us_run_queries(queries):
@@ -135,7 +135,7 @@ async def configuration(db, owner, scan, market="india"):
     defaults = US_DEFAULTS if market == "us" else DEFAULTS
     version, data = await store.latest(db, owner, action(scan, market), {"query": defaults[scan]})
     return {"version": version, "query": data["query"], "name": NAMES[scan],
-            **({"required_query": US_TIGHT_BASE_GATE} if market == "us" and scan == TIGHT_BASE else {})}
+            **({"required_query": TIGHT_BASE_GATE} if scan == TIGHT_BASE else {})}
 
 
 def register(router, market="india"):

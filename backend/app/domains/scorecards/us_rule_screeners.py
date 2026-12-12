@@ -195,7 +195,7 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
                        "identity": security["identity"], "csv": receipt(len(rows) + 2, close, key, cells),
                        "match_tier": tier}
             if channel:
-                listing["tight_base_chart"] = values[key]["tight_base_chart"]
+                listing["tight_base_chart"] = {**values[key]["tight_base_chart"], "listing": key}
             rows.append(listing)
     fully_missing = all("current price" not in values[listing["identity"]["instrument"]] for listing in listings)
     status = "failed" if fully_missing else "partial" if undecided or missing_venues else "completed"

@@ -53,11 +53,15 @@ async def outputs(db, owner, key):
             if csv := data.get("csv_import"):
                 scans[CSV_SCREENER] = csv
             for scan, csv in scans.items():
-                result[scan] = dict(id=csv["id"], status="partial" if csv["unmatched"] else "completed",
-                                    count=csv["valid"], unmatched=csv["unmatched"], error=None, market_as_of=csv["data_as_of"],
+                unverified = csv.get("tight_base_coverage", {}).get("unverified", 0)
+                result[scan] = dict(id=csv["id"], status="partial" if csv["unmatched"] or unverified else "completed",
+                                    count=csv["valid"], unmatched=csv["unmatched"],
+                                    error=f"{unverified} candidates lacked verified six-month chart data." if unverified else None,
+                                    market_as_of=csv["data_as_of"],
                                     last_run_at=utc(record.created_at).isoformat())
                 result[scan].update({field: csv[field] for field in
-                    ("parameters", "portfolio_upload_id", "duration_seconds", "started_at", "finished_at") if field in csv})
+                    ("parameters", "portfolio_upload_id", "duration_seconds", "started_at", "finished_at",
+                     "tight_base_coverage") if field in csv})
                 if csv.get("portfolio_upload_id") and csv.get("uploaded_at") and not csv.get("started_at"):
                     saved_request = await fresh_scan.request_for(db, key, scan)
                     if saved_request and saved_request.data.get("upload_id") == csv["portfolio_upload_id"]:
