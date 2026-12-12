@@ -248,10 +248,10 @@ def nse_actions(raw, wanted):
     return result
 
 
-async def fetch_nse_action_window(client, url, start, end):
+async def fetch_nse_action_window(client, url, start, end, **options):
     """Follow a redirect only to an official NSE URL for the identical action window."""
     try:
-        response = await download(client, url, follow_redirects=False)
+        response = await download(client, url, follow_redirects=False, **options)
     except httpx.HTTPStatusError as exc:
         location = exc.response.headers.get("location")
         if not exc.response.is_redirect or not location:
@@ -263,7 +263,7 @@ async def fetch_nse_action_window(client, url, start, end):
         if not market_archive.verified_action_source(target, start, end):
             raise
         url = target
-        response = await download(client, url, follow_redirects=False)
+        response = await download(client, url, follow_redirects=False, **options)
     return json.loads(response), url
 
 

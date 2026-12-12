@@ -16,7 +16,8 @@ from .research import download
 
 log = logging.getLogger(__name__)
 MAX_DATES_PER_CHECK = 8
-PUBLIC_TIMEOUT = 12
+PUBLIC_TIMEOUT = 16
+NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
 
 
 async def action_file(client, cache, first, last, isins):
@@ -35,11 +36,10 @@ async def action_file(client, cache, first, last, isins):
     if not await cache.set(key + ":fetch", "1", nx=True, ex=300):
         return None
     url = market_archive.nse_action_url(start, end)
-    try:
-        rows, source = await technical_sources.fetch_nse_action_window(client, url, start, end)
-    except httpx.HTTPError:
-        rows, source = await technical_sources.fetch_nse_action_window(
-            client, url.replace("www.nseindia.in", "www.nseindia.com"), start, end)
+    # Use the same public page and same-origin request as the exchange's action viewer.
+    await download(client, NSE_ACTION_PAGE, limit=6_000_000, timeout=6)
+    rows, source = await technical_sources.fetch_nse_action_window(
+        client, url, start, end, headers={"Referer": NSE_ACTION_PAGE, "Accept": "application/json"}, timeout=6)
     actions = technical_sources.nse_actions(rows, isins)
     observed = datetime.now(timezone.utc)
     await cache.set(key, json.dumps({"rows": rows, "url": source, "observed_at": observed.isoformat()}), ex=3600)
@@ -80,16 +80,17 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         bars = await market_archive.read_bars(db, "india", exact, schedule, known_at)
         needed_bars.update((venue, day) for key in exact for day in schedule if day not in bars.get(key, {}))
     if not windows:
-        return
+        return {}
     archived_actions = await market_archive.read_action_windows(db, identities, windows, known_at)
     nse_isins = {row.get("isin") for key, row in master.items() if key.startswith("NSE:")}
     missing_actions = {key: isin for key, isin in identities.items() if key in windows and key not in archived_actions
                        and (key.startswith("NSE:") or isin in nse_isins)}
     if not needed_bars and not missing_actions:
-        return
+        return {}
 
     planned = sorted(needed_bars, key=lambda item: (needed_bars[item], item[1], item[0]), reverse=True)
     tasks = {}
+    report = {"session_files_needed": len(planned)}
     try:
         async with redis_client() as cache, httpx.AsyncClient(
             timeout=3.5, follow_redirects=False, headers={"User-Agent": "Cred-X market research (https://cred-x.in)"},
@@ -110,17 +111,26 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                 outcomes = []
     except (RedisError, OSError, RuntimeError):
         log.info("Tight Base public history coordination is unavailable", exc_info=True)
-        return
+        return {**report, "actions": "Public archive coordination unavailable"}
 
     histories = {}
+    received = 0
     for source, outcome in zip(tasks, outcomes, strict=True):
         if isinstance(outcome, BaseException):
             log.info("Tight Base public history source %s unavailable (%s)", source, type(outcome).__name__)
-        elif outcome and source == "actions":
-            actions, url, observed = outcome
-            await market_archive.store_action_windows(db, missing_actions, first, last, actions, url, observed)
+            if source == "actions":
+                report["actions"] = "NSE " + technical_sources.action_failure_reason(outcome)
+        elif source == "actions":
+            if outcome:
+                actions, url, observed = outcome
+                await market_archive.store_action_windows(db, missing_actions, first, last, actions, url, observed)
+                report["actions"] = "NSE ledger received"
+            else:
+                report["actions"] = "NSE ledger retry already requested"
         elif outcome:
+            received += 1
             _, day = source
             for listing, row in outcome.items():
                 histories.setdefault(listing, {})[day] = row
     await market_archive.store_bars(db, "india", identities, histories)
+    return {**report, "session_files_used": received}

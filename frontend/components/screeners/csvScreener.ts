@@ -10,6 +10,7 @@ export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "recor
 export type TightBaseCoverage = {
   candidates: number; qualified: number; unverified: number; excluded?: number;
   gaps?: { calendar?: number; bars?: number; actions?: number; basis_or_volume?: number };
+  archive_check?: { actions?: string; session_files_needed?: number; session_files_used?: number };
 };
 export type PortfolioCsvDataset = {
   columns: string[]; name_column: number | null; warnings: string[];

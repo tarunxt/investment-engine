@@ -116,7 +116,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
             identities[listing] = isin
         else:
             excluded += 1
-    gaps = {}
+    gaps, archive_check = {}, {}
     if identities:
         known_at = datetime.now(timezone.utc) if recover else captured_at
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
@@ -128,7 +128,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
             from .india_tight_base_archive import repair_india_tight_base_archive
 
             master = (manifest.payload.get("instruments") or {}) if manifest else {}
-            await repair_india_tight_base_archive(db, missing, schedules, master, known_at)
+            archive_check = await repair_india_tight_base_archive(db, missing, schedules, master, known_at)
             windows.update(await archived_windows(db, "india", missing, captured_at, datetime.now(timezone.utc),
                                                   schedules=schedules, gaps=gaps))
     else:
@@ -153,6 +153,8 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         if unresolved := unverified - sum(reasons.values()):
             reasons["basis_or_volume"] = unresolved
         coverage["gaps"] = dict(reasons)
+        if archive_check:
+            coverage["archive_check"] = archive_check
     return eligible, coverage
 
 
