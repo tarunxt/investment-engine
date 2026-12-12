@@ -676,6 +676,10 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.match(providerHtml,/>Last trade before market close</);
  assert.match(providerHtml,/Upstox prices refresh automatically while this basket is visible/);
  assert.equal(comparisonProps.orders[0].lastPrice,20);assert.equal(comparisonProps.orders[0].units,1);assert.equal(executions,0);
+ reviewDeltas.set('ABC',1);
+ const estimateMarkup=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog(comparisonProps));
+ assert.match(estimateMarkup,/title="Exact-venue Upstox price used for the order estimate">INR 432<\/td>/);
+ reviewDeltas.clear();
  for(const rows of [[],[{...providerQuotes[0],instrument:'BSE:ABC'}],[{...providerQuotes[0],price:0}],[{...providerQuotes[0],source:'Kite exact venue'}]]){
    providerQuotes=rows;const partial=renderToStaticMarkup(result.exports.ScopedZerodhaBasketPreviewDialog(comparisonProps));assert.match(partial,/data-provider="upstox"[^>]*>Unavailable/);
  }
@@ -730,6 +734,14 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.equal(reviewLayer(recovered).props.title,'Review Final Order');
  assert.equal(copyControl(recovered).props.disabled,false);
  assert.match(renderToStaticMarkup(recovered),/>IEX bid\/ask midpoint</);
+ const fractionalHolding = 0.43219876;
+ usListing.settled = fractionalHolding;
+ usAllocations.set('ABC',{value:60,held:fractionalHolding,target:0});
+ const fractionalReview = renderToStaticMarkup(usPricePreview());
+ assert.match(fractionalReview,/>Estimate price \(USD\)<\/th>/);
+ assert.match(fractionalReview,/>0\.43219876<\/td><td>USD 42\.26<\/td>/);
+ assert.match(fractionalReview,/>Projected cash<\/dt>/);
+ assert.match(fractionalReview,/>Minimum cash<\/dt>/);
  reviewDeltas.clear();
  usAllocations.clear();
  historyState={};
