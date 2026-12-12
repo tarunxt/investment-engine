@@ -30,10 +30,13 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
     ["Six-month history unverified", stats.unverified], ["Source rows excluded", stats.excluded],
     ["Missing exchange sessions", stats.gaps?.bars], ["Missing corporate-action evidence", stats.gaps?.actions],
     ["Exchange calendar incomplete", stats.gaps?.calendar], ["Unusable price basis or volume", stats.gaps?.basis_or_volume],
+    ["NSE action archive", stats.archive_check?.actions],
+    ["Session files needed at start of check", stats.archive_check?.session_files_needed],
+    ["Session files used in check", stats.archive_check?.session_files_used],
   ]}>
     {stats.unverified > 0 && <button type="button" className="text-sm text-indigo-700 underline disabled:opacity-60"
       onClick={check} disabled={checking}>{checking ? "Rechecking chart coverage…" : "Recheck chart coverage"}</button>}
-    {recheck && <p role="status" className="text-sm">{csvDate(recheck.checked_at, "Asia/Kolkata")} · {recheck.error || "Chart coverage complete"}.
+    {recheck && <p role="status" className="text-sm">{csvDate(recheck.checked_at, "Asia/Kolkata")} · {recheck.error || "Chart coverage complete."}
       {" "}The saved output below reflects the original run.</p>}
     {issue && <p role="alert" className="text-sm text-rose-800">{issue}</p>}
   </StageEvidence>;
