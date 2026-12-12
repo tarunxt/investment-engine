@@ -950,8 +950,11 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
 
     from app.core.recovery import RecoveryMiddleware
     from app.domains.auth.dependencies import get_current_user
-    from app.domains.scorecards import gpt_csv_output, router, screener_manifest, screener_parameters, workflow_screeners
+    from app.domains.scorecards import (
+        csv_scorecard, gpt_csv_output, og_advice_sources, router, screener_manifest, screener_parameters, workflow_screeners,
+    )
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX, INPUTS
+    from app.domains.scorecards.og_chart_advice import TIGHT_BASE_CHANNEL_POLICY
     from app.domains.zerodha.audit import ZerodhaAuditLog
     from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
     from app.infrastructure.database.session import get_async_db
@@ -968,6 +971,13 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
     app.dependency_overrides[get_async_db] = db_session
     app.dependency_overrides[get_current_user] = lambda: OWNER
     monkeypatch.setattr(gpt_csv_output, "directory_for", AsyncMock(return_value=(csv_directory("india"), [])))
+    chart = {"listing": "NSE:RELIANCE", "policy": TIGHT_BASE_CHANNEL_POLICY, "status": "Fits", "reasons": [],
+             "metrics": {"channel_position_pct": 12.5, "channel_low": 100, "channel_high": 108,
+                         "width_pct": 3.0, "range_ratio": .7, "true_range_ratio": .7, "volume_ratio": .8}}
+    india_assessment = AsyncMock(return_value=(
+        {"NSE:RELIANCE": chart}, {"candidates": 2, "qualified": 1, "unverified": 1},
+    ))
+    monkeypatch.setattr(og_advice_sources, "india_tight_base_assessment", india_assessment)
     async with audit_db.engine.begin() as conn:
         await conn.run_sync(ZerodhaPortfolioSnapshot.__table__.create)
         await conn.run_sync(ZerodhaAuditLog.__table__.create)
@@ -1011,7 +1021,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             waiting = {row["scan"]: row for row in await gpt_csv_output.fresh_scan_requests("india", Response(), db, OWNER)}
             assert waiting["trend-pullback"]["query"] == "Current price > 60"
             assert await gpt_csv_output.fresh_scan_requests("india", Response(), db, OTHER) == []
-            for scan, symbols in zip(selected, [("HAL",), ("HAL", "RELIANCE"), ("RELIANCE",), ()], strict=True):
+            for scan, symbols in zip(selected, [("HAL",), ("HAL", "RELIANCE"), ("HAL", "RELIANCE"), ()], strict=True):
                 captured = datetime.now(timezone.utc)
                 data = io.StringIO(newline="")
                 csv.writer(data).writerows([CSV_HEADERS, *[[code, code, "", captured.isoformat(),
@@ -1028,7 +1038,14 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                 saved = await gpt_csv_output.publish("india", payload, Response(), db, OWNER, scan=scan)
                 assert saved["query"] == waiting[scan]["query"] and saved["records"] == len(symbols)
                 dataset = await gpt_csv_output.dataset(saved["id"], "india", Response(), db, OWNER, scan=scan)
-                assert dataset["columns"] == list(CSV_HEADERS) and len(dataset["rows"]) == len(symbols)
+                assert dataset["columns"] == list(CSV_HEADERS)
+                if scan == "tight-base":
+                    assert saved["valid"] == 1
+                    assert [row["listing"] for row in dataset["rows"]] == ["NSE:RELIANCE"]
+                    assert "126 day channel position <= 25" in dataset["capture"]["required_query"]
+                    assert dataset["capture"]["tight_base_coverage"]["unverified"] == 1
+                else:
+                    assert len(dataset["rows"]) == len(symbols)
                 if scan == "csv":
                     progress = await workflow_screeners.read_runs(42, db, OWNER)
                     assert progress == await workflow_screeners.start_runs(42, req, db, OWNER, selection)
@@ -1041,8 +1058,10 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             assert await gpt_csv_output.fresh_scan_requests("india", Response(), db, OWNER) == []
             outputs = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
             assert {scan: row["count"] for scan, row in outputs.items()} == dict(zip(selected, [1, 2, 1, 0]))
-            assert all(row["status"] == "completed" and row["finished_at"] > row["started_at"]
-                       and "waiting_for_fresh_scan" not in row for row in outputs.values())
+            assert outputs["tight-base"]["status"] == "partial"
+            assert all(row["status"] == ("partial" if scan == "tight-base" else "completed")
+                       and row["finished_at"] > row["started_at"] and "waiting_for_fresh_scan" not in row
+                       for scan, row in outputs.items())
             assert await workflow_screeners.start_runs(42, req, db, OWNER, selection) == outputs
             workflow = await router.workflow(db, OWNER.id, "india", 42)
             body = router.Publication(sequence=42, request_key="scan-publication", captured_at=stamp, snapshot_id=snap.id,
@@ -1053,3 +1072,14 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             assert set(sources) == set(selected)
             rows = {stock["listing"]: set(tabs) for stock, tabs in screener_parameters.roster(manifest, sources)}
             assert rows == {"NSE:HAL": {"csv", "trend-pullback"}, "NSE:RELIANCE": {"trend-pullback", "tight-base"}}
+            card = csv_scorecard.CHANNEL_CARD
+            projection = screener_manifest.project(manifest, card)
+            assert csv_scorecard.method_version(projection, card) == csv_scorecard.CHANNEL_SCORE_VERSION
+            weights = {factor: weight for factor, _, weight in csv_scorecard.factors_for(card)}
+            scored, = csv_scorecard.calculate(projection, weights, card)
+            assert scored["listing"] == "NSE:RELIANCE"
+            explanation = csv_scorecard.explain(projection, {
+                "id": 1, "weights": weights, "card": card, "method": csv_scorecard.CHANNEL_SCORE_VERSION,
+            }, scored, "moving_average")
+            assert explanation["inputs"]["channel position"]["value"] == 0.125
+    india_assessment.assert_awaited_once()

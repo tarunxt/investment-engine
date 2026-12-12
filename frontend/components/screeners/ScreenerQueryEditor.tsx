@@ -6,7 +6,7 @@ import { screenerApi, type ScreenerInScan } from "@/lib/screenerLibrary";
 import { scorecardButton } from "@/components/scorecards/ScorecardPresentation";
 import type { CsvClient } from "./csvScreener";
 
-type Query = { query: string; version: number; name: string };
+type Query = { query: string; version: number; name: string; required_query?: string };
 
 export function ScreenerQueryEditor({ scan, market = "india", client, open, onOpenChange }: {
   scan: ScreenerInScan; market?: "india" | "us"; client: CsvClient; open: boolean; onOpenChange: (open: boolean) => void;
@@ -57,6 +57,12 @@ export function ScreenerQueryEditor({ scan, market = "india", client, open, onOp
           ? "New runs use this query on completed US sessions. Enter monetary amounts in USD millions and percentages as whole numbers."
           : "The scheduler uses the saved query for new runs."}</Dialog.Description>
         {!saved && !issue && <p role="status" className="text-sm">Loading query…</p>}
+        {saved?.required_query && <div className="rounded-md bg-slate-50 p-3 text-sm">
+          <p className="font-medium">Required chart filter</p>
+          <p className="text-slate-600">Price must be in the bottom quarter of the prior six months of trading, with verified price and volume contraction.
+            {market === "india" && " Cred-X applies this filter to the Screener.in results."}</p>
+          <pre className="mt-1 whitespace-pre-wrap break-words">{saved.required_query}</pre>
+        </div>}
         {saved && <form onSubmit={submit} className="space-y-3">
           <label className="block text-sm font-medium">
             Query

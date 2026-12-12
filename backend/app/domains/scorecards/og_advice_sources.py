@@ -3,7 +3,10 @@
 from collections import defaultdict
 
 from . import market_archive, technical_v3
-from .og_chart_advice import POLICY, SETUPS, chart_summary, fit, setup_fit
+from .og_chart_advice import (
+    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, chart_summary, eligible_tight_base_channel, fit, setup_fit,
+    tight_base_channel,
+)
 
 
 def archive_schedule(market, venue, cutoff, calendar_events=None):
@@ -31,7 +34,7 @@ def _contiguous_same_feed(history, schedule):
     return rows[::-1]
 
 
-async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None):
+async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -43,7 +46,8 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
 
     result = {}
     for venue, exact in groups.items():
-        schedule = archive_schedule(market, venue, decision, calendar_events)
+        schedule = (archive_schedule(market, venue, decision, calendar_events)
+                    if schedules is None else schedules.get(venue, {}))
         if not schedule:
             continue
         archive = await market_archive.read_bars(db, market, exact, schedule, observed)
@@ -72,6 +76,34 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                                "decision_at": last["as_of"], "known_at": observed.isoformat(),
                                "received_at": last["received_at"]}
     return result
+
+
+def india_listing(security):
+    return f"{security['exchange']}:{security['symbol']}" if security else None
+
+
+async def india_tight_base_assessment(db, resolutions, captured_at):
+    from app.domains.bottom_fishing.archive_readiness import archive_scope
+    from .research import INDIA
+
+    identities = {india_listing(security): security.get("isin") for security, _, _ in resolutions if security}
+    if identities:
+        schedules, _, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(), captured_at,
+                                                 None, None, CHANNEL_HISTORY_SESSIONS)
+        windows = await archived_windows(db, "india", identities, captured_at, captured_at, schedules=schedules)
+    else:
+        windows = {}
+    measured, eligible = 0, {}
+    for listing, observation in windows.items():
+        chart = tight_base_channel(observation["bars"])
+        if chart is None:
+            continue
+        measured += 1
+        if eligible_tight_base_channel(chart):
+            eligible[listing] = {**chart, "listing": listing,
+                                 **{name: value for name, value in observation.items() if name != "bars"}}
+    total = len(identities) + sum(security is None for security, _, _ in resolutions)
+    return eligible, {"candidates": total, "qualified": len(eligible), "unverified": total - measured}
 
 
 def manifest_identity(stock, market):

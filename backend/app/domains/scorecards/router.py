@@ -1409,6 +1409,8 @@ async def csv_attempt_calculation(portfolio: Portfolio, attempt_id: int, listing
     if not row or factor is not None and factor not in csv_scorecard.DEFAULTS:
         raise HTTPException(404, "The selected CSV score is unavailable.")
     versions = (theme.version,) if theme else ("screener-in-reversal-v1", csv_scorecard.VERSION)
+    if card == csv_scorecard.CHANNEL_CARD:
+        versions += (csv_scorecard.CHANNEL_SCORE_VERSION,)
     if result.get("method") not in versions:
         raise HTTPException(422, "This saved scoring method does not have a calculation breakdown.")
     revision = await owned(db, user.id, portfolio, "revision", result["revision_id"], card=card)

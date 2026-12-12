@@ -244,6 +244,10 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
             info["data_as_of"] = source["data_as_of"]
         if source.get("query"):
             info.update(query=source["query"], request_id=source["request_id"])
+        if "tight_base_charts" in file:
+            data["tight_base_charts"] = file["tight_base_charts"]
+            info.update({key: source[key] for key in ("tight_base_policy", "tight_base_coverage", "required_query")})
+            info["valid"] = source["tight_base_coverage"]["qualified"]
         active = await save_analysis(db, owner, market, strategy, upload_id, info, data)
     if saved is None:
         _, saved = await state(db, owner, market, strategy)
@@ -380,6 +384,14 @@ async def output(db, owner, market, strategy, analysis_id):
     data = await find(db, owner, market, strategy, "analysis", analysis_id)
     columns = [col for col in data["columns"] if col["kind"] == "parameter"]
     matched = [{**row["security"], "csv": row["imported"]} for row in data["rows"] if row["status"] == "valid"]
+    policy = data["summary"].get("tight_base_policy")
+    if policy:
+        from .og_advice_sources import india_listing
+
+        charts = data.get("tight_base_charts", {})
+        matched = [{**row, "tight_base_chart": charts[listing]}
+                   for row in matched if (listing := india_listing(row)) in charts]
     unmatched = [{"line": row["line"], "reason": row["reason"], "exchange": row["reported_exchange"],
                   "symbol": row["reported_symbol"]} for row in data["rows"] if row["status"] == "unmatched"]
-    return {"rows": matched, "jobs": [], "csv": {**data["summary"], "columns": columns}, "unmatched": unmatched}
+    return {"rows": matched, "jobs": [], "csv": {**data["summary"], "columns": columns}, "unmatched": unmatched,
+            **({"tight_base_policy": policy} if policy else {})}

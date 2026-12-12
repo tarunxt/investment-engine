@@ -370,7 +370,8 @@ async def execute(sessions, record_id, owner, data):
             elif "us_rule_queries" in data:
                 from .us_rule_screeners import execute as execute_rules
 
-                output = await execute_rules(owner, data["us_rule_queries"], relaxed_queries=data.get("us_relaxed_queries"))
+                output = await execute_rules(owner, data["us_rule_queries"], relaxed_queries=data.get("us_relaxed_queries"),
+                                             tight_base_policy=data.get("tight_base_policy"))
             elif "us_parameter_revision" in data:
                 from .us_run_parameters import execute as execute_parameters
 

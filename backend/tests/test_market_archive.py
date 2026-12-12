@@ -51,6 +51,59 @@ def us_candle(listing, close, observed, **extras):
 
 
 @pytest.mark.asyncio
+async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_basis(db_factory, monkeypatch):
+    from app.domains.bottom_fishing.archive_calendar import reviewed_events
+    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
+    from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
+    from app.domains.scorecards.og_chart_advice import CHANNEL_HISTORY_SESSIONS
+
+    captured = STAMP("2026-12-12T12:00:00+05:30")
+    schedule = technical_sources.session_calendar(captured, "NSE", list(reviewed_events().values()),
+                                                  CHANNEL_HISTORY_SESSIONS)
+    dates = list(schedule)
+    assert len(dates) == 127
+    split = dates[-15]
+    top = "NSE:TOP"
+    missing = "NSE:MISSING"
+    identities = {INDIA: ISIN, top: "INE1NPP01018", missing: "INE1NPP01019"}
+
+    def observations(listing, isin, decision):
+        rows = {}
+        for index, (day, close) in enumerate(schedule.items()):
+            last = index == len(dates) - 1
+            base = not last and index >= len(dates) - 8
+            low, high, price, volume = ((96, 112, decision, 150_000) if last else
+                                        (101, 104, 102, 100_000) if base else (100, 108, 104, 200_000))
+            multiplier = 2 if day < split else 1
+            observation = india_candle(listing, isin, day, close, (STAMP(close) + timedelta(minutes=30)).isoformat())
+            rows[day] = {**observation, "open": price * multiplier, "high": high * multiplier,
+                         "low": low * multiplier, "close": price * multiplier, "volume": volume // multiplier}
+        return rows
+
+    async with db_factory.begin() as db:
+        await (await db.connection()).run_sync(BottomFishingSessionInput.__table__.create)
+        incomplete = observations(missing, identities[missing], 101)
+        del incomplete[dates[1]]
+        await market_archive.store_bars(db, "india", identities, {
+            INDIA: observations(INDIA, ISIN, 101), top: observations(top, identities[top], 107), missing: incomplete,
+        })
+        start, end = dates[0], dates[-1]
+        source = market_archive.nse_action_url(date.fromisoformat(start), date.fromisoformat(end))
+        await market_archive.store_action_windows(db, identities, start, end,
+            {isin: [{"date": split, "kind": "split", "multiplier": 2}] for isin in identities.values()}, source, captured)
+        network = AsyncMock(side_effect=AssertionError("Archive eligibility must not fetch market data"))
+        monkeypatch.setattr(httpx.AsyncClient, "send", network)
+        resolutions = [({"symbol": listing.split(":")[1], "exchange": "NSE", "isin": isin}, None, None)
+                       for listing, isin in identities.items()]
+        charts, coverage = await india_tight_base_assessment(db, resolutions, captured)
+        assert coverage == {"qualified": 1, "candidates": 3, "unverified": 1}
+        assert set(charts) == {INDIA}
+        assert charts[INDIA]["metrics"]["channel_position_pct"] == 12.5
+        assert charts[INDIA]["metrics"]["channel_high"] == 108
+        network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_bar_versions_move_forward_only_with_exact_identity_and_known_vintage(db_factory):
     day, close = "2026-11-25", "2026-11-25T15:30:00+05:30"
     first = india_candle(INDIA, ISIN, day, close, "2026-11-25T12:01:00+00:00",

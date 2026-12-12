@@ -26,16 +26,25 @@ export function PlaybookScanResults({ client, scan, record, showResults = true }
   if (issue) return <p role="alert" className="text-sm text-rose-800">{issue}</p>;
   if (result === undefined) return <p role="status" className="text-sm">Loading Screener.in results…</p>;
   if (!result) return <p className="text-sm">No Screener.in capture has been published for this scan.</p>;
+  const coverage = result.data.capture?.tight_base_coverage;
   if (!showResults) return <StageEvidence title="Rules & Filters">
     {result.data.capture?.query
       ? <pre className="whitespace-pre-wrap break-words text-sm">{result.data.capture.query}</pre>
       : <p className="text-sm text-slate-600">Saved query unavailable for this capture.</p>}
+    {result.data.capture?.required_query && <>
+      <h3 className="font-medium">Required chart filter</h3>
+      <pre className="whitespace-pre-wrap break-words text-sm">{result.data.capture.required_query}</pre>
+    </>}
     {chartFitScan(scan) && <ChartFitPanel client={client} market="india" scan={scan}
       record={result.id} listings={result.data.rows.map(row => row.listing)}/>}
   </StageEvidence>;
   return <>
     <CaptureSourceDisclosure id={result.id} source={result.data.capture?.source} at={result.data.capture?.data_as_of}
       market="india" href={screenerHref("og", scan) + "&record=" + result.id}/>
+    {coverage && <StageEvidence title="Chart coverage" rows={[
+      ["Screener.in candidates", coverage.candidates], ["Qualified", coverage.qualified],
+      ["Six-month history unverified", coverage.unverified],
+    ]}/>}
     <PortfolioCsvTable data={result.data} market="india"/>
   </>;
 }

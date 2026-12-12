@@ -22,6 +22,8 @@ export function chartFitScan(scan: string): scan is Scan {
 
 const metrics: Record<Scan, [string, string, string?][]> = {
   "tight-base": [
+    ["channel_position_pct", "Six-month channel position", "%"],
+    ["channel_low", "Channel support", "currency"], ["channel_high", "Channel resistance", "currency"],
     ["width_pct", "7-session range", "%"], ["range_ratio", "Range ratio", "×"],
     ["true_range_ratio", "True range ratio", "×"], ["volume_ratio", "Base volume", "×"],
   ],

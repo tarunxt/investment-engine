@@ -6,6 +6,12 @@ POLICY = "og-chart-advice-v1"
 TIGHT_BASE = "tight-base"
 BASE_RECLAIM = "base-reclaim"
 SETUPS = (TIGHT_BASE, BASE_RECLAIM)
+TIGHT_BASE_SESSIONS = 28
+TIGHT_BASE_CHANNEL_POLICY = "tight-base-bottom-channel-v1"
+CHANNEL_SESSIONS = 126
+CHANNEL_POSITION_FIELD = f"{CHANNEL_SESSIONS} day channel position"
+CHANNEL_HISTORY_SESSIONS = max(TIGHT_BASE_SESSIONS, CHANNEL_SESSIONS + 1)
+CHANNEL_BOTTOM_PERCENT = 25
 
 
 def fit(setup, status, *reasons, metrics=None):
@@ -25,11 +31,11 @@ def ratio(current, prior):
 
 
 def tight_base(bars):
-    if len(bars) < 28:
+    if len(bars) < TIGHT_BASE_SESSIONS:
         return fit(TIGHT_BASE, "Unverified", "28 consecutive completed sessions are required.")
     # Both seven-session windows end before the decision candle. The 20-day volume
     # baseline also excludes the more recent seven to avoid diluting the comparison.
-    prices = [bar for _, bar in bars[-28:]]
+    prices = [bar for _, bar in bars[-TIGHT_BASE_SESSIONS:]]
     previous, recent = prices[-15:-8], prices[-8:-1]
     width = range_width(recent)
     range_ratio = ratio(width, range_width(previous))
@@ -56,6 +62,30 @@ def tight_base(bars):
     if not volume_pass:
         reasons.append("Base volume exceeds 0.95× its preceding 20-session average.")
     return fit(TIGHT_BASE, "Partial" if width_pass and compression_pass else "Does not fit", *reasons, metrics=metrics)
+
+
+def tight_base_channel(bars):
+    if len(bars) < CHANNEL_HISTORY_SESSIONS:
+        return None
+    result = tight_base(bars)
+    if result["status"] == "Unverified":
+        return None
+    # The decision candle supplies the close only. A breakdown cannot lower its own support.
+    prior = [bar for _, bar in bars[-CHANNEL_SESSIONS - 1:-1]]
+    low = min(bar[2] for bar in prior)
+    high = max(bar[1] for bar in prior)
+    if high <= low:
+        return None
+    result["metrics"].update(channel_low=low, channel_high=high,
+                             channel_position_pct=100 * (bars[-1][1][3] - low) / (high - low))
+    return {**result, "policy": TIGHT_BASE_CHANNEL_POLICY}
+
+
+def eligible_tight_base_channel(chart):
+    if not chart or chart.get("policy") != TIGHT_BASE_CHANNEL_POLICY or chart.get("status") != "Fits":
+        return False
+    position = chart.get("metrics", {}).get("channel_position_pct")
+    return isinstance(position, (float, int)) and 0 <= position <= CHANNEL_BOTTOM_PERCENT
 
 
 def _last_cross(prices, basis):

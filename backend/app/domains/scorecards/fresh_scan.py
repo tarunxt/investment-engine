@@ -114,7 +114,8 @@ def workflow_progress(captures):
         }
         if upload:
             progress[scan].update(capture_received_at=upload["uploaded_at"],
-                                  count=upload.get("records"), parameters=upload["parameters"])
+                                  count=(upload["valid"] if upload.get("tight_base_policy") else upload.get("records")),
+                                  parameters=upload["parameters"])
         elif capture_overdue(request, now):
             progress[scan].update(capture_overdue=True, relay_retried=relay_retried)
     return progress

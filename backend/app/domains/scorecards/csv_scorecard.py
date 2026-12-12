@@ -6,7 +6,10 @@ from math import isfinite
 
 from .csv_import_format import label
 from .csv_scorecard_schema import INPUTS, US_INPUTS
-from .csv_scorecard_themes import THEMES, technical_parts
+from .csv_scorecard_themes import (
+    CHANNEL_CARD, CHANNEL_SCORE_FIELDS, CHANNEL_SCORE_VERSION, THEMES, channel_score_inputs, technical_parts,
+)
+from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY, eligible_tight_base_channel
 
 CARD = "csv-scorecard"
 NAME = "CSV Scorecard"
@@ -242,6 +245,27 @@ def parts_for(card, values, turnover_target):
     return parts
 
 
+def channel_scoring(market, card, references):
+    return market in ("us", "india") and card == CHANNEL_CARD and any(
+        key.startswith(f"{TIGHT_BASE}:") and receipt.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
+        for key, receipt in references.items())
+
+
+def channel_chart(stock, references):
+    for key in stock.get("screener_runs", ()):
+        if key.startswith(f"{TIGHT_BASE}:") and references.get(key, {}).get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY:
+            chart = stock.get("csv_inputs", {}).get(key, {}).get("tight_base_chart")
+            if eligible_tight_base_channel(chart) and chart.get("listing", stock["listing"]) == stock["listing"]:
+                return chart
+    return None
+
+
+def method_version(manifest, card):
+    if channel_scoring(manifest.get("market"), card, manifest.get("screener_runs", {})):
+        return CHANNEL_SCORE_VERSION
+    return THEMES[card].version if card in THEMES else VERSION
+
+
 def score_factors(v, *, turnover_target=50_000_000):
     return scores_from_parts(factor_parts(v, turnover_target))
 
@@ -249,6 +273,8 @@ def score_factors(v, *, turnover_target=50_000_000):
 def calculation_methods(market, card=CARD):
     fields = US_INPUTS if market == "indmoney_us" else INPUTS
     labels = {key: {"label": label, "unit": unit} for key, label, unit in fields}
+    if card == CHANNEL_CARD:
+        labels.update({key: {"label": label, "unit": unit} for key, (label, unit) in CHANNEL_SCORE_FIELDS.items()})
     target = US_TURNOVER_TARGET if market == "indmoney_us" else 50_000_000
     return {"fields": labels, "factors": {
         key: [{field: part[field] for field in ("label", "share", "expression", "keys", "bounds", "unit", "rule")}
@@ -348,9 +374,15 @@ def calculate(manifest, weights, card=CARD):
     sources = input_sources(manifest, card)
     columns = factors_for(card)
     target = US_TURNOVER_TARGET if us else 50_000_000
+    channel = method_version(manifest, card) == CHANNEL_SCORE_VERSION
     ranked = []
     for stock, reference, row, universe, title in scoring_inputs(manifest, sources, currency, card):
+        chart = channel_chart(stock, manifest["screener_runs"]) if channel else None
+        if channel and not chart:
+            continue
         values = imported_values(row, sources[reference], currency) if row else {}
+        if chart:
+            values.update(channel_score_inputs(chart))
         missing = [header for key, header, _ in inputs if values.get(key) is None]
         factors = scores_from_parts(parts_for(card, values, target)) if len(missing) < len(inputs) else {}
         score = round_score(sum(factors[key] * weights[key] for key in weights) / 100) if factors else None
@@ -398,6 +430,14 @@ def explain(manifest, result, saved_row, requested_factor=None):
     if not row or not positions or set(weights) != set(DEFAULTS):
         raise ValueError("The frozen inputs or saved weights for this score are unavailable.")
     values = imported_values(row, positions, currency)
+    labels = {key: {"label": name, "unit": unit, "value": values[key]} for key, name, unit in fields}
+    if result.get("method") == CHANNEL_SCORE_VERSION:
+        chart = channel_chart(stock or {}, manifest.get("screener_runs", {}))
+        if not chart:
+            raise ValueError("The frozen Tight Base chart evidence is unavailable.")
+        values.update(channel_score_inputs(chart))
+        labels.update({key: {"label": name, "unit": unit, "value": values[key]}
+                       for key, (name, unit) in CHANNEL_SCORE_FIELDS.items()})
     parts = parts_for(card, values, US_TURNOVER_TARGET if us else 50_000_000)
     scores = scores_from_parts(parts)
     columns = factors_for(card)
@@ -407,7 +447,6 @@ def explain(manifest, result, saved_row, requested_factor=None):
     ):
         raise ValueError("The calculation could not be reconciled with the saved score.")
     included = [key for key in DEFAULTS if requested_factor is None or key == requested_factor]
-    labels = {key: {"label": name, "unit": unit, "value": values[key]} for key, name, unit in fields}
     return {
         "listing": listing, "company": saved_row["output"].get("Company") or listing,
         "attempt_id": result["id"], "score": saved_row["score"], "unrounded_score": total, "currency": currency,

@@ -1,6 +1,6 @@
 """Account-owned queries shared by the two Stage 2 markets."""
 
-from ast import dump
+from ast import And, BoolOp, dump
 from functools import lru_cache
 from typing import Literal
 
@@ -13,6 +13,7 @@ from app.domains.bottom_fishing.query import compile_expression
 from app.infrastructure.database.session import get_async_db
 from .csv_import_format import CSV_NAME, CSV_SCREENER
 from .csv_scorecard_schema import US_INPUTS
+from .og_chart_advice import CHANNEL_BOTTOM_PERCENT, CHANNEL_POSITION_FIELD, TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 
 ScanId = Literal["csv", "trend-pullback", "tight-base", "base-reclaim"]
 PLAYBOOKS = {
@@ -68,6 +69,10 @@ class QueryUpdate(BaseModel):
 
 
 US_FIELDS = {key: key.replace(" ", "_") for key, _, _ in US_INPUTS}
+US_CHANNEL_FIELDS = (CHANNEL_POSITION_FIELD, "tight base chart fit")
+US_FIELDS.update({field: field.replace(" ", "_") for field in US_CHANNEL_FIELDS})
+TIGHT_BASE_GATE = (f"Tight base chart fit = 1 AND {CHANNEL_POSITION_FIELD} >= 0 "
+                   f"AND {CHANNEL_POSITION_FIELD} <= {CHANNEL_BOTTOM_PERCENT}")
 US_DEFAULTS = {scan: query.replace("Market Capitalization > 300", "Market Capitalization > 300\nAND Current price >= 5")
                for scan, query in DEFAULTS.items()}
 
@@ -101,6 +106,15 @@ def compile_us_query(query):
     return compile_expression(query, US_FIELDS)
 
 
+def compile_us_run_query(query, channel):
+    compiled = compile_us_query(query)
+    return BoolOp(op=And(), values=[compiled, compile_us_query(TIGHT_BASE_GATE)]) if channel else compiled
+
+
+def applied_us_query(query, channel):
+    return f"({query}) AND\n({TIGHT_BASE_GATE})" if channel else query
+
+
 def us_run_queries(queries):
     # A custom strict query may impose different limits. Relax only a built-in playbook.
     return {
@@ -109,6 +123,7 @@ def us_run_queries(queries):
             scan: US_RELAXED[scan] for scan, query in queries.items()
             if scan in US_RELAXED and dump(compile_us_query(query)) == dump(compile_us_query(US_DEFAULTS[scan]))
         },
+        **({"tight_base_policy": TIGHT_BASE_CHANNEL_POLICY} if TIGHT_BASE in queries else {}),
     }
 
 
@@ -119,7 +134,8 @@ def action(scan, market="india"):
 async def configuration(db, owner, scan, market="india"):
     defaults = US_DEFAULTS if market == "us" else DEFAULTS
     version, data = await store.latest(db, owner, action(scan, market), {"query": defaults[scan]})
-    return {"version": version, "query": data["query"], "name": NAMES[scan]}
+    return {"version": version, "query": data["query"], "name": NAMES[scan],
+            **({"required_query": TIGHT_BASE_GATE} if scan == TIGHT_BASE else {})}
 
 
 def register(router, market="india"):
