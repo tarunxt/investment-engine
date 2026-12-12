@@ -1,0 +1,76 @@
+from unittest.mock import AsyncMock
+
+import pytest
+from fakeredis.aioredis import FakeRedis
+
+from app.domains.scorecards import india_tight_base_upstox as recovery
+
+LISTING = "NSE:TEST"
+ISIN = "INE000A01018"
+SCHEDULE = {f"2026-12-{day:02d}": f"2026-12-{day:02d}T15:30:00+05:30" for day in range(1, 5)}
+
+
+def candle(price=100.0, volume=500):
+    return dict(open=price, high=price + 2, low=price - 1, close=price + 1, volume=volume)
+
+
+def test_upstox_split_adjusted_or_conflicting_candles_cannot_fill_venue_raw_gaps():
+    official = {"2026-12-02": candle(200, 250), "2026-12-04": candle()}
+    provider = {**official, "2026-12-01": candle(200, 250), "2026-12-03": candle()}
+    dates = ["2026-12-03"]
+    assert set(recovery.compatible_daily_bars(official, provider, SCHEDULE, dates)) == {
+        "2026-12-01", "2026-12-03",
+    }
+    assert not recovery.compatible_daily_bars(official, {**provider, "2026-12-02": candle()}, SCHEDULE, dates)
+    assert not recovery.compatible_daily_bars({"2026-12-04": candle()}, provider, SCHEDULE, dates)
+    assert not recovery.compatible_daily_bars(official, provider, SCHEDULE, ["2026-12-02"])
+
+
+def test_upstox_ledger_preserves_dates_to_check_the_candle_basis():
+    payload = [
+        {"name": "Dividend", "expiry_date": "02 Dec 2026"},
+        {"name": "Bonus", "expiry_date": "03 Dec 2026", "ratio": "1:1"},
+        {"name": "Split", "expiry_date": "06 Dec 2026"},
+    ]
+    result = recovery.ledger(payload, "2026-12-01", "2026-12-04")
+    assert result["ex_dates"] == ["2026-12-02", "2026-12-03", "2026-12-06"]
+    assert result["actions"] == [{"date": "2026-12-03", "kind": "bonus", "multiplier": 2, "ratio": "1:1"}]
+    with pytest.raises(ValueError):
+        recovery.ledger([{"name": "Split"}], "2026-12-01", "2026-12-04")
+
+
+@pytest.mark.asyncio
+async def test_private_recovery_can_reuse_verified_evidence_only_for_the_same_owner(monkeypatch):
+    data = recovery.upstox_data
+    events = AsyncMock(return_value=[])
+    history = AsyncMock(return_value=(
+        {day: [stamp, 100, 102, 99, 101, 500] for day, stamp in SCHEDULE.items()},
+        "https://api.upstox.com/v3/historical-candle/NSE_EQ%7CINE000A01018/days/1/2026-12-04/2026-12-01",
+    ))
+    monkeypatch.setattr(data, "corporate_actions", events)
+    monkeypatch.setattr(data, "daily_candles", history)
+    identities = {LISTING: ISIN}
+    async with FakeRedis(decode_responses=True) as cache:
+        for owner, expected in ((42, 2), (42, 0), (77, 2)):
+            provider = recovery.PrivateRecovery(None, cache, owner, "private-token")
+            bars, actions = {LISTING: {"2026-12-04": candle()}}, {}
+            await provider.fill(identities, SCHEDULE, bars, actions)
+            assert provider.calls == expected
+            assert actions[LISTING]["actions"] == []
+            assert all(bars[LISTING][day]["provider_verified"] for day in list(SCHEDULE)[:3])
+            assert provider.stats["private_candle_windows"] == 1
+    assert events.await_count == history.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_upstox_fetch_budget_remains_bounded_after_provider_rejections(monkeypatch):
+    events = AsyncMock(side_effect=recovery.upstox_data.UpstoxUnavailable("unavailable"))
+    monkeypatch.setattr(recovery.upstox_data, "corporate_actions", events)
+    monkeypatch.setattr(recovery, "MAX_REQUESTS", 2)
+    identities = {f"NSE:TEST{n}": f"INE000A0101{n}" for n in range(5)}
+    async with FakeRedis(decode_responses=True) as cache:
+        provider = recovery.PrivateRecovery(None, cache, 42, "private-token")
+        bars, actions = {}, {}
+        await provider.fill(identities, SCHEDULE, bars, actions)
+        assert not actions and not bars
+        assert provider.calls == events.await_count == 2
