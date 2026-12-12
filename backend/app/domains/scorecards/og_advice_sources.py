@@ -6,7 +6,7 @@ import logging
 
 from redis.exceptions import RedisError
 
-from . import market_archive, technical_v3
+from . import india_tight_base_identity, market_archive, technical_v3
 from .og_chart_advice import (
     CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE_SESSIONS, chart_summary, eligible_tight_base_channel,
     fit, setup_fit, tight_base, tight_base_channel,
@@ -60,7 +60,12 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             continue
         if not schedule:
             continue
-        archive = await market_archive.read_bars(db, market, exact, schedule, observed)
+        splits = {}
+        if market == "india" and gaps is not None:
+            splits = india_tight_base_identity.split_transitions(exact, schedule)
+            archive = await india_tight_base_identity.read_bars(db, exact, schedule, observed, splits)
+        else:
+            archive = await market_archive.read_bars(db, market, exact, schedule, observed)
         windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
         if market == "india":
             if private:
@@ -70,9 +75,12 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                          if rows and (gaps is None or len(rows) >= CHANNEL_HISTORY_SESSIONS)}
             action_windows = await market_archive.read_action_windows(db, exact, dates, observed, combine=gaps is not None)
             if private:
-                await private.fill(exact, schedule, archive, action_windows)
+                await private.fill(exact, schedule, archive, action_windows, splits=splits)
                 observed = datetime.now(timezone.utc)
                 windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
+            for listing, split in splits.items():
+                if listing in action_windows:
+                    action_windows[listing] = split.adjust_ledger(action_windows[listing])
         for listing, rows in windows.items():
             if gaps is not None:
                 if len(rows) < CHANNEL_HISTORY_SESSIONS:

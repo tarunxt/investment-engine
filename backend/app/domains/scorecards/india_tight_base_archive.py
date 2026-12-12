@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import csv
+import gzip
 import io
 import json
 import logging
@@ -16,7 +17,7 @@ from sqlalchemy import select
 
 from app.domains.bottom_fishing import market as closing_market
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from . import market_archive, technical_sources
+from . import india_tight_base_identity, market_archive, technical_sources
 from .research import download
 
 log = logging.getLogger(__name__)
@@ -24,8 +25,10 @@ MAX_DATES_PER_CHECK = 8
 PUBLIC_TIMEOUT = 16
 RETRY_DELAY = 300
 NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
-NSE_EQUITY_LIST = "https://archives.nseindia.com/content/equities/EQUITY_L.csv"
-NSE_LIST_CACHE = "tech3:nse-equity-list:v1"
+NSE_LISTS = (
+    ("https://archives.nseindia.com/content/equities/EQUITY_L.csv", "tech3:nse-equity-list:v1"),
+    ("https://archives.nseindia.com/emerge/corporates/content/SME_EQUITY_L.csv", "tech3:nse-sme-list:v1"),
+)
 
 
 async def retain_closing_action_windows(db, identities, first, last, known_at):
@@ -106,25 +109,40 @@ async def action_file(client, cache, first, last, isins):
 
 
 async def bar_file(client, cache, venue, day, close, identities):
-    file_key = f"venue-file:v1:{venue}:{day}"
+    # Use a different key for the BSE CSV so existing consumers can still read the ZIP cache.
+    version = 2 if venue == "BSE" else 1
+    file_key = f"venue-file:v{version}:{venue}:{day}"
     url = market_archive.india_bar_url(venue, day)
     saved = await cache.get("tech3:" + file_key)
     if saved:
         receipt = json.loads(saved)
-        raw = base64.b64decode(receipt["zip"], validate=True)
+        url = receipt.get("url", url)
+        raw = base64.b64decode(receipt["gzip" if venue == "BSE" else "zip"], validate=True)
+        if venue == "BSE":
+            raw = await asyncio.to_thread(gzip.decompress, raw)
     else:
         if not await cache.set(f"bottom:archive-prep:v1:{venue}:{day}", "1", nx=True, ex=RETRY_DELAY):
             return None
         if not await cache.set("tech3:fetch:" + file_key, "1", nx=True, ex=25):
             return None
-        # Match the closing archive's working source order and keep its canonical file identity.
-        raw = await (closing_market.archive_download(client, url.replace("nsearchives.", "archives."), url)
-                     if venue == "NSE" else download(client, url))
-        receipt = {"zip": base64.b64encode(raw).decode("ascii"),
-                   "received_at": datetime.now(timezone.utc).isoformat(), "published_at": None}
+        if venue == "BSE":
+            csv_url = market_archive.bse_bar_csv_url(day)
+            headers = {"User-Agent": "Cred-X/1.0", "Accept": "text/csv, application/octet-stream"}
+            try:
+                raw = await download(client, csv_url, headers=headers)
+                if not raw.startswith((b"TradDt,", b"\xef\xbb\xbfTradDt,")):
+                    raise ValueError("Unexpected BSE CSV response")
+                url = csv_url
+            except (httpx.HTTPError, ValueError):
+                raw = await download(client, url, headers=headers)
+        else:
+            raw = await closing_market.archive_download(client, url.replace("nsearchives.", "archives."), url)
+        receipt = {"url": url, "received_at": datetime.now(timezone.utc).isoformat(), "published_at": None}
     found = await asyncio.to_thread(technical_sources.extract_archive, raw, venue, day, close, identities, url,
                                     nse_series=market_archive.INDIA_EQUITY_SERIES)
     if not saved and found:
+        payload = await asyncio.to_thread(gzip.compress, raw, 1) if venue == "BSE" else raw
+        receipt["gzip" if venue == "BSE" else "zip"] = base64.b64encode(payload).decode("ascii")
         await cache.set("tech3:" + file_key, json.dumps(receipt), ex=86400 * 7)
     return {key: {**rows[0], "received_at": receipt["received_at"], "published_at": receipt.get("published_at")}
             for key, rows in found.items() if len(rows) == 1}
@@ -148,7 +166,7 @@ async def recover_bar_file(client, cache, venue, day, close, identities):
 def parse_nse_listing_dates(raw, identities):
     content = raw if isinstance(raw, str) else raw.decode("utf-8-sig")
     table = csv.DictReader(io.StringIO(content.removeprefix("\ufeff")))
-    headers = {field.strip(): field for field in table.fieldnames or ()}
+    headers = {field.strip().replace("_", " "): field for field in table.fieldnames or ()}
     fields = ("SYMBOL", "SERIES", "ISIN NUMBER", "DATE OF LISTING")
     if any(field not in headers for field in fields):
         raise ValueError("Invalid NSE equity listing file")
@@ -159,26 +177,31 @@ def parse_nse_listing_dates(raw, identities):
         if series not in market_archive.INDIA_EQUITY_SERIES or not isin or identities.get(key) != isin:
             continue
         try:
-            dates[key].add(datetime.strptime(listing_date, "%d-%b-%Y").date().isoformat())
+            pattern = "%d-%b-%y" if len(listing_date.rsplit("-", 1)[-1]) == 2 else "%d-%b-%Y"
+            dates[key].add(datetime.strptime(listing_date, pattern).date().isoformat())
         except ValueError:
             continue
     return {key: next(iter(days)) for key, days in dates.items() if len(days) == 1}
 
 
 async def nse_listing_dates(client, cache, identities):
-    if not any(key.startswith("NSE:") for key in identities):
-        return {}
-    try:
-        async with asyncio.timeout(4):
-            saved = await cache.get(NSE_LIST_CACHE)
-            raw = saved or await download(client, NSE_EQUITY_LIST, limit=1_000_000, timeout=3)
-            dates = await asyncio.to_thread(parse_nse_listing_dates, raw, identities)
-            if not saved:
-                await cache.set(NSE_LIST_CACHE, raw, ex=43200)
-            return dates
-    except (httpx.HTTPError, TimeoutError, ValueError):
-        log.info("NSE listing dates could not be verified", exc_info=True)
-        return {}
+    pending = {key: isin for key, isin in identities.items() if key.startswith("NSE:")}
+    dates = {}
+    for url, cache_key in NSE_LISTS:
+        if not pending:
+            break
+        try:
+            async with asyncio.timeout(4):
+                saved = await cache.get(cache_key)
+                raw = saved or await download(client, url, limit=1_000_000, timeout=3)
+                found = await asyncio.to_thread(parse_nse_listing_dates, raw, pending)
+                if not saved:
+                    await cache.set(cache_key, raw, ex=43200)
+                dates.update(found)
+                pending = {key: isin for key, isin in pending.items() if key not in found}
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            log.info("NSE listing dates unavailable from %s", url, exc_info=True)
+    return dates
 
 
 def first_action_gap(identities, windows, missing_days):
@@ -194,16 +217,20 @@ def first_action_gap(identities, windows, missing_days):
 
 async def repair_india_tight_base_archive(db, identities, schedules, master, known_at):
     """Fill shared venue-date gaps and fetch at most one corporate-action window."""
-    windows, needed_bars, missing_days = {}, defaultdict(dict), {}
+    windows, needed_bars, missing_days, first_seen, splits = {}, defaultdict(dict), {}, {}, {}
     for venue, schedule in schedules.items():
         exact = {key: isin for key, isin in identities.items() if key.startswith(venue + ":")}
         if not exact or not schedule:
             continue
         windows.update({key: (next(iter(schedule)), next(reversed(schedule))) for key in exact})
-        bars = await market_archive.read_bars(db, "india", exact, schedule, known_at)
+        venue_splits = india_tight_base_identity.split_transitions(exact, schedule)
+        splits.update(venue_splits)
+        bars = await india_tight_base_identity.read_bars(db, exact, schedule, known_at, venue_splits)
         for key, isin in exact.items():
+            if bars.get(key):
+                first_seen[key] = min(bars[key])
             for day in schedule.keys() - bars.get(key, {}).keys():
-                needed_bars[venue, day][key] = isin
+                needed_bars[venue, day][key] = venue_splits[key].isin_on(day) if key in venue_splits else isin
     if not windows:
         return {}
     archived_actions = await market_archive.read_action_windows(db, identities, windows, known_at, combine=True)
@@ -228,7 +255,8 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         ) as client:
             bar_identities = {key: isin for exact in needed_bars.values() for key, isin in exact.items()}
             dates = await nse_listing_dates(client, cache, bar_identities)
-            too_new = {key for key, day in dates.items() if windows[key][0] < day <= windows[key][1]}
+            too_new = {key for key, day in dates.items()
+                       if windows[key][0] < day <= min(windows[key][1], first_seen.get(key, day))}
             if too_new:
                 report["history_ineligible"] = sorted(too_new)
                 for key in too_new:
@@ -242,7 +270,9 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
             # Complete near-full listing windows first and skip dates waiting to retry.
             gaps = Counter(key for listings in needed_bars.values() for key in listings)
             planned = sorted(needed_bars, key=lambda item: (
-                min(gaps[key] for key in needed_bars[item]), -len(needed_bars[item]), item[1], item[0],
+                min(gaps[key] for key in needed_bars[item]), -len(needed_bars[item]),
+                date.fromisoformat(item[1]).toordinal()
+                * (-1 if item[0] == "BSE" or splits.keys() & needed_bars[item].keys() else 1), item[0],
             ))
             report["session_files_needed"] = len(planned)
             deferred = await cache.mget([f"tech3:bar-retry:{venue}:{day}" for venue, day in planned]) if planned else []
@@ -269,7 +299,7 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         log.info("Tight Base public history coordination is unavailable", exc_info=True)
         return {**report, "actions": "Public archive coordination unavailable"}
 
-    histories = {}
+    histories, previous = {}, {}
     received = 0
     failures = Counter()
     for source, outcome in zip(tasks, outcomes, strict=True):
@@ -295,6 +325,10 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                 received += 1
                 _, day = source
                 for listing, row in rows.items():
-                    histories.setdefault(listing, {})[day] = row
+                    split = splits.get(listing)
+                    target = previous if split and day < split.effective else histories
+                    target.setdefault(listing, {})[day] = row
     await market_archive.store_bars(db, "india", identities, histories)
+    if previous:
+        await market_archive.store_bars(db, "india", {key: splits[key].previous_isin for key in previous}, previous)
     return {**report, "session_files_used": received, "session_file_failures": dict(failures)}

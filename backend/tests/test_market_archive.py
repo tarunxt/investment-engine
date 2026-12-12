@@ -74,7 +74,7 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
         stats = {"private_action_windows": 1}
         failures = {}
 
-        async def fill(self, identities, calendar, archive, actions):
+        async def fill(self, identities, calendar, archive, actions, *, splits=None):
             actions[INDIA] = {"actions": [], "sources": ["Upstox test receipt"]}
 
     @asynccontextmanager
@@ -252,13 +252,74 @@ async def test_listing_age_reads_and_reuses_the_exact_official_nse_identity(monk
            f"ENRIN,BE,{ISIN},15-JUL-2026\n"
            "OTHER,EQ,INE1NPP01018,15-JUL-2026\n"
            "INVIT,IV,INE1NPP01019,15-JUL-2026\n").encode()
-    download = AsyncMock(return_value=raw)
+    sme = b"SYMBOL,SERIES,ISIN_NUMBER,DATE_OF_LISTING,\nCREDENT,ST,INE1KPX01025,20-Aug-26,\n"
+    download = AsyncMock(side_effect=[raw, sme])
     monkeypatch.setattr(india_tight_base_archive, "download", download)
-    identities = {INDIA: ISIN, "NSE:OTHER": "INE1NPP01017", "NSE:INVIT": "INE1NPP01019"}
+    identities = {INDIA: ISIN, "NSE:OTHER": "INE1NPP01017", "NSE:INVIT": "INE1NPP01019",
+                  "NSE:CREDENT": "INE1KPX01025"}
     async with FakeRedis(decode_responses=True) as cache:
         for _ in range(2):
-            assert await india_tight_base_archive.nse_listing_dates(None, cache, identities) == {INDIA: "2026-07-15"}
-    download.assert_awaited_once()
+            assert await india_tight_base_archive.nse_listing_dates(None, cache, identities) == {
+                INDIA: "2026-07-15", "NSE:CREDENT": "2026-08-20",
+            }
+    assert [call.args[1] for call in download.await_args_list] == [url for url, _ in india_tight_base_archive.NSE_LISTS]
+
+
+@pytest.mark.asyncio
+async def test_tight_base_reads_and_retains_the_official_uncompressed_bse_archive(db_factory):
+    from app.domains.scorecards import india_tight_base_archive
+
+    listing, isin, day = "BSE:AAYUSHBULL", "INE777X01017", "2026-12-11"
+    close = day + "T15:30:00+05:30"
+    url = market_archive.bse_bar_csv_url(day)
+    rows = ("TradDt,TckrSymb,FinInstrmId,ISIN,SctySrs,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n"
+            f"{day},AAYUSHBULL,540718,{isin},M,1340,1370,1335,1352.30,51625\n")
+    received = []
+
+    def respond(request):
+        assert str(request.url) == url
+        assert request.headers["User-Agent"] == "Cred-X/1.0"
+        received.append(url)
+        return httpx.Response(200, content=rows.encode())
+
+    async with FakeRedis() as cache, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await india_tight_base_archive.bar_file(client, cache, "BSE", day, close, {listing: isin})
+        assert result[listing]["close"] == 1352.30
+        assert result[listing]["url"] == url
+        assert await india_tight_base_archive.bar_file(client, cache, "BSE", day, close, {listing: isin}) == result
+    assert received == [url]
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "india", {listing: isin}, {listing: {day: result[listing]}})
+        history = await market_archive.read_bars(db, "india", {listing: isin}, {day: close}, datetime.now(timezone.utc))
+        assert history[listing][day]["url"] == url
+
+
+@pytest.mark.asyncio
+async def test_tight_base_crosses_a_verified_split_on_the_exchange_share_basis(db_factory):
+    from app.domains.scorecards import india_tight_base_identity, technical_v3
+
+    listing = "NSE:KMEW"
+    before, after = "2026-11-05", "2026-11-06"
+    schedule = {day: day + "T15:30:00+05:30" for day in (before, after)}
+    checked = STAMP("2026-12-12T18:00:00+05:30")
+    split = india_tight_base_identity.SPLITS[listing]
+    identities = {listing: split.new_isin}
+    assert not india_tight_base_identity.split_transitions({listing: split.previous_isin}, schedule)
+    assert not india_tight_base_identity.split_transitions(identities, {after: schedule[after]})
+    async with db_factory.begin() as db:
+        for day in schedule:
+            isin = split.isin_on(day)
+            bar = india_candle(listing, isin, day, schedule[day], checked.isoformat())
+            await market_archive.store_bars(db, "india", {listing: isin}, {listing: {day: bar}})
+        splits = india_tight_base_identity.split_transitions(identities, schedule)
+        history = await india_tight_base_identity.read_bars(db, identities, schedule, checked, splits)
+    assert history[listing][before]["isin"] == split.previous_isin
+    assert history[listing][after]["isin"] == split.new_isin
+    actions = split.adjust_ledger({"actions": [{"kind": "face value split", "date": after, "multiplier": None}], "sources": []})
+    bars, faults = technical_v3.normalise(list(history[listing].values()), list(schedule), actions["actions"], checked.isoformat())
+    assert not faults
+    assert bars[before][3:] == (102 / 5, 30 * 5)
+    assert bars[after][3:] == (102, 30)
 
 
 @pytest.mark.asyncio

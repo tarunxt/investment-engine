@@ -7,7 +7,7 @@ import re
 
 from sqlalchemy import extract, func, select, text, tuple_
 
-from app.domains.scorecards.market_archive import identity_matches, utc_stamp, version
+from app.domains.scorecards.market_archive import identity_matches, india_bar_sources, utc_stamp, version
 from app.domains.scorecards.market_archive_models import MarketDailyBar
 from app.domains.scorecards.technical_sources import session_calendar, verified_calendar_events
 
@@ -50,8 +50,8 @@ async def archive_scope(db, through, as_of, cached_events, extra_events, target_
 
 def verified_bars(venue, schedule, as_of):
     bar = MarketDailyBar
-    sessions = [(date.fromisoformat(day), utc_stamp(datetime.fromisoformat(stamp)), market.archive_url(venue, day))
-                for day, stamp in schedule.items()]
+    sessions = [(date.fromisoformat(day), utc_stamp(datetime.fromisoformat(stamp)), source)
+                for day, stamp in schedule.items() for source in india_bar_sources(venue, day)]
     return select(bar.session, bar.listing, bar.security_identity).where(
         bar.market == "india", bar.feed == f"{venue.lower()}-bhavcopy", bar.basis == "venue-raw",
         bar.listing.startswith(f"{venue}:"), bar.known_at <= as_of, bar.received_at >= bar.close_at,
