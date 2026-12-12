@@ -6,6 +6,7 @@ from statistics import mean
 from .financials_us import (
     BOTTOM_FINANCIAL_EVIDENCE_VERSION, TAGS, _accepted_before, _derived_quarters, duration, observations,
 )
+from .og_chart_advice import CHANNEL_HISTORY_SESSIONS, CHANNEL_POSITION_FIELD, tight_base_channel
 
 FINANCIAL_TAGS = {
     **TAGS,
@@ -19,8 +20,31 @@ PRICE_LOOKBACKS = {
     "volume": 1, "volume 1week average": 5, "volume 1month average": 21,
     "dma 50": 50, "dma 200": 200, "rsi": 15,
     "macd": 35, "macd previous day": 35, "macd signal": 35, "macd signal previous day": 35,
+    CHANNEL_POSITION_FIELD: CHANNEL_HISTORY_SESSIONS, "tight base chart fit": CHANNEL_HISTORY_SESSIONS,
 }
-VOLUME_FIELDS = {"volume", "volume 1week average", "volume 1month average"}
+VOLUME_FIELDS = {"volume", "volume 1week average", "volume 1month average", "tight base chart fit"}
+
+
+def channel_metrics(rows, days):
+    days = list(days)[-CHANNEL_HISTORY_SESSIONS:]
+    if len(days) < CHANNEL_HISTORY_SESSIONS or any(day not in rows for day in days):
+        return {}
+    observations = [rows[day] for day in days]
+    bases = {(row.get("basis"), row.get("feed")) for row in observations}
+    if len(bases) != 1 or observations[-1].get("feed") not in {"yahoo-venue-chart", "nasdaq-history", "alpaca-sip"}:
+        return {}
+    bars = [(day, (row["open"], row["high"], row["low"], row["close"], row.get("volume")))
+            for day, row in zip(days, observations, strict=True)]
+    chart = tight_base_channel(bars)
+    if not chart:
+        return {}
+    last = observations[-1]
+    return {
+        CHANNEL_POSITION_FIELD: chart["metrics"]["channel_position_pct"],
+        "tight base chart fit": int(chart["status"] == "Fits"),
+        "tight_base_chart": {**chart, "session": days[-1], "source": last["url"],
+                             "decision_at": last["as_of"], "received_at": last.get("received_at")},
+    }
 
 
 def price_session_gaps(rows, days, fields):

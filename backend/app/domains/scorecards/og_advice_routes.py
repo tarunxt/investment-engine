@@ -67,6 +67,9 @@ async def us_setup_fit(
                       if (row.get("identity") or {}).get("instrument") == listing), None)
     if candidate is None:
         raise HTTPException(404, "This listing was not found in the saved scan.")
+    if chart := candidate.get("tight_base_chart"):
+        return {**chart, "listing": listing, "capture": record, "match_tier": candidate.get("match_tier"),
+                "known_at": data.get("finished_at")}
     identity = resolve_listing(tuple(listing.split(":", 1)), [candidate["identity"]])[1]
     return await captured_setup_fit(db, "us", scan, listing, identity, captured.get("market_as_of"),
                                    data.get("finished_at"), capture=record, tier=candidate.get("match_tier"))

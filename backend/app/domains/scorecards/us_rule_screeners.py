@@ -15,12 +15,13 @@ from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.infrastructure.database.session import get_async_db
 from . import csv_scorecard, csv_scorecard_schema as schema, screener_queries
+from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY, eligible_tight_base_channel
 from .research import NEW_YORK
 from .screener_library import read_us_library, us_router
 from .universe import utc
 from .us_bottom_screener import REQUEST_HEADERS, current_universe
 from .us_market import histories, issuer_packets
-from .us_rule_metrics import PRICE_LOOKBACKS, financial_metrics, price_metrics, price_session_gaps
+from .us_rule_metrics import PRICE_LOOKBACKS, channel_metrics, financial_metrics, price_metrics, price_session_gaps
 
 RESOURCE = "us-og-rule-capture"
 SOURCE = "US daily market data and SEC EDGAR"
@@ -30,8 +31,11 @@ CANDIDATE_TARGET = 25
 
 
 def query_values(raw):
-    return {screener_queries.US_FIELDS[field]: value / 1_000_000 if measure == "amount" else value
-            for field, _, measure in schema.US_INPUTS if (value := raw.get(field)) is not None}
+    fields = {screener_queries.US_FIELDS[field]: value / 1_000_000 if measure == "amount" else value
+              for field, _, measure in schema.US_INPUTS if (value := raw.get(field)) is not None}
+    fields.update({screener_queries.US_FIELDS[field]: raw[field]
+                   for field in screener_queries.US_CHANNEL_FIELDS if field in raw})
+    return fields
 
 
 def rule_match(compiled, raw):
@@ -39,11 +43,11 @@ def rule_match(compiled, raw):
     return evaluate(compiled, query_values(raw)) if "current price" in raw else None
 
 
-def relaxed_matches(scan, query, values, strict):
+def relaxed_matches(scan, query, values, strict, *, channel=False):
     needed = CANDIDATE_TARGET - len(strict)
     if needed <= 0:
         return []
-    compiled = screener_queries.compile_us_query(query)
+    compiled = screener_queries.compile_us_run_query(query, channel)
     card = f"{scan}-scorecard"
     theme = csv_scorecard.THEMES[card]
     weights = csv_scorecard.factors_for(card)[:len(theme.technical_labels)]
@@ -55,6 +59,8 @@ def relaxed_matches(scan, query, values, strict):
         for field, _, measure in schema.US_INPUTS:
             value = raw.get(field)
             inputs[field] = value / 100 if measure == "%" and value is not None else value
+        if channel:
+            inputs.update(csv_scorecard.channel_score_inputs(raw["tight_base_chart"]))
         parts = csv_scorecard.parts_for(card, inputs, csv_scorecard.US_TURNOVER_TARGET)
         scores = csv_scorecard.scores_from_parts(parts)
         return -sum(weight * scores[factor] for factor, _, weight in weights), key
@@ -63,7 +69,7 @@ def relaxed_matches(scan, query, values, strict):
     return sorted(eligible, key=rank)[:needed]
 
 
-async def collect(owner, listings, cutoff, queries=None, *, evidence=None, relaxed_queries=None):
+async def collect(owner, listings, cutoff, queries=None, *, evidence=None, relaxed_queries=None, channel=False):
     by_key = {row["identity"]["instrument"]: row for row in listings}
     references = {key: row["identity"] for key, row in by_key.items()}
     identities = {key: resolve_listing(tuple(key.split(":", 1)), [row])[1] for key, row in references.items()}
@@ -77,21 +83,28 @@ async def collect(owner, listings, cutoff, queries=None, *, evidence=None, relax
         raise ValueError("The latest completed US market session could not be established.")
     close = next(reversed(schedule.values()))
     session = next(reversed(schedule))
+    def market_metrics(rows):
+        prices = price_metrics(rows, schedule)
+        return {**prices, **channel_metrics(rows, schedule)} if channel else prices
+
     values = {}
     for key, listing in by_key.items():
-        prices = price_metrics(bars.get(key, {}), schedule)
+        prices = market_metrics(bars.get(key, {}))
         # Nasdaq market cap is independently dated and must belong to the captured period.
         cap = listing.get("cap") if session <= listing.get("as_of", "") <= cutoff.astimezone(NEW_YORK).date().isoformat() else None
         values[key] = {**prices, "market capitalization": cap}
     if evidence is not None:
         evidence.update(days=list(schedule), bars=bars, archive=archived, first_trades=first_trades,
-                        previous={key: price_metrics(rows, schedule) for key, rows in archived.items()})
-    compiled = {scan: screener_queries.compile_us_query(query) for scan, query in (queries or {}).items()}
+                        previous={key: market_metrics(rows) for key, rows in archived.items()})
+    compiled = {scan: screener_queries.compile_us_run_query(query, channel and scan == TIGHT_BASE)
+                for scan, query in (queries or {}).items()}
     candidates = {key for key, raw in values.items() if "current price" in raw
-                  and (not compiled or any(rule_match(rule, raw) is not False for rule in compiled.values()))}
+                  and (not compiled or any(
+                      (not (channel and scan == TIGHT_BASE) or eligible_tight_base_channel(raw.get("tight_base_chart")))
+                      and rule_match(rule, raw) is not False for scan, rule in compiled.items()))}
     for scan, relaxed_query in (relaxed_queries or {}).items():
         strict = [key for key, raw in values.items() if rule_match(compiled[scan], raw) is True]
-        candidates.update(relaxed_matches(scan, relaxed_query, values, strict))
+        candidates.update(relaxed_matches(scan, relaxed_query, values, strict, channel=channel and scan == TIGHT_BASE))
     if candidates:
         issuers = await issuer_packets([key for key in values if key in candidates], cutoff, facts=True, expected_ciks=ciks)
         for key, issuer in issuers.items():
@@ -136,18 +149,19 @@ def listing_coverage(key, raw, compiled, fields, evidence):
     return None
 
 
-def capture(query, listings, values, close, now, missing_venues, evidence=None, *, scan=None, relaxed_query=None):
+def capture(query, listings, values, close, now, missing_venues, evidence=None, *, scan=None, relaxed_query=None,
+            channel=False):
     from .screener_parameters import display_value, metric_columns, receipt
     from .csv_import_format import normalize
 
-    compiled = screener_queries.compile_us_query(query)
+    compiled = screener_queries.compile_us_run_query(query, channel)
     by_key = {security["identity"]["instrument"]: security for security in listings}
     strict_results = {key: rule_match(compiled, values[key]) for key in by_key}
     strict = [key for key, match in strict_results.items() if match is True]
     use_relaxed = relaxed_query is not None and len(strict) < CANDIDATE_TARGET
-    relaxed = relaxed_matches(scan, relaxed_query, values, strict) if use_relaxed else []
+    relaxed = relaxed_matches(scan, relaxed_query, values, strict, channel=channel) if use_relaxed else []
     if use_relaxed:
-        compiled = screener_queries.compile_us_query(f"({query}) OR ({relaxed_query})")
+        compiled = screener_queries.compile_us_run_query(f"({query}) OR ({relaxed_query})", channel)
     rows, counts, coverage = [], Counter(), []
     undecided = history_ineligible = 0
     metrics = schema.US_INPUTS
@@ -180,6 +194,8 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
             listing = {"exchange": security["venue"], "symbol": security["symbol"], "name": security["name"],
                        "identity": security["identity"], "csv": receipt(len(rows) + 2, close, key, cells),
                        "match_tier": tier}
+            if channel:
+                listing["tight_base_chart"] = values[key]["tight_base_chart"]
             rows.append(listing)
     fully_missing = all("current price" not in values[listing["identity"]["instrument"]] for listing in listings)
     status = "failed" if fully_missing else "partial" if undecided or missing_venues else "completed"
@@ -192,23 +208,28 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
         if undecided and not counts:
             error = " · ".join(filter(None, (error, f"Rule could not be evaluated for {undecided} listings.")))
     selection = {"target": CANDIDATE_TARGET, "strict_matches": len(strict), "relaxed_matches": len(relaxed),
-                 "shortfall": max(0, CANDIDATE_TARGET - len(rows)), "relaxed_query": relaxed_query}
-    return {"status": status, "query": query, "error": error, "rows": rows, "total": len(rows),
+                 "shortfall": max(0, CANDIDATE_TARGET - len(rows)),
+                 "relaxed_query": screener_queries.applied_us_query(relaxed_query, channel) if relaxed_query else None}
+    return {"status": status, "query": screener_queries.applied_us_query(query, channel),
+            "error": error, "rows": rows, "total": len(rows),
             "universe_size": len(listings), "missing_counts": dict(counts), "market_as_of": close,
             "unassessed_listings": undecided, "history_ineligible_listings": history_ineligible, "listing_coverage": coverage,
             **({"selection": selection} if relaxed_query is not None else {}),
+            **({"tight_base_policy": TIGHT_BASE_CHANNEL_POLICY} if channel else {}),
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
-async def execute(owner, queries, *, relaxed_queries=None):
+async def execute(owner, queries, *, relaxed_queries=None, tight_base_policy=None):
     now = datetime.now(timezone.utc)
     async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
         listings, missing_venues = await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=UNIVERSE_LIMIT)
     evidence = {}
     relaxed_queries = relaxed_queries or {}
-    close, values = await collect(owner, listings, now, queries, evidence=evidence, relaxed_queries=relaxed_queries)
+    channel = tight_base_policy == TIGHT_BASE_CHANNEL_POLICY and TIGHT_BASE in queries
+    close, values = await collect(owner, listings, now, queries, evidence=evidence, relaxed_queries=relaxed_queries,
+                                  channel=channel)
     results = {scan: capture(query, listings, values, close, now, missing_venues, evidence,
-                             scan=scan, relaxed_query=relaxed_queries.get(scan))
+                             scan=scan, relaxed_query=relaxed_queries.get(scan), channel=channel and scan == TIGHT_BASE)
                for scan, query in queries.items()}
     return {"status": "failed" if all(result["status"] == "failed" for result in results.values()) else "completed",
             "market_as_of": close, "report": {"scans": results}}

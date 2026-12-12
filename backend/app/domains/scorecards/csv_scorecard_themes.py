@@ -3,8 +3,34 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from .og_chart_advice import CHANNEL_BOTTOM_PERCENT, CHANNEL_SESSIONS
+
 CsvCardId = Literal["csv-scorecard", "trend-pullback-scorecard", "tight-base-scorecard", "base-reclaim-scorecard"]
 US_OG_CARDS = ("csv-scorecard", "trend-pullback-scorecard", "tight-base-scorecard", "base-reclaim-scorecard")
+CHANNEL_CARD = "tight-base-scorecard"
+CHANNEL_SCORE_VERSION = "csv-tight-base-v2"
+CHANNEL_SCORE_FIELDS = {
+    "channel position": (f"{CHANNEL_SESSIONS}-session channel position", "%"),
+    "channel support": (f"{CHANNEL_SESSIONS}-session channel low", "currency"),
+    "channel resistance": (f"{CHANNEL_SESSIONS}-session channel high", "currency"),
+    "base width": ("7-session base width", "%"),
+    "base range ratio": ("Recent versus prior 7-session range", "ratio"),
+    "base true range ratio": ("Recent versus prior 7-session true range", "ratio"),
+    "base volume ratio": ("7-session base volume versus preceding 20 sessions", "ratio"),
+}
+
+
+def channel_score_inputs(chart):
+    metrics = chart["metrics"]
+    return {
+        "channel position": metrics["channel_position_pct"] / 100,
+        "channel support": metrics["channel_low"],
+        "channel resistance": metrics["channel_high"],
+        "base width": metrics["width_pct"] / 100,
+        "base range ratio": metrics["range_ratio"],
+        "base true range ratio": metrics["true_range_ratio"],
+        "base volume ratio": metrics["volume_ratio"],
+    }
 
 
 @dataclass(frozen=True)
@@ -86,7 +112,7 @@ def technical_parts(screener, v, parts):
         }
 
     if screener == "tight-base":
-        return {
+        result = {
             "pullback": [
                 scaled(f"Absolute {period} return", share, f"Absolute {period} return", (key,),
                        abs(value) if value is not None else None, bounds, "percent")
@@ -113,6 +139,23 @@ def technical_parts(screener, v, parts):
                 scaled("Long-term alignment", .35, "50 DMA ÷ 200 DMA − 1", ("dma 50", "dma 200"), ma_gap, (-.08, .06), "percent"),
             ],
         }
+        if "channel position" in v:
+            result["pullback"] = [
+                scaled("Seven-session base width", .50, "(Highest high − Lowest low) ÷ Mean close",
+                       ("base width",), v["base width"], (.08, .025), "percent"),
+                scaled("Range contraction", .25, "Recent 7-session width ÷ Prior 7-session width",
+                       ("base range ratio",), v["base range ratio"], (1, .60)),
+                scaled("True-range contraction", .25, "Recent 7-session mean true range ÷ Prior 7-session mean true range",
+                       ("base true range ratio",), v["base true range ratio"], (1, .60)),
+            ]
+            result["volume"][1] = scaled(
+                "Base volume contraction", .65, "Base mean volume ÷ Preceding 20-session mean volume",
+                ("base volume ratio",), v["base volume ratio"], (.95, .65))
+            result["moving_average"][0] = scaled(
+                "Close near channel support", .65, "(Close − Channel low) ÷ (Channel high − Channel low)",
+                ("channel position", "channel support", "channel resistance"), v["channel position"],
+                (CHANNEL_BOTTOM_PERCENT / 100, 0), "percent")
+        return result
 
     drawdown = difference(1, divide(price, v["high price"]))
     recovery = difference(divide(price, v["low price"]), 1)

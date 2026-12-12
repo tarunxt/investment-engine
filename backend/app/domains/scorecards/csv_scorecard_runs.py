@@ -95,7 +95,7 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
         raise HTTPException(404, f"{board.INTRO[card][0]} is not installed on this board.")
 
     preferences = await settings(db, owner, portfolio, card)
-    version = theme.version if theme else csv_scorecard.VERSION
+    version = csv_scorecard.method_version(revision.manifest, card)
     started = datetime.now(timezone.utc)
     try:
         rows = await asyncio.to_thread(csv_scorecard.calculate, revision.manifest, preferences["weights"], card)
@@ -113,7 +113,11 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
               "weights": preferences["weights"], "method": version,
               "attempt_elapsed_seconds": (finished - started).total_seconds()}
     if not scored:
-        result["error"] = "The selected inputs contain no verified, scorable listings."
+        result["error"] = (
+            "No verified Tight Base matches in the bottom quarter of the six-month range."
+            if version == csv_scorecard.CHANNEL_SCORE_VERSION and not rows
+            else "The selected inputs contain no verified, scorable listings."
+        )
     attempt.row.summary_json = {**attempt.data, "result": result}
     attempt.row.started_at = started
     attempt.row.completed_at = finished

@@ -17,14 +17,15 @@ from app.domains.dashboard.distribution_us import common_equity
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import board, router, screener_parameters_routes, screener_queries
-from app.domains.scorecards import csv_import_identity, universe
+from app.domains.scorecards import csv_import_identity, csv_scorecard, screener_manifest, universe
 from app.domains.scorecards import screener_runs, storage, us_market, us_rule_screeners, workflow_screeners
 from app.domains.scorecards import us_technical
 from app.domains.scorecards.csv_scorecard_themes import US_OG_CARDS
 from app.domains.scorecards.discovery_provenance import row_provenance, saved_native_tiers
 from app.domains.scorecards.final import SCORECARD_MEAN
+from app.domains.scorecards.og_chart_advice import CHANNEL_HISTORY_SESSIONS, CHANNEL_POSITION_FIELD
 from app.domains.scorecards.us_bottom_screener import eligible_listings
-from app.domains.scorecards.us_rule_metrics import price_metrics
+from app.domains.scorecards.us_rule_metrics import channel_metrics, price_metrics
 from app.infrastructure.database.session import get_async_db
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
 
@@ -67,6 +68,113 @@ def test_us_metrics_use_one_consecutive_split_consistent_window():
     assert "dma 200" not in price_metrics(rows, days)
     rows[days[-1]]["feed"] = "alpaca-iex"
     assert price_metrics(rows, days)["volume"] is None
+
+
+def tight_base_bars(schedule, last_close, *, floor=100):
+    last = len(schedule) - 1
+    return {
+        day: {"open": close, "high": high, "low": low, "close": close, "volume": volume,
+              "feed": "yahoo-venue-chart", "basis": "provider-split-adjusted", "as_of": stamp,
+              "url": "https://query1.finance.yahoo.com/v8/finance/chart/ABC"}
+        for i, (day, stamp) in enumerate(schedule.items())
+        for close, high, low, volume in [
+            (last_close, floor + 15, floor - 5, 150_000) if i == last else
+            (floor + 2, floor + 4, floor + 1, 100_000) if i >= last - 7 else
+            (floor + 4, floor + 8, floor, 200_000)
+        ]
+    }
+
+
+def test_us_tight_base_channel_gates_strict_relaxed_and_custom_queries():
+    now = datetime.fromisoformat("2026-12-12T14:00:00+00:00")
+    schedule = us_market.sessions(now, CHANNEL_HISTORY_SESSIONS)
+    close = next(reversed(schedule.values()))
+    base = {"market capitalization": 5_000_000_000, "dma 50": 100, "dma 200": 95, "rsi": 55,
+            "return over 1week": 1, "return over 1month": 4, "volume 1week average": 100_000,
+            "volume 1month average": 180_000}
+
+    def technical(last_close):
+        rows = tight_base_bars(schedule, last_close)
+        return {**base, "current price": last_close, **channel_metrics(rows, schedule)}
+
+    unverified = tight_base_bars(schedule, 101)
+    unverified[next(iter(schedule))]["feed"] = "alpaca-iex"
+    assert channel_metrics(unverified, schedule) == {}
+    del unverified[list(schedule)[-4]]
+    assert channel_metrics(unverified, schedule) == {}
+    assert technical(102)[CHANNEL_POSITION_FIELD] == 25
+    assert technical(100)[CHANNEL_POSITION_FIELD] == 0
+    wide = tight_base_bars(schedule, 101)
+    for day in list(schedule)[-8:-1]:
+        wide[day].update(high=109, low=100)
+    assert channel_metrics(wide, schedule)["tight base chart fit"] == 0
+    raw = {"NASDAQ:BOTTOM": technical(101), "NASDAQ:EDGE": technical(102),
+           "NASDAQ:TOP": {**technical(107), "rsi": 45},
+           "NASDAQ:RELAXED": {**technical(101), "rsi": 45},
+           "NASDAQ:OUTSIDE": technical(102.01), "NASDAQ:BREAK": technical(99.90),
+           "NASDAQ:WIDE": {**base, "current price": 101, **channel_metrics(wide, schedule)},
+           "NASDAQ:UNVERIFIED": {**base, "current price": 101}}
+    listings = [{"venue": "NASDAQ", "symbol": key.split(":")[1], "name": key,
+                 "identity": {"instrument": key}} for key in raw]
+
+    def captured(query, fallback=None):
+        return us_rule_screeners.capture(query, listings, raw, close, now, set(), scan="tight-base",
+                                         relaxed_query=fallback, channel=True)
+
+    query = screener_queries.US_DEFAULTS["tight-base"]
+    plan = screener_queries.us_run_queries({"tight-base": query})
+    result = captured(query, plan["us_relaxed_queries"]["tight-base"])
+    assert result["tight_base_policy"] == plan["tight_base_policy"]
+    assert result["selection"]["shortfall"] == 22
+    assert [(row["symbol"], row["match_tier"]) for row in result["rows"]] == [
+        ("BOTTOM", "strict"), ("EDGE", "strict"), ("RELAXED", "relaxed"),
+    ]
+    assert result["rows"][0]["tight_base_chart"]["metrics"]["channel_low"] == 100
+    assert "126 day channel position <= 25" in result["query"]
+    assert "126 day channel position <= 25" in result["selection"]["relaxed_query"]
+    assert result["missing_counts"] == {CHANNEL_POSITION_FIELD: 1, "tight base chart fit": 1}
+    custom = captured("Current price > 1 OR RSI > 90")
+    assert [row["symbol"] for row in custom["rows"]] == ["BOTTOM", "EDGE", "RELAXED"]
+
+    reference = "tight-base:1"
+    chart = result["rows"][0]["tight_base_chart"]
+    stock = {"listing": "NASDAQ:BOTTOM", "sources": [], "screener_runs": [reference],
+             "csv_inputs": {reference: {"tight_base_chart": chart}}}
+    manifest = {
+        "market": "us", "stocks": [stock, {"listing": "NASDAQ:SWING", "sources": [20], "screener_runs": []}],
+        "screener_runs": {reference: {"tight_base_policy": result["tight_base_policy"]}, "swing:2": {"jobs": [20]}},
+    }
+    card = csv_scorecard.CHANNEL_CARD
+    assert screener_manifest.project(manifest, card)["stocks"] == [stock]
+    manifest["screener_runs"][reference].clear()
+    assert len(screener_manifest.project(manifest, card)["stocks"]) == 2
+
+
+@pytest.mark.anyio
+async def test_tight_base_channel_reuses_the_native_daily_history_batch(monkeypatch):
+    now = datetime.fromisoformat("2026-12-12T14:00:00+00:00")
+    schedule = us_market.sessions(now, us_rule_screeners.SESSION_COUNT)
+    listings = [
+        {"venue": "NASDAQ", "symbol": symbol, "identity": {
+            "instrument": f"NASDAQ:{symbol}", "symbol": symbol, "listing_mic": "XNAS",
+            "security_id": f"SEC:{index}:{symbol}", "share_class": symbol,
+        }}
+        for index, symbol in enumerate(("BOTTOM", "TOP"), 1)
+    ]
+    histories = AsyncMock(return_value=(schedule, {
+        "NASDAQ:BOTTOM": tight_base_bars(schedule, 101),
+        "NASDAQ:TOP": tight_base_bars(schedule, 107),
+    }))
+    facts = AsyncMock(return_value={})
+    monkeypatch.setattr(us_rule_screeners, "histories", histories)
+    monkeypatch.setattr(us_rule_screeners, "issuer_packets", facts)
+
+    await us_rule_screeners.collect(7, listings, now, {"tight-base": "Current price > 5"}, channel=True)
+
+    histories.assert_awaited_once()
+    assert histories.await_args.args[2] == 252
+    facts.assert_awaited_once()
+    assert facts.await_args.args[0] == ["NASDAQ:BOTTOM"]
 
 
 def test_rule_coverage_distinguishes_gaps_from_recovered_inputs():
@@ -410,14 +518,16 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
     owner = SimpleNamespace(id=7)
     market = "indmoney_us"
     now = datetime.now(timezone.utc)
-    close = next(reversed(us_market.sessions(now, 1).values()))
+    schedule = us_market.sessions(now, CHANNEL_HISTORY_SESSIONS)
+    close = next(reversed(schedule.values()))
     identity = {"instrument": "NASDAQ:ABC", "symbol": "ABC", "listing_mic": "XNAS",
                 "security_id": "SEC:1:ABC", "share_class": "ABC"}
     listing = {"venue": "NASDAQ", "symbol": "ABC", "name": "ABC Inc", "identity": identity}
     monkeypatch.setattr(us_rule_screeners, "current_universe", AsyncMock(return_value=([listing], set())))
     prices = {"market capitalization": 500_000_000, "current price": 45, "dma 50": 43,
               "rsi": 55, "return over 1week": 2.5, "volume 1month average": 170_000}
-    monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {"NASDAQ:ABC": prices})))
+    chart = channel_metrics(tight_base_bars(schedule, 45, floor=44), schedule)
+    monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {"NASDAQ:ABC": {**prices, **chart}})))
 
     async with audit_db.engine.begin() as connection:
         await connection.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create)
@@ -448,6 +558,9 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
         assert capture["rows"][0]["match_tier"] == "strict"
         assert len(capture["columns"]) == 37 and "Market Capitalization (USD Million)" in capture["columns"]
         assert capture["rows"][0]["cells"][5] == "500.0"
+        tight_base = await us_rule_screeners.saved_capture("tight-base", job[0], db, owner)
+        assert "126 day channel position <= 25" in tight_base["query"]
+        assert tight_base["records"] == 1
         assert not await us_rule_screeners.saved_capture("csv", job[0], db, SimpleNamespace(id=8))
         merged = await router.publish(market, router.Publication(sequence=42, request_key="native-og",
             snapshot_id=snapshot_id, captured_at=now, strategy="og", swing_job_ids=[],
@@ -485,6 +598,13 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
                 assert launched["run_id"] is None
                 attempt = await storage.lookup(db, owner.id, market, "attempt", launched["id"])
                 assert len(attempt.result_json["rows"]) == 1 and attempt.row.status == "completed"
+                if card == csv_scorecard.CHANNEL_CARD:
+                    assert attempt.result_json["method"] == csv_scorecard.CHANNEL_SCORE_VERSION
+                    factor = await client.get(f"/runs/scorecards/{market}/attempts/{attempt.id}/csv-calculation",
+                                              params={"listing": "NASDAQ:ABC", "factor": "moving_average"})
+                    assert factor.status_code == 200, factor.text
+                    assert factor.json()["inputs"]["channel position"]["value"] == 0.125
+                    assert factor.json()["factors"][0]["components"][0]["score"] == 50
                 attempt_ids[card] = attempt.id
                 scores.append(attempt.result_json["rows"][0]["score"])
         settings = await board.read_board(db, owner.id, market)

@@ -8,9 +8,10 @@ from .csv_import_format import label
 def attach(stock, reference, row):
     if row.get("csv") is not None:
         tier = row.get("match_tier")
-        stock.setdefault("csv_inputs", {})[reference] = (
-            {**row["csv"], "match_tier": tier} if tier in ("strict", "relaxed") else row["csv"]
-        )
+        receipt = {**row["csv"], "match_tier": tier} if tier in ("strict", "relaxed") else row["csv"]
+        if chart := row.get("tight_base_chart"):
+            receipt = {**receipt, "tight_base_chart": chart}
+        stock.setdefault("csv_inputs", {})[reference] = receipt
 
 
 def unresolved(reference, output):

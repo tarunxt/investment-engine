@@ -128,6 +128,8 @@ async def publish_us_with_screeners(db, owner, workflow, body):
             refs[ref] = {"jobs": [], "source": captured["csv"]["source"], "csv": captured["csv"], "native_capture": True,
                          "query": captured["query"], "coverage": captured["missing_counts"],
                          "universe_size": captured["universe_size"], "total": captured["total"]}
+            if policy := captured.get("tight_base_policy"):
+                refs[ref]["tight_base_policy"] = policy
             states[source] = {"id": record_id, "status": captured["status"], "error": captured["error"]}
     for source in ("bottom", BULK_SCREENER):
         if source not in batch:
@@ -252,9 +254,12 @@ def project_theme(manifest, card, screener):
         jobs = set(manifest.get("swing_job_ids", []))
 
     stocks = []
+    channel = csv_scorecard.channel_scoring(manifest.get("market"), card, refs)
     for stock in manifest["stocks"]:
         matches = [ref for ref in stock.get("screener_runs", []) if ref in refs]
         swing_jobs = [job for job in stock.get("sources", []) if job in jobs]
+        if channel and not csv_scorecard.channel_chart(stock, refs):
+            continue
         if matches or swing_jobs:
             stocks.append({**stock, "screener_runs": matches, "sources": swing_jobs,
                            "csv_inputs": {ref: row for ref, row in stock.get("csv_inputs", {}).items() if ref in refs}})
