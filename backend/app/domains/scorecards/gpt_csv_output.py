@@ -137,7 +137,7 @@ async def fresh_scan_requests(portfolio: Portfolio, response: Response, db=Depen
 @router.get("/{upload_id}")
 async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
                   db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh",
-                  scan: ScanId = CSV_SCREENER):
+                  scan: ScanId = CSV_SCREENER, view: Literal["qualified", "source"] = "qualified"):
     response.headers["Cache-Control"] = "private, no-store"
     market = market_for(portfolio)
     scope = feed_scope(market, feed, scan)
@@ -158,14 +158,16 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
 
     selected, seen = [], set()
     for index, ((line, cells), chart) in enumerate(zip(body, data["charts"], strict=True)):
-        if qualified is not None:
+        if qualified is not None and view == "qualified":
             chart = india_listing(resolutions[index][0])
             if chart not in qualified or chart in seen:
                 continue
             seen.add(chart)
+        resolution = resolutions[index] if index < len(resolutions) else None
+        issue = resolution[2] if qualified is not None and view == "source" and resolution else None
         selected.append({"line": line, "cells": cells + [""] * (len(headers) - len(cells)), "listing": chart,
-                         "identity": holdings.source_key(resolutions[index][0], market)
-                         if index < len(resolutions) else chart})
+                         "identity": holdings.source_key(resolution[0], market) if resolution else chart,
+                         **({"listing_issue": issue} if issue else {})})
     return {"columns": [header or f"Column {index + 1}" for index, header in enumerate(headers)],
             **capture,
             "name_column": data["name_column"], "warnings": [*warnings, *data["warnings"]],
@@ -189,11 +191,11 @@ async def recheck_tight_base(portfolio: Portfolio, upload_id: int, response: Res
         raise HTTPException(409, "This capture predates the six-month chart filter.")
     data = await archived_file(db, owner, market, upload_id, scope=scope)
     cutoff = datetime.fromisoformat(saved["data_as_of"])
-    _, coverage = await india_tight_base_assessment(db, data["resolutions"], cutoff, recover=True,
-                                                    directory_unavailable=bool(data.get("directory_warnings")))
+    charts, coverage = await india_tight_base_assessment(db, data["resolutions"], cutoff, recover=True,
+                                                         directory_unavailable=bool(data.get("directory_warnings")))
     await db.commit()
     return {"coverage": coverage, "error": india_tight_base_error(coverage),
-            "checked_at": datetime.now(timezone.utc).isoformat()}
+            "checked_at": datetime.now(timezone.utc).isoformat(), "qualified_listings": sorted(charts)}
 
 
 @router.post("", status_code=201)

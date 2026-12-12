@@ -5,13 +5,13 @@ import { useEffect, useState } from "react";
 import { Table } from "@/components/scorecards/ScorecardPresentation";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { apiService } from "@/services/api";
-import { portfolioCsvApi, scanCsvPath, type CsvScope, type PortfolioCsvDataset, type PortfolioCsvReference } from "./csvScreener";
+import { portfolioCsvApi, scanCsvPath, tightBaseEmptyMessage, type CsvScope, type PortfolioCsvDataset, type PortfolioCsvReference } from "./csvScreener";
 import type { ScreenerInScan } from "@/lib/screenerLibrary";
 
 type Market = CsvScope["market"];
 
-export function PortfolioCsvTable({ data, market, showMatchTier = false }: {
-  data: PortfolioCsvDataset; market: Market; showMatchTier?: boolean;
+export function PortfolioCsvTable({ data, market, showMatchTier = false, empty = "No records in this CSV." }: {
+  data: PortfolioCsvDataset; market: Market; showMatchTier?: boolean; empty?: string;
 }) {
   return <>
     {data.warnings.map((warning, index) => <p key={index} className="text-sm text-amber-900">{warning}</p>)}
@@ -24,11 +24,12 @@ export function PortfolioCsvTable({ data, market, showMatchTier = false }: {
           {row.listing
           ? <TradingViewSymbolLink symbol={row.listing} market={market}>{value || row.listing}</TradingViewSymbolLink>
           : value}
+          {row.listing_issue && <span className="text-xs text-amber-900">{row.listing_issue}</span>}
           {!showMatchTier && row.match_tier === "relaxed" && <span className="whitespace-nowrap text-xs text-slate-600">Relaxed</span>}
         </span>
       ) : value), ...(showMatchTier ? [row.match_tier === "strict" ? "Strict"
         : row.match_tier === "relaxed" ? "Relaxed" : "Tier unavailable"] : [])],
-    }))} empty="No records in this CSV." />
+    }))} empty={empty} />
   </>;
 }
 
@@ -46,7 +47,10 @@ function SavedTable({ uploadId, market, holdings, scan }: { uploadId: number; ma
     return () => controller.abort();
   }, [market, uploadId, attempt, holdings, scan]);
 
-  if (data) return <PortfolioCsvTable data={data} market={market} />;
+  if (data) {
+    const coverage = data.capture?.tight_base_coverage;
+    return <PortfolioCsvTable data={data} market={market} empty={coverage && tightBaseEmptyMessage(coverage)} />;
+  }
   return failed ? <p role="alert" className="text-sm text-rose-800">
     Could not load this saved CSV. <button type="button" className="underline" onClick={() => {
       setFailed(false);

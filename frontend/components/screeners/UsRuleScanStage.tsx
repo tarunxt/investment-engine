@@ -205,7 +205,9 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
       <StageCsvExport name={capture.filename.replace(/\.csv$/, "")} rows={capture.rows.map(row => Object.fromEntries(
         capture.columns.map((column, index) => [column, index >= 4 && row.cells[index] !== "" ? Number(row.cells[index]) : row.cells[index]]),
       ))}/>
-      <PortfolioCsvTable data={capture} market="us" showMatchTier/>
+      <PortfolioCsvTable data={capture} market="us" showMatchTier empty={capture.unassessed_listings
+        ? "No verified matches. Some listings lack required screener inputs."
+        : "No listings passed the saved screener rules."}/>
     </>}
     <ScreenerQueryEditor scan={scan} market="us" client={client} open={queryOpen} onOpenChange={setQueryOpen}/>
   </main>;

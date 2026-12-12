@@ -9,6 +9,7 @@ from zipfile import ZipFile
 import httpx
 import pytest
 import pytest_asyncio
+from fakeredis.aioredis import FakeRedis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.domains.scorecards import market_archive, technical_sources, us_market
@@ -115,7 +116,8 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
 
         @asynccontextmanager
         async def cache():
-            yield SimpleNamespace(get=AsyncMock(side_effect=saved.get), set=set_value)
+            yield SimpleNamespace(get=AsyncMock(side_effect=saved.get), set=set_value,
+                                  mget=AsyncMock(side_effect=lambda keys: [saved.get(key) for key in keys]))
 
         day = dates[1]
         buffer = BytesIO()
@@ -126,7 +128,7 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         actions = AsyncMock(return_value=([{"isin": identities[missing],
             "exDate": date.fromisoformat(split).strftime("%d-%b-%Y"), "subject": "Face Value Split from Rs. 10 to Rs. 5"}], source))
         monkeypatch.setattr(india_tight_base_archive, "redis_client", cache)
-        monkeypatch.setattr(india_tight_base_archive, "download", download)
+        monkeypatch.setattr(india_tight_base_archive.closing_market, "download", download)
         monkeypatch.setattr(technical_sources, "fetch_nse_action_window", actions)
         charts, coverage = await india_tight_base_assessment(db, resolutions, captured, recover=True)
         assert coverage == {"qualified": 2, "candidates": 3, "unverified": 0}
@@ -135,13 +137,66 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         warm_charts, warm_coverage = await india_tight_base_assessment(db, resolutions, captured, recover=True)
         assert warm_coverage == coverage and set(warm_charts) == set(charts)
         assert (await india_tight_base_assessment(db, resolutions, captured))[1]["unverified"] == 1
-        assert download.await_count == 2
-        assert {call.args[1] for call in download.await_args_list} == {
-            market_archive.india_bar_url("NSE", day), india_tight_base_archive.NSE_ACTION_PAGE,
-        }
+        download.assert_awaited_once()
+        assert download.await_args.args[1] == market_archive.india_bar_url("NSE", day).replace("nsearchives.", "archives.")
         actions.assert_awaited_once()
-        assert actions.await_args.kwargs["headers"]["Referer"] == india_tight_base_archive.NSE_ACTION_PAGE
+        assert actions.await_args.args[1] == source.replace("www.nseindia.in", "www.nseindia.com")
         network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_action_archive_uses_the_official_mirror_even_if_the_viewer_fails():
+    from app.domains.scorecards import india_tight_base_archive
+
+    first, last = "2026-06-12", "2026-12-11"
+    source = market_archive.nse_action_url(date.fromisoformat(first), date.fromisoformat(last))
+    attempts = []
+
+    def respond(request):
+        attempts.append(str(request.url))
+        if str(request.url) == source:
+            assert request.headers["Referer"] == india_tight_base_archive.NSE_ACTION_PAGE
+            return httpx.Response(200, json=[{"isin": ISIN, "exDate": "12-Nov-2026", "subject": "Bonus 1:1"}])
+        return httpx.Response(503)
+
+    async with FakeRedis() as cache, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        actions, url, observed = await india_tight_base_archive.action_file(client, cache, first, last, {ISIN})
+        assert actions == {ISIN: [{"date": "2026-11-12", "kind": "Bonus 1:1", "multiplier": 2}]}
+        assert url == source
+        assert await india_tight_base_archive.action_file(client, cache, first, last, {ISIN}) == (actions, url, observed)
+        assert attempts == [source.replace("www.nseindia.in", "www.nseindia.com"),
+                            india_tight_base_archive.NSE_ACTION_PAGE, source]
+
+
+@pytest.mark.asyncio
+async def test_bar_repair_moves_past_failed_dates_within_the_request_cap(monkeypatch):
+    from app.domains.scorecards import india_tight_base_archive
+
+    days = ("2026-12-10", "2026-12-11")
+    schedules = {"NSE": {day: day + "T15:30:00+05:30" for day in days}}
+    identities = {INDIA: ISIN}
+    observed = STAMP("2026-12-12T18:00:00+05:30")
+    monkeypatch.setattr(india_tight_base_archive, "MAX_DATES_PER_CHECK", 1)
+    monkeypatch.setattr(market_archive, "read_bars", AsyncMock(return_value={}))
+    monkeypatch.setattr(market_archive, "read_action_windows", AsyncMock(return_value={INDIA: {}}))
+    monkeypatch.setattr(market_archive, "store_bars", AsyncMock())
+    fetch = AsyncMock(side_effect=[httpx.ReadTimeout("archive unavailable"), {INDIA: {"close": 100}}])
+    monkeypatch.setattr(india_tight_base_archive, "bar_file", fetch)
+
+    async with FakeRedis() as redis:
+        @asynccontextmanager
+        async def cache():
+            yield redis
+
+        monkeypatch.setattr(india_tight_base_archive, "redis_client", cache)
+        first = await india_tight_base_archive.repair_india_tight_base_archive(None, identities, schedules, {}, observed)
+        second = await india_tight_base_archive.repair_india_tight_base_archive(None, identities, schedules, {}, observed)
+
+    assert first["session_files_attempted"] == 1 and first["session_file_failures"] == {"request timed out": 1}
+    assert second["session_files_attempted"] == 1 and second["session_files_deferred"] == 1
+    assert second["session_files_used"] == 1
+    assert [call.args[3] for call in fetch.await_args_list] == list(days)
+    assert market_archive.store_bars.await_args.args[-1] == {INDIA: {days[1]: {"close": 100}}}
 
 
 @pytest.mark.asyncio
