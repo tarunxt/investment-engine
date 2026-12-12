@@ -30,9 +30,11 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
   return <StageEvidence title={recheck ? "Rechecked chart coverage" : "Chart coverage"} rows={[
     ["Screener.in candidates", stats.candidates], ["Qualified", stats.qualified],
     ["Six-month history unverified", stats.unverified], ["Source rows excluded", stats.excluded],
+    ["Listings with fewer than 127 sessions", stats.history_ineligible],
     ["Missing exchange sessions", stats.gaps?.bars], ["Missing corporate-action evidence", stats.gaps?.actions],
     ["Exchange calendar incomplete", stats.gaps?.calendar], ["Unusable price basis or volume", stats.gaps?.basis_or_volume],
     ["NSE action archive", stats.archive_check?.actions],
+    ["Corporate-action dates requested", stats.archive_check?.action_window],
     ["Session files needed at start of check", stats.archive_check?.session_files_needed],
     ["Session files checked", stats.archive_check?.session_files_attempted],
     ["Session files used in check", stats.archive_check?.session_files_used],

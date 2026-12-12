@@ -21,6 +21,7 @@ from .market_archive_models import MarketActionWindow, MarketDailyBar, MarketIns
 log = logging.getLogger(__name__)
 US_BENCHMARK = "NYSEARCA:SPY"
 INDIA_MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
+INDIA_EQUITY_SERIES = frozenset({"EQ", "BE", "BZ", "SM", "ST", "SZ"})
 OHLCV = ("open", "high", "low", "close", "volume")
 US_MIC = {"NASDAQ": "XNAS", "NYSE": "XNYS", "NYSEARCA": "ARCX", "NYSEAMERICAN": "XASE"}
 US_FEEDS = {("provider-split-adjusted", "yahoo-venue-chart"), ("nasdaq-continuous", "nasdaq-history")}
@@ -288,7 +289,7 @@ async def store_action_windows(db, identities, start_day, end_day, actions, sour
     return await _write(db, MarketActionWindow, values)
 
 
-def combine_action_receipts(receipts, start, end):
+def combine_action_receipts(receipts, start, end, *, missing=None):
     """Use the latest verified receipt for each day and require uninterrupted coverage."""
     remaining = {(start + timedelta(days=offset)).isoformat() for offset in range((end - start).days + 1)}
     actions, sources = [], {}
@@ -303,10 +304,12 @@ def combine_action_receipts(receipts, start, end):
         if not remaining:
             return {"actions": sorted(actions, key=lambda event: (event["date"], event["kind"])),
                     "url": next(iter(sources)), "observed_at": max(sources.values()), "sources": list(sources)}
+    if missing is not None:
+        missing.update(remaining)
     return None
 
 
-async def read_action_windows(db, identities, windows, known_at, *, combine=False):
+async def read_action_windows(db, identities, windows, known_at, *, combine=False, missing_days=None):
     known = timestamp(known_at)
     requested = {key: (identity, date.fromisoformat(windows[key][0]), date.fromisoformat(windows[key][1]))
                  for key, identity in identities.items()
@@ -330,8 +333,11 @@ async def read_action_windows(db, identities, windows, known_at, *, combine=Fals
     for key, (identity, start, end) in requested.items():
         receipts = [row for row in observed.get(identity, ()) if verified_action_source(row.source, row.start_day, row.end_day)]
         if combine:
-            if assembled := combine_action_receipts(receipts, start, end):
+            missing = set() if missing_days is not None else None
+            if assembled := combine_action_receipts(receipts, start, end, missing=missing):
                 result[key] = assembled
+            elif missing:
+                missing_days[key] = missing
             continue
         for row in receipts:
             if row.start_day <= start <= end <= row.end_day:

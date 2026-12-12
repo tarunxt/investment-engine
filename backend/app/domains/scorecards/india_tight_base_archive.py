@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import csv
+import io
 import json
 import logging
 from collections import Counter, defaultdict
@@ -22,6 +24,8 @@ MAX_DATES_PER_CHECK = 8
 PUBLIC_TIMEOUT = 16
 RETRY_DELAY = 300
 NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
+NSE_EQUITY_LIST = "https://archives.nseindia.com/content/equities/EQUITY_L.csv"
+NSE_LIST_CACHE = "tech3:nse-equity-list:v1"
 
 
 async def retain_closing_action_windows(db, identities, first, last, known_at):
@@ -118,7 +122,8 @@ async def bar_file(client, cache, venue, day, close, identities):
                      if venue == "NSE" else download(client, url))
         receipt = {"zip": base64.b64encode(raw).decode("ascii"),
                    "received_at": datetime.now(timezone.utc).isoformat(), "published_at": None}
-    found = await asyncio.to_thread(technical_sources.extract_archive, raw, venue, day, close, identities, url)
+    found = await asyncio.to_thread(technical_sources.extract_archive, raw, venue, day, close, identities, url,
+                                    nse_series=market_archive.INDIA_EQUITY_SERIES)
     if not saved and found:
         await cache.set("tech3:" + file_key, json.dumps(receipt), ex=86400 * 7)
     return {key: {**rows[0], "received_at": receipt["received_at"], "published_at": receipt.get("published_at")}
@@ -133,16 +138,63 @@ async def recover_bar_file(client, cache, venue, day, close, identities):
             return rows, None
         failure = "Archive check already in progress" if rows is None else "No matching bars"
     except BadZipFile:
-        rows, failure = {}, "Response was not an exchange archive"
+        failure = "Response was not an exchange archive"
     except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError) as exc:
-        rows, failure = {}, technical_sources.action_failure_reason(exc)
+        failure = technical_sources.action_failure_reason(exc)
     await cache.set(f"tech3:bar-retry:{venue}:{day}", "1", ex=RETRY_DELAY)
     return {}, failure
 
 
+def parse_nse_listing_dates(raw, identities):
+    content = raw if isinstance(raw, str) else raw.decode("utf-8-sig")
+    table = csv.DictReader(io.StringIO(content.removeprefix("\ufeff")))
+    headers = {field.strip(): field for field in table.fieldnames or ()}
+    fields = ("SYMBOL", "SERIES", "ISIN NUMBER", "DATE OF LISTING")
+    if any(field not in headers for field in fields):
+        raise ValueError("Invalid NSE equity listing file")
+    dates = defaultdict(set)
+    for row in table:
+        symbol, series, isin, listing_date = ((row.get(headers[field]) or "").strip() for field in fields)
+        key = f"NSE:{symbol}"
+        if series not in market_archive.INDIA_EQUITY_SERIES or not isin or identities.get(key) != isin:
+            continue
+        try:
+            dates[key].add(datetime.strptime(listing_date, "%d-%b-%Y").date().isoformat())
+        except ValueError:
+            continue
+    return {key: next(iter(days)) for key, days in dates.items() if len(days) == 1}
+
+
+async def nse_listing_dates(client, cache, identities):
+    if not any(key.startswith("NSE:") for key in identities):
+        return {}
+    try:
+        async with asyncio.timeout(4):
+            saved = await cache.get(NSE_LIST_CACHE)
+            raw = saved or await download(client, NSE_EQUITY_LIST, limit=1_000_000, timeout=3)
+            dates = await asyncio.to_thread(parse_nse_listing_dates, raw, identities)
+            if not saved:
+                await cache.set(NSE_LIST_CACHE, raw, ex=43200)
+            return dates
+    except (httpx.HTTPError, TimeoutError, ValueError):
+        log.info("NSE listing dates could not be verified", exc_info=True)
+        return {}
+
+
+def first_action_gap(identities, windows, missing_days):
+    days = set().union(*(missing_days.get(key, set()) for key in identities))
+    if not days:
+        return min(windows[key][0] for key in identities), max(windows[key][1] for key in identities)
+    start = date.fromisoformat(min(days))
+    end = start
+    while (end + timedelta(days=1)).isoformat() in days:
+        end += timedelta(days=1)
+    return start.isoformat(), end.isoformat()
+
+
 async def repair_india_tight_base_archive(db, identities, schedules, master, known_at):
     """Fill shared venue-date gaps and fetch at most one corporate-action window."""
-    windows, needed_bars = {}, defaultdict(dict)
+    windows, needed_bars, missing_days = {}, defaultdict(dict), {}
     for venue, schedule in schedules.items():
         exact = {key: isin for key, isin in identities.items() if key.startswith(venue + ":")}
         if not exact or not schedule:
@@ -162,22 +214,37 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
         first = min(windows[key][0] for key in missing_actions)
         last = max(windows[key][1] for key in missing_actions)
         await retain_closing_action_windows(db, missing_actions, first, last, known_at)
-        restored = await market_archive.read_action_windows(db, missing_actions, windows, known_at, combine=True)
+        restored = await market_archive.read_action_windows(db, missing_actions, windows, known_at, combine=True,
+                                                            missing_days=missing_days)
         missing_actions = {key: isin for key, isin in missing_actions.items() if key not in restored}
     if not needed_bars and not missing_actions:
         return {}
 
-    # Complete near-full listing windows first. A cooled-off date must not block other dates.
-    gaps = Counter(key for listings in needed_bars.values() for key in listings)
-    planned = sorted(needed_bars, key=lambda item: (
-        min(gaps[key] for key in needed_bars[item]), -len(needed_bars[item]), item[1], item[0],
-    ))
     tasks = {}
-    report = {"session_files_needed": len(planned)}
+    report = {}
     try:
         async with redis_client() as cache, httpx.AsyncClient(
             timeout=3.5, follow_redirects=False, headers={"User-Agent": "Cred-X market research (https://cred-x.in)"},
         ) as client:
+            bar_identities = {key: isin for exact in needed_bars.values() for key, isin in exact.items()}
+            dates = await nse_listing_dates(client, cache, bar_identities)
+            too_new = {key for key, day in dates.items() if windows[key][0] < day <= windows[key][1]}
+            if too_new:
+                report["history_ineligible"] = sorted(too_new)
+                for key in too_new:
+                    missing_actions.pop(key, None)
+                for item in list(needed_bars):
+                    for key in too_new:
+                        needed_bars[item].pop(key, None)
+                    if not needed_bars[item]:
+                        del needed_bars[item]
+
+            # Complete near-full listing windows first and skip dates waiting to retry.
+            gaps = Counter(key for listings in needed_bars.values() for key in listings)
+            planned = sorted(needed_bars, key=lambda item: (
+                min(gaps[key] for key in needed_bars[item]), -len(needed_bars[item]), item[1], item[0],
+            ))
+            report["session_files_needed"] = len(planned)
             deferred = await cache.mget([f"tech3:bar-retry:{venue}:{day}" for venue, day in planned]) if planned else []
             ready = [item for item, wait in zip(planned, deferred, strict=True) if not wait]
             report["session_files_deferred"] = len(planned) - len(ready)
@@ -186,9 +253,11 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                     recover_bar_file(client, cache, venue, day, schedules[venue][day], needed_bars[venue, day]))
             report["session_files_attempted"] = len(tasks)
             if missing_actions:
-                first = min(windows[key][0] for key in missing_actions)
-                last = max(windows[key][1] for key in missing_actions)
-                tasks["actions"] = asyncio.create_task(action_file(client, cache, first, last, set(missing_actions.values())))
+                first, last = first_action_gap(missing_actions, windows, missing_days)
+                report["action_window"] = f"{first} to {last}"
+                tasks["actions"] = asyncio.create_task(action_file(
+                    client, cache, first, last, {isin for key, isin in missing_actions.items()
+                                                  if windows[key][0] <= last and windows[key][1] >= first}))
             if tasks:
                 _, pending = await asyncio.wait(tasks.values(), timeout=PUBLIC_TIMEOUT)
                 for task in pending:

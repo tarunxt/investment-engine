@@ -161,7 +161,7 @@ def dated_bars(rows):
 archive_url = market_archive.india_bar_url
 
 
-def extract_archive(data, venue, day, close, wanted, url):
+def extract_archive(data, venue, day, close, wanted, url, *, nse_series=("EQ",)):
     found={}
     by_isin={}
     if isinstance(wanted,dict):
@@ -175,7 +175,7 @@ def extract_archive(data, venue, day, close, wanted, url):
             raise ValueError("Unexpected exchange archive")
         with archive.open(files[0]) as stream:
             for row in csv.DictReader(io.TextIOWrapper(stream,encoding="utf-8-sig")):
-                if row.get("TradDt")!=day or (venue=="NSE" and row.get("SctySrs")!="EQ"):
+                if row.get("TradDt")!=day or (venue=="NSE" and row.get("SctySrs") not in nse_series):
                     continue
                 matches={f"{venue}:{symbol}" for symbol in (row.get("TckrSymb"),row.get("FinInstrmId"))} & wanted_keys
                 aliases=by_isin.get(row.get("ISIN"),[])

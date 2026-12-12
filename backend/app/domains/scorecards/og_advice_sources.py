@@ -118,7 +118,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
             identities[listing] = isin
         else:
             excluded += 1
-    gaps, archive_check = {}, {}
+    gaps, archive_check, history_ineligible = {}, {}, set()
     if identities:
         known_at = datetime.now(timezone.utc) if recover else captured_at
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
@@ -131,6 +131,10 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
 
             master = (manifest.payload.get("instruments") or {}) if manifest else {}
             archive_check = await repair_india_tight_base_archive(db, missing, schedules, master, known_at)
+            history_ineligible = set(archive_check.pop("history_ineligible", ()))
+            for key in history_ineligible:
+                missing.pop(key, None)
+                gaps.pop(key, None)
             windows.update(await archived_windows(db, "india", missing, captured_at, datetime.now(timezone.utc),
                                                   schedules=schedules, gaps=gaps))
     else:
@@ -144,8 +148,10 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         if eligible_tight_base_channel(chart):
             eligible[listing] = {**chart, "listing": listing,
                                  **{name: value for name, value in observation.items() if name != "bars"}}
-    unverified = len(identities) - measured
+    unverified = len(identities) - measured - len(history_ineligible)
     coverage = {"candidates": len(identities) + excluded, "qualified": len(eligible), "unverified": unverified}
+    if history_ineligible:
+        coverage["history_ineligible"] = len(history_ineligible)
     if excluded:
         coverage["excluded"] = excluded
     if directory_unavailable:
