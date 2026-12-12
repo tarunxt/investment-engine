@@ -56,6 +56,11 @@ def check_due(market, at, holidays=()):
     return None
 
 
+def candidate_risk_windows(at):
+    """Cheap nomination only. The worker checks the current Indian venue calendar before collecting."""
+    return tuple(check for market in ("india", "us") if (check := check_due(market, at)) is not None)
+
+
 def held_review(listing, bars, *, identity, adjusted, cutoff):
     """Use only the validated, ordered completed closing series from the archive."""
     base = {"listing": listing, "identity": identity, "cutoff": cutoff.isoformat()}

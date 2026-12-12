@@ -98,6 +98,6 @@ def configure_recovery_queue(app):
         imports=(
             "app.domains.jobs.tasks", "app.domains.zerodha.tasks", "app.domains.scorecards.pair_task",
             "app.domains.scorecards.tasks", "app.domains.bottom_fishing.tasks", "app.domains.dashboard.tasks",
-            "app.domains.mails.tasks", "app.domains.swing_playbooks.tasks",
+            "app.domains.mails.tasks", "app.domains.swing_playbooks.tasks", "app.domains.portfolio_events.risk_tasks",
         ) + (("app.domains.recommendation_audit.tasks",) if stored_audit_recovery_enabled() else ()),
     )

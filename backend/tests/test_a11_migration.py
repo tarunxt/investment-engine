@@ -1,6 +1,7 @@
 """Bounded A11 migration qualification; execute only inside Docker CI."""
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 from alembic.config import Config
@@ -22,6 +23,7 @@ REBALANCE_EVENTS_REVISION = 'rebalance_events_001'
 REBALANCE_EVENTS_TABLE = 'auto_rebalance_workflow_events'
 PORTFOLIO_PNL_REVISION = 'dashboard_us_pnl_001'
 PORTFOLIO_BACKFILL_REVISION = 'dashboard_pnl_backfill_001'
+PORTFOLIO_RISK_REVISION = 'portfolio_risk_001'
 PORTFOLIO_SNAPSHOT_TABLES = ('zerodha_portfolio_snapshots', 'indmoney_us_portfolio_snapshots')
 SWING_PLAYBOOKS_TABLES = ('swing_playbooks_runs', 'swing_playbooks_settings')
 
@@ -44,6 +46,7 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert graph.get_revision(REBALANCE_EVENTS_REVISION).down_revision == SWING_PLAYBOOKS_REVISION
     assert graph.get_revision(PORTFOLIO_PNL_REVISION).down_revision == REBALANCE_EVENTS_REVISION
     assert graph.get_revision(PORTFOLIO_BACKFILL_REVISION).down_revision == PORTFOLIO_PNL_REVISION
+    assert graph.get_revision(PORTFOLIO_RISK_REVISION).down_revision == PORTFOLIO_BACKFILL_REVISION
     from app.domains.scorecards.recovery_schema import APPROVED_UPGRADES
     assert APPROVED_UPGRADES[BUY_HISTORY_REVISION] == (REBALANCE_EVENTS_REVISION, SWING_PLAYBOOKS_REVISION, PORTFOLIO_SESSION_REVISION)
     assert APPROVED_UPGRADES[PORTFOLIO_SESSION_REVISION] == (REBALANCE_EVENTS_REVISION, SWING_PLAYBOOKS_REVISION)
@@ -54,18 +57,47 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert {OUTCOME_REVISION, BOTTOM_FISHING_REVISION} <= {revision.revision for revision in forward}
 
 
+
+def test_contained_risk_upgrade_is_narrow_and_idempotent(monkeypatch):
+    from app.domains.scorecards import recovery_schema
+
+    head = PORTFOLIO_BACKFILL_REVISION
+    upgrades, reads = [], []
+    connection = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"),
+                                 in_transaction=lambda: True, execute=reads.append)
+    context = SimpleNamespace(get_current_heads=lambda: (head,))
+    monkeypatch.setattr(recovery_schema.MigrationContext, "configure", lambda value: context)
+
+    def upgrade(value, revision):
+        nonlocal head
+        assert value.attributes["connection"] is connection
+        upgrades.append(revision)
+        head = revision
+
+    monkeypatch.setattr(recovery_schema.command, "upgrade", upgrade)
+    value = config()
+    recovery_schema.apply(connection, value)
+    recovery_schema.apply(connection, value)
+    assert upgrades == [PORTFOLIO_RISK_REVISION]
+    assert "connection" not in value.attributes
+    selections = [str(item) for item in reads]
+    assert sum("FROM portfolio_risk_snapshots" in item for item in selections) == 2
+    assert sum("FROM outbox" in item for item in selections) == 0
+    assert sum("FROM dashboard_pnl_backfills" in item for item in selections) == 2
+    assert sum("SET LOCAL" in item for item in selections) == 2
+
 def assert_roadmap_schema(db, baseline_tables):
     from app.models import (AutoRebalanceWorkflowEvent, BottomFishingIssuerInput, BottomFishingSessionInput,
                             DashboardPnlBackfill, DashboardUsSessionEstimate,
                             MarketActionWindow, MarketDailyBar,
-                            MarketInstrumentIdentity, PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
+                            MarketInstrumentIdentity, PortfolioRiskSnapshot, PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
                             TechnicalOutcomeBatch)
 
     inspector = inspect(db)
     tables = [model.__table__ for model in (MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity,
                                             TechnicalOutcomeBatch, BottomFishingSessionInput, BottomFishingIssuerInput,
                                             PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
-                                            AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill)]
+                                            AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill, PortfolioRiskSnapshot)]
     assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables}
     for table in tables:
         assert [(col['name'], col['nullable']) for col in inspector.get_columns(table.name)] == [
@@ -81,6 +113,13 @@ def assert_roadmap_schema(db, baseline_tables):
     assert foreign_key['referred_table'] == 'auto_rebalance_workflow_stages'
     assert foreign_key['referred_columns'] == ['id']
     assert foreign_key['options'].get('ondelete') == 'CASCADE'
+    risk_table = PortfolioRiskSnapshot.__tablename__
+    risk_fk, = inspector.get_foreign_keys(risk_table)
+    assert risk_fk['constrained_columns'] == ['user_id']
+    assert risk_fk['referred_table'] == 'users'
+    assert risk_fk['options'].get('ondelete') == 'CASCADE'
+    risk_unique, = inspector.get_unique_constraints(risk_table)
+    assert risk_unique['column_names'] == ['user_id', 'market', 'session_date', 'slot']
     event_fk, = inspector.get_foreign_keys(REBALANCE_EVENTS_TABLE)
     assert event_fk['constrained_columns'] == ['workflow_id']
     assert event_fk['referred_table'] == 'auto_rebalance_workflows'
@@ -146,29 +185,38 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_BACKFILL_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_RISK_REVISION
             assert_roadmap_schema(db, baseline_tables)
-        # The previous contained production release stopped at Swing Playbooks.
+        # The previous production recovery release stopped before the risk table.
+        command.downgrade(config(), PORTFOLIO_BACKFILL_REVISION)
+        with isolated.begin() as db:
+            assert 'portfolio_risk_snapshots' not in inspect(db).get_table_names()
+            apply_recovery_schema(db, config())
+            apply_recovery_schema(db, config())
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_RISK_REVISION
+            assert_roadmap_schema(db, baseline_tables)
+            assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
+        # Other contained release checkpoints can still upgrade.
         command.downgrade(config(), SWING_PLAYBOOKS_REVISION)
         with isolated.begin() as db:
             assert REBALANCE_EVENTS_TABLE not in inspect(db).get_table_names()
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_BACKFILL_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_RISK_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), PORTFOLIO_SESSION_REVISION)
         with isolated.begin() as db:
             assert set(SWING_PLAYBOOKS_TABLES).isdisjoint(inspect(db).get_table_names())
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_BACKFILL_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_RISK_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), BUY_HISTORY_REVISION)
         with isolated.begin() as db:
             for table in PORTFOLIO_SNAPSHOT_TABLES:
                 assert 'market_session_date' not in {col['name'] for col in inspect(db).get_columns(table)}
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_BACKFILL_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_RISK_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), A11_REVISION)
         with isolated.connect() as db:
@@ -192,7 +240,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_BACKFILL_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PORTFOLIO_RISK_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:

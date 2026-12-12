@@ -1,15 +1,29 @@
 """Deliver due scorecard work to the equity worker, including after restarts."""
 import logging
 import time
+from datetime import UTC, datetime
 from threading import Event, Thread
 
 from celery import bootsteps
 from sqlalchemy import or_, select
-from app.core.recovery import PAIRWISE_TASK, TECHNICAL_OUTCOMES_TASK, THREATS_TASK
+from app.core.recovery import PAIRWISE_TASK, PORTFOLIO_RISK_TASK, TECHNICAL_OUTCOMES_TASK, THREATS_TASK, recovery_mode
 from app.domains.scorecards import pair_work, storage
 
 log = logging.getLogger(__name__)
 OUTCOME_SCAN_INTERVAL_SECONDS = 300
+
+
+def relay_portfolio_risk(app, now):
+    """Publish only the read-only risk scan while the isolated analysis consumer is active."""
+    if not recovery_mode():
+        return
+    from app.core.config import settings
+    from app.domains.portfolio_events.risk_policy import candidate_risk_windows
+
+    if any(settings.portfolio_held_risk_enabled
+           or check.kind == "preopen" and settings.portfolio_overnight_risk_enabled
+           for check in candidate_risk_windows(now)):
+        app.send_task(PORTFOLIO_RISK_TASK, expires=45, retry=False)
 
 
 class PairwiseDelivery(bootsteps.StartStopStep):
@@ -41,6 +55,10 @@ class PairwiseDelivery(bootsteps.StartStopStep):
         def relay():
             next_outcome_scan = time.monotonic()
             while not self.stopped.wait(30):
+                try:
+                    relay_portfolio_risk(consumer.app, datetime.now(UTC))
+                except Exception:
+                    log.exception("Advisory portfolio risk delivery deferred")
                 for delivery in (
                     (PAIRWISE_TASK, pair_work.due, "published_at", 120),
                     (THREATS_TASK, threats_due, "threat_published_at", 45),
