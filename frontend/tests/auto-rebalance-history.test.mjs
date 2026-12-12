@@ -61,3 +61,10 @@ test("completed job history distinguishes validation from unchecked research evi
   assert.match(history, /Output structure passed validation\./);
   assert.match(history, /evidence checks were left unchecked/);
 });
+
+test("CSV scorecard input provenance comes from the attempt's frozen parameter revision", () => {
+  const detail = readFileSync(new URL("../components/scorecards/ScorecardMethodDetail.tsx", import.meta.url), "utf8");
+  assert.match(detail, /csvInput && csvInput\.id === revisionId \? csvInput\.manifest/);
+  assert.match(detail, /runParameters\?\.csv \? <div[\s\S]*?runParameters\.csv\.filename/);
+  assert.match(detail, /Stage 3 input revision #\{revisionId\}/);
+});

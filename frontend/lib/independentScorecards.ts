@@ -91,7 +91,8 @@ export type ScorecardAttempt = {
   targets: ProviderModelTarget[];
 };
 export type CardRef = {terminal?:boolean;id:number;card:string;run_id:number|null};
-export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];us_og_rule_capture?:boolean;screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;portfolio_csv_holdings?:{snapshot_id:number;eligible:number;reference?:string;csv?:ImportedCsvRun;rows?:Record<string,ImportedCsvRow>};run_parameters?:{eligible:number;csv?:{filename:string}};sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
+type RunParameterReceipt = { filename: string; records?: number; data_as_of?: string; uploaded_at?: string };
+export type SourceDetail = {id:number;manifest:{strategy?:RebalancePolicy["strategy"];us_og_rule_capture?:boolean;screener_inputs?:Record<string,Record<string,number[]>>;screener_runs?:Record<string,{csv?:ImportedCsvRun}>;portfolio_csv_holdings?:{snapshot_id:number;eligible:number;reference?:string;csv?:ImportedCsvRun;rows?:Record<string,ImportedCsvRow>};run_parameters?:{eligible:number;csv?:RunParameterReceipt};sequence:number;as_of:string;snapshot_id:number;snapshot_at:string;swing_job_ids:number[];verified_listings?:VerifiedListing[];stocks:StockInput[];unresolved:Record<string,unknown>[]};attempts:CardRef[]; finals:{id:number}[]};
 export type CardRow = RebalanceRuleProjection & {listing:string;score:number|null;coverage:string;terms?:Record<string,number|null>;
   rubric_shadow?:RebalanceShadowRow; [field:string]:unknown};
 export type TechnicalLegacyShadow = {status:string;version:string;limit:number;compared_baskets:number;grade_comparisons?:number;coverage_only_comparisons?:number;baskets:Array<{

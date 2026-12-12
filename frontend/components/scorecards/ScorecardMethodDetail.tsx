@@ -57,6 +57,8 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
   const csv = isCsvScorecard(method.id);
   const scan = playbookScorecardScans[method.id];
   const revisionId = csv && tab === "inputs" ? run?.revision_id : null;
+  const frozenInputs = csvInput && csvInput.id === revisionId ? csvInput.manifest : undefined;
+  const runParameters = frozenInputs?.run_parameters;
   useEffect(() => {
     if (!revisionId) return;
     let active = true;
@@ -87,10 +89,18 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
       : <section id={tab} className={scorecardPanel + " space-y-4"}>
         {tab === "inputs" && <>
           <h2 className="text-lg font-semibold">Inputs</h2>
-          {definition?.sources.map(source => <p key={source} className="text-sm">{sourceLabels[source]}</p>)}
-          <p className="whitespace-pre-wrap">{method.inputs}</p>
-          {inputs}
-          {csvInput && csvInput.id === revisionId && <CsvScorecardInputs manifest={csvInput.manifest} market={market === "india" ? "india" : "us"} scan={scan}/>}
+          {runParameters?.csv ? <div className="space-y-1 text-sm text-slate-700">
+            <p className="break-all font-medium">{runParameters.csv.filename}</p>
+            <p>Stage 3 input revision #{revisionId} · {runParameters.csv.records ?? runParameters.eligible} listings in the shared run file</p>
+            {runParameters.csv.data_as_of && <p>Captured {formatScorecardTime(runParameters.csv.data_as_of)}</p>}
+            {runParameters.csv.uploaded_at && <p>Saved {formatScorecardTime(runParameters.csv.uploaded_at)}</p>}
+            <p>Open a score in Results to inspect the saved inputs for that listing.</p>
+          </div> : <>
+            {definition?.sources.map(source => <p key={source} className="text-sm">{sourceLabels[source]}</p>)}
+            <p className="whitespace-pre-wrap">{method.inputs}</p>
+            {inputs}
+            {frozenInputs && <CsvScorecardInputs manifest={frozenInputs} market={market === "india" ? "india" : "us"} scan={scan}/>}
+          </>}
         </>}
         {tab === "coverage" && (saved ? <StageEvidence title="Data Coverage" rows={[
           ["Input listings", saved.input_count], ["Listings returned", saved.rows.length],
