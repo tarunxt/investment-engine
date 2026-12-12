@@ -8,9 +8,9 @@ export type PortfolioCsvUpload = { id: number; filename: string; uploaded_at: st
   request_id?: number; query?: string; valid?: number; parameters?: number; data_as_of?: string; duration_seconds?: number };
 export type PortfolioCsvReference = Pick<PortfolioCsvUpload, "filename" | "records"> & { portfolio_upload_id?: number };
 export type TightBaseCoverage = {
-  candidates: number; qualified: number; unverified: number; excluded?: number;
+  candidates: number; qualified: number; unverified: number; excluded?: number; history_ineligible?: number;
   gaps?: { calendar?: number; bars?: number; actions?: number; basis_or_volume?: number };
-  archive_check?: { actions?: string; session_files_needed?: number; session_files_used?: number;
+  archive_check?: { actions?: string; action_window?: string; session_files_needed?: number; session_files_used?: number;
     session_files_attempted?: number; session_files_deferred?: number; session_file_failures?: Record<string, number> };
 };
 export type PortfolioCsvDataset = {

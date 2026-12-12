@@ -16,11 +16,11 @@ from app.domains.indmoney_us.alpaca_quotes import MIC, read_verified_listings
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from app.domains.zerodha.upstox_quotes import technical_instruments
 from .csv_import_format import MARKETS, MISSING, label
+from .market_archive import INDIA_EQUITY_SERIES
 from .rebalance_identity import issuer_name
 from .us_bottom_screener import REQUEST_HEADERS
 
 logger = logging.getLogger(__name__)
-INDIA_EQ = {"EQ", "BE", "BZ", "SM", "ST", "SZ"}
 VENUES = {
     "india": {"NSE": "NSE", "BSE": "BSE", "NSE EQ": "NSE", "BSE EQ": "BSE", "NATIONAL STOCK EXCHANGE": "NSE",
               "BOMBAY STOCK EXCHANGE": "BSE"},
@@ -37,7 +37,7 @@ def india_rows(master):
         isin = info.get("isin") or ""
         if exchange not in ("NSE", "BSE") or not re.fullmatch(r"IN[A-Z0-9]{10}", isin):
             continue
-        if exchange == "NSE" and info.get("series") not in INDIA_EQ:
+        if exchange == "NSE" and info.get("series") not in INDIA_EQUITY_SERIES:
             continue
         if not re.fullmatch(r"[A-Z0-9&_.-]{1,64}", symbol):
             continue

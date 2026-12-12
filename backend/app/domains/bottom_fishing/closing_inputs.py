@@ -397,7 +397,8 @@ def archive_content(quotes, bars):
 def parse_close(raw, venue, day, close, identities, url, received):
     session = day.isoformat()
     quotes = archive_quotes(raw, venue, session)
-    matched = extract_archive(raw, venue, session, close, identities, url)
+    matched = extract_archive(raw, venue, session, close, identities, url,
+                              nse_series=market_archive.INDIA_EQUITY_SERIES)
     bars = {}
     for key, values in matched.items():
         if len(values) == 1:

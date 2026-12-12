@@ -69,7 +69,8 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
     split = dates[-15]
     top = "NSE:TOP"
     missing = "NSE:MISSING"
-    identities = {INDIA: ISIN, top: "INE1NPP01018", missing: "INE1NPP01019"}
+    fresh = "NSE:FRESH"
+    identities = {INDIA: ISIN, top: "INE1NPP01018", missing: "INE1NPP01019", fresh: "INE1NPP01020"}
 
     def observations(listing, isin, decision):
         rows = {}
@@ -100,7 +101,7 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         resolutions = [({"symbol": listing.split(":")[1], "exchange": "NSE", "isin": isin}, None, None)
                        for listing, isin in identities.items()]
         charts, coverage = await india_tight_base_assessment(db, resolutions, captured)
-        assert coverage == {"qualified": 1, "candidates": 3, "unverified": 1}
+        assert coverage == {"qualified": 1, "candidates": 4, "unverified": 2}
         assert set(charts) == {INDIA}
         assert charts[INDIA]["metrics"]["channel_position_pct"] == 12.5
         assert charts[INDIA]["metrics"]["channel_high"] == 108
@@ -123,20 +124,21 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         buffer = BytesIO()
         with ZipFile(buffer, "w") as zipped:
             zipped.writestr("cash.csv", "TradDt,SctySrs,TckrSymb,ISIN,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n"
-                             f"{day},EQ,MISSING,{identities[missing]},208,216,200,208,100000\n")
+                             f"{day},BE,MISSING,{identities[missing]},208,216,200,208,100000\n")
         download = AsyncMock(return_value=buffer.getvalue())
         actions = AsyncMock(return_value=([{"isin": identities[missing],
             "exDate": date.fromisoformat(split).strftime("%d-%b-%Y"), "subject": "Face Value Split from Rs. 10 to Rs. 5"}], source))
         monkeypatch.setattr(india_tight_base_archive, "redis_client", cache)
         monkeypatch.setattr(india_tight_base_archive.closing_market, "download", download)
+        monkeypatch.setattr(india_tight_base_archive, "nse_listing_dates", AsyncMock(return_value={fresh: dates[-20]}))
         monkeypatch.setattr(technical_sources, "fetch_nse_action_window", actions)
         charts, coverage = await india_tight_base_assessment(db, resolutions, captured, recover=True)
-        assert coverage == {"qualified": 2, "candidates": 3, "unverified": 0}
+        assert coverage == {"qualified": 2, "candidates": 4, "unverified": 0, "history_ineligible": 1}
         assert charts[missing]["metrics"]["channel_position_pct"] == 12.5
         assert STAMP(charts[missing]["known_at"]) > captured
         warm_charts, warm_coverage = await india_tight_base_assessment(db, resolutions, captured, recover=True)
         assert warm_coverage == coverage and set(warm_charts) == set(charts)
-        assert (await india_tight_base_assessment(db, resolutions, captured))[1]["unverified"] == 1
+        assert (await india_tight_base_assessment(db, resolutions, captured))[1]["unverified"] == 2
         download.assert_awaited_once()
         assert download.await_args.args[1] == market_archive.india_bar_url("NSE", day).replace("nsearchives.", "archives.")
         actions.assert_awaited_once()
@@ -177,6 +179,7 @@ async def test_bar_repair_moves_past_failed_dates_within_the_request_cap(monkeyp
     identities = {INDIA: ISIN}
     observed = STAMP("2026-12-12T18:00:00+05:30")
     monkeypatch.setattr(india_tight_base_archive, "MAX_DATES_PER_CHECK", 1)
+    monkeypatch.setattr(india_tight_base_archive, "nse_listing_dates", AsyncMock(return_value={}))
     monkeypatch.setattr(market_archive, "read_bars", AsyncMock(return_value={}))
     monkeypatch.setattr(market_archive, "read_action_windows", AsyncMock(return_value={INDIA: {}}))
     monkeypatch.setattr(market_archive, "store_bars", AsyncMock())
@@ -200,10 +203,27 @@ async def test_bar_repair_moves_past_failed_dates_within_the_request_cap(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_listing_age_reads_and_reuses_the_exact_official_nse_identity(monkeypatch):
+    from app.domains.scorecards import india_tight_base_archive
+
+    raw = (f"SYMBOL, SERIES, ISIN NUMBER, DATE OF LISTING\n"
+           f"ENRIN,BE,{ISIN},15-JUL-2026\n"
+           "OTHER,EQ,INE1NPP01018,15-JUL-2026\n"
+           "INVIT,IV,INE1NPP01019,15-JUL-2026\n").encode()
+    download = AsyncMock(return_value=raw)
+    monkeypatch.setattr(india_tight_base_archive, "download", download)
+    identities = {INDIA: ISIN, "NSE:OTHER": "INE1NPP01017", "NSE:INVIT": "INE1NPP01019"}
+    async with FakeRedis(decode_responses=True) as cache:
+        for _ in range(2):
+            assert await india_tight_base_archive.nse_listing_dates(None, cache, identities) == {INDIA: "2026-07-15"}
+    download.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_tight_base_reuses_overlapping_saved_exchange_action_receipts(db_factory):
     from app.domains.bottom_fishing.closing_inputs import save_session
     from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
-    from app.domains.scorecards.india_tight_base_archive import retain_closing_action_windows
+    from app.domains.scorecards.india_tight_base_archive import first_action_gap, retain_closing_action_windows
 
     first, last = "2026-06-11", "2026-12-11"
     observed = STAMP("2026-12-12T18:06:00+05:30")
@@ -218,7 +238,10 @@ async def test_tight_base_reuses_overlapping_saved_exchange_action_receipts(db_f
 
         early = STAMP("2026-12-11T17:00:00+05:30")
         await retain_closing_action_windows(db, keys, first, last, early)
-        assert await market_archive.read_action_windows(db, keys, windows, early, combine=True) == {}
+        missing_days = {}
+        assert await market_archive.read_action_windows(db, keys, windows, early, combine=True,
+                                                        missing_days=missing_days) == {}
+        assert first_action_gap(keys, windows, missing_days) == ("2026-09-02", last)
         await retain_closing_action_windows(db, keys, first, last, observed)
         assert await market_archive.read_action_windows(db, keys, windows, observed) == {}
         reused = (await market_archive.read_action_windows(db, keys, windows, observed, combine=True))[INDIA]
