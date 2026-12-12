@@ -10,6 +10,7 @@ export type CapturedResults = {query:string; latest:boolean; total:number; rows:
 export function useBottomFishing(owner:WorkflowOwner) {
   const client = useMemo(() => workflowOwnedApi(apiService,owner),[owner]);
   const [data,setData] = useState<Snapshot|null>(null);
+  const [readError,setReadError] = useState<"rate-limited" | "unavailable" | null>(null);
   const [error,setError] = useState("");
   const [sending,setSending] = useState(false);
   const sequence = useRef(0);
@@ -17,8 +18,13 @@ export function useBottomFishing(owner:WorkflowOwner) {
     const ticket = ++sequence.current;
     try {
       const result = await client.get<Snapshot>(apiPath());
-      if (ticket === sequence.current) { setData(result); setError(""); }
-    } catch (e) { if (ticket === sequence.current) setError(String(e)); }
+      if (ticket === sequence.current) { setData(result); setReadError(null); setError(""); }
+    } catch (e) {
+      if (ticket === sequence.current) {
+        const rateLimited = typeof e === "object" && e !== null && "status" in e && e.status === 429;
+        setReadError(rateLimited ? "rate-limited" : "unavailable");
+      }
+    }
   },[client]);
   useEffect(() => { void refresh(); return () => { sequence.current++; }; },[refresh]);
   const active = pending(data?.manual?.status);
@@ -46,9 +52,9 @@ export function useBottomFishing(owner:WorkflowOwner) {
       throw e;
     });
     sequence.current++;
-    setData(result); setError("");
+    setData(result); setReadError(null); setError("");
     return result.version;
   }
-  return {client, data, error, refresh, active, sending, run, save};
+  return {client, data, error, readError, refresh, active, sending, run, save};
 }
 export type Model = ReturnType<typeof useBottomFishing>;
