@@ -19,6 +19,7 @@ from app.infrastructure.database.session import get_async_db
 from .screener_library import BULK_SCREENER, CSV_SCREENER, UPSTOX_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import BULK_PENDING, PENDING, WORKFLOW_ACTIONS, bulk_candidates_ready, screen_diagnostic
 from . import fresh_scan, screener_queries, us_rule_screeners
+from .og_advice_sources import india_tight_base_error
 
 BATCH = "screeners.workflow.v1"
 
@@ -53,10 +54,12 @@ async def outputs(db, owner, key):
             if csv := data.get("csv_import"):
                 scans[CSV_SCREENER] = csv
             for scan, csv in scans.items():
-                unverified = csv.get("tight_base_coverage", {}).get("unverified", 0)
-                result[scan] = dict(id=csv["id"], status="partial" if csv["unmatched"] or unverified else "completed",
+                coverage = csv.get("tight_base_coverage")
+                error = india_tight_base_error(coverage) if coverage else None
+                partial = error or (coverage is None and csv["unmatched"])
+                result[scan] = dict(id=csv["id"], status="partial" if partial else "completed",
                                     count=csv["valid"], unmatched=csv["unmatched"],
-                                    error=f"{unverified} candidates lacked verified six-month chart data." if unverified else None,
+                                    error=error,
                                     market_as_of=csv["data_as_of"],
                                     last_run_at=utc(record.created_at).isoformat())
                 result[scan].update({field: csv[field] for field in

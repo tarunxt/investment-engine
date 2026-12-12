@@ -88,6 +88,11 @@ async def load_upload(db, owner, market, upload_id, *, scope=SCOPE):
     return data, headers, rows, warnings
 
 
+def same_upload(latest, digest, request_id, as_of):
+    return (latest and latest.get("content_sha256") == digest and latest.get("request_id") == request_id
+            and latest.get("data_as_of") == as_of.isoformat())
+
+
 @router.get("/holdings")
 async def current_portfolio(portfolio: Portfolio, response: Response,
                             db=Depends(get_async_db), user=Depends(get_current_user)):
@@ -167,6 +172,30 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
             "rows": selected}
 
 
+@router.post("/{upload_id}/recheck-tight-base")
+async def recheck_tight_base(portfolio: Portfolio, upload_id: int, response: Response,
+                             db=Depends(get_async_db), user=Depends(get_current_user)):
+    from .og_advice_sources import india_tight_base_assessment, india_tight_base_error
+
+    response.headers["Cache-Control"] = "private, no-store"
+    market, owner = market_for(portfolio), user.id
+    scope = feed_scope(market, "fresh", TIGHT_BASE)
+    summary = await db.scalar(records(owner, market, scope, "upload").where(ActivityLog.id == upload_id)
+                              .with_only_columns(ActivityLog.details))
+    if not summary:
+        raise HTTPException(404, "This Tight Base capture is unavailable in this portfolio.")
+    saved = json.loads(summary)
+    if saved.get("tight_base_policy") != TIGHT_BASE_CHANNEL_POLICY:
+        raise HTTPException(409, "This capture predates the six-month chart filter.")
+    data = await archived_file(db, owner, market, upload_id, scope=scope)
+    cutoff = datetime.fromisoformat(saved["data_as_of"])
+    _, coverage = await india_tight_base_assessment(db, data["resolutions"], cutoff, recover=True,
+                                                    directory_unavailable=bool(data.get("directory_warnings")))
+    await db.commit()
+    return {"coverage": coverage, "error": india_tight_base_error(coverage),
+            "checked_at": datetime.now(timezone.utc).isoformat()}
+
+
 @router.post("", status_code=201)
 async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
                   db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh",
@@ -227,7 +256,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     if as_of is not None:
         await store.lock(db, owner)
         latest = await latest_upload(db, owner, market, scope=scope, request_id=request_id)
-        if latest and latest.get("content_sha256") == digest and latest.get("request_id") == request_id and latest.get("data_as_of") == as_of.isoformat():
+        if same_upload(latest, digest, request_id, as_of):
             await db.commit()
             return latest
         if request_id:
@@ -239,9 +268,20 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
                 from .og_advice_sources import india_tight_base_assessment
                 from .screener_queries import TIGHT_BASE_GATE
 
-                tight_base_charts, coverage = await india_tight_base_assessment(db, resolutions, as_of)
+                # Keep the per-owner lock off the public downloads. Recheck the frozen request before publishing.
+                await db.commit()
+                tight_base_charts, coverage = await india_tight_base_assessment(
+                    db, resolutions, as_of, recover=True, directory_unavailable=bool(directory_warnings))
+                await db.commit()
+                await store.lock(db, owner)
+                latest = await latest_upload(db, owner, market, scope=scope, request_id=request_id)
+                if same_upload(latest, digest, request_id, as_of):
+                    await db.commit()
+                    return latest
+                await validate_publication(db, owner, scan, request_id, as_of)
                 summary.update(valid=coverage["qualified"], tight_base_policy=TIGHT_BASE_CHANNEL_POLICY,
-                               tight_base_coverage=coverage, required_query=TIGHT_BASE_GATE)
+                               tight_base_coverage=coverage, required_query=TIGHT_BASE_GATE,
+                               chart_checked_at=datetime.now(timezone.utc).isoformat())
         if scope == HOLDINGS_SCOPE:
             active = holdings.broker_holdings(await holdings.latest_snapshot(db, owner, market), market)
             keys = [holdings.matched_key(security, active, market, reported) for security, reported, _ in resolutions]

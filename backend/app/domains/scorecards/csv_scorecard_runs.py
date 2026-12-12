@@ -13,6 +13,7 @@ from app.domains.bottom_fishing import store
 from app.domains.runs.workflow_events import record
 from . import board, csv_scorecard, storage
 from .csv_scorecard_themes import THEMES
+from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 
 PREFERENCE = "scorecards.csv_scorecard_weights.v1"
 
@@ -72,6 +73,13 @@ async def saved_output_id(db, workflow_id, revision_id):
     ).order_by(stage.id.desc()).limit(1))
 
 
+def verified_zero_matches(manifest):
+    tight_base = [receipt for key, receipt in manifest.get("screener_runs", {}).items()
+                  if key.startswith(f"{TIGHT_BASE}:")]
+    return bool(tight_base) and all(receipt.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
+                                    and receipt.get("verified_empty") is True for receipt in tight_base)
+
+
 async def start(db, user, revision_id, body, portfolio="india", card=csv_scorecard.CARD):
     from .router import workflow
 
@@ -103,7 +111,10 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
         raise HTTPException(422, str(exc)) from exc
     finished = datetime.now(timezone.utc)
     scored = sum(row["score"] is not None for row in rows)
-    status = "unassessed" if not scored else "completed" if all(row["coverage"] == "Complete" for row in rows) else "partial"
+    no_matches = version == csv_scorecard.CHANNEL_SCORE_VERSION and not rows and verified_zero_matches(revision.manifest)
+    status = "completed" if no_matches else "unassessed"
+    if scored:
+        status = "completed" if all(row["coverage"] == "Complete" for row in rows) else "partial"
     attempt = await storage.append(db, parent.id, "attempt", identity, {"card": card, "settings": {
         "weights": preferences["weights"], "version": preferences["version"], "method": version,
     }}, revision_id=revision_id)
@@ -112,9 +123,11 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
               "input_count": len(rows), "as_of": revision.manifest.get("as_of"),
               "weights": preferences["weights"], "method": version,
               "attempt_elapsed_seconds": (finished - started).total_seconds()}
-    if not scored:
+    if no_matches:
+        result["no_matches"] = True
+    elif not scored:
         result["error"] = (
-            "No verified Tight Base matches in the bottom quarter of the six-month range."
+            "Tight Base had no verified matches and chart coverage was incomplete."
             if version == csv_scorecard.CHANNEL_SCORE_VERSION and not rows
             else "The selected inputs contain no verified, scorable listings."
         )

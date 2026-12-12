@@ -15,6 +15,40 @@ DEFINITION = dict(id=KEY, name="Liquidity", summary="Liquidity score", sources=[
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ("india", "indmoney_us"))
+@pytest.mark.parametrize("verified", (True, False))
+async def test_tight_base_empty_scorecard_completion_requires_verified_chart_coverage(audit_db, portfolio, verified):
+    from app.domains.scorecards import csv_scorecard, csv_scorecard_runs
+    from app.domains.scorecards.og_chart_advice import TIGHT_BASE_CHANNEL_POLICY
+    from app.domains.runs.models import AutoRebalanceWorkflow
+
+    card = csv_scorecard.CHANNEL_CARD
+    owner = SimpleNamespace(id=7)
+    async with audit_db.sessions() as db:
+        workflow = await db.get(AutoRebalanceWorkflow, 7001)
+        workflow.portfolio = portfolio
+        settings = await board.read_board(db, owner.id, portfolio)
+        if card not in settings["enabled"]:
+            settings = await board.save_board(db, owner.id, board.BoardChange(
+                version=settings["version"], add=card, weights={**settings["weights"], card: 0}), portfolio=portfolio)
+        revision = await storage.append(db, workflow.id, "revision", "tight-base", {"manifest": {
+            "market": "india" if portfolio == "india" else "us", "stocks": [],
+            "screener_runs": {"tight-base:5": {"tight_base_policy": TIGHT_BASE_CHANNEL_POLICY,
+                                                 "verified_empty": verified}},
+        }})
+        launched = await csv_scorecard_runs.start(db, owner, revision.id,
+            SimpleNamespace(sequence=42, board_version=settings["version"]), portfolio=portfolio, card=card)
+        saved = await storage.lookup(db, owner.id, portfolio, "attempt", launched["id"])
+        assert saved.result_json["scored"] == 0
+        assert saved.result_json.get("no_matches", False) is verified
+        assert ("error" not in saved.result_json) is verified
+        shown = (await board.present(db, owner.id, settings, portfolio=portfolio))["latest"][card]
+        assert shown["status"] == ("completed" if verified else "unassessed")
+        if verified:
+            assert shown["quality"] == "Complete · zero qualifying listings"
+
+
+@pytest.mark.anyio
 async def test_legacy_bottom_no_setup_is_presented_as_assessed_without_rewriting(audit_db):
     async with audit_db.sessions() as db:
         saved_rows = [{"listing":"NSE:A", "score":None, "coverage":"Unassessed",
