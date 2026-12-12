@@ -136,7 +136,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         else:
             excluded += 1
     gaps, archive_check, history_ineligible = {}, {}, set()
-    private_report = {}
+    private_report, private_failures = {}, {}
     if identities:
         known_at = datetime.now(timezone.utc) if recover else captured_at
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
@@ -163,6 +163,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                                                               gaps=gaps, private=private))
                         if private:
                             private_report.update(private.stats, private_requests=private.calls)
+                            private_failures.update(private.failures)
                             if private.stop:
                                 private_report["private_stop"] = private.stop
                         elif owner is not None and any(key in gaps for key in missing):
@@ -173,21 +174,22 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                                                           datetime.now(timezone.utc), schedules=schedules, gaps=gaps))
     else:
         windows = {}
-    measured, early_rejected, eligible = 0, 0, {}
+    measured, early_rejected, eligible = set(), 0, {}
     for listing, observation in windows.items():
         chart = tight_base_channel(observation["bars"])
         if chart is None:
             if (len(observation["bars"]) < CHANNEL_HISTORY_SESSIONS
                     and tight_base(observation["bars"])["status"] in {"Partial", "Does not fit"}):
-                measured += 1
+                measured.add(listing)
                 early_rejected += 1
                 gaps.pop(listing, None)
             continue
-        measured += 1
+        measured.add(listing)
         if eligible_tight_base_channel(chart):
             eligible[listing] = {**chart, "listing": listing,
                                  **{name: value for name, value in observation.items() if name != "bars"}}
-    unverified = len(identities) - measured - len(history_ineligible)
+    unresolved = identities.keys() - measured - history_ineligible
+    unverified = len(unresolved)
     coverage = {"candidates": len(identities) + excluded, "qualified": len(eligible), "unverified": unverified}
     if early_rejected:
         coverage["verified_short_window_rejections"] = early_rejected
@@ -198,10 +200,13 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
     if directory_unavailable:
         coverage["directory_unavailable"] = True
     if recover and unverified:
-        reasons = Counter(gaps.values())
-        if unresolved := unverified - sum(reasons.values()):
-            reasons["basis_or_volume"] = unresolved
-        coverage["gaps"] = dict(reasons)
+        reasons = {listing: gaps.get(listing, "basis_or_volume") for listing in unresolved}
+        coverage["gaps"] = dict(Counter(reasons.values()))
+        coverage["unverified_listings"] = [
+            {"listing": listing, "reason": reasons[listing],
+             **({"provider_issue": private_failures[listing]} if listing in private_failures else {})}
+            for listing in sorted(unresolved)[:100]
+        ]
     if private_report or (unverified and archive_check):
         coverage["archive_check"] = {**archive_check, **private_report}
     return eligible, coverage

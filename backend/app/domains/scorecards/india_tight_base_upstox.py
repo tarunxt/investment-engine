@@ -7,46 +7,78 @@ from datetime import date, datetime
 import json
 import logging
 import math
+from uuid import uuid4
 
 import httpx
 
 from app.domains.bottom_fishing import upstox_data
-from app.domains.zerodha.upstox_quote_guard import QuoteGuard, redis_client
-from . import market_archive, technical_sources
+from app.domains.zerodha.upstox_quote_guard import QuoteGuard, RELEASE, redis_client
+from . import technical_sources
 from .research import INDIA
 
 log = logging.getLogger(__name__)
-MAX_REQUESTS = 24
+MAX_REQUESTS = 96
 FETCH_CONCURRENCY = 4
-TIMEOUT = 8
+REQUEST_SPACING = 0.075  # Leave room under the shared 20-read/second limit for other account traffic.
+TIMEOUT = 11
 CACHE_TTL = 12 * 3600
 RETRY_TTL = 240
 OHLCV = ("open", "high", "low", "close", "volume")
+NO_PRICE_ACTIONS = frozenset({"agm", "egm", "board meeting", "buyback", "annual general meeting",
+                              "extraordinary general meeting", "annual general meeting (agm)",
+                              "extraordinary general meeting (egm)"})
+FETCH_ERRORS = upstox_data.STOP_CODES | {"unavailable", "invalid_response"}
+
+
+def effective_date(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        try:
+            return datetime.strptime(value, "%d %b %Y").date()
+        except ValueError:
+            return None
+
+
+def event_date(event):
+    primary = effective_date(event.get("expiry_date"))
+    details = event.get("event_details") or []
+    dates = {effective_date(field.get("value")) for field in details if isinstance(field, dict)
+             and str(field.get("name", "")).strip().casefold() in {"ex date", "ex-date", "effective date",
+                                                                   "ex dividend date"}}
+    dates.discard(None)
+    if primary:
+        dates.add(primary)
+    return next(iter(dates)) if len(dates) == 1 else None
 
 
 def ledger(events, first, last):
     """Keep non-trading events out of adjustment math, and keep cash ex-dates for candle checks."""
     relevant, ex_dates = [], set()
+    missing_cash_date = False
     for event in events:
         if not isinstance(event, dict) or not isinstance(event.get("name"), str):
             raise ValueError("Invalid corporate-action entry")
         name = event["name"].strip().lower()
         if not name:
             raise ValueError("Missing corporate-action name")
-        if name in {"agm", "egm", "board meeting", "buyback", "annual general meeting", "extraordinary general meeting"}:
+        if name in NO_PRICE_ACTIONS:
             continue
-        day = event.get("expiry_date")
-        if not isinstance(day, str):
-            raise ValueError("Missing corporate-action ex-date")
-        try:
-            effective = date.fromisoformat(day)
-        except ValueError:
-            effective = datetime.strptime(day, "%d %b %Y").date()
-        if effective.isoformat() > first:
-            ex_dates.add(effective.isoformat())
-        relevant.append(event)
+        effective = event_date(event)
+        if effective is None:
+            if "dividend" in name or "interest" in name:
+                missing_cash_date = True
+                continue
+            raise ValueError("Missing or conflicting corporate-action ex-date")
+        day = effective.isoformat()
+        if day > first:
+            ex_dates.add(day)
+        relevant.append({**event, "expiry_date": day})
     return {"actions": technical_sources.action_ledger(relevant, first, last),
-            "ex_dates": sorted(ex_dates)}
+            "ex_dates": sorted(ex_dates), "missing_cash_date": missing_cash_date}
 
 
 def compatible_daily_bars(official, replacement, schedule, ex_dates):
@@ -65,7 +97,7 @@ def compatible_daily_bars(official, replacement, schedule, ex_dates):
                 return {}
         if left.get("volume") is not None:
             anchors.add(bisect_right(ex_dates, day))
-    if ex_dates and any(bisect_right(ex_dates, day) not in anchors for day in gaps):
+    if any(bisect_right(ex_dates, day) not in anchors for day in gaps):
         return {}
     return {day: replacement[day] for day in gaps}
 
@@ -76,10 +108,13 @@ class PrivateRecovery:
         self.guard = QuoteGuard(cache, owner, "tight-base-private-recovery", ())
         self.namespace = f"tight-base:private:v1:{owner}"
         self.limit = asyncio.Semaphore(FETCH_CONCURRENCY)
+        self.pace = asyncio.Lock()
+        self.next_request_at = 0.0
         self.deadline = asyncio.get_running_loop().time() + TIMEOUT
         self.calls = 0
         self.stop = None
         self.stats = Counter()
+        self.failures = {}
 
     async def load(self, key, fetch):
         key = f"{self.namespace}:{key}"
@@ -87,25 +122,37 @@ class PrivateRecovery:
         if saved is not None:
             result = json.loads(saved)
             self.stats["private_cache_hits"] += 1
-            return result
+            return result, None
+        claim = key + ":request"
+        token = uuid4().hex
         async with self.limit:
-            if self.stop or self.calls >= MAX_REQUESTS:
-                return None
-            if not await self.cache.set(key + ":request", "1", nx=True, ex=RETRY_TTL):
-                return None
-            self.calls += 1
+            async with self.pace:
+                if self.stop or self.calls >= MAX_REQUESTS:
+                    return None, self.stop or "budget"
+                if not await self.cache.set(claim, token, nx=True, ex=RETRY_TTL):
+                    last_failure = await self.cache.get(claim)
+                    return None, last_failure if last_failure in FETCH_ERRORS else "retry"
+                loop = asyncio.get_running_loop()
+                await asyncio.sleep(max(0.0, self.next_request_at - loop.time()))
+                self.next_request_at = loop.time() + REQUEST_SPACING
+                self.calls += 1
             try:
                 result = await fetch()
+                packed = json.dumps(result, allow_nan=False)
             except upstox_data.UpstoxUnavailable as exc:
                 if exc.code in upstox_data.STOP_CODES:
                     self.stop = exc.code
-                self.stats["private_requests_failed"] += 1
-                return None
+                if exc.code == "budget":
+                    # The read guard denied admission before dispatch, so a later pass may retry it immediately.
+                    await self.cache.eval(RELEASE, 1, claim, token)
+                else:
+                    await self.cache.set(claim, exc.code, xx=True, keepttl=True)
+                return None, exc.code
             except (ValueError, KeyError, TypeError, OverflowError):
-                self.stats["private_requests_failed"] += 1
-                return None
-            await self.cache.set(key, json.dumps(result, allow_nan=False), ex=CACHE_TTL)
-            return result
+                await self.cache.set(claim, "invalid_response", xx=True, keepttl=True)
+                return None, "invalid_response"
+            await self.cache.set(key, packed, ex=CACHE_TTL)
+            return result, None
 
     async def fill(self, identities, schedule, archive, action_windows):
         first, last = next(iter(schedule)), next(reversed(schedule))
@@ -120,14 +167,18 @@ class PrivateRecovery:
                 events = await upstox_data.corporate_actions(self.client, self.guard, self.token, isin)
                 return ledger(events, first, last)
 
-            provider = await self.load(f"actions:{isin}:{first}:{last}", read_actions)
+            provider, failure = await self.load(f"actions:{isin}:{first}:{last}", read_actions)
             if provider is None:
+                self.failures[listing] = f"actions_{failure}"
                 return
             if listing not in action_windows:
                 action_windows[listing] = {"actions": provider["actions"],
                                             "sources": [f"{upstox_data.FUNDAMENTALS_URL}/{isin}/corporate-actions"]}
                 self.stats["private_action_windows"] += 1
             if not need_bars:
+                return
+            if provider.get("missing_cash_date"):
+                self.failures[listing] = "candle_basis"
                 return
 
             async def read_prices():
@@ -138,18 +189,22 @@ class PrivateRecovery:
                 return {day: {**dict(zip(OHLCV, values[1:6], strict=True)), "received_at": observed, "url": url}
                         for day, values in candles.items() if day in schedule and values[5] is not None}
 
-            candles = await self.load(f"candles:{listing}:{isin}:{first}:{last}", read_prices)
+            candles, failure = await self.load(f"candles:{listing}:{isin}:{first}:{last}", read_prices)
             if not candles:
+                self.failures[listing] = f"candles_{failure or 'missing_sessions'}"
                 return
             ex_dates = sorted(set(provider["ex_dates"]) | {event["date"] for event in action_windows[listing]["actions"]})
             recovered = compatible_daily_bars(rows, candles, schedule, ex_dates)
-            if recovered:
-                archive.setdefault(listing, {}).update({
-                    day: {**row, "kind": "daily_bar", "as_of": schedule[day], "basis": "venue-raw",
-                          "provider_verified": True}
-                    for day, row in recovered.items()
-                })
-                self.stats["private_candle_windows"] += 1
+            if not recovered:
+                self.failures[listing] = ("candle_basis" if schedule.keys() - rows.keys() <= candles.keys()
+                                          else "candles_missing_sessions")
+                return
+            archive.setdefault(listing, {}).update({
+                day: {**row, "kind": "daily_bar", "as_of": schedule[day], "basis": "venue-raw",
+                      "provider_verified": True}
+                for day, row in recovered.items()
+            })
+            self.stats["private_candle_windows"] += 1
 
         try:
             async with asyncio.timeout_at(self.deadline):
