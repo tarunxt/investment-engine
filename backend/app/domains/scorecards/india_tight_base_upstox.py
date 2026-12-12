@@ -154,7 +154,7 @@ class PrivateRecovery:
             await self.cache.set(key, packed, ex=CACHE_TTL)
             return result, None
 
-    async def fill(self, identities, schedule, archive, action_windows):
+    async def fill(self, identities, schedule, archive, action_windows, *, splits=None):
         first, last = next(iter(schedule)), next(reversed(schedule))
 
         async def recover(listing, isin):
@@ -193,8 +193,10 @@ class PrivateRecovery:
             if not candles:
                 self.failures[listing] = f"candles_{failure or 'missing_sessions'}"
                 return
-            ex_dates = sorted(set(provider["ex_dates"]) | {event["date"] for event in action_windows[listing]["actions"]})
-            recovered = compatible_daily_bars(rows, candles, schedule, ex_dates)
+            ex_dates = set(provider["ex_dates"]) | {event["date"] for event in action_windows[listing]["actions"]}
+            if splits and listing in splits:
+                ex_dates.add(splits[listing].effective)
+            recovered = compatible_daily_bars(rows, candles, schedule, sorted(ex_dates))
             if not recovered:
                 self.failures[listing] = ("candle_basis" if schedule.keys() - rows.keys() <= candles.keys()
                                           else "candles_missing_sessions")

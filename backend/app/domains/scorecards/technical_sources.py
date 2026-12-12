@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import zipfile
+from contextlib import ExitStack
 from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from statistics import mean
@@ -169,26 +170,31 @@ def extract_archive(data, venue, day, close, wanted, url, *, nse_series=("EQ",))
             if isin:
                 by_isin.setdefault(isin,[]).append(listing)
     wanted_keys=set(wanted)
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        files=[f for f in archive.infolist() if f.filename.lower().endswith(".csv") and f.file_size<=16_000_000]
-        if len(files)!=1:
-            raise ValueError("Unexpected exchange archive")
-        with archive.open(files[0]) as stream:
-            for row in csv.DictReader(io.TextIOWrapper(stream,encoding="utf-8-sig")):
-                if row.get("TradDt")!=day or (venue=="NSE" and row.get("SctySrs") not in nse_series):
+    with ExitStack() as stack:
+        if venue == "BSE" and url == market_archive.bse_bar_csv_url(day):
+            stream = io.BytesIO(data)
+        else:
+            archive = stack.enter_context(zipfile.ZipFile(io.BytesIO(data)))
+            files = [f for f in archive.infolist() if f.filename.lower().endswith(".csv") and f.file_size <= 16_000_000]
+            if len(files) != 1:
+                raise ValueError("Unexpected exchange archive")
+            stream = stack.enter_context(archive.open(files[0]))
+        text = stack.enter_context(io.TextIOWrapper(stream, encoding="utf-8-sig"))
+        for row in csv.DictReader(text):
+            if row.get("TradDt") != day or (venue == "NSE" and row.get("SctySrs") not in nse_series):
+                continue
+            matches={f"{venue}:{symbol}" for symbol in (row.get("TckrSymb"),row.get("FinInstrmId"))} & wanted_keys
+            aliases=by_isin.get(row.get("ISIN"),[])
+            if len(aliases)==1:
+                matches.add(aliases[0])
+            for key in matches:
+                if isinstance(wanted, dict) and wanted.get(key) and wanted[key] != row.get("ISIN"):
                     continue
-                matches={f"{venue}:{symbol}" for symbol in (row.get("TckrSymb"),row.get("FinInstrmId"))} & wanted_keys
-                aliases=by_isin.get(row.get("ISIN"),[])
-                if len(aliases)==1:
-                    matches.add(aliases[0])
-                for key in matches:
-                    if isinstance(wanted, dict) and wanted.get(key) and wanted[key] != row.get("ISIN"):
-                        continue
-                    values=[row.get(k) for k in ("OpnPric","HghPric","LwPric","ClsPric","TtlTradgVol")]
-                    item=bar(date.fromisoformat(day),INDIA,values,url,datetime.max.replace(tzinfo=timezone.utc),optional_volume=True)
-                    if item:
-                        item.update(as_of=close,isin=row.get("ISIN"),basis="venue-raw")
-                        found.setdefault(key,[]).append(item)
+                values=[row.get(k) for k in ("OpnPric","HghPric","LwPric","ClsPric","TtlTradgVol")]
+                item=bar(date.fromisoformat(day),INDIA,values,url,datetime.max.replace(tzinfo=timezone.utc),optional_volume=True)
+                if item:
+                    item.update(as_of=close,isin=row.get("ISIN"),basis="venue-raw")
+                    found.setdefault(key,[]).append(item)
     return found
 
 

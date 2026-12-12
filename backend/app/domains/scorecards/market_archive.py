@@ -71,6 +71,15 @@ def india_bar_url(venue, day):
     return f"https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{stamp}_F_0000.CSV.ZIP"
 
 
+def bse_bar_csv_url(day):
+    return india_bar_url("BSE", day).removesuffix(".ZIP")
+
+
+def india_bar_sources(venue, day):
+    archive = india_bar_url(venue, day)
+    return (archive, bse_bar_csv_url(day)) if venue == "BSE" else (archive,)
+
+
 def us_source(listing, source, basis, feed):
     if not all(isinstance(value, str) for value in (source, basis, feed)) or len(source) > 2048 or (basis, feed) not in US_FEEDS:
         return False
@@ -102,7 +111,7 @@ def normalized_bar(market, listing, identity, day, row):
     venue = listing.partition(":")[0]
     source, basis = row.get("url"), row.get("basis")
     if market == "india":
-        if basis != "venue-raw" or row.get("isin") != identity or source != india_bar_url(venue, day):
+        if basis != "venue-raw" or row.get("isin") != identity or source not in india_bar_sources(venue, day):
             return None
         feed = f"{venue.lower()}-bhavcopy"
     else:
