@@ -288,7 +288,10 @@ def methodology(card, portfolio="india"):
         method = (f"{theme.summary} The score is the weighted sum of 13 factors on a 0–100 scale. "
                   "Missing components receive 50 points. An entirely empty row is unassessed.")
         if theme.screener == "tight-base":
-            method += " Absolute returns measure net price movement. Daily high–low ranges are unavailable in this CSV."
+            inputs = "Verified Tight Base matches with frozen chart measurements and 33-input equity parameters."
+            method += (" Current captures qualify only in the bottom quarter of the prior 126 completed sessions. "
+                       "Price compression uses the seven-session range and its contraction. Base support scores higher "
+                       "closer to the six-month floor. Earlier CSV-only attempts use absolute returns for price compression.")
         return {"id": card, "name": theme.name, "summary": theme.summary, "inputs": inputs, "prompt": method,
                 "columns": [*csv_scorecard.COLUMNS[:-len(factors)], *(label for _, label, _ in factors)],
                 "calculated_columns": {"Score /100": "total", **{label: key for key, label, _ in factors}}}

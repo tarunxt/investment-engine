@@ -55,7 +55,7 @@ THEMES = {
     ),
     "tight-base-scorecard": Theme(
         "tight-base", "Tight Base Scorecard",
-        "Prioritises small recent price moves, contracting volume and support near the 50 DMA.",
+        "Ranks verified price and volume compression near six-month channel support.",
         ("Price compression", "Base drift", "RSI in base", "Momentum stability", "Volume contraction", "Base support"),
         (24, 9, 7, 7, 17, 14, 5, 4, 4, 4, 2, 2, 1),
     ),
