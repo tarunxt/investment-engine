@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
 import { csvDate, portfolioCsvApi, scanCsvPath, tightBaseEmptyMessage, type CsvClient, type PortfolioCsvDataset, type PortfolioCsvUpload,
-  type TightBaseCoverage } from "./csvScreener";
+  type TightBaseCoverage, type TightBaseGapReason } from "./csvScreener";
 import { screenerHref, type PlaybookScan } from "@/lib/screenerLibrary";
 import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
 import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
@@ -15,6 +15,24 @@ const recoveryStatus = {
   rate_limit: "Provider requested a retry later",
   access: "Upstox rejected the read connection",
   connection: "Private Upstox connection unavailable",
+};
+
+const gapReason: Record<TightBaseGapReason, string> = {
+  calendar: "Exchange calendar incomplete",
+  bars: "Trading sessions missing",
+  actions: "Corporate-action history unverified",
+  basis_or_volume: "Price basis or volume unverified",
+};
+
+const providerIssue: Record<string, string> = {
+  actions_invalid_response: "Upstox action history contained records that could not be verified",
+  actions_unavailable: "Upstox could not supply the corporate-action history",
+  actions_retry: "Upstox action history is waiting to retry",
+  candles_invalid_response: "Upstox returned an unusable daily candle series",
+  candles_missing_sessions: "Upstox candle series also lacks trading sessions",
+  candles_unavailable: "Upstox could not supply the candle history",
+  candles_retry: "Upstox candle history is waiting to retry",
+  candle_basis: "Upstox candles could not be reconciled to the exchange price and volume basis",
 };
 
 function ChartCoverage({ client, capture, coverage }: { client: CsvClient; capture: number; coverage: TightBaseCoverage }) {
@@ -52,6 +70,15 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
     ["Session files waiting to retry", stats.archive_check?.session_files_deferred],
     ...Object.entries(stats.archive_check?.session_file_failures ?? {}),
   ]}>
+    {!!stats.unverified_listings?.length && <details className="text-sm">
+      <summary className="cursor-pointer font-medium">Listings with unverified chart data</summary>
+      <ul className="mt-2 space-y-1">
+        {stats.unverified_listings.map(({ listing, reason, provider_issue }) => <li key={listing}>
+          <TradingViewSymbolLink symbol={listing} market="india"/> · {gapReason[reason]}
+          {provider_issue && providerIssue[provider_issue] ? ` · ${providerIssue[provider_issue]}` : ""}
+        </li>)}
+      </ul>
+    </details>}
     {stats.unverified > 0 && <button type="button" className="text-sm text-indigo-700 underline disabled:opacity-60"
       onClick={check} disabled={checking}>{checking ? "Rechecking chart coverage…" : "Recheck chart coverage"}</button>}
     {recheck && <p role="status" className="text-sm">{csvDate(recheck.checked_at, "Asia/Kolkata")} · {recheck.error || "Chart coverage complete."}

@@ -72,6 +72,7 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
         calls = 0
         stop = None
         stats = {"private_action_windows": 1}
+        failures = {}
 
         async def fill(self, identities, calendar, archive, actions):
             actions[INDIA] = {"actions": [], "sources": ["Upstox test receipt"]}

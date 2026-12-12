@@ -1,4 +1,5 @@
 from unittest.mock import AsyncMock
+import asyncio
 
 import pytest
 from fakeredis.aioredis import FakeRedis
@@ -24,6 +25,7 @@ def test_upstox_split_adjusted_or_conflicting_candles_cannot_fill_venue_raw_gaps
     assert not recovery.compatible_daily_bars(official, {**provider, "2026-12-02": candle()}, SCHEDULE, dates)
     assert not recovery.compatible_daily_bars({"2026-12-04": candle()}, provider, SCHEDULE, dates)
     assert not recovery.compatible_daily_bars(official, provider, SCHEDULE, ["2026-12-02"])
+    assert not recovery.compatible_daily_bars({}, provider, SCHEDULE, [])
 
 
 def test_upstox_ledger_preserves_dates_to_check_the_candle_basis():
@@ -35,8 +37,15 @@ def test_upstox_ledger_preserves_dates_to_check_the_candle_basis():
     result = recovery.ledger(payload, "2026-12-01", "2026-12-04")
     assert result["ex_dates"] == ["2026-12-02", "2026-12-03", "2026-12-06"]
     assert result["actions"] == [{"date": "2026-12-03", "kind": "bonus", "multiplier": 2, "ratio": "1:1"}]
+    assert result["missing_cash_date"] is False
     with pytest.raises(ValueError):
         recovery.ledger([{"name": "Split"}], "2026-12-01", "2026-12-04")
+    result = recovery.ledger([
+        {"name": "Dividend"},
+        {"name": "Bonus", "ratio": "1:1", "event_details": [{"name": "Ex-date", "value": "03 Dec 2026"}]},
+    ], "2026-12-01", "2026-12-04")
+    assert result["actions"][0]["date"] == "2026-12-03"
+    assert result["missing_cash_date"] is True
 
 
 @pytest.mark.asyncio
@@ -74,3 +83,24 @@ async def test_upstox_fetch_budget_remains_bounded_after_provider_rejections(mon
         await provider.fill(identities, SCHEDULE, bars, actions)
         assert not actions and not bars
         assert provider.calls == events.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_upstox_recovery_paces_new_reads_and_retries_unspent_quota(monkeypatch):
+    spacing = 0.01
+    monkeypatch.setattr(recovery, "REQUEST_SPACING", spacing)
+    calls = []
+
+    async def fetch():
+        calls.append(asyncio.get_running_loop().time())
+        return []
+
+    async with FakeRedis(decode_responses=True) as cache:
+        provider = recovery.PrivateRecovery(None, cache, 42, "private-token")
+        results = await asyncio.gather(*(provider.load(f"action:{index}", fetch) for index in range(8)))
+        assert results == [([], None)] * 8
+        assert all(b - a >= spacing - 0.001 for a, b in zip(calls, calls[1:]))
+        blocked = AsyncMock(side_effect=recovery.upstox_data.UpstoxUnavailable("budget"))
+        assert await provider.load("quota", blocked) == (None, "budget")
+        later = recovery.PrivateRecovery(None, cache, 42, "private-token")
+        assert await later.load("quota", fetch) == ([], None)
