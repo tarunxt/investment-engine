@@ -19,6 +19,7 @@ import {Inputs} from "./Inputs";
 import {CloudResults,StageOutput,StockFlow} from "./StageOutput";
 import {ClosingProgress} from "./ClosingProgress";
 import {bottomResearchLink} from "./researchModel";
+import {OutputReadStatus} from "./OutputReadStatus";
 
 type Props={stage?:Stage;view?:string;record?:number;strategy?:string};
 export function StagePage(props:Props) {
@@ -73,6 +74,7 @@ function PageContent({owner,stage,view,record,strategy,account}:{owner:WorkflowO
     {(!stage || (stage==="screen" && !record)) && <Link className={scorecardTab(false)} href={upstoxScreenerRoute}>{upstoxScreenerName}</Link>}
     {(!stage || stage === "score" && !currentView) && <Link className={scorecardTab(false)} href={bottomResearchLink("india", "paper", record)}>Validation &amp; Performance</Link>}
     {(model.error||issue)&&<p className="rounded-xl bg-rose-50 p-4 text-rose-900" role="alert">{issue||model.error}</p>}
+    <OutputReadStatus error={model.readError} hasOutput={Boolean(data && output)} />
     {detailOnly ? <section className={scorecardPanel + " space-y-3"}>
       {currentView === "models" && <><h2 className="font-semibold">Models</h2><p>Rules-based scorecard · 0 model calls</p></>}
       {currentView === "prompts" && <><h2 className="font-semibold">Scoring rules</h2>
@@ -86,7 +88,7 @@ function PageContent({owner,stage,view,record,strategy,account}:{owner:WorkflowO
       {currentView === "account" && <><h2 className="font-semibold">{account}</h2>
         <Link href="/console/zerodha" className="text-indigo-700 underline">View your portfolio</Link></>}
       </section> : currentView==="columns"?<ManageColumns model={model}/> : stage&&(currentView==="history"||currentView==="scorecard-history") ? <History stage={stage} client={client} scorecards={currentView==="scorecard-history"}/> :
-      !data||!output ? (!issue&&<p role="status" className="text-sm text-indigo-700">Loading saved output…</p>) :
+      !data||!output ? (!issue&&!model.readError&&<p role="status" className="text-sm text-indigo-700">Loading saved output…</p>) :
       (stage?[stage]:stages).map(id=>{
         const shown = record ? output : stageOutput(data,id);
         const status = id==="actionables" ? shown.state.actionables?.status ?? shown.state.status : id==="score" ? shown.state.score_status ?? (shown.mode==="Cloud screen" ? undefined : shown.state.status) : id==="screen" ? shown.state.screen_status ?? shown.state.status : shown.state.status;
