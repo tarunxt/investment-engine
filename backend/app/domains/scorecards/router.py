@@ -3,7 +3,7 @@ import logging
 from typing import Annotated, Literal
 from datetime import date, datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .basket_screeners import final_response
 from sqlalchemy import select
@@ -40,10 +40,13 @@ from .final import (
 from .investor_profiles import VERSION
 from .universe import digest, publish_manifest, uses_latest_snapshot, utc
 from .research import collect as collect_research
+from .chart_risk_replay import EntryReviewReceipt
 
-from . import rebalance_observation
+from . import basket_selection_pilot, og_advice_routes, rebalance_observation
 
 router = APIRouter(prefix="/runs/scorecards", tags=["equity-scorecards"])
+router.include_router(basket_selection_pilot.router)
+router.include_router(og_advice_routes.router)
 router.include_router(rebalance_observation.router)
 router.include_router(portfolio_trades_router)
 Portfolio = Literal["india","indmoney_us"]
@@ -467,6 +470,25 @@ async def workflow_coverage(portfolio:Portfolio, sequence:int, db:AsyncSession=D
 async def workflow_technical_coverage(portfolio:Portfolio, sequence:int, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     from .coverage import available
     return await available(db, user.id, portfolio, sequence, technical_only=True)
+
+
+@router.get("/{portfolio}/workflows/{sequence}/chart-risk-replay")
+async def workflow_chart_risk_replay(
+    portfolio: Portfolio, sequence: int, response: Response,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .chart_risk_replay import report
+    response.headers["Cache-Control"] = "private, no-store"
+    return await report(db, user.id, portfolio, sequence)
+
+
+@router.post("/{portfolio}/workflows/{sequence}/chart-risk-replay/entry-observation")
+async def workflow_entry_review_observation(
+    portfolio: Portfolio, sequence: int, body: EntryReviewReceipt,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .chart_risk_replay import save_entry_review
+    return await save_entry_review(db, user.id, portfolio, sequence, body)
 
 
 @router.post("/india/workflows/{sequence}/prepare-swing-source")

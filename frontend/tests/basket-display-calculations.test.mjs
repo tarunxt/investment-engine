@@ -483,7 +483,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const reviewDeltas = new Map();
  const usAllocations = new Map();
  let sizingAssets;let providerQuotes=[];let historyState={};const tileComponent=()=>null;
- const bindings={usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
+ const bindings={usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false,retry:()=>{}}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
    const us = usAllocations.get(stock.symbol);
    if (us) {
      const comparison = math.weightComparison(us.value, assets, us.target);
@@ -493,7 +493,7 @@ test('actual broker preview renders US copy and labels without India routing con
    }
    const delta=reviewDeltas.get(stock.symbol);
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{holdingQuantity:stock.exchange==='NASDAQ'?1:null}};
- } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},...historyState});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
+ } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:(_stock,entryCell)=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")).toSpliced(1,0,entryCell),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},...historyState});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
  Object.assign(bindings, buyHistoryMath, load('../components/BasketBuyHistory.tsx', {
    Fragment: React.Fragment, Image: () => null,
  }), {
@@ -508,6 +508,12 @@ test('actual broker preview renders US copy and labels without India routing con
    SortableDataTable:({headerLeadingControls, ...tableProps}) => React.createElement('table', tableProps),
    useCallback: callback => callback,
    ...strategyMath,
+   ...load('../lib/ogBasketEntry.ts', math),
+   ...load('../components/BasketEntryReview.tsx', {...math, ...load('../lib/ogBasketEntry.ts', math)}),
+   useBasketChartReview: () => ({ loading: false, rows: {} }),
+   captureWorkflowOwner: () => null,
+   useBasketSelectionPilot: () => ({ active: false, pending: false, isParked: () => false, restrictDefaults: ids => ids }),
+   ScreenerProvenanceDetails: stub,
    ...load('../components/BasketStrategySetups.tsx', { useId: React.useId }),
  });
  const result={exports:{}};new Function('exports','module','require',...Object.keys(bindings),output)(result.exports,result,require,...Object.values(bindings));
@@ -518,8 +524,10 @@ test('actual broker preview renders US copy and labels without India routing con
  assert.doesNotMatch(html,/Zerodha|NSE\/BSE|AMO|Kite|Protected LIMIT|Execution Mode|Refresh LTP/);
  assert.match(html,/IndMoney US basket review/);assert.match(html,/Select or deselect Unavailable IndMoney basket orders/);assert.match(html,/USD/);assert.equal(executions,0);
  assert.match(html,/draft quantities and amounts are allocation estimates/);
- const columnLabels = find(us, n => n.props?.names?.["Action"] === "Saved workflow action");
- assert.equal(columnLabels.props.names["Action New"], "Allocation estimate");
+ const columnLabels = find(us, n => n.props?.names?.["Action New"] === "Allocation estimate");
+ assert.ok(columnLabels);
+ assert.deepEqual(columnLabels.props.attached.at(-1), {before:"Current Weight", labels:["Entry"]});
+ assert.doesNotMatch(html, /Saved workflow action|scorecard action of Hold/);
  const button=find(us,n=>n.type===Button);assert.ok(button);assert.equal(typeof button.props.onClick,'function');
  const india=result.exports.ScopedZerodhaBasketPreviewDialog({...props,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
  for (const tree of [us, india]) {
@@ -1892,8 +1900,8 @@ test('Zerodha selection cannot count an unavailable sell or spend the reserve on
 test('Zerodha defaults fund only trades aligned with the saved complete score action', () => {
   const source = readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx', import.meta.url), 'utf8');
   const logic = source.slice(source.indexOf('  const finalRows = scoreRevision?.finalRows;'), source.indexOf('  const selectionEdited = useRef(false);'));
-  const choose = new Function('scoreRevision', 'selectableRows', 'fundSelection', 'stockIdentity', 'draftDirection',
-    'const isZerodhaPreview = true, savedSwingRun = undefined, availableSelection = "[]";\n' + logic + '\nreturn JSON.parse(defaultIds);');
+  const choose = new Function('scoreRevision', 'selectableRows', 'fundSelection', 'stockIdentity', 'draftDirection', 'restrictDefaults',
+    'const isZerodhaPreview = true, savedSwingRun = undefined, pilot = { restrictDefaults };\n' + logic + '\nreturn JSON.parse(defaultIds);');
   const orders = [
     { id: 'hold', symbol: 'HOLD', exchange: 'NSE', side: 'SELL', amount: 5000 },
     { id: 'add', symbol: 'ADD', exchange: 'NSE', side: 'SELL', amount: 5000 },
@@ -1910,8 +1918,63 @@ test('Zerodha defaults fund only trades aligned with the saved complete score ac
   ]);
   const fundSelection = rows => cashMath.fundedZerodhaSelection(rows, 200, 10000, 5);
   const identity = (symbol, exchange) => exchange + ':' + symbol;
-  assert.deepEqual(choose({ finalRows }, orders, fundSelection, identity, draftMath.draftDirection), ['trim', 'buy']);
-  assert.deepEqual(choose({ finalRows }, orders.filter(order => order.id !== 'trim'), fundSelection, identity, draftMath.draftDirection), []);
+  assert.deepEqual(choose({ finalRows }, orders, fundSelection, identity, draftMath.draftDirection, ids => ids), ['trim', 'buy']);
+  assert.deepEqual(choose({ finalRows }, orders.filter(order => order.id !== 'trim'), fundSelection, identity, draftMath.draftDirection, ids => ids), []);
+});
+
+test("Entry stays immediately before a reordered Current Weight column and spans inline details", () => {
+  const { BasketColumnTable } = load('../components/BasketColumnPicker.tsx', {
+    Children: React.Children, Fragment: React.Fragment, cloneElement: React.cloneElement,
+    isValidElement: React.isValidElement, Menu: () => null,
+  });
+  const labels = ['Stock', 'Historical Weighted Score', 'Entry', 'Current Weight', 'Target Weight'];
+  const tr = (...children) => React.createElement('tr', null, ...children);
+  const tree = React.createElement('table', null,
+    React.createElement('thead', null, tr(...labels.map(label => React.createElement('th', {key:label}, label)))),
+    React.createElement('tbody', null, tr(...labels.map(label => React.createElement('td', {key:label}, label))),
+      tr(React.createElement('td', {colSpan:24}, 'Expanded row'))));
+  const rendered = BasketColumnTable({children:tree, hidden:['Target Weight'], onOpen(){},
+    order:['Target Weight','Stock','Current Weight','Historical Weighted Score'],
+    attached:[{before:'Current Weight',labels:['Entry']}]});
+  const header = find(rendered, node => node.type === 'thead').props.children[0].props.children;
+  assert.deepEqual(header.filter(cell => !cell.props.hidden).map(cell => cell.props['data-basket-column']),
+    ['Stock','Entry','Current Weight','Historical Weighted Score', undefined]);
+  assert.equal(find(rendered, node => node.props?.children === 'Expanded row').props.colSpan, 5);
+});
+
+test('Entry uses only current exact-venue quotes, pinned bars and independent exit evidence', () => {
+  const {getBasketEntryReview} = load('../lib/ogBasketEntry.ts', math);
+  const now = Date.parse('2026-12-11T16:45:00Z'), venue = 'NYSE:USFIX';
+  const evidence = {
+    listing: venue, research_listing: venue, decision_at: '2026-12-10T21:00:00Z',
+    known_at: '2026-12-11T13:00:00Z', source: 'Pinned archive fixture',
+    close: 109, prior_high: 110, prior_low: 90, atr14: 8, rsi14: 58, sma20: 104,
+    sma50: 95, prior_sma20: 102, exit_status: 'Chart exit supported', exit_level: 90,
+    exit_reason: 'Confirmed close through support.',
+  };
+  const market = {side:'BUY', venue, now, marketOpen:true, checking:false, evidence,
+    quote:{asOf:'2026-12-11T16:44:00Z', eligible:true, source:'Alpaca IEX fixture', price:96}};
+  assert.equal(getBasketEntryReview(market).status, 'market-now');
+  for(const [change, code] of [
+    [{marketOpen:false}, 'market-closed'],
+    [{evidence:{...evidence, research_listing:'NASDAQ:USFIX'}}, 'different-venue'],
+    [{quote:{...market.quote, asOf:'2026-12-11T16:43:00Z'}}, 'quote-unverified'],
+    [{evidence:{...evidence, atr14:null}}, 'incomplete-chart'],
+    [{evidence:{...evidence, known_at:'2026-12-11T17:00:00Z'}}, 'incomplete-chart'],
+    [{evidence:{...evidence, rsi14:70}}, 'extended'],
+    [{quote:{...market.quote, price:107}}, 'near-resistance'],
+    [{quote:{...market.quote, price:110}}, 'breakout-unconfirmed'],
+    [{quote:{...market.quote, price:105}}, 'price-above-cap'],
+    [{quote:{...market.quote, price:94}, selectedSetup:'trend-pullback'}, 'pullback-unconfirmed'],
+  ]) assert.equal(getBasketEntryReview({...market, ...change}).reasonCode, code);
+  const limit = getBasketEntryReview({...market, quote:{...market.quote, price:98}});
+  assert.equal(limit.status, 'limit-now');
+  assert.equal(limit.maxPrice, 98.88);
+  assert.equal(getBasketEntryReview({...market, draftMode:'limit', draftLimit:109}).reasonCode, 'draft-above-cap');
+  const exit = getBasketEntryReview({...market, side:'SELL', marketOpen:false});
+  assert.equal(exit.status, 'exit');
+  assert.equal(exit.label, 'Existing holding');
+  assert.equal(exit.reason, evidence.exit_reason);
 });
 
 test('shared profile defaults once, autosaves tab changes and manages a named package', async () => {

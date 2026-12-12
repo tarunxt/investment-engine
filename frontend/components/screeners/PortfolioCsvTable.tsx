@@ -10,21 +10,24 @@ import type { ScreenerInScan } from "@/lib/screenerLibrary";
 
 type Market = CsvScope["market"];
 
-export function PortfolioCsvTable({ data, market }: { data: PortfolioCsvDataset; market: Market }) {
+export function PortfolioCsvTable({ data, market, showMatchTier = false }: {
+  data: PortfolioCsvDataset; market: Market; showMatchTier?: boolean;
+}) {
   return <>
     {data.warnings.map((warning, index) => <p key={index} className="text-sm text-amber-900">{warning}</p>)}
-    <Table columns={data.columns} rows={data.rows.map(row => ({
+    <Table columns={showMatchTier ? [...data.columns, "Match tier"] : data.columns} rows={data.rows.map(row => ({
       key: row.line,
       pinned: row.holding,
-      cells: row.cells.map((value, index) => index === data.name_column ? (
+      cells: [...row.cells.map((value, index) => index === data.name_column ? (
         <span key={index} data-sort-value={value} className="inline-flex items-start gap-1.5">
           {row.holding && <Check size={15} className="mt-0.5 shrink-0 text-emerald-700" aria-label="Active holding" role="img" />}
           {row.listing
           ? <TradingViewSymbolLink symbol={row.listing} market={market}>{value || row.listing}</TradingViewSymbolLink>
           : value}
-          {row.match_tier === "relaxed" && <span className="whitespace-nowrap text-xs text-slate-600">Relaxed</span>}
+          {!showMatchTier && row.match_tier === "relaxed" && <span className="whitespace-nowrap text-xs text-slate-600">Relaxed</span>}
         </span>
-      ) : value),
+      ) : value), ...(showMatchTier ? [row.match_tier === "strict" ? "Strict"
+        : row.match_tier === "relaxed" ? "Relaxed" : "Tier unavailable"] : [])],
     }))} empty="No records in this CSV." />
   </>;
 }

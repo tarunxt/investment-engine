@@ -125,7 +125,7 @@ async def publish_us_with_screeners(db, owner, workflow, body):
                                     or f"Stage 2 is waiting for {CSV_SCAN_NAMES[source]}.")
             ref = f"{source}:{record_id}"
             screeners.append((ref, captured["rows"]))
-            refs[ref] = {"jobs": [], "source": captured["csv"]["source"], "csv": captured["csv"],
+            refs[ref] = {"jobs": [], "source": captured["csv"]["source"], "csv": captured["csv"], "native_capture": True,
                          "query": captured["query"], "coverage": captured["missing_counts"],
                          "universe_size": captured["universe_size"], "total": captured["total"]}
             states[source] = {"id": record_id, "status": captured["status"], "error": captured["error"]}

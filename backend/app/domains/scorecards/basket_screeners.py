@@ -3,6 +3,7 @@ from sqlalchemy import select
 
 from app.domains.jobs.models import Job
 from app.domains.runs.models import AutoRebalanceWorkflowStage as Stage, RunJob
+from .discovery_provenance import row_provenance, saved_native_tiers
 from .screener_library import BULK_NAME, BULK_SCREENER, CSV_NAME, CSV_SCREENER, read_library
 from .storage import Workflow, of_kind
 from .screener_queries import NAMES as CSV_SCAN_NAMES
@@ -39,22 +40,25 @@ async def final_response(db, item, owner, portfolio):
     if revision is None:
         return result
     jobs, refs, captured_at = revision[:3]
-    runs = [int(ref[6:]) for ref in refs or {} if ref.startswith("swing:") and ref[6:].isdigit()]
+    refs = refs or {}
+    runs = [int(ref[6:]) for ref in refs if ref.startswith("swing:") and ref[6:].isdigit()]
     pinned_runs = select(RunJob.run_id).where(RunJob.job_id.in_(jobs or []))
     job_ids = await db.scalars(select(Job.id).join(RunJob, RunJob.job_id == Job.id)
         .where(Job.user_id == owner, Job.created_at <= captured_at, RunJob.run_id.in_(runs or pinned_runs)))
     jobs_run = set(job_ids)
-    if portfolio == "indmoney_us":
-        return {**result, "snapshot_id": revision[3], "snapshot_at": revision[4],
-                "rows": [{**row, "screeners": row_labels(row, jobs_run, CSV_SCAN_NAMES)} for row in result["rows"]]}
     names = dict(CSV_SCAN_NAMES)
-    if any(ref.startswith("custom-") for ref in refs or {}):
+    if any(ref.startswith("custom-") for ref in refs):
         _, library = await read_library(db, owner)
         names.update({r["id"]: r["name"] for r in library["custom"]})
+    tiers = await saved_native_tiers(db, owner, portfolio, result["rows"], refs)
+    rows = [{**row, "screeners": row_labels(row, jobs_run, names),
+             "screener_provenance": row_provenance(row, refs, names, portfolio, tiers)} for row in result["rows"]]
+    if portfolio == "indmoney_us":
+        return {**result, "snapshot_id": revision[3], "snapshot_at": revision[4], "rows": rows}
     from .rebalance_identity import verified_dual_venues
     groups = {r["listing"]: {"isin": r["isin"], "listings": r["venue_listings"]}
               for r in result["rows"] if r.get("venue_listings")}
     # Older manifests can have separate research rows for the held and screened venues.
     if not groups and any(row.get("exchange") == "BSE" for row in result["rows"]):
         groups.update(await verified_dual_venues(result["rows"]))
-    return {**result, "dual_venues": groups, "rows": [{**row, "screeners": row_labels(row, jobs_run, names)} for row in result["rows"]]}
+    return {**result, "dual_venues": groups, "rows": rows}

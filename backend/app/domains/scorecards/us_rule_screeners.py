@@ -178,9 +178,8 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
             cells = [normalize(display_value(values[key].get(field), measure, "us"), column, "us")
                      for (field, _, measure), column in zip(metrics, columns, strict=True)]
             listing = {"exchange": security["venue"], "symbol": security["symbol"], "name": security["name"],
-                       "identity": security["identity"], "csv": receipt(len(rows) + 2, close, key, cells)}
-            if relaxed_query is not None:
-                listing["match_tier"] = tier
+                       "identity": security["identity"], "csv": receipt(len(rows) + 2, close, key, cells),
+                       "match_tier": tier}
             rows.append(listing)
     fully_missing = all("current price" not in values[listing["identity"]["instrument"]] for listing in listings)
     status = "failed" if fully_missing else "partial" if undecided or missing_venues else "completed"

@@ -137,7 +137,16 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
     scope = feed_scope(market, feed, scan)
     data, headers, body, warnings = await load_upload(db, user.id, market, upload_id, scope=scope)
     resolutions = data.get("resolutions", ())
+    capture = {}
+    if market == "india" and scan != CSV_SCREENER:
+        summary = await db.scalar(records(user.id, market, scope, "upload").where(ActivityLog.id == upload_id)
+                                  .with_only_columns(ActivityLog.details))
+        if summary:
+            values = json.loads(summary)
+            capture = {"capture": {"id": upload_id, "source": values.get("source"),
+                                   "data_as_of": values.get("data_as_of"), "query": values.get("query")}}
     return {"columns": [header or f"Column {index + 1}" for index, header in enumerate(headers)],
+            **capture,
             "name_column": data["name_column"], "warnings": [*warnings, *data["warnings"]],
             "rows": [{"line": line, "cells": cells + [""] * (len(headers) - len(cells)), "listing": chart,
                       "identity": holdings.source_key(resolutions[index][0], market) if index < len(resolutions) else chart}

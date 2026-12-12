@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 from statistics import mean
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,6 +11,7 @@ from fastapi import FastAPI, Response
 
 from app.core.recovery import RecoveryMiddleware
 from app.domains.auth.dependencies import get_current_user
+from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
 from app.domains.dashboard.distribution_us import common_equity
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
@@ -19,11 +21,37 @@ from app.domains.scorecards import csv_import_identity, universe
 from app.domains.scorecards import screener_runs, storage, us_market, us_rule_screeners, workflow_screeners
 from app.domains.scorecards import us_technical
 from app.domains.scorecards.csv_scorecard_themes import US_OG_CARDS
+from app.domains.scorecards.discovery_provenance import row_provenance, saved_native_tiers
 from app.domains.scorecards.final import SCORECARD_MEAN
 from app.domains.scorecards.us_bottom_screener import eligible_listings
 from app.domains.scorecards.us_rule_metrics import price_metrics
 from app.infrastructure.database.session import get_async_db
 from test_auto_rebalance_audit_durability import anyio_backend, audit_db
+
+
+@pytest.mark.anyio
+async def test_legacy_basket_recovers_tier_only_from_exact_account_capture(audit_db):
+    def capture(tier):
+        return ActivityLog(user_id=7, resource_type=us_rule_screeners.RESOURCE, action=screener_runs.FINISHED,
+                           details=json.dumps({"report": {"scans": {"base-reclaim": {"rows": [
+                               {"identity": {"instrument": "NYSE:GE"}, "match_tier": tier},
+                               {"identity": {"instrument": "NASDAQ:GE"}, "match_tier": "strict"},
+                           ]}}}}))
+
+    async with audit_db.sessions() as db:
+        pinned, newer = capture("relaxed"), capture("strict")
+        db.add_all([pinned, newer])
+        await db.flush()
+        ref = f"base-reclaim:{pinned.id}"
+        refs = {ref: {"source": us_rule_screeners.SOURCE, "csv": {"data_as_of": "2026-12-11T16:00:00-05:00"}}}
+        row = {"listing": "NYSE:GE", "screener_runs": [ref]}
+        owned = await saved_native_tiers(db, 7, "indmoney_us", [row], refs)
+        result, = row_provenance(row, refs, screener_queries.NAMES, "indmoney_us", owned)
+        assert result["match_tier"] == "relaxed"
+        assert result["capture_id"] == pinned.id
+        assert result["href"].endswith(f"?capture=1&record={pinned.id}")
+        other = await saved_native_tiers(db, 8, "indmoney_us", [row], refs)
+        assert row_provenance(row, refs, {}, "indmoney_us", other)[0]["match_tier"] == "unavailable"
 
 
 def test_us_metrics_use_one_consecutive_split_consistent_window():
@@ -417,6 +445,7 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
     async with audit_db.sessions() as db:
         capture = await us_rule_screeners.saved_capture("csv", job[0], db, owner)
         assert capture["query"] == queries["csv"] and capture["records"] == 1
+        assert capture["rows"][0]["match_tier"] == "strict"
         assert len(capture["columns"]) == 37 and "Market Capitalization (USD Million)" in capture["columns"]
         assert capture["rows"][0]["cells"][5] == "500.0"
         assert not await us_rule_screeners.saved_capture("csv", job[0], db, SimpleNamespace(id=8))
@@ -464,4 +493,7 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
         assert result["policy"]["aggregation"] == SCORECARD_MEAN
         assert result["attempts"] == attempt_ids
         assert result["rows"][0]["final"] == mean(scores)
+        provenance = result["rows"][0]["screener_provenance"]
+        assert {source["scan"] for source in provenance} == set(queries)
+        assert all(source["capture_id"] == capture["id"] and source["match_tier"] == "strict" for source in provenance)
         assert (await router.us_basket(42, db, owner))["rows"][0]["units"] == .75

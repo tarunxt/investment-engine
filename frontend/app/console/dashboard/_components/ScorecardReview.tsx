@@ -356,7 +356,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
         <Grid rows={final.rebalance_sizing_shadow.rows.map(r=>{
           const saved=final.rows.find(row=>row.listing===r.listing);
           const plan=r.sizing_plan;
-          return {"Listing":r.listing,"Saved action":saved?.action,"Rule-based action":r.action,"Coverage":r.status,
+          return {"Listing":r.listing,"Rule-based action":r.action,"Coverage":r.status,
             "Saved units":saved?.suggested_units,"Rule-based units":r.suggested_units,
             "Planned amount":plan ? formatRebalanceMoney(plan.gross_amount,plan.currency) : null,
             "Sizing / eligibility":r.sizing_reason,"Sizing details":plan};

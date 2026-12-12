@@ -376,6 +376,11 @@ export const URLs = {
 
   dashboard: {
     preferences: () => `${resolveApiBaseUrl()}/dashboard/preferences`,
+    portfolioRisk: (market: "india" | "us", key: string, at: string) => {
+      const broker = market === "india" ? "zerodha" : "indmoney-us";
+      const query = new URLSearchParams({ captured_at: at });
+      return `${resolveApiBaseUrl()}/${broker}/portfolio/${encodeURIComponent(key)}/risk-monitor?${query}`;
+    },
     marketReviews: () => `${resolveApiBaseUrl()}/dashboard/market-reviews`,
     distributions: (market: "india" | "us", savedOnly = false) =>
       `${resolveApiBaseUrl()}/dashboard/distributions/${market}${savedOnly ? "?saved_only=true" : ""}`,

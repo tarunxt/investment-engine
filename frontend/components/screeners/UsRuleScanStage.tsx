@@ -7,6 +7,8 @@ import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import { readStageSection } from "@/lib/workflowStageNavigation";
 import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
+import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
+import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 import { csvButton } from "./CsvScreenerTile";
 import { csvDate, type CsvClient, type PortfolioCsvDataset } from "./csvScreener";
@@ -165,6 +167,8 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
         <p className="text-sm">Applies below {selection.target} strict matches. Candidates are ranked by the scorecard’s technical factors.</p>
         <pre className="whitespace-pre-wrap break-words text-sm">{selection.relaxed_query}</pre>
       </>}
+      {capture && chartFitScan(scan) && <ChartFitPanel key={capture.id} client={client} market="us" scan={scan}
+        record={capture.id} listings={capture.rows.map(row => row.listing)}/>}
     </StageEvidence>}
     {tab === "flow" && <StageEvidence title="Stock Flow" rows={[
       ["Verified universe", capture?.universe_size], ["Passed the query", capture?.records],
@@ -196,10 +200,12 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     </StageEvidence>}
     {tab === "output" && capture && <>
       {selection && <p className="text-sm">{selection.strict_matches} strict matches · {selection.relaxed_matches} relaxed matches</p>}
+      <CaptureSourceDisclosure id={capture.id} source={capture.source} at={capture.data_as_of} market="us"
+        href={usRuleCaptureHref(scan, capture.id)}/>
       <StageCsvExport name={capture.filename.replace(/\.csv$/, "")} rows={capture.rows.map(row => Object.fromEntries(
         capture.columns.map((column, index) => [column, index >= 4 && row.cells[index] !== "" ? Number(row.cells[index]) : row.cells[index]]),
       ))}/>
-      <PortfolioCsvTable data={capture} market="us"/>
+      <PortfolioCsvTable data={capture} market="us" showMatchTier/>
     </>}
     <ScreenerQueryEditor scan={scan} market="us" client={client} open={queryOpen} onOpenChange={setQueryOpen}/>
   </main>;

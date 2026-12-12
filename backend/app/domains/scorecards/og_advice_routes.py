@@ -1,0 +1,99 @@
+"""Owner-scoped access to OG basket and screener advisories."""
+
+import json
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import select
+
+from app.domains.auth.dependencies import get_current_user
+from app.domains.auth.models import ActivityLog
+from app.domains.runs.final_us_positions import resolve_listing
+from app.infrastructure.database.session import get_async_db
+from . import storage
+from .csv_imports import records
+from .market_archive import timestamp
+from .og_advice_sources import basket_chart_reviews, captured_setup_fit
+from .universe import utc
+
+router = APIRouter(tags=["og-chart-advice"])
+Listing = Annotated[str, Query(min_length=3, max_length=80, pattern=r"^[A-Z]+:[A-Z0-9&_.-]+$")]
+Setup = Literal["tight-base", "base-reclaim"]
+Portfolio = Literal["india", "indmoney_us"]
+
+
+@router.get("/{portfolio}/basket-chart-review")
+async def basket_chart_review(
+    portfolio: Portfolio, sequence: Annotated[int, Query(gt=0)],
+    revision_id: Annotated[int, Query(gt=0)], response: Response,
+    final_id: Annotated[int | None, Query(gt=0)] = None,
+    db=Depends(get_async_db), user=Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    revision = await storage.lookup(db, user.id, portfolio, "revision", revision_id, sequence=sequence)
+    if revision is None or revision.manifest.get("strategy") != "og":
+        raise HTTPException(404, "The saved basket revision is unavailable.")
+    final_at = None
+    if final_id is not None:
+        final = await storage.lookup(db, user.id, portfolio, "final", final_id, sequence=sequence)
+        if final is None or final.data.get("revision_id") != revision.id:
+            raise HTTPException(404, "The saved final is unavailable for this revision.")
+        final_at = utc(final.row.created_at)
+    events = None
+    if portfolio == "india" and (cutoff := final_at or timestamp(revision.manifest.get("as_of"))):
+        stage = storage.Stage
+        events = await db.scalar(select(stage.summary_json["research"]["calendar_events"]).where(
+            stage.workflow_id == revision.row.workflow_id,
+            stage.stage == storage.stage_key("packet", "technical-v3", revision.id),
+            stage.created_at <= cutoff,
+        ))
+    return await basket_chart_reviews(db, portfolio, revision.manifest, final_at, calendar_events=events)
+
+
+@router.get("/indmoney_us/screeners/capture/{scan}/chart-fit")
+async def us_setup_fit(
+    scan: Setup, listing: Listing, record: Annotated[int, Query(gt=0)], response: Response,
+    db=Depends(get_async_db), user=Depends(get_current_user),
+):
+    from .screener_runs import FINISHED
+    from .us_rule_screeners import RESOURCE
+
+    response.headers["Cache-Control"] = "private, no-store"
+    saved = await db.scalar(select(ActivityLog).where(ActivityLog.id == record,
+        ActivityLog.user_id == user.id, ActivityLog.resource_type == RESOURCE, ActivityLog.action == FINISHED))
+    data = json.loads(saved.details) if saved else {}
+    captured = (data.get("report") or {}).get("scans", {}).get(scan) or {}
+    candidate = next((row for row in captured.get("rows", ())
+                      if (row.get("identity") or {}).get("instrument") == listing), None)
+    if candidate is None:
+        raise HTTPException(404, "This listing was not found in the saved scan.")
+    identity = resolve_listing(tuple(listing.split(":", 1)), [candidate["identity"]])[1]
+    return await captured_setup_fit(db, "us", scan, listing, identity, captured.get("market_as_of"),
+                                   data.get("finished_at"), capture=record, tier=candidate.get("match_tier"))
+
+
+@router.get("/india/gpt-output-2/{record}/chart-fit")
+async def india_setup_fit(
+    scan: Setup, listing: Listing, record: int, response: Response,
+    db=Depends(get_async_db), user=Depends(get_current_user),
+):
+    from .gpt_csv_output import archived_file, scan_scope
+
+    response.headers["Cache-Control"] = "private, no-store"
+    scope = scan_scope(scan)
+    saved = await db.scalar(records(user.id, "india", scope, "upload").where(ActivityLog.id == record))
+    if saved is None:
+        raise HTTPException(404, "The saved Screener.in capture is unavailable.")
+    metadata = json.loads(saved.details)
+    contents = await archived_file(db, user.id, "india", record, scope=scope)
+    identity = None
+    for chart, (verified, reported, _) in zip(contents.get("charts", ()), contents.get("resolutions", ())):
+        if chart == listing and verified:
+            exact = reported or verified
+            if f"{exact.get('exchange')}:{exact.get('symbol')}" == listing:
+                identity = exact.get("isin")
+                break
+    if listing not in contents.get("charts", ()):
+        raise HTTPException(404, "This listing was not found in the saved scan.")
+    return await captured_setup_fit(db, "india", scan, listing, identity, metadata.get("data_as_of"),
+                                   metadata.get("uploaded_at"), capture=record)
