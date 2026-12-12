@@ -258,7 +258,11 @@ function JobDetails({ job }: { job: AutoRebalanceJobDetailResponse }) {
   const validation = job.runtime_metadata_json?.deterministic_output as {
     exclusions?: {symbol?: string; exchange?: string; row?: number; field?: string; reason?: string}[];
     exclusion_count?: number; finding_counts?: Record<string, number>;
+    status?: string;
+    semantic_research_quality?: string;
+    consistency?: {check_counts?: {unchecked?: number}};
   } | undefined;
+  const uncheckedEvidence = validation?.consistency?.check_counts?.unchecked;
   return (
     <article className={`min-w-0 rounded-xl border p-4 [overflow-wrap:anywhere] ${stageCardTone(job.status)}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -273,6 +277,10 @@ function JobDetails({ job }: { job: AutoRebalanceJobDetailResponse }) {
         </> : <p>Execution identity unavailable: no successful provider-response telemetry is recorded for this job. Requested settings do not verify which model produced the output.</p>}
         <p>Original generated text is preserved below. Its model names and source dates are unverified content, distinct from job timestamps and telemetry observation times.</p>
         {attribution.conflict ? <p role="note" className="rounded border border-amber-200 bg-amber-50 p-2 text-amber-900">Attribution conflict: the generated model header differs from {attribution.comparison === "telemetry" ? "provider-response telemetry" : "requested job settings"}. Generated self-identification is untrusted; do not use it to attribute provider or cost.</p> : null}
+        {validation?.semantic_research_quality === "not_evaluated" && <p role="note" className="rounded border border-amber-200 bg-amber-50 p-2 text-amber-900">
+          Research evidence unverified.{validation.status === "valid" && " Output structure passed validation."}
+          {typeof uncheckedEvidence === "number" && uncheckedEvidence > 0 && ` ${uncheckedEvidence} evidence checks were left unchecked.`}
+        </p>}
       </div>
       {job.status === "partial" && validation && (
         <details className="mt-3 rounded border p-3 text-sm">

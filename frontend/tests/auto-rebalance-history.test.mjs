@@ -54,3 +54,10 @@ test("saved lifecycle timestamps do not imply current worker activity", () => {
   assert.match(history, /Saved status <StatusBadge status=\{run.status\}/);
   assert.doesNotMatch(history, /CheckCircle2/);
 });
+
+test("completed job history distinguishes validation from unchecked research evidence", () => {
+  assert.match(history, /validation\?\.semantic_research_quality === "not_evaluated"/);
+  assert.match(history, /Research evidence unverified\./);
+  assert.match(history, /Output structure passed validation\./);
+  assert.match(history, /evidence checks were left unchecked/);
+});
