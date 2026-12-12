@@ -9,6 +9,7 @@ import httpx
 from sqlalchemy import select
 
 from app.core.config import settings
+from app.core.recovery import TRANSPORT_PREFIX, recovery_mode
 from app.domains.indmoney_us.alpaca_quotes import read_verified_listings
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.scorecards import market_archive as archive, technical_sources, us_market
@@ -19,10 +20,12 @@ from app.domains.zerodha.upstox_quote_guard import redis_client
 
 from .risk_evidence import INDIAN_NOTICE_HOSTS, event_from_notice, market_notices, read_held_reviews, snapshot_holdings
 from .risk_models import PortfolioRiskSnapshot
-from .risk_policy import POLICY, check_due
+from .risk_policy import POLICY, candidate_risk_windows, check_due
 
 log = logging.getLogger(__name__)
 CAPTURE_MODELS = {"india": ZerodhaPortfolioSnapshot, "us": IndMoneyUsPortfolioSnapshot}
+RECOVERY_ACCOUNT_LIMIT = 4
+RECOVERY_ADMISSION_KEY = TRANSPORT_PREFIX + "portfolio-risk-window"
 
 
 def capture_key(snapshot, market):
@@ -50,14 +53,24 @@ async def latest_risk(db, owner, market, key, captured_at):
     return {"overnight": response(preopen, "overnight"), "held": response(recent, "held")}
 
 
-def eligible_captures(market, at):
-    model = CAPTURE_MODELS[market]
+def eligible_captures(check, *, contained=False):
+    model = CAPTURE_MODELS[check.market]
     # Use captures actually received by this account by the cutoff. The local
     # date displayed by a broker is not proof of receipt or lot ownership.
+    at = check.scheduled
     naive = at.astimezone(UTC).replace(tzinfo=None)
-    return (select(model).where(
+    query = (select(model).where(
         model.captured_at.between(at - timedelta(days=8), at), model.created_at <= naive, model.updated_at <= naive,
     ).order_by(model.user_id, model.captured_at.desc(), model.id.desc()).distinct(model.user_id))
+    if not contained:
+        return query
+    seen = select(PortfolioRiskSnapshot.version).where(
+        PortfolioRiskSnapshot.user_id == model.user_id, PortfolioRiskSnapshot.market == check.market,
+        PortfolioRiskSnapshot.session_date == at.date(), PortfolioRiskSnapshot.slot == check.slot,
+    )
+    if check.market == "us":
+        query = query.where(model.parse_status == "parsed")
+    return query.where(~seen.exists()).limit(RECOVERY_ACCOUNT_LIMIT)
 
 
 def valid_capture(snapshot, market):
@@ -180,6 +193,15 @@ async def run_scheduled():
     count = 0
     try:
         now = datetime.now(UTC)
+        contained = recovery_mode()
+        if contained:
+            if not candidate_risk_windows(now):
+                return 0
+            # Reserve before the calendar or any issuer request. This spans
+            # the worker time limit and survives interrupted workers.
+            async with redis_client() as cache:
+                if not await cache.set(RECOVERY_ADMISSION_KEY, "1", nx=True, ex=85):
+                    return 0
         for check, holidays in await scheduled_inputs(now):
             if check.kind == "close" and not settings.portfolio_held_risk_enabled:
                 continue
@@ -190,7 +212,7 @@ async def run_scheduled():
             # The checked holdings must already have been in the saved
             # portfolio when the scheduled decision window opened.
             async with AsyncSessionLocal() as db:
-                captures = (await db.scalars(eligible_captures(check.market, check.scheduled))).all()
+                captures = (await db.scalars(eligible_captures(check, contained=contained))).all()
             # Separate sessions let public evidence fan out across a small
             # batch without mixing SQLAlchemy transactions or account data.
             gate = asyncio.Semaphore(4)

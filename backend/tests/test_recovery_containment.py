@@ -8,7 +8,7 @@ from kombu.transport.redis import PrefixedStrictRedis
 
 from app.core.recovery import (
     ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
-    BENCHMARK_TASK, DISTRIBUTION_TASK, LIVE_PERFORMANCE_TASK, PNL_BACKFILL_TASK, SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, TECHNICAL_OUTCOMES_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
+    BENCHMARK_TASK, DISTRIBUTION_TASK, LIVE_PERFORMANCE_TASK, PNL_BACKFILL_TASK, PORTFOLIO_RISK_TASK, SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, TECHNICAL_OUTCOMES_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
     RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
     require_indmoney_analysis,
 )
@@ -391,8 +391,9 @@ def test_transport_prefix_keeps_legacy_reservations_outside_recovery(recovery):
     assert app.conf.task_create_missing_queues is False
     assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
                                          PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK, PNL_BACKFILL_TASK,
-                                         SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, LIVE_PERFORMANCE_TASK}
+                                         SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, LIVE_PERFORMANCE_TASK, PORTFOLIO_RISK_TASK}
     assert "app.domains.scorecards.tasks" in app.conf.imports
+    assert "app.domains.portfolio_events.risk_tasks" in app.conf.imports
     assert app.conf.beat_schedule == {}
     assert app.conf.worker_enable_remote_control is False
 
@@ -593,6 +594,12 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/bottom/start", True),
     ("POST", "/runs/scorecards/indmoney_us/revisions/7/custom/custom-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/start", False),
     ("POST", "/runs/scorecards/indmoney_us/finals/271/place-orders", False),
+    ("POST", "/runs/scorecards/india/workflows/318/chart-risk-replay/entry-observation", True),
+    ("POST", "/runs/scorecards/indmoney_us/workflows/151/chart-risk-replay/entry-observation", True),
+    ("POST", "/runs/scorecards/india/workflows/318/chart-risk-replay/place-orders", False),
+    ("POST", "/runs/scorecards/indmoney_us/basket-selection-pilot/151/5132/override", True),
+    ("POST", "/runs/scorecards/india/basket-selection-pilot/318/6447/override", True),
+    ("POST", "/runs/scorecards/india/basket-selection-pilot/318/6447/place-orders", False),
     ("POST", "/runs/scorecards/indmoney_us/board/refresh-orders", False),
     ("POST", "/unrecognized/new-financial-route", False),
 ])

@@ -16,6 +16,7 @@ ZERODHA_SYNC_TASK = "app.domains.zerodha.tasks.sync_portfolio_snapshot_task"
 PAIRWISE_TASK = "app.domains.scorecards.pair_task.advance_pairwise"
 THREATS_TASK = "app.domains.scorecards.tasks.process_threat_work"
 TECHNICAL_OUTCOMES_TASK = "app.domains.scorecards.tasks.backfill_technical_outcomes"
+PORTFOLIO_RISK_TASK = "app.domains.portfolio_events.risk_tasks.refresh_portfolio_risk"
 INDIA_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_india_bottom_scorecard"
 US_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_us_bottom_scorecard"
 SWING_PLAYBOOKS_TASK = "app.domains.swing_playbooks.tasks.execute_run"
@@ -28,7 +29,7 @@ SCORECARD_WAKEUP_TASK = "app.domains.mails.tasks.deliver_scorecard_wakeup"
 RECOVERY_TASKS = frozenset({
     ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK,
     US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
-    SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, PNL_BACKFILL_TASK, LIVE_PERFORMANCE_TASK,
+    SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, PNL_BACKFILL_TASK, LIVE_PERFORMANCE_TASK, PORTFOLIO_RISK_TASK,
 })
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
@@ -247,6 +248,12 @@ def recovery_http_allowed(method, path):
             "/jobs", "/prompts", "/providers", "/api-usage",
         ))
     if method == "POST":
+        if re.fullmatch(
+            r"/runs/scorecards/(?:india|indmoney_us)/(?:workflows/[1-9][0-9]*/chart-risk-replay/entry-observation"
+            r"|basket-selection-pilot/[1-9][0-9]*/[1-9][0-9]*/override)", path,
+        ):
+            # Owner-scoped preview observations. The optional override has separate replay and account gates.
+            return True
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/buy-history/(?:read|import)", path):
             # Read or import the authenticated owner's executed-trade records.
             # Neither handler sends a broker order, queues work, or changes a workflow.

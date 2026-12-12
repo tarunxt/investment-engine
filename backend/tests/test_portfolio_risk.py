@@ -1,4 +1,6 @@
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -25,6 +27,56 @@ def test_preopen_window_tracks_us_daylight_saving_and_venue_holidays():
     assert check_due("us", stamp("2026-07-03T13:25:00Z")) is None
     assert check_due("india", stamp("2026-12-10T03:25:00Z")).open_at == stamp("2026-12-10T09:00:00+05:30")
     assert check_due("india", stamp("2026-12-25T03:25:00Z")) is None
+
+
+def test_contained_worker_only_nominates_named_task_during_risk_windows(monkeypatch):
+    from app.core.config import settings
+    from app.core.recovery import PORTFOLIO_RISK_TASK
+    from app.domains.scorecards.pair_delivery import relay_portfolio_risk
+
+    app = SimpleNamespace(send_task=Mock())
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    monkeypatch.setattr(settings, "portfolio_held_risk_enabled", True)
+    monkeypatch.setattr(settings, "portfolio_overnight_risk_enabled", True)
+    for non_window in ("2026-12-12T03:25:30Z", "2026-12-11T14:30:00Z", "2026-12-25T14:25:30Z"):
+        relay_portfolio_risk(app, stamp(non_window))
+    app.send_task.assert_not_called()
+    for scheduled in ("2026-12-11T03:25:30Z", "2026-12-11T14:15:30Z", "2026-12-11T14:25:30Z", "2026-12-11T21:30:30Z"):
+        relay_portfolio_risk(app, stamp(scheduled))
+        app.send_task.assert_called_once_with(PORTFOLIO_RISK_TASK, expires=45, retry=False)
+        app.send_task.reset_mock()
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "0")
+    relay_portfolio_risk(app, stamp("2026-12-11T14:25:30Z"))
+    app.send_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_contained_risk_does_not_reach_providers_without_redis_admission(monkeypatch):
+    from app.domains.portfolio_events import risk_service
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, zone):
+            return stamp("2026-12-11T03:25:30Z").astimezone(zone)
+
+    class Denied:
+        set = AsyncMock(return_value=False)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+    denied = Denied()
+    provider = AsyncMock(side_effect=AssertionError("unadmitted provider call"))
+    monkeypatch.setattr(risk_service, "datetime", Clock)
+    monkeypatch.setattr(risk_service, "redis_client", lambda: denied)
+    monkeypatch.setattr(risk_service, "scheduled_inputs", provider)
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    assert await risk_service.run_scheduled() == 0
+    denied.set.assert_awaited_once_with(risk_service.RECOVERY_ADMISSION_KEY, "1", nx=True, ex=85)
+    provider.assert_not_awaited()
 
 
 def test_event_requires_primary_source_and_receipt_before_cutoff():
