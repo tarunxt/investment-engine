@@ -89,7 +89,7 @@ async def venue_coverage(db, venue, schedule, as_of):
         valid = bool(receipt and SHA256.fullmatch(receipt.revision)
                      and SHA256.fullmatch(checksum)
                      and type(receipt.rows) is int and receipt.rows > 0
-                     and receipt.source == market.archive_url(venue, day)
+                     and receipt.source in india_bar_sources(venue, day)
                      and utc_stamp(receipt.observed_at) >= datetime.fromisoformat(schedule[day]))
         expected = receipt.bar_rows if valid and type(receipt.bar_rows) is int else None
         if valid:

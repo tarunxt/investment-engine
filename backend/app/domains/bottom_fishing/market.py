@@ -35,6 +35,31 @@ async def archive_download(client, primary, alternate):
         return await download(client, alternate)
 
 
+async def venue_archive_download(client, venue, day, *, preferred_url=None):
+    archive = archive_url(venue, day)
+    if venue == "NSE":
+        return await archive_download(client, archive.replace("nsearchives.", "archives."), archive), archive
+
+    direct = market_archive.bse_bar_csv_url(day)
+    first, second = (archive, direct) if preferred_url == archive else (direct, archive)
+    headers = {"User-Agent": "Cred-X/1.0", "Accept": "text/csv, application/octet-stream"}
+
+    async def fetch(url):
+        payload = await download(client, url, headers=headers)
+        if url == direct:
+            header = payload.partition(b"\n")[0].removeprefix(b"\xef\xbb\xbf").rstrip(b"\r").split(b",")
+            if not {b"TradDt", b"ISIN", b"OpnPric", b"HghPric", b"LwPric", b"ClsPric", b"TtlTradgVol"}.issubset(header):
+                raise ValueError("Unexpected BSE CSV response")
+        elif not payload.startswith(b"PK\x03\x04"):
+            raise ValueError("Unexpected BSE ZIP response")
+        return payload, url
+
+    try:
+        return await fetch(first)
+    except (httpx.HTTPError, ValueError):
+        return await fetch(second)
+
+
 def issuer_action_key(isin, start, end):
     return f"bottom:issuer-actions:{isin}:{start}:{end}"
 

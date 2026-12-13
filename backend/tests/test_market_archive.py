@@ -55,7 +55,10 @@ def us_candle(listing, close, observed, **extras):
 
 
 @pytest.mark.asyncio
-async def test_india_tight_base_can_reject_a_verified_local_range_without_longer_history(db_factory, monkeypatch):
+@pytest.mark.parametrize("sessions,high,unverified", [(28, 120, 0), (8, 120, 0), (8, 104, 1), (7, 120, 1)])
+async def test_india_tight_base_can_reject_a_verified_local_range_without_longer_history(
+    db_factory, monkeypatch, sessions, high, unverified,
+):
     from app.domains.bottom_fishing import archive_readiness
     from app.domains.scorecards import india_tight_base_archive, india_tight_base_upstox, og_advice_sources
 
@@ -63,7 +66,7 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
     schedule = {day.isoformat(): day.isoformat() + "T15:30:00+05:30"
                 for day in (end - timedelta(days=offset) for offset in reversed(range(127)))}
     captured = STAMP("2026-12-12T12:00:00+05:30")
-    recent = dict(list(schedule.items())[-28:])
+    recent = dict(list(schedule.items())[-sessions:])
     awaitable_scope = AsyncMock(return_value=({"NSE": schedule}, None, None, None))
     monkeypatch.setattr(archive_readiness, "archive_scope", awaitable_scope)
     monkeypatch.setattr(india_tight_base_archive, "repair_india_tight_base_archive", AsyncMock(return_value={}))
@@ -84,15 +87,15 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
 
     monkeypatch.setattr(india_tight_base_upstox, "private_recovery", provider)
     async with db_factory.begin() as db:
-        observations = {day: india_candle(INDIA, ISIN, day, close, captured.isoformat(), high=120.0)
+        observations = {day: india_candle(INDIA, ISIN, day, close, captured.isoformat(), high=float(high))
                         for day, close in recent.items()}
         await market_archive.store_bars(db, "india", {INDIA: ISIN}, {INDIA: observations})
         resolution = {"exchange": "NSE", "symbol": "ENRIN", "isin": ISIN}
         charts, coverage = await og_advice_sources.india_tight_base_assessment(
             db, [(resolution, None, None)], captured, recover=True, owner=42)
         assert charts == {}
-        assert coverage["unverified"] == 0
-        assert coverage["verified_short_window_rejections"] == 1
+        assert coverage["unverified"] == unverified
+        assert coverage.get("verified_short_window_rejections", 0) == 1 - unverified
 
 
 @pytest.mark.asyncio

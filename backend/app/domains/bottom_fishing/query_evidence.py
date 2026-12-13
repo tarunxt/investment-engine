@@ -4,6 +4,7 @@ import io
 import json
 import zipfile
 import math
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 
 import ast
@@ -11,6 +12,7 @@ import asyncio
 
 import httpx
 from app.domains.scorecards.research import INDIA
+from app.domains.scorecards.market_archive import bse_bar_csv_url
 from app.domains.zerodha.upstox_history import daily_history
 from app.domains.zerodha.upstox_quotes import load_instruments
 from .issuer import issuer
@@ -44,32 +46,37 @@ async def daily_closes(client,cache,guard,instrument,stamp,last_session,calendar
     return closes
 
 
-def archive_quotes(payload, venue, day):
+def archive_quotes(payload, venue, day, *, source=None):
     from .column_facts import number
     result = {}
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        files = [f for f in archive.infolist() if f.filename.lower().endswith(".csv") and f.file_size <= 16_000_000]
-        if len(files) != 1:
-            raise ValueError("Unexpected exchange archive")
-        with archive.open(files[0]) as raw:
-            for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig")):
-                if row.get("TradDt") != day or venue == "NSE" and row.get("SctySrs") != "EQ":
-                    continue
-                isin, price = row.get("ISIN"), number(row.get("ClsPric"))
-                if not isin or price is None or price <= 0:
-                    continue
-                key = venue + "_EQ|" + isin
-                if key in result:
-                    result[key] = None  # Multiple series must not be paired by ISIN alone.
-                    continue
-                values = {"price": price}
-                reference = number(row.get("PrvsClsgPric"))
-                if reference is not None and reference > 0:
-                    values["day_return"] = 100 * (price / reference - 1)
-                volume = number(row.get("TtlTradgVol"))
-                if volume is not None and volume >= 0:
-                    values["quote_volume"] = volume
-                result[key] = values
+    with ExitStack() as stack:
+        if venue == "BSE" and source == bse_bar_csv_url(day):
+            raw = io.BytesIO(payload)
+        else:
+            archive = stack.enter_context(zipfile.ZipFile(io.BytesIO(payload)))
+            files = [f for f in archive.infolist() if f.filename.lower().endswith(".csv") and f.file_size <= 16_000_000]
+            if len(files) != 1:
+                raise ValueError("Unexpected exchange archive")
+            raw = stack.enter_context(archive.open(files[0]))
+        stream = stack.enter_context(io.TextIOWrapper(raw, encoding="utf-8-sig"))
+        for row in csv.DictReader(stream):
+            if row.get("TradDt") != day or venue == "NSE" and row.get("SctySrs") != "EQ":
+                continue
+            isin, price = row.get("ISIN"), number(row.get("ClsPric"))
+            if not isin or price is None or price <= 0:
+                continue
+            key = venue + "_EQ|" + isin
+            if key in result:
+                result[key] = None  # Multiple series must not be paired by ISIN alone.
+                continue
+            values = {"price": price}
+            reference = number(row.get("PrvsClsgPric"))
+            if reference is not None and reference > 0:
+                values["day_return"] = 100 * (price / reference - 1)
+            volume = number(row.get("TtlTradgVol"))
+            if volume is not None and volume >= 0:
+                values["quote_volume"] = volume
+            result[key] = values
     return {k: v for k, v in result.items() if v}
 
 
