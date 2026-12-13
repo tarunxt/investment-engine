@@ -7,6 +7,8 @@ TIGHT_BASE = "tight-base"
 BASE_RECLAIM = "base-reclaim"
 SETUPS = (TIGHT_BASE, BASE_RECLAIM)
 TIGHT_BASE_SESSIONS = 28
+TIGHT_BASE_WIDTH_SESSIONS = 8  # Seven completed sessions before the decision candle.
+TIGHT_BASE_MAX_WIDTH = 0.08
 TIGHT_BASE_CHANNEL_POLICY = "tight-base-bottom-channel-v1"
 CHANNEL_SESSIONS = 126
 CHANNEL_POSITION_FIELD = f"{CHANNEL_SESSIONS} day channel position"
@@ -30,6 +32,13 @@ def ratio(current, prior):
     return current / prior if prior > 0 else None
 
 
+def exceeds_tight_base_width(bars):
+    if len(bars) < TIGHT_BASE_WIDTH_SESSIONS:
+        return False
+    recent = [bar for _, bar in bars[-TIGHT_BASE_WIDTH_SESSIONS:-1]]
+    return range_width(recent) > TIGHT_BASE_MAX_WIDTH
+
+
 def tight_base(bars):
     if len(bars) < TIGHT_BASE_SESSIONS:
         return fit(TIGHT_BASE, "Unverified", "28 consecutive completed sessions are required.")
@@ -49,7 +58,7 @@ def tight_base(bars):
         return fit(TIGHT_BASE, "Unverified", "Comparable volume across both windows is unavailable.", metrics=metrics)
     if range_ratio is None or true_range_ratio is None:
         return fit(TIGHT_BASE, "Unverified", "The prior price range has no usable baseline.", metrics=metrics)
-    width_pass = width <= 0.08
+    width_pass = width <= TIGHT_BASE_MAX_WIDTH
     compression_pass = width <= 0.04 or min(range_ratio, true_range_ratio) <= 0.80
     volume_pass = volume_ratio <= 0.95
     if width_pass and compression_pass and volume_pass:

@@ -248,7 +248,8 @@ class ClosingInputs:
                 return saved.payload["quotes"]
         if pinned and not saved:
             raise ValueError("Pinned exchange archive evidence is unavailable")
-        fetched = await self._download_close(client, venue, day, identities)
+        fetched = await self._download_close(client, venue, day, identities,
+                                             preferred_url=saved.payload.get("source") if saved else None)
         if fetched is None:
             return {}
         quotes, bars, source, checksum = fetched
@@ -264,11 +265,9 @@ class ClosingInputs:
             self.market_revisions[venue] = revision
         return quotes
 
-    async def _download_close(self, client, venue, day, identities, previous_checksum=None):
-        url = market.archive_url(venue, day.isoformat())
+    async def _download_close(self, client, venue, day, identities, previous_checksum=None, *, preferred_url=None):
         try:
-            raw = await (market.archive_download(client, url.replace("nsearchives.", "archives."), url)
-                         if venue == "NSE" else market.download(client, url))
+            raw, url = await market.venue_archive_download(client, venue, day.isoformat(), preferred_url=preferred_url)
             checksum = sha256(raw).hexdigest()
             if checksum == previous_checksum:
                 return None
@@ -396,7 +395,7 @@ def archive_content(quotes, bars):
 
 def parse_close(raw, venue, day, close, identities, url, received):
     session = day.isoformat()
-    quotes = archive_quotes(raw, venue, session)
+    quotes = archive_quotes(raw, venue, session, source=url)
     matched = extract_archive(raw, venue, session, close, identities, url,
                               nse_series=market_archive.INDIA_EQUITY_SERIES)
     bars = {}

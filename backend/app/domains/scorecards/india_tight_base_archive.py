@@ -18,6 +18,7 @@ from sqlalchemy import select
 from app.domains.bottom_fishing import market as closing_market
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from . import india_tight_base_identity, market_archive, technical_sources
+from .og_chart_advice import TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS
 from .research import download
 
 log = logging.getLogger(__name__)
@@ -125,18 +126,7 @@ async def bar_file(client, cache, venue, day, close, identities):
             return None
         if not await cache.set("tech3:fetch:" + file_key, "1", nx=True, ex=25):
             return None
-        if venue == "BSE":
-            csv_url = market_archive.bse_bar_csv_url(day)
-            headers = {"User-Agent": "Cred-X/1.0", "Accept": "text/csv, application/octet-stream"}
-            try:
-                raw = await download(client, csv_url, headers=headers)
-                if not raw.startswith((b"TradDt,", b"\xef\xbb\xbfTradDt,")):
-                    raise ValueError("Unexpected BSE CSV response")
-                url = csv_url
-            except (httpx.HTTPError, ValueError):
-                raw = await download(client, url, headers=headers)
-        else:
-            raw = await closing_market.archive_download(client, url.replace("nsearchives.", "archives."), url)
+        raw, url = await closing_market.venue_archive_download(client, venue, day)
         receipt = {"url": url, "received_at": datetime.now(timezone.utc).isoformat(), "published_at": None}
     found = await asyncio.to_thread(technical_sources.extract_archive, raw, venue, day, close, identities, url,
                                     nse_series=market_archive.INDIA_EQUITY_SERIES)
@@ -267,13 +257,25 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                     if not needed_bars[item]:
                         del needed_bars[item]
 
-            # Complete near-full listing windows first and skip dates waiting to retry.
+            # Finish charts that fit in this check, then fetch the recent dates
+            # that can establish an independent disqualification.
             gaps = Counter(key for listings in needed_bars.values() for key in listings)
-            planned = sorted(needed_bars, key=lambda item: (
-                min(gaps[key] for key in needed_bars[item]), -len(needed_bars[item]),
-                date.fromisoformat(item[1]).toordinal()
-                * (-1 if item[0] == "BSE" or splits.keys() & needed_bars[item].keys() else 1), item[0],
-            ))
+            recent = {venue: list(schedule)[-TIGHT_BASE_SESSIONS:] for venue, schedule in schedules.items()}
+
+            def priority(item):
+                venue, day = item
+                remaining = min(gaps[key] for key in needed_bars[item])
+                if remaining <= MAX_DATES_PER_CHECK:
+                    group = 0
+                elif day in recent[venue][-TIGHT_BASE_WIDTH_SESSIONS:]:
+                    group = 1
+                elif day in recent[venue]:
+                    group = 2
+                else:
+                    group = 3
+                return group, remaining, -len(needed_bars[item]), day, venue
+
+            planned = sorted(needed_bars, key=priority)
             report["session_files_needed"] = len(planned)
             deferred = await cache.mget([f"tech3:bar-retry:{venue}:{day}" for venue, day in planned]) if planned else []
             ready = [item for item, wait in zip(planned, deferred, strict=True) if not wait]

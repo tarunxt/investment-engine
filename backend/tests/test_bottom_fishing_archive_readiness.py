@@ -9,11 +9,11 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401 - register mapped relationship targets
-from app.domains.bottom_fishing import archive_calendar, market
+from app.domains.bottom_fishing import archive_calendar, market, preparation
 from app.domains.bottom_fishing.archive_readiness import catch_up, readiness
-from app.domains.bottom_fishing.closing_inputs import save_session
+from app.domains.bottom_fishing.closing_inputs import ClosingInputs, get_session, save_session
 from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
-from app.domains.scorecards.market_archive import normalized_bar
+from app.domains.scorecards.market_archive import bse_bar_csv_url, normalized_bar, read_bars
 from app.domains.scorecards.market_archive_models import MarketDailyBar
 from app.domains.scorecards.technical_sources import session_calendar
 
@@ -46,11 +46,15 @@ def raw_bar(day, stamp, listing, isin, observed=AT):
     return MarketDailyBar(**normalized_bar("india", listing, isin, day, values))
 
 
+def exchange_csv(day, ticker):
+    return ("TradDt,SctySrs,TckrSymb,ISIN,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol\n"
+            f"{day},EQ,{ticker},{ABC},10,11,9,10,9,100\n").encode()
+
+
 def exchange_file(day, ticker):
     payload = BytesIO()
     with ZipFile(payload, "w") as zipped:
-        zipped.writestr("bars.csv", "TradDt,SctySrs,TckrSymb,ISIN,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol\n"
-                         f"{day},EQ,{ticker},{ABC},10,11,9,10,9,100\n")
+        zipped.writestr("bars.csv", exchange_csv(day, ticker))
     return payload.getvalue()
 
 
@@ -125,6 +129,8 @@ async def test_catch_up_resumes_after_provider_failure_and_repairs_receipt_witho
 
     def vendor(request):
         if request.url.host == "www.bseindia.com":
+            if str(request.url) == bse_bar_csv_url(day):
+                return httpx.Response(200, content=b"<html>Unavailable</html>")
             return httpx.Response(next(bse_responses), content=bse)
         return httpx.Response(200, content=nse)
 
@@ -144,3 +150,59 @@ async def test_catch_up_resumes_after_provider_failure_and_repairs_receipt_witho
         report, _ = await readiness(sessions, THROUGH, datetime.now(market.INDIA), target_sessions=1)
         assert report["archive_ready"]
         assert (await catch_up(sessions, client, cache, report, identities, 1))["attempts"] == []
+
+
+@pytest.mark.anyio
+async def test_background_warmer_retains_official_bse_csv_with_durable_provenance(sessions):
+    day = THROUGH.isoformat()
+    calendars = {"NSE": {}, "BSE": session_calendar(AT, "BSE", [], 1)}
+    source = bse_bar_csv_url(day)
+    requests = []
+
+    def vendor(request):
+        requests.append(str(request.url))
+        assert str(request.url) == source
+        return httpx.Response(200, content=b"\xef\xbb\xbf" + exchange_csv(day, "123"))
+
+    inputs = ClosingInputs(sessions, AT, calendars["BSE"])
+    async with FakeRedis() as cache, httpx.AsyncClient(transport=httpx.MockTransport(vendor)) as client:
+        await preparation.warm_archive(client, cache, inputs, MASTER, AT, calendars=calendars)
+        await cache.flushall()
+        await preparation.warm_archive(client, cache, inputs, MASTER, AT, calendars=calendars)
+    assert requests == [source]
+    observed = datetime.now(market.INDIA)
+    report, _ = await readiness(sessions, THROUGH, observed, target_sessions=1)
+    assert report["venues"]["BSE"]["verified_sessions"] == 1
+    async with sessions() as db:
+        receipt = await get_session(db, THROUGH, "close:BSE")
+        bars = await read_bars(db, "india", {"BSE:123": ABC}, calendars["BSE"], observed)
+    assert receipt.payload["source"] == source
+    assert receipt.payload["quotes"][f"BSE_EQ|{ABC}"]["quote_volume"] == 100
+    assert bars["BSE:123"][day]["url"] == source
+    assert bars["BSE:123"][day]["close"] == 10
+
+
+@pytest.mark.anyio
+async def test_legacy_bse_receipt_repairs_bars_with_same_archive_checksum(sessions):
+    day = THROUGH.isoformat()
+    source = market.archive_url("BSE", day)
+    body = exchange_file(day, "123")
+    checksum = sha256(body).hexdigest()
+    saved_quotes = {f"BSE_EQ|{ABC}": {"price": 10}}
+    async with sessions.begin() as db:
+        await save_session(db, THROUGH, "close:BSE", {
+            "source": source, "rows": 1, "bar_rows": 1, "quotes": saved_quotes, "archive_sha256": checksum,
+        }, AT, checksum)
+
+    def vendor(request):
+        assert str(request.url) == source
+        return httpx.Response(200, content=body)
+
+    inputs = ClosingInputs(sessions, AT, session_calendar(AT, "BSE", [], 1))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(vendor)) as client:
+        assert await inputs.venue(client, "BSE", {"BSE:123": ABC}, force=True)
+    async with sessions() as db:
+        receipt = await get_session(db, THROUGH, "close:BSE", revision=checksum)
+        bars = await read_bars(db, "india", {"BSE:123": ABC}, inputs.calendar, datetime.now(market.INDIA))
+    assert receipt.payload["quotes"] == saved_quotes
+    assert bars["BSE:123"][day]["url"] == source
