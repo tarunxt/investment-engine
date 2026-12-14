@@ -3843,8 +3843,9 @@ function ScopedZerodhaBasketPreviewDialog({
                 ) : null}
 
                 {(!isZerodhaPreview || savedWorkflowEligibility !== null) && <div className="mb-5 space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-                  {savedWorkflowEligibility !== null && <p>{savedWorkflowEligibility} of {finalListings.length} listings met trade eligibility in the saved Final Actionables. The buy and sell quantities below are portfolio allocation estimates.</p>}
-                  {!isZerodhaPreview && <p>Recommended cash uses saved holdings values. Projected cash uses the selected quantities and IEX estimate prices. Entry guidance uses the saved chart and the verified quote for the execution venue.</p>}
+                  {savedWorkflowEligibility !== null && <p>{savedWorkflowEligibility} of {finalListings.length} listings met trade eligibility in the saved Final Actionables.</p>}
+                  {isZerodhaPreview ? <p>Basket quantities are portfolio allocation estimates.</p> :
+                    <p>Basket groups, draft quantities and amounts are allocation estimates. Recommended cash uses saved holdings values. Projected cash uses the selected quantities and IEX estimate prices. Entry guidance uses the saved chart and the verified quote for the execution venue.</p>}
                 </div>}
 
                 <div className="mb-5 grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3">
