@@ -1421,13 +1421,17 @@ async def csv_attempt_calculation(portfolio: Portfolio, attempt_id: int, listing
 
 
 @router.get("/{portfolio}/attempts/{attempt_id}")
-async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
+async def attempt_result(portfolio:Portfolio,attempt_id:int,db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user),
+                         review_swing: bool = False):
     a=await owned(db,user.id,portfolio,"attempt",attempt_id)
     if a.data.get("card") == "bottom":
         from . import bottom
         return await bottom.read_result(db, user.id, portfolio, a)
     if (a.data.get("card") == CSV_CARD or a.data.get("card") in THEMES) and a.result_json:
-        return a.result_json
+        result = csv_scorecard_runs.with_coverage_diagnostic(a.result_json)
+        if review_swing and portfolio == "india" and result["status"] in ("partial", "unassessed"):
+            result = {**result, "swing_listing_review": await csv_scorecard_runs.review_swing_listings(db, user.id, a)}
+        return result
     if (a.data.get("card") == "threats" and a.result_json
             and a.row.status in {"completed", "partial", "unassessed", "failed", "cancelled"}
             and (not a.data.get("threat_work") or a.data["threat_work"].get("phase") == "done")):

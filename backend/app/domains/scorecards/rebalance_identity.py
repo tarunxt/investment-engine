@@ -1,10 +1,11 @@
-"""Resolve punctuation aliases only with an unambiguous same-venue instrument and issuer."""
+"""Verify Indian Swing listings against the equity directory before scoring."""
 import re
 from collections import defaultdict
 
 import httpx
 
 from app.domains.zerodha.upstox_quotes import technical_instruments
+from .market_archive import INDIA_EQUITY_SERIES
 
 
 def issuer_name(name):
@@ -27,7 +28,22 @@ SWING_IDENTITIES = {
     "NSE:ICICIBC": ("NSE:ICICIBANK", "INE090A01021", "https://nsearchives.nseindia.com/content/circulars/CML74453.pdf"),
     "NSE:PBFINTECH": ("NSE:POLICYBZR", "INE417T01026", "https://nsearchives.nseindia.com/content/circulars/CML77493.pdf"),
     "NSE:RIL": ("NSE:RELIANCE", "INE002A01018", "https://nsearchives.nseindia.com/content/circulars/CML61328.pdf"),
+    "NSE:VARUNBEV": ("NSE:VBL", "INE200M01039", "https://nsearchives.nseindia.com/corporate/ixbrl/INTEGRATED_FILING_INDAS_207093_30102026145815_iXBRL_WEB.html"),
+    "NSE:TATAMOTORS": ("NSE:TMPV", "INE155A01022", "https://nsearchives.nseindia.com/content/circulars/CML70875.pdf"),
 }
+
+AMBIGUOUS_TATA = (
+    "TATAMOTORS is retired. Identify TMPV for Tata Motors Passenger Vehicles or TMCV for Tata Motors Commercial Vehicles."
+)
+
+
+def swing_listing_issue(key):
+    if key == "NSE:TATAMOTORS":
+        return AMBIGUOUS_TATA
+    if key in SWING_IDENTITIES:
+        target = SWING_IDENTITIES[key][0]
+        return f"Verify {key} against the issuer and its documented listing {target}."
+    return "The Swing ticker could not be verified in the active equity directory. Use the current exchange ticker."
 
 
 def documented_alias(stock, master):
@@ -74,14 +90,29 @@ def aliases(stocks, master):
     return found
 
 
-async def publication_aliases(listings, evidence):
-    if not any("_" in k or k == SIEMENS_ALIAS or k in SWING_IDENTITIES for k in listings):
-        return {}
+async def india_swing_directory():
     try:
         async with httpx.AsyncClient(timeout=4) as client:
-            found = aliases(listings.values(), await technical_instruments(client))
+            return await technical_instruments(client)
     except (httpx.HTTPError, OSError, ValueError, RuntimeError):
         return {}
+
+
+def swing_isin(stock, master):
+    record = master.get(stock["listing"], {})
+    isin = record.get("isin") or ""
+    equity_series = stock["exchange"] == "BSE" or record.get("series") in INDIA_EQUITY_SERIES
+    if equity_series and re.fullmatch(r"IN[A-Z0-9]{10}", isin) and stock.get("isin") in (None, "", isin):
+        return isin
+    return None
+
+
+async def publication_aliases(listings, evidence, *, unresolved=None):
+    verify_swing = unresolved is not None and bool(evidence)
+    if not verify_swing and not any("_" in k or k == SIEMENS_ALIAS or k in SWING_IDENTITIES for k in listings):
+        return {}
+    master = await india_swing_directory()
+    found = aliases(listings.values(), master)
     for old, new in list(found.items()):
         row = listings[old]
         existing = listings.get(new)
@@ -101,7 +132,35 @@ async def publication_aliases(listings, evidence):
                 observation.update(listing=new, reported_listing=old)
                 if old in SWING_IDENTITIES:
                     observation["identity_source"] = SWING_IDENTITIES[old][2]
+    # A directory outage supplies no evidence that a listing is invalid. Keep
+    # the existing input and coverage checks for that run.
+    if verify_swing and master:
+        reject_unverified_swing(listings, evidence, unresolved, master)
     return found
+
+
+def reject_unverified_swing(listings, evidence, unresolved, master):
+    excluded = {}
+    for key, stock in list(listings.items()):
+        if stock["origin"] != "contender" or not stock["sources"] or stock.get("screener_runs"):
+            continue
+        if isin := swing_isin(stock, master):
+            stock.update(isin=isin, listing_identity_source="Upstox equity instrument directory")
+        else:
+            excluded[key] = listings.pop(key)
+    if not excluded:
+        return
+    verified = []
+    for observation in evidence:
+        key = observation["listing"]
+        if key not in excluded:
+            verified.append(observation)
+            continue
+        stock = excluded[key]
+        unresolved.append({"exchange": stock["exchange"], "symbol": stock["symbol"], "name": stock["name"],
+                           "origin": "swing", "job_id": observation["job_id"],
+                           "reason": swing_listing_issue(observation.get("reported_listing", key))})
+    evidence[:] = verified
 
 
 def dual_venue_groups(stocks, master):

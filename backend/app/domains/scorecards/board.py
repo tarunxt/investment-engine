@@ -442,6 +442,10 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
                 entry["scored"] = assessed
                 entry["expected"] = len(saved)
                 entry["quality"] = f"{complete} complete · {assessed-complete} provisional · {len(saved)-assessed} unassessed"
+                if not error and status in ("partial", "unassessed") and (key == csv_scorecard.CARD or key in THEMES):
+                    from .csv_scorecard_runs import coverage_diagnostic
+
+                    error = coverage_diagnostic(saved)
             if no_matches:
                 entry["quality"] = "Complete · zero qualifying listings"
             if error:

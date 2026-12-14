@@ -159,6 +159,13 @@ def dataset(manifest):
     warnings = []
     if manifest.get("unresolved"):
         warnings.append(f"{len(manifest['unresolved'])} source records need listing verification. They are excluded from the CSV.")
+        swing_warnings = dict.fromkeys(
+            f"{row['exchange']}:{row['symbol']} · {row['reason']}"
+            for row in manifest["unresolved"] if row.get("origin") == "swing"
+        )
+        warnings.extend(list(swing_warnings)[:5])
+        if len(swing_warnings) > 5:
+            warnings.append(f"{len(swing_warnings) - 5} additional Swing listings require verification.")
     return {"columns": list(headers), "name_column": 0, "rows": rows, "warnings": warnings, "tabs": tabs,
             "blank_values": blanks, "holdings_as_of": manifest["snapshot_at"], "upload": parameters.get("csv")}
 
