@@ -131,6 +131,7 @@ function Board({
   > | null>(null);
   const [refreshingFx, setRefreshingFx] = useState(false);
   const [distributionRefresh, setDistributionRefresh] = useState(0);
+  const [distributionsRequested, setDistributionsRequested] = useState(false);
   const [savedTab, setTab] = useDashboardPreference<string>("tab", "overview", [
     "overview",
     "market-review",
@@ -403,6 +404,20 @@ function Board({
   );
   const tableStyle =
     "w-full min-w-[560px] text-left text-sm [&_th]:px-4 [&_th]:py-2 [&_td]:px-4 [&_td]:py-3 [&_td]:align-top";
+  const distributions = (
+    <PortfolioDistributions
+      india={sources.includes("zerodha")}
+      us={sources.includes("indmoney")}
+      fx={rate}
+      fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
+      visible={showNumbers}
+      refresh={distributionRefresh}
+      kiteSnapshotAt={kiteSnapshotAt}
+      indmoneyRevision={indmoneyRevision}
+      cash={cash}
+      setCash={setCash}
+    />
+  );
 
   return (
     <section
@@ -481,30 +496,19 @@ function Board({
               indmoneyRevision={indmoneyRevision}
             />
           )}
-          {hasDistributions && (
+          {hasDistributions && (distributionsRequested ? distributions : (
             <LazyMount
-              minHeight={160}
               rootMargin="160px"
+              deferUntilScroll
               fallback={
-                <p role="status" className="rounded-xl border border-teal-100 bg-white p-4 text-sm text-slate-600">
-                  Loading portfolio distributions…
-                </p>
+                <Button type="button" variant="outline" onClick={() => setDistributionsRequested(true)}>
+                  Show portfolio distributions
+                </Button>
               }
             >
-              <PortfolioDistributions
-                india={sources.includes("zerodha")}
-                us={sources.includes("indmoney")}
-                fx={rate}
-                fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
-                visible={showNumbers}
-                refresh={distributionRefresh}
-                kiteSnapshotAt={kiteSnapshotAt}
-                indmoneyRevision={indmoneyRevision}
-                cash={cash}
-                setCash={setCash}
-              />
+              {distributions}
             </LazyMount>
-          )}
+          ))}
           <details
             open={sourceOpen}
             onToggle={(e) => setSourceOpen(e.currentTarget.open)}
