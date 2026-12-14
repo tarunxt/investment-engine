@@ -3,6 +3,7 @@
 import { RefreshBoard } from "./_components/RefreshBoard";
 import { DashboardPreferences, useDashboardPreference } from "./preferences";
 import dynamic from "next/dynamic";
+import { LazyMount } from "@/components/shared/LazyMount";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Info, RefreshCw, Star } from "lucide-react";
@@ -481,7 +482,15 @@ function Board({
             />
           )}
           {hasDistributions && (
-            <>
+            <LazyMount
+              minHeight={160}
+              rootMargin="160px"
+              fallback={
+                <p role="status" className="rounded-xl border border-teal-100 bg-white p-4 text-sm text-slate-600">
+                  Loading portfolio distributions…
+                </p>
+              }
+            >
               <PortfolioDistributions
                 india={sources.includes("zerodha")}
                 us={sources.includes("indmoney")}
@@ -494,7 +503,7 @@ function Board({
                 cash={cash}
                 setCash={setCash}
               />
-            </>
+            </LazyMount>
           )}
           <details
             open={sourceOpen}
