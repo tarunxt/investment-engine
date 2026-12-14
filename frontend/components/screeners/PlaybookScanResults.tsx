@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
@@ -35,12 +36,15 @@ const providerIssue: Record<string, string> = {
   candle_basis: "Upstox candles could not be reconciled to the exchange price and volume basis",
 };
 
-function ChartCoverage({ client, capture, coverage }: { client: CsvClient; capture: number; coverage: TightBaseCoverage }) {
+function ChartCoverage({ client, capture, coverage, verifiedAt, revision, recoveredRevision }: {
+  client: CsvClient; capture: number; coverage: TightBaseCoverage; verifiedAt?: string; revision?: number; recoveredRevision?: number;
+}) {
   const [recheck, setRecheck] = useState<{ coverage: TightBaseCoverage; error?: string; checked_at: string;
-    qualified_listings?: string[] }>();
+    qualified_listings?: string[]; chart_revision?: number | null }>();
   const [checking, setChecking] = useState(false);
   const [issue, setIssue] = useState("");
   const stats = recheck?.coverage ?? coverage;
+  const verifiedRevision = recheck?.chart_revision ?? recoveredRevision;
   const check = async () => {
     setChecking(true);
     setIssue("");
@@ -54,6 +58,7 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
   };
   return <StageEvidence title={recheck ? "Rechecked chart coverage" : "Chart coverage"} rows={[
     ["Screener.in candidates", stats.candidates], ["Qualified", stats.qualified],
+    ["Chart evidence verified at", revision && verifiedAt ? csvDate(verifiedAt, "Asia/Kolkata") : undefined],
     ["Six-month history unverified", stats.unverified], ["Source rows excluded", stats.excluded],
     ["Listings with fewer than 127 sessions", stats.history_ineligible],
     ["Rejected by verified compression or volume checks", stats.verified_short_window_rejections],
@@ -79,10 +84,13 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
         </li>)}
       </ul>
     </details>}
-    {stats.unverified > 0 && <button type="button" className="text-sm text-indigo-700 underline disabled:opacity-60"
+    {stats.unverified > 0 && !verifiedRevision && <button type="button" className="text-sm text-indigo-700 underline disabled:opacity-60"
       onClick={check} disabled={checking}>{checking ? "Rechecking chart coverage…" : "Recheck chart coverage"}</button>}
     {recheck && <p role="status" className="text-sm">{csvDate(recheck.checked_at, "Asia/Kolkata")} · {recheck.error || "Chart coverage complete."}
-      {" "}The saved output below reflects the original run.</p>}
+    </p>}
+    {verifiedRevision && <Link className="text-sm text-indigo-700 underline" href={
+      screenerHref("og", "tight-base") + `&record=${capture}&chart_revision=${verifiedRevision}&view=output`
+    }>Open verified results</Link>}
     {!!recheck?.qualified_listings?.length && <div className="flex flex-wrap items-center gap-2 text-sm">
       <span>Qualified on recheck</span>
       {recheck.qualified_listings.map(listing => <TradingViewSymbolLink key={listing} symbol={listing} market="india"/>)}
@@ -91,8 +99,8 @@ function ChartCoverage({ client, capture, coverage }: { client: CsvClient; captu
   </StageEvidence>;
 }
 
-export function PlaybookScanResults({ client, scan, record, showResults = true }: {
-  client: CsvClient; scan: PlaybookScan; record?: number; showResults?: boolean;
+export function PlaybookScanResults({ client, scan, record, chartRevision, showResults = true }: {
+  client: CsvClient; scan: PlaybookScan; record?: number; chartRevision?: number; showResults?: boolean;
 }) {
   const [result, setResult] = useState<{ id: number; data: PortfolioCsvDataset } | null>();
   const [issue, setIssue] = useState("");
@@ -101,11 +109,12 @@ export function PlaybookScanResults({ client, scan, record, showResults = true }
     const base = portfolioCsvApi("india");
     const id = record ? Promise.resolve(record)
       : client.get<PortfolioCsvUpload[]>(scanCsvPath(base, scan)).then(items => items[0]?.id);
-    id.then(async id => id ? { id, data: await client.get<PortfolioCsvDataset>(scanCsvPath(base + "/" + id, scan)) } : null)
+    id.then(async id => id ? { id, data: await client.get<PortfolioCsvDataset>(scanCsvPath(base + "/" + id, scan) +
+      (chartRevision != null ? `&chart_revision=${chartRevision}` : "")) } : null)
       .then(data => { if (active) setResult(data); })
       .catch(error => { if (active) setIssue(String(error)); });
     return () => { active = false; };
-  }, [client, record, scan]);
+  }, [client, record, scan, chartRevision]);
   if (issue) return <p role="alert" className="text-sm text-rose-800">{issue}</p>;
   if (result === undefined) return <p role="status" className="text-sm">Loading Screener.in results…</p>;
   if (!result) return <p className="text-sm">No Screener.in capture has been published for this scan.</p>;
@@ -119,12 +128,15 @@ export function PlaybookScanResults({ client, scan, record, showResults = true }
       <pre className="whitespace-pre-wrap break-words text-sm">{result.data.capture.required_query}</pre>
     </>}
     {chartFitScan(scan) && <ChartFitPanel client={client} market="india" scan={scan}
-      record={result.id} listings={result.data.rows.map(row => row.listing)}/>}
+      record={result.id} listings={result.data.rows.map(row => row.listing)}
+      chartRevision={scan === "tight-base" ? result.data.capture?.chart_revision ?? 0 : undefined}/>}
   </StageEvidence>;
   return <>
     <CaptureSourceDisclosure id={result.id} source={result.data.capture?.source} at={result.data.capture?.data_as_of}
       market="india" href={screenerHref("og", scan) + "&record=" + result.id}/>
-    {coverage && <ChartCoverage key={result.id} client={client} capture={result.id} coverage={coverage}/>}
+    {coverage && <ChartCoverage key={result.id} client={client} capture={result.id} coverage={coverage}
+      verifiedAt={result.data.capture?.chart_checked_at} revision={result.data.capture?.chart_revision}
+      recoveredRevision={result.data.capture?.recovered_chart_revision}/>}
     <PortfolioCsvTable data={result.data} market="india" empty={coverage && tightBaseEmptyMessage(coverage)}/>
   </>;
 }

@@ -20,6 +20,7 @@ from app.domains.scorecards.csv_import_identity import ListingIndex, directory_f
 from app.domains.scorecards.csv_imports import CsvFile, Portfolio, add, decode_upload, kind, market_for, records
 from app.infrastructure.database.session import get_async_db
 from . import portfolio_csv_holdings as holdings
+from . import tight_base_refresh
 from .universe import utc
 from .screener_queries import ScanId
 from .csv_import_format import CSV_SCREENER
@@ -38,6 +39,8 @@ class PublishedCsv(CsvFile):
 
 
 def scan_scope(scan):
+    if scan == TIGHT_BASE:
+        return tight_base_refresh.SCOPE
     return SCOPE if scan == CSV_SCREENER else f"{SCOPE}-{scan}"
 
 
@@ -78,7 +81,10 @@ async def history(portfolio: Portfolio, response: Response, db=Depends(get_async
     market = market_for(portfolio)
     query = records(user.id, market, feed_scope(market, "fresh", scan), "upload")
     entries = await db.scalars(query.order_by(ActivityLog.id.desc()).limit(HISTORY_LIMIT))
-    return [{**json.loads(entry.details), "id": entry.id} for entry in entries]
+    uploads = [{**json.loads(entry.details), "id": entry.id} for entry in entries]
+    if uploads and scan == TIGHT_BASE:
+        uploads[0] = await tight_base_refresh.with_latest_evidence(db, user.id, uploads[0])
+    return uploads
 
 
 async def load_upload(db, owner, market, upload_id, *, scope=SCOPE):
@@ -137,7 +143,8 @@ async def fresh_scan_requests(portfolio: Portfolio, response: Response, db=Depen
 @router.get("/{upload_id}")
 async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
                   db=Depends(get_async_db), user=Depends(get_current_user), feed: Literal["fresh", "holdings"] = "fresh",
-                  scan: ScanId = CSV_SCREENER, view: Literal["qualified", "source"] = "qualified"):
+                  scan: ScanId = CSV_SCREENER, view: Literal["qualified", "source"] = "qualified",
+                  chart_revision: int | None = None):
     response.headers["Cache-Control"] = "private, no-store"
     market = market_for(portfolio)
     scope = feed_scope(market, feed, scan)
@@ -150,9 +157,22 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
                                   .with_only_columns(ActivityLog.details))
         if summary:
             values = json.loads(summary)
+            if qualified is not None:
+                revised = await tight_base_refresh.selected_revision(db, user.id, upload_id, chart_revision)
+                if revised:
+                    qualified = revised["charts"]
+                    values.update(tight_base_coverage=revised["coverage"], chart_checked_at=revised["checked_at"],
+                                  chart_revision=revised["id"])
+                elif chart_revision == 0 and tight_base_refresh.repairable(values):
+                    latest = await tight_base_refresh.with_latest_evidence(db, user.id, {**values, "id": upload_id})
+                    if "tight_base_evidence_id" in latest:
+                        values["recovered_chart_revision"] = latest["tight_base_evidence_id"]
             capture = {"capture": {"id": upload_id, "source": values.get("source"),
                                    "data_as_of": values.get("data_as_of"), "query": values.get("query"),
-                                   **({field: values[field] for field in ("required_query", "tight_base_coverage")}
+                                   **({field: values[field] for field in ("required_query", "tight_base_coverage",
+                                                                         "chart_checked_at", "chart_revision",
+                                                                         "recovered_chart_revision")
+                                       if field in values}
                                       if qualified is not None else {})}}
     from .og_advice_sources import india_listing
 
@@ -177,8 +197,6 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
 @router.post("/{upload_id}/recheck-tight-base")
 async def recheck_tight_base(portfolio: Portfolio, upload_id: int, response: Response,
                              db=Depends(get_async_db), user=Depends(get_current_user)):
-    from .og_advice_sources import india_tight_base_assessment, india_tight_base_error
-
     response.headers["Cache-Control"] = "private, no-store"
     market, owner = market_for(portfolio), user.id
     scope = feed_scope(market, "fresh", TIGHT_BASE)
@@ -186,17 +204,11 @@ async def recheck_tight_base(portfolio: Portfolio, upload_id: int, response: Res
                               .with_only_columns(ActivityLog.details))
     if not summary:
         raise HTTPException(404, "This Tight Base capture is unavailable in this portfolio.")
-    saved = json.loads(summary)
+    saved = {**json.loads(summary), "id": upload_id}
     if saved.get("tight_base_policy") != TIGHT_BASE_CHANNEL_POLICY:
         raise HTTPException(409, "This capture predates the six-month chart filter.")
     data = await archived_file(db, owner, market, upload_id, scope=scope)
-    cutoff = datetime.fromisoformat(saved["data_as_of"])
-    charts, coverage = await india_tight_base_assessment(db, data["resolutions"], cutoff, recover=True,
-                                                         directory_unavailable=bool(data.get("directory_warnings")),
-                                                         owner=owner)
-    await db.commit()
-    return {"coverage": coverage, "error": india_tight_base_error(coverage),
-            "checked_at": datetime.now(timezone.utc).isoformat(), "qualified_listings": sorted(charts)}
+    return await tight_base_refresh.recheck(db, owner, saved, data)
 
 
 @router.post("", status_code=201)

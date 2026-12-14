@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 
 import httpx
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.domains.bottom_fishing import market as closing_market
 from app.domains.zerodha.upstox_quote_guard import redis_client
@@ -25,6 +25,9 @@ log = logging.getLogger(__name__)
 MAX_DATES_PER_CHECK = 8
 PUBLIC_TIMEOUT = 16
 RETRY_DELAY = 300
+ACTION_ARCHIVE = "tight-actions:"
+CLOSING_ACTION_ARCHIVE = "close-actions:"
+ACTION_BATCH_DAYS = 14
 NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
 NSE_LISTS = (
     ("https://archives.nseindia.com/content/equities/EQUITY_L.csv", "tech3:nse-equity-list:v1"),
@@ -32,47 +35,58 @@ NSE_LISTS = (
 )
 
 
-async def retain_closing_action_windows(db, identities, first, last, known_at):
-    """Reuse the market-wide NSE receipts already captured by the closing screener."""
-    from app.domains.bottom_fishing.closing_inputs import get_session
+def action_days(start, end):
+    return (start + timedelta(days=step) for step in range((end - start).days + 1))
+
+
+async def action_receipts(db, start, end, known_at):
+    """Read coverage intervals without loading the exchange's action records."""
     from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
 
     model = BottomFishingSessionInput
-    start, end = date.fromisoformat(first), date.fromisoformat(last)
     records = await db.execute(select(model.session, model.kind, model.revision, model.observed_at).where(
-        model.kind.startswith("close-actions:"), model.session >= start, model.observed_at <= known_at,
-    ).order_by(model.session.desc(), model.observed_at.desc(), model.revision))
-    candidates = []
+        or_(model.kind.startswith(CLOSING_ACTION_ARCHIVE), model.kind.startswith(ACTION_ARCHIVE)),
+        model.session >= start, model.observed_at <= known_at,
+    ).order_by(model.observed_at.desc(), model.session.desc(), model.revision))
     for session, kind, revision, observed_at in records:
         try:
-            opening = date.fromisoformat(kind.removeprefix("close-actions:"))
+            opening = date.fromisoformat(kind.partition(":")[2])
         except ValueError:
             continue
         if opening <= min(end, session):
-            candidates.append((opening, session, kind, revision, market_archive.utc_stamp(observed_at)))
-    cursor = start
+            yield opening, session, kind, revision, market_archive.utc_stamp(observed_at)
+
+
+async def retain_closing_action_windows(db, identities, first, last, known_at):
+    """Index retained exchange-wide receipts for the exact candidate ISINs."""
+    from app.domains.bottom_fishing.closing_inputs import get_session
+
+    start, end = date.fromisoformat(first), date.fromisoformat(last)
     isins = set(identities.values())
-    while cursor <= end and candidates:
-        selected = next((item for item in candidates if item[0] <= cursor <= item[1]), None)
-        if selected is None:
-            future = [item[0] for item in candidates if cursor < item[0] <= end]
-            if not future:
-                break
-            cursor = min(future)
+    missing = set(action_days(start, end))
+    written = 0
+    async for opening, closing, kind, revision, observed in action_receipts(db, start, end, known_at):
+        overlap = missing.intersection(action_days(max(opening, start), min(closing, end)))
+        if not overlap:
             continue
-        candidates.remove(selected)
-        opening, closing, kind, revision, observed = selected
         saved = await get_session(db, closing, kind, revision=revision)
         try:
             actions = technical_sources.nse_actions(saved.payload["evidence"], isins)
+            source = saved.payload.get("source") or market_archive.nse_action_url(opening, closing).replace(
+                "www.nseindia.in", "www.nseindia.com")
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
-        source = market_archive.nse_action_url(opening, closing).replace("www.nseindia.in", "www.nseindia.com")
-        await market_archive.store_action_windows(db, identities, opening.isoformat(), closing.isoformat(), actions, source, observed)
-        cursor = closing + timedelta(days=1)
+        if not market_archive.verified_action_source(source, opening, closing):
+            continue
+        written += await market_archive.store_action_windows(db, identities, opening.isoformat(), closing.isoformat(),
+                                                             actions, source, observed)
+        missing.difference_update(overlap)
+        if not missing:
+            break
+    return written
 
 
-async def action_file(client, cache, first, last, isins):
+async def action_receipt(client, cache, first, last):
     start, end = date.fromisoformat(first), date.fromisoformat(last)
     key = f"tech3:nse-actions:v2:{first}:{last}"
     saved = await cache.get(key)
@@ -82,7 +96,8 @@ async def action_file(client, cache, first, last, isins):
             observed = market_archive.timestamp(data["observed_at"])
             if observed and observed <= datetime.now(timezone.utc) and market_archive.verified_action_source(
                     data["url"], start, end):
-                return technical_sources.nse_actions(data["rows"], isins), data["url"], observed
+                technical_sources.nse_actions(data["rows"], ())
+                return data["rows"], data["url"], observed
         except (KeyError, TypeError, ValueError):
             pass
     if not await cache.set(key + ":fetch", "1", nx=True, ex=RETRY_DELAY):
@@ -93,7 +108,7 @@ async def action_file(client, cache, first, last, isins):
         async with asyncio.timeout(6):
             rows, source = await technical_sources.fetch_nse_action_window(
                 client, primary, start, end, headers={"Accept": "application/json"}, timeout=5)
-            actions = technical_sources.nse_actions(rows, isins)
+            technical_sources.nse_actions(rows, ())
     except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError):
         # The other official host may require its public action viewer's session.
         try:
@@ -103,10 +118,67 @@ async def action_file(client, cache, first, last, isins):
             pass
         rows, source = await technical_sources.fetch_nse_action_window(
             client, url, start, end, headers={"Referer": NSE_ACTION_PAGE, "Accept": "application/json"}, timeout=6)
-        actions = technical_sources.nse_actions(rows, isins)
+        technical_sources.nse_actions(rows, ())
     observed = datetime.now(timezone.utc)
     await cache.set(key, json.dumps({"rows": rows, "url": source, "observed_at": observed.isoformat()}), ex=3600)
-    return actions, source, observed
+    return rows, source, observed
+
+
+async def action_file(client, cache, first, last, isins):
+    receipt = await action_receipt(client, cache, first, last)
+    if receipt is None:
+        return None
+    rows, source, observed = receipt
+    return technical_sources.nse_actions(rows, isins), source, observed
+
+
+async def warm_action_history(sessions, client, cache, start, end, now):
+    """Backfill public action evidence in small shared requests, newest dates first."""
+    from app.domains.bottom_fishing.closing_inputs import save_session
+
+    if not await cache.set("tight-base:action-prep:v1", "1", nx=True, ex=55):
+        return
+    missing = set(action_days(start, end))
+    async with sessions() as db:
+        async for first, last, _, _, _ in action_receipts(db, start, end, now):
+            missing.difference_update(action_days(max(start, first), min(end, last)))
+            if not missing:
+                return
+    for offset in range(0, (end - start).days + 1, ACTION_BATCH_DAYS):
+        last = end - timedelta(days=offset)
+        first = max(start, last - timedelta(days=ACTION_BATCH_DAYS - 1))
+        if not missing.intersection(action_days(first, last)):
+            continue
+        try:
+            receipt = await action_receipt(client, cache, first.isoformat(), last.isoformat())
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            log.warning("Tight Base action archive preparation failed for %s to %s", first, last, exc_info=True)
+            return
+        if receipt is None:
+            continue
+        rows, source, observed = receipt
+        if not market_archive.verified_action_source(source, first, last):
+            return
+        evidence = [{field: row[field] for field in ("isin", "exDate", "subject")} for row in rows]
+        async with sessions.begin() as db:
+            await save_session(db, last, ACTION_ARCHIVE + first.isoformat(),
+                               {"evidence": evidence, "source": source}, observed)
+        break
+
+
+def nse_backed(identities, master):
+    nse_isins = {row.get("isin") for key, row in master.items() if key.startswith("NSE:")}
+    return {key: isin for key, isin in identities.items() if key.startswith("NSE:") or isin in nse_isins}
+
+
+async def index_action_history(db, identities, schedules, master, known_at):
+    wanted = nse_backed(identities, master)
+    calendars = [schedules[venue] for venue in {key.partition(":")[0] for key in wanted} if schedules.get(venue)]
+    if not calendars:
+        return 0
+    first = min(next(iter(days)) for days in calendars)
+    last = max(next(reversed(days)) for days in calendars)
+    return await retain_closing_action_windows(db, wanted, first, last, known_at)
 
 
 async def bar_file(client, cache, venue, day, close, identities):
@@ -224,9 +296,8 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
     if not windows:
         return {}
     archived_actions = await market_archive.read_action_windows(db, identities, windows, known_at, combine=True)
-    nse_isins = {row.get("isin") for key, row in master.items() if key.startswith("NSE:")}
-    missing_actions = {key: isin for key, isin in identities.items() if key in windows and key not in archived_actions
-                       and (key.startswith("NSE:") or isin in nse_isins)}
+    missing_actions = {key: isin for key, isin in nse_backed(identities, master).items()
+                       if key in windows and key not in archived_actions}
     if missing_actions:
         first = min(windows[key][0] for key in missing_actions)
         last = max(windows[key][1] for key in missing_actions)

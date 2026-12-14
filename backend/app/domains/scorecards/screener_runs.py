@@ -427,7 +427,10 @@ async def run_claimed(sessions, job):
 
 
 async def serve(sessions, wake):
+    from .tight_base_refresh import serve as refresh_tight_base
+
     async with asyncio.TaskGroup() as active:
+        active.create_task(refresh_tight_base(sessions))
         while True:
             try:
                 wake.clear()

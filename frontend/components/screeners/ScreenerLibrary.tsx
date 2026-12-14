@@ -23,7 +23,8 @@ const active = "inline-flex items-center rounded-lg bg-indigo-700 px-3 py-2 text
 const field = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2";
 const exploreCard = "flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5";
 type Draft = Required<Pick<Screener, "name" | "summary" | "query" | "latest_results">>;
-type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number; record?: number; view?: string; capture?: boolean };
+type Props = { screen: string; strategy: Strategy; market?: "india" | "us"; sequence?: number; record?: number;
+  view?: string; capture?: boolean; chartRevision?: number };
 
 export function ScreenerLibrary(props: Props) {
   const { user } = useAuth();
@@ -32,7 +33,7 @@ export function ScreenerLibrary(props: Props) {
   return <LibraryPage key={owner.generation} {...props} owner={owner}/>;
 }
 
-function LibraryPage({ screen, strategy, owner, market="india", sequence, record, view, capture }: Props & { owner: WorkflowOwner }) {
+function LibraryPage({ screen, strategy, owner, market="india", sequence, record, view, capture, chartRevision }: Props & { owner: WorkflowOwner }) {
   const router = useRouter();
   const { library, setLibrary, client, error, reload, remove, removing, removeError } = useScreenerLibrary(owner, market);
   const [busy, setBusy] = useState(false);
@@ -146,11 +147,12 @@ function LibraryPage({ screen, strategy, owner, market="india", sequence, record
         {market === "india" && strategy === "og" && chartFitScan(card.id) && <nav aria-label="Scan sections" className="flex flex-wrap gap-2">
           {([["rules", "Rules & Filters"], ["output", "Results"]] as const).map(([key, label]) => {
             const isCurrent = key === (view === "rules" ? "rules" : "output");
-            return <Link key={key} href={screenerHref(strategy, card.id, market) + (record ? "&record=" + record : "") + "&view=" + key}
+            return <Link key={key} href={screenerHref(strategy, card.id, market) + (record ? "&record=" + record : "") +
+              (chartRevision == null ? "" : "&chart_revision=" + chartRevision) + "&view=" + key}
               aria-current={isCurrent ? "page" : undefined} className={isCurrent ? active : button}>{label}</Link>;
           })}
         </nav>}
-        <PlaybookScanResults key={card.id + "/" + record} client={client} scan={card.id} record={record}
+        <PlaybookScanResults key={`${card.id}/${record}/${chartRevision}`} client={client} scan={card.id} record={record} chartRevision={chartRevision}
           showResults={!(market === "india" && strategy === "og" && chartFitScan(card.id) && view === "rules")}/>
       </>}
       <div className="flex flex-wrap items-center gap-4">{(!isPlaybookScan(card.id) || strategy === "og") && assign(card)}

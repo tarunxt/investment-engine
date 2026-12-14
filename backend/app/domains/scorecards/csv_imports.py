@@ -210,6 +210,7 @@ async def save_analysis(db, owner, market, strategy, upload_id, info, data):
 async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, source=None, scan=CSV_SCREENER):
     """Pin the selected portfolio file in the caller's Stage 2 transaction."""
     from .gpt_csv_output import archived_file, latest_upload, scan_scope
+    from . import tight_base_refresh
 
     started = perf_counter()
     if scan == CSV_SCREENER and not await assigned(db, owner, market, strategy):
@@ -225,14 +226,18 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
     previous = await db.scalar(records(owner, market, strategy, "analysis").where(ActivityLog.resource_id == upload_id)
                                .order_by(ActivityLog.id.desc()).limit(1))
     existing = json.loads(previous.details) if previous else None
-    if existing and not existing.get("directory_unavailable"):
+    evidence_id = source.get("tight_base_evidence_id")
+    usable = existing and not existing.get("directory_unavailable")
+    if usable and existing["summary"].get("tight_base_evidence_id") == evidence_id:
         active = {**existing["summary"], "id": previous.id}
     else:
         file = await archived_file(db, owner, market, upload_id, scope=scope)
         raw = base64.b64decode(file["content"])
         mapping = Mapping.model_validate(existing["mapping"]) if existing else Mapping()
         resolutions = file.get("resolutions")
-        if resolutions is not None and not file.get("directory_warnings") and not existing:
+        if usable:
+            data = existing
+        elif resolutions is not None and not file.get("directory_warnings") and not existing:
             parsed = await asyncio.to_thread(read_csv, raw, allow_empty=file.get("verified_empty", False))
             data = await asyncio.to_thread(analyze, parsed, [], [], market, mapping, source["source"],
                                            datetime.now(timezone.utc), resolutions=resolutions)
@@ -248,6 +253,14 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
             data["tight_base_charts"] = file["tight_base_charts"]
             info.update({key: source[key] for key in ("tight_base_policy", "tight_base_coverage", "required_query")})
             info["valid"] = source["tight_base_coverage"]["qualified"]
+            if evidence_id:
+                revision = await tight_base_refresh.revision(db, owner, upload_id, evidence_id)
+                if not revision:
+                    raise HTTPException(409, "The verified Tight Base chart revision is unavailable.")
+                data["tight_base_charts"] = revision["charts"]
+                info["tight_base_evidence_id"] = evidence_id
+            elif usable:
+                data["summary"].pop("tight_base_evidence_id", None)
         active = await save_analysis(db, owner, market, strategy, upload_id, info, data)
     if saved is None:
         _, saved = await state(db, owner, market, strategy)
