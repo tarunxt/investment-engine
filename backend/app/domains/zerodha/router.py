@@ -485,6 +485,22 @@ async def portfolio_display_quotes(
         raise HTTPException(502, "Live broker quotes could not be retrieved") from exc
 
 
+@router.get("/portfolio/basket-reference-prices")
+async def portfolio_basket_reference_prices(
+    instruments: list[str] = Query(min_length=1, max_length=500),
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(get_current_user),
+):
+    from .basket_reference_prices import reference_prices
+    from .display_quotes import validate_instruments
+
+    try:
+        keys = validate_instruments(instruments)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"listings": await reference_prices(db, keys)}
+
+
 @router.get("/portfolio", response_model=ZerodhaPortfolioOverviewResponse)
 async def get_portfolio_overview(
     limit: int = Query(default=30, ge=1, le=120),

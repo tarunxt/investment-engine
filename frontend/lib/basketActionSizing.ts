@@ -3,7 +3,7 @@ import { excelRound } from "./basketDisplayCalculations";
 export type BasketActionSizingInput = {
   targetShares?: number | null;
   totalAssets: number | null; currentWeight: number | null; targetWeight: number | null;
-  upstoxLtp: number | null; holdingQuantity: number | null;
+  upstoxLtp: number | null; referencePrice?: number; holdingQuantity: number | null;
 };
 
 /** Signed display quantities only. Positive buys, negative sells; never an order. */
@@ -12,7 +12,8 @@ export function basketActionSizing(input: BasketActionSizingInput) {
   const assets = finite(input.totalAssets) && input.totalAssets > 0 ? input.totalAssets : null;
   const current = finite(input.currentWeight) && input.currentWeight >= 0 ? input.currentWeight : null;
   const target = finite(input.targetWeight) && input.targetWeight >= 0 && input.targetWeight <= 1 ? input.targetWeight : null;
-  const price = finite(input.upstoxLtp) && input.upstoxLtp > 0 ? input.upstoxLtp : null;
+  const rawPrice = input.upstoxLtp ?? input.referencePrice;
+  const price = finite(rawPrice) && rawPrice > 0 ? rawPrice : null;
   const holding = finite(input.holdingQuantity) && input.holdingQuantity >= 0 ? input.holdingQuantity : null;
   const difference = current !== null && target !== null ? target - current : null;
   const rawAmount = assets !== null && difference !== null && finite(assets * difference) ? assets * difference : null;

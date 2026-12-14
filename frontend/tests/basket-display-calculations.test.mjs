@@ -1240,6 +1240,43 @@ test('Zerodha allocation distinguishes loading prices from missing prices', asyn
   assert.equal(pending.units(stock).props.children, 'Calculating…');
   assert.equal(find(pending.cells(stock), node => node.type === 'td' && node.props.children === 'Calculating…').props.children, 'Calculating…');
   assert.equal(render(false).units(stock).props.children, 'Unavailable');
+  assert.equal(render(false).metrics(stock).target, 0.095);
+});
+
+test('Zerodha estimates size verified closes while leaving unassessed rows out', async () => {
+  const priced = {symbol:'HAL', exchange:'NSE', isin:'INE066F01020', score:60,
+    holdingQuantity:0, currentValue:0, ltp:null, limitPrice:null,
+    referencePrice:{price:100, asOf:end, source:'NSE official closing price'}};
+  const unassessed = {symbol:'KWIL', exchange:'BSE', isin:'INE070A01015', score:null,
+    holdingQuantity:5, currentValue:500, ltp:null, limitPrice:null,
+    referencePrice:{price:110, asOf:end, source:'BSE official closing price'}};
+  const candidates = [priced, unassessed];
+  const saved = new Map([['NSE:HAL', {status:'Complete', final:60}], ['BSE:KWIL', {status:'Unassessed', final:null}]]);
+  const h = hooks();
+  const {useBasketDisplayCalculations} = load('../components/BasketDisplayCalculations.tsx', {...h.bindings, ...math,
+    apiService:{async getBasketScoreHistory({symbols}) { return {...history([]), symbols, basis:'workflow_final',
+      workflow_finals:[{sequence:1,symbol:'HAL',exchange:'NSE',covered_at:end,score:60},
+        {sequence:1,symbol:'KWIL',exchange:'BSE',covered_at:end,score:95}]}; }},
+  });
+  const render = (rows = candidates) => {
+    h.start();
+    return useBasketDisplayCalculations(true, 'india', rows, 10_000, end, 'Zerodha',
+      {portfolioValue:500,availableMargin:9500}, 'issuer-v2', undefined, saved);
+  };
+  render(); h.flush(); await tick();
+  const estimate = render();
+  assert.equal(estimate.indiaBasis, 'official-close');
+  assert.equal(estimate.metrics(priced).target, .095);
+  assert.equal(estimate.metrics(priced).actionSizing.stocks, 9);
+  assert.equal(estimate.metrics(priced).actionSizing.amount, 900);
+  assert.equal(estimate.metrics(unassessed).mean.score, 95);
+  assert.equal(estimate.metrics(unassessed).target, null);
+  assert.equal(estimate.metrics(unassessed).actionSizing.stocks, null);
+  const live = {...priced, upstoxLtp:200, upstoxAsOf:end, upstoxSource:'Upstox fixture'};
+  const current = render([live, unassessed]);
+  assert.equal(current.indiaBasis, 'upstox');
+  assert.equal(current.metrics(live).actionSizing.stocks, 4);
+  assert.equal(current.metrics(live).actionSizing.amount, 800);
 });
 
 test('Action New group identity is independent of original Side/action and mismatched executable drafts fail closed',()=>{
