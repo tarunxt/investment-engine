@@ -156,3 +156,56 @@ async def test_owner_query_rejects_missing_principal(database):
         with pytest.raises(ForbiddenException): await repo.list_for_user(None, PagedQuery())
 
 
+@pytest.mark.asyncio
+async def test_provider_catalog_reports_only_account_owned_web_history(database, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.domains.ai_providers import router as providers
+    from app.domains.auth.dependencies import get_current_user
+    from app.infrastructure.database.session import get_async_db
+
+    provider = "openai"
+    model = "gpt-4o-mini"
+    other_model = "gpt-4.1-mini"
+    owned_source = "https://example.invalid/account-evidence"
+    async with database() as db:
+        db.add_all([
+            Job(id=1, user_id=1, prompt="First review", provider=provider, model=model,
+                status=JobStatus.COMPLETED, web_search_used=False),
+            Job(id=2, user_id=1, prompt="Latest review", provider=provider, model=model,
+                status=JobStatus.COMPLETED, web_search_used=True,
+                web_search_queries=["Account review"], web_sources=[owned_source]),
+            Job(id=3, user_id=2, prompt="Separate review", provider=provider, model=model,
+                status=JobStatus.COMPLETED, web_search_used=False),
+            Job(id=4, user_id=None, prompt="Legacy review", provider=provider, model=other_model,
+                status=JobStatus.COMPLETED, web_search_used=True),
+            Job(id=5, user_id=1, prompt="Pending review", provider=provider, model=model,
+                status=JobStatus.PENDING, web_search_used=False),
+        ])
+        await db.commit()
+
+    monkeypatch.setattr(providers.ProviderFactory, "list_providers", lambda: [
+        {"name": provider, "models": [model, other_model], "configured": True},
+    ])
+    monkeypatch.setattr(providers, "load_persisted_usd_inr_rate", AsyncMock(return_value=SimpleNamespace(
+        valid_value=None, source=None, as_of=None, age_seconds=None, stale_after_seconds=0, status="missing",
+    )))
+
+    async def session():
+        async with database() as db:
+            yield db
+
+    app = FastAPI()
+    app.include_router(providers.router)
+    app.dependency_overrides[get_async_db] = session
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1)
+
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://synthetic") as client:
+        response = await client.get("/providers")
+    assert response.status_code == 200
+    [entry] = response.json()
+    assert entry["model_last_run_web_search_used"] == {model: True}
+    assert entry["model_last_run_web_search_queries"] == {model: ["Account review"]}
+    assert entry["model_last_run_web_sources"] == {model: [owned_source]}
+
+

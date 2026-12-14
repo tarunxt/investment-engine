@@ -101,6 +101,6 @@ test("LLM model selection panel exposes the web-capable controls and badges", ()
 
   assert.match(selectionPanelSource, /Web-capable selected:/);
   assert.match(selectionPanelSource, /Select web-capable only/);
-  assert.match(selectionPanelSource, /✅ Used web last run/);
-  assert.match(selectionPanelSource, /⚠️ No sources last run/);
+  assert.match(selectionPanelSource, /Web used in your last run/);
+  assert.match(selectionPanelSource, /No sources saved for your last run/);
 });
