@@ -1265,7 +1265,7 @@ test('Zerodha estimates size verified closes while leaving unassessed rows out',
   };
   render(); h.flush(); await tick();
   const estimate = render();
-  assert.equal(estimate.indiaBasis, 'official-close');
+  assert.equal(estimate.indiaBasis, 'reference');
   assert.equal(estimate.metrics(priced).target, .095);
   assert.equal(estimate.metrics(priced).actionSizing.stocks, 9);
   assert.equal(estimate.metrics(priced).actionSizing.amount, 900);

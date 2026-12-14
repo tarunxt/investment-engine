@@ -1,4 +1,6 @@
 """Resolve discovery provenance against the final's pinned Stage 2 publication."""
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy import select
 
 from app.domains.jobs.models import Job
@@ -25,8 +27,31 @@ def row_labels(row, jobs_run, names):
     return labels
 
 
+def basket_price_references(rows, parameters, now=None):
+    """Project recent exact-listing CSV prices for basket review."""
+    from .market_archive import identity_matches, timestamp
+    from .screener_parameters import actual_number, measures
+
+    now = now or datetime.now(timezone.utc)
+    price_index = next(index for index, (key, _, _) in enumerate(measures("india")) if key == "current price")
+    for row in rows:
+        listing, isin = row["listing"], row.get("isin")
+        source = parameters.get(listing) or {}
+        if not identity_matches("india", listing, isin) or source.get("reported_listing") != listing:
+            continue
+        as_of = timestamp(source.get("as_of"))
+        if not as_of or not timedelta(0) <= now - as_of <= timedelta(days=4):
+            continue
+        values, units = source.get("values") or [], source.get("units") or []
+        if len(values) <= price_index or len(units) <= price_index:
+            continue
+        value = values[price_index]
+        if actual_number(value, units[price_index], "price", "india") and value > 0:
+            row["basket_reference"] = {"listing": listing, "isin": isin, "price": value,
+                                       "as_of": as_of.isoformat(), "source": "Saved workflow price"}
+
+
 async def final_response(db, item, owner, portfolio):
-    from datetime import timezone
     result = {"id": item.id, "updated_at": item.row.created_at.replace(tzinfo=timezone.utc), **item.result_json}
     if not result.get("revision_id"):
         return result
@@ -34,6 +59,8 @@ async def final_response(db, item, owner, portfolio):
     fields = [manifest["swing_job_ids"], manifest["screener_runs"], Stage.created_at]
     if portfolio == "indmoney_us":
         fields.extend([manifest["snapshot_id"].as_integer(), manifest["snapshot_at"].as_string()])
+    else:
+        fields.append(manifest["run_parameters"]["rows"])
     revision = (await db.execute(select(*fields).select_from(Stage).join(Workflow)
         .where(Stage.id == result["revision_id"], Workflow.user_id == owner,
                Workflow.portfolio == portfolio, of_kind("revision")))).first()
@@ -55,6 +82,7 @@ async def final_response(db, item, owner, portfolio):
              "screener_provenance": row_provenance(row, refs, names, portfolio, tiers)} for row in result["rows"]]
     if portfolio == "indmoney_us":
         return {**result, "snapshot_id": revision[3], "snapshot_at": revision[4], "rows": rows}
+    basket_price_references(rows, revision[3] or {})
     from .rebalance_identity import verified_dual_venues
     groups = {r["listing"]: {"isin": r["isin"], "listings": r["venue_listings"]}
               for r in result["rows"] if r.get("venue_listings")}

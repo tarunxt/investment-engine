@@ -22,7 +22,7 @@ export function migratedPolicy(config: ScoreMatrixFormulaConfig): CardPolicy {
 export type VerifiedListing = {symbol:string;venue:string;security_id:string;share_class:string;source_url:string};
 type ImportedCsvRow = {line:number;as_of:string|null;reported_listing:string|null;values:(number|string|null)[];units:(string|null)[]};
 type ImportedCsvRun = {filename:string;source:string;uploaded_at:string;records:number;portfolio_upload_id?:number;columns:{name:string;field:string}[]};
-export type StockInput = {listing:string;name:string;origin:string;units:number|null;csv_inputs?:Record<string,ImportedCsvRow>};
+export type StockInput = {listing:string;name:string;origin:string;units:number|null;isin?:string;csv_inputs?:Record<string,ImportedCsvRow>};
 export type SourceRevision = {id:number;sequence:number;created_at:string};
 export type RebalanceReadiness = {leading_factor?:string;affected?:number;ready:number;provisional:number;awaiting:number;repairable?:number;rows:{
   listing:string;verified_listing:string;state:"ready"|"provisional"|"awaiting";sessions:Record<string,number>;missing:Record<string,string>}[]};
@@ -131,7 +131,7 @@ export type ScreenerProvenance = {
   data_as_of?: string | null;
   href?: string | null;
 };
-export type FinalRow = StockInput & {research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; aggregation?:typeof scorecardMean; score_details?:Record<string,ProfileFactor>;screeners?:string[];screener_provenance?:ScreenerProvenance[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<string,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
+export type FinalRow = StockInput & {basket_reference?:{listing:string;isin:string;price:number;as_of:string;source:string};research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; aggregation?:typeof scorecardMean; score_details?:Record<string,ProfileFactor>;screeners?:string[];screener_provenance?:ScreenerProvenance[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<string,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
 type RebalanceSizingShadow = {review_only:true;version:1;rows:Pick<FinalRow,"listing"|"final"|"status"|"action"|"suggested_units"|"sizing_reason"|"sizing_plan">[]};
 export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number;snapshot_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];selected_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};
 export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {

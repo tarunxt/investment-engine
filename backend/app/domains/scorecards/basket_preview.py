@@ -164,6 +164,10 @@ async def latest_basket(db, owner, selected, *, reuse_final=True):
     inputs = {**frozen, "market": "india", "stocks": [row for row, _ in stocks.values()]}
     rows = calculate_final(inputs, outputs, cfg)
     sizing_shadow = compare_rebalance_sizing(inputs, outputs, cfg) if frozen else None
+    if parameters := frozen.get("run_parameters"):
+        from .basket_screeners import basket_price_references
+
+        basket_price_references(rows, parameters.get("rows", {}))
     threat_sources = {}
     if "threats" in weights:
         threat_sources["threats"] = decorate(
@@ -242,6 +246,10 @@ async def workflow_basket_preview(db, owner, sequence, portfolio, selected=None)
     config = pin_rebalance_policy(config, outputs)
     rows = calculate_final(manifest, outputs, config)
     sizing_shadow = compare_rebalance_sizing(manifest, outputs, config)
+    if portfolio == "india" and (parameters := manifest.get("run_parameters")):
+        from .basket_screeners import basket_price_references
+
+        basket_price_references(rows, parameters.get("rows", {}))
     threat_sources = {}
     if "threats" in saved_weights:
         threat_sources["threats"] = decorate(

@@ -16,6 +16,15 @@ from .upstox_quotes import technical_instruments
 
 
 async def latest_published_close(client, cache, venue, sessions, retained):
+    saved = next(((sessions[day], quotes) for day, quotes in retained.items()), (None, {}))
+    try:
+        async with asyncio.timeout(7):
+            return await newest_close(client, cache, venue, sessions, retained)
+    except TimeoutError:
+        return saved
+
+
+async def newest_close(client, cache, venue, sessions, retained):
     for day, close in sessions.items():
         quotes = retained.get(day)
         if quotes is None:

@@ -369,18 +369,17 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const saved = finalRows?.get(key);
     return {
       key, isin: stock.isin ?? null, holding: stock.holdingQuantity ?? null, score,
-      livePrice: stock.upstoxLtp ?? null, closePrice: stock.referencePrice?.price ?? null,
+      livePrice: stock.upstoxLtp ?? null, referencePrice: stock.referencePrice?.price ?? null,
       matches: setupAllocation ? stockStrategyMatches(stock.screeners ?? saved?.screeners ?? [], saved?.scores) : undefined,
     };
   }) : null;
   const priceable = indiaStocks?.filter(row => row.score != null && row.isin && row.holding != null
     && Number.isSafeInteger(row.holding) && row.holding >= 0);
-  // Close-based estimates use one price basis for the entire basket. A sale
-  // estimated from a close cannot contribute funds to an executable draft.
+  // Reference estimates are calculated separately from executable drafts.
   const indiaBasis = !indiaStocks ? undefined : priceable?.some(row => row.livePrice != null && row.livePrice > 0)
-    ? "upstox" : priceable?.some(row => row.closePrice != null && row.closePrice > 0) ? "official-close" : "scores";
-  const indiaInputs = indiaStocks ? JSON.stringify(indiaStocks.map(({livePrice, closePrice, ...row}) => ({
-    ...row, price: indiaBasis === "upstox" ? livePrice : indiaBasis === "official-close" ? closePrice : null,
+    ? "upstox" : priceable?.some(row => row.referencePrice != null && row.referencePrice > 0) ? "reference" : "scores";
+  const indiaInputs = indiaStocks ? JSON.stringify(indiaStocks.map(({livePrice, referencePrice, ...row}) => ({
+    ...row, price: indiaBasis === "upstox" ? livePrice : indiaBasis === "reference" ? referencePrice : null,
   }))) : null;
   const margin = assetInputs?.availableMargin ?? null;
   const india = useMemo(() => indiaInputs === null ? null :
@@ -403,12 +402,12 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   } : us?.allocation ?? allocateDisplayScores(usFinals ? [] : listingScores, parameters);
   const loading = Boolean(open && symbols && parameters.valid && !data && !error);
   const historyIncomplete = Boolean(data?.truncated);
-  const allocationPending = Boolean(india && (loading || indiaBasis !== "official-close" && indiaQuotesLoading && !error && !historyIncomplete));
+  const allocationPending = Boolean(india && (loading || indiaBasis !== "reference" && indiaQuotesLoading && !error && !historyIncomplete));
   const missingAllocation = allocationPending ? "Calculating…" : "Unavailable";
   const metrics = (stock: Stock) => {
     const key = stockIdentity(stock.symbol, stock.exchange), mean = means.get(key), weight = allocation.weights.get(key);
     const sourceStock = stocksByKey.get(key) ?? stock;
-    const reference = indiaBasis === "official-close" ? sourceStock.referencePrice : undefined;
+    const reference = indiaBasis === "reference" ? sourceStock.referencePrice : undefined;
     const vendorVerified = sourceStock.vendorSource?.startsWith("US vendor ") && Number.isFinite(Date.parse(sourceStock.vendorAsOf ?? ""));
     const pricing = displaySizingPrice(market === "india" ? reference?.price ?? stock.ltp : vendorVerified ? sourceStock.vendorLtp : null, market === "india" ? stock.limitPrice : null), amount = brokerDisplayAllocation(weight, totalAssets, pricing.price, market);
     const venue = india?.venues.get(key);
@@ -422,7 +421,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     // Target columns always use target sizing; current holdings are separate popup evidence.
     const targetShares = target != null && indiaBasis !== "scores" ? venue?.shares ?? null : null;
     const shown = india ? {stocks: targetShares, amount: targetShares === null ? null : targetShares === 0 ? 0 : targetShares * venue!.price!} : market === "india" && target === 0 ? {stocks: 0, amount: 0} : amount;
-    const priceEvidence = indiaBasis !== "official-close" && sourceStock.upstoxSource?.startsWith("Upstox ") && Number.isFinite(Date.parse(sourceStock.upstoxAsOf ?? ""));
+    const priceEvidence = indiaBasis !== "reference" && sourceStock.upstoxSource?.startsWith("Upstox ") && Number.isFinite(Date.parse(sourceStock.upstoxAsOf ?? ""));
     const actionSizing = market === "india" ? basketActionSizing({ totalAssets, currentWeight: comparison.current,
       targetWeight: indiaBasis === "scores" ? null : target, holdingQuantity: sourceStock.holdingQuantity ?? null,
       targetShares: india ? targetShares : undefined, upstoxLtp: priceEvidence ? sourceStock.upstoxLtp ?? null : null,
