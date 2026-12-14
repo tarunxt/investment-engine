@@ -216,6 +216,7 @@ async def list_providers(
                 select(Job.web_search_used, Job.web_search_queries, Job.web_sources)
                 .where(
                     and_(
+                        Job.user_id == current_user.id,
                         Job.provider == provider["name"],
                         Job.model == model,
                         Job.status == JobStatus.COMPLETED,

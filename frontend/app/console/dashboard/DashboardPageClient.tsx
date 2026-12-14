@@ -3,6 +3,7 @@
 import { RefreshBoard } from "./_components/RefreshBoard";
 import { DashboardPreferences, useDashboardPreference } from "./preferences";
 import dynamic from "next/dynamic";
+import { LazyMount } from "@/components/shared/LazyMount";
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Info, RefreshCw, Star } from "lucide-react";
@@ -130,6 +131,7 @@ function Board({
   > | null>(null);
   const [refreshingFx, setRefreshingFx] = useState(false);
   const [distributionRefresh, setDistributionRefresh] = useState(0);
+  const [distributionsRequested, setDistributionsRequested] = useState(false);
   const [savedTab, setTab] = useDashboardPreference<string>("tab", "overview", [
     "overview",
     "market-review",
@@ -402,6 +404,20 @@ function Board({
   );
   const tableStyle =
     "w-full min-w-[560px] text-left text-sm [&_th]:px-4 [&_th]:py-2 [&_td]:px-4 [&_td]:py-3 [&_td]:align-top";
+  const distributions = (
+    <PortfolioDistributions
+      india={sources.includes("zerodha")}
+      us={sources.includes("indmoney")}
+      fx={rate}
+      fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
+      visible={showNumbers}
+      refresh={distributionRefresh}
+      kiteSnapshotAt={kiteSnapshotAt}
+      indmoneyRevision={indmoneyRevision}
+      cash={cash}
+      setCash={setCash}
+    />
+  );
 
   return (
     <section
@@ -480,22 +496,19 @@ function Board({
               indmoneyRevision={indmoneyRevision}
             />
           )}
-          {hasDistributions && (
-            <>
-              <PortfolioDistributions
-                india={sources.includes("zerodha")}
-                us={sources.includes("indmoney")}
-                fx={rate}
-                fxAt={fxRate ? (fx?.as_of ?? null) : (estimate?.date ?? null)}
-                visible={showNumbers}
-                refresh={distributionRefresh}
-                kiteSnapshotAt={kiteSnapshotAt}
-                indmoneyRevision={indmoneyRevision}
-                cash={cash}
-                setCash={setCash}
-              />
-            </>
-          )}
+          {hasDistributions && (distributionsRequested ? distributions : (
+            <LazyMount
+              rootMargin="160px"
+              deferUntilScroll
+              fallback={
+                <Button type="button" variant="outline" onClick={() => setDistributionsRequested(true)}>
+                  Show portfolio distributions
+                </Button>
+              }
+            >
+              {distributions}
+            </LazyMount>
+          ))}
           <details
             open={sourceOpen}
             onToggle={(e) => setSourceOpen(e.currentTarget.open)}

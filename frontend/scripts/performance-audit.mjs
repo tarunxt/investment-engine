@@ -307,6 +307,39 @@ function legacyDashboardFixture(pathname) {
   if (pathname.endsWith("/auth/profile/sidebar-visibility")) {
     return { visible_ids: null, revision: 1, can_manage: true };
   }
+  const dashboard = pathname.match(/\/dashboard\/(performance|pnl-history|distributions)\/(india|us)(\/live)?$/);
+  if (dashboard) {
+    const [, view, market, live] = dashboard;
+    const prior = "2026-07-24";
+    const day = "2026-07-27";
+    if (live) {
+      return { day, market_open: false, checked_at: now, indices: {}, portfolio: null, portfolio_status: "waiting" };
+    }
+    if (view === "performance") {
+      return {
+        market,
+        movers: { captured_at: now, gainers: [], losers: [], missing_changes: 0, partial_holdings: false },
+        sessions: [{ day, basis: "close", portfolio_pct: 1, portfolio_captured_at: now, benchmarks: {} }],
+        benchmark_status: "ready",
+      };
+    }
+    if (view === "pnl-history") {
+      const option = market === "india"
+        ? { key: "nifty", name: "Nifty 50", symbol: "NIFTY" }
+        : { key: "nasdaq", name: "Nasdaq Composite", symbol: "IXIC" };
+      return {
+        start: prior, end: day, total: 50, total_return_pct: 1,
+        broker_sessions: 2, estimated_sessions: 0, return_sessions: 2,
+        days: [
+          { day: prior, pnl: 0, cumulative: 0, return_pct: 0, cumulative_pct: 0, source: "broker" },
+          { day, pnl: 50, cumulative: 50, return_pct: 1, cumulative_pct: 1, source: "broker" },
+        ],
+        options: [option],
+        benchmarks: [{ key: option.key, status: "ready", points: { [prior]: 0, [day]: 0.8 } }],
+      };
+    }
+    return { market, snapshot: null, rows: [], history: [], evidence_state: "unavailable" };
+  }
   const bullpenFixture = bullpenPerformanceFixture(pathname, now);
   if (bullpenFixture !== null) return bullpenFixture;
   if (pathname.endsWith("/zerodha/status")) {

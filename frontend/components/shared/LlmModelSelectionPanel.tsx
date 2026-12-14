@@ -515,8 +515,8 @@ export function LlmModelSelectionPanel({
                               <span className="break-words font-medium text-slate-900">{model}</span>
                               <span className="text-xs text-slate-600" title={getInternetAccessTooltipText(internetAccess)}>
                                 {getInternetAccessBadgeText(internetAccess)}
-                                {lastRunWebUsed ? <span className="mt-1 block text-emerald-800">Used web last run</span> : null}
-                                {lastRunWebUsed && lastRunWebSources.length === 0 ? <span className="mt-1 block text-amber-800">No sources last run</span> : null}
+                                {lastRunWebUsed ? <span className="mt-1 block text-emerald-800">Web used in your last run</span> : null}
+                                {lastRunWebUsed && lastRunWebSources.length === 0 ? <span className="mt-1 block text-amber-800">No sources saved for your last run</span> : null}
                               </span>
                               <span className="text-xs text-slate-700">
                                 <span className="sm:sr-only">Estimate: </span>
@@ -553,19 +553,19 @@ export function LlmModelSelectionPanel({
                             <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                               {lastRunWebUsed ? (
                                 <span
-                                  title="The most recent completed run for this model executed at least one live web/search call."
+                                  title="Your most recent completed run for this model included a web search."
                                   className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 ring-1 ring-emerald-100"
                                 >
-                                  ✅ Used web last run
+                                  Web used in your last run
                                 </span>
                               ) : null}
                               {lastRunWebUsed &&
                               lastRunWebSources.length === 0 ? (
                                 <span
-                                  title="The most recent completed run used web/search, but no evidence or source URLs were saved."
+                                  title="Your most recent completed run for this model used web search without saving a source."
                                   className="rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-700 ring-1 ring-amber-100"
                                 >
-                                  ⚠️ No sources last run
+                                  No sources saved for your last run
                                 </span>
                               ) : null}
                             </span>

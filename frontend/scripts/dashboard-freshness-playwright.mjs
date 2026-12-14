@@ -262,6 +262,7 @@ try {
       await page.reload();
       await page.getByRole("tab",{name:"Today's Market Review",selected:true}).waitFor();
       await page.getByRole("tab",{name:"Overview",exact:true}).click();
+      await page.getByRole("button", { name: "Show portfolio distributions", exact: true }).press("Enter");
       await page.getByRole("button",{name:"Include cash",exact:true}).waitFor();
       assert.equal(await page.getByRole("button",{name:"Top 20 stocks"}).getAttribute("aria-pressed"),"true");
       assert.equal(await page.getByRole("button",{name:"Tables",exact:true}).getAttribute("aria-pressed"),"true");
@@ -275,7 +276,6 @@ try {
   const pageErrors = [];
   livePage.on("pageerror", error => pageErrors.push(error.message));
   await livePage.goto(`${origin}/?state=kite-live-snapshot`);
-  await livePage.getByText("Broker balances and snapshot freshness", { exact: true }).click();
   const performance = livePage.getByRole("region", { name: "Portfolio market performance" });
   const indiaChart = performance.getByRole("group", { name: "India daily percentage change chart" });
   const indiaSession = performance.getByLabel("India trading session");
@@ -284,7 +284,10 @@ try {
   const usGainers = performance.getByRole("table", { name: "US top gainers" });
   const liveUsChart = performance.getByRole("group", { name: "US daily percentage change chart" });
   await indiaChart.getByText("₹58.10 (+1.36%)", { exact: true }).waitFor();
+  assert.deepEqual(await livePage.evaluate(() => window.reads.filter(read => read.startsWith("distributions-"))), []);
+  await livePage.getByRole("button", { name: "Show portfolio distributions", exact: true }).press("Enter");
   await distributions.getByText("₹0.02L holdings", { exact: false }).first().waitFor();
+  await livePage.getByText("Broker balances and snapshot freshness", { exact: true }).click();
   await livePage.getByText("₹2.16L", { exact: true }).waitFor();
   await livePage.waitForFunction(() => window.reads.filter(read => read === "portfolio-revisions").length >= 1);
   await indiaSession.selectOption("2026-11-30");
