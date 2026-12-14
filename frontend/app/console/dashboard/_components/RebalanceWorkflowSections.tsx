@@ -3119,6 +3119,10 @@ function ScopedZerodhaBasketPreviewDialog({
     ? { portfolioValue: currentWeights.portfolioValue, availableMargin, totalAssets: currentWeights.totalAssets }
     : portfolioParameterAssets(detailsData.portfolioSnapshot, tradingViewMarket, availableMargin);
   const finalListings = Array.from(scoreRevision?.finalRows?.values() ?? []);
+  const savedWorkflowEligibility = scoreRevision?.finalId && !scoreRevision.preview && finalListings.length > 0
+    && finalListings.every(row => typeof row.trade_eligible === "boolean")
+    ? finalListings.filter(row => row.trade_eligible).length
+    : null;
   const quoteRows = allocationUniverse.map(row => row.stock);
   const screenerLabels = (row?: FinalRow, hasSwing = false) => row?.screeners ?? (hasSwing ? ["Swing Scan"] : []);
   const indiaListings = [...quoteRows, ...finalListings];
@@ -3838,7 +3842,10 @@ function ScopedZerodhaBasketPreviewDialog({
                   </div>
                 ) : null}
 
-                {!isZerodhaPreview ? <p className="mb-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">Basket groups, draft quantities and amounts are allocation estimates from the displayed scores and saved holdings. Entry guidance uses the saved chart and the verified quote for the execution venue.</p> : null}
+                {(!isZerodhaPreview || savedWorkflowEligibility !== null) && <div className="mb-5 space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+                  {savedWorkflowEligibility !== null && <p>{savedWorkflowEligibility} of {finalListings.length} listings met trade eligibility in the saved Final Actionables. The buy and sell quantities below are portfolio allocation estimates.</p>}
+                  {!isZerodhaPreview && <p>Recommended cash uses saved holdings values. Projected cash uses the selected quantities and IEX estimate prices. Entry guidance uses the saved chart and the verified quote for the execution venue.</p>}
+                </div>}
 
                 <div className="mb-5 grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3">
                   <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-4">
@@ -9263,7 +9270,10 @@ ${zerodhaExecutionMode === "direct_market"
         .map(([id,status]) => ({name:board ? cardLabel(board,id) : id,status})),
     ] : [];
     const workflowWork = [...activeStages, ...customActivity];
-    const canPublishSaved = savedActive?.sequence === displayedWorkflowSequence &&
+    const parameterCsv = states[portfolio].swing.parameterCsv;
+    const waitingForParameterCsv = parameterCsv?.sequence === displayedWorkflowSequence &&
+      (parameterCsv?.status === "requesting" || parameterCsv?.status === "waiting");
+    const canPublishSaved = savedActive?.sequence === displayedWorkflowSequence && !waitingForParameterCsv &&
       workflowWork.every(item => item.name === getStageTileLabel("actionables")) &&
       Boolean(states[section.portfolio].swing.sourceRevision);
     const recoveryKey = `${broker}:${displayedWorkflowSequence}`;
@@ -9337,7 +9347,8 @@ ${zerodhaExecutionMode === "direct_market"
               <div role="status" aria-label="Workflow activity" className="mt-2 space-y-1 text-sm text-slate-700">
                 {runningTiles.length > 0 && <p><strong>Running</strong> · {runningTiles.join(", ")}</p>}
                 {queuedTiles.length > 0 && <p><strong>Queued</strong> · {queuedTiles.join(", ")}</p>}
-                {workflowWork.length === 0 && <p>{showPauseKillControls || savedActive ? "Waiting for workflow stage confirmation" : "No workflow stages running"}</p>}
+                {waitingForParameterCsv ? <p>Waiting for the Stage 3 parameter CSV</p> :
+                  workflowWork.length === 0 && <p>{showPauseKillControls || savedActive ? "Waiting for workflow stage confirmation" : "No workflow stages running"}</p>}
                 {backgroundWork.length > 0 && <p><strong>Background work</strong> · {backgroundWork.join(" · ")}</p>}
               </div>}
             <RunSideEffectPolicyNotice policy={
