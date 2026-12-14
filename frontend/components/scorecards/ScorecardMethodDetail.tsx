@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
-import { isCard, scorecardApi, type CardResult, type SourceDetail } from "@/lib/independentScorecards";
+import { isCard, scorecardApi, type CardResult, type SourceDetail, type SwingListingReview } from "@/lib/independentScorecards";
 import { csvScorecardId, isCsvScorecard, playbookScorecardScans, sourceLabels, type BoardMarket, type Definition, type Method } from "@/lib/scorecardBoard";
 import { readScorecardTab, scorecardDetailHref, scorecardHref } from "@/lib/scorecardNavigation";
 import { StageEvidence } from "@/components/shared/WorkflowStageNavigation";
@@ -55,6 +55,8 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
   const saved = result?.id === runId ? result : undefined;
   const [csvInput, setCsvInput] = useState<SourceDetail>();
   const csv = isCsvScorecard(method.id);
+  const listingReview = csv && market === "india" && saved?.rows.some(row => row.score == null)
+    ? <SavedSwingReview key={saved.id} client={client} attempt={saved.id}/> : undefined;
   const scan = playbookScorecardScans[method.id];
   const revisionId = csv && tab === "inputs" ? run?.revision_id : null;
   const frozenInputs = csvInput && csvInput.id === revisionId ? csvInput.manifest : undefined;
@@ -106,6 +108,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
           ["Input listings", saved.input_count], ["Listings returned", saved.rows.length],
           ["Scored", saved.rows.filter(row => row.score != null).length], ["Evidence cutoff", saved.as_of],
         ]}>
+          {listingReview}
           <Grid rows={saved.rows.map(row => ({ Listing: row.listing, Coverage: row.coverage, Reason: row.reason }))}/>
         </StageEvidence> : empty)}
         {tab === "models" && <>
@@ -129,6 +132,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
           {saved ? <>
             <p className="flex flex-wrap items-center gap-3">Attempt #{saved.id} <Status value={saved.status}/></p>
             {saved.error && <p role="alert">{saved.error}</p>}
+            {listingReview}
             {method.id !== "bottom" && <StageCsvExport name={method.id + "-" + saved.id}
               rows={saved.rows.map(row => ({ Listing: row.listing, "Score /100": row.score, Coverage: row.coverage,
                 ...row.output as Record<string, unknown> | undefined }))}/>}
@@ -185,4 +189,33 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
       key={saved.id + "/" + calculation.listing + "/" + calculation.column}
       attempt={saved.id} market={market} client={client} onClose={() => setCalculation(undefined)}/>}
   </>;
+}
+
+function SavedSwingReview({ client, attempt }: { client: typeof apiService; attempt: number }) {
+  const [review, setReview] = useState<SwingListingReview>();
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState("");
+  async function recheck() {
+    setBusy(true);
+    setIssue("");
+    try {
+      const result = await scorecardApi(client, "india").result(attempt, true);
+      setReview(result.swing_listing_review);
+    } catch (error) {
+      setIssue(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const complete = review && review.complete > 0 && review.provisional === 0 && review.unassessed === 0;
+  return <section aria-label="Swing listing review" className="space-y-2 text-sm">
+    <button className="font-medium text-indigo-700 underline disabled:opacity-60" type="button" disabled={busy}
+      onClick={() => void recheck()}>{busy ? "Checking Swing listings…" : "Replay with verified Swing listings"}</button>
+    {issue && <p role="alert">{issue}</p>}
+    {review && <div role="status" className={`space-y-1 rounded-lg p-3 ${complete ? "bg-emerald-50" : "bg-amber-50"}`}>
+      <p><strong>Saved-input replay</strong> · {review.complete} complete · {review.provisional} provisional · {review.unassessed} unassessed</p>
+      {review.excluded.length > 0 && <ul className="list-disc pl-5">{review.excluded.map(row =>
+        <li key={row.listing}>{row.listing} excluded · {row.reason}</li>)}</ul>}
+    </div>}
+  </section>;
 }

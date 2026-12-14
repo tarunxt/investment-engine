@@ -80,6 +80,81 @@ def verified_zero_matches(manifest):
                                     and receipt.get("verified_empty") is True for receipt in tight_base)
 
 
+def coverage_diagnostic(rows):
+    from .rebalance_identity import AMBIGUOUS_TATA
+
+    unassessed = sorted({row["listing"] for row in rows if row.get("listing") and row.get("score") is None})
+    provisional = sorted({row["listing"] for row in rows if row.get("listing") and row.get("coverage") == "Provisional"})
+    listings = unassessed or provisional
+    if not listings:
+        return None
+    sample = ", ".join(listings[:3])
+    if len(listings) > 3:
+        sample += f" and {len(listings) - 3} more"
+    if not unassessed:
+        return f"Required price, moving-average or RSI inputs are missing for {sample}."
+    label = f"Scorecard inputs missing for {sample}."
+    # Keep the affected tickers in the tile's first line. The remainder is
+    # shown on the coverage and output pages as the corrective action.
+    if "NSE:TATAMOTORS" in unassessed:
+        return f"{label}\n{AMBIGUOUS_TATA}"
+    if "NSE:VARUNBEV" in unassessed:
+        return f"{label}\nVerify Varun Beverages under NSE:VBL."
+    return label
+
+
+def with_coverage_diagnostic(result):
+    if result["status"] not in ("partial", "unassessed"):
+        return result
+    rows = result["rows"]
+    error = result.get("error") or coverage_diagnostic(rows)
+    enriched = []
+    for row in rows:
+        if row.get("score") is not None and row.get("coverage") != "Provisional":
+            enriched.append(row)
+            continue
+        reason = row.get("reason") or coverage_diagnostic([row])
+        enriched.append({**row, "reason": reason} if reason else row)
+    return {**result, "rows": enriched, **({"error": error} if error else {})}
+
+
+async def review_swing_listings(db, owner, attempt):
+    """Replay rule scoring on the saved inputs after checking unassessed Swing-only rows."""
+    from .rebalance_identity import aliases, india_swing_directory, issuer_name, swing_isin, swing_listing_issue
+
+    result = attempt.result_json
+    card = attempt.data["card"]
+    source = await storage.lookup(db, owner, "india", "revision", attempt.data["revision_id"], card=card)
+    if not source:
+        raise HTTPException(404, "The scorecard's saved inputs are unavailable.")
+    manifest = source.manifest
+    scored = {row["listing"] for row in result["rows"] if row["score"] is not None}
+    unassessed = {row["listing"] for row in result["rows"] if row["score"] is None}
+    stocks = {stock["listing"]: stock for stock in manifest["stocks"]}
+    candidates = {stock["listing"]: stock for stock in manifest["stocks"]
+                  if stock["listing"] in unassessed and stock["origin"] == "contender" and stock.get("sources")
+                  and all(reference.startswith("swing:") for reference in stock.get("screener_runs", ()))}
+    excluded = {}
+    if candidates:
+        master = await india_swing_directory()
+        if not master:
+            raise HTTPException(503, "The India equity directory is temporarily unavailable. Retry the listing check.")
+        redirects = aliases(candidates.values(), master)
+        for listing, stock in candidates.items():
+            if target := redirects.get(listing):
+                if (target in scored and target in stocks and swing_isin(stocks[target], master)
+                        and issuer_name(stocks[target].get("name")) == issuer_name(master[target].get("name"))):
+                    excluded[listing] = f"Already assessed as the verified listing {target}."
+            elif not swing_isin(stock, master):
+                excluded[listing] = swing_listing_issue(listing)
+    replay = {**manifest, "stocks": [stock for stock in manifest["stocks"] if stock["listing"] not in excluded]}
+    rows = await asyncio.to_thread(csv_scorecard.calculate, replay, result["weights"], card)
+    complete = sum(row["coverage"] == "Complete" for row in rows)
+    provisional = sum(row["coverage"] == "Provisional" for row in rows)
+    return {"complete": complete, "provisional": provisional, "unassessed": len(rows) - complete - provisional,
+            "excluded": [{"listing": listing, "reason": reason} for listing, reason in sorted(excluded.items())]}
+
+
 async def start(db, user, revision_id, body, portfolio="india", card=csv_scorecard.CARD):
     from .router import workflow
 
@@ -131,6 +206,7 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
             if version == csv_scorecard.CHANNEL_SCORE_VERSION and not rows
             else "The selected inputs contain no verified, scorable listings."
         )
+    result = with_coverage_diagnostic(result)
     attempt.row.summary_json = {**attempt.data, "result": result}
     attempt.row.started_at = started
     attempt.row.completed_at = finished

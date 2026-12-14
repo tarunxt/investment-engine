@@ -16,6 +16,62 @@ DEFINITION = dict(id=KEY, name="Liquidity", summary="Liquidity score", sources=[
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("portfolio", ("india", "indmoney_us"))
+async def test_rule_scorecards_explain_saved_missing_inputs_without_rewriting_results(audit_db, portfolio, monkeypatch):
+    from app.domains.scorecards import csv_scorecard, rebalance_identity, screener_parameters
+
+    market = "india" if portfolio == "india" else "us"
+    verified, blank = ("NSE:TMCV", "NSE:TATAMOTORS") if market == "india" else ("NASDAQ:AAPL", "NASDAQ:MSFT")
+    names = {verified: "Tata Motors Limited" if market == "india" else "Apple Inc",
+             blank: "Tata Motors" if market == "india" else "Microsoft Corp"}
+    stamp = "2026-12-14T09:21:10+00:00"
+    measures = screener_parameters.measures(market)
+    cells = [(100, "number") if key == "current price" else (None, None) for key, _, _ in measures]
+    manifest = {"market": market, "sequence": 42, "as_of": stamp, "stocks": [
+        {"listing": key, "exchange": key.split(":")[0], "name": names[key], "origin": "contender",
+         "sources": [91], "screener_runs": ["swing:12"]}
+        for key in (verified, blank)
+    ], "screener_runs": {}, "run_parameters": {"sources": {"swing": "Swing Scan"},
+        "csv": {"source": "Run parameters CSV"}, "rows": {
+            verified: screener_parameters.receipt(2, stamp, verified, cells),
+            blank: screener_parameters.receipt(3, stamp, blank, [(None, None)] * len(measures)),
+        }}}
+    directory = AsyncMock(return_value={
+        "NSE:TMCV": {"isin": "INE1TAE01010", "series": "EQ", "name": "Tata Motors Limited"},
+        "NSE:TMPV": {"isin": "INE155A01022", "series": "EQ", "name": "Tata Motors Passenger Vehicles Limited"},
+    })
+    monkeypatch.setattr(rebalance_identity, "india_swing_directory", directory)
+    card = csv_scorecard.CARD
+    weights = {key: weight for key, _, weight in csv_scorecard.factors_for(card)}
+    async with audit_db.sessions() as db:
+        workflow = await db.get(storage.Workflow, 7001)
+        workflow.portfolio = portfolio
+        source = await storage.append(db, workflow.id, "revision", "archived", {"manifest": manifest, "digest": "fixture"})
+        rows = csv_scorecard.calculate(manifest, weights)
+        assert [(row["listing"], row["coverage"]) for row in rows] == [(verified, "Complete"), (blank, "Unassessed")]
+        attempt = await storage.append(db, workflow.id, "attempt", "archived", {"card": card, "result": {
+            "status": "partial", "rows": rows, "weights": weights, "scored": 1,
+        }}, revision_id=source.id)
+        attempt.row.status = "partial"
+        await db.commit()
+        user = SimpleNamespace(id=7)
+        result = await router.attempt_result(portfolio, attempt.id, db, user, review_swing=True)
+        assert result["status"] == "partial" and blank in result["error"] and blank in result["rows"][-1]["reason"]
+        shown = await board.present(db, user.id, {"version": 0, "enabled": [card], "weights": {card: 100}, "custom": []},
+                                    portfolio=portfolio)
+        assert shown["latest"][card]["error"] == result["error"]
+        if portfolio == "india":
+            review = result["swing_listing_review"]
+            assert (review["complete"], review["provisional"], review["unassessed"]) == (1, 0, 0)
+            assert review["excluded"] == [{"listing": blank, "reason": rebalance_identity.AMBIGUOUS_TATA}]
+            directory.assert_awaited_once()
+        else:
+            assert "swing_listing_review" not in result
+            directory.assert_not_awaited()
+        assert attempt.row.status == "partial" and attempt.result_json["rows"] == rows and "error" not in attempt.result_json
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ("india", "indmoney_us"))
 @pytest.mark.parametrize("verified", (True, False))
 async def test_tight_base_empty_scorecard_completion_requires_verified_chart_coverage(audit_db, portfolio, verified):
     from app.domains.scorecards import csv_scorecard, csv_scorecard_runs

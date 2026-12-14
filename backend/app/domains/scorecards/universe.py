@@ -216,7 +216,9 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
     aliases = {}
     if india:
         from .rebalance_identity import publication_aliases
-        aliases = await publication_aliases(listings, evidence)
+
+        active_inputs = getattr(body, "include_run_parameters", False) or getattr(body, "workflow_screen_batch", False)
+        aliases = await publication_aliases(listings, evidence, unresolved=unresolved if active_inputs else None)
     # A ticker-only US position with an unresolved share class cannot establish zero units for a contender.
     for row in listings.values():
         if row["origin"] == "contender" and any(h["origin"] == "holding" and h["symbol"] == row["symbol"] for h in unresolved):

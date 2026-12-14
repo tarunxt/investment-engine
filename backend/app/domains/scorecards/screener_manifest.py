@@ -44,6 +44,8 @@ async def publish_with_screeners(db, owner, workflow, body):
     jobs = sorted({job for run in outputs.get("swing", {}).values() for job in run["jobs"]})
     manifest = await publish_manifest(db, owner, workflow, body.model_copy(update={"swing_job_ids": jobs}))
     stocks = {s["listing"]: s for s in manifest["stocks"]}
+    active_inputs = body.include_run_parameters or body.workflow_screen_batch
+    swing_evidence = {(row["run_id"], row["listing"]) for row in manifest["evidence"]} if active_inputs else set()
     refs = {}
     for screener, runs in outputs.items():
         for run_id, output in runs.items():
@@ -56,6 +58,8 @@ async def publish_with_screeners(db, owner, workflow, body):
             for row in output["rows"]:
                 symbol = row["exchange"] + ":" + row["symbol"]
                 symbol = manifest.get("listing_aliases", {}).get(symbol, symbol)
+                if active_inputs and screener == "swing" and (run_id, symbol) not in swing_evidence:
+                    continue
                 if symbol not in stocks:
                     stocks[symbol] = dict(listing=symbol, identity=symbol, exchange=row["exchange"], symbol=row["symbol"],
                         name=row["name"], origin="contender", units=0, settled=0, average_cost=None, price=None,

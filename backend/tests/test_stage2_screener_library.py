@@ -20,6 +20,68 @@ DEFINITION = dict(name="Value candidates", summary="Test positive prices.", quer
 CSV_FIXTURES = Path(__file__).parent / "fixtures" / "csv_screeners"
 
 
+@pytest.mark.anyio
+async def test_new_india_parameter_roster_verifies_swing_symbols_before_scoring(audit_db, monkeypatch):
+    from datetime import timezone
+
+    from app.domains.auth.models import ActivityLog
+    from app.domains.jobs.models import Job, JobStatus
+    from app.domains.runs.models import Run, RunJob
+    from app.domains.scorecards import rebalance_identity, router, screener_parameters, workflow_screeners
+    from app.domains.zerodha import cash_evidence
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+
+    current = {
+        "NSE:VBL": {"isin": "INE200M01039", "name": "VARUN BEVERAGES LIMITED", "series": "EQ"},
+        "NSE:TMCV": {"isin": "INE1TAE01010", "name": "TATA MOTORS LIMITED", "series": "EQ"},
+        "NSE:TMPV": {"isin": "INE155A01022", "name": "TATA MOTORS PASSENGER VEHICLES LIMITED", "series": "EQ"},
+    }
+    directory = AsyncMock(return_value=current)
+    monkeypatch.setattr(rebalance_identity, "india_swing_directory", directory)
+    monkeypatch.setattr(cash_evidence, "read_equity_delivery_receipt", AsyncMock(return_value=None))
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    response = (
+        "| Exchange Symbol | Stock Symbol | Stock Name | Technical Setup | Entry Range | Units to Buy |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+        "| NSE | VARUNBEV | Varun Beverages | Pullback | 480–490 | 1 |\n"
+        "| NSE | VBL | Varun Beverages Limited | Pullback | 480–490 | 1 |\n"
+        "| NSE | TATAMOTORS | Tata Motors | Pullback | 390–400 | 1 |\n"
+        "| NSE | TMCV | Tata Motors Limited | Pullback | 390–400 | 1 |\n"
+        "| NSE | TMPV | Tata Motors Passenger Vehicles | Pullback | 290–300 | 1 |\n"
+        "| NSE | UNKNOWN | Unverified pick | Pullback | 10–12 | 1 |"
+    )
+    async with audit_db.engine.begin() as conn:
+        await conn.run_sync(ZerodhaPortfolioSnapshot.__table__.create)
+    async with audit_db.sessions() as db:
+        stamp = datetime.now(timezone.utc)
+        workflow = await router.workflow(db, OWNER.id, "india", 42)
+        run = Run(id=520, user_id=OWNER.id, prompt="India Swing Scan", prompt_preview="India Swing Scan",
+                  status=JobStatus.COMPLETED, auto_rebalance_portfolio="india", auto_rebalance_sequence=42)
+        job = Job(id=521, user_id=OWNER.id, provider="test", model="test", prompt="India Swing Scan",
+                  response=response, status=JobStatus.COMPLETED)
+        db.add_all([run, job, RunJob(run=run, job=job), ZerodhaPortfolioSnapshot(user_id=OWNER.id, captured_at=stamp,
+                    snapshot_date=stamp.date(), holdings_count=0, holdings=[]),
+                    ActivityLog(user_id=OWNER.id, resource_id=workflow.id, action=workflow_screeners.BATCH, details="{}")])
+        await db.commit()
+        document = await router.publish("india", router.Publication(
+            sequence=42, request_key="verified-swing", strategy="og", include_run_parameters=True,
+            swing_job_ids=[], use_screeners=True, workflow_screen_batch=True, workflow_swing_id=run.id,
+        ), db, OWNER)
+        manifest = document["manifest"]
+        assert [(row["listing"], row["isin"]) for row in manifest["stocks"]] == [
+            (listing, current[listing]["isin"]) for listing in sorted(current)]
+        assert all(row["screener_runs"] == [f"swing:{run.id}"] for row in manifest["stocks"])
+        assert manifest["listing_aliases"] == {"NSE:VARUNBEV": "NSE:VBL"}
+        assert [row.get("reported_listing") for row in manifest["evidence"] if row["listing"] == "NSE:VBL"] == [
+            "NSE:VARUNBEV", None]
+        assert {row["symbol"] for row in manifest["unresolved"]} == {"TATAMOTORS", "UNKNOWN"}
+        assert {row["job_id"] for row in manifest["unresolved"]} == {job.id}
+        dataset = screener_parameters.dataset(manifest)
+        assert {row["listing"] for row in dataset["rows"]} == set(current)
+        assert any("TMPV" in warning and "TMCV" in warning for warning in dataset["warnings"])
+        directory.assert_awaited_once()
+
+
 def test_csv_identifies_the_explicit_venue_when_company_name_matches_both_exchanges():
     from app.domains.scorecards.csv_import_identity import ListingIndex
 
