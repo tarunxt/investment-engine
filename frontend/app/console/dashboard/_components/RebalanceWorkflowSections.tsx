@@ -3196,19 +3196,32 @@ function ScopedZerodhaBasketPreviewDialog({
     const listing = stockIdentity(symbol, exchange);
     const reference = referenceListings.get(listing);
     const exact = tradingViewMarket === "india" ? snapshot?.holdings?.filter(h => stockIdentity(h.tradingsymbol, h.exchange) === listing) ?? [] : [];
-    const idsForVenue = new Set([...exact.map(h => h.isin), upstox?.isin, reference?.isin].filter((s): s is string => Boolean(s)));
+    const savedRow = scoreRevision?.finalRows?.get(listing);
+    const liveIdentities = [...exact.map(h => h.isin), upstox?.isin, reference?.isin].filter((s): s is string => Boolean(s));
+    const savedIsin = savedRow?.isin && /^IN[A-Z0-9]{9}[0-9]$/.test(savedRow.isin) ? savedRow.isin : undefined;
+    const idsForVenue = new Set(savedIsin ? [...liveIdentities, savedIsin] : liveIdentities);
     const issuer = idsForVenue.size === 1 ? [...idsForVenue][0] : null;
-    const group = scoreRevision?.finalRows?.get(stockIdentity(symbol,exchange))?.verified_venues;
+    const group = savedRow?.verified_venues;
     const venues = issuer && group?.isin===issuer ? group.listings : [stockIdentity(symbol,exchange)];
     const quantities = venues.map(key=>{const [venue,ticker]=key.split(":");return kiteHoldingQuantity(snapshot,ticker,venue);});
     const combined = venues.length>1 && holding && quantities.every(q=>q!=null)
       ? {...holding,quantity:quantities.reduce((sum,q)=>sum+(q?.quantity ?? 0),0),source:"Kite snapshot · combined verified ISIN holdings"} : holding;
     const currentValue = currentWeights.valid ? venues.reduce((sum,key)=>sum+(currentWeights.values.get(key) ?? 0),0) : null;
     const hasOutsideHolding = issuer && snapshot?.holdings?.some(h => h.isin === issuer && !venues.includes(stockIdentity(h.tradingsymbol,h.exchange)) && !indiaListings.some(item => stockIdentity(item.symbol, item.exchange) === stockIdentity(h.tradingsymbol, h.exchange)));
-    const referencePrice = reference?.isin === issuer && reference?.source === exchange + " official closing price"
+    const officialClose = reference?.isin === issuer && reference?.source === exchange + " official closing price"
       && reference.as_of && Number.isFinite(Date.parse(reference.as_of)) && reference.price != null && validDisplayPrice(reference.price) != null
       ? {price: reference.price, asOf: reference.as_of, source: reference.source} : undefined;
-    return {holding:combined, currentValue, upstox, referencePrice, isin: hasOutsideHolding || group && group.isin!==issuer ? null : issuer};
+    const recorded = savedRow?.basket_reference;
+    const workflowPrice = recorded?.listing === listing && recorded.isin === issuer && validDisplayPrice(recorded.price) != null
+      ? {price: recorded.price, asOf: recorded.as_of, source: recorded.source} : undefined;
+    const portfolioPrice = issuer && exact.length === 1 && tradingViewMarket === "india"
+      ? verifiedDisplayQuote(snapshot, "india", symbol, exchange) : null;
+    const references = [officialClose, portfolioPrice, workflowPrice].filter(price => price != null);
+    const referencePrice = references.filter(price => Number.isFinite(Date.parse(price.asOf)))
+      .sort((a, b) => Date.parse(b.asOf) - Date.parse(a.asOf))[0];
+    const verifiedLiveIdentity = !upstox || issuer != null && liveIdentities.includes(issuer);
+    return {holding:combined, currentValue, upstox, referencePrice,
+      isin: hasOutsideHolding || group && group.isin!==issuer || !verifiedLiveIdentity ? null : issuer};
   };
   const displayStock = (row: DashboardActionRow) => {
     const currentOrder = orders.find(order => order.symbol === row.stock.symbol && order.exchange === row.stock.exchange);
@@ -3257,7 +3270,7 @@ function ScopedZerodhaBasketPreviewDialog({
   }, [setParameters, editStrategySetups]);
   const strategyPlan = displayCalculations.strategies;
   const indiaEstimateOnly = isZerodhaPreview && !savedSwingRun
-    && (displayCalculations.indiaBasis === "official-close" || displayCalculations.indiaBasis === "scores");
+    && (displayCalculations.indiaBasis === "reference" || displayCalculations.indiaBasis === "scores");
   const historyGroup = !savedSwingRun && isZerodhaPreview && (displayCalculations.loading || displayCalculations.error || displayCalculations.historyIncomplete)
     ? "Review scores" : null;
   const legacyDisplayOnlyRows = allocationUniverse.filter(row => {
@@ -3879,11 +3892,11 @@ function ScopedZerodhaBasketPreviewDialog({
                     <dl className="mt-2 grid grid-cols-2 gap-2 text-sm">{swingLimitValues.slice(0, 2).map(([label, value]) => <Fragment key={label}><dt className="font-semibold">{label}</dt><dd>{value}</dd></Fragment>)}</dl>
                   </section> : <PortfolioParametersTile inline={usBasket} valuationNote={tradingViewMarket === "india" ? "Portfolio exposure includes settled + T1 delivery units at each listing’s saved last price. Total Assets adds Available Margin once; net/day positions are not added." : undefined} onDisplayParametersChange={changeDisplayParameters} key={`${basketBrokerLabel}:${tradingViewMarket}:${detailsData.portfolioSnapshot?.captured_at ?? "unavailable"}`} currency={basketCurrency} {...portfolioAssets} capturedAt={detailsData.portfolioSnapshot?.captured_at ?? null} />}
                 </div>
-                {(quoteRead.loading || quoteRead.refreshing) && displayCalculations.indiaBasis !== "official-close" ? <p role="status" className="mb-3 text-slate-600">{quoteRead.refreshing ? "Refreshing display prices…" : isZerodhaPreview ? "Loading verified Upstox prices for trade sizing…" : "Loading display prices…"}</p> : null}
-                {displayCalculations.indiaBasis === "official-close" && <p role="status" className="mb-3 text-slate-600">
-                  Basket estimates use official exchange closing prices. Orders require a current Upstox quote. <button type="button" onClick={quoteRead.retry} className="underline">Retry prices</button>
+                {(quoteRead.loading || quoteRead.refreshing) && displayCalculations.indiaBasis !== "reference" ? <p role="status" className="mb-3 text-slate-600">{quoteRead.refreshing ? "Refreshing display prices…" : isZerodhaPreview ? "Loading verified Upstox prices for trade sizing…" : "Loading display prices…"}</p> : null}
+                {displayCalculations.indiaBasis === "reference" && <p role="status" className="mb-3 text-slate-600">
+                  Basket estimates use the available reference prices shown in each row. Orders require a current Upstox quote. <button type="button" onClick={quoteRead.retry} className="underline">Retry prices</button>
                 </p>}
-                {basketNeedsPrices && displayCalculations.indiaBasis !== "official-close" && !quoteRead.loading && !quoteRead.refreshing && (
+                {basketNeedsPrices && displayCalculations.indiaBasis !== "reference" && !quoteRead.loading && !quoteRead.refreshing && (
                   <p role="status" className="mb-3 text-slate-600">
                     {quoteRead.upstoxEnabled
                       ? "Target weights use eligible scores. Verified prices are needed to calculate share quantities."
@@ -3976,7 +3989,7 @@ function ScopedZerodhaBasketPreviewDialog({
                               const isPlaced = placedOrderIds.has(order.id) || (submission?.executionMode === "publisher_limit" && isSubmitted);
                               const executionPrice = executionPricesByOrderId[order.id] ?? null;
                               const usPrice = usBasket ? usQuote(order.symbol, order.exchange) : undefined;
-                              const estimatePrice = displayCalculations.indiaBasis === "official-close" ? indiaSource(order)?.referencePrice : undefined;
+                              const estimatePrice = displayCalculations.indiaBasis === "reference" ? indiaSource(order)?.referencePrice : undefined;
                               const usPriceNote = usBasket && !quoteRead.loading && draftDirection(order.draftContext?.action)
                                 ? usPrice?.stale ? "Uses last known IEX price" : !usPrice && order.amount !== null ? "Uses saved portfolio values" : null
                                 : null;
@@ -4070,7 +4083,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700"
                                   title={estimatePrice?.source ?? (useIndiaDraftPrice ? "Exact-venue Upstox price used for the order estimate" : undefined)}>
                                   {formatBasketCurrency(useIndiaDraftPrice ? order.price ?? estimatePrice?.price ?? null : displayQuote(order.symbol, order.exchange).ltp, basketCurrency)}
-                                  {estimatePrice && <time dateTime={estimatePrice.asOf} className="block text-xs text-slate-600">Official close · {formatCompactQuoteTime(estimatePrice.asOf)}</time>}
+                                  {estimatePrice && <time dateTime={estimatePrice.asOf} className="block text-xs text-slate-600">{estimatePrice.source} · {formatCompactQuoteTime(estimatePrice.asOf)}</time>}
                                 </td>
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700" title={swingRow ? "Market draft. The saved price is a sizing reference." : `Market orders have no limit price; estimated value uses ${isZerodhaPreview ? "Upstox" : "US vendor"} LTP.`}>—</td>
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700">{formatBasketCurrency(estimatePrice ? editableDraftAmount(order.units, estimatePrice.price) : order.amount, basketCurrency)}</td>

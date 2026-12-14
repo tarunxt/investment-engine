@@ -61,6 +61,29 @@ def test_basket_reference_uses_last_published_same_venue_close(monkeypatch):
     assert "NSE:RETIRED" not in rows
 
 
+def test_saved_workflow_prices_are_recent_and_match_the_listing_and_currency():
+    from app.domains.scorecards.basket_screeners import basket_price_references
+    from app.domains.scorecards.screener_parameters import measures, receipt
+
+    now = datetime(2026, 12, 14, 10, 45, tzinfo=timezone.utc)
+    latest = "2026-12-14T09:21:00+00:00"
+    inputs = [(112, "INR") if key == "current price" else (None, None) for key, _, _ in measures("india")]
+    rows = [{"listing": f"NSE:{symbol}", "isin": "INE066F01020"}
+            for symbol in ("ELIGIBLE", "WRONGVENUE", "STALE", "FUTURE", "WRONGCURRENCY")]
+    prices = {
+        "NSE:ELIGIBLE": receipt(1, latest, "NSE:ELIGIBLE", inputs),
+        "NSE:WRONGVENUE": receipt(2, latest, "BSE:WRONGVENUE", inputs),
+        "NSE:STALE": receipt(3, "2026-12-04T09:21:00+00:00", "NSE:STALE", inputs),
+        "NSE:FUTURE": receipt(4, "2026-12-14T11:21:00+00:00", "NSE:FUTURE", inputs),
+        "NSE:WRONGCURRENCY": receipt(5, latest, "NSE:WRONGCURRENCY",
+                                      [(value, "USD") if value is not None else (None, None) for value, _ in inputs]),
+    }
+    basket_price_references(rows, prices, now)
+    assert rows[0]["basket_reference"] == {"listing": "NSE:ELIGIBLE", "isin": "INE066F01020", "price": 112,
+                                            "as_of": latest, "source": "Saved workflow price"}
+    assert not any("basket_reference" in row for row in rows[1:])
+
+
 def test_quote_route_uses_authenticated_owner_and_never_prepares_or_submits_orders(monkeypatch):
     owners = []
     class Repo:
