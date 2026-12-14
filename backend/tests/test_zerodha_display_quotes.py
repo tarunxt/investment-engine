@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
@@ -24,6 +25,40 @@ def test_exact_quote_batch_has_no_close_average_or_cross_venue_fallback():
     assert set(result['missing']) == set(keys) - {'NSE:CDSL'}
     for invalid in [[], ['NSE:ABC']*501, ['NASDAQ:ABC'], ['NSE:ABC&BSE:OTHER'], ['NSE:'], ['NSE:ABC/DEF']]:
         with pytest.raises(ValueError): validate_instruments(invalid)
+
+
+def test_basket_reference_uses_last_published_same_venue_close(monkeypatch):
+    from app.domains.scorecards.market_archive import india_bar_url
+    from app.domains.zerodha import basket_reference_prices as reference
+
+    now = datetime(2026, 12, 14, 10, 12, tzinfo=timezone.utc)
+    isin, missing_isin = "INE066F01020", "INE070A01015"
+    calls = []
+
+    async def directory(client):
+        return {"NSE:HAL": {"isin": isin}, "BSE:HAL": {"isin": isin}, "NSE:OTHER": {"isin": missing_isin}}
+
+    async def retained(db, day, kind):
+        calls.append((day.isoformat(), kind))
+        venue = kind.split(":")[1]
+        return SimpleNamespace(observed_at=datetime(2026, 12, 11, 12, tzinfo=timezone.utc), payload={
+            "source": india_bar_url(venue, day.isoformat()),
+            "quotes": {f"{venue}_EQ|{isin}": {"price": 111 if venue == "BSE" else 112}},
+        })
+
+    monkeypatch.setattr(reference, "technical_instruments", directory)
+    monkeypatch.setattr(reference, "get_session", retained)
+    monkeypatch.setattr(reference, "redis_client", lambda: None)
+    rows = {row["instrument"]: row for row in asyncio.run(reference.reference_prices(
+        object(), ["BSE:HAL", "NSE:HAL", "NSE:OTHER", "NSE:RETIRED"], now,
+    ))}
+    # Monday's closing auction was still running. Use Friday's finished session.
+    assert calls == [("2026-12-11", "close:BSE"), ("2026-12-11", "close:NSE")]
+    assert rows["NSE:HAL"] == {"instrument": "NSE:HAL", "isin": isin, "price": 112,
+                              "source": "NSE official closing price", "as_of": "2026-12-11T15:45:00+05:30"}
+    assert rows["BSE:HAL"]["price"] == 111
+    assert rows["NSE:OTHER"] == {"instrument": "NSE:OTHER", "isin": missing_isin}
+    assert "NSE:RETIRED" not in rows
 
 
 def test_quote_route_uses_authenticated_owner_and_never_prepares_or_submits_orders(monkeypatch):

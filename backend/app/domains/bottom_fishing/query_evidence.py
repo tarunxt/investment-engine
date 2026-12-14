@@ -83,18 +83,17 @@ def archive_quotes(payload, venue, day, *, source=None):
 async def exchange_close(client, cache, venue, day):
     from . import market
     key = f"bottom:query:official-close:v1:{venue}:{day}"
-    cached = await cache.get(key)
+    cached = await cache.get(key) if cache is not None else None
     if cached:
         return json.loads(cached)
-    url = market.archive_url(venue, day)
     try:
-        raw = await market.download(client, url) if venue == "BSE" else await market.archive_download(
-            client, url.replace("nsearchives.", "archives."), url)
-        result = await asyncio.to_thread(archive_quotes, raw, venue, day)
+        raw, url = await market.venue_archive_download(client, venue, day)
+        result = await asyncio.to_thread(archive_quotes, raw, venue, day, source=url)
     except (httpx.HTTPError, ValueError, TimeoutError, zipfile.BadZipFile):
-        await cache.set(key, "{}", ex=120)
+        if cache is not None:
+            await cache.set(key, "{}", ex=120)
         return {}
-    if result:
+    if result and cache is not None:
         await cache.set(key, json.dumps(result), ex=3*86400)
     return result
 

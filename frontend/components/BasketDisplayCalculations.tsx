@@ -12,7 +12,7 @@ import { IndiaWeightCalculation } from "./BasketAllocationBreakdown";
 import { BasketMetricPopup } from "./BasketMetricPopup";
 import { BasketActionSizingPopup } from "./BasketActionSizingPopup";
 import { basketActionSizing } from "@/lib/basketActionSizing";
-import type { UsVendorDisplayQuote } from "@/types/api";
+import type { UsVendorDisplayQuote, ZerodhaBasketReference } from "@/types/api";
 import { apiService } from "@/services/api";
 import { stockStrategyMatches, type StrategyAllocation } from "@/lib/basketStrategyAllocation";
 import type { CashPlan } from "@/lib/zerodhaCashAllocation";
@@ -28,7 +28,7 @@ function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: 
 
 import type {FinalRow} from "@/lib/independentScorecards";
 
-type Stock = { savedComparison?: {score: number; divisor?: number; currentDivisor: number}; modelUnits?: number | null; isin?: string | null; verifiedUsIdentity?: {securityId:string;exchangeAliases:readonly string[]}; identityIssue?: string | null; investedValue?: number | null; vendorReady?: boolean; vendorLtp?: number | null; vendorAsOf?: string; vendorSource?: string; holdingQuantity?: number | null; holdingAsOf?: string; holdingSource?: string; upstoxLtp?: number | null; upstoxAsOf?: string; upstoxSource?: string; currentValue?: number | null; symbol: string; exchange: string; score: number | null; action?: string | null; ltp: number | null; limitPrice?: number | null; ltpAsOf?: string; ltpSource?: string; quoteLoading?: boolean; scoreSources?: CurrentScoreCalculation['sources']; screeners?: readonly string[] };
+type Stock = { savedComparison?: {score: number; divisor?: number; currentDivisor: number}; modelUnits?: number | null; isin?: string | null; verifiedUsIdentity?: {securityId:string;exchangeAliases:readonly string[]}; identityIssue?: string | null; investedValue?: number | null; vendorReady?: boolean; vendorLtp?: number | null; vendorAsOf?: string; vendorSource?: string; holdingQuantity?: number | null; holdingAsOf?: string; holdingSource?: string; upstoxLtp?: number | null; upstoxAsOf?: string; upstoxSource?: string; referencePrice?: {price: number; asOf: string; source: string}; currentValue?: number | null; symbol: string; exchange: string; score: number | null; action?: string | null; ltp: number | null; limitPrice?: number | null; ltpAsOf?: string; ltpSource?: string; quoteLoading?: boolean; scoreSources?: CurrentScoreCalculation['sources']; screeners?: readonly string[] };
 type TimedUsPrice = { quote: UsVendorDisplayQuote; expiresAt: number };
 
 export function useBasketDisplayQuotes(
@@ -42,6 +42,7 @@ export function useBasketDisplayQuotes(
   const [attempt, setAttempt] = useState(0);
   const request = useMemo(() => ({ open, market, keys, scope, upstoxOnly }), [open, market, keys, scope, upstoxOnly]);
   const [capabilities, setCapabilities] = useState<{ request: object | null; enabled: boolean | null }>({ request: null, enabled: null });
+  const [reference, setReference] = useState<{ request: object; listings: ZerodhaBasketReference[] }>();
   const [state, setState] = useState<{ request: object | null; attempt: number; quotes: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; vendorPrices?: TimedUsPrice[]; upstoxQuotes?: { instrument: string; isin?: string; price: number; as_of: string; source: string }[]; error?: string; checkedAt?: string }>({ request: null, attempt: 0, quotes: [] });
   const [, expireQuotes] = useState(0);
   useEffect(() => {
@@ -180,6 +181,21 @@ export function useBasketDisplayQuotes(
     }).catch(() => { if (active) setCapabilities({ request, enabled: false }); });
     return () => { active = false; };
   }, [open, market, request]);
+  useEffect(() => {
+    if (!open || market !== "india" || !upstoxOnly || !keys) return;
+    const requested = new Set(keys.split(","));
+    if (requested.size > 500) return;
+    const controller = new AbortController();
+    void apiService.zerodhaBasketReferencePrices?.([...requested], controller.signal).then(({listings}) => {
+      if (controller.signal.aborted || !Array.isArray(listings)
+          || new Set(listings.map(row => row.instrument)).size !== listings.length) return;
+      const verified = listings.filter(row => requested.has(row.instrument) && /^IN[A-Z0-9]{9}[0-9]$/.test(row.isin));
+      setReference({request, listings: verified});
+    }).catch(() => {
+      // A reference-price outage does not interrupt live quotes or erase a usable reference.
+    });
+    return () => controller.abort();
+  }, [open, market, upstoxOnly, keys, request, attempt]);
   const current = open && state.request === request;
   const pending = Boolean(open && keys && (!current || state.attempt !== attempt));
   const byInstrument = new Map<string, UsVendorDisplayQuote>();
@@ -207,7 +223,7 @@ export function useBasketDisplayQuotes(
     source: `${quote.source} · received ${quote.received_at} · ${quote.delay_reason ?? (quote.price_kind ? "IEX quote time" : "IEX trade time")} · ${quote.session}`,
   }));
   const hasPrices = current && Boolean(usPrices.length || state.quotes.length || state.upstoxQuotes?.length);
-  return { retry: () => setAttempt(value => value + 1), quotes: market === "us" ? usPrices : current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], vendorQuotes, upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, checkedAt: current ? state.checkedAt : undefined, error: current ? state.error : undefined, loading: pending && !hasPrices, refreshing: pending && hasPrices };
+  return { retry: () => setAttempt(value => value + 1), quotes: market === "us" ? usPrices : current ? state.quotes : [], upstoxQuotes: current ? state.upstoxQuotes ?? [] : [], referenceListings: open && reference?.request === request ? reference.listings : [], vendorQuotes, upstoxEnabled: open ? capabilities.request === request ? capabilities.enabled : false : null, checkedAt: current ? state.checkedAt : undefined, error: current ? state.error : undefined, loading: pending && !hasPrices, refreshing: pending && hasPrices };
 }
 
 export function CalculationPopup({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
@@ -338,6 +354,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     stockIdentity(stock.symbol, stock.exchange), meanWithBasketScores(data, stock, finalRows, workflow),
   ]) : []), [stocks, data, useFinals, finalRows, workflow]);
   const means = useFinals ? finalMeans : runMeans;
+  const stocksByKey = new Map(stocks.map(stock => [stockIdentity(stock.symbol, stock.exchange), stock]));
   const listingEligible = (stock: Stock) => market === "india" || !stock.identityIssue && ['NASDAQ', 'NYSE', 'NYSEARCA', 'NYSEAMERICAN'].includes(stock.exchange.toUpperCase()) && new Set(stocks.filter(row => row.symbol.toUpperCase() === stock.symbol.toUpperCase()).map(row => row.exchange.toUpperCase())).size === 1;
   const coreEligible = (key:string) => {
     const row=finalRows?.get(key);
@@ -347,19 +364,28 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     const key = stockIdentity(stock.symbol, stock.exchange);
     return { key, score: listingEligible(stock) && coreEligible(key) ? means.get(key)?.score ?? null : null };
   });
-  const indiaInputs = policy === "issuer-v2" ? JSON.stringify(stocks.map(stock => {
-    const key = stockIdentity(stock.symbol, stock.exchange);
+  const indiaStocks = policy === "issuer-v2" ? stocks.map((stock, index) => {
+    const {key, score} = listingScores[index];
     const saved = finalRows?.get(key);
     return {
-      key, isin: stock.isin ?? null, price: stock.upstoxLtp ?? null, holding: stock.holdingQuantity ?? null,
-      score: listingEligible(stock) && coreEligible(key) ? means.get(key)?.score ?? null : null,
+      key, isin: stock.isin ?? null, holding: stock.holdingQuantity ?? null, score,
+      livePrice: stock.upstoxLtp ?? null, closePrice: stock.referencePrice?.price ?? null,
       matches: setupAllocation ? stockStrategyMatches(stock.screeners ?? saved?.screeners ?? [], saved?.scores) : undefined,
     };
-  })) : null;
+  }) : null;
+  const priceable = indiaStocks?.filter(row => row.score != null && row.isin && row.holding != null
+    && Number.isSafeInteger(row.holding) && row.holding >= 0);
+  // Close-based estimates use one price basis for the entire basket. A sale
+  // estimated from a close cannot contribute funds to an executable draft.
+  const indiaBasis = !indiaStocks ? undefined : priceable?.some(row => row.livePrice != null && row.livePrice > 0)
+    ? "upstox" : priceable?.some(row => row.closePrice != null && row.closePrice > 0) ? "official-close" : "scores";
+  const indiaInputs = indiaStocks ? JSON.stringify(indiaStocks.map(({livePrice, closePrice, ...row}) => ({
+    ...row, price: indiaBasis === "upstox" ? livePrice : indiaBasis === "official-close" ? closePrice : null,
+  }))) : null;
   const margin = assetInputs?.availableMargin ?? null;
   const india = useMemo(() => indiaInputs === null ? null :
-    allocateIndiaEquities(JSON.parse(indiaInputs), parameters, totalAssets, margin, setupAllocation),
-    [indiaInputs, parameters, totalAssets, margin, setupAllocation]);
+    allocateIndiaEquities(JSON.parse(indiaInputs), parameters, totalAssets, indiaBasis === "scores" ? undefined : margin, setupAllocation),
+    [indiaInputs, parameters, totalAssets, margin, setupAllocation, indiaBasis]);
   const validUsPosition = (stock: Stock) => stock.currentValue != null && Number.isFinite(stock.currentValue) && stock.currentValue >= 0
     && stock.holdingQuantity != null && Number.isFinite(stock.holdingQuantity) && stock.holdingQuantity >= 0;
   const us = usFinals && data && !data.truncated
@@ -377,43 +403,54 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   } : us?.allocation ?? allocateDisplayScores(usFinals ? [] : listingScores, parameters);
   const loading = Boolean(open && symbols && parameters.valid && !data && !error);
   const historyIncomplete = Boolean(data?.truncated);
-  const allocationPending = Boolean(india && (loading || indiaQuotesLoading && !error && !historyIncomplete));
+  const allocationPending = Boolean(india && (loading || indiaBasis !== "official-close" && indiaQuotesLoading && !error && !historyIncomplete));
   const missingAllocation = allocationPending ? "Calculating…" : "Unavailable";
   const metrics = (stock: Stock) => {
     const key = stockIdentity(stock.symbol, stock.exchange), mean = means.get(key), weight = allocation.weights.get(key);
-    const sourceStock = stocks.find(row => stockIdentity(row.symbol, row.exchange) === key) ?? stock;
+    const sourceStock = stocksByKey.get(key) ?? stock;
+    const reference = indiaBasis === "official-close" ? sourceStock.referencePrice : undefined;
     const vendorVerified = sourceStock.vendorSource?.startsWith("US vendor ") && Number.isFinite(Date.parse(sourceStock.vendorAsOf ?? ""));
-    const pricing = displaySizingPrice(market === "india" ? stock.ltp : vendorVerified ? sourceStock.vendorLtp : null, market === "india" ? stock.limitPrice : null), amount = brokerDisplayAllocation(weight, totalAssets, pricing.price, market);
+    const pricing = displaySizingPrice(market === "india" ? reference?.price ?? stock.ltp : vendorVerified ? sourceStock.vendorLtp : null, market === "india" ? stock.limitPrice : null), amount = brokerDisplayAllocation(weight, totalAssets, pricing.price, market);
     const venue = india?.venues.get(key);
-    const target = coreEligible(key) && (!india || venue && venue.issuerScore != null && venue.shares != null) && listingEligible(sourceStock)
+    const target = coreEligible(key) && (!india || venue?.issuerScore != null
+      && (venue.shares != null || indiaBasis === "scores" && totalAssets != null
+        && (venue.issuerWeight === 0 || venue.weight > 0) && (!india.strategies || india.strategies.selected.size > 0))) && listingEligible(sourceStock)
       && (!usFinals || us && validUsPosition(sourceStock)) && !loading && !error && data && !data.truncated
       && parameters.valid && mean?.score != null ? weight ?? 0 : null;
     const comparison = weightComparison(sourceStock.currentValue, totalAssets, target);
     const held = market === "india" ? sellHoldingDisplay(sourceStock) : null;
     // Target columns always use target sizing; current holdings are separate popup evidence.
-    const shown = india ? {stocks: target == null ? null : venue?.shares ?? null, amount: target == null || venue?.shares == null ? null : venue.shares === 0 ? 0 : venue.shares * venue.price!} : market === "india" && target === 0 ? {stocks: 0, amount: 0} : amount;
-    const priceEvidence = sourceStock.upstoxSource?.startsWith("Upstox ") && Number.isFinite(Date.parse(sourceStock.upstoxAsOf ?? ""));
-    const actionSizing = market === "india" ? basketActionSizing({ totalAssets, currentWeight: comparison.current, targetWeight: target, holdingQuantity: sourceStock.holdingQuantity ?? null, targetShares: india ? target == null ? null : venue?.shares : undefined, upstoxLtp: priceEvidence ? sourceStock.upstoxLtp ?? null : null }) : usFinals
+    const targetShares = target != null && indiaBasis !== "scores" ? venue?.shares ?? null : null;
+    const shown = india ? {stocks: targetShares, amount: targetShares === null ? null : targetShares === 0 ? 0 : targetShares * venue!.price!} : market === "india" && target === 0 ? {stocks: 0, amount: 0} : amount;
+    const priceEvidence = indiaBasis !== "official-close" && sourceStock.upstoxSource?.startsWith("Upstox ") && Number.isFinite(Date.parse(sourceStock.upstoxAsOf ?? ""));
+    const actionSizing = market === "india" ? basketActionSizing({ totalAssets, currentWeight: comparison.current,
+      targetWeight: indiaBasis === "scores" ? null : target, holdingQuantity: sourceStock.holdingQuantity ?? null,
+      targetShares: india ? targetShares : undefined, upstoxLtp: priceEvidence ? sourceStock.upstoxLtp ?? null : null,
+      referencePrice: reference?.price }) : usFinals
       ? indmoneyPositionSizing(target, totalAssets, sourceStock.holdingQuantity ?? null, pricing.price, comparison.difference, sourceStock.currentValue ?? null)
       : indmoneyActionSizing(target, totalAssets, sourceStock.investedValue ?? null, pricing.price);
     const usTarget = market === "us" && "targetStocks" in actionSizing
       ? { stocks: actionSizing.targetStocks, amount: actionSizing.targetAmount } : null;
 
-    return { key, mean, weight, pricing, amount, sourceStock, target, comparison, held, shown, actionSizing, usTarget, venue };
+    return { key, mean, weight, pricing, amount, sourceStock, target, comparison, held, shown, actionSizing, usTarget, venue, reference };
   };
-  const aggregate = allocationDisclosure(allocation.weights, Array.from(allocation.weights.keys(), key => {
-    const stock = stocks.find(stock => stockIdentity(stock.symbol, stock.exchange) === key)!;
+  const aggregateWeights = india ? new Map([...allocation.weights].filter(([key]) => metrics(stocksByKey.get(key)!).target != null)) : allocation.weights;
+  const aggregate = allocationDisclosure(aggregateWeights, Array.from(aggregateWeights.keys(), key => {
+    const stock = stocksByKey.get(key)!;
     if (india) return metrics(stock).shown?.amount ?? null;
     const price = metrics(stock).pricing;
     return stock.quoteLoading && price.basis !== "limit_estimate" ? null : brokerDisplayAllocation(allocation.weights.get(key), totalAssets, price.price, market)?.amount ?? null;
-  }), totalAssets, Boolean(us || open && data && !data.truncated && !loading && !error && parameters.valid && stocks.length > 0 && Number.isSafeInteger(parameters.maximumStocks) && parameters.maximumStocks > 0 && Number.isFinite(parameters.cash) && parameters.cash >= 0 && parameters.cash <= 100 && Number.isFinite(parameters.normalised) && parameters.normalised >= 0 && parameters.normalised <= 100 && stocks.every(stock => (!india || metrics(stock).target != null) && means.get(stockIdentity(stock.symbol, stock.exchange))?.score != null)));
+  }), totalAssets, Boolean(us || open && data && !data.truncated && !loading && !error && parameters.valid && stocks.length > 0 && Number.isSafeInteger(parameters.maximumStocks) && parameters.maximumStocks > 0 && Number.isFinite(parameters.cash) && parameters.cash >= 0 && parameters.cash <= 100 && Number.isFinite(parameters.normalised) && parameters.normalised >= 0 && parameters.normalised <= 100 && (india ? aggregateWeights.size > 0 : [...stocksByKey.keys()].every(key => means.get(key)?.score != null))));
   const percentAggregate = (value: number | null) => value === null ? "Unavailable" : `${number(value * 100)}%`;
   const unavailableScores = data && !loading && !error && !data.truncated
-    ? stocks.filter(stock => means.get(stockIdentity(stock.symbol, stock.exchange))?.score == null) : [];
+    ? stocks.filter(stock => {
+      const key = stockIdentity(stock.symbol, stock.exchange);
+      return !coreEligible(key) || means.get(key)?.score == null;
+    }) : [];
   const comparing = Boolean(india && data && !data.truncated && stocks.some(stock => stock.savedComparison));
   const displayScore = (score: number | null) => score == null ? "Unavailable" : ((Math.max(-3, Math.min(3, score)) + 3) * 100 / 6).toFixed(2);
   // Carry the entire snapshot forward, including holdings outside the eligible order set.
-  const noEligibleTargets = Boolean(india && !loading && !error && data && !data.truncated && parameters.valid
+  const noEligibleTargets = Boolean(india && indiaBasis !== "scores" && !loading && !error && data && !data.truncated && parameters.valid
     && totalAssets != null && margin != null && stocks.length
     && (india.strategies?.selected.size === 0 || [...india.venues.values()].every(v=>v.issuerScore == null)));
   const recommendedCash = india?.cashPlan?.cash ?? (noEligibleTargets ? margin : null);
@@ -451,7 +488,8 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
           </summary>
           <ZerodhaDeliveryFeeDetails breakdown={cashPlan.feeBreakdown} selectedFees={selectedFees} />
         </details>
-      </> : <p>{noEligibleTargets ? "No listings qualify for a funded order in this basket. Holdings and cash carry forward at their current values."
+      </> : <p>{indiaBasis === "scores" ? "A verified price is needed to calculate whole-share targets and cash after trades."
+        : noEligibleTargets ? "No listings qualify for a funded order in this basket. Holdings and cash carry forward at their current values."
         : "Cash allocation unavailable. Check score coverage, holdings, prices and whether available funds can cover the reserve and estimated charges."}</p>}
     </section>}
     {us && us.carried > 0 && <p className="mb-3" aria-label="Unchanged US holdings">
@@ -469,6 +507,8 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         const alias = key === "NSE:MDL" && /^mazagon dock shipbuilders(?: limited| ltd\.?)?$/i.test(row?.name?.trim() ?? "");
         const reasons = useFinals ? [alias
           ? "Swing reported MDL for Mazagon Dock Shipbuilders. The NSE symbol is MAZDOCK. This saved row is excluded. A new workflow can verify the listing and collect fresh evidence."
+          : row && row.status === "Unassessed" && means.get(key)?.score != null
+            ? "The current workflow score is unassessed. Excluded from allocation."
           : "No usable saved workflow final score for this listing in the selected window. Excluded from allocation."] : scoreSourceIssues(data, stock.scoreSources ?? []);
         return <li key={stockIdentity(stock.symbol, stock.exchange)}><strong><TradingViewSymbolLink symbol={stock.symbol} exchange={stock.exchange} market={market}>{stockIdentity(stock.symbol, stock.exchange)}</TradingViewSymbolLink></strong>: {reasons.length ? reasons.join(' ') : 'No eligible saved observation or usable current calculation exists for this exact listing.'}</li>;
       })}</ul>}
@@ -526,7 +566,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       <td className="whitespace-nowrap px-4 py-3" title={market === "india" ? "Stock current value (settled + T1 units) ÷ (portfolio exposure (settled + T1) + available margin)" : "Stock current holdings value ÷ (Current Portfolio Holdings Value + Available Margin)"}>{pct(comparison.current)}</td>
       <td className="whitespace-nowrap px-4 py-3">{target === null ? missingAllocation : button("Target Weight", target, pct(target))}</td>
       <td className={`whitespace-nowrap px-4 py-3 ${comparison.difference !== null && comparison.difference > 0 ? "text-emerald-600" : comparison.difference !== null && comparison.difference < 0 ? "text-red-600" : ""}`} title="Target Weight minus Current Weight (percentage points)">{comparison.difference !== null && comparison.difference > 0 ? "+" : ""}{comparison.difference === null ? missingAllocation : pct(comparison.difference)}</td>
-      <td className="whitespace-nowrap px-4 py-3"><span className={`rounded-full px-3 py-1 text-xs font-bold ${comparison.action === "Buy New" || comparison.action === "Add More" ? "bg-emerald-100 text-emerald-700" : comparison.action === "Sell All" || comparison.action === "Trim" ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700"}`}>{comparison.action ?? missingAllocation}</span>
+      <td className="whitespace-nowrap px-4 py-3"><span className={`rounded-full px-3 py-1 text-xs font-bold ${comparison.action === "Buy New" || comparison.action === "Add More" ? "bg-emerald-100 text-emerald-700" : comparison.action === "Sell All" || comparison.action === "Trim" ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700"}`}>{indiaBasis === "scores" && target != null ? "Awaiting price" : comparison.action ?? missingAllocation}</span>
         {india && !allocationPending && <small className="block text-slate-600">
           Model mean change {sourceStock.modelUnits ?? "—"} shares<br />
           Target {pct(target)} · {actionSizing.stocks == null ? "Quantity unavailable" : actionSizing.stocks === 0 ? "Hold" : `${actionSizing.stocks < 0 ? "Sell" : "Buy"} ${Math.abs(actionSizing.stocks)} shares`}
@@ -579,7 +619,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       value: loading ? "Loading…" : history ? concise(mean?.score) : isWeight ? percent(weight) : isShares ? concise(derived?.stocks) : market === "india" ? formatBasketIntegerCurrency(derived?.amount) : currency(derived?.amount),
       subtitle: history ? historyCoverage(mean?.rows ?? [], data?.timezone ?? "UTC") : isWeight ? weight === undefined ? "No eligible allocation" : capped ? "Capped at the maximum weight" : "Score-based allocation" : isShares ? `At ${currency(pricing.price)} per share` : market === "india" ? `${concise(derived?.stocks)} shares × ${currency(pricing.price)}` : "Portfolio allocation in USD; full calculation precision",
       metrics: history ? [{ label: "Lookback", value: scanAsOf ? `${parameters.days} days ending ${new Date(scanAsOf).toLocaleDateString("en-IN", { timeZone: data?.timezone ?? "UTC" })}` : `${parameters.days} days` }, { label: "Observations", value: String(count) }, { label: "Action", value: stock.action ?? "Unavailable" }, { label: "Raw formula score", value: concise(currentObservation?.rawScore) }, { label: "Effective allocation score", value: concise(currentObservation?.effectiveScore) }] : isWeight ? [{ label: useFinals ? meanLabel + " (/100)" : "Score", value: concise(values.mean?.score) }, { label: "Weight cap", value: `${parameters.normalised}%` }, { label: "Min. cash", value: `${parameters.cash}%` }, { label: "Residual cash before rounding", value: percentAggregate(us && totalAssets ? us.cash / totalAssets : aggregate.residualWeight) }, { label: "Rounded aggregate target amount", value: formatBasketDisplayCurrency(aggregate.roundedAmount, market === "india" ? "INR" : "USD") }] : [{ label: isShares ? "Target weight" : "Shares", value: isShares ? percent(weight) : concise(derived?.stocks) }, { label: "Used price", value: currency(pricing.price) }, { label: isShares ? "Amount" : "Target weight", value: isShares ? currency(derived?.amount) : percent(weight) }],
-      notice: loading ? "Loading saved history…" : error ? error : data?.truncated ? "History limit reached. Incomplete scores and allocations are unavailable." : !data ? "Valid portfolio inputs and saved history are required." : weight === 0 && !history && !isWeight && market === "india" ? "Zero Target Weight gives zero Target Stocks and Target Amount, independently of current holdings or price availability." : history ? count === 0 ? "No eligible observations are available in this window." : count === 1 ? "Only one eligible observation contributes in this view." : `${count} eligible observations contribute; overlapping runs count once.` : isWeight && india ? values.venue?.reason ?? "Verified issuer identity unavailable." : isWeight ? weight === undefined ? "This stock has no eligible positive-score allocation." : capped ? "The allocation has reached its configured cap." : "Allocation uses the eligible positive scores in this basket." : pricing.basis === "limit_estimate" ? "Uses the limit price. Live LTP is unavailable." : pricing.basis === "unavailable" ? "No valid price is available. See calculation details." : "Uses the quoted LTP shown in this row. See details for its timestamp.",
+      notice: loading ? "Loading saved history…" : error ? error : data?.truncated ? "History limit reached. Incomplete scores and allocations are unavailable." : !data ? "Valid portfolio inputs and saved history are required." : weight === 0 && !history && !isWeight && market === "india" ? "Zero Target Weight gives zero Target Stocks and Target Amount, independently of current holdings or price availability." : history ? count === 0 ? "No eligible observations are available in this window." : count === 1 ? "Only one eligible observation contributes in this view." : `${count} eligible observations contribute; overlapping runs count once.` : isWeight && india ? values.venue?.reason ?? "Verified issuer identity unavailable." : isWeight ? weight === undefined ? "This stock has no eligible positive-score allocation." : capped ? "The allocation has reached its configured cap." : "Allocation uses the eligible positive scores in this basket." : values.reference ? `Uses the ${values.reference.source} from ${workflowStamp(values.reference.asOf)} for this estimate.` : pricing.basis === "limit_estimate" ? "Uses the limit price. Live LTP is unavailable." : pricing.basis === "unavailable" ? "No valid price is available. See calculation details." : "Uses the quoted LTP shown in this row. See details for its timestamp.",
       warning: Boolean(error || data?.truncated || history && count <= 1 || !history && !isWeight && pricing.basis !== "quoted_ltp"),
       status: loading ? "loading" as const : error || data?.truncated ? "error" as const : undefined,
     };
@@ -604,8 +644,13 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         <p>Source: {source.vendorSource ?? "Unavailable"}. Observed at: {source.vendorAsOf ?? "Unavailable"}. No whole-share rounding or minimum is applied. Missing inputs stay unavailable. Display currency rounds to cents; calculations retain precision.</p>
       </BasketMetricPopup>;
     } else if (market === "india" && (popup.kind === "Action Zerodha Stocks" || popup.kind === "Action Zerodha Amount")) {
-      const calculation = basketActionSizing({totalAssets, currentWeight: values.comparison.current, targetWeight: values.target, targetShares: india ? values.venue?.shares ?? null : undefined, holdingQuantity: values.sourceStock.holdingQuantity ?? null, upstoxLtp: values.sourceStock.upstoxSource?.startsWith("Upstox ") && Number.isFinite(Date.parse(values.sourceStock.upstoxAsOf ?? "")) ? values.sourceStock.upstoxLtp ?? null : null});
-      popupContent = <BasketActionSizingPopup title={popup.kind} symbol={stock.symbol} exchange={stock.exchange} calculation={calculation} draftUnits={popup.draftUnits} portfolioValue={assetInputs?.portfolioValue} availableMargin={assetInputs?.availableMargin} snapshot={snapshot} priceSource={values.sourceStock.upstoxSource} priceAsOf={values.sourceStock.upstoxAsOf} holdingSource={values.sourceStock.holdingSource} onClose={() => setPopup(null)} />;
+      if ("targetShares" in values.actionSizing) {
+        popupContent = <BasketActionSizingPopup title={popup.kind} symbol={stock.symbol} exchange={stock.exchange}
+          calculation={values.actionSizing} draftUnits={popup.draftUnits} portfolioValue={assetInputs?.portfolioValue}
+          availableMargin={assetInputs?.availableMargin} snapshot={snapshot} referenceEstimate={Boolean(values.reference)}
+          priceSource={values.reference?.source ?? values.sourceStock.upstoxSource} priceAsOf={values.reference?.asOf ?? values.sourceStock.upstoxAsOf}
+          holdingSource={values.sourceStock.holdingSource} onClose={() => setPopup(null)} />;
+      }
     } else {
     popupContent = <BasketMetricPopup key={`${key}:${popup.kind}`} title={india && history ? meanLabel : popup.kind} eyebrow={`${stock.exchange}:${stock.symbol} / ${broker}`} summary={summary} onClose={() => setPopup(null)} wide={Boolean(isWeight && india)}
       calculation={isWeight && india && weight != null && values.venue && <IndiaWeightCalculation allocation={india} venue={values.venue}
@@ -615,10 +660,10 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         })} parameters={parameters} assets={totalAssets} />}><>{history ? <AllocationScoreContext rawScore={stock.score} /> : null}{held && <section aria-label="Current holdings"><h3>Current Holdings</h3><p>Original basket action: {stock.action}. Current holding quantity: {number(held.stocks)}. Current holding value: {currency(held.amount)}.</p><p>Holding source: {stock.holdingSource ?? "Unavailable"}. Snapshot as of: {stock.holdingAsOf ?? "Unavailable"}. Settled and T1 holdings are included; this does not assert that T1 units can be sold.</p><p>Current holding value = quantity × genuine price = {number(held.stocks)} × {currency(held.price)} = {currency(held.amount)}. Price source: {held.source}. Price as of: {held.asOf ?? "Unavailable"}. No Limit Price estimate is used for current holdings.</p><p>{held.explanation} Current holdings are separate from Target sizing.</p></section>}<p className="my-3 text-sm">{broker} · {market === "india" ? "INR" : "USD"} · <TradingViewSymbolLink symbol={stock.symbol} exchange={stock.exchange} market={market}>{stock.exchange}:{stock.symbol}</TradingViewSymbolLink> · Portfolio snapshot {snapshot ?? "unavailable"} · LTP as of {stock.ltpAsOf ?? "unavailable"} · Quote source {stock.ltpSource ?? "No verified exact-venue quote"}</p>{loading ? <p role="status">Loading saved history…</p> : error ? <p role="alert">{error}</p> : !data ? <p>Valid portfolio inputs and saved history are required.</p> : <><p className="my-2 text-sm">{scanAsOf ? "Saved basket score window" : "Window"}: ({data.window_start}, {data.as_of}] · {data.timezone} · rolling {parameters.days} × 24 hours.</p>{history ? <><div className="overflow-x-auto"><SortableDataTable className="w-full text-left text-sm"><thead><tr><th>Run</th><th>Recorded / server-observed at</th><th>Action</th>{market === "us" ? <th>Original listing</th> : null}<th>Raw / original score</th><th>Score used in mean</th><th>Saved context</th></tr></thead><tbody>{mean?.rows.map(row => <tr key={row.id}><td>{row.source_run_ids ? `Current calculation · source runs ${row.source_run_ids.map(id => `#${id}`).join(", ")}` : `#${row.run_id}`}</td><td>{new Date(row.covered_at).toLocaleString("en-IN", { timeZone: data.timezone })}</td><td>{row.action ?? "Unavailable"}</td>{market === "us" ? <td><TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange} market={market}>{row.exchange}:{row.symbol}</TradingViewSymbolLink></td> : null}<td>{number(row.source_run_ids && row.scorePolicy === ALLOCATION_SCORE_POLICY ? row.rawScore : row.score)}</td><td>{number(row.score)}</td><td>{row.formula_version}</td></tr>)}</tbody></SortableDataTable></div>{mean?.excludedRows.length ? <section aria-label="Excluded original scores" className="mt-3 text-sm"><h3>Excluded original scores</h3><ul>{mean.excludedRows.map(({ row, reason }, index) => <li key={`${row.id}:${index}`}>Run #{row.run_id} · {market === "us" && <><TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange}>{row.exchange}:{row.symbol}</TradingViewSymbolLink> · </>}original score {number(row.score)} · {reason}</li>)}</ul></section> : null}<p className="mt-3 text-xs text-slate-600">Current calculation is observed at the server response as-of timestamp shown above. The browser clock is not used for eligibility. Original saved scores retain their original timestamps.</p><p className="mt-4">{india ? `${parameters.days}-day mean score` : "Historical Weighted Score"} = (effective score of the new current calculation, counted once + eligible original saved scores from other completed or partial runs) ÷ number of observations. Overlapping source runs are counted only in the current calculation.</p><p className="mt-2 break-words">({mean?.rows.map(row => number(row.score)).join(" + ") || "No observations"}) ÷ {mean?.rows.length ?? 0} = {number(mean?.score)}.</p></> : <div className="space-y-3">{renderDisclosure(netPurchases, selectedFees)}{india ? <section><p>{values.venue?.reason ?? "Verified ISIN unavailable"}. ISIN {values.venue?.issuer ?? "unavailable"}. Issuer mean Workflow final score {concise(values.venue?.issuerScore)} / 100. Positive issuer denominator {concise(allocation.denominator)}.</p>
       <p>Issuer target weight = issuer mean ÷ sum of selected positive issuer means × (1 − cash reserve), capped at {parameters.normalised}%.</p>
       <p>Issuer target {percent(values.venue?.issuerWeight)} · venue allocation {percent(weight)} · maximum {parameters.normalised}% · cash reserve {parameters.cash}%.</p>
-      <p>Keep existing shares first. Route additions to one venue. Use the verified Upstox price to compare whole-share quantities across the basket, subject to the cash floor, estimated delivery charges, buying power and issuer cap. Final target {concise(values.shown?.stocks)} shares at {currency(values.venue?.price)} = {currency(values.shown?.amount)}.</p></section> : <><p>Top {parameters.maximumStocks} strictly positive scores; ties use canonical exchange:symbol order. Denominator = {number(allocation.denominator)}. No cap redistribution.</p>{us && totalAssets ? <><p>Investable weight = max(0, 1 − minimum cash weight − carried holdings weight).</p><p>Target weight = score ÷ sum of selected scores × investable weight, capped at {parameters.normalised}%.</p><p>{number(values.mean?.score)} ÷ {number(allocation.denominator)} × {percent(Math.max(0, 1 - parameters.cash / 100 - us.carried / totalAssets))} gives a capped target of {percent(weight)}.</p></> : <><p>Target Weight = MIN(score × (1 − Min Cash / 100) / denominator, Normalised Max Weight / 100)</p><p>MIN({number(values.mean?.score)} × (1 − {parameters.cash} / 100) / {number(allocation.denominator)}, {parameters.normalised} / 100) = {number(weight)} ({number(weight === undefined ? undefined : weight * 100)}%).</p></>}{market === "india" ? <p className={pricing.basis === "limit_estimate" ? "font-semibold text-amber-800" : ""}>{pricing.label}. Used price = {number(pricing.price)}. Quoted LTP = {number(stock.ltp)}; row Limit Price = {number(stock.limitPrice)}. Neither quoted price field is replaced by this display estimate.</p> : null}<p>Total Assets = {number(totalAssets)} {market === "india" ? "INR" : "USD"}; LTP = {number(market === "india" ? stock.ltp : pricing.price)}. Unrounded weight × assets = {number(derived?.unroundedAmount)}.</p>{market === "india" ? <><p>Target Zerodha Stocks = ROUND((Target Weight × Total Assets) / Used price, 0) = ROUND({number(derived?.unroundedStocks)}, 0) = {number(derived?.stocks)}.</p><p>Target Zerodha Amount = Target Zerodha Stocks × Used price = {number(derived?.stocks)} × {number(pricing.price)} = {formatBasketDisplayCurrency(derived?.amount, "INR")}.</p></> : <><p>Target Indmoney Amount (USD) = Target Weight × Total Assets = {number(derived?.unroundedAmount)} = {formatBasketDisplayCurrency(derived?.amount, "USD")}.</p><p>Target Indmoney Stocks = Amount / Alpaca IEX LTP = {number(derived?.amount)} / {number(pricing.price)} = {number(derived?.stocks)} (fractional).</p></>}<p>{weight === 0 && market === "india" ? "Zero Target Weight makes Target Zerodha Stocks and Target Zerodha Amount zero, independently of holdings or price availability. Current holdings and sell-all action quantities remain separate. " : ""}{market === "india" ? "Amount display rounds to nearest integer; intermediate values retain full precision." : "USD display rounds to cents; intermediate values and fractional shares retain full precision."}</p><p>{market === "india" ? "ROUND uses nearest whole number, with halves away from zero. " : "Fractional shares have no one-share minimum. "}Missing assets or a usable price remain unavailable; zero is shown only when actually calculated.</p></>}</div>}{data.notes.map(note => <p key={note} className="mt-3 text-xs text-slate-600">{note}</p>)}{data.truncated ? <p role="alert">History limit reached; incomplete averages and allocations are unavailable.</p> : null}</>}<p className="mt-4 font-semibold">Display calculation only. No order quantity or amount is changed.</p></></BasketMetricPopup>;
+      <p>Keep existing shares first. Route additions to one venue. {values.reference ? `Estimate based on the ${values.reference.source} from ${workflowStamp(values.reference.asOf)}.` : "Whole-share sizing requires a verified price and respects the cash floor, estimated delivery charges and issuer cap."} Final target {concise(values.shown?.stocks)} shares at {currency(values.venue?.price)} = {currency(values.shown?.amount)}.</p></section> : <><p>Top {parameters.maximumStocks} strictly positive scores; ties use canonical exchange:symbol order. Denominator = {number(allocation.denominator)}. No cap redistribution.</p>{us && totalAssets ? <><p>Investable weight = max(0, 1 − minimum cash weight − carried holdings weight).</p><p>Target weight = score ÷ sum of selected scores × investable weight, capped at {parameters.normalised}%.</p><p>{number(values.mean?.score)} ÷ {number(allocation.denominator)} × {percent(Math.max(0, 1 - parameters.cash / 100 - us.carried / totalAssets))} gives a capped target of {percent(weight)}.</p></> : <><p>Target Weight = MIN(score × (1 − Min Cash / 100) / denominator, Normalised Max Weight / 100)</p><p>MIN({number(values.mean?.score)} × (1 − {parameters.cash} / 100) / {number(allocation.denominator)}, {parameters.normalised} / 100) = {number(weight)} ({number(weight === undefined ? undefined : weight * 100)}%).</p></>}{market === "india" ? <p className={pricing.basis === "limit_estimate" ? "font-semibold text-amber-800" : ""}>{pricing.label}. Used price = {number(pricing.price)}. Quoted LTP = {number(stock.ltp)}; row Limit Price = {number(stock.limitPrice)}. Neither quoted price field is replaced by this display estimate.</p> : null}<p>Total Assets = {number(totalAssets)} {market === "india" ? "INR" : "USD"}; LTP = {number(market === "india" ? stock.ltp : pricing.price)}. Unrounded weight × assets = {number(derived?.unroundedAmount)}.</p>{market === "india" ? <><p>Target Zerodha Stocks = ROUND((Target Weight × Total Assets) / Used price, 0) = ROUND({number(derived?.unroundedStocks)}, 0) = {number(derived?.stocks)}.</p><p>Target Zerodha Amount = Target Zerodha Stocks × Used price = {number(derived?.stocks)} × {number(pricing.price)} = {formatBasketDisplayCurrency(derived?.amount, "INR")}.</p></> : <><p>Target Indmoney Amount (USD) = Target Weight × Total Assets = {number(derived?.unroundedAmount)} = {formatBasketDisplayCurrency(derived?.amount, "USD")}.</p><p>Target Indmoney Stocks = Amount / Alpaca IEX LTP = {number(derived?.amount)} / {number(pricing.price)} = {number(derived?.stocks)} (fractional).</p></>}<p>{weight === 0 && market === "india" ? "Zero Target Weight makes Target Zerodha Stocks and Target Zerodha Amount zero, independently of holdings or price availability. Current holdings and sell-all action quantities remain separate. " : ""}{market === "india" ? "Amount display rounds to nearest integer; intermediate values retain full precision." : "USD display rounds to cents; intermediate values and fractional shares retain full precision."}</p><p>{market === "india" ? "ROUND uses nearest whole number, with halves away from zero. " : "Fractional shares have no one-share minimum. "}Missing assets or a usable price remain unavailable; zero is shown only when actually calculated.</p></>}</div>}{data.notes.map(note => <p key={note} className="mt-3 text-xs text-slate-600">{note}</p>)}{data.truncated ? <p role="alert">History limit reached; incomplete averages and allocations are unavailable.</p> : null}</>}<p className="mt-4 font-semibold">Display calculation only. No order quantity or amount is changed.</p></></BasketMetricPopup>;
   }
   }
   return popupContent;
   };
-  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, strategies: india?.strategies ?? us?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
+  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, indiaBasis, strategies: india?.strategies ?? us?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
 }

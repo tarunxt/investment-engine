@@ -1,7 +1,7 @@
 import type { SidebarAccount, SidebarMode, SidebarSettingsRecord } from "@/lib/sidebarVisibility";
 import { recoverIndmoneyWallet } from "@/lib/indmoneyWallet";
 import type { VerifiedUsListing } from "@/lib/usSecurityIdentity";
-import type { UsVendorDisplayQuotes, ZerodhaDisplayQuoteResponse } from "@/types/api";
+import type { UsVendorDisplayQuotes, ZerodhaBasketReference, ZerodhaDisplayQuoteResponse } from "@/types/api";
 import type { LogoutResponse } from "@/lib/logoutOutcome";
 import type { StockSourceObservationPage } from "@/types/api";
 
@@ -1406,6 +1406,13 @@ class apiServiceClass implements IApiService {
 
   zerodhaQuoteCapabilities(): Promise<{ upstox_ltp_enabled: boolean }> {
     return this.get<{ upstox_ltp_enabled: boolean }>(`${URLs.zerodha.portfolio()}/quote-capabilities`, { skipUnauthorizedRefresh: true });
+  }
+
+  zerodhaBasketReferencePrices(instruments: string[], signal?: AbortSignal): Promise<{ listings: ZerodhaBasketReference[] }> {
+    const query = new URLSearchParams(instruments.map(instrument => ["instruments", instrument]));
+    return this.get(`${URLs.zerodha.portfolio()}/basket-reference-prices?${query}`, {
+      cache: "no-store", skipUnauthorizedRefresh: true, signal, timeoutMs: 24_000,
+    });
   }
 
   zerodhaPortfolioOverview(): Promise<ZerodhaPortfolioOverviewResponse> {
