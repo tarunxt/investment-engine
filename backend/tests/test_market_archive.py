@@ -13,6 +13,7 @@ from fakeredis.aioredis import FakeRedis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401  Import related models for standalone mapper configuration.
+from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
 from app.domains.scorecards import market_archive, technical_sources, us_market
 from app.domains.scorecards.market_archive_models import MarketActionWindow, MarketDailyBar, MarketInstrumentIdentity
 from app.domains.scorecards.technical_v3 import BENCHMARK
@@ -31,6 +32,7 @@ async def db_factory(monkeypatch):
         await connection.run_sync(MarketDailyBar.__table__.create)
         await connection.run_sync(MarketActionWindow.__table__.create)
         await connection.run_sync(MarketInstrumentIdentity.__table__.create)
+        await connection.run_sync(BottomFishingSessionInput.__table__.create)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(market_archive, "AsyncSessionLocal", factory)
     yield factory
@@ -101,7 +103,6 @@ async def test_india_tight_base_can_reject_a_verified_local_range_without_longer
 @pytest.mark.asyncio
 async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_basis(db_factory, monkeypatch):
     from app.domains.bottom_fishing.archive_calendar import reviewed_events
-    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
     from app.domains.scorecards import india_tight_base_archive
     from app.domains.scorecards.og_advice_sources import india_tight_base_assessment
     from app.domains.scorecards.og_chart_advice import CHANNEL_HISTORY_SESSIONS
@@ -131,7 +132,6 @@ async def test_india_tight_base_reads_127_saved_sessions_on_the_split_adjusted_b
         return rows
 
     async with db_factory.begin() as db:
-        await (await db.connection()).run_sync(BottomFishingSessionInput.__table__.create)
         incomplete = observations(missing, identities[missing], 101)
         del incomplete[dates[1]]
         await market_archive.store_bars(db, "india", identities, {
@@ -328,14 +328,12 @@ async def test_tight_base_crosses_a_verified_split_on_the_exchange_share_basis(d
 @pytest.mark.asyncio
 async def test_tight_base_reuses_overlapping_saved_exchange_action_receipts(db_factory):
     from app.domains.bottom_fishing.closing_inputs import save_session
-    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
     from app.domains.scorecards.india_tight_base_archive import first_action_gap, retain_closing_action_windows
 
     first, last = "2026-06-11", "2026-12-11"
     observed = STAMP("2026-12-12T18:06:00+05:30")
     keys, windows = {INDIA: ISIN}, {INDIA: (first, last)}
     async with db_factory.begin() as db:
-        await (await db.connection()).run_sync(BottomFishingSessionInput.__table__.create)
         for start, end, face_value in ((first, "2026-09-01", 5), ("2026-08-30", last, 2)):
             await save_session(db, date.fromisoformat(end), f"close-actions:{start}", {
                 "evidence": [{"isin": ISIN, "exDate": "31-Aug-2026",
@@ -354,6 +352,51 @@ async def test_tight_base_reuses_overlapping_saved_exchange_action_receipts(db_f
         assert reused["actions"][0]["date"] == "2026-08-31"
         assert [event["multiplier"] for event in reused["actions"]] == [5]
         assert len(reused["sources"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_tight_base_prepares_recent_actions_before_older_gaps(db_factory, monkeypatch):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards import india_tight_base_archive as archive, og_advice_sources
+
+    end = date(2026, 12, 11)
+    start = end - timedelta(days=126)
+    now = STAMP("2026-12-12T12:00:00+05:30")
+    schedule = {day.isoformat(): day.isoformat() + "T15:30:00+05:30" for day in archive.action_days(start, end)}
+
+    async def exchange(_, __, first, last):
+        first, last = date.fromisoformat(first), date.fromisoformat(last)
+        # Verified coverage can contain zero relevant events for the requested listing.
+        rows = [{"isin": "INE1NPP01018", "exDate": last.strftime("%d-%b-%Y"), "subject": "Dividend"}]
+        return rows, market_archive.nse_action_url(first, last), now
+
+    fetch = AsyncMock(side_effect=exchange)
+    monkeypatch.setattr(archive, "action_receipt", fetch)
+    cache = FakeRedis(decode_responses=True)
+    await archive.warm_action_history(db_factory, None, cache, start, end, now)
+    await archive.warm_action_history(db_factory, None, cache, start, end, now)
+    fetch.assert_awaited_once_with(None, cache, "2026-11-28", "2026-12-11")
+    await cache.delete("tight-base:action-prep:v1")
+    await archive.warm_action_history(db_factory, None, cache, start, end, now)
+    assert fetch.await_args.args[-2:] == ("2026-11-14", "2026-11-27")
+
+    repair = AsyncMock(side_effect=AssertionError("A verified recent rejection requires no recovery reads"))
+    monkeypatch.setattr(archive, "repair_india_tight_base_archive", repair)
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
+    async with db_factory.begin() as db:
+        identities = {INDIA: ISIN}
+        observations = {day: india_candle(INDIA, ISIN, day, close, now.isoformat(), high=120.0)
+                        for day, close in schedule.items()}
+        await market_archive.store_bars(db, "india", identities, {INDIA: observations})
+        listing = {"exchange": "NSE", "symbol": "ENRIN", "isin": ISIN}
+        charts, coverage = await og_advice_sources.india_tight_base_assessment(
+            db, [(listing, None, None)], now, recover=True)
+        assert charts == {}
+        assert coverage == {"candidates": 1, "qualified": 0, "unverified": 0, "verified_short_window_rejections": 1}
+        assert await market_archive.read_action_windows(db, identities, {INDIA: (start.isoformat(), end.isoformat())},
+                                                        now, combine=True) == {}
+    repair.assert_not_awaited()
+    await cache.aclose()
 
 
 @pytest.mark.asyncio

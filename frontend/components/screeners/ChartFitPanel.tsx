@@ -36,8 +36,8 @@ const metrics: Record<Scan, [string, string, string?][]> = {
   ],
 };
 
-export function ChartFitPanel({ client, market, scan, record, listings }: {
-  client: CsvClient; market: "india" | "us"; scan: Scan; record: number; listings: readonly (string | null)[];
+export function ChartFitPanel({ client, market, scan, record, listings, chartRevision }: {
+  client: CsvClient; market: "india" | "us"; scan: Scan; record: number; listings: readonly (string | null)[]; chartRevision?: number;
 }) {
   const selector = useId();
   const [selection, setSelection] = useState<{ record: number; listing: string }>();
@@ -48,6 +48,7 @@ export function ChartFitPanel({ client, market, scan, record, listings }: {
   const base = market === "us" ? `${screenerApi("us")}/capture/${scan}/chart-fit`
     : `${portfolioCsvApi("india")}/${record}/chart-fit`;
   const query = new URLSearchParams(market === "us" ? { record: String(record), listing } : { scan, listing });
+  if (chartRevision != null) query.set("chart_revision", String(chartRevision));
   const path = listing ? base + "?" + query.toString() : "";
   useEffect(() => {
     if (!path) return;

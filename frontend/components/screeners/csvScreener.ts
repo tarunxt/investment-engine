@@ -27,6 +27,9 @@ export type PortfolioCsvDataset = {
     query?: string | null;
     required_query?: string;
     tight_base_coverage?: TightBaseCoverage;
+    chart_checked_at?: string;
+    chart_revision?: number;
+    recovered_chart_revision?: number;
   };
   rows: { line: number; cells: string[]; listing: string | null; identity?: string | null; holding?: boolean;
     match_tier?: "strict" | "relaxed"; listing_issue?: string }[];
@@ -79,7 +82,7 @@ export function scanCsvPath(path: string, scan: ScreenerInScan) {
 
 export function tightBaseEmptyMessage(coverage: TightBaseCoverage) {
   if (!coverage.candidates) return "Screener.in returned zero matches.";
-  return coverage.unverified || coverage.excluded
+  return coverage.unverified || coverage.excluded === coverage.candidates
     ? "No verified Tight Base matches. Some source candidates could not be assessed."
     : "No candidates passed the Tight Base chart filter.";
 }

@@ -2,7 +2,7 @@
 
 import asyncio
 import ast
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import logging
 import os
 
@@ -205,10 +205,21 @@ async def tick(sessions, now):
         universe = sorted(listings(master))
 
         async def prepare_archive():
+            from app.domains.scorecards.india_tight_base_archive import warm_action_history
+            from app.domains.scorecards.og_chart_advice import CHANNEL_HISTORY_SESSIONS
+
             events = await archive_calendar.events(sessions, now, holidays)
             schedules = {venue: session_calendar(now, venue, events, BAR_HISTORY_SESSIONS + 1)
                          for venue in ("NSE", "BSE")}
-            await warm_archive(client, cache, inputs, master, now, calendars=schedules)
+            completed = [date.fromisoformat(day) for day, stamp in sorted(schedules["NSE"].items())
+                         if archive_calendar.available_at(datetime.fromisoformat(stamp)) <= now]
+            tasks = [warm_archive(client, cache, inputs, master, now, calendars=schedules)]
+            if completed:
+                recent = completed[-CHANNEL_HISTORY_SESSIONS:]
+                tasks.append(warm_action_history(sessions, client, cache, recent[0], recent[-1], now))
+            for result in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(result, Exception):
+                    log.error("Exchange history preparation failed", exc_info=result)
 
         tasks = [prepare_archive(), issuer_bulk.ingest(sessions, calendar, now)]
         issuer_fields = fields & ISSUER_FIELDS

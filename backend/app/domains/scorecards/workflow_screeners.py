@@ -18,7 +18,8 @@ from app.domains.runs.workflow_events import record
 from app.infrastructure.database.session import get_async_db
 from .screener_library import BULK_SCREENER, CSV_SCREENER, UPSTOX_SCREENER, ScreenerId, read_library, read_us_library, router, us_router
 from .screener_runs import BULK_PENDING, PENDING, WORKFLOW_ACTIONS, bulk_candidates_ready, screen_diagnostic
-from . import fresh_scan, screener_queries, us_rule_screeners
+from . import fresh_scan, screener_queries, tight_base_refresh, us_rule_screeners
+from .og_chart_advice import TIGHT_BASE
 from .og_advice_sources import india_tight_base_error
 
 BATCH = "screeners.workflow.v1"
@@ -64,7 +65,7 @@ async def outputs(db, owner, key):
                                     last_run_at=utc(record.created_at).isoformat())
                 result[scan].update({field: csv[field] for field in
                     ("parameters", "portfolio_upload_id", "duration_seconds", "started_at", "finished_at",
-                     "tight_base_coverage") if field in csv})
+                     "tight_base_coverage", "tight_base_evidence_id") if field in csv})
                 if csv.get("portfolio_upload_id") and csv.get("uploaded_at") and not csv.get("started_at"):
                     saved_request = await fresh_scan.request_for(db, key, scan)
                     if saved_request and saved_request.data.get("upload_id") == csv["portfolio_upload_id"]:
@@ -154,7 +155,9 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
         if native_us:
             batch["us_og_rule_capture"] = True
         captures = await fresh_scan.resolve(db, user, key, chosen) if market == "india" else {}
-        if any(upload is None for _, upload in captures.values()):
+        _, tight_base = captures.get(TIGHT_BASE, (None, None))
+        checking_charts = tight_base and tight_base_refresh.wait_for_charts(tight_base, datetime.now(timezone.utc))
+        if checking_charts or any(upload is None for _, upload in captures.values()):
             response = fresh_scan.workflow_progress(captures)
             await db.commit()
             return response
@@ -165,7 +168,8 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 receipt = await freeze_portfolio_csv(db, user.id, market, "og", source=upload, scan=scan)
                 if receipt is None:
                     raise HTTPException(409, "The requested Screener.in snapshot could not be pinned for this run.")
-                receipt = {**receipt, "started_at": item.data["requested_at"], "finished_at": upload["uploaded_at"]}
+                finished_at = upload["chart_checked_at"] if upload.get("tight_base_evidence_id") else upload["uploaded_at"]
+                receipt = {**receipt, "started_at": item.data["requested_at"], "finished_at": finished_at}
                 if scan == CSV_SCREENER:
                     batch["csv_import"] = receipt
                 else:

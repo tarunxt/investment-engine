@@ -8,7 +8,7 @@ from redis.exceptions import RedisError
 
 from . import india_tight_base_identity, market_archive, technical_v3
 from .og_chart_advice import (
-    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE_WIDTH_SESSIONS, chart_summary,
+    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS, chart_summary,
     eligible_tight_base_channel, exceeds_tight_base_width, fit, setup_fit, tight_base, tight_base_channel,
 )
 
@@ -79,6 +79,15 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 await private.fill(exact, schedule, archive, action_windows, splits=splits)
                 observed = datetime.now(timezone.utc)
                 windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
+            if allow_short:
+                # A recent, verified window can rule out a base even when an older action interval is missing.
+                for size in (TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS):
+                    recent = {key: (rows[-size][0], rows[-1][0]) for key, rows in windows.items()
+                              if key not in action_windows and len(rows) >= size}
+                    recovered = await market_archive.read_action_windows(db, exact, recent, observed, combine=True)
+                    for key in recovered:
+                        windows[key] = windows[key][-size:]
+                    action_windows.update(recovered)
             for listing, split in splits.items():
                 if listing in action_windows:
                     action_windows[listing] = split.adjust_ledger(action_windows[listing])
@@ -133,6 +142,17 @@ def india_tight_base_error(coverage):
     return None
 
 
+def _short_rejection(bars):
+    return len(bars) < CHANNEL_HISTORY_SESSIONS and (
+        exceeds_tight_base_width(bars) or tight_base(bars)["status"] in {"Partial", "Does not fit"})
+
+
+def _needs_chart(identities, windows):
+    return {key: isin for key, isin in identities.items()
+            if len(bars := windows.get(key, {}).get("bars", ())) < CHANNEL_HISTORY_SESSIONS
+            and not _short_rejection(bars)}
+
+
 async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, directory_unavailable=False,
                                     owner=None):
     from app.domains.bottom_fishing.archive_readiness import archive_scope
@@ -152,18 +172,27 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         known_at = datetime.now(timezone.utc) if recover else captured_at
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
                                                         min(known_at, captured_at), None, None, CHANNEL_HISTORY_SESSIONS)
-        windows = await archived_windows(db, "india", identities, captured_at, known_at, schedules=schedules, gaps=gaps)
-        missing = {key: isin for key, isin in identities.items()
-                   if len(windows.get(key, {}).get("bars", ())) < CHANNEL_HISTORY_SESSIONS}
+        windows = await archived_windows(db, "india", identities, captured_at, known_at, schedules=schedules, gaps=gaps,
+                                         allow_short=recover)
+        missing = _needs_chart(identities, windows)
         if recover and missing:
-            from .india_tight_base_archive import repair_india_tight_base_archive
+            from .india_tight_base_archive import index_action_history, repair_india_tight_base_archive
 
             master = (manifest.payload.get("instruments") or {}) if manifest else {}
+            if await index_action_history(db, missing, schedules, master, known_at):
+                windows.update(await archived_windows(db, "india", missing, captured_at, known_at, schedules=schedules,
+                                                      gaps=gaps, allow_short=True))
+                missing = _needs_chart(missing, windows)
+        if recover and missing:
             archive_check = await repair_india_tight_base_archive(db, missing, schedules, master, known_at)
             history_ineligible = set(archive_check.pop("history_ineligible", ()))
             for key in history_ineligible:
                 missing.pop(key, None)
                 gaps.pop(key, None)
+            if missing:
+                windows.update(await archived_windows(db, "india", missing, captured_at, datetime.now(timezone.utc),
+                                                      schedules=schedules, gaps=gaps, allow_short=True))
+                missing = _needs_chart(missing, windows)
             if missing:
                 from .india_tight_base_upstox import private_recovery
 
@@ -191,9 +220,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         chart = tight_base_channel(observation["bars"])
         if chart is None:
             bars = observation["bars"]
-            if len(bars) < CHANNEL_HISTORY_SESSIONS and (
-                exceeds_tight_base_width(bars) or tight_base(bars)["status"] in {"Partial", "Does not fit"}
-            ):
+            if _short_rejection(bars):
                 measured.add(listing)
                 early_rejected += 1
                 gaps.pop(listing, None)

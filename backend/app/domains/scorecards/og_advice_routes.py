@@ -78,9 +78,10 @@ async def us_setup_fit(
 @router.get("/india/gpt-output-2/{record}/chart-fit")
 async def india_setup_fit(
     scan: Setup, listing: Listing, record: int, response: Response,
-    db=Depends(get_async_db), user=Depends(get_current_user),
+    db=Depends(get_async_db), user=Depends(get_current_user), chart_revision: int | None = None,
 ):
     from .gpt_csv_output import archived_file, scan_scope
+    from .tight_base_refresh import selected_revision
 
     response.headers["Cache-Control"] = "private, no-store"
     scope = scan_scope(scan)
@@ -90,7 +91,9 @@ async def india_setup_fit(
     metadata = json.loads(saved.details)
     contents = await archived_file(db, user.id, "india", record, scope=scope)
     if "tight_base_charts" in contents:
-        chart = contents["tight_base_charts"].get(listing)
+        revised = await selected_revision(db, user.id, record, chart_revision)
+        charts = revised["charts"] if revised else contents["tight_base_charts"]
+        chart = charts.get(listing)
         if not chart:
             raise HTTPException(404, "This listing did not qualify for the saved chart filter.")
         return {**chart, "capture": record}

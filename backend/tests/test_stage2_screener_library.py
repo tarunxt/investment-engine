@@ -940,18 +940,21 @@ async def test_next_run_selections_are_private_and_independent_by_market(audit_d
 
 
 @pytest.mark.anyio
-async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, monkeypatch):
+@pytest.mark.parametrize("recovered_before_freeze", [False, True])
+async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, monkeypatch, recovered_before_freeze):
     import csv
     import io
-    from datetime import timezone
+    from datetime import timedelta, timezone
 
     import httpx
+    from fakeredis.aioredis import FakeRedis
     from fastapi import FastAPI, Response
 
     from app.core.recovery import RecoveryMiddleware
     from app.domains.auth.dependencies import get_current_user
     from app.domains.scorecards import (
-        csv_scorecard, gpt_csv_output, og_advice_sources, router, screener_manifest, screener_parameters, workflow_screeners,
+        csv_scorecard, gpt_csv_output, og_advice_sources, router, screener_manifest, screener_parameters,
+        tight_base_refresh, workflow_screeners,
     )
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX, INPUTS
     from app.domains.scorecards.og_chart_advice import TIGHT_BASE_CHANNEL_POLICY
@@ -1063,10 +1066,23 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                     assert progress["csv"]["started_at"] == waits["csv"]["started_at"]
 
             assert await gpt_csv_output.fresh_scan_requests("india", Response(), db, OWNER) == []
+            pending_charts = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
+            assert pending_charts["tight-base"]["checking_tight_base_charts"]
+            assert pending_charts["tight-base"]["captures_received"] == 4
+            if recovered_before_freeze:
+                revised = {**chart, "metrics": {**chart["metrics"], "channel_position_pct": 20}}
+                india_assessment.return_value = (
+                    {"NSE:RELIANCE": revised}, {"candidates": 3, "qualified": 1, "unverified": 0, "excluded": 1},
+                )
+                monkeypatch.setattr(tight_base_refresh, "redis_client", lambda: FakeRedis(decode_responses=True))
+                await tight_base_refresh.retry_recent_capture(audit_db.sessions)
+            else:
+                monkeypatch.setattr(tight_base_refresh, "REPAIR_GRACE", timedelta(0))
             outputs = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
             assert {scan: row["count"] for scan, row in outputs.items()} == dict(zip(selected, [1, 2, 1, 0]))
-            assert outputs["tight-base"]["status"] == "partial"
-            assert all(row["status"] == ("partial" if scan == "tight-base" else "completed")
+            expected = "completed" if recovered_before_freeze else "partial"
+            assert ("tight_base_evidence_id" in outputs["tight-base"]) == recovered_before_freeze
+            assert all(row["status"] == (expected if scan == "tight-base" else "completed")
                        and row["finished_at"] > row["started_at"] and "waiting_for_fresh_scan" not in row
                        for scan, row in outputs.items())
             assert await workflow_screeners.start_runs(42, req, db, OWNER, selection) == outputs
@@ -1088,16 +1104,25 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             explanation = csv_scorecard.explain(projection, {
                 "id": 1, "weights": weights, "card": card, "method": csv_scorecard.CHANNEL_SCORE_VERSION,
             }, scored, "moving_average")
-            assert explanation["inputs"]["channel position"]["value"] == 0.125
-        india_assessment.assert_awaited_once()
+            assert explanation["inputs"]["channel position"]["value"] == (0.2 if recovered_before_freeze else 0.125)
+        assert india_assessment.await_count == (2 if recovered_before_freeze else 1)
         assert india_assessment.await_args.kwargs == {"recover": True, "directory_unavailable": False, "owner": OWNER.id}
-        india_assessment.return_value = ({}, {"candidates": 2, "qualified": 0, "unverified": 0})
+        india_assessment.return_value = ({}, {"candidates": 3, "qualified": 0, "unverified": 0, "excluded": 1})
         rechecked = await client.post(recheck_path)
         assert rechecked.status_code == 200
         assert rechecked.json()["coverage"]["unverified"] == 0
         assert rechecked.json()["error"] is None
-        assert rechecked.json()["qualified_listings"] == []
+        assert rechecked.json()["qualified_listings"] == (["NSE:RELIANCE"] if recovered_before_freeze else [])
+        revision_id = rechecked.json()["chart_revision"]
+        assert revision_id and (await client.post(recheck_path)).json()["chart_revision"] == revision_id
+        assert india_assessment.await_count == 2
+        revised_dataset = (await client.get(result_path, params={"scan": "tight-base", "chart_revision": revision_id})).json()
+        original_dataset = (await client.get(result_path, params={"scan": "tight-base", "chart_revision": 0})).json()
+        assert revised_dataset["capture"]["chart_revision"] == revision_id
+        assert original_dataset["capture"]["tight_base_coverage"]["unverified"] == 1
+        assert original_dataset["capture"]["recovered_chart_revision"] == revision_id
+        assert len(revised_dataset["rows"]) == int(recovered_before_freeze)
         async with audit_db.sessions() as db:
-            assert (await workflow_screeners.read_runs(42, db, OWNER))["tight-base"]["status"] == "partial"
+            assert (await workflow_screeners.read_runs(42, db, OWNER))["tight-base"] == outputs["tight-base"]
         app.dependency_overrides[get_current_user] = lambda: OTHER
         assert (await client.post(recheck_path)).status_code == 404

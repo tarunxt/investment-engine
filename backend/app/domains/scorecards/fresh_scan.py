@@ -13,6 +13,7 @@ from app.domains.runs.workflow_events import record
 
 from . import csv_scorecard_schema, screener_queries, storage
 from .csv_import_format import CSV_SCREENER
+from .og_chart_advice import TIGHT_BASE
 
 KIND = "fresh_scan_request"
 RELAY_RETRY_AFTER = timedelta(minutes=12)
@@ -45,7 +46,13 @@ async def accepted_capture(db, owner, request_id, details):
         legacy = await latest_upload(db, owner, "india", scope=scope)
         if legacy and not legacy.get("request_id"):
             upload = legacy
-    return upload if qualifies(upload, details["requested_at"]) else None
+    if not qualifies(upload, details["requested_at"]):
+        return None
+    if scan == TIGHT_BASE:
+        from .tight_base_refresh import with_latest_evidence
+
+        return await with_latest_evidence(db, owner, upload)
+    return upload
 
 
 def queue_relay(db, user, workflow_id, request, scans, *, retry=False):
@@ -101,6 +108,8 @@ async def resolve(db, user, workflow_id, chosen):
 
 
 def workflow_progress(captures):
+    from .tight_base_refresh import wait_for_charts
+
     received = sum(upload is not None for _, upload in captures.values())
     now = datetime.now(timezone.utc)
     relay_retried = any(request.data.get("relay_retried_at") for request, _ in captures.values())
@@ -116,6 +125,8 @@ def workflow_progress(captures):
             progress[scan].update(capture_received_at=upload["uploaded_at"],
                                   count=(upload["valid"] if upload.get("tight_base_policy") else upload.get("records")),
                                   parameters=upload["parameters"])
+            if scan == TIGHT_BASE and wait_for_charts(upload, now):
+                progress[scan]["checking_tight_base_charts"] = True
         elif capture_overdue(request, now):
             progress[scan].update(capture_overdue=True, relay_retried=relay_retried)
     return progress
