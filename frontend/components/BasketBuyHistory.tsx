@@ -28,20 +28,21 @@ function endpoint(market: BuyHistoryMarket, action: "read" | "import") {
   return `${URLs.runs.create()}/scorecards/${portfolio}/buy-history/${action}`;
 }
 
-export function useBasketBuyHistory(open: boolean, market: BuyHistoryMarket, listings: BuyHistoryListing[]) {
+export function useBasketBuyHistory(open: boolean, market: BuyHistoryMarket, listings: BuyHistoryListing[], snapshotAt?: string) {
   const [shown, setShown] = useState(false);
   const [version, setVersion] = useState(0);
   const [read, setRead] = useState<{key: string; rows?: BuyHistoryResponse; error?: string} | null>(null);
   const bodyId = useId();
-  const key = JSON.stringify(listings);
+  const key = JSON.stringify({market, snapshotAt, listings});
   const retry = () => {
     setRead(null);
     setVersion(current => current + 1);
   };
   useEffect(() => {
-    if (!open || key === "[]") return;
+    const {listings: requested} = JSON.parse(key) as {listings: BuyHistoryListing[]};
+    if (!open || !requested.length) return;
     const controller = new AbortController();
-    apiService.post<BuyHistoryResponse>(endpoint(market, "read"), {listings: JSON.parse(key)}, {
+    apiService.post<BuyHistoryResponse>(endpoint(market, "read"), {listings: requested}, {
       signal: controller.signal, timeoutMs: 60_000,
     }).then(rows => {
       if (!controller.signal.aborted) setRead({key, rows});
@@ -154,7 +155,8 @@ export function buyHistoryTransactionRows(history: History | null, currency: Cur
   return history?.transactions.map(transaction => {
     const venues = [...new Set(transaction.lots.map(({fill}) => fill.exchange).filter(exchange => exchange !== "US"))].sort();
     return <tr key={transaction.lots[0]?.fill.trade_date ?? "unattributed"} data-basket-detail="true" className="bg-slate-50/70">
-      <td data-column-label="Stock" className={`${cellClass} pl-7 text-xs text-slate-700`}>
+      <td data-column-label="Stock" className={`${cellClass} pl-7 text-xs text-slate-700`}
+        title={transaction.lots.length ? undefined : "Import the broker's executed trades to date these shares."}>
         {transaction.lots.length ? "Buy" : "Buy details unavailable"}
         {venues.length > 0 && <span className="ml-1 text-slate-500">{venues.join(" / ")}</span>}
       </td>
@@ -222,10 +224,10 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
     <details className="mt-1">
       <summary className="w-max cursor-pointer">CSV format</summary>
       {market === "india"
-        ? <p>Use the equity Tradebook CSV from Zerodha Console. Include delivery fills for the stocks you hold.</p>
-        : <p>Use the INDmoney US Stocks Trades Report in Excel or a CSV with columns <code>trade_id,symbol,trade_date,side,quantity,price</code>. Use USD prices, YYYY-MM-DD dates, and BUY or SELL. Optional CSV columns <code>exchange,executed_at</code>.</p>}
+        ? <p>Use the equity Tradebook CSV from Zerodha Console. Include delivery buys and sells for the stocks you hold.</p>
+        : <p>Use the INDmoney US Stocks Trades Report in Excel or a CSV with <code>symbol,trade_date,side,quantity,price</code>. Use the exact filled quantity, USD price, US market date (YYYY-MM-DD), and BUY or SELL. Include <code>trade_id</code> when the broker provides one.</p>}
     </details>
-    {market === "us" && <details className="mt-1">
+    <details className="mt-1">
       <summary className="w-max cursor-pointer">Paste trades CSV</summary>
       <form className="mt-2 space-y-2" onSubmit={event => {
         event.preventDefault();
@@ -236,6 +238,6 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
         <button className="rounded border border-slate-300 px-2 py-1 font-semibold disabled:opacity-50"
           disabled={importing || !pastedCsv.trim()} type="submit">Import pasted trades</button>
       </form>
-    </details>}
+    </details>
   </div>;
 }
