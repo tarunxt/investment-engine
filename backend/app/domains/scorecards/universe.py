@@ -43,6 +43,23 @@ async def latest_broker_snapshot(db, owner, market):
 
 async def publication_snapshot(db, owner, workflow, body, *, latest):
     india = workflow.portfolio == "india"
+    auto_india = india and latest and getattr(body, "workflow_screen_batch", False)
+    captured_at = body.captured_at
+    snapshot_id = getattr(body, "snapshot_id", None)
+
+    if india and (auto_india or not latest):
+        from .workflow_holdings import frozen_snapshot, workflow_sync_capture_at
+
+        frozen = await frozen_snapshot(db, workflow)
+        if frozen and (auto_india or (
+            utc(frozen.captured_at) == utc(captured_at) and snapshot_id in (None, frozen.id)
+        )):
+            return frozen
+        if auto_india:
+            captured_at = await workflow_sync_capture_at(db, workflow)
+            snapshot_id = None
+            latest = captured_at is None
+
     if latest:
         snap = await latest_broker_snapshot(db, owner, "india" if india else "us")
         if snap is None:
@@ -50,17 +67,11 @@ async def publication_snapshot(db, owner, workflow, body, *, latest):
         return snap
 
     model = ZerodhaPortfolioSnapshot if india else IndMoneyUsPortfolioSnapshot
-    snap = None
-    if india:
-        from .workflow_holdings import frozen_snapshot
-
-        frozen = await frozen_snapshot(db, workflow)
-        if frozen and utc(frozen.captured_at) == utc(body.captured_at) and body.snapshot_id in (None, frozen.id):
-            snap = frozen
-    if snap is None:
-        snap = await db.scalar(select(model).where(model.user_id == owner, model.captured_at == body.captured_at,
-            *([model.id == body.snapshot_id] if body.snapshot_id is not None else [])))
-    if not snap or utc(snap.captured_at) != utc(body.captured_at):
+    snap = await db.scalar(select(model).where(model.user_id == owner, model.captured_at == captured_at,
+        *([model.id == snapshot_id] if snapshot_id is not None else [])))
+    if not snap or utc(snap.captured_at) != utc(captured_at):
+        if auto_india:
+            raise HTTPException(409, "The Stage 1 snapshot for this workflow is unavailable. Sync and retry the workflow.")
         raise HTTPException(409, "Portfolio snapshot changed. Select the reviewed snapshot again.")
     return snap
 

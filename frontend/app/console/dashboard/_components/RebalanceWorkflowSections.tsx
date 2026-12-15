@@ -3420,11 +3420,14 @@ function ScopedZerodhaBasketPreviewDialog({
     [...rows].sort(compareZerodhaBasketOrdersByScore), availableMargin, portfolioAssets.totalAssets, displayCalculations.parameters.cash,
   );
   const finalRows = scoreRevision?.finalRows;
-  const defaultRows = isZerodhaPreview && !savedSwingRun && finalRows ? selectableRows.filter(order => {
+  const defaultRows = !savedSwingRun && finalRows ? selectableRows.filter(order => {
     const row = finalRows.get(stockIdentity(order.symbol, order.exchange));
-    return row?.status === "Complete" && draftDirection(row.action) === order.side;
+    return row?.status === "Complete" && draftDirection(row.action) === order.side
+      && (!usBasket || row.action === draftGroups.get(order.id));
   }) : selectableRows;
-  const defaultIds = JSON.stringify(pilot.restrictDefaults(isZerodhaPreview && !savedSwingRun ? fundSelection(defaultRows) : selectableIds));
+  const defaultSelection = isZerodhaPreview && !savedSwingRun
+    ? fundSelection(defaultRows) : defaultRows.map(order => order.id);
+  const defaultIds = JSON.stringify(pilot.restrictDefaults(defaultSelection));
   const selectionEdited = useRef(false);
   const staleIds = [...selectedIds].some(id=>!selectableIds.includes(id));
   useEffect(() => {
@@ -4254,14 +4257,15 @@ function ScopedZerodhaBasketPreviewDialog({
       </ul>}
       {orderBlockers.length === 0 && <p className="mb-3 text-sm">Check the latest prices and quantities in IndMoney before entering orders.</p>}
       <SortableDataTable className="w-full border-collapse text-left text-sm">
-        <thead><tr>{["Stock", "Side", "Units", "Estimate price (USD)", "Estimated Amount (USD)", "Price source", "Order Type", "Entry"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+        <thead><tr>{["Stock", "Stage 4 action", "Basket side", "Units", "Estimate price (USD)", "Estimated Amount (USD)", "Price source", "Order Type", "Entry"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
         <tbody>{selectedOrders.map(order => {
           const quote = usQuote(order.symbol, order.exchange);
           const source = quote ? quote.price_kind ? "IEX bid/ask midpoint" : "IEX last trade" : "Saved portfolio values";
           const asOf = quote?.as_of ?? detailsData.portfolioSnapshot?.captured_at;
           const review = entryReviews.get(order.id);
           return <tr key={order.id} className="border-t">
-            <td className="p-2">{stockIdentity(order.symbol, order.exchange)}</td><td>{order.side}</td>
+            <td className="p-2">{stockIdentity(order.symbol, order.exchange)}</td>
+            <td>{finalRows?.get(stockIdentity(order.symbol, order.exchange))?.action ?? "—"}</td><td>{order.side}</td>
             <td>{order.units === null ? "—" : String(order.units)}</td><td>{formatBasketUsdQuote(order.price)}</td>
             <td>{formatBasketCurrency(order.amount, "USD")}</td>
             <td>{source}{quote?.stale ? " (last known)" : ""}{asOf && <time className="block text-xs text-slate-500" dateTime={asOf}>{formatCompactQuoteTime(asOf)}</time>}</td>
@@ -8544,7 +8548,7 @@ ${zerodhaExecutionMode === "direct_market"
             if (generatedSwingRun && !selectedIds.length) {
               throw new Error("The Swing scan has no completed or partial job with saved output. Review its diagnostics before scoring.");
             }
-            const snapshot = portfolio === "indmoneyUs" ? savedSnapshot : undefined;
+            const snapshot = portfolio === "indmoneyUs" ? workflowSnapshot ?? savedSnapshot : undefined;
             const publication = await retryWorkflowRead(
               () => api.publish({sequence, request_key:"workflow-"+sequence, strategy:"og",
                 ...(snapshot ? {snapshot_id:snapshot.id, captured_at:snapshot.captured_at} : {}),
