@@ -29,7 +29,7 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
     Date.parse(liveSession.checked_at) - Date.parse(stamp) > 120_000;
   const estimate = session?.us_estimate;
   const marketValue = estimate?.market_value;
-  const estimatedPnl = usesLivePnl ? market === "us" : marketValue != null && session?.portfolio_pct != null;
+  const estimatedPnl = usesLivePnl ? market === "us" || !!livePortfolio?.holdings_as_of : marketValue != null && session?.portfolio_pct != null;
   const priceSources = estimate?.price_sources?.map(source =>
     source === "imported" ? "Imported public quotes" : "Yahoo Finance prices",
   ).join(" and ");
@@ -149,11 +149,11 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
                 </p>}
                 {(usesLivePnl || livePortfolio.total_pnl != null) && <p>
                   {livePortfolio.sources.map(source => liveSourceLabels[source]).join(" and ")}{" "}
-                  {market === "india" ? "holdings read" : "prices as of"}{" "}
+                  {market === "india" && !livePortfolio.holdings_as_of ? "holdings read" : "prices as of"}{" "}
                   <time dateTime={livePortfolio.as_of}>{formatQuoteTime(livePortfolio.as_of)}</time>
                   {delayed(livePortfolio.as_of) && " · Delayed"}
                 </p>}
-                {livePortfolio.holdings_as_of && <p>INDmoney quantities from{" "}
+                {livePortfolio.holdings_as_of && <p>{market === "india" ? "Kite quantities from" : "INDmoney quantities from"}{" "}
                   <time dateTime={livePortfolio.holdings_as_of}>{formatCapture(livePortfolio.holdings_as_of)}</time>
                 </p>}
                 {marketOpen && livePortfolio.day_pct == null && <p>Daily P&amp;L awaits previous closing prices.</p>}

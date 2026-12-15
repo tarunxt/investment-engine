@@ -13,6 +13,8 @@ from app.domains.bottom_fishing.archive_calendar import reviewed_events
 from app.domains.indmoney_us.alpaca_quotes import MIC, configured_for, read_alpaca_quotes
 from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
 from app.domains.scorecards.technical_sources import verified_calendar_events
+from sqlalchemy import select
+from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_totals, normalize_holding
 from app.domains.zerodha.repository import ZerodhaCredentialRepository, token_for_credential
 from app.domains.zerodha.service import KiteError, ZerodhaService, service_for_user
@@ -187,6 +189,68 @@ async def add_india_index_closes(cache, client, marks, window, now):
     await asyncio.gather(*(add_close(spec) for spec in missing))
 
 
+async def india_public_portfolio(cache, client, owner, window):
+    # If Kite is unavailable, price only the authenticated user's latest saved
+    # holdings. The capture time remains distinct from the quote timestamps.
+    model = ZerodhaPortfolioSnapshot
+    async with AsyncSessionLocal() as db:
+        snapshot = await db.scalar(select(model).where(model.user_id == owner, model.captured_at <= datetime.now(UTC))
+                                   .order_by(model.captured_at.desc(), model.id.desc()).limit(1))
+    if snapshot is None or not isinstance(snapshot.holdings, list) or len(snapshot.holdings) != snapshot.holdings_count:
+        return None
+    rows = snapshot.holdings
+    if not rows or any(not isinstance(row, dict) for row in rows):
+        return None
+    keys = {f"{row['exchange']}:{row['tradingsymbol']}" for row in rows
+            if row.get("exchange") in {"NSE", "BSE"} and row.get("tradingsymbol")
+            and (kite_holding_values(row)["quantity"] or 0) > 0}
+    marks = {}
+    gate = asyncio.Semaphore(8)
+
+    async def read(key):
+        async with gate:
+            if mark := await public_quote(cache, client, key, window):
+                marks[key] = mark
+
+    try:
+        async with asyncio.timeout(14):
+            await asyncio.gather(*(read(key) for key in keys))
+    except TimeoutError:
+        log.info("Dashboard India public quote fallback reached its refresh budget")
+    if not marks:
+        return None
+
+    holdings, moves = [], []
+    for row in rows:
+        basis = kite_holding_values(row)
+        quantity, cost = basis["quantity"], basis["invested_value"]
+        key = f"{row.get('exchange')}:{row.get('tradingsymbol')}"
+        mark = marks.get(key)
+        price = mark.price if mark else None
+        previous = mark.previous_close if mark else None
+        value = 0 if quantity == 0 else finite(quantity * price) if quantity is not None and price is not None else None
+        delta = 0 if quantity == 0 else finite(quantity * (price - previous)) if quantity is not None and price and previous else None
+        change = finite(100 * (price / previous - 1)) if price and previous else None
+        holdings.append(DashboardLiveHolding(
+            symbol=row.get("tradingsymbol") or "", exchange=row.get("exchange") or "", quantity=quantity,
+            pending_quantity=row.get("t1_quantity"), average=row.get("average_price"), price=price,
+            cost=cost, value=value, pnl=finite(value-cost) if value is not None and cost is not None else None,
+            day_pnl=delta, day_pct=change, as_of=mark.as_of if mark else None, source="yahoo_finance" if mark else None,
+        ))
+        moves.append({**row, "day_change_percentage": change, "last_price": price, "close_price": previous})
+
+    def total(field):
+        values = [getattr(row, field) for row in holdings]
+        return finite(sum(values)) if all(value is not None for value in values) else None
+
+    observed = min(mark.as_of for mark in marks.values())
+    return DashboardLivePortfolio(
+        as_of=observed, sources=["yahoo_finance"], holdings_as_of=iso_stamp(snapshot.captured_at.isoformat(), UTC),
+        holdings=holdings, movers=await holding_movers(moves, "india", observed, partial=not keys <= marks.keys()),
+        **portfolio_values(total("value"), total("day_pnl"), total("cost")),
+    )
+
+
 async def collect_india(cache, client, owner, username, window, selected=()):
     token = None
     try:
@@ -199,13 +263,13 @@ async def collect_india(cache, client, owner, username, window, selected=()):
     service = service_for_user(owner, kite_service) if token else None
 
     async def holdings():
-        if not service:
-            return None, "reconnect_kite"
-        raw = await kite_request(cache, owner, "holdings", lambda: service.get_holdings(token))
+        raw = await kite_request(cache, owner, "holdings", lambda: service.get_holdings(token)) if service else None
         observed = datetime.now(UTC)
         portfolio = await india_portfolio(raw, window, observed)
-        status = "reconnect_kite" if raw == "reconnect_kite" else "ready" if portfolio else "waiting"
-        return portfolio, status
+        if portfolio is not None:
+            return portfolio, "ready"
+        status = "reconnect_kite" if not service or raw == "reconnect_kite" else "waiting"
+        return await india_public_portfolio(cache, client, owner, window), status
 
     async def indices():
         marks = {}

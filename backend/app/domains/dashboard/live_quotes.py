@@ -86,13 +86,19 @@ def upstox_indices(rows, window, now):
     return result
 
 
+def yahoo_listing_symbol(listing: str):
+    venue, _, symbol = listing.partition(":")
+    suffix = {"NSE": ".NS", "BSE": ".BO"}.get(venue)
+    return symbol + suffix if suffix else symbol.replace(".", "-")
+
+
 def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now):
     meta = payload["meta"]
     if isinstance(spec, Index):
         prices = {stamp.date().isoformat(): value for stamp, value in observations(payload, spec)}
     else:
         venue, _, symbol = spec.partition(":")
-        prices = chart_prices(payload, symbol.replace(".", "-"), venue, now, window.previous)
+        prices = chart_prices(payload, yahoo_listing_symbol(spec), venue, now, window.previous)
     if not prices:
         return None
     epoch = meta.get("regularMarketTime")
@@ -105,7 +111,7 @@ def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now):
 
 async def public_quote(cache, client, spec: Index | str, window: SessionWindow, *, close_only=False):
     is_index = isinstance(spec, Index)
-    symbol = spec.symbol if is_index else spec.partition(":")[2].replace(".", "-")
+    symbol = spec.symbol if is_index else yahoo_listing_symbol(spec)
     identity = symbol if is_index else spec
     key = f"dashboard:public-live:v1:{identity}:{window.day}"
     raw, cooldown = await cache.mget(key, PUBLIC_COOLDOWN)

@@ -92,7 +92,7 @@ export function Holdings({
         <div>
           <h2>Equity holdings</h2>
           <p>Last {india ? "Kite sync" : "INDmoney capture"}: <time dateTime={p.at}>{formatCapture(p.at)}</time></p>
-          {current && quoteAt ? <p>{india ? "Live Kite holdings read" : "Live prices (oldest quote)"}: <time dateTime={quoteAt}>{formatCapture(quoteAt)}</time>{delayed ? " · Delayed" : ""}</p>
+          {current && quoteAt ? <p>{india && !live?.portfolio?.holdings_as_of ? "Live Kite holdings read" : "Live prices (oldest quote)"}: <time dateTime={quoteAt}>{formatCapture(quoteAt)}</time>{delayed ? " · Delayed" : ""}</p>
             : <p>{p.latest && live?.market_open ? "Waiting for current quotes · displaying saved values" : "Saved holdings · prices as captured"}</p>}
         </div>
         <input
@@ -106,7 +106,7 @@ export function Holdings({
       <p>
         {rows.length} of {holdings.length} holdings
         {india ? " · Quantities include T1 shares" : ""}
-        {!india && current && " · Quantities from latest saved INDmoney capture"}
+        {current && live?.portfolio?.holdings_as_of && (india ? " · Quantities from latest saved Kite capture" : " · Quantities from latest saved INDmoney capture")}
         {current?.some(row => row.price == null && (row.quantity ?? 0) > 0) && " · Some quotes unavailable; weights not estimated"}
       </p>
       <div className={s.scroll}>

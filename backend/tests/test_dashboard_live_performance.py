@@ -10,7 +10,7 @@ from app.core.recovery import recovery_http_allowed
 from app.domains.dashboard import live_performance, tasks
 from app.domains.dashboard.benchmarks import INDICES
 from app.domains.dashboard.live_performance import india_portfolio, keep_newest, latest_window, live_key, us_portfolio
-from app.domains.dashboard.live_quotes import broker_indices, source_mark, upstox_indices, yahoo_mark
+from app.domains.dashboard.live_quotes import broker_indices, source_mark, upstox_indices, yahoo_mark, yahoo_listing_symbol
 from app.domains.dashboard.pnl_benchmarks import PRICE_MAP, index_key
 from app.domains.dashboard.schemas import DashboardLiveData, DashboardLiveIndex, DashboardLivePortfolio
 from app.domains.zerodha.upstox_quotes import INDEX_KEYS, normalize_indices
@@ -169,3 +169,20 @@ async def test_live_reads_coalesce_by_market_and_owner_and_stop_after_close(monk
     assert [call.kwargs["args"][0] for call in publish.call_args_list] == [10, 12]
     assert recovery_http_allowed("GET", "/dashboard/performance/india/live")
     assert not recovery_http_allowed("POST", "/dashboard/performance/india/live")
+
+
+def test_yahoo_fallback_uses_qualified_indian_listing():
+    assert yahoo_listing_symbol("NSE:TEST") == "TEST.NS"
+    assert yahoo_listing_symbol("BSE:TEST") == "TEST.BO"
+    assert yahoo_listing_symbol("NYSE:BRK.B") == "BRK-B"
+    window = latest_window("india", INDIA_NOW)
+    payload = {
+        "meta": {"symbol": "TEST.NS", "currency": "INR", "exchangeName": "NSI",
+                 "instrumentType": "EQUITY", "regularMarketPrice": 110,
+                 "regularMarketTime": int(INDIA_NOW.timestamp())},
+        "timestamp": [int(datetime(2026, 12, 10, 9, tzinfo=UTC).timestamp())],
+        "indicators": {"quote": [{"close": [100]}]},
+    }
+    mark = yahoo_mark(payload, "NSE:TEST", window, INDIA_NOW)
+    assert mark and mark.benchmark().change_pct == pytest.approx(10)
+    assert yahoo_mark(payload, "BSE:TEST", window, INDIA_NOW) is None

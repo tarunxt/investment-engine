@@ -203,8 +203,8 @@ export function usPortfolio(
 export function liveHoldingRows(p: Portfolio, live?: LivePerformance): Row[] | null {
   const quote = live?.portfolio;
   if (!p.latest || !quote?.holdings || !live?.day) return null;
-  if (p.market === "india" && Date.parse(quote.as_of) < Date.parse(p.at)) return null;
-  if (p.market === "us" && (Date.parse(quote.holdings_as_of ?? "") !== Date.parse(p.at) ||
+  if (p.market === "india" && !quote.holdings_as_of && Date.parse(quote.as_of) < Date.parse(p.at)) return null;
+  if ((p.market === "us" || quote.holdings_as_of) && (Date.parse(quote.holdings_as_of ?? "") !== Date.parse(p.at) ||
     (!live.market_open && Date.parse(quote.as_of) < Date.parse(p.at)))) return null;
   const existing = new Map(p.rows.map(row => [row.symbol.toUpperCase(), row]));
   const marks = quote.holdings.map(mark => {

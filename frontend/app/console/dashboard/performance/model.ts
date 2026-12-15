@@ -117,7 +117,7 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
     } : {}),
   };
   const useLiveMovers = portfolio?.movers && (!data.movers
-    || (live.market_open && market === "us" && !!portfolio.holdings_as_of && Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at))
+    || (live.market_open && !!portfolio.holdings_as_of && Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at))
     || Date.parse(portfolio.movers.captured_at) >= Date.parse(data.movers.captured_at));
   return {
     ...state,
