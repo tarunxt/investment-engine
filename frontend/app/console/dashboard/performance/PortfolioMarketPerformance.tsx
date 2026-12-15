@@ -50,11 +50,13 @@ function Movers({ market, state, visible, live }: { market: Market; state?: Mark
           const heading = id + "-" + direction;
           return (
             <div key={direction} className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <h4 className={`flex items-center gap-2 px-3 py-2 text-sm font-semibold ${configDirection.accent}`} id={heading}>
-                <configDirection.icon aria-hidden="true" className="size-4 shrink-0" />{title}
+              <div className={`flex items-center gap-2 px-3 py-2 text-sm font-semibold ${configDirection.accent}`}>
+                <h4 className="flex min-w-0 items-center gap-2" id={heading}>
+                  <configDirection.icon aria-hidden="true" className="size-4 shrink-0" />{title}
+                </h4>
                 <Link href={market === "india" ? "/console/zerodha#portfolio-holdings" : "/console/indmoney-us#portfolio-holdings"}
                   className="ml-auto shrink-0 text-xs font-medium underline underline-offset-2" aria-label={`See all ${title}`}>See All</Link>
-              </h4>
+              </div>
               <table aria-labelledby={heading} className="w-full text-sm">
                 <thead className="bg-slate-50 text-xs text-slate-600">
                   <tr>
