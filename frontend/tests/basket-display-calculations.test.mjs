@@ -1937,8 +1937,8 @@ test('Zerodha selection cannot count an unavailable sell or spend the reserve on
 test('Zerodha defaults fund only trades aligned with the saved complete score action', () => {
   const source = readFileSync(new URL('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx', import.meta.url), 'utf8');
   const logic = source.slice(source.indexOf('  const finalRows = scoreRevision?.finalRows;'), source.indexOf('  const selectionEdited = useRef(false);'));
-  const choose = new Function('scoreRevision', 'selectableRows', 'fundSelection', 'stockIdentity', 'draftDirection', 'restrictDefaults',
-    'const isZerodhaPreview = true, savedSwingRun = undefined, pilot = { restrictDefaults };\n' + logic + '\nreturn JSON.parse(defaultIds);');
+  const choose = new Function('scoreRevision', 'selectableRows', 'fundSelection', 'stockIdentity', 'draftDirection', 'restrictDefaults', 'usBasket', 'draftGroups',
+    'const isZerodhaPreview = !usBasket, savedSwingRun = undefined, pilot = { restrictDefaults };\n' + logic + '\nreturn JSON.parse(defaultIds);');
   const orders = [
     { id: 'hold', symbol: 'HOLD', exchange: 'NSE', side: 'SELL', amount: 5000 },
     { id: 'add', symbol: 'ADD', exchange: 'NSE', side: 'SELL', amount: 5000 },
@@ -1955,8 +1955,12 @@ test('Zerodha defaults fund only trades aligned with the saved complete score ac
   ]);
   const fundSelection = rows => cashMath.fundedZerodhaSelection(rows, 200, 10000, 5);
   const identity = (symbol, exchange) => exchange + ':' + symbol;
-  assert.deepEqual(choose({ finalRows }, orders, fundSelection, identity, draftMath.draftDirection, ids => ids), ['trim', 'buy']);
-  assert.deepEqual(choose({ finalRows }, orders.filter(order => order.id !== 'trim'), fundSelection, identity, draftMath.draftDirection, ids => ids), []);
+  const selections = (rows, usBasket = false, draftGroups = new Map()) =>
+    choose({ finalRows }, rows, fundSelection, identity, draftMath.draftDirection, ids => ids, usBasket, draftGroups);
+  assert.deepEqual(selections(orders), ['trim', 'buy']);
+  assert.deepEqual(selections(orders.filter(order => order.id !== 'trim')), []);
+  assert.deepEqual(selections(orders, true, new Map([['trim', 'Trim'], ['buy', 'Buy New']])), ['trim', 'buy']);
+  assert.deepEqual(selections(orders, true, new Map([['trim', 'Sell All'], ['buy', 'Buy New']])), ['buy']);
 });
 
 test("Entry stays immediately before a reordered Current Weight column and spans inline details", () => {
