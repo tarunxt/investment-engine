@@ -55,7 +55,7 @@ async def outputs(db, owner, key):
             if csv := data.get("csv_import"):
                 scans[CSV_SCREENER] = csv
             for scan, csv in scans.items():
-                coverage = csv.get("tight_base_coverage")
+                coverage = csv.get("tight_base_coverage") or csv.get("setup_coverage")
                 error = india_tight_base_error(coverage) if coverage else None
                 partial = error or (coverage is None and csv["unmatched"])
                 result[scan] = dict(id=csv["id"], status="partial" if partial else "completed",
@@ -65,7 +65,7 @@ async def outputs(db, owner, key):
                                     last_run_at=utc(record.created_at).isoformat())
                 result[scan].update({field: csv[field] for field in
                     ("parameters", "portfolio_upload_id", "duration_seconds", "started_at", "finished_at",
-                     "tight_base_coverage", "tight_base_evidence_id") if field in csv})
+                     "tight_base_coverage", "tight_base_evidence_id", "setup_coverage", "setup_policy", "selection") if field in csv})
                 if csv.get("portfolio_upload_id") and csv.get("uploaded_at") and not csv.get("started_at"):
                     saved_request = await fresh_scan.request_for(db, key, scan)
                     if saved_request and saved_request.data.get("upload_id") == csv["portfolio_upload_id"]:

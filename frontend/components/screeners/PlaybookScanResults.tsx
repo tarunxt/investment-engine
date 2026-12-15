@@ -119,6 +119,7 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
   if (result === undefined) return <p role="status" className="text-sm">Loading Screener.in results…</p>;
   if (!result) return <p className="text-sm">No Screener.in capture has been published for this scan.</p>;
   const coverage = result.data.capture?.tight_base_coverage;
+  const setupCoverage = result.data.capture?.setup_coverage;
   if (!showResults) return <StageEvidence title="Rules & Filters">
     {result.data.capture?.query
       ? <pre className="whitespace-pre-wrap break-words text-sm">{result.data.capture.query}</pre>
@@ -134,9 +135,17 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
   return <>
     <CaptureSourceDisclosure id={result.id} source={result.data.capture?.source} at={result.data.capture?.data_as_of}
       market="india" href={screenerHref("og", scan) + "&record=" + result.id}/>
+    {setupCoverage && <StageEvidence title="Verified setup selection" rows={[
+      ["Source candidates", setupCoverage.candidates], ["Chart-qualified", setupCoverage.chart_qualified ?? setupCoverage.qualified],
+      ["Recommended", setupCoverage.qualified], ["Strict", setupCoverage.selection?.strict_matches],
+      ["Relaxed", setupCoverage.selection?.relaxed_matches], ["Shortfall", setupCoverage.selection?.shortfall],
+      ["Unverified charts", setupCoverage.unverified], ["Unverified query inputs", setupCoverage.query_unverified],
+      ["Unlinked", setupCoverage.excluded], ["Insufficient history", setupCoverage.history_ineligible],
+      ...Object.entries(setupCoverage.rejected_reasons ?? {}),
+    ]}/>}
     {coverage && <ChartCoverage key={result.id} client={client} capture={result.id} coverage={coverage}
       verifiedAt={result.data.capture?.chart_checked_at} revision={result.data.capture?.chart_revision}
       recoveredRevision={result.data.capture?.recovered_chart_revision}/>}
-    <PortfolioCsvTable data={result.data} market="india" empty={coverage && tightBaseEmptyMessage(coverage)}/>
+    <PortfolioCsvTable data={result.data} market="india" empty={coverage ? tightBaseEmptyMessage(coverage) : setupCoverage ? "No candidate met the verified setup and query requirements." : undefined}/>
   </>;
 }

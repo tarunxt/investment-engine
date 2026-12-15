@@ -13,6 +13,7 @@ from app.domains.bottom_fishing.query import compile_expression
 from app.infrastructure.database.session import get_async_db
 from .csv_import_format import CSV_NAME, CSV_SCREENER
 from .csv_scorecard_schema import US_INPUTS
+from .og_setup_gate import FIELDS as SETUP_FIELDS, POLICY as SETUP_POLICY, REQUIREMENTS
 from .og_chart_advice import CHANNEL_BOTTOM_PERCENT, CHANNEL_POSITION_FIELD, TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
 
 ScanId = Literal["csv", "trend-pullback", "tight-base", "base-reclaim"]
@@ -62,6 +63,12 @@ MACD > MACD Previous Day""",
 }
 
 
+# Retain exact former defaults so saved built-ins can migrate without overwriting custom queries.
+LEGACY_DEFAULTS = DEFAULTS.copy()
+DEFAULTS["trend-pullback"] = DEFAULTS["trend-pullback"].replace("1.12 * DMA 50", "1.05 * DMA 50").replace("Return over 1week < 5", "Return over 1week >= -6 AND Return over 1week <= 3").replace("RSI >= 48 AND RSI <= 65", "RSI >= 45 AND RSI <= 62")
+DEFAULTS["tight-base"] = DEFAULTS["tight-base"].replace("Current price >= DMA 50 AND\nDMA 50 >= DMA 200 AND\n", "").replace("RSI >= 48 AND RSI <= 65", "RSI >= 38 AND RSI <= 65")
+
+
 class QueryUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     version: int = Field(ge=0)
@@ -70,11 +77,13 @@ class QueryUpdate(BaseModel):
 
 US_FIELDS = {key: key.replace(" ", "_") for key, _, _ in US_INPUTS}
 US_CHANNEL_FIELDS = (CHANNEL_POSITION_FIELD, "tight base chart fit")
-US_FIELDS.update({field: field.replace(" ", "_") for field in US_CHANNEL_FIELDS})
+US_FIELDS.update({field: field.replace(" ", "_") for field in (*US_CHANNEL_FIELDS, *SETUP_FIELDS.values())})
 TIGHT_BASE_GATE = (f"Tight base chart fit = 1 AND {CHANNEL_POSITION_FIELD} >= 0 "
                    f"AND {CHANNEL_POSITION_FIELD} <= {CHANNEL_BOTTOM_PERCENT}")
 US_DEFAULTS = {scan: query.replace("Market Capitalization > 300", "Market Capitalization > 300\nAND Current price >= 5")
                for scan, query in DEFAULTS.items()}
+
+LEGACY_US_DEFAULTS = {scan: query.replace("Market Capitalization > 300", "Market Capitalization > 300\nAND Current price >= 5") for scan, query in LEGACY_DEFAULTS.items()}
 
 US_LIQUIDITY_FILTERS = """Market Capitalization > 300 AND
 Current price >= 5 AND
@@ -83,16 +92,14 @@ Volume 1month average > 50000 AND
 US_RELAXED = {
     "trend-pullback": US_LIQUIDITY_FILTERS + """DMA 50 > DMA 200 AND
 Current price >= 0.94 * DMA 50 AND
-Current price <= 1.18 * DMA 50 AND
+Current price <= 1.08 * DMA 50 AND
 Return over 1month > -5 AND
-Return over 1week < 8 AND
-RSI >= 42 AND RSI <= 72""",
-    "tight-base": US_LIQUIDITY_FILTERS + """Current price >= 0.95 * DMA 50 AND
-DMA 50 >= 0.97 * DMA 200 AND
-Return over 1week >= -5 AND Return over 1week <= 5 AND
+Return over 1week >= -8 AND Return over 1week <= 5 AND
+RSI >= 40 AND RSI <= 65""",
+    "tight-base": US_LIQUIDITY_FILTERS + """Return over 1week >= -5 AND Return over 1week <= 5 AND
 Return over 1month >= -8 AND Return over 1month <= 12 AND
 Volume 1week average <= 1.15 * Volume 1month average AND
-RSI >= 42 AND RSI <= 70""",
+RSI >= 35 AND RSI <= 68""",
     "base-reclaim": US_LIQUIDITY_FILTERS + """Current price <= 0.92 * High price AND
 Current price > Low price AND
 Current price >= 0.90 * DMA 50 AND
@@ -106,25 +113,38 @@ def compile_us_query(query):
     return compile_expression(query, US_FIELDS)
 
 
-def compile_us_run_query(query, channel):
+def compile_us_run_query(query, channel, setup=None):
     compiled = compile_us_query(query)
-    return BoolOp(op=And(), values=[compiled, compile_us_query(TIGHT_BASE_GATE)]) if channel else compiled
+    gates = ([TIGHT_BASE_GATE] if channel else []) + ([f"{SETUP_FIELDS[setup]} = 1"] if setup else [])
+    return BoolOp(op=And(), values=[compiled, *(compile_us_query(gate) for gate in gates)]) if gates else compiled
 
 
-def applied_us_query(query, channel):
-    return f"({query}) AND\n({TIGHT_BASE_GATE})" if channel else query
+def applied_us_query(query, channel, setup=None):
+    gates = ([TIGHT_BASE_GATE] if channel else []) + ([f"{SETUP_FIELDS[setup]} = 1"] if setup else [])
+    return " AND\n".join([f"({query})", *(f"({gate})" for gate in gates)]) if gates else query
 
 
 def us_run_queries(queries):
     # A custom strict query may impose different limits. Relax only a built-in playbook.
     return {
         "us_rule_queries": queries,
+        "setup_policy": SETUP_POLICY,
         "us_relaxed_queries": {
             scan: US_RELAXED[scan] for scan, query in queries.items()
             if scan in US_RELAXED and dump(compile_us_query(query)) == dump(compile_us_query(US_DEFAULTS[scan]))
         },
         **({"tight_base_policy": TIGHT_BASE_CHANNEL_POLICY} if TIGHT_BASE in queries else {}),
     }
+
+
+def india_run_query(scan, query):
+    if scan not in SETUP_FIELDS:
+        return {"query": query}
+    details = {"query": query, "setup_policy": SETUP_POLICY}
+    if query == DEFAULTS[scan]:
+        relaxed = US_RELAXED[scan].replace("Current price >= 5 AND\n", "")
+        details.update(query=relaxed, strict_query=query, relaxed_query=relaxed)
+    return details
 
 
 def action(scan, market="india"):
@@ -134,8 +154,10 @@ def action(scan, market="india"):
 async def configuration(db, owner, scan, market="india"):
     defaults = US_DEFAULTS if market == "us" else DEFAULTS
     version, data = await store.latest(db, owner, action(scan, market), {"query": defaults[scan]})
-    return {"version": version, "query": data["query"], "name": NAMES[scan],
-            **({"required_query": TIGHT_BASE_GATE} if scan == TIGHT_BASE else {})}
+    legacy = LEGACY_US_DEFAULTS if market == "us" else LEGACY_DEFAULTS
+    query = defaults[scan] if data["query"] == legacy[scan] else data["query"]
+    return {"version": version, "query": query, "name": NAMES[scan],
+            **({"required_query": REQUIREMENTS[scan]} if scan in REQUIREMENTS else {})}
 
 
 def register(router, market="india"):

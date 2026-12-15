@@ -24,6 +24,8 @@ type Capture = PortfolioCsvDataset & {
   query: string;
   error?: string;
   unassessed_listings?: number | null;
+  setup_policy?: string;
+  setup_coverage?: Record<string, number>;
   history_ineligible_listings?: number | null;
   listing_coverage?: ListingCoverage[] | null;
   selection?: { target: number; strict_matches: number; relaxed_matches: number; shortfall: number; relaxed_query: string };
@@ -174,6 +176,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
       ["Verified universe", capture?.universe_size], ["Passed the query", capture?.records],
       ["Candidate target", selection?.target], ["Strict matches", selection?.strict_matches],
       ["Relaxed matches added", selection?.relaxed_matches],
+      ...Object.entries(capture?.setup_coverage ?? {}).map(([status, count]) => [`Chart: ${status}`, count] as [string, number]),
     ]}/>}
     {tab === "duration" && <StageEvidence title="Run Details" rows={[
       ["Capture started", stamp(capture?.started_at)], ["Capture finished", stamp(capture?.finished_at)],

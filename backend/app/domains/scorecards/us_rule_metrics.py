@@ -6,6 +6,7 @@ from statistics import mean
 from .financials_us import (
     BOTTOM_FINANCIAL_EVIDENCE_VERSION, TAGS, _accepted_before, _derived_quarters, duration, observations,
 )
+from .og_setup_gate import FIELDS as SETUP_FIELDS, chart_gate
 from .og_chart_advice import CHANNEL_HISTORY_SESSIONS, CHANNEL_POSITION_FIELD, tight_base_channel
 
 FINANCIAL_TAGS = {
@@ -22,7 +23,29 @@ PRICE_LOOKBACKS = {
     "macd": 35, "macd previous day": 35, "macd signal": 35, "macd signal previous day": 35,
     CHANNEL_POSITION_FIELD: CHANNEL_HISTORY_SESSIONS, "tight base chart fit": CHANNEL_HISTORY_SESSIONS,
 }
+PRICE_LOOKBACKS.update(dict.fromkeys(SETUP_FIELDS.values(), CHANNEL_HISTORY_SESSIONS))
 VOLUME_FIELDS = {"volume", "volume 1week average", "volume 1month average", "tight base chart fit"}
+
+
+def setup_metrics(rows, days, scans):
+    days = list(days)[-CHANNEL_HISTORY_SESSIONS:]
+    if len(days) < CHANNEL_HISTORY_SESSIONS or any(day not in rows for day in days):
+        return {}
+    observations = [rows[day] for day in days]
+    bases = {(row.get("basis"), row.get("feed")) for row in observations}
+    if len(bases) != 1 or observations[-1].get("feed") not in {"yahoo-venue-chart", "nasdaq-history", "alpaca-sip"}:
+        return {}
+    bars = [(day, (row["open"], row["high"], row["low"], row["close"], row.get("volume")))
+            for day, row in zip(days, observations, strict=True)]
+    last = observations[-1]
+    result = {}
+    for scan in scans:
+        chart = chart_gate(scan, bars)
+        result[f"{scan}_chart"] = {**chart, "session": days[-1], "source": last["url"],
+                                   "decision_at": last["as_of"], "received_at": last.get("received_at")}
+        if chart["status"] != "Unverified":
+            result[SETUP_FIELDS[scan]] = int(chart["status"] == "Fits")
+    return result
 
 
 def channel_metrics(rows, days):

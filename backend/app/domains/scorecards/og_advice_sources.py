@@ -7,8 +7,9 @@ import logging
 from redis.exceptions import RedisError
 
 from . import india_tight_base_identity, market_archive, technical_v3
+from .og_setup_gate import POLICY as SETUP_POLICY, chart_gate
 from .og_chart_advice import (
-    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS, chart_summary,
+    CHANNEL_HISTORY_SESSIONS, POLICY, SETUPS, TIGHT_BASE, TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS, chart_summary,
     eligible_tight_base_channel, exceeds_tight_base_width, fit, setup_fit, tight_base, tight_base_channel,
 )
 
@@ -41,7 +42,7 @@ def _contiguous_same_feed(history, schedule):
 
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
-                           gaps=None, private=None, allow_short=False):
+                           gaps=None, private=None, allow_short=False, allowed_feeds=None):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -92,6 +93,8 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 if listing in action_windows:
                     action_windows[listing] = split.adjust_ledger(action_windows[listing])
         for listing, rows in windows.items():
+            if allowed_feeds is not None and (not rows or rows[-1][1].get("feed") not in allowed_feeds):
+                continue
             if gaps is not None:
                 if len(rows) < CHANNEL_HISTORY_SESSIONS:
                     gaps[listing] = "bars"
@@ -137,6 +140,8 @@ def india_tight_base_error(coverage):
         if unverified == 1:
             return "1 candidate lacked verified six-month chart data."
         return f"{unverified} candidates lacked verified six-month chart data."
+    if coverage.get("query_unverified"):
+        return f"{coverage['query_unverified']} chart-qualified candidates lacked verifiable query inputs."
     if coverage["candidates"] and coverage["candidates"] == coverage.get("excluded"):
         return "No source candidate could be matched to a verified India listing."
     return None
@@ -147,17 +152,18 @@ def _short_rejection(bars):
         exceeds_tight_base_width(bars) or tight_base(bars)["status"] in {"Partial", "Does not fit"})
 
 
-def _needs_chart(identities, windows):
+def _needs_chart(identities, windows, allow_short=True):
     return {key: isin for key, isin in identities.items()
             if len(bars := windows.get(key, {}).get("bars", ())) < CHANNEL_HISTORY_SESSIONS
-            and not _short_rejection(bars)}
+            and not (allow_short and _short_rejection(bars))}
 
 
 async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, directory_unavailable=False,
-                                    owner=None):
+                                    owner=None, setup=None):
     from app.domains.bottom_fishing.archive_readiness import archive_scope
     from .research import INDIA
 
+    allow_short = setup in (None, TIGHT_BASE)
     identities = {}
     excluded = 0
     for security, _, _ in resolutions:
@@ -173,16 +179,16 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
                                                         min(known_at, captured_at), None, None, CHANNEL_HISTORY_SESSIONS)
         windows = await archived_windows(db, "india", identities, captured_at, known_at, schedules=schedules, gaps=gaps,
-                                         allow_short=recover)
-        missing = _needs_chart(identities, windows)
+                                         allow_short=recover and allow_short)
+        missing = _needs_chart(identities, windows, allow_short)
         if recover and missing:
             from .india_tight_base_archive import index_action_history, repair_india_tight_base_archive
 
             master = (manifest.payload.get("instruments") or {}) if manifest else {}
             if await index_action_history(db, missing, schedules, master, known_at):
                 windows.update(await archived_windows(db, "india", missing, captured_at, known_at, schedules=schedules,
-                                                      gaps=gaps, allow_short=True))
-                missing = _needs_chart(missing, windows)
+                                                      gaps=gaps, allow_short=allow_short))
+                missing = _needs_chart(missing, windows, allow_short)
         if recover and missing:
             archive_check = await repair_india_tight_base_archive(db, missing, schedules, master, known_at)
             history_ineligible = set(archive_check.pop("history_ineligible", ()))
@@ -191,8 +197,8 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                 gaps.pop(key, None)
             if missing:
                 windows.update(await archived_windows(db, "india", missing, captured_at, datetime.now(timezone.utc),
-                                                      schedules=schedules, gaps=gaps, allow_short=True))
-                missing = _needs_chart(missing, windows)
+                                                      schedules=schedules, gaps=gaps, allow_short=allow_short))
+                missing = _needs_chart(missing, windows, allow_short)
             if missing:
                 from .india_tight_base_upstox import private_recovery
 
@@ -200,7 +206,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                     async with private_recovery(owner) as private:
                         windows.update(await archived_windows(db, "india", missing, captured_at,
                                                               datetime.now(timezone.utc), schedules=schedules,
-                                                              gaps=gaps, private=private, allow_short=True))
+                                                              gaps=gaps, private=private, allow_short=allow_short))
                         if private:
                             private_report.update(private.stats, private_requests=private.calls)
                             private_failures.update(private.failures)
@@ -212,11 +218,25 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
                     log.warning("India private Tight Base evidence unavailable", exc_info=True)
                     windows.update(await archived_windows(db, "india", missing, captured_at,
                                                           datetime.now(timezone.utc), schedules=schedules, gaps=gaps,
-                                                          allow_short=True))
+                                                          allow_short=allow_short))
     else:
         windows = {}
     measured, early_rejected, eligible = set(), 0, {}
+    rejected = Counter()
     for listing, observation in windows.items():
+        if setup:
+            gate = chart_gate(setup, observation["bars"])
+            if gate["status"] != "Unverified":
+                measured.add(listing)
+                if gate["status"] == "Fits":
+                    chart = tight_base_channel(observation["bars"]) if setup == TIGHT_BASE else gate
+                    eligible[listing] = {**chart, "setup_chart": gate, "listing": listing,
+                                         **{name: value for name, value in observation.items() if name != "bars"}}
+                else:
+                    rejected.update(gate["reasons"])
+                continue
+            if not allow_short or len(observation["bars"]) >= CHANNEL_HISTORY_SESSIONS:
+                continue
         chart = tight_base_channel(observation["bars"])
         if chart is None:
             bars = observation["bars"]
@@ -232,6 +252,8 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
     unresolved = identities.keys() - measured - history_ineligible
     unverified = len(unresolved)
     coverage = {"candidates": len(identities) + excluded, "qualified": len(eligible), "unverified": unverified}
+    if setup:
+        coverage.update(setup_policy=SETUP_POLICY, rejected_reasons=dict(rejected))
     if early_rejected:
         coverage["verified_short_window_rejections"] = early_rejected
     if history_ineligible:

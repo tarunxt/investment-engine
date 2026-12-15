@@ -261,6 +261,11 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
                 info["tight_base_evidence_id"] = evidence_id
             elif usable:
                 data["summary"].pop("tight_base_evidence_id", None)
+        if source.get("setup_policy"):
+            info.update({key: source[key] for key in ("setup_policy", "setup_coverage", "required_query", "selection") if key in source})
+            if "setup_charts" in file:
+                data["setup_charts"] = file["setup_charts"]
+                info["valid"] = source["setup_coverage"]["qualified"]
         active = await save_analysis(db, owner, market, strategy, upload_id, info, data)
     if saved is None:
         _, saved = await state(db, owner, market, strategy)
@@ -403,6 +408,11 @@ async def output(db, owner, market, strategy, analysis_id):
 
         charts = data.get("tight_base_charts", {})
         matched = [{**row, "tight_base_chart": charts[listing]}
+                   for row in matched if (listing := india_listing(row)) in charts]
+    if data["summary"].get("setup_policy"):
+        from .og_advice_sources import india_listing
+        charts = data.get("tight_base_charts", data.get("setup_charts", {}))
+        matched = [{**row, "setup_chart": charts[listing]["setup_chart"], "match_tier": charts[listing].get("match_tier", "strict")}
                    for row in matched if (listing := india_listing(row)) in charts]
     unmatched = [{"line": row["line"], "reason": row["reason"], "exchange": row["reported_exchange"],
                   "symbol": row["reported_symbol"]} for row in data["rows"] if row["status"] == "unmatched"]

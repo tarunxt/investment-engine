@@ -110,7 +110,7 @@ def test_us_tight_base_channel_gates_strict_relaxed_and_custom_queries():
     assert channel_metrics(wide, schedule)["tight base chart fit"] == 0
     raw = {"NASDAQ:BOTTOM": technical(101), "NASDAQ:EDGE": technical(102),
            "NASDAQ:TOP": {**technical(107), "rsi": 45},
-           "NASDAQ:RELAXED": {**technical(101), "rsi": 45},
+           "NASDAQ:RELAXED": {**technical(101), "rsi": 36},
            "NASDAQ:OUTSIDE": technical(102.01), "NASDAQ:BREAK": technical(99.90),
            "NASDAQ:WIDE": {**base, "current price": 101, **channel_metrics(wide, schedule)},
            "NASDAQ:UNVERIFIED": {**base, "current price": 101}}
@@ -226,7 +226,7 @@ def test_rule_capture_has_its_own_market_cap_universe_limit():
 
 
 @pytest.mark.parametrize("scan,weak_rsi,strong_rsi", [
-    ("trend-pullback", 43, 47), ("tight-base", 43, 47), ("base-reclaim", 39, 42),
+    ("trend-pullback", 41, 44), ("tight-base", 36, 37), ("base-reclaim", 39, 42),
 ])
 def test_rule_capture_keeps_strict_matches_and_ranks_the_relaxed_top_up(scan, weak_rsi, strong_rsi):
     now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
@@ -251,7 +251,8 @@ def test_rule_capture_keeps_strict_matches_and_ranks_the_relaxed_top_up(scan, we
     result = capture(raw)
     assert result["selection"] == {"target": 25, "strict_matches": 1, "relaxed_matches": 24,
                                    "shortfall": 0, "relaxed_query": fallback}
-    assert [row["symbol"] for row in result["rows"]] == ["STRICT", "R99", *(f"R{i:02}" for i in range(23))]
+    expected = ["STRICT", *(f"R{i:02}" for i in range(24))] if scan == "tight-base" else ["STRICT", "R99", *(f"R{i:02}" for i in range(23))]
+    assert [row["symbol"] for row in result["rows"]] == expected
     assert [row["match_tier"] for row in result["rows"]] == ["strict"] + ["relaxed"] * 24
     assert result["unassessed_listings"] == 1
     assert capture({"NASDAQ:STRICT": base})["selection"]["shortfall"] == 24
@@ -527,7 +528,10 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
     prices = {"market capitalization": 500_000_000, "current price": 45, "dma 50": 43,
               "rsi": 55, "return over 1week": 2.5, "volume 1month average": 170_000}
     chart = channel_metrics(tight_base_bars(schedule, 45, floor=44), schedule)
-    monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {"NASDAQ:ABC": {**prices, **chart}})))
+    from app.domains.scorecards.og_setup_gate import FIELDS, POLICY
+    gates = {field: 1 for field in FIELDS.values()}
+    gates.update({f"{scan}_chart": {"policy": POLICY, "setup": scan, "status": "Fits", "metrics": {}, "reasons": []} for scan in FIELDS})
+    monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {"NASDAQ:ABC": {**prices, **chart, **gates}})))
 
     async with audit_db.engine.begin() as connection:
         await connection.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create)
@@ -617,3 +621,26 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
         assert {source["scan"] for source in provenance} == set(queries)
         assert all(source["capture_id"] == capture["id"] and source["match_tier"] == "strict" for source in provenance)
         assert (await router.us_basket(42, db, owner))["rows"][0]["units"] == .75
+
+
+def test_v2_setup_gates_apply_to_custom_strict_and_relaxed_queries():
+    from app.domains.scorecards.og_setup_gate import FIELDS, POLICY
+
+    now = datetime.fromisoformat("2026-12-15T14:00:00+00:00")
+    close = next(reversed(us_market.sessions(now, 1).values()))
+    scan = "trend-pullback"
+    field = FIELDS[scan]
+    raw = {
+        "NASDAQ:PASS": {"current price": 10, field: 1, f"{scan}_chart": {"policy": POLICY, "status": "Fits"}},
+        "NASDAQ:REJECT": {"current price": 10, field: 0},
+        "NASDAQ:UNKNOWN": {"current price": 10},
+        "NASDAQ:RELAX": {"current price": 9, field: 1, f"{scan}_chart": {"policy": POLICY, "status": "Fits"}},
+    }
+    listings = [{"venue": "NASDAQ", "symbol": key.split(":")[1], "name": key,
+                 "identity": {"instrument": key}} for key in raw]
+    result = us_rule_screeners.capture("Current price >= 10", listings, raw, close, now, set(),
+                                      scan=scan, relaxed_query="Current price >= 5", setup=scan)
+    assert [row["symbol"] for row in result["rows"]] == ["PASS", "RELAX"]
+    assert result["setup_policy"] == POLICY
+    assert all(row["setup_chart"]["status"] == "Fits" for row in result["rows"])
+    assert result["unassessed_listings"] == 1

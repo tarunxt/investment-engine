@@ -79,6 +79,9 @@ jobs:
           backend/tests/test_us_bottom_evidence_coverage.py
           backend/tests/test_us_equity_archive_readiness.py
           backend/tests/test_stage2_screener_library.py
+          backend/tests/test_us_og_rule_capture.py
+          backend/tests/test_og_setup_gate.py
+          backend/tests/test_og_chart_advice.py
           backend/tests/test_technical_incumbent_cache.py
           backend/tests/test_technical_legacy_shadow.py
           backend/tests/test_technical_metrics.py

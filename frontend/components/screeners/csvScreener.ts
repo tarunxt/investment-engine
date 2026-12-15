@@ -11,6 +11,8 @@ export type TightBaseGapReason = "calendar" | "bars" | "actions" | "basis_or_vol
 export type TightBaseCoverage = {
   candidates: number; qualified: number; unverified: number; excluded?: number; history_ineligible?: number;
   verified_short_window_rejections?: number;
+  chart_qualified?: number; query_unverified?: number; rejected_reasons?: Record<string, number>;
+  selection?: { target: number; strict_matches: number; relaxed_matches: number; shortfall: number; relaxed_query: string };
   gaps?: Partial<Record<TightBaseGapReason, number>>;
   unverified_listings?: { listing: string; reason: TightBaseGapReason; provider_issue?: string }[];
   archive_check?: { actions?: string; action_window?: string; session_files_needed?: number; session_files_used?: number;
@@ -27,6 +29,9 @@ export type PortfolioCsvDataset = {
     query?: string | null;
     required_query?: string;
     tight_base_coverage?: TightBaseCoverage;
+    setup_coverage?: TightBaseCoverage;
+    setup_policy?: string;
+    selection?: TightBaseCoverage["selection"];
     chart_checked_at?: string;
     chart_revision?: number;
     recovered_chart_revision?: number;
