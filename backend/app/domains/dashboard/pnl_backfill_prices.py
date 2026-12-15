@@ -1,6 +1,7 @@
 """Read existing public closes first, with a bounded one-time history retrieval."""
 
 import asyncio
+import logging
 from collections import defaultdict
 from datetime import date
 from math import isfinite
@@ -21,6 +22,7 @@ from .pnl_replay import closing_pair
 US_VENUES = ("NASDAQ", "NYSE", "NYSEARCA", "NYSEAMERICAN")
 MAX_LOOKUPS = 85
 MAX_EXCHANGE_DAYS = 90
+log = logging.getLogger(__name__)
 
 
 def eligible_listings(equity):
@@ -101,7 +103,10 @@ async def closing_histories(market, equities, required, now):
                 if len(need & evidence[0][0].keys()) >= len(need & retained[0].keys()):
                     archive[key] = evidence[0]
 
-        await asyncio.gather(*(read(key) for key in incomplete))
+        try:
+            await asyncio.wait_for(asyncio.gather(*(read(key) for key in incomplete)), timeout=110)
+        except TimeoutError:
+            log.info("Portfolio history price batch reached its time budget; retaining completed results")
     return archive
 
 
@@ -172,7 +177,10 @@ async def india_closing_pairs(equities, portfolios, previous, histories, now):
                         if not pending:
                             break
 
-            await asyncio.gather(*(complete(day) for day in sorted(missing, reverse=True)[:MAX_EXCHANGE_DAYS]))
+            try:
+                await asyncio.wait_for(asyncio.gather(*(complete(day) for day in sorted(missing)[:MAX_EXCHANGE_DAYS])), timeout=100)
+            except TimeoutError:
+                log.info("Portfolio history exchange batch reached its time budget; retaining completed results")
     except (RedisError, OSError, RuntimeError):
         pass
     return pairs
