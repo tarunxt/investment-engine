@@ -580,8 +580,12 @@ export function getIdleStageRows(stage: WorkflowStageKey, info: StageInfo, now: 
     return rows;
   }
   if (stage === "sync") {
+    const failed = getStageOutcome(info) === "failed";
     const rows: StageTileRow[] = [
-      { label: "Latest sync", value: formatCompactStageTime(info.completedAt) },
+      {
+        label: failed ? "Sync attempt ended" : "Latest sync",
+        value: formatCompactStageTime(failed ? info.endedAt ?? info.completedAt : info.completedAt),
+      },
     ];
     rows.push(...stageErrorRows(info));
     return rows;

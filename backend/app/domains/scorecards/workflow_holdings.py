@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from app.domains.runs.models import AutoRebalanceWorkflowStage
 from app.domains.runs.workflow_events import record
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 
@@ -26,15 +27,30 @@ async def frozen_snapshot(db, workflow):
     return None
 
 
-async def pin_synced_holdings(db, workflow, stage):
-    sync_receipt = (stage.summary_json or {}).get("final_inputs")
-    if workflow.portfolio != "india" or not isinstance(sync_receipt, dict) or not sync_receipt.get("snapshot_at"):
-        return
+def sync_capture_at(summary):
+    receipt = (summary or {}).get("final_inputs")
+    if not isinstance(receipt, dict) or not receipt.get("snapshot_at"):
+        return None
     try:
-        captured_at = utc(datetime.fromisoformat(sync_receipt["snapshot_at"]))
+        return utc(datetime.fromisoformat(receipt["snapshot_at"]))
     except (TypeError, ValueError):
+        return None
+
+
+async def workflow_sync_capture_at(db, workflow):
+    summary = await db.scalar(select(AutoRebalanceWorkflowStage.summary_json).where(
+        AutoRebalanceWorkflowStage.workflow_id == workflow.id,
+        AutoRebalanceWorkflowStage.stage == "sync",
+        AutoRebalanceWorkflowStage.status == "completed",
+    ))
+    return sync_capture_at(summary)
+
+
+async def pin_synced_holdings(db, workflow, stage):
+    if workflow.portfolio != "india":
         return
-    if await frozen_snapshot(db, workflow):
+    captured_at = sync_capture_at(stage.summary_json)
+    if captured_at is None or await frozen_snapshot(db, workflow):
         return
     snapshot = await db.scalar(select(ZerodhaPortfolioSnapshot).where(
         ZerodhaPortfolioSnapshot.user_id == workflow.user_id,
