@@ -64,7 +64,7 @@ CATALOG = {
         ), NEW_YORK, "USD"),
     },
 }
-DEFAULT_INDICES = {"india": ("nifty", "sensex"), "us": ("nasdaq", "sp500")}
+DEFAULT_INDICES = {"india": ("nifty", "sensex"), "us": ("nasdaq", "sp500", "dow")}
 
 
 def history_closes(market: Market, now: datetime, holidays=(), *, venue="NSE", delayed=False):

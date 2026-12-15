@@ -93,6 +93,10 @@ async def test_kite_day_and_total_pnl_count_unsettled_shares():
     assert model.total_pnl == 150
     assert model.total_pct == 37.5
     assert model.movers.gainers[0].symbol == "TEST"
+    assert model.holdings[0].quantity == 5
+    assert model.holdings[0].value == 550
+    assert model.holdings[0].cost == 400
+    assert model.holdings[0].day_pnl == 50
 
 
 @pytest.mark.asyncio
@@ -113,6 +117,12 @@ async def test_us_daily_and_total_estimates_require_complete_quotes():
     assert model.as_of == window.opening
     assert model.sources == ["alpaca_iex", "yahoo_finance"]
     assert len(model.movers.gainers) == 2
+    assert model.holdings[0].value == 275
+    assert model.holdings[0].day_pct == pytest.approx(10)
+    partial = await live_performance.partial_us_portfolio(snapshot, positions, rows, {"NYSE:TEST": first})
+    assert partial.day_pct is None
+    assert partial.movers.missing_changes == 1
+    assert partial.holdings[1].price is None
 
 
 def test_lagging_feed_cannot_replace_fresher_us_pnl_for_the_same_holdings():

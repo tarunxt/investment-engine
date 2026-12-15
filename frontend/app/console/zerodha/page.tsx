@@ -380,6 +380,29 @@ function ZerodhaPortfolioPage() {
     void load();
   }, [fetchPortfolioOverview, fetchStatus]);
 
+  useEffect(() => {
+    if (!portfolioOverview?.latest || selectedSnapshotDate !== portfolioOverview.latest.snapshot_date) return;
+    let active = true, busy = false;
+    const baseline = portfolioOverview.latest;
+    const tick = async () => {
+      if (busy || document.hidden || window.location.hash !== "#portfolio-holdings" || syncPending.current) return;
+      busy = true;
+      try {
+        const next = await apiService.zerodhaPortfolioOverview();
+        if (active && next.latest && selectedDateRef.current === baseline.snapshot_date &&
+            next.latest.captured_at !== baseline.captured_at) {
+          selectedDateRef.current = next.latest.snapshot_date;
+          setSelectedSnapshotDate(next.latest.snapshot_date);
+          setSelectedSnapshot(next.latest);
+          applyPortfolioOverview(next);
+        }
+      } catch { /* Keep the last verified capture visible. */ }
+      finally { busy = false; }
+    };
+    const timer = setInterval(() => void tick(), 60_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [portfolioOverview, selectedSnapshotDate, applyPortfolioOverview]);
+
   const handleDisconnect = async () => {
     setDisconnecting(true);
     try {

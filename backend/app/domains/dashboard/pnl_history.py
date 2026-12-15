@@ -54,6 +54,24 @@ def broker_days(market, rows, closes):
     return result
 
 
+def broker_market_values(market, rows, closes):
+    result = {}
+    for row in rows:
+        captured = utc(row.captured_at)
+        day = row.market_session_date or (kite_capture_session(captured) if market == "india" else indmoney_capture_session(captured))
+        if day not in closes or closes[day] > captured or day in result:
+            continue
+        if market == "india":
+            value = kite_holdings_totals(row.holdings, row.holdings_count)["market_value"]
+        elif row.parse_status != "unparsed" and row.reported_holdings_count in (None, row.holdings_count):
+            value = row.current_value
+        else:
+            continue
+        if (value := number(value)) is not None and value >= 0:
+            result[day] = value
+    return result
+
+
 async def load_broker_days(db, owner, market, closes, now):
     if not closes:
         return {}, []
@@ -92,13 +110,15 @@ async def load_estimated_days(db, owner, closes, snapshots, now):
     return result
 
 
-def pnl_days(days, broker, estimated, reconstructed):
+def pnl_days(days, broker, estimated, reconstructed, values=None):
     points, observed = [], []
     growth, count = 1.0, 0
+    values = values or {}
     for day in days:
+        value, value_source = values.get(day, (None, None))
         mark = broker.get(day) or reconstructed.get(day) or estimated.get(day)
         if mark is None:
-            points.append(PnlDay(day=day))
+            points.append(PnlDay(day=day, market_value=value, value_source=value_source))
         else:
             pnl, percent = mark
             observed.append(pnl)
@@ -109,7 +129,8 @@ def pnl_days(days, broker, estimated, reconstructed):
                 cumulative_pct = 100 * (growth - 1)
             source = "broker" if day in broker else "reconstructed" if day in reconstructed else "estimate"
             points.append(PnlDay(day=day, pnl=pnl, cumulative=round(fsum(observed), 2),
-                                 source=source, return_pct=percent, cumulative_pct=cumulative_pct))
+                                 source=source, return_pct=percent, cumulative_pct=cumulative_pct,
+                                 market_value=value, value_source=value_source))
     return points, round(fsum(observed), 2) if observed else None, (100 * (growth - 1) if count else None), count
 
 
@@ -135,7 +156,7 @@ async def estimate_from_archive(db, market, missing, snapshots, prior, now):
     marks = {}
     for day, positions in portfolios.items():
         if (value := price_portfolio(positions, prices, prior[day], day, official=pairs.get(day))) is not None:
-            marks[day] = value["pnl"], value["return_pct"]
+            marks[day] = value["pnl"], value["return_pct"], value["market_value"]
     return marks
 
 
@@ -167,7 +188,12 @@ async def load_history(db, owner, market, period, indices):
     estimated = await load_estimated_days(db, owner, closes, snapshots, now) if market == "us" else {}
     backfill = await db.get(DashboardPnlBackfill, (owner, market))
     reconstructed = {}
+    values = {day: (value, "broker") for day, value in broker_market_values(market, snapshots, closes).items()}
     if backfill:
+        for day in closes.keys() - values.keys():
+            mark = backfill.marks.get(day.isoformat())
+            if mark and (value := number(mark.get("market_value"))) is not None and value >= 0:
+                values[day] = value, "reconstructed"
         for day in closes.keys() - broker.keys():
             mark = backfill.marks.get(day.isoformat())
             if mark and (pnl := number(mark.get("pnl"))) is not None:
@@ -175,17 +201,23 @@ async def load_history(db, owner, market, period, indices):
         # As new market closes arrive, revalue the latest saved quantities from
         # the shared archive. This path makes no broker or market-data request.
         needed = {day: close for day, close in closes.items()
-                  if day > backfill.end and day not in broker and day not in estimated}
+                  if day > backfill.end and (day not in values or (day not in broker and day not in estimated))}
         calendar = sorted(history_closes(market, now, holidays))
         prior = dict(zip(calendar[1:], calendar))
-        estimated.update(await estimate_from_archive(db, market, needed, snapshots, prior, now))
-    days, total, percent, return_sessions = pnl_days(sorted(closes), broker, estimated, reconstructed)
+        archive = await estimate_from_archive(db, market, needed, snapshots, prior, now)
+        for day, (pnl, pct, value) in archive.items():
+            estimated.setdefault(day, (pnl, pct))
+            values.setdefault(day, (value, "estimate"))
+    days, total, percent, return_sessions = pnl_days(sorted(closes), broker, estimated, reconstructed, values)
     return PnlHistory(
         start=start, end=end, days=days, total=total, broker_sessions=len(broker),
         estimated_sessions=len((estimated.keys() | reconstructed.keys()) - broker.keys()), benchmarks=comparisons,
         total_return_pct=percent, return_sessions=return_sessions, backfilled_sessions=len(reconstructed),
+        value_sessions=len(values),
         backfill_status=backfill.status if backfill else None,
         backfill_message=backfill.result.get("message") if backfill else None,
+        backfill_start=backfill.start if backfill else None,
+        backfill_end=backfill.end if backfill else None,
         options=[IndexOption(key=key, name=name, symbol=index.symbol.lstrip("^"))
                  for key, (name, index) in CATALOG[market].items()],
     )

@@ -11,6 +11,7 @@ import {
   type Balance,
 } from "../../dashboard/_components/dashboardBalances";
 import type { Market } from "../../dashboard/distributions/model";
+import type { LivePerformance, LiveSource } from "../../dashboard/performance/model";
 import { usCompanyNameForDisplay } from "@/lib/usSecurityIdentity";
 
 export type Row = {
@@ -28,6 +29,8 @@ export type Row = {
   pct: number | null;
   weight: number | null;
   dayPct: number | null;
+  quoteAt?: string | null;
+  quoteSource?: LiveSource | null;
 };
 export type Capture = { key: string; at: string; value: number | null };
 export type Metric = {
@@ -193,4 +196,40 @@ export function usPortfolio(
     warnings,
     reconciliation: s.derived.reconciliation,
   };
+}
+
+// Keep historical broker captures immutable. Live quantities are authoritative only
+// for Kite; US quantity/cost must come from the matching saved INDmoney capture.
+export function liveHoldingRows(p: Portfolio, live?: LivePerformance): Row[] | null {
+  const quote = live?.portfolio;
+  if (!p.latest || !quote?.holdings || !live?.day) return null;
+  if (p.market === "india" && Date.parse(quote.as_of) < Date.parse(p.at)) return null;
+  if (p.market === "us" && (Date.parse(quote.holdings_as_of ?? "") !== Date.parse(p.at) ||
+    (!live.market_open && Date.parse(quote.as_of) < Date.parse(p.at)))) return null;
+  const existing = new Map(p.rows.map(row => [row.symbol.toUpperCase(), row]));
+  const marks = quote.holdings.map(mark => {
+    const saved = existing.get(mark.symbol.toUpperCase());
+    const noQuote = mark.price == null && (mark.quantity ?? 0) > 0;
+    return {
+      symbol: mark.symbol,
+      exchange: mark.exchange,
+      name: saved?.name ?? mark.exchange,
+      quantity: mark.quantity,
+      pendingQuantity: mark.pending_quantity ?? undefined,
+      average: p.market === "us" ? saved?.average ?? mark.average : mark.average,
+      price: mark.price,
+      cost: mark.cost,
+      value: noQuote ? null : mark.value,
+      pnl: mark.pnl,
+      day: mark.day_pnl,
+      dayPct: mark.day_pct,
+      pct: mark.pnl != null && mark.cost != null && mark.cost > 0 ? mark.pnl / mark.cost * 100 : null,
+      weight: null,
+      quoteAt: mark.as_of,
+      quoteSource: mark.source,
+    };
+  });
+  const complete = marks.every(row => row.value != null);
+  const total = complete ? marks.reduce((sum, row) => sum + (row.value ?? 0), 0) : 0;
+  return marks.map(row => ({ ...row, weight: total > 0 && row.value != null ? row.value / total * 100 : null }));
 }

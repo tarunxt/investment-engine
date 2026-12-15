@@ -1,5 +1,5 @@
 export type Market = "india" | "us";
-export type Benchmark = "nifty" | "sensex" | "nasdaq";
+export type Benchmark = string;
 export type LiveSource = "kite" | "upstox" | "alpaca_iex" | "yahoo_finance";
 
 export type Mover = {
@@ -18,7 +18,22 @@ export type MoversData = {
 };
 
 type LiveIndex = { level: number; change_pct: number | null; as_of: string; source: LiveSource };
-type LivePortfolio = {
+export type LiveHolding = {
+  symbol: string;
+  exchange: string;
+  quantity: number | null;
+  pending_quantity: number | null;
+  average: number | null;
+  price: number | null;
+  cost: number | null;
+  value: number | null;
+  pnl: number | null;
+  day_pnl: number | null;
+  day_pct: number | null;
+  as_of: string | null;
+  source: LiveSource | null;
+};
+export type LivePortfolio = {
   as_of: string;
   sources: LiveSource[];
   day_pnl: number | null;
@@ -27,6 +42,7 @@ type LivePortfolio = {
   total_pct: number | null;
   holdings_as_of: string | null;
   movers: MoversData | null;
+  holdings?: LiveHolding[] | null;
 };
 export type LivePerformance = {
   day: string | null;
@@ -83,7 +99,7 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
   };
   const liveIndices: LivePerformance["indices"] = {};
   const values = { ...session.benchmarks };
-  for (const key of markets[market].benchmarks) {
+  for (const key of Object.keys(live.indices)) {
     const mark = live.indices[key];
     if (mark && (live.market_open || session.basis === "intraday" || values[key] == null)) {
       liveIndices[key] = mark;
@@ -101,6 +117,7 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
     } : {}),
   };
   const useLiveMovers = portfolio?.movers && (!data.movers
+    || (live.market_open && market === "us" && !!portfolio.holdings_as_of && Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at))
     || Date.parse(portfolio.movers.captured_at) >= Date.parse(data.movers.captured_at));
   return {
     ...state,
@@ -137,12 +154,16 @@ export type PnlHistory = {
   estimated_sessions: number;
   total_return_pct?: number | null;
   return_sessions?: number;
+  value_sessions?: number;
   backfilled_sessions?: number;
   backfill_status?: "queued" | "running" | "complete" | "partial" | "failed" | null;
   backfill_message?: string | null;
+  backfill_start?: string | null;
+  backfill_end?: string | null;
   days: {
     day: string; pnl: number | null; cumulative: number | null; return_pct?: number | null; cumulative_pct?: number | null;
     source: "broker" | "estimate" | "reconstructed" | null;
+    market_value?: number | null; value_source?: "broker" | "estimate" | "reconstructed" | null;
   }[];
   options: { key: string; name: string; symbol: string }[];
   benchmarks: {
@@ -173,7 +194,8 @@ export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHist
     backfilled_sessions: source === "reconstructed" ? 1 : 0,
     broker_sessions: source === "broker" ? 1 : 0,
     estimated_sessions: source === "estimate" ? 1 : 0,
-    days: [{ day, pnl, cumulative: pnl, source, return_pct: dailyReturn, cumulative_pct: dailyReturn }],
+    days: [{ day, pnl, cumulative: pnl, source, return_pct: dailyReturn, cumulative_pct: dailyReturn,
+      market_value: close?.market_value ?? null, value_source: close?.value_source ?? null }],
     benchmarks: history.benchmarks.map(benchmark => {
       const end = benchmark.points[day];
       const start = previous ? benchmark.points[previous.day] : 0;
@@ -204,14 +226,16 @@ export const markets = {
     broker: "INDmoney",
     currency: "USD",
     color: "#7c3aed",
-    benchmarks: ["nasdaq"],
+    benchmarks: ["nasdaq", "sp500", "dow"],
   },
 } as const;
 
-export const benchmarks = {
+export const benchmarks: Record<string, { label: string; color: string }> = {
   nifty: { label: "Nifty 50", color: "#0f8a72" },
   sensex: { label: "Sensex", color: "#c7780a" },
   nasdaq: { label: "Nasdaq Composite", color: "#0284b9" },
+  sp500: { label: "S&P 500", color: "#b45309" },
+  dow: { label: "Dow Jones Industrial Average", color: "#be185d" },
 };
 
 const signed = new Intl.NumberFormat("en-IN", {
@@ -240,3 +264,11 @@ const quoteTime = new Intl.DateTimeFormat("en-IN", {
   hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata",
 });
 export const formatQuoteTime = (stamp: string) => quoteTime.format(new Date(stamp)) + " IST";
+
+/** Rebase an index's cumulative percentage series to the actual first-session
+ * equity value. Both index and portfolio use the same currency and start date. */
+export function rebasedIndexValue(baseValue: number | null | undefined, basePct: number | null | undefined, pct: number | null | undefined) {
+  if (baseValue == null || basePct == null || pct == null || basePct <= -100 || pct < -100) return null;
+  const value = baseValue * (1 + pct / 100) / (1 + basePct / 100);
+  return Number.isFinite(value) ? value : null;
+}

@@ -1,7 +1,9 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLivePerformance } from "../../dashboard/performance/useLivePerformance";
+import { formatCapture, liveSourceLabels } from "../../dashboard/performance/model";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
-import { money, percentage, type Portfolio, type Row } from "./portfolio";
+import { liveHoldingRows, money, percentage, type Portfolio, type Row } from "./portfolio";
 import s from "./portfolio.module.css";
 
 type Column = keyof Pick<
@@ -33,6 +35,18 @@ export function Holdings({
   });
   const [expanded, setExpanded] = useState("");
   const india = p.market === "india";
+  const live = useLivePerformance(p.market, p.latest, p.at);
+  const current = liveHoldingRows(p, live);
+  const holdings = current ?? p.rows;
+  const anchor = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (window.location.hash !== "#portfolio-holdings") return;
+    const frame = requestAnimationFrame(() => anchor.current?.scrollIntoView({ block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const quoteAt = current ? live?.portfolio?.as_of : undefined;
+  const delayed = quoteAt && live?.market_open && Date.parse(live.checked_at) - Date.parse(quoteAt) > 120_000;
+
   const cols: Partial<Record<Column, string>> = {
     symbol: "Holding",
     quantity: "Qty",
@@ -41,11 +55,11 @@ export function Holdings({
     cost: "Invested",
     value: "Current",
     pnl: "P&L",
-    ...(india ? { day: "Day change" } : { pct: "P&L %", dayPct: "1D %" }),
+    ...(india ? { day: "Day change", dayPct: "Day move %" } : { pct: "P&L %", day: "Day change", dayPct: "Day move %" }),
     weight: "Weight",
   };
   const keys = Object.keys(cols) as Column[];
-  const rows = p.rows
+  const rows = holdings
     .filter((r) =>
       (r.symbol + " " + r.name + " " + (r.exchange ?? ""))
         .toLowerCase()
@@ -73,9 +87,14 @@ export function Holdings({
     return money(p.market, r[k]);
   }
   return (
-    <section className={s.card}>
+    <section className={s.card} id="portfolio-holdings" ref={anchor} style={{ scrollMarginTop: "6rem" }}>
       <div className={s.tools}>
-        <h2>{india ? "Equity holdings" : "Parsed holdings"}</h2>
+        <div>
+          <h2>Equity holdings</h2>
+          <p>Last {india ? "Kite sync" : "INDmoney capture"}: <time dateTime={p.at}>{formatCapture(p.at)}</time></p>
+          {current && quoteAt ? <p>{india ? "Live Kite holdings read" : "Live prices (oldest quote)"}: <time dateTime={quoteAt}>{formatCapture(quoteAt)}</time>{delayed ? " · Delayed" : ""}</p>
+            : <p>{p.latest && live?.market_open ? "Waiting for current quotes · displaying saved values" : "Saved holdings · prices as captured"}</p>}
+        </div>
         <input
           type="search"
           aria-label="Search holdings"
@@ -85,8 +104,10 @@ export function Holdings({
         />
       </div>
       <p>
-        {rows.length} of {p.rows.length} holdings
+        {rows.length} of {holdings.length} holdings
         {india ? " · Quantities include T1 shares" : ""}
+        {!india && current && " · Quantities from latest saved INDmoney capture"}
+        {current?.some(row => row.price == null && (row.quantity ?? 0) > 0) && " · Some quotes unavailable; weights not estimated"}
       </p>
       <div className={s.scroll}>
         <table className={s.holdings}>
@@ -133,6 +154,7 @@ export function Holdings({
                           exchange={r.exchange}
                         />
                         <small>{r.name}</small>
+                        {r.quoteAt && r.quoteSource && <small>{liveSourceLabels[r.quoteSource]} · {formatCapture(r.quoteAt)}</small>}
                         <button
                           className={s.expand}
                           aria-expanded={expanded === r.symbol + i}

@@ -13,7 +13,7 @@ from app.domains.bottom_fishing.archive_calendar import reviewed_events
 from app.domains.indmoney_us.alpaca_quotes import MIC, configured_for, read_alpaca_quotes
 from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
 from app.domains.scorecards.technical_sources import verified_calendar_events
-from app.domains.zerodha.portfolio import kite_holdings_totals, normalize_holding
+from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_totals, normalize_holding
 from app.domains.zerodha.repository import ZerodhaCredentialRepository, token_for_credential
 from app.domains.zerodha.service import KiteError, ZerodhaService, service_for_user
 from app.domains.zerodha.upstox_quote_guard import RELEASE, redis_client, retry_after_seconds
@@ -29,9 +29,9 @@ from .live_quotes import (
     public_quote, source_mark, upstox_indices,
 )
 from .market_sessions import session_open
-from .pnl_benchmarks import closing_prices, current_holidays, history_closes
+from .pnl_benchmarks import CATALOG, closing_prices, current_holidays, history_closes
 from .portfolio_performance import holding_movers
-from .schemas import DashboardLiveData, DashboardLivePerformance, DashboardLivePortfolio, Market
+from .schemas import DashboardLiveData, DashboardLiveHolding, DashboardLivePerformance, DashboardLivePortfolio, Market
 from .us_portfolio_estimate import us_positions
 
 log = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ def cached_data(raw):
         return DashboardLiveData()
 
 
-async def read_live_performance(owner: int, username: str | None, market: Market):
+async def read_live_performance(owner: int, username: str | None, market: Market, indices=None):
     from .tasks import collect_live_performance
 
     now = datetime.now(UTC)
@@ -76,6 +76,8 @@ async def read_live_performance(owner: int, username: str | None, market: Market
             if window:
                 key = live_key(owner, market, window.day)
                 data = cached_data(await cache.get(key))
+                if indices is not None:
+                    await cache.set(key + ":indices", ",".join(indices), ex=3600)
                 if (now < window.close and not await cache.exists(key + ":working")
                         and await cache.set(key + ":queued", "1", nx=True, ex=REFRESH_SECONDS[market])):
                     try:
@@ -129,23 +131,37 @@ async def kite_request(cache, owner, operation, read):
 
 
 async def india_portfolio(raw, window, observed):
-    if not isinstance(raw, list) or not raw or not window.includes(observed, observed):
+    if not isinstance(raw, list) or not window.includes(observed, observed):
         return None
     if any(not isinstance(row, dict) for row in raw):
         return None
     rows = [normalize_holding(row) for row in raw]
     totals = kite_holdings_totals(rows, len(rows))
-    if totals["market_value"] is None:
-        return None
+    holdings = []
+    for row in rows:
+        values = kite_holding_values(row)
+        last, close = positive(row.get("last_price")), positive(row.get("close_price"))
+        change = finite(row.get("day_change_percentage"))
+        if change is None and last and close:
+            change = finite(100 * (last / close - 1))
+        holdings.append(DashboardLiveHolding(
+            symbol=row["tradingsymbol"], exchange=row["exchange"], quantity=values["quantity"],
+            pending_quantity=row.get("t1_quantity"), average=row.get("average_price"),
+            price=last, cost=values["invested_value"], value=values["market_value"], pnl=row.get("pnl"),
+            day_pnl=values["day_change_value"], day_pct=change, as_of=observed, source="kite",
+        ))
     return DashboardLivePortfolio(
         as_of=observed, sources=["kite"], movers=await holding_movers(rows, "india", observed),
+        holdings=holdings,
         **portfolio_values(totals["market_value"], totals["day_change_value"], totals["invested_value"]),
     )
 
 
-async def public_indices(cache, client, market, window, present):
+async def public_indices(cache, client, market, window, present, selected=()):
     cutoff = datetime.now(UTC) - RECENT_QUOTE
-    specs = [spec for spec in INDICES[market] if spec.key not in present or present[spec.key].as_of < cutoff]
+    candidates = {spec.key: spec for spec in INDICES[market]}
+    candidates.update({key: CATALOG[market][key][1] for key in selected if key in CATALOG[market]})
+    specs = [spec for spec in candidates.values() if spec.key not in present or present[spec.key].as_of < cutoff]
     marks = await asyncio.gather(*(public_quote(cache, client, spec, window) for spec in specs))
     return {spec.key: mark for spec, mark in zip(specs, marks, strict=True)
             if mark and (spec.key not in present or mark.as_of > present[spec.key].as_of)}
@@ -171,7 +187,7 @@ async def add_india_index_closes(cache, client, marks, window, now):
     await asyncio.gather(*(add_close(spec) for spec in missing))
 
 
-async def collect_india(cache, client, owner, username, window):
+async def collect_india(cache, client, owner, username, window, selected=()):
     token = None
     try:
         async with AsyncSessionLocal() as db:
@@ -206,7 +222,7 @@ async def collect_india(cache, client, owner, username, window):
                             marks[key] = mark
             except TimeoutError:
                 log.info("Dashboard Upstox index read timed out")
-        marks.update(await public_indices(cache, client, "india", window, marks))
+        marks.update(await public_indices(cache, client, "india", window, marks, selected))
         await add_india_index_closes(cache, client, marks, window, datetime.now(UTC))
         return marks
 
@@ -270,6 +286,43 @@ async def us_prices(cache, client, owner, positions, rows, window):
     return marks
 
 
+def us_live_holdings(positions, rows, marks):
+    holdings = []
+    for row in rows:
+        key = row["listing"]
+        quantity = positions[key]
+        cost = row["cost"]
+        mark = marks.get(key)
+        value = finite(quantity * mark.price) if mark else None
+        delta = finite(quantity * (mark.price - mark.previous_close)) if mark and mark.previous_close else None
+        holdings.append(DashboardLiveHolding(
+            symbol=row["symbol"], exchange=key.partition(":")[0], quantity=quantity,
+            average=finite(cost / quantity) if cost is not None and quantity > 0 else None,
+            cost=cost, price=mark.price if mark else None, value=value,
+            pnl=finite(value - cost) if cost is not None and value is not None else None,
+            day_pnl=delta, day_pct=finite(100 * (mark.price / mark.previous_close - 1)) if mark and mark.previous_close else None,
+            as_of=mark.as_of if mark else None, source=mark.source if mark else None,
+        ))
+    return holdings
+
+
+async def partial_us_portfolio(snapshot, positions, rows, marks):
+    if not marks:
+        return None
+    holdings = us_live_holdings(positions, rows, marks)
+    observed = min(mark.as_of for mark in marks.values())
+    moves = [
+        dict(symbol=row["symbol"], company_name=row["name"], quantity=holding.quantity,
+             exchange=holding.exchange, market_change_percent=holding.day_pct)
+        for row, holding in zip(rows, holdings, strict=True)
+    ]
+    return DashboardLivePortfolio(
+        as_of=observed, sources=sorted({mark.source for mark in marks.values()}),
+        holdings_as_of=iso_stamp(snapshot.captured_at.isoformat(), UTC),
+        movers=await holding_movers(moves, "us", observed, partial=True), holdings=holdings,
+    )
+
+
 async def us_portfolio(snapshot, positions, rows, marks):
     if not positions.keys() <= marks.keys():
         return None
@@ -290,11 +343,12 @@ async def us_portfolio(snapshot, positions, rows, marks):
         as_of=observed, sources=sorted({mark.source for mark in held}),
         holdings_as_of=snapshot.captured_at if snapshot.captured_at.tzinfo else snapshot.captured_at.replace(tzinfo=UTC),
         movers=await holding_movers(moves, "us", observed),
+        holdings=us_live_holdings(positions, rows, marks),
         **portfolio_values(value, day_pnl, cost),
     )
 
 
-async def collect_us(cache, client, owner, window):
+async def collect_us(cache, client, owner, window, selected=()):
     async def holdings():
         async with AsyncSessionLocal() as db:
             snapshot = await IndMoneyUsPortfolioSnapshotRepository(db).get_latest_by_user(owner)
@@ -305,9 +359,9 @@ async def collect_us(cache, client, owner, window):
         positions, rows = existing
         marks = await us_prices(cache, client, owner, positions, rows, window)
         portfolio = await us_portfolio(snapshot, positions, rows, marks)
-        return portfolio, "ready" if portfolio else "waiting"
+        return (portfolio, "ready") if portfolio else (await partial_us_portfolio(snapshot, positions, rows, marks), "waiting")
 
-    (portfolio, status), marks = await asyncio.gather(holdings(), public_indices(cache, client, "us", window, {}))
+    (portfolio, status), marks = await asyncio.gather(holdings(), public_indices(cache, client, "us", window, {}, selected))
     return make_data(marks, portfolio, status)
 
 
@@ -347,8 +401,10 @@ async def refresh_live_performance(owner, username, market, day):
                 async with httpx.AsyncClient(
                     timeout=3, headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio research (https://cred-x.in)"},
                 ) as client:
-                    data = await (collect_india(cache, client, owner, username, window) if market == "india"
-                                  else collect_us(cache, client, owner, window))
+                    raw_indices = await cache.get(key + ":indices")
+                    selected = (raw_indices or "").split(",")
+                    data = await (collect_india(cache, client, owner, username, window, selected) if market == "india"
+                                  else collect_us(cache, client, owner, window, selected))
                 data = keep_newest(cached_data(await cache.get(key)), data)
                 await cache.set(key, data.model_dump_json(), ex=RETENTION_SECONDS)
             finally:
