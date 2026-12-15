@@ -543,6 +543,10 @@ async def publish(portfolio:Portfolio, body:Publication, db:AsyncSession=Depends
             m = await merge_dual_venues(m)
     if body.strategy:
         m = {**m, "strategy": body.strategy}
+    from .universe_scope import FULL_UNIVERSE, uses_full_universe
+
+    if uses_full_universe(body):
+        m["scorecard_candidate_scope"] = FULL_UNIVERSE
     if body.include_run_parameters:
         from .screener_parameters import initialize
 

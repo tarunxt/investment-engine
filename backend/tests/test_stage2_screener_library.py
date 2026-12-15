@@ -849,11 +849,14 @@ async def test_33_input_portfolio_csv_drives_only_the_installed_csv_scorecard(au
         manifest = source["manifest"]
         assert manifest["screener_inputs"][csv_scorecard.CARD] == {"csv": [batch["csv"]["id"]]}
         assert manifest["screener_runs"][f"csv:{batch['csv']['id']}"]["csv"]["parameters"] == 33
-        # A holding with no pinned CSV row is never scored by this card.
+        # Every merged listing is assessed; a holding without pinned data
+        # is retained as unassessed rather than silently omitted.
         unrelated = {**manifest["stocks"][0], "listing": "NSE:HAL", "origin": "holding", "screener_runs": [],
                      "csv_inputs": {}}
         source_with_other = {**manifest, "stocks": [*manifest["stocks"], unrelated]}
-        assert [r["listing"] for r in csv_scorecard.calculate(source_with_other, weights)] == ["NSE:RELIANCE"]
+        evaluated = csv_scorecard.calculate(source_with_other, weights)
+        assert [(r["listing"], r["score"]) for r in evaluated] == [("NSE:RELIANCE", 100), ("NSE:HAL", None)]
+        assert evaluated[1]["coverage"] == "Unassessed"
 
         workflow = await router.workflow(db, OWNER.id, "india", 42)
         previous_policy = final.policy({**dict.fromkeys(board.CARDS, 0), "technical": 100}, {})

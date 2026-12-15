@@ -7,6 +7,7 @@ from .og_advice_sources import india_tight_base_error
 from .screener_inputs import selections, swing_runs
 from .screener_library import BULK_SCREENER, CSV_SCREENER
 from .universe import publish_manifest
+from .universe_scope import full_universe, uses_full_universe
 from .screener_queries import NAMES as CSV_SCAN_NAMES
 
 
@@ -40,7 +41,7 @@ async def publish_with_screeners(db, owner, workflow, body):
             current = None  # Merge-only uses the saved screener selections.
     choices, outputs, _ = await selections(db, owner, body.strategy or "og", cards, workflow_outputs=current,
                                            csv_allowed=current is not None or not body.workflow_screen_batch,
-                                           include_workflow_candidates=body.include_run_parameters)
+                                           include_workflow_candidates=body.include_run_parameters or uses_full_universe(body))
     jobs = sorted({job for run in outputs.get("swing", {}).values() for job in run["jobs"]})
     manifest = await publish_manifest(db, owner, workflow, body.model_copy(update={"swing_job_ids": jobs}))
     stocks = {s["listing"]: s for s in manifest["stocks"]}
@@ -212,6 +213,22 @@ async def publish_us_standalone(db, owner, workflow, body):
 
 
 def project(manifest, card):
+    if card is not None and full_universe(manifest):
+        # Every enabled card gets the same canonical Stage 1 + Stage 2 listings,
+        # evidence, and references. The card selects a formula, not a universe.
+        plan = {}
+        for ref in manifest.get("screener_runs", {}):
+            source, _, run_id = ref.partition(":")
+            if run_id.isdigit():
+                plan.setdefault(source, []).append(int(run_id))
+        result = {**manifest, "screener_inputs": {card: plan}}
+        if (card == csv_scorecard.CARD or card in THEMES) and "run_parameters" not in result:
+            from .screener_parameters import seed_rows, selected_sources
+
+            sources = selected_sources(result)
+            result["run_parameters"] = {"sources": sources, "eligible": len(result["stocks"]),
+                                        "rows": seed_rows(result, sources, allow_pinned=True)}
+        return result
     if theme := THEMES.get(card):
         return project_theme(manifest, card, theme.screener)
     plans = manifest.get("screener_inputs")
@@ -305,6 +322,8 @@ async def refresh(db, user, revision_id):
     manifest = await publish_with_screeners(db, user.id, parent, body)
     if body.strategy:
         manifest["strategy"] = body.strategy
+    if full_universe(previous):
+        manifest["scorecard_candidate_scope"] = previous["scorecard_candidate_scope"]
     fields = ("screener_inputs", "screener_runs", "portfolio_csv_holdings")
     if all(previous.get(field) == manifest.get(field) for field in fields):
         return original.id
