@@ -50,7 +50,7 @@ class PurchaseEvidence(BaseModel):
     buy_screener_source: Literal["linked_order", "saved_buy_signal", "prior_screener"] | None = None
 
 
-class HistoryFill(PurchaseEvidence):
+class ExecutionFill(BaseModel):
     id: str
     symbol: str
     exchange: str
@@ -59,6 +59,15 @@ class HistoryFill(PurchaseEvidence):
     side: Literal["BUY", "SELL"]
     quantity: float
     price: float
+
+
+class HistoryFill(ExecutionFill, PurchaseEvidence):
+    pass
+
+
+class ExecutionPage(BaseModel):
+    rows: list[ExecutionFill]
+    has_more: bool
 
 
 class TradeImport(BaseModel):

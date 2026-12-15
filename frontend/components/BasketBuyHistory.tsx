@@ -23,7 +23,7 @@ const formatPercent = (value: number | null) => value === null ? "—"
   : new Intl.NumberFormat("en", {style: "percent", signDisplay: "exceptZero", minimumFractionDigits: 2,
     maximumFractionDigits: 2}).format(value / 100);
 
-function endpoint(market: BuyHistoryMarket, action: "read" | "import") {
+export function tradeHistoryEndpoint(market: BuyHistoryMarket, action: "read" | "import" | "executions") {
   const portfolio = market === "india" ? "india" : "indmoney_us";
   return `${URLs.runs.create()}/scorecards/${portfolio}/buy-history/${action}`;
 }
@@ -42,7 +42,7 @@ export function useBasketBuyHistory(open: boolean, market: BuyHistoryMarket, lis
     const {listings: requested} = JSON.parse(key) as {listings: BuyHistoryListing[]};
     if (!open || !requested.length) return;
     const controller = new AbortController();
-    apiService.post<BuyHistoryResponse>(endpoint(market, "read"), {listings: requested}, {
+    apiService.post<BuyHistoryResponse>(tradeHistoryEndpoint(market, "read"), {listings: requested}, {
       signal: controller.signal, timeoutMs: 60_000,
     }).then(rows => {
       if (!controller.signal.aborted) setRead({key, rows});
@@ -193,7 +193,7 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
       const payload = typeof input === "string" ? {csv: input}
         : input.name.toLowerCase().endsWith(".xlsx") ? {xlsx: await workbookBase64(input)} : {csv: await input.text()};
       const result = await apiService.post<{imported: number; duplicates: number; ignored: number}>(
-        endpoint(market, "import"), payload, {timeoutMs: 60_000},
+        tradeHistoryEndpoint(market, "import"), payload, {timeoutMs: 60_000},
       );
       setMessage({text: `${result.imported} imported, ${result.duplicates} already saved${result.ignored ? `, ${result.ignored} intraday rows skipped` : ""}.`, error: false});
       if (typeof input === "string") setPastedCsv("");

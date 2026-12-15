@@ -212,6 +212,53 @@ def is_weekend_snapshot_date(value: date) -> bool:
     return value.weekday() >= 5
 
 
+@celery.task(bind=True, max_retries=2, soft_time_limit=15, time_limit=25)
+def capture_kite_trade_history(self, user_id: int, trade_day: str):
+    # Kite serves the current tradebook only. A delayed task cannot backfill a prior session.
+    if trade_day != current_snapshot_date().isoformat():
+        return {"status": "skipped", "reason": "trade_day_changed"}
+    with SyncSessionLocal() as db:
+        credentials = SyncZerodhaCredentialRepository(db)
+        connection = credentials.get_by_user(user_id)
+        if not connection or connection.expires_at <= datetime.now(timezone.utc):
+            return {"status": "skipped", "reason": "session_unavailable"}
+        token = credentials.get_plaintext_token(user_id)
+        if not token:
+            return {"status": "skipped", "reason": "session_unavailable"}
+        db.commit()
+        try:
+            rows = service_for_user(user_id, _svc).get_trades_sync(token)
+            snapshot = SyncZerodhaPortfolioSnapshotRepository(db).get_by_user_and_date(user_id, date.fromisoformat(trade_day))
+            fills, invalid = parse_kite_fills(rows, snapshot.holdings if snapshot else ())
+            current_fills = [fill for fill in fills if fill.trade_date.isoformat() == trade_day]
+            if invalid:
+                logger.warning("Skipped %s incomplete Kite equity fills for user %s", invalid, user_id)
+            imported = save_fills(db, user_id, "india", current_fills)
+            db.commit()
+            return {"status": "completed", "imported": imported, "observed": len(current_fills), "invalid": invalid}
+        except KiteError as exc:
+            db.rollback()
+            if _is_terminal_kite_error(exc):
+                logger.warning("Kite trade capture needs a renewed session for user %s", user_id)
+                return {"status": "skipped", "reason": "session_unavailable"}
+            logger.warning("Kite trade capture failed for user %s", user_id, exc_info=True)
+            raise self.retry(exc=exc, countdown=_retry_countdown(self.request.retries))
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Kite trade capture failed for user %s", user_id)
+            raise self.retry(exc=exc, countdown=_retry_countdown(self.request.retries))
+
+
+@celery.task(soft_time_limit=30, time_limit=45)
+def enqueue_kite_trade_history():
+    trade_day = current_snapshot_date().isoformat()
+    with SyncSessionLocal() as db:
+        users = SyncZerodhaCredentialRepository(db).list_active_user_ids(datetime.now(timezone.utc))
+    for user_id in users:
+        capture_kite_trade_history.apply_async(args=(user_id, trade_day), expires=600)
+    return {"status": "queued", "users": len(users), "trade_day": trade_day}
+
+
 @celery.task(bind=True, max_retries=2, soft_time_limit=120, time_limit=180)
 def enqueue_daily_portfolio_sync(self):
     snapshot_date = current_snapshot_date()

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.auth.dependencies import get_current_user
@@ -8,10 +10,19 @@ from app.infrastructure.database.session import get_async_db
 from .imports import parse_tradebook
 from .indmoney_workbook import parse_indmoney_workbook
 from .repository import save_fills
-from .schemas import HistoryFill, HistoryQuery, ImportResult, Portfolio, TradeImport
-from .service import read_history
+from .schemas import ExecutionPage, HistoryFill, HistoryQuery, ImportResult, Portfolio, TradeImport
+from .service import read_executions, read_history
 
 router = APIRouter()
+
+
+@router.get("/{portfolio}/buy-history/executions", response_model=ExecutionPage)
+async def trade_executions(
+    portfolio: Portfolio, since: date | None = None, offset: int = Query(default=0, ge=0, le=20_000),
+    limit: int = Query(default=100, ge=1, le=200), db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(get_current_user),
+):
+    return await db.run_sync(read_executions, user.id, portfolio, offset, limit, since)
 
 
 @router.post("/{portfolio}/buy-history/read", response_model=dict[str, list[HistoryFill]])
