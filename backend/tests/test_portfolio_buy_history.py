@@ -87,6 +87,18 @@ def test_kite_and_tradebook_merge_once_and_purchase_scores_use_original_cutoff(h
     assert len(read_history(db, 2, "india", [holding])["NSE:EXAMPLE"]) == 1
 
 
+def test_kite_fill_with_verified_isin_matches_another_venue_in_the_basket(history_db):
+    fills, invalid = parse_kite_fills([
+        dict(trade_id="101", product="CNC", tradingsymbol="ALPHA", exchange="NSE", transaction_type="BUY",
+             quantity=4, average_price=250, fill_timestamp="2026-10-28 10:00:00"),
+    ], [dict(tradingsymbol="ALPHA", exchange="NSE", isin="INE001A01013")])
+    assert invalid == 0
+    assert save_fills(history_db, 1, "india", fills) == 1
+    alias = HoldingListing(symbol="ALPHAB", exchange="BSE", isin="INE001A01013")
+    fill, = read_history(history_db, 1, "india", [alias])["BSE:ALPHAB"]
+    assert (fill.trade_date.isoformat(), fill.quantity) == ("2026-10-28", 4)
+
+
 def test_indmoney_preserves_fractions_and_excludes_unverified_same_day_scores(history_db):
     db = history_db
     fills, _ = parse_tradebook(
@@ -220,3 +232,11 @@ def test_indmoney_excel_report_preserves_verified_fill_time_fraction_and_currenc
     assert (second.side, second.trade_date.isoformat(), second.executed_at) == ("SELL", "2026-10-29", None)
     assert save_fills(history_db, 1, "us", [first, second]) == 2
     assert save_fills(history_db, 1, "us", parse_indmoney_workbook(data)) == 0
+    pasted, _ = parse_tradebook(
+        "symbol,trade_date,side,quantity,price,executed_at\n"
+        "EXAMPLE,2026-10-28,BUY,0.126413,75.43,2026-10-28T22:10:31+05:30\n"
+        "EXAMPLE,2026-10-29,SELL,0.026413,80,\n",
+        "us",
+    )
+    assert [fill.trade_id for fill in pasted] == [first.trade_id, second.trade_id]
+    assert save_fills(history_db, 1, "us", pasted) == 0

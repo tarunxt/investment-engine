@@ -1,5 +1,8 @@
+from collections import Counter
+from collections.abc import Sequence
 from csv import Error, reader
 from datetime import date, datetime, time, timezone
+from hashlib import sha256
 from io import StringIO
 import re
 from zoneinfo import ZoneInfo
@@ -82,10 +85,11 @@ def _fill(market: Market, fields: dict[str, str]) -> Fill:
 
 def parse_tradebook(raw: str, market: Market) -> tuple[list[Fill], int]:
     records = reader(StringIO(raw.lstrip("\ufeff")), strict=True)
-    required = {"trade_id", "symbol", "trade_date", "side", "quantity", "price"}
+    required = {"symbol", "trade_date", "side", "quantity", "price"}
     if market == "india":
-        required.add("exchange")
+        required.update({"trade_id", "exchange"})
     fills, ignored = [], 0
+    repeats: Counter[str] = Counter()
     columns = None
     try:
         for row in records:
@@ -107,7 +111,7 @@ def parse_tradebook(raw: str, market: Market) -> tuple[list[Fill], int]:
             if not all(fields[key] for key in required):
                 raise ValueError(f"CSV row {records.line_num}: missing a required trade field")
             try:
-                fills.append(_fill(market, fields))
+                fills.append(_indmoney_fill(fields, repeats) if market == "us" else _fill(market, fields))
             except ValueError as exc:
                 raise ValueError(f"CSV row {records.line_num}: {exc}") from exc
             if len(fills) > 20_000:
@@ -121,7 +125,25 @@ def parse_tradebook(raw: str, market: Market) -> tuple[list[Fill], int]:
     return fills, ignored
 
 
-def parse_kite_fills(rows: list[dict]) -> tuple[list[Fill], int]:
+def _indmoney_fill(fields: dict[str, str], repeats: Counter[str]) -> Fill:
+    trade_id = fields.get("trade_id")
+    fill = _fill("us", {**fields, "trade_id": trade_id or "indmoney-report"})
+    if trade_id:
+        return fill
+    signature = "|".join((fill.symbol, fill.trade_date.isoformat(), fields.get("executed_at", ""), fill.side,
+                          str(fill.quantity.normalize()), str(fill.price.normalize()), fill.broker_order_id or ""))
+    key = sha256(signature.encode()).hexdigest()
+    repeats[key] += 1
+    return fill.model_copy(update={"trade_id": f"indmoney-report-{key}-{repeats[key]}"})
+
+
+def parse_kite_fills(rows: list[dict], holdings: Sequence[dict] = ()) -> tuple[list[Fill], int]:
+    isins = {}
+    for holding in holdings:
+        isin = str(holding.get("isin") or "").strip().upper()
+        if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+            listing = (holding.get("exchange"), holding.get("tradingsymbol"))
+            isins.setdefault(listing, set()).add(isin)
     fills, invalid = [], 0
     for row in rows:
         if not isinstance(row, dict) or row.get("product") != "CNC":
@@ -133,9 +155,11 @@ def parse_kite_fills(rows: list[dict]) -> tuple[list[Fill], int]:
         try:
             local = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
             day = local.astimezone(MARKET_TIME["india"]).date() if local.tzinfo else local.date()
+            listing_isins = isins.get((row.get("exchange"), row.get("tradingsymbol")), set())
             fills.append(_fill("india", {
                 "trade_id": str(row.get("trade_id") or ""), "symbol": str(row.get("tradingsymbol") or ""),
                 "exchange": str(row.get("exchange") or ""), "trade_date": day.isoformat(),
+                "isin": next(iter(listing_isins)) if len(listing_isins) == 1 else "",
                 "executed_at": stamp, "side": str(row.get("transaction_type") or ""),
                 "broker_order_id": str(row.get("order_id") or ""),
                 "quantity": str(row.get("quantity") or ""), "price": str(row.get("average_price") or ""),

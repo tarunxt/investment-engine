@@ -3330,7 +3330,8 @@ function ScopedZerodhaBasketPreviewDialog({
   const renderSavedScore = (row: FinalRow) => <SavedBasketScore row={row} onOpen={()=>setScoreListing(row.listing)}/>;
   const reviewRows = Array.from(scoreRevision?.finalRows?.values() ?? [])
     .filter(row => !editableListings.has(row.listing));
-  const buyHoldings = basketBuyHoldings(detailsData.buyHistorySnapshot ?? detailsData.portfolioSnapshot, tradingViewMarket, [
+  const buyHistorySnapshot = detailsData.buyHistorySnapshot ?? detailsData.portfolioSnapshot;
+  const buyHoldings = basketBuyHoldings(buyHistorySnapshot, tradingViewMarket, [
     ...basketRows.map(order => ({
       symbol: order.symbol, exchange: order.exchange,
       group: scoreRevision?.finalRows?.get(stockIdentity(order.symbol, order.exchange))?.verified_venues,
@@ -3339,7 +3340,7 @@ function ScopedZerodhaBasketPreviewDialog({
     ...reviewRows.map(row => ({symbol: row.symbol, exchange: row.exchange, group: row.verified_venues})),
   ]);
   const buyHistory = useBasketBuyHistory(open && !savedSwingRun && widthOwner != null, tradingViewMarket,
-    Array.from(buyHoldings.values(), holding => holding.listing));
+    Array.from(buyHoldings.values(), holding => holding.listing), buyHistorySnapshot?.captured_at);
   const stockHistory = (symbol: string, exchange: string) => {
     const key = stockIdentity(symbol, exchange);
     const holding = buyHoldings.get(key);

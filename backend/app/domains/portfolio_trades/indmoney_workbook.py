@@ -3,13 +3,12 @@ from base64 import b64decode
 from binascii import Error as Base64Error
 from collections import Counter
 from datetime import datetime, time, timedelta
-from hashlib import sha256
 from io import BytesIO
 import re
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
-from .imports import FIELDS, MARKET_TIME, _fill
+from .imports import FIELDS, MARKET_TIME, _indmoney_fill
 from .schemas import Fill
 
 XML = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -117,17 +116,9 @@ def _sheet_trades(rows, columns, epoch) -> list[Fill]:
                 ) else None
                 if exact and exact.tzinfo:
                     day, stamp = exact.astimezone(MARKET_TIME["us"]).date(), exact.isoformat()
-            trade_id = fields.get("trade_id")
             side = fields["side"].split(",", 1)[0].strip()
-            fill = _fill("us", {**fields, "trade_id": trade_id or "indmoney-report",
-                                "trade_date": day.isoformat(), "executed_at": stamp or "",
-                                "side": SIDE.get(side.lower(), side)})
-            if not trade_id:
-                signature = "|".join((fill.symbol, fill.trade_date.isoformat(), stamp or "", fill.side,
-                                      str(fill.quantity.normalize()), str(fill.price.normalize()), fill.broker_order_id or ""))
-                key = sha256(signature.encode()).hexdigest()
-                repeats[key] += 1
-                fill = fill.model_copy(update={"trade_id": f"indmoney-report-{key}-{repeats[key]}"})
+            fill = _indmoney_fill({**fields, "trade_date": day.isoformat(), "executed_at": stamp or "",
+                                   "side": SIDE.get(side.lower(), side)}, repeats)
         except ValueError as exc:
             raise ValueError(f"Excel row {number}: {exc}") from None
         trades.append(fill)

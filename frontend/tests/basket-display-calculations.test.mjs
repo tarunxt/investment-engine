@@ -1044,6 +1044,18 @@ test('buy history hides squared-off trades and pins the surviving purchase besid
  assert.equal(find(buy,node=>node.type==='input'), null);
 });
 
+test('US buy dates survive differences in fractional share rounding', () => {
+ const holding = { listing:{symbol:'ABC',exchange:'NASDAQ'}, quantity:1.126345681,
+   averagePrice:80, lastPrice:75, dayChange:0.4 };
+ const older = {id:'older',side:'BUY',quantity:0.6,price:80,trade_date:'2026-10-27',executed_at:null};
+ const recent = {id:'recent',side:'BUY',quantity:0.526345675,price:80,trade_date:'2026-12-10',executed_at:null};
+ const history = buyHistoryMath.basketBuyHistory(holding, 75, [older,recent]);
+ assert.equal(history.reconciled, true);
+ assert.deepEqual(history.transactions.map(({lots})=>lots[0].fill.trade_date), ['2026-12-10','2026-10-27']);
+ const missing = buyHistoryMath.basketBuyHistory(holding, 75, [older]);
+ assert.ok(missing.transactions.some(({lots,metrics})=>!lots.length && metrics.quantity > 0.5));
+});
+
 test('FIFO groups remaining units by date and shows two-decimal weighted prices', () => {
  const {basketBuyHistory} = buyHistoryMath;
  const account = {listing:{symbol:'ABC',exchange:'NSE'}, quantity:14, averagePrice:135, lastPrice:160, dayChange:1};

@@ -157,7 +157,7 @@ def test_kite_totals_revalue_legacy_captures_and_reconcile_broker_cost():
 @pytest.mark.parametrize(
     "superseded,redis_unavailable", [(False, False), (False, True), (True, False)],
 )
-def test_sync_notifies_dashboard_after_snapshot_commit(monkeypatch, superseded, redis_unavailable):
+def test_sync_notifies_dashboard_after_snapshot_and_trade_history_commit(monkeypatch, superseded, redis_unavailable):
     db = MagicMock()
     session = MagicMock()
     session.__enter__.return_value = db
@@ -169,7 +169,10 @@ def test_sync_notifies_dashboard_after_snapshot_commit(monkeypatch, superseded, 
     broker.get_holdings_sync.return_value = []
     broker.get_positions_sync.return_value = {}
     broker.get_margins_sync.return_value = {"equity": {"available": {"live_balance": 0}}}
-    broker.get_trades_sync.return_value = []
+    broker.get_trades_sync.return_value = [dict(
+        trade_id="trade1", tradingsymbol="ALPHA", product="CNC", exchange="NSE", transaction_type="BUY",
+        quantity=1, average_price=100, fill_timestamp="2026-10-28 10:00:00",
+    )]
     snapshots = Mock()
     def save_snapshot(_, data):
         captured_at = data["captured_at"] + timedelta(seconds=1 if superseded else 0)
@@ -181,12 +184,15 @@ def test_sync_notifies_dashboard_after_snapshot_commit(monkeypatch, superseded, 
     monkeypatch.setattr(tasks, "SyncZerodhaPortfolioSnapshotRepository", lambda _: snapshots)
     monkeypatch.setattr(tasks, "SyncZerodhaAuditRepository", lambda _: Mock())
     monkeypatch.setattr(tasks, "service_for_user", lambda *_: broker)
+    store_trades = Mock(side_effect=lambda *_: db.commit.assert_not_called())
+    monkeypatch.setattr(tasks, "save_fills", store_trades)
 
     redis_connection = MagicMock()
     publisher = redis_connection.__enter__.return_value
 
     def publish(channel, event):
         db.commit.assert_called_once()
+        store_trades.assert_called_once()
         snapshots.upsert_snapshot.assert_called_once()
         assert channel == "zerodha_portfolio_updates:7"
         assert json.loads(event) == {

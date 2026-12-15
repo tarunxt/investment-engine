@@ -138,8 +138,10 @@ export function basketBuyHistory(holding: Holding, ltp: number | null, fills: Bu
   const openLots = lots.slice(queueIndex);
   const openQuantity = openLots.reduce((sum, lot) => shareQuantity(sum + lot.remaining), 0);
   const openCost = openLots.reduce((sum, lot) => sum + lot.remaining * lot.fill.price, 0);
+  // INDmoney holdings and execution reports can round fractional shares differently.
+  const quantityTolerance = indiaVenue(holding.listing.exchange) ? 0 : 0.00000001;
   const reconciled = !unmatchedSale && !uncertainOrder && openQuantity > 0 &&
-    openQuantity === shareQuantity(holding.quantity) &&
+    Math.abs(shareQuantity(openQuantity - holding.quantity)) <= quantityTolerance &&
     holding.averagePrice !== null && Math.abs(openCost / openQuantity - holding.averagePrice) <= 0.02;
 
   // An excess in the imported history can only reduce the oldest open lots under FIFO.
@@ -158,7 +160,7 @@ export function basketBuyHistory(holding: Holding, ltp: number | null, fills: Bu
     const buyAmount = lots.reduce((sum, lot) => sum + lot.quantity * lot.fill.price, 0);
     return {lots, metrics: metrics(quantity, buyAmount / quantity, lastPrice, holding.dayChange)};
   });
-  if (fills !== undefined && unitsToDisplay > 0) {
+  if (fills !== undefined && unitsToDisplay > 0 && (!transactions.length || unitsToDisplay > quantityTolerance)) {
     transactions.push({lots: [], metrics: metrics(unitsToDisplay, null, lastPrice, holding.dayChange)});
   }
   const single = ordered.length === 1 && transactions.length === 1 && reconciled;

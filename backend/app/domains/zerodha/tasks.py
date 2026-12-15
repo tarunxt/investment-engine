@@ -99,6 +99,16 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                 source=source,
                 broker_funds_observed_at=datetime.now(tz=timezone.utc),
             )
+            fills = []
+            if source in {"login", "manual", "scheduled"}:
+                try:
+                    fills, invalid = parse_kite_fills(svc.get_trades_sync(token), holdings)
+                    if invalid:
+                        logger.warning("Skipped %s incomplete Kite equity fills for user %s", invalid, user_id)
+                except (KiteError, httpx.HTTPError):
+                    logger.warning("Kite equity fills unavailable for user %s", user_id, exc_info=True)
+                except Exception:
+                    logger.exception("Could not read Kite equity fills for user %s", user_id)
             snapshot = snapshot_repo.upsert_snapshot(user_id, snapshot_data)
             cash_receipt = snapshot_data.get("equity_delivery_cash")
             saved_at = snapshot.captured_at
@@ -130,23 +140,17 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                        if cash_receipt and not superseded else {}),
                 },
             )
+            if fills:
+                # Let the UI see the new holdings and fills together. Keep a
+                # fill storage failure isolated from the holdings snapshot.
+                try:
+                    with db.begin_nested():
+                        save_fills(db, user_id, "india", fills)
+                except Exception:
+                    logger.exception("Could not save Kite equity fills for user %s", user_id)
             db.commit()
             if not superseded:
                 publish_saved_snapshot(user_id, saved_at)
-            if source in {"login", "manual", "scheduled"}:
-                # An unavailable day tradebook must not invalidate a fresh holdings snapshot.
-                try:
-                    fills, invalid = parse_kite_fills(svc.get_trades_sync(token))
-                    if fills:
-                        save_fills(db, user_id, "india", fills)
-                        db.commit()
-                    if invalid:
-                        logger.warning("Skipped %s incomplete Kite equity fills for user %s", invalid, user_id)
-                except (KiteError, httpx.HTTPError):
-                    logger.warning("Kite equity fills unavailable for user %s", user_id, exc_info=True)
-                except Exception:
-                    db.rollback()
-                    logger.exception("Could not save Kite equity fills for user %s", user_id)
             logger.info(
                 "Zerodha portfolio snapshot synced for user %s on %s via %s",
                 user_id,
