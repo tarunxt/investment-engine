@@ -35,3 +35,41 @@ def test_actual_closing_value_without_daily_pnl_is_retained():
     assert points[0].pnl is None
     snapshot.captured_at = datetime(2026, 12, 11, 20, tzinfo=UTC)
     assert broker_market_values("us", [snapshot], {day: close}) == {}
+
+
+
+@pytest.mark.asyncio
+async def test_annual_price_replay_makes_bounded_progress_over_symbol_limit(monkeypatch):
+    from app.domains.dashboard import pnl_backfill_prices as prices
+    from app.domains.dashboard.pnl_replay import Equity
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+    async def saved(*args):
+        return {}
+
+    requested = []
+    day = date(2026, 5, 1)
+
+    async def chart(client, listing, now, completed_day, *, closing_history):
+        requested.append(listing)
+        closing_history.append(({day.isoformat(): 100.0}, None))
+
+    monkeypatch.setattr(prices, "AsyncSessionLocal", Session)
+    monkeypatch.setattr(prices.httpx, "AsyncClient", lambda **kwargs: Session())
+    monkeypatch.setattr(prices, "saved_closes", saved)
+    monkeypatch.setattr(prices, "public_chart", chart)
+    monkeypatch.setattr(prices, "MAX_LOOKUPS", 2)
+    equities = {str(i): Equity(str(i), "US", None) for i in range(3)}
+    required = {key: {day} for key in equities}
+    result = await prices.closing_histories("us", equities, required, datetime.now(UTC))
+    assert len(requested) == 2
+    assert len(result) == 2
+    remaining = {key: dates for key, dates in required.items() if key not in result}
+    second = await prices.closing_histories("us", equities, remaining, datetime.now(UTC))
+    assert set(result) | set(second) == set(equities)

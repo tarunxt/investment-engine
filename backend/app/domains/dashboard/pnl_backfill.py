@@ -19,7 +19,7 @@ from .pnl_backfill_prices import closing_histories, india_closing_pairs
 from .pnl_benchmarks import history_closes
 from .pnl_estimates import utc
 from .pnl_history import broker_days, broker_market_values
-from .pnl_replay import closing_pair, price_portfolio, replay_positions, snapshot_positions
+from .pnl_replay import VALUE_HISTORY_VERSION, closing_pair, price_portfolio, replay_positions, snapshot_positions
 
 log = logging.getLogger(__name__)
 ABANDONED_AFTER = timedelta(minutes=10)
@@ -32,7 +32,7 @@ async def request_backfill(db, owner, market, start, end, now, *, automatic=Fals
     model = DashboardPnlBackfill
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
     await db.execute(insert(model).values(
-        user_id=owner, market=market, start=start, end=end, requested_at=now, status="queued", marks={}, result={},
+        user_id=owner, market=market, start=start, end=end, requested_at=now, status="queued", marks={}, result={"value_history_version": VALUE_HISTORY_VERSION},
     ).on_conflict_do_nothing(index_elements=[model.user_id, model.market]))
     row = await db.scalar(select(model).where(model.user_id == owner, model.market == market).with_for_update())
     if utc(row.requested_at) == now:
@@ -40,13 +40,18 @@ async def request_backfill(db, owner, market, start, end, now, *, automatic=Fals
     if row.status in {"queued", "running"} and now - utc(row.requested_at) < ABANDONED_AFTER:
         return False, row.status
     covers = row.start <= start and row.end >= end
-    if covers and row.status == "complete" and (not automatic or row.result.get("value_history_version") == 1):
+    current = row.result.get("value_history_version") == VALUE_HISTORY_VERSION
+    if covers and current and row.status == "complete":
         return False, row.status
-    # An automatic revisit must not hammer data sources when evidence is unavailable.
-    if automatic and covers and row.result.get("value_history_version") == 1 and now - utc(row.requested_at) < timedelta(minutes=30):
+    # A partial pass that made progress may continue; no-progress attempts
+    # retain the existing cooldown to avoid hammering public price sources.
+    progressing = row.status == "partial" and row.result.get("reconstructed", 0) > 0
+    if automatic and covers and current and not progressing and now - utc(row.requested_at) < timedelta(minutes=30):
         return False, row.status
+    if not current:
+        row.marks = {}
     row.start, row.end, row.requested_at, row.status = start, end, now, "queued"
-    row.result = {}
+    row.result = {"value_history_version": VALUE_HISTORY_VERSION}
     return True, row.status
 
 
@@ -112,7 +117,7 @@ async def calculate_backfill(owner, market, start, end, now, saved):
             missing.update(equities[key].symbol for key in holdings
                            if key not in official and not closing_pair(key, prices, previous[day], day))
     unreconciled = [day for day in gaps if day not in portfolios]
-    stats = {"value_history_version": 1, "sessions": len(targets), "reconstructed": len(result), "covered": len(covered) + len(result),
+    stats = {"value_history_version": VALUE_HISTORY_VERSION, "sessions": len(targets), "reconstructed": len(result), "covered": len(covered) + len(result),
              "unreconciled": len(unreconciled), "unreconciled_dates": [str(day) for day in unreconciled]}
     notes = []
     if unreconciled:
@@ -144,10 +149,10 @@ async def run_backfill(owner, market, requested_at):
             log.info("Dashboard %s portfolio replay finished (%s)", market, stats)
         except ValueError as exc:
             log.info("Dashboard %s portfolio replay could not proceed: %s", market, exc)
-            values = {"status": "failed", "result": {"message": str(exc), "value_history_version": 1}}
+            values = {"status": "failed", "result": {"message": str(exc), "value_history_version": VALUE_HISTORY_VERSION}}
         except Exception:
             log.exception("Dashboard %s portfolio replay failed", market)
-            values = {"status": "failed", "result": {"message": "Historical data was temporarily unavailable.", "value_history_version": 1}}
+            values = {"status": "failed", "result": {"message": "Historical data was temporarily unavailable.", "value_history_version": VALUE_HISTORY_VERSION}}
         async with AsyncSessionLocal.begin() as db:
             await db.execute(update(model).where(*match).values(**values))
     finally:

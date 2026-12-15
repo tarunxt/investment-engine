@@ -1,10 +1,12 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.auth.dependencies import get_current_user
 from app.domains.auth.models import User
+from app.domains.dashboard.models import DashboardPnlBackfill
 from app.infrastructure.database.session import get_async_db
 
 from .imports import parse_tradebook
@@ -53,5 +55,15 @@ async def import_buy_history(
     except ValueError as exc:
         await db.rollback()
         raise HTTPException(422, str(exc)) from exc
+    if imported:
+        # Invalidate derived marks atomically with the newly verified fills.
+        # Changing requested_at also fences any already-running old replay.
+        await db.execute(update(DashboardPnlBackfill).where(
+            DashboardPnlBackfill.user_id == user.id,
+            DashboardPnlBackfill.market == market,
+        ).values(status="partial", requested_at=datetime.now(UTC), result={
+            "value_history_version": 0,
+            "message": "Broker trade history changed; historical marks need replay.",
+        }))
     await db.commit()
     return ImportResult(imported=imported, duplicates=len(fills) - imported, ignored=ignored)

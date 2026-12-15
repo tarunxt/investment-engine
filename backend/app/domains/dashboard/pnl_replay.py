@@ -7,6 +7,9 @@ from math import fsum, isfinite
 
 from app.domains.zerodha.portfolio import kite_holding_values
 
+# Version 2 invalidates price marks built before incremental replay support.
+VALUE_HISTORY_VERSION = 2
+
 
 @dataclass(frozen=True)
 class Equity:
