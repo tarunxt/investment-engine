@@ -10,7 +10,7 @@ from app.domains.dashboard.pnl_replay import price_portfolio
 def test_value_history_uses_held_quantity_and_provenance():
     prior, day = date(2026, 12, 10), date(2026, 12, 11)
     closes = {"NYSE:TEST": ({prior.isoformat(): 100, day.isoformat(): 110}, None)}
-    reconstructed = price_portfolio({"NYSE:TEST": 5}, closes, prior, day)
+    reconstructed = price_portfolio({"NYSE:TEST": 5}, closes, prior, day, include_value=True)
     assert reconstructed == {"pnl": 50.0, "return_pct": 10.0, "market_value": 550.0}
     days, total, percent, count = pnl_days(
         [prior, day], {}, {}, {day: (50, 10)}, {day: (550, "reconstructed")},

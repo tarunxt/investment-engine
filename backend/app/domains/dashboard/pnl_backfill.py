@@ -106,7 +106,7 @@ async def calculate_backfill(owner, market, start, end, now, saved):
     result, missing = {}, set()
     for day, holdings in portfolios.items():
         official = pairs.get(day, {})
-        if (mark := price_portfolio(holdings, prices, previous[day], day, official=official)) is not None:
+        if (mark := price_portfolio(holdings, prices, previous[day], day, official=official, include_value=True)) is not None:
             result[day.isoformat()] = mark
         else:
             missing.update(equities[key].symbol for key in holdings

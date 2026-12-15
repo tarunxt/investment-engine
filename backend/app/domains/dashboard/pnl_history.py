@@ -155,7 +155,7 @@ async def estimate_from_archive(db, market, missing, snapshots, prior, now):
         pairs = await exchange_pairs(db, missing_india_pairs(equities, portfolios, prior, prices), equities, now)
     marks = {}
     for day, positions in portfolios.items():
-        if (value := price_portfolio(positions, prices, prior[day], day, official=pairs.get(day))) is not None:
+        if (value := price_portfolio(positions, prices, prior[day], day, official=pairs.get(day), include_value=True)) is not None:
             marks[day] = value["pnl"], value["return_pct"], value["market_value"]
     return marks
 
