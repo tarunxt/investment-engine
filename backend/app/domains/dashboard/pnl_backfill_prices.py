@@ -82,8 +82,12 @@ async def closing_histories(market, equities, required, now):
                   if not all(day.isoformat() in archive.get(key, ({}, None))[0] for day in days)]
     if not incomplete:
         return archive
-    if len(incomplete) > MAX_LOOKUPS:
-        raise ValueError("The report needs more than 85 historical price histories. Choose a shorter window.")
+    # A large annual portfolio must make progress rather than fail as a unit.
+    # Prioritize the earliest missing session, then the most requested dates.
+    # Subsequent passes only request dates still lacking reconstructed marks.
+    incomplete.sort(key=lambda key: (min(days for days in required[key]
+        if days.isoformat() not in archive.get(key, ({}, None))[0]), -len(required[key]), str(key)))
+    incomplete = incomplete[:MAX_LOOKUPS]
     gate = asyncio.Semaphore(6)
     async with httpx.AsyncClient(timeout=7, headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio history (https://cred-x.in)"}) as client:
         async def read(key):
