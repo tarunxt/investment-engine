@@ -18,7 +18,7 @@ from .models import DashboardPnlBackfill, DashboardUsSessionEstimate
 from .pnl_benchmarks import CATALOG, DEFAULT_INDICES, current_holidays, history_closes, plot_benchmarks
 from .pnl_backfill_prices import exchange_pairs, missing_india_pairs, saved_closes
 from .pnl_estimates import utc
-from .pnl_replay import price_portfolio, snapshot_positions
+from .pnl_replay import VALUE_HISTORY_VERSION, price_portfolio, snapshot_positions
 from .pnl_schemas import IndexOption, PnlBenchmark, PnlDay, PnlHistory, Range
 from .portfolio_performance import number
 
@@ -189,7 +189,8 @@ async def load_history(db, owner, market, period, indices):
     backfill = await db.get(DashboardPnlBackfill, (owner, market))
     reconstructed = {}
     values = {day: (value, "broker") for day, value in broker_market_values(market, snapshots, closes).items()}
-    if backfill:
+    stale = backfill is not None and backfill.result.get("value_history_version") != VALUE_HISTORY_VERSION
+    if backfill and not stale:
         for day in closes.keys() - values.keys():
             mark = backfill.marks.get(day.isoformat())
             if mark and (value := number(mark.get("market_value"))) is not None and value >= 0:
@@ -214,8 +215,8 @@ async def load_history(db, owner, market, period, indices):
         estimated_sessions=len((estimated.keys() | reconstructed.keys()) - broker.keys()), benchmarks=comparisons,
         total_return_pct=percent, return_sessions=return_sessions, backfilled_sessions=len(reconstructed),
         value_sessions=len(values),
-        backfill_status=backfill.status if backfill else None,
-        backfill_message=backfill.result.get("message") if backfill else None,
+        backfill_status="partial" if stale else backfill.status if backfill else None,
+        backfill_message="Historical replay is being refreshed against the broker trade ledger." if stale else backfill.result.get("message") if backfill else None,
         backfill_start=backfill.start if backfill else None,
         backfill_end=backfill.end if backfill else None,
         options=[IndexOption(key=key, name=name, symbol=index.symbol.lstrip("^"))
