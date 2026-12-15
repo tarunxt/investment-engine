@@ -849,7 +849,7 @@ test("the dashboard reads both markets' exact saved Technical coverage independe
 test("each live US merge uses its Stage 1 snapshot and records the sync",async()=>{
   const h=harness({snapshot:holdingsSnapshot,selection:["sync","swing","rebalance","technical","actionables"]});
   await h.runWorkflow("indmoneyUs");
-  await h.runWorkflow("indmoneyUs", "pasted holdings");
+  await h.runWorkflow("indmoneyUs", { raw_text: "synthetic holdings" });
   assert.equal(h.publications.length,2);
   for (const publication of h.publications) {
     assert.equal(publication.workflow_screen_batch,true);
