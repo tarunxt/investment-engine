@@ -1,4 +1,5 @@
 from collections import defaultdict
+from datetime import date
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -6,7 +7,24 @@ from sqlalchemy.orm import Session
 from .imports import VENUES
 from .models import PortfolioTrade
 from .provenance import linked_buy_contexts, purchase_cutoff, purchase_fields, purchase_observations, utc
-from .schemas import HistoryFill, HoldingListing, Portfolio
+from .schemas import ExecutionFill, ExecutionPage, HistoryFill, HoldingListing, Portfolio
+
+
+def _execution_fields(fill: PortfolioTrade) -> dict:
+    return dict(id=fill.trade_key, symbol=fill.symbol, exchange=fill.exchange, trade_date=fill.trade_date,
+                executed_at=utc(fill.executed_at) if fill.executed_at else None, side=fill.side,
+                quantity=float(fill.quantity), price=float(fill.price))
+
+
+def read_executions(db: Session, user_id: int, portfolio: Portfolio, offset: int, limit: int,
+                    since: date | None = None) -> ExecutionPage:
+    market = "india" if portfolio == "india" else "us"
+    query = select(PortfolioTrade).where(PortfolioTrade.user_id == user_id, PortfolioTrade.market == market)
+    if since is not None:
+        query = query.where(PortfolioTrade.trade_date >= since)
+    rows = db.scalars(query.order_by(PortfolioTrade.trade_date.desc(), PortfolioTrade.executed_at.desc().nulls_last(),
+                                   PortfolioTrade.trade_key).offset(offset).limit(limit + 1)).all()
+    return ExecutionPage(rows=[ExecutionFill(**_execution_fields(fill)) for fill in rows[:limit]], has_more=len(rows) > limit)
 
 
 def _same_holding(trade: PortfolioTrade, holding: HoldingListing, market: str, unique_us_symbol: bool) -> bool:
@@ -78,9 +96,5 @@ def read_history(
             evidence = snapshots.get(fill.trade_key)
             if evidence is None and fill.side == "BUY":
                 evidence = purchase_fields(db, identities, scores[purchase_cutoff(fill)], linked.get(fill.trade_key), manifests)
-            result[listing].append(HistoryFill(
-                id=fill.trade_key, symbol=fill.symbol, exchange=fill.exchange, trade_date=fill.trade_date,
-                executed_at=utc(fill.executed_at) if fill.executed_at else None, side=fill.side, quantity=float(fill.quantity),
-                price=float(fill.price), **(evidence or {}),
-            ))
+            result[listing].append(HistoryFill(**_execution_fields(fill), **(evidence or {})))
     return result

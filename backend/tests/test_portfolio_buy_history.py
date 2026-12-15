@@ -14,7 +14,7 @@ from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.portfolio_trades.provenance import capture_order_buy_snapshots
 from app.domains.portfolio_trades.repository import save_fills
 from app.domains.portfolio_trades.schemas import HoldingListing
-from app.domains.portfolio_trades.service import read_history
+from app.domains.portfolio_trades.service import read_executions, read_history
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
 from app.domains.zerodha.audit import ZerodhaAuditLog
 from test_recommendation_audit_integration import db  # noqa: F401
@@ -120,6 +120,23 @@ def test_indmoney_preserves_fractions_and_excludes_unverified_same_day_scores(hi
     assert read_history(db, 1, "indmoney_us", [holding, HoldingListing(symbol="EXAMPLE", exchange="NYSE")]) == {
         "NASDAQ:EXAMPLE": [], "NYSE:EXAMPLE": [],
     }
+
+
+def test_executions_include_closed_positions_and_only_the_requested_account_and_market(history_db):
+    fills, _ = parse_tradebook(
+        "trade_id,symbol,trade_date,side,quantity,price\n"
+        "buy,EXAMPLE,2026-10-28,BUY,0.25,80\n"
+        "sell,EXAMPLE,2026-10-29,SELL,0.25,85\n", "us",
+    )
+    assert save_fills(history_db, 1, "us", fills) == 2
+    assert save_fills(history_db, 2, "us", fills[1:]) == 1
+    first = read_executions(history_db, 1, "indmoney_us", 0, 1)
+    second = read_executions(history_db, 1, "indmoney_us", 1, 1)
+    assert [(first.rows[0].side, first.has_more), (second.rows[0].side, second.has_more)] == [
+        ("SELL", True), ("BUY", False),
+    ]
+    assert not read_executions(history_db, 1, "india", 0, 5).rows
+    assert len(read_executions(history_db, 2, "indmoney_us", 0, 5).rows) == 1
 
 
 def test_linked_order_preserves_the_original_screener_for_each_partial_fill(history_db):

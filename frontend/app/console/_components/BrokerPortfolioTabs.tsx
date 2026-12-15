@@ -64,6 +64,7 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
   const tabs = [
     { label: 'Rebalance', href: workflowHash, current: showWorkflow },
     { label: `My ${broker} Portfolio`, href: '#broker-portfolio', current: !showWorkflow && !showOthers },
+    { label: 'Executed trades', href: market === 'zerodha' ? '/console/zerodha/trades' : '/console/indmoney-us/trades', current: false },
     { label: 'Others', href: othersHash, current: showOthers },
   ];
 

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -234,3 +234,30 @@ def test_kite_snapshot_updates_subscribe_only_to_the_authenticated_owner(monkeyp
         relay.assert_awaited_once()
         assert relay.await_args.args[1] == "zerodha_portfolio_updates:7"
         assert relay.await_args.kwargs["auth_identity"] == 7
+
+
+def test_trade_capture_uses_only_todays_confirmed_stock_fills(monkeypatch):
+    trade_day = date.fromisoformat("2026-10-28")
+    monkeypatch.setattr(tasks, "current_snapshot_date", lambda: trade_day)
+    assert tasks.capture_kite_trade_history.run(7, "2026-10-27")["reason"] == "trade_day_changed"
+    db = MagicMock()
+    db.__enter__.return_value = db
+    broker = Mock()
+    broker.get_trades_sync.return_value = [dict(
+        trade_id=ref, tradingsymbol="ALPHA", exchange="NSE", transaction_type=side,
+        product=product, quantity=1, average_price=100, fill_timestamp=f"{day} 10:00:00",
+    ) for ref, side, product, day in [
+        ("one", "BUY", "CNC", "2026-10-28"), ("two", "SELL", "CNC", "2026-10-28"),
+        ("three", "BUY", "MIS", "2026-10-28"), ("four", "SELL", "CNC", "2026-10-27"),
+    ]]
+    creds = SimpleNamespace(get_by_user=lambda _: SimpleNamespace(expires_at=datetime.now(timezone.utc) + timedelta(days=1)),
+                            get_plaintext_token=lambda _: "fixture")
+    store = Mock(return_value=2)
+    monkeypatch.setattr(tasks, "SyncSessionLocal", lambda: db)
+    monkeypatch.setattr(tasks, "SyncZerodhaCredentialRepository", lambda _: creds)
+    monkeypatch.setattr(tasks, "SyncZerodhaPortfolioSnapshotRepository", lambda _: Mock(get_by_user_and_date=lambda *_: None))
+    monkeypatch.setattr(tasks, "service_for_user", lambda *_: broker)
+    monkeypatch.setattr(tasks, "save_fills", store)
+    assert tasks.capture_kite_trade_history.run(7, trade_day.isoformat())["imported"] == 2
+    assert [(row.trade_id, row.side) for row in store.call_args.args[3]] == [("one", "BUY"), ("two", "SELL")]
+    assert [call[0] for call in broker.method_calls] == ["get_trades_sync"]

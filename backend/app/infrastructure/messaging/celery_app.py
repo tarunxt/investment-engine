@@ -153,6 +153,12 @@ celery.conf.beat_schedule = {
         "task": "app.domains.zerodha.tasks.enqueue_daily_portfolio_sync",
         "schedule": crontab(minute=40, hour=10),
     },
+    # 09:30–18:15 IST. The read-only tradebook is separate from the holdings sync.
+    "zerodha-executed-trades": {
+        "task": "app.domains.zerodha.tasks.enqueue_kite_trade_history",
+        "schedule": crontab(minute="*/15", hour="4-12"),
+        "options": {"expires": 600},
+    },
     "polymarket-auto-live-due-run-scan": {
         "task": "app.domains.polymarket_auto_live.tasks.enqueue_due_polymarket_auto_live_runs",
         # Auto-Live users can choose an exact start minute from the UI.  A
