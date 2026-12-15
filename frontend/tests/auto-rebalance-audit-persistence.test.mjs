@@ -447,7 +447,10 @@ test("workflow card retains pending status and omits the failed-history banner",
       hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(), activeExecution: value => ["queued", "running", "processing"].includes(value),
       technicalRecoveryActive: false, pairRecoveryActive: false, pairRecovery: undefined,
       pairPlanningBudget: {}, runSpendLimit: {}, RunSpendLimitNotice: () => null, scoreSupportedFactors: true,
-      analysisOnlyRuns: { zerodha: false }, AnalysisOnlyRunControl: () => createElement("input", { "aria-label": "Analysis only", type: "checkbox" }),
+      analysisOnlyRuns: { zerodha: false, indmoneyUs: true },
+      AnalysisOnlyRunControl: ({ checked, disabled }) => createElement("input", {
+        "aria-label": "Analysis only", type: "checkbox", checked, disabled, readOnly: true,
+      }),
       specificMode: { zerodha: false }, selectedStages: { zerodha: new Set() },
       shouldShowQuotaLlmSwitchWarning: () => false, Link: "a", History: "span", Loader2: "span", Play: "span", Button: "button",
       URLs: { routes: { console: { autoRebalanceRuns: () => "/console/auto-rebalance-runs?portfolio=zerodha" } } },
@@ -468,13 +471,28 @@ test("workflow card retains pending status and omits the failed-history banner",
     const brokerBindings = { ...bindings, surface: { market: "india" } };
     const brokerCard = new Function(...Object.keys(brokerBindings), source)(...Object.values(brokerBindings));
     const brokerHtml = renderToStaticMarkup(brokerCard({ portfolio: "zerodha", title: "Run Zerodha Auto-Rebalance", buttonLabel: "Run" }));
-    assert.doesNotMatch(brokerHtml, /aria-label="Analysis only"/);
+    assert.match(brokerHtml, /<input[^>]*aria-label="Analysis only"/);
+    assert.doesNotMatch(brokerHtml, /aria-label="Analysis only"[^>]*checked=""/);
+    const usBindings = {
+      ...brokerBindings, surface: { market: "indmoneyUs" },
+      states: { ...bindings.states, indmoneyUs: workflowStates },
+      workflowExecution: { current: { zerodha: {}, indmoneyUs: {} } },
+      latestUsWorkflow: null, usHistoryReady: true, usBoard: null,
+      usScorecardRemoval: bindings.indiaScorecardRemoval, usScreeners: bindings.indiaScreeners,
+      usRevision: null, indmoneyAllocationUniverse: [],
+      excludedExtras: { ...bindings.excludedExtras, indmoneyUs: [] },
+      selectedStages: { ...bindings.selectedStages, indmoneyUs: new Set() },
+    };
+    const usCard = new Function(...Object.keys(usBindings), source)(...Object.values(usBindings));
+    const usHtml = renderToStaticMarkup(usCard({ portfolio: "indmoneyUs", title: "OG Strategy", buttonLabel: "Run" }));
+    assert.match(usHtml, /aria-label="Analysis only"[^>]*checked=""/);
     const restored = { ...brokerBindings, latestIndiaWorkflow:{sequence:42,status:"processing",stages:[]},
       activeExecution:value=>value==="processing", runtimeOwner:{id:7}, loadLatestIdleStageInfo:async()=>{},
       SavedWorkflowControls:({workflow})=>createElement("button",null,"Pause and Kill "+workflow.sequence) };
     const restoredCard = new Function(...Object.keys(restored), source)(...Object.values(restored));
     const restoredHtml = renderToStaticMarkup(restoredCard({ portfolio:"zerodha",title:"OG Strategy",buttonLabel:"Run" }));
     assert.match(restoredHtml,/Pause and Kill 42/);
+    assert.match(restoredHtml, /aria-label="Analysis only"[^>]*disabled=""/);
     assert.doesNotMatch(restoredHtml,/>RUN</);
     const backoffStates = {
       ...workflowStates,
@@ -861,15 +879,29 @@ test("explicitly reviewed INDmoney holdings remain the source for that merge",as
   assert.equal(h.publications[0].snapshot_id,holdingsSnapshot.id);
   assert.equal(h.publications[0].captured_at,holdingsSnapshot.captured_at);
 });
-for (const analysisOnly of [false, true]) {
-  test(`actual workflow freezes analysis-only selection=${analysisOnly} in reservation`, async () => {
-    const reservations = [];
-    const h = harness({ analysisOnly, reserve: async (portfolio, flag) => { reservations.push({ portfolio, flag }); return metadata(); } });
-    await h.runWorkflow("zerodha");
-    assert.deepEqual(reservations, [{ portfolio: "zerodha", flag: analysisOnly }]);
-    assert.equal(h.emails.length, analysisOnly ? 0 : 1);
-  });
+for (const [portfolio, market] of [["zerodha", "india"], ["indmoneyUs", "indmoney_us"]]) {
+  for (const analysisOnly of [false, true]) {
+    test(`${market} workflow freezes analysis-only selection=${analysisOnly} in reservation`, async () => {
+      const reservations = [];
+      const h = harness({ analysisOnly, reserve: async (broker, flag) => {
+        reservations.push({ broker, flag });
+        return metadata(market);
+      } });
+      await h.runWorkflow(portfolio);
+      assert.deepEqual(reservations, [{ broker: portfolio, flag: analysisOnly }]);
+      assert.equal(h.emails.length, analysisOnly ? 0 : 1);
+    });
+  }
 }
+test("India recovery keeps the original side-effect policy when the new-run checkbox differs", async () => {
+  const reservations = [];
+  const h = harness({ analysisOnly: true, reserve: async (broker, flag) => {
+    reservations.push({ broker, flag });
+    return metadata();
+  } });
+  await h.runWorkflow("zerodha", undefined, undefined, { sequence: 42, revision: 33, analysisOnly: false });
+  assert.deepEqual(reservations, [{ broker: "zerodha", flag: false }]);
+});
 test("a final audit references the exact server calculation and sequence",async()=>{
   const h=harness();
   await h.runWorkflow("zerodha");

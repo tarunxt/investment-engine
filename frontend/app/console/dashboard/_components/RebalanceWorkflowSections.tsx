@@ -8185,7 +8185,7 @@ ${zerodhaExecutionMode === "direct_market"
         error: null,
       });
 
-      const suppressRunOutputs = resume?.analysisOnly ?? Boolean(recovery?.analysisOnly || analysisOnlyRuns[portfolio]);
+      const suppressRunOutputs = resume?.analysisOnly ?? recovery?.analysisOnly ?? analysisOnlyRuns[portfolio];
       let runMetadata: AutoRebalanceRunMetadata;
       let confirmedBudget: WorkflowSpendLimit | undefined = resume?.budget;
       let checkpoint = resume;
@@ -9556,8 +9556,11 @@ ${zerodhaExecutionMode === "direct_market"
                   </label>}
               </div>
             </details>}
-            {section.portfolio !== "zerodha" && !surface && <AnalysisOnlyRunControl checked={analysisOnlyRuns[section.portfolio]} disabled={isBusy}
-              onChange={checked => setAnalysisOnlyRuns(current => ({ ...current, [section.portfolio]: checked }))} />}
+            <AnalysisOnlyRunControl
+              checked={analysisOnlyRuns[portfolio]}
+              disabled={isBusy || Boolean(savedActive)}
+              onChange={checked => setAnalysisOnlyRuns(current => ({ ...current, [portfolio]: checked }))}
+            />
 
           </div>
         </div>
