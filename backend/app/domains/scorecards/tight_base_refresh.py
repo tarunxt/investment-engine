@@ -14,7 +14,8 @@ from app.domains.bottom_fishing import store
 from app.domains.zerodha.upstox_quote_guard import redis_client
 from .csv_imports import add, kind, records
 from .og_advice_sources import india_tight_base_error
-from .og_chart_advice import TIGHT_BASE_CHANNEL_POLICY
+from .og_chart_advice import TIGHT_BASE_CHANNEL_POLICY, TIGHT_BASE
+from .og_setup_gate import POLICY as SETUP_POLICY
 
 log = logging.getLogger(__name__)
 SCOPE = "gpt-output-2-tight-base"
@@ -53,6 +54,7 @@ async def selected_revision(db, owner, upload_id, revision_id):
 async def with_latest_evidence(db, owner, upload):
     if repairable(upload) and (saved := await revision(db, owner, upload["id"])):
         return {**upload, "tight_base_coverage": saved["coverage"], "valid": saved["coverage"]["qualified"],
+                **({"setup_coverage": saved["coverage"], "selection": saved["coverage"].get("selection")} if upload.get("setup_policy") else {}),
                 "chart_checked_at": saved["checked_at"], "tight_base_evidence_id": saved["id"]}
     return upload
 
@@ -72,9 +74,17 @@ async def recheck(db, owner, upload, source):
         return result(source["tight_base_charts"], upload["tight_base_coverage"],
                       upload.get("chart_checked_at", upload["uploaded_at"]))
     cutoff = datetime.fromisoformat(upload["data_as_of"])
+    setup = upload.get("setup_policy") == SETUP_POLICY
     charts, coverage = await india_tight_base_assessment(db, source["resolutions"], cutoff, recover=True,
                                                          directory_unavailable=bool(source.get("directory_warnings")),
-                                                         owner=owner)
+                                                         owner=owner, **({"setup": TIGHT_BASE} if setup else {}))
+    if setup:
+        import base64
+        from .csv_import_format import read_csv
+        from .india_setup_selection import select as select_setup
+        headers, rows, _ = await asyncio.to_thread(read_csv, base64.b64decode(source["content"]),
+                                                    allow_empty=source.get("verified_empty", False))
+        charts, coverage = select_setup(TIGHT_BASE, charts, coverage, headers, rows, source["resolutions"], upload)
     checked_at = datetime.now(timezone.utc).isoformat()
     await db.commit()
     if india_tight_base_error(coverage):

@@ -90,7 +90,7 @@ async def resolve(db, user, workflow_id, chosen):
         for scan, config in configurations.items():
             key = str(workflow_id) if scan == CSV_SCREENER else f"{workflow_id}:{scan}"
             requests[scan] = await storage.append(db, workflow_id, KIND, key, {
-                "scan": scan, "query": config["query"], "query_version": config["version"],
+                "scan": scan, **screener_queries.india_run_query(scan, config["query"]), "query_version": config["version"],
                 "requested_at": requested_at, "selected": chosen,
             })
         if inbox and relay_enabled:
@@ -123,7 +123,7 @@ def workflow_progress(captures):
         }
         if upload:
             progress[scan].update(capture_received_at=upload["uploaded_at"],
-                                  count=(upload["valid"] if upload.get("tight_base_policy") else upload.get("records")),
+                                  count=(upload["valid"] if upload.get("tight_base_policy") or upload.get("setup_policy") else upload.get("records")),
                                   parameters=upload["parameters"])
             if scan == TIGHT_BASE and wait_for_charts(upload, now):
                 progress[scan]["checking_tight_base_charts"] = True
@@ -156,7 +156,7 @@ async def pending(db, owner):
     return result
 
 
-async def validate_publication(db, owner, scan, request_id, as_of):
+async def validate_publication(db, owner, scan, request_id, as_of, *, details=False):
     request = await storage.lookup(db, owner, "india", KIND, request_id)
     if not request or request.data.get("scan", CSV_SCREENER) != scan:
         raise HTTPException(404, "This Screener.in request is unavailable for the selected scan.")
@@ -165,7 +165,7 @@ async def validate_publication(db, owner, scan, request_id, as_of):
         raise HTTPException(409, "This run is no longer waiting for the selected capture.")
     if as_of <= datetime.fromisoformat(request.data["requested_at"]):
         raise HTTPException(422, "Capture the results after this run requested the scan.")
-    return request.data.get("query", screener_queries.DEFAULTS[scan])
+    return request.data if details else request.data.get("query", screener_queries.DEFAULTS[scan])
 
 
 def still_waiting(session, owner, workflow_id, request_id):

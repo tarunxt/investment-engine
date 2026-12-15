@@ -52,7 +52,7 @@ async def publish_with_screeners(db, owner, workflow, body):
         for run_id, output in runs.items():
             key = f"{screener}:{run_id}"
             refs[key] = {name: value for name, value in output.items() if name not in {"rows", "unmatched"}}
-            if coverage := output.get("csv", {}).get("tight_base_coverage"):
+            if coverage := output.get("csv", {}).get("tight_base_coverage") or output.get("csv", {}).get("setup_coverage"):
                 refs[key]["verified_empty"] = not output["rows"] and coverage["qualified"] == 0 and not india_tight_base_error(coverage)
             if screener in CSV_SCAN_NAMES:
                 manifest["unresolved"].extend(csv_evidence.unresolved(key, output))
@@ -139,6 +139,9 @@ async def publish_us_with_screeners(db, owner, workflow, body):
             if policy := captured.get("tight_base_policy"):
                 refs[ref]["tight_base_policy"] = policy
                 refs[ref]["verified_empty"] = captured["status"] == "completed" and captured["total"] == 0
+            if captured.get("setup_policy"):
+                refs[ref].update(setup_policy=captured["setup_policy"], setup_coverage=captured.get("setup_coverage"),
+                                 verified_empty=captured["status"] == "completed" and captured["total"] == 0)
             states[source] = {"id": record_id, "status": captured["status"], "error": captured["error"]}
     for source in ("bottom", BULK_SCREENER):
         if source not in batch:

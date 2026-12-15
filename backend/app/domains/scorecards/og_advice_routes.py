@@ -1,5 +1,6 @@
 """Owner-scoped access to OG basket and screener advisories."""
 
+import asyncio
 import json
 from typing import Annotated, Literal
 
@@ -18,7 +19,7 @@ from .universe import utc
 
 router = APIRouter(tags=["og-chart-advice"])
 Listing = Annotated[str, Query(min_length=3, max_length=80, pattern=r"^[A-Z]+:[A-Z0-9&_.-]+$")]
-Setup = Literal["tight-base", "base-reclaim"]
+Setup = Literal["trend-pullback", "tight-base", "base-reclaim"]
 Portfolio = Literal["india", "indmoney_us"]
 
 
@@ -67,9 +68,11 @@ async def us_setup_fit(
                       if (row.get("identity") or {}).get("instrument") == listing), None)
     if candidate is None:
         raise HTTPException(404, "This listing was not found in the saved scan.")
-    if chart := candidate.get("tight_base_chart"):
+    if chart := candidate.get("setup_chart") or candidate.get("tight_base_chart"):
         return {**chart, "listing": listing, "capture": record, "match_tier": candidate.get("match_tier"),
                 "known_at": data.get("finished_at")}
+    if scan == "trend-pullback":
+        return {"capture": record, "status": "Unverified", "reasons": ["This capture predates the verified trend-pullback gate."], "metrics": {}}
     identity = resolve_listing(tuple(listing.split(":", 1)), [candidate["identity"]])[1]
     return await captured_setup_fit(db, "us", scan, listing, identity, captured.get("market_as_of"),
                                    data.get("finished_at"), capture=record, tier=candidate.get("match_tier"))
@@ -96,7 +99,16 @@ async def india_setup_fit(
         chart = charts.get(listing)
         if not chart:
             raise HTTPException(404, "This listing did not qualify for the saved chart filter.")
-        return {**chart, "capture": record}
+        return {**chart, **chart.get("setup_chart", {}), "capture": record}
+    if "setup_charts" in contents:
+        chart = contents["setup_charts"].get(listing)
+        if not chart:
+            raise HTTPException(404, "This listing did not qualify for the saved chart filter.")
+        return {**chart, **chart.get("setup_chart", {}), "capture": record}
+    if scan == "trend-pullback":
+        if listing not in contents.get("charts", ()):
+            raise HTTPException(404, "This listing was not found in the saved scan.")
+        return {"capture": record, "status": "Unverified", "reasons": ["This capture predates the verified trend-pullback gate."], "metrics": {}}
     identity = None
     for chart, (verified, reported, _) in zip(contents.get("charts", ()), contents.get("resolutions", ())):
         if chart == listing and verified:
@@ -108,3 +120,73 @@ async def india_setup_fit(
         raise HTTPException(404, "This listing was not found in the saved scan.")
     return await captured_setup_fit(db, "india", scan, listing, identity, metadata.get("data_as_of"),
                                    metadata.get("uploaded_at"), capture=record)
+
+
+async def saved_chart_replay(db, market, scan, identities, cutoff, known_at):
+    """Only the existing archive; no provider requests, broker actions or model jobs."""
+    from .og_advice_sources import archived_windows
+    from .og_setup_replay import replay
+
+    cutoff, known_at = timestamp(cutoff), timestamp(known_at)
+    if not cutoff or not known_at:
+        raise HTTPException(409, "The capture does not contain verified decision timestamps.")
+    total = len(identities)
+    # Bound the query and response even for an unusually large custom scan.
+    identities = {key: identities[key] for key in sorted(identities)[:100]}
+    if market == "india":
+        from app.domains.bottom_fishing.archive_readiness import archive_scope
+        from .research import INDIA
+
+        schedules, _, _, _ = await archive_scope(db, cutoff.astimezone(INDIA).date(), cutoff, None, None, 252)
+        windows = await archived_windows(db, market, identities, cutoff, known_at, schedules=schedules, gaps={})
+    else:
+        from .us_market import sessions
+
+        windows = await archived_windows(db, market, identities, cutoff, known_at,
+                                         schedules={"us": sessions(cutoff, 252)},
+                                         allowed_feeds={"yahoo-venue-chart", "nasdaq-history", "alpaca-sip"})
+    result = await asyncio.to_thread(replay, {key: item["bars"] for key, item in windows.items()}, (scan,))
+    return {**result, "source_listings": total, "sampled_listings": len(identities),
+            "archive_listings": len(windows), "capture_as_of": cutoff.isoformat()}
+
+
+@router.get("/indmoney_us/screeners/capture/{scan}/chart-replay")
+async def us_chart_replay(scan: Setup, record: Annotated[int, Query(gt=0)], response: Response,
+                          db=Depends(get_async_db), user=Depends(get_current_user)):
+    from .screener_runs import FINISHED
+    from .us_rule_screeners import RESOURCE
+
+    response.headers["Cache-Control"] = "private, no-store"
+    saved = await db.scalar(select(ActivityLog).where(ActivityLog.id == record,
+        ActivityLog.user_id == user.id, ActivityLog.resource_type == RESOURCE, ActivityLog.action == FINISHED))
+    data = json.loads(saved.details) if saved else {}
+    captured = (data.get("report") or {}).get("scans", {}).get(scan)
+    if captured is None:
+        raise HTTPException(404, "The saved scan is unavailable.")
+    identities = {}
+    for row in captured["rows"]:
+        identity = row.get("identity") or {}
+        if listing := identity.get("instrument"):
+            resolved = resolve_listing(tuple(listing.split(":", 1)), [identity])[1]
+            if resolved:
+                identities[listing] = resolved
+    return await saved_chart_replay(db, "us", scan, identities, captured.get("market_as_of"), data.get("finished_at"))
+
+
+@router.get("/india/gpt-output-2/{record}/chart-replay")
+async def india_chart_replay(scan: Setup, record: int, response: Response,
+                             db=Depends(get_async_db), user=Depends(get_current_user)):
+    from .gpt_csv_output import archived_file, scan_scope
+    from .og_advice_sources import india_listing
+
+    response.headers["Cache-Control"] = "private, no-store"
+    scope = scan_scope(scan)
+    saved = await db.scalar(records(user.id, "india", scope, "upload").where(ActivityLog.id == record))
+    if saved is None:
+        raise HTTPException(404, "The saved scan is unavailable.")
+    metadata = json.loads(saved.details)
+    contents = await archived_file(db, user.id, "india", record, scope=scope)
+    identities = {india_listing(security): security["isin"] for security, _, _ in contents.get("resolutions", ())
+                  if security and security.get("isin")}
+    return await saved_chart_replay(db, "india", scan, identities, metadata.get("data_as_of"),
+                                    metadata.get("chart_checked_at") or metadata.get("uploaded_at"))

@@ -1043,6 +1043,8 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
     chart = {"listing": "NSE:RELIANCE", "policy": TIGHT_BASE_CHANNEL_POLICY, "status": "Fits", "reasons": [],
              "metrics": {"channel_position_pct": 12.5, "channel_low": 100, "channel_high": 108,
                          "width_pct": 3.0, "range_ratio": .7, "true_range_ratio": .7, "volume_ratio": .8}}
+    # Exercise captures from an already-frozen pre-v2 request as a compatibility contract.
+    monkeypatch.setattr(workflow_screeners.screener_queries, "india_run_query", lambda scan, query: {"query": query})
     india_assessment = AsyncMock(return_value=(
         {"NSE:RELIANCE": chart}, {"candidates": 3, "qualified": 1, "unverified": 1, "excluded": 1},
     ))
@@ -1191,3 +1193,27 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             assert (await workflow_screeners.read_runs(42, db, OWNER))["tight-base"] == outputs["tight-base"]
         app.dependency_overrides[get_current_user] = lambda: OTHER
         assert (await client.post(recheck_path)).status_code == 404
+
+
+def test_india_v2_selection_respects_chart_pass_and_frozen_query():
+    from app.domains.scorecards import screener_queries
+    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, INPUTS
+    from app.domains.scorecards.india_setup_selection import select
+    from app.domains.scorecards.og_setup_gate import POLICY
+
+    scan = "trend-pullback"
+    request = screener_queries.india_run_query(scan, screener_queries.DEFAULTS[scan])
+    assert request["setup_policy"] == POLICY
+    fields = {"current price": 100, "market capitalization": 500, "dma 50": 100, "dma 200": 90,
+              "volume 1month average": 100000, "return over 1month": 2, "return over 1week": 1,
+              "macd": 1, "macd previous day": 0, "rsi": 55}
+    def row(code, rsi):
+        return [code, code, "", "2026-12-15T22:00:00+05:30",
+                *(str(rsi if field == "rsi" else fields.get(field, "")) for field, _, _ in INPUTS)]
+    rows = [(2, row("PASS", 55)), (3, row("RELAX", 44)), (4, row("REJECT", 55))]
+    resolutions = [({"exchange": "NSE", "symbol": code}, None, None) for code in ("PASS", "RELAX", "REJECT")]
+    charts = {f"NSE:{code}": {"setup_chart": {"policy": POLICY, "status": "Fits"}} for code in ("PASS", "RELAX")}
+    qualified, coverage = select(scan, charts, {"candidates": 3, "qualified": 2, "unverified": 0},
+                                 CSV_HEADERS, rows, resolutions, request)
+    assert {key: chart["match_tier"] for key, chart in qualified.items()} == {"NSE:PASS": "strict", "NSE:RELAX": "relaxed"}
+    assert coverage["selection"]["shortfall"] == 23
