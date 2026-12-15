@@ -43,7 +43,11 @@ INDICES = {
         Index("nifty", "^NSEI", "NSI", "INR", INDIA),
         Index("sensex", "^BSESN", "BSE", "INR", INDIA),
     ),
-    "us": (Index("nasdaq", "^IXIC", "NIM", "USD", NEW_YORK),),
+    "us": (
+        Index("nasdaq", "^IXIC", "NIM", "USD", NEW_YORK),
+        Index("sp500", "^GSPC", "SNP", "USD", NEW_YORK),
+        Index("dow", "^DJI", "DJI", "USD", NEW_YORK),
+    ),
 }
 
 

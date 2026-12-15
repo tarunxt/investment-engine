@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import { TradingViewSymbolLink } from "@/components/shared/TradingViewSymbolLink";
 import { URLs } from "@/lib/urls";
@@ -30,7 +31,7 @@ const directions = {
 
 const BENCHMARK_REFRESH_MS = 120_000;
 
-function Movers({ market, state, visible }: { market: Market; state?: MarketState; visible: boolean }) {
+function Movers({ market, state, visible, live }: { market: Market; state?: MarketState; visible: boolean; live?: import("./model").LivePerformance }) {
   const id = `portfolio-movers-${market}`;
   const config = markets[market];
   const movers = state?.data?.movers;
@@ -39,6 +40,7 @@ function Movers({ market, state, visible }: { market: Market; state?: MarketStat
       <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <h3 className="text-sm font-semibold" id={id}>{config.name} · {config.broker}</h3>
         {movers && <time className="text-xs text-slate-600" dateTime={movers.captured_at}>{formatCapture(movers.captured_at)}</time>}
+        {movers && live?.market_open && Date.parse(live.checked_at) - Date.parse(movers.captured_at) > 120_000 && <span className="text-xs text-amber-700">Delayed</span>}
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {(["gainers", "losers"] as const).map(direction => {
@@ -48,9 +50,13 @@ function Movers({ market, state, visible }: { market: Market; state?: MarketStat
           const heading = id + "-" + direction;
           return (
             <div key={direction} className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white">
-              <h4 className={`flex items-center gap-2 px-3 py-2 text-sm font-semibold ${configDirection.accent}`} id={heading}>
-                <configDirection.icon aria-hidden="true" className="size-4 shrink-0" />{title}
-              </h4>
+              <div className={`flex items-center gap-2 px-3 py-2 text-sm font-semibold ${configDirection.accent}`}>
+                <h4 className="flex min-w-0 items-center gap-2" id={heading}>
+                  <configDirection.icon aria-hidden="true" className="size-4 shrink-0" />{title}
+                </h4>
+                <Link href={market === "india" ? "/console/zerodha#portfolio-holdings" : "/console/indmoney-us#portfolio-holdings"}
+                  className="ml-auto shrink-0 text-xs font-medium underline underline-offset-2" aria-label={`See all ${title}`}>See All</Link>
+              </div>
               <table aria-labelledby={heading} className="w-full text-sm">
                 <thead className="bg-slate-50 text-xs text-slate-600">
                   <tr>
@@ -153,23 +159,31 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
 }) {
   const [savedUsPrices, setSavedUsPrices] = useState(0);
   const [selection, setSelection] = useState({ india: "", us: "" });
+  const [chartSelection, setChartSelection] = useState({ india: "3mo", us: "3mo" });
   const [indices, setIndices] = useState<Partial<Record<Market, string[]>>>({});
-  const [backfillRefresh, setBackfillRefresh] = useState({ india: 0, us: 0 });
   const periods = {
+    india: isPnlPeriod(chartSelection.india) ? chartSelection.india : "3mo" as const,
+    us: isPnlPeriod(chartSelection.us) ? chartSelection.us : "3mo" as const,
+  };
+  const history = {
+    india: usePnlHistory("india", india, periods.india, indices.india, kiteSnapshotAt, refresh),
+    us: usePnlHistory("us", us, periods.us, indices.us, indmoneyRevision, refresh),
+  };
+  const comparisonPeriods = {
     india: isPnlPeriod(selection.india) ? selection.india : "3mo" as const,
     us: isPnlPeriod(selection.us) ? selection.us : "3mo" as const,
   };
-  const history = {
-    india: usePnlHistory("india", india, periods.india, indices.india, kiteSnapshotAt, refresh, backfillRefresh.india),
-    us: usePnlHistory("us", us, periods.us, indices.us, indmoneyRevision, refresh, backfillRefresh.us),
+  const performanceHistory = {
+    india: usePnlHistory("india", india && comparisonPeriods.india !== periods.india, comparisonPeriods.india, indices.india, kiteSnapshotAt, refresh, isPnlPeriod(selection.india)),
+    us: usePnlHistory("us", us && comparisonPeriods.us !== periods.us, comparisonPeriods.us, indices.us, indmoneyRevision, refresh, isPnlPeriod(selection.us)),
   };
   const saved = {
     india: useMarketPerformance("india", india, refresh, kiteSnapshotAt),
     us: useMarketPerformance("us", us, refresh, indmoneyRevision, savedUsPrices),
   };
   const live = {
-    india: useLivePerformance("india", india, refresh),
-    us: useLivePerformance("us", us, refresh),
+    india: useLivePerformance("india", india, refresh, indices.india),
+    us: useLivePerformance("us", us, refresh, indices.us),
   };
   const state = {
     india: mergeLivePerformance("india", saved.india, live.india),
@@ -185,31 +199,33 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
         <h2 className="text-lg font-semibold tracking-tight">Portfolio movers</h2>
         <p className="mb-3 text-sm text-slate-600">Largest daily price moves in your holdings, up to five per table.</p>
         <div className={`grid gap-4 ${enabled.length === 2 ? "lg:grid-cols-2" : ""}`}>
-          {enabled.map(market => <Movers key={market} market={market} state={state[market]} visible={visible} />)}
+          {enabled.map(market => <Movers key={market} market={market} state={state[market]} visible={visible} live={live[market]} />)}
         </div>
       </div>
       <div>
         <h2 className="text-lg font-semibold tracking-tight">Portfolio vs benchmarks</h2>
-        <p className="mb-3 text-sm text-slate-600">Choose a trading day or a period in either dropdown.</p>
+        <p className="mb-3 text-sm text-slate-600">Choose independent ranges; index selections apply to both charts for each market.</p>
         <div className={`grid gap-3 ${enabled.length === 2 ? "md:grid-cols-2" : ""}`}>
           {enabled.map(market => (
+            <div key={market} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
             <BenchmarkComparison key={market} market={market} state={state[market]} visible={visible}
               selected={selection[market]} onSelect={value => setSelection(previous => ({ ...previous, [market]: value }))}
-              history={history[market]} live={live[market]}
+              history={comparisonPeriods[market] !== periods[market] ? performanceHistory[market] : history[market]} live={live[market]}
+              indices={indices[market]}
               onPricesSaved={market === "us" ? () => setSavedUsPrices(revision => revision + 1) : undefined} />
+            <div className="mt-4 border-t border-slate-200 pt-4">
+              <CumulativePnl market={market} state={history[market]} period={periods[market]}
+                sessions={state[market].data?.sessions ?? []} selectedRange={chartSelection[market]}
+                onSelectRange={value => setChartSelection(previous => ({ ...previous, [market]: value }))}
+                indices={indices[market]} onIndices={value => setIndices(previous => ({ ...previous, [market]: value }))} visible={visible} />
+            </div>
+            </div>
           ))}
         </div>
         <p className="mt-2 text-xs text-slate-600">
           {us && "US estimates use your latest saved INDmoney quantities. "}
           The dashboard refreshes during regular trading hours. Quote sources and times appear with the values.
         </p>
-      </div>
-      <div className={`grid gap-3 ${enabled.length === 2 ? "xl:grid-cols-2" : ""}`}>
-        {enabled.map(market => <CumulativePnl key={market} market={market} state={history[market]} period={periods[market]}
-          sessions={state[market].data?.sessions ?? []} selectedRange={selection[market]}
-          onSelectRange={value => setSelection(previous => ({ ...previous, [market]: value }))}
-          onBackfillQueued={() => setBackfillRefresh(previous => ({ ...previous, [market]: previous[market] + 1 }))}
-          indices={indices[market]} onIndices={value => setIndices(previous => ({ ...previous, [market]: value }))} visible={visible} />)}
       </div>
     </section>
   );

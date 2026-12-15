@@ -175,9 +175,9 @@ def closing_pair(key, closes, prior, day):
     return None
 
 
-def price_portfolio(positions, closes, prior, day, *, official=None):
+def price_portfolio(positions, closes, prior, day, *, official=None, include_value=False):
     """Use identical quantities on both sides of the close-to-close comparison."""
-    baseline, moves = [], []
+    baseline, moves, current = [], [], []
     for key, qty in positions.items():
         pair = (official or {}).get(key) or closing_pair(key, closes, prior, day)
         if pair is None:
@@ -185,6 +185,10 @@ def price_portfolio(positions, closes, prior, day, *, official=None):
         before, after = pair
         baseline.append(float(qty) * before)
         moves.append(float(qty) * (after - before))
+        current.append(float(qty) * after)
     pnl = fsum(moves)
     previous_value = fsum(baseline)
-    return {"pnl": round(pnl, 2), "return_pct": 100 * pnl / previous_value if previous_value > 0 else None}
+    result = {"pnl": round(pnl, 2), "return_pct": 100 * pnl / previous_value if previous_value > 0 else None}
+    if include_value:
+        result["market_value"] = round(fsum(current), 2)
+    return result

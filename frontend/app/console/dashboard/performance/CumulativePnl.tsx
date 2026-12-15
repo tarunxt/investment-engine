@@ -1,8 +1,6 @@
 import { useState, type PointerEvent } from "react";
 import { X } from "lucide-react";
-import { URLs } from "@/lib/urls";
-import { apiService } from "@/services/api";
-import { formatSession, markets, percentChange, pnlForTradingDay, type Market, type PnlPeriod, type PnlState, type Session } from "./model";
+import { benchmarks, formatDayPnl, formatSession, markets, percentChange, pnlForTradingDay, rebasedIndexValue, type Market, type PnlPeriod, type PnlState, type Session } from "./model";
 import { PerformanceRangeOptions } from "./PerformanceRangeOptions";
 
 const WIDTH = 600;
@@ -26,7 +24,7 @@ function trace(values: (number | null | undefined)[], x: (index: number) => numb
   ).join(" ");
 }
 
-export function CumulativePnl({ market, state, period, sessions, selectedRange, onSelectRange, indices, onIndices, visible, onBackfillQueued }: {
+export function CumulativePnl({ market, state, period, sessions, selectedRange, onSelectRange, indices, onIndices, visible }: {
   market: Market;
   state: PnlState;
   period: PnlPeriod;
@@ -36,11 +34,10 @@ export function CumulativePnl({ market, state, period, sessions, selectedRange, 
   indices?: string[];
   onIndices: (indices: string[]) => void;
   visible: boolean;
-  onBackfillQueued: () => void;
 }) {
+  const [mode, setMode] = useState<"returns" | "value">("returns");
+  const valueMode = mode === "value";
   const [focusedDay, setFocusedDay] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [backfillError, setBackfillError] = useState("");
   const config = markets[market];
   const session = sessions.find(row => row.day === selectedRange);
   const data = state.data && session ? pnlForTradingDay(state.data, session) : state.data;
@@ -52,49 +49,51 @@ export function CumulativePnl({ market, state, period, sessions, selectedRange, 
     const option = options.find(row => row.key === key);
     if (!option) return [];
     const benchmark = data?.benchmarks.find(row => row.key === key);
-    return [{ ...option, color: COLORS[options.indexOf(option) % COLORS.length], benchmark }];
+    return [{ ...option, color: benchmarks[key]?.color ?? COLORS[options.indexOf(option) % COLORS.length], benchmark }];
   });
+  const baseValue = visible ? days[0]?.market_value : null;
   const chartIndices = series.map(index => ({
-    ...index, values: days.map(day => index.benchmark?.points[day.day]),
+    ...index, values: days.map(day => valueMode
+      ? rebasedIndexValue(baseValue, index.benchmark?.points[days[0]?.day], index.benchmark?.points[day.day])
+      : index.benchmark?.points[day.day]),
   }));
-  const chartPortfolio = visible && days.some(day => day.cumulative_pct != null);
+  const portfolioValues = days.map(point => visible ? valueMode ? point.market_value : point.cumulative_pct : null);
+  const chartPortfolio = portfolioValues.some(value => value != null);
   const chartBenchmarks = chartIndices.some(index => index.values.some(value => value != null));
   const selectedDay = days.findIndex(day => day.day === focusedDay);
   const active = selectedDay >= 0 ? selectedDay : days.length - 1;
   const day = days[active];
-  const portfolioValues = days.map(point => visible ? point.cumulative_pct : null);
-  const limit = extent([...portfolioValues, ...chartIndices.flatMap(index => index.values)], 0.5);
-  const x = (index: number) => days.length === 1 ? (LEFT + RIGHT) / 2 : LEFT + index / (days.length - 1) * (RIGHT - LEFT);
-  const y = (value: number) => TOP + (1 - value / limit) * (BOTTOM - TOP) / 2;
+  const allValues = [...portfolioValues, ...chartIndices.flatMap(index => index.values)].filter((value): value is number => value != null);
+  const limit = extent(allValues, 0.5);
+  const low = allValues.length ? Math.min(...allValues) : 0;
+  const high = allValues.length ? Math.max(...allValues) : 0;
+  const padding = Math.max((high - low) * .08, Math.abs(high) * .005, 1);
+  const minimum = valueMode ? Math.max(0, low - padding) : -limit;
+  const maximum = valueMode ? high + padding : limit;
+  const plotLeft = valueMode ? LEFT + 20 : LEFT;
+  const tickFormat = (v: number) => valueMode
+    ? new Intl.NumberFormat(market === "india" ? "en-IN" : "en-US", { style: "currency", currency: config.currency, notation: "compact", maximumFractionDigits: 2 }).format(v)
+    : percentChange(v);
+  const valueFormat = (v: number) => valueMode ? formatDayPnl(market, v) : percentChange(v);
+  const x = (index: number) => days.length === 1 ? (plotLeft + RIGHT) / 2 : plotLeft + index / (days.length - 1) * (RIGHT - plotLeft);
+  const y = (value: number) => TOP + (maximum - value) / (maximum - minimum || 1) * (BOTTOM - TOP);
   const heading = `${market}-cumulative-pnl`;
   const labelDays = [...new Set([0, Math.floor((days.length - 1) / 2), days.length - 1])];
   const covered = data?.return_sessions ?? 0;
+  const reconstructedCount = valueMode ? days.filter(day => day.value_source === "reconstructed").length : data?.backfilled_sessions ?? 0;
+  const estimatedCount = valueMode ? days.filter(day => day.value_source === "estimate").length : Math.max(0, (data?.estimated_sessions ?? 0) - reconstructedCount);
   const working = data?.backfill_status === "queued" || data?.backfill_status === "running";
-
-  async function backfill() {
-    if (!data || working || submitting) return;
-    setSubmitting(true);
-    setBackfillError("");
-    try {
-      await apiService.post(URLs.dashboard.pnlBackfill(market), { start: data.start, end: data.end });
-      onBackfillQueued();
-    } catch (error) {
-      setBackfillError(error instanceof Error ? error.message : "Could not start the historical calculation.");
-    } finally {
-      setSubmitting(false);
-    }
-  }
 
   function hover(event: PointerEvent<SVGSVGElement>) {
     if (!days.length) return;
     const bounds = event.currentTarget.getBoundingClientRect();
-    const position = ((event.clientX - bounds.left) * WIDTH / bounds.width - LEFT) / (RIGHT - LEFT);
+    const position = ((event.clientX - bounds.left) * WIDTH / bounds.width - plotLeft) / (RIGHT - plotLeft);
     const index = Math.min(days.length - 1, Math.max(0, Math.round(position * (days.length - 1))));
     setFocusedDay(days[index].day);
   }
 
   return (
-    <section aria-labelledby={heading} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+    <section aria-labelledby={heading} className="min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 id={heading} className="text-base font-semibold">{config.name} cumulative P&amp;L</h3>
@@ -126,16 +125,23 @@ export function CumulativePnl({ market, state, period, sessions, selectedRange, 
           )}
         </div>
       </div>
+      <fieldset className="mt-3 flex flex-wrap gap-2 text-xs" aria-label={`${config.name} chart measure`}>
+        {([["returns", "Cumulative returns (%)"], ["value", "Portfolio Value"]] as const).map(([key, label]) => (
+          <label key={key} className={`cursor-pointer rounded-lg border px-2.5 py-1.5 ${mode === key ? "border-blue-500 bg-blue-50 font-semibold" : "border-slate-200"}`}>
+            <input className="mr-1.5" type="radio" name={`chart-measure-${market}`} checked={mode === key} onChange={() => setMode(key)} />{label}
+          </label>
+        ))}
+      </fieldset>
       {data ? (
         <>
           {visible && <p className="mt-3 flex flex-wrap items-baseline gap-x-2 text-xs text-slate-600">
-            <strong className="text-lg text-slate-900 tabular-nums">{data.total_return_pct == null ? "—" : percentChange(data.total_return_pct)}</strong>
-            {!session && <span>{covered} of {days.length} sessions
-              {!!data.backfilled_sessions && ` · ${data.backfilled_sessions} reconstructed`}
-              {data.estimated_sessions > (data.backfilled_sessions ?? 0) && ` · ${data.estimated_sessions - (data.backfilled_sessions ?? 0)} estimated`}</span>}
+            <strong className="text-lg text-slate-900 tabular-nums">{valueMode ? days.at(-1)?.market_value == null ? "—" : formatDayPnl(market, days.at(-1)!.market_value!) : data.total_return_pct == null ? "—" : percentChange(data.total_return_pct)}</strong>
+            {!session && <span>{valueMode ? days.filter(day => day.market_value != null).length : covered} of {days.length} sessions
+              {!!reconstructedCount && ` · ${reconstructedCount} reconstructed`}
+              {!!estimatedCount && ` · ${estimatedCount} estimated`}</span>}
           </p>}
           <ul className="mt-3 flex flex-wrap items-center gap-1.5" aria-label={`${config.name} chart series`}>
-            {chartPortfolio && <li className="flex items-center gap-1.5 px-1 text-xs font-medium"><span aria-hidden="true" className="size-2.5 rounded-full" style={{ backgroundColor: config.color }} />Portfolio P&amp;L</li>}
+            {chartPortfolio && <li className="flex items-center gap-1.5 px-1 text-xs font-medium"><span aria-hidden="true" className="size-2.5 rounded-full" style={{ backgroundColor: config.color }} />{valueMode ? "Portfolio Value" : "Portfolio P&L"}</li>}
             {chartIndices.map(({ key, name, color, benchmark }) => (
               <li key={key}>
                 <button type="button" className="flex items-center gap-1.5 rounded-full border border-slate-200 px-2 py-1 text-xs hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600"
@@ -149,13 +155,14 @@ export function CumulativePnl({ market, state, period, sessions, selectedRange, 
           </ul>
           {chartPortfolio || chartBenchmarks ? (
             <>
-              <p className="mt-3 px-1 text-xs font-medium text-slate-600">{session ? "Daily return (%)" : "Cumulative return (%)"}</p>
-              <svg role="img" aria-label={`${config.name} cumulative P&L and index return by trading day`} viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="block w-full" onPointerMove={hover}>
-                {[1, 0.5, 0, -0.5, -1].map(tick => {
-                  const position = y(tick * limit);
+              <p className="mt-3 px-1 text-xs font-medium text-slate-600">{valueMode ? `Portfolio value (${config.currency})` : session ? "Daily return (%)" : "Cumulative return (%)"}</p>
+              <svg role="img" aria-label={`${config.name} ${valueMode ? "portfolio and rebased index value" : "cumulative P&L and index return"} by trading day`} viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="block w-full" onPointerMove={hover}>
+                {[1, 0.75, 0.5, 0.25, 0].map(tick => {
+                  const tickValue = minimum + tick * (maximum - minimum);
+                  const position = y(tickValue);
                   return <g key={tick} className="fill-slate-600 text-[14px] tabular-nums">
-                    <path d={`M${LEFT},${position}H${RIGHT}`} stroke={tick === 0 ? "#94a3b8" : "#e2e8f0"} />
-                    <text x={LEFT - 7} y={position + 4} textAnchor="end">{percentChange(tick * limit)}</text>
+                    <path d={`M${plotLeft},${position}H${RIGHT}`} stroke={!valueMode && tick === .5 ? "#94a3b8" : "#e2e8f0"} />
+                    <text x={plotLeft - 7} y={position + 4} textAnchor="end">{tickFormat(tickValue)}</text>
                   </g>;
                 })}
                 {labelDays.map(index => <text key={index} x={x(index)} y={HEIGHT - 3} textAnchor="middle" className="fill-slate-600 text-[14px]">
@@ -178,21 +185,21 @@ export function CumulativePnl({ market, state, period, sessions, selectedRange, 
                 </label>}
                 <ul className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
                   <li><time dateTime={day.day} className="font-semibold">{formatSession(day.day)}</time></li>
-                  {visible && <li>{day.cumulative_pct == null ? "Portfolio return missing" : `Portfolio ${percentChange(day.cumulative_pct)}${day.source === "reconstructed" ? " · reconstructed" : day.source === "estimate" ? " · estimated" : ""}`}</li>}
-                  {chartIndices.map(({ key, values, name }) => values[active] == null ? null : <li key={key}>{name} {percentChange(values[active]!)}</li>)}
+                  {visible && <li>{portfolioValues[active] == null ? valueMode ? "Portfolio value missing" : "Portfolio return missing" : `Portfolio ${valueFormat(portfolioValues[active]!)}${(valueMode ? day.value_source : day.source) === "reconstructed" ? " · reconstructed" : (valueMode ? day.value_source : day.source) === "estimate" ? " · estimated" : ""}`}</li>}
+                  {chartIndices.map(({ key, values, name }) => values[active] == null ? null : <li key={key}>{name} {valueFormat(values[active]!)}</li>)}
                 </ul>
               </div>}
             </>
           ) : <p className="mt-3 text-sm text-slate-600">{visible ? session ? "Session data is unavailable." : "Awaiting saved closing data." : "Portfolio P&L hidden."}</p>}
-          {visible && !session && covered < days.length && (
+          {valueMode && visible && <p className="mt-2 text-xs text-slate-600">
+            {baseValue == null ? "Starting-session portfolio value unavailable; index rebasing awaits a verified valuation." :
+              `Indexes rebased to ${formatDayPnl(market, baseValue)} on ${formatSession(days[0].day)}${days[0].value_source === "reconstructed" ? " (reconstructed)" : days[0].value_source === "estimate" ? " (estimated)" : ""}. Portfolio values exclude cash.`}
+          </p>}
+          {visible && !session && (covered < days.length || (valueMode && days.some(day => day.market_value == null))) && (
             <div className="mt-2 space-y-2 text-xs text-slate-600">
-              <p>Daily portfolio returns compound across the available sessions. Gaps mark missing data.</p>
-              <button type="button" disabled={submitting || working} onClick={() => void backfill()}
-                title="Reconstruct holdings using the complete broker trade report already imported for this period"
-                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-800 disabled:opacity-60">
-                {submitting || working ? "Reconstructing history…" : "Backfill from saved trades"}
-              </button>
-              {(backfillError || data.backfill_message) && <p role="status">{backfillError || data.backfill_message}</p>}
+              <p>{valueMode ? "Gaps mark missing historical holdings values." : "Daily portfolio returns compound across the available sessions. Gaps mark missing data."}</p>
+              {working && <p role="status">Reconstructing history automatically…</p>}
+              {data.backfill_message && <p role="status">{data.backfill_message}</p>}
             </div>
           )}
           {state.failed && <p className="mt-2 text-xs text-slate-600">Showing the last loaded history.</p>}

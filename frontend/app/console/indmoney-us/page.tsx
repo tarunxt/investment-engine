@@ -90,6 +90,24 @@ function UsPortfolioPage() {
     };
   }, [applyOverview]);
 
+  useEffect(() => {
+    const baseline = overview?.latest;
+    if (!baseline || baseline.id !== selectedSnapshotId || saving || selecting) return;
+    let active = true, busy = false;
+    const tick = async () => {
+      if (busy || document.hidden || window.location.hash !== "#portfolio-holdings") return;
+      busy = true;
+      try {
+        const next = await apiService.indmoneyUsPortfolioOverview();
+        if (active && next.latest && selectedRef.current === baseline.id &&
+          (next.latest.id !== baseline.id || next.latest.captured_at !== baseline.captured_at)) applyOverview(next, next.latest);
+      } catch { /* Keep the last verified quantities visible. */ }
+      finally { busy = false; }
+    };
+    const timer = setInterval(() => void tick(), 60_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [overview, selectedSnapshotId, applyOverview, saving, selecting]);
+
   const handleSelectSnapshot = useCallback(
     async (snapshotId: number) => {
       if (snapshotId === selectedSnapshotId && selectedSnapshot) {

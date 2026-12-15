@@ -3,9 +3,10 @@ import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
 import type { LivePerformance, Market } from "./model";
 
-export function useLivePerformance(market: Market, enabled: boolean, refresh: number) {
+export function useLivePerformance(market: Market, enabled: boolean, refresh: number | string, indices?: string[]) {
   const [data, setData] = useState<LivePerformance>();
 
+  const url = URLs.dashboard.livePerformance(market, indices);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -18,7 +19,7 @@ export function useLivePerformance(market: Market, enabled: boolean, refresh: nu
       loading = true;
       let delay = 15_000;
       try {
-        const next = await apiService.get<LivePerformance>(URLs.dashboard.livePerformance(market), {
+        const next = await apiService.get<LivePerformance>(url, {
           cache: "no-store", signal: controller.signal,
         });
         if (!controller.signal.aborted) setData(next);
@@ -42,7 +43,7 @@ export function useLivePerformance(market: Market, enabled: boolean, refresh: nu
       window.removeEventListener("focus", read);
       window.removeEventListener("online", read);
     };
-  }, [market, enabled, refresh]);
+  }, [market, enabled, refresh, url]);
 
   return enabled ? data : undefined;
 }

@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat
 
 Market = Literal["india", "us"]
-Benchmark = Literal["nifty", "sensex", "nasdaq"]
+Benchmark = Literal["nifty", "sensex", "nasdaq", "sp500", "dow", "nifty500", "bank", "fmcg", "it", "auto", "pharma", "metal", "energy", "infra", "psubank", "realty", "media", "nasdaq100", "russell2000", "nyse", "sp500it", "sp500finance", "sp500energy", "sp500health"]
 
 
 class DashboardSectionMeta(BaseModel):
@@ -194,6 +194,22 @@ class DashboardLiveIndex(BaseModel):
     source: DashboardLiveSource
 
 
+class DashboardLiveHolding(BaseModel):
+    symbol: str
+    exchange: str = ""
+    quantity: FiniteFloat | None = None
+    pending_quantity: FiniteFloat | None = None
+    average: FiniteFloat | None = None
+    price: FiniteFloat | None = None
+    cost: FiniteFloat | None = None
+    value: FiniteFloat | None = None
+    pnl: FiniteFloat | None = None
+    day_pnl: FiniteFloat | None = None
+    day_pct: FiniteFloat | None = None
+    as_of: AwareDatetime | None = None
+    source: DashboardLiveSource | None = None
+
+
 class DashboardLivePortfolio(BaseModel):
     as_of: AwareDatetime
     sources: list[DashboardLiveSource]
@@ -203,6 +219,7 @@ class DashboardLivePortfolio(BaseModel):
     total_pct: FiniteFloat | None = None
     holdings_as_of: AwareDatetime | None = None
     movers: DashboardMovers | None = None
+    holdings: list[DashboardLiveHolding] | None = None
 
 
 class DashboardLiveData(BaseModel):

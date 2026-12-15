@@ -18,14 +18,14 @@ from .models import DashboardPnlBackfill
 from .pnl_backfill_prices import closing_histories, india_closing_pairs
 from .pnl_benchmarks import history_closes
 from .pnl_estimates import utc
-from .pnl_history import broker_days
+from .pnl_history import broker_days, broker_market_values
 from .pnl_replay import closing_pair, price_portfolio, replay_positions, snapshot_positions
 
 log = logging.getLogger(__name__)
 ABANDONED_AFTER = timedelta(minutes=10)
 
 
-async def request_backfill(db, owner, market, start, end, now):
+async def request_backfill(db, owner, market, start, end, now, *, automatic=False):
     closes = history_closes(market, now)
     if not closes or not min(closes) < start <= end <= max(closes) or (end - start).days > 366:
         raise ValueError("Choose a window of completed sessions in the last year")
@@ -39,7 +39,11 @@ async def request_backfill(db, owner, market, start, end, now):
         return True, row.status
     if row.status in {"queued", "running"} and now - utc(row.requested_at) < ABANDONED_AFTER:
         return False, row.status
-    if row.start == start and row.end == end and row.status == "complete":
+    covers = row.start <= start and row.end >= end
+    if covers and row.status == "complete" and (not automatic or row.result.get("value_history_version") == 1):
+        return False, row.status
+    # An automatic revisit must not hammer data sources when evidence is unavailable.
+    if automatic and covers and row.result.get("value_history_version") == 1 and now - utc(row.requested_at) < timedelta(minutes=30):
         return False, row.status
     row.start, row.end, row.requested_at, row.status = start, end, now, "queued"
     row.result = {}
@@ -82,13 +86,15 @@ async def load_inputs(db, owner, market, start, end, now):
         raise ValueError("Import the complete broker trade report for the selected dates")
     positions, equities = replay_positions(market, days, anchors, trades, unsettled=unsettled)
     previous = dict(zip(sorted(closes)[1:], sorted(closes)))
-    return targets, positions, equities, previous, broker_days(market, snapshots, closes)
+    return targets, positions, equities, previous, broker_days(market, snapshots, closes), broker_market_values(market, snapshots, closes)
 
 
 async def calculate_backfill(owner, market, start, end, now, saved):
     async with AsyncSessionLocal() as db:
-        targets, positions, equities, previous, broker = await load_inputs(db, owner, market, start, end, now)
-    covered = {day for day in targets if day in broker or day.isoformat() in saved}
+        targets, positions, equities, previous, broker, broker_values = await load_inputs(db, owner, market, start, end, now)
+    covered = {day for day in targets
+               if (day in broker and day in broker_values)
+               or (day.isoformat() in saved and saved[day.isoformat()].get("market_value") is not None)}
     gaps = [day for day in targets if day not in covered]
     portfolios = {day: positions[day] for day in gaps if day in positions and day in previous}
     required = defaultdict(set)
@@ -100,13 +106,13 @@ async def calculate_backfill(owner, market, start, end, now, saved):
     result, missing = {}, set()
     for day, holdings in portfolios.items():
         official = pairs.get(day, {})
-        if (mark := price_portfolio(holdings, prices, previous[day], day, official=official)) is not None:
+        if (mark := price_portfolio(holdings, prices, previous[day], day, official=official, include_value=True)) is not None:
             result[day.isoformat()] = mark
         else:
             missing.update(equities[key].symbol for key in holdings
                            if key not in official and not closing_pair(key, prices, previous[day], day))
     unreconciled = [day for day in gaps if day not in portfolios]
-    stats = {"sessions": len(targets), "reconstructed": len(result), "covered": len(covered) + len(result),
+    stats = {"value_history_version": 1, "sessions": len(targets), "reconstructed": len(result), "covered": len(covered) + len(result),
              "unreconciled": len(unreconciled), "unreconciled_dates": [str(day) for day in unreconciled]}
     notes = []
     if unreconciled:
@@ -138,10 +144,10 @@ async def run_backfill(owner, market, requested_at):
             log.info("Dashboard %s portfolio replay finished (%s)", market, stats)
         except ValueError as exc:
             log.info("Dashboard %s portfolio replay could not proceed: %s", market, exc)
-            values = {"status": "failed", "result": {"message": str(exc)}}
+            values = {"status": "failed", "result": {"message": str(exc), "value_history_version": 1}}
         except Exception:
             log.exception("Dashboard %s portfolio replay failed", market)
-            values = {"status": "failed", "result": {"message": "Historical data was temporarily unavailable."}}
+            values = {"status": "failed", "result": {"message": "Historical data was temporarily unavailable.", "value_history_version": 1}}
         async with AsyncSessionLocal.begin() as db:
             await db.execute(update(model).where(*match).values(**values))
     finally:

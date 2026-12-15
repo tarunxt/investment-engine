@@ -10,7 +10,7 @@ from app.core.recovery import recovery_http_allowed
 from app.domains.dashboard import live_performance, tasks
 from app.domains.dashboard.benchmarks import INDICES
 from app.domains.dashboard.live_performance import india_portfolio, keep_newest, latest_window, live_key, us_portfolio
-from app.domains.dashboard.live_quotes import broker_indices, source_mark, upstox_indices, yahoo_mark
+from app.domains.dashboard.live_quotes import broker_indices, source_mark, upstox_indices, yahoo_mark, yahoo_listing_symbol
 from app.domains.dashboard.pnl_benchmarks import PRICE_MAP, index_key
 from app.domains.dashboard.schemas import DashboardLiveData, DashboardLiveIndex, DashboardLivePortfolio
 from app.domains.zerodha.upstox_quotes import INDEX_KEYS, normalize_indices
@@ -93,6 +93,10 @@ async def test_kite_day_and_total_pnl_count_unsettled_shares():
     assert model.total_pnl == 150
     assert model.total_pct == 37.5
     assert model.movers.gainers[0].symbol == "TEST"
+    assert model.holdings[0].quantity == 5
+    assert model.holdings[0].value == 550
+    assert model.holdings[0].cost == 400
+    assert model.holdings[0].day_pnl == 50
 
 
 @pytest.mark.asyncio
@@ -113,6 +117,12 @@ async def test_us_daily_and_total_estimates_require_complete_quotes():
     assert model.as_of == window.opening
     assert model.sources == ["alpaca_iex", "yahoo_finance"]
     assert len(model.movers.gainers) == 2
+    assert model.holdings[0].value == 275
+    assert model.holdings[0].day_pct == pytest.approx(10)
+    partial = await live_performance.partial_us_portfolio(snapshot, positions, rows, {"NYSE:TEST": first})
+    assert partial.day_pct is None
+    assert partial.movers.missing_changes == 1
+    assert partial.holdings[1].price is None
 
 
 def test_lagging_feed_cannot_replace_fresher_us_pnl_for_the_same_holdings():
@@ -159,3 +169,20 @@ async def test_live_reads_coalesce_by_market_and_owner_and_stop_after_close(monk
     assert [call.kwargs["args"][0] for call in publish.call_args_list] == [10, 12]
     assert recovery_http_allowed("GET", "/dashboard/performance/india/live")
     assert not recovery_http_allowed("POST", "/dashboard/performance/india/live")
+
+
+def test_yahoo_fallback_uses_qualified_indian_listing():
+    assert yahoo_listing_symbol("NSE:TEST") == "TEST.NS"
+    assert yahoo_listing_symbol("BSE:TEST") == "TEST.BO"
+    assert yahoo_listing_symbol("NYSE:BRK.B") == "BRK-B"
+    window = latest_window("india", INDIA_NOW)
+    payload = {
+        "meta": {"symbol": "TEST.NS", "currency": "INR", "exchangeName": "NSI",
+                 "instrumentType": "EQUITY", "regularMarketPrice": 110,
+                 "regularMarketTime": int(INDIA_NOW.timestamp())},
+        "timestamp": [int(datetime(2026, 12, 10, 9, tzinfo=UTC).timestamp())],
+        "indicators": {"quote": [{"close": [100]}]},
+    }
+    mark = yahoo_mark(payload, "NSE:TEST", window, INDIA_NOW)
+    assert mark and mark.benchmark().change_pct == pytest.approx(10)
+    assert yahoo_mark(payload, "BSE:TEST", window, INDIA_NOW) is None

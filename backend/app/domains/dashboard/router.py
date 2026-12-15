@@ -126,10 +126,14 @@ async def portfolio_performance(market: Market, response: Response, db=Depends(g
 
 @router.get("/performance/{market}/live", response_model=DashboardLivePerformance)
 async def portfolio_live_performance(market: Market, response: Response, db=Depends(get_async_db),
-                                     current_user: User = Depends(get_current_user)):
+                                     current_user: User = Depends(get_current_user),
+                                     indices: str | None = Query(default=None, max_length=180)):
     response.headers["Cache-Control"] = "private, no-store"
     await require_market_enabled(db, current_user.id, market)
-    return await read_live_performance(current_user.id, getattr(current_user, "username", None), market)
+    keys = None if indices is None else list(dict.fromkeys(indices.split(","))) if indices else []
+    if keys is not None and not set(keys) <= CATALOG[market].keys():
+        raise HTTPException(422, "Unknown benchmark for this market")
+    return await read_live_performance(current_user.id, getattr(current_user, "username", None), market, keys)
 
 
 @router.get("/pnl-history/{market}", response_model=PnlHistory)
@@ -156,7 +160,7 @@ async def backfill_history(
     await require_market_enabled(db, current_user.id, market)
     now = datetime.now(UTC)
     try:
-        queued, status = await request_backfill(db, current_user.id, market, body.start, body.end, now)
+        queued, status = await request_backfill(db, current_user.id, market, body.start, body.end, now, automatic=body.automatic)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     await db.commit()

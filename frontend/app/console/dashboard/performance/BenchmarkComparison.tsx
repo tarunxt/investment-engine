@@ -1,10 +1,10 @@
-import { benchmarks, formatCapture, formatDayPnl, formatQuoteTime, formatSession, isPnlPeriod, liveSourceLabels, markets, percentChange, type LivePerformance, type Market, type MarketState, type PnlState } from "./model";
+import { benchmarks, formatCapture, formatDayPnl, formatQuoteTime, formatSession, isPnlPeriod, pnlForTradingDay, liveSourceLabels, markets, percentChange, type Benchmark, type LivePerformance, type Market, type MarketState, type PnlState } from "./model";
 import { PerformanceRangeOptions } from "./PerformanceRangeOptions";
 import { UsPricePaste } from "./UsPricePaste";
 
 const indexLevel = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export function BenchmarkComparison({ market, state, visible, onPricesSaved, selected, onSelect, history, live }: {
+export function BenchmarkComparison({ market, state, visible, onPricesSaved, selected, onSelect, history, live, indices }: {
   market: Market;
   state?: MarketState;
   visible: boolean;
@@ -13,6 +13,7 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
   onSelect: (dayOrPeriod: string) => void;
   history: PnlState;
   live?: LivePerformance;
+  indices?: string[];
 }) {
   const config = markets[market];
   const data = state?.data;
@@ -28,10 +29,12 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
     Date.parse(liveSession.checked_at) - Date.parse(stamp) > 120_000;
   const estimate = session?.us_estimate;
   const marketValue = estimate?.market_value;
-  const estimatedPnl = usesLivePnl ? market === "us" : marketValue != null && session?.portfolio_pct != null;
+  const estimatedPnl = usesLivePnl ? market === "us" || !!livePortfolio?.holdings_as_of : marketValue != null && session?.portfolio_pct != null;
   const priceSources = estimate?.price_sources?.map(source =>
     source === "imported" ? "Imported public quotes" : "Yahoo Finance prices",
   ).join(" and ");
+  const selectedIndices = indices ?? config.benchmarks;
+  const historicalDay = history.data && session && session.basis === "close" ? pnlForTradingDay(history.data, session) : undefined;
   const rows = [
     {
       label: config.name + (estimatedPnl ? " portfolio estimate" : " portfolio"),
@@ -40,16 +43,21 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
       private: true,
       quote: undefined,
     },
-    ...config.benchmarks.map(index => ({
-      ...benchmarks[index], value: session?.benchmarks[index], private: false, quote: session?.live_indices?.[index],
+    ...selectedIndices.map(index => ({
+      ...(benchmarks[index as Benchmark] ?? {
+        label: history.data?.options.find(row => row.key === index)?.name ?? index,
+        color: "#475569",
+      }),
+      value: session?.benchmarks[index as Benchmark] ?? historicalDay?.benchmarks.find(row => row.key === index)?.points[session!.day],
+      private: false, quote: session?.live_indices?.[index as Benchmark],
     })),
   ];
-  const missingBenchmarks = config.benchmarks.some(index => session?.benchmarks[index] == null);
+  const missingBenchmarks = rows.some(row => !row.private && row.value == null);
   const waitingForClose = rows.some(row => row.quote && row.quote.change_pct == null);
   const extent = Math.ceil(Math.max(1, ...rows.map(row => Math.abs(row.value ?? 0))) * 2) / 2;
   const chartId = `performance-${market}`;
   return (
-    <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5" aria-labelledby={chartId}>
+    <section className="min-w-0" aria-labelledby={chartId}>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold text-slate-900" id={chartId}>{config.name} performance</h3>
@@ -141,11 +149,11 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
                 </p>}
                 {(usesLivePnl || livePortfolio.total_pnl != null) && <p>
                   {livePortfolio.sources.map(source => liveSourceLabels[source]).join(" and ")}{" "}
-                  {market === "india" ? "holdings read" : "prices as of"}{" "}
+                  {market === "india" && !livePortfolio.holdings_as_of ? "holdings read" : "prices as of"}{" "}
                   <time dateTime={livePortfolio.as_of}>{formatQuoteTime(livePortfolio.as_of)}</time>
                   {delayed(livePortfolio.as_of) && " · Delayed"}
                 </p>}
-                {livePortfolio.holdings_as_of && <p>INDmoney quantities from{" "}
+                {livePortfolio.holdings_as_of && <p>{market === "india" ? "Kite quantities from" : "INDmoney quantities from"}{" "}
                   <time dateTime={livePortfolio.holdings_as_of}>{formatCapture(livePortfolio.holdings_as_of)}</time>
                 </p>}
                 {marketOpen && livePortfolio.day_pct == null && <p>Daily P&amp;L awaits previous closing prices.</p>}

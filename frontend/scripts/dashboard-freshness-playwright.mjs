@@ -30,7 +30,7 @@ const mocks = {
     }
     export const apiService = {
       get: url => window.readDashboard(url),
-      post: (url, batch) => window.saveUsPriceBatch(url, batch),
+      post: (url, batch) => url.endsWith("/backfill") ? window.requestBackfill(url, batch) : window.saveUsPriceBatch(url, batch),
       put: async (url, preference) => {
         window.savedPrefs[preference.field] = preference.value;
         return {saved:true};
@@ -212,26 +212,35 @@ try {
         assert.equal(await usRange.inputValue(), "3mo");
         await indiaHistory.getByRole("button", { name: "Remove Nifty 50 from India chart" }).waitFor();
         await usHistory.getByRole("button", { name: "Remove S&P 500 from US chart" }).waitFor();
+        await usHistory.getByRole("button", { name: "Remove Dow Jones Industrial Average from US chart" }).waitFor();
+        await indiaHistory.getByRole("radio", { name: "Portfolio Value" }).check();
+        await indiaHistory.getByRole("img", { name: "India portfolio and rebased index value by trading day" }).waitFor();
+        await indiaHistory.getByText(/Indexes rebased to/).waitFor();
+        assert.equal(await usHistory.getByRole("radio", { name: "Cumulative returns (%)" }).isChecked(), true);
+        await indiaHistory.getByRole("radio", { name: "Cumulative returns (%)" }).check();
+        assert.equal(await performance.getByRole("link", {name: "See all India top gainers"}).getAttribute("href"), "/console/zerodha#portfolio-holdings");
+        assert.equal(await performance.getByRole("link", {name: "See all US top losers"}).getAttribute("href"), "/console/indmoney-us#portfolio-holdings");
+        await page.waitForFunction(() => window.backfillRequests?.some(r => r.url.includes("/us/backfill") && r.batch.automatic));
+        assert.equal(await performance.getByRole("button", { name: "Backfill from saved trades" }).count(), 0);
         await usHistory.getByText("2 of 3 sessions · 1 estimated").waitFor();
         await indiaHistory.getByLabel("Add India index").selectOption("fmcg");
         await indiaHistory.getByRole("button", { name: "Remove Nifty FMCG from India chart" }).waitFor();
         await indiaHistory.getByRole("button", { name: "Remove Sensex from India chart" }).click();
         assert.equal(await indiaHistory.getByRole("button", { name: "Remove Sensex from India chart" }).count(), 0);
         await session.selectOption("7d");
-        await indiaHistory.getByText("26 Nov 2026 – 2 Dec 2026", {exact: true}).waitFor();
-        assert.equal(await indiaRange.inputValue(), "7d");
+        assert.equal(await indiaRange.inputValue(), "3mo");
         await performance.getByRole("region", { name: "India performance" }).getByText("₹92.00", {exact: true}).waitFor();
         await indiaRange.selectOption("30d");
         await indiaHistory.getByText("3 Nov 2026 – 2 Dec 2026", {exact: true}).waitFor();
-        assert.equal(await session.inputValue(), "30d");
+        assert.equal(await session.inputValue(), "7d");
         await indiaRange.selectOption("2026-12-01");
         await indiaHistory.getByText("Portfolio +1.36%", {exact: true}).waitFor();
         await indiaHistory.getByText("Nifty FMCG -0.98%", {exact: true}).waitFor();
-        assert.equal(await session.inputValue(), "2026-12-01");
+        assert.equal(await session.inputValue(), "7d");
         assert.equal(await usRange.inputValue(), "3mo");
         await usRange.selectOption("2026-11-30");
         await usHistory.getByText("S&P 500 +2.00%", {exact: true}).waitFor();
-        assert.equal(await usSession.inputValue(), "2026-11-30");
+        assert.equal(await usSession.inputValue(), "");
         await usSession.selectOption("");
         await session.selectOption("");
         await page.setViewportSize({ width: 375, height: 812 });

@@ -957,6 +957,9 @@ def test_portfolio_replay_reverses_trades_and_rejects_a_divergent_holdings_inter
     assert positions[days[2]][stock.isin] == 3
     closes = {stock.isin: ({str(days[1]): 100, str(days[2]): 108}, None)}
     assert price_portfolio(positions[days[2]], closes, days[1], days[2]) == {"pnl": 24, "return_pct": 8}
+    assert price_portfolio(positions[days[2]], closes, days[1], days[2], include_value=True) == {
+        "pnl": 24, "return_pct": 8, "market_value": 324,
+    }
     assert price_portfolio(positions[days[2]], {}, days[1], days[2]) is None
     mismatched, _ = replay_positions("india", days, holdings, [])
     assert set(mismatched) == set(holdings)
@@ -995,3 +998,27 @@ def test_india_backfill_values_both_sides_of_a_missing_close_from_one_exchange()
     assert quote_pair(report, "BSE", isin) is None
     mark = price_portfolio({isin: Decimal(2)}, {}, date(2026, 12, 8), date(2026, 12, 9), official={isin: pair})
     assert mark == {"pnl": 50, "return_pct": 25}
+    assert price_portfolio({isin: Decimal(2)}, {}, date(2026, 12, 8), date(2026, 12, 9),
+                           official={isin: pair}, include_value=True)["market_value"] == 250
+
+ 
+def test_dashboard_value_mode_preserves_broker_value_even_without_pnl():
+    from app.domains.dashboard.pnl_history import broker_market_values, pnl_days
+
+    day = date(2026, 12, 11)
+    close = datetime(2026, 12, 11, 21, tzinfo=UTC)
+    capture = SimpleNamespace(captured_at=close + timedelta(minutes=20), market_session_date=day,
+                              parse_status="parsed", reported_holdings_count=2, holdings_count=2, current_value=250)
+    values = broker_market_values("us", [capture], {day: close})
+    assert values == {day: 250}
+    points, *_ = pnl_days([day], {}, {}, {}, {day: (values[day], "broker")})
+    assert points[0].market_value == 250 and points[0].value_source == "broker"
+    assert points[0].pnl is None
+
+
+def test_dashboard_live_price_fallback_is_exchange_qualified():
+    from app.domains.dashboard.live_quotes import yahoo_listing_symbol
+
+    assert yahoo_listing_symbol("NSE:TEST") == "TEST.NS"
+    assert yahoo_listing_symbol("BSE:TEST") == "TEST.BO"
+    assert yahoo_listing_symbol("NYSE:BRK.B") == "BRK-B"
