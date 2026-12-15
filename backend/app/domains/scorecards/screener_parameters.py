@@ -10,6 +10,7 @@ from . import csv_scorecard_schema as schema
 from .csv_import_format import columns_for, normalize, timestamp
 from .screener_library import BUILTINS, CSV_SCREENER, read_library
 from .workflow_screeners import BATCH
+from .universe_scope import full_universe
 
 REFERENCE = "run-parameters"
 HOLDINGS = "holdings"
@@ -62,17 +63,18 @@ def selected_sources(manifest):
 def roster(manifest, sources):
     """Use the publication's canonical listing and retain every matching tab."""
     rows = []
+    shared = full_universe(manifest)
     for stock in manifest["stocks"]:
-        held = stock["origin"] in ("holding", "both") and (stock.get("units") or 0) > 0
+        held = stock["origin"] in ("holding", "both") and (shared or (stock.get("units") or 0) > 0)
         matched = {ref.split(":", 1)[0] for ref in stock.get("screener_runs", [])}
         if stock.get("sources"):
             matched.add("swing")
         groups = [key for key in sources if key in matched]
         if held:
             groups.insert(0, HOLDINGS)
-        if groups:
+        if groups or shared:
             rows.append((stock, groups))
-    return sorted(rows, key=lambda row: (row[1][0] != HOLDINGS, row[0]["listing"]))
+    return sorted(rows, key=lambda row: (HOLDINGS not in row[1], row[0]["listing"]))
 
 
 def seed_rows(manifest, sources):
@@ -85,7 +87,7 @@ def seed_rows(manifest, sources):
     seeds = {}
     for line, (stock, groups) in enumerate(roster(manifest, sources), 2):
         candidates = [(refs.get(ref, {}).get("csv"), row) for ref, row in stock.get("csv_inputs", {}).items()]
-        if groups[0] == HOLDINGS and (row := holdings.get("rows", {}).get(stock["listing"])):
+        if HOLDINGS in groups and (row := holdings.get("rows", {}).get(stock["listing"])):
             candidates.append((holdings["csv"], row))
         candidates = [(meta, row) for meta, row in candidates if meta and row.get("as_of")
                       and row.get("reported_listing") == stock["listing"]
@@ -116,6 +118,8 @@ async def initialize(db, owner, workflow, manifest):
     if marker is not None:
         keys = json.loads(marker).get("screen_ids", [])
         keys = [*keys, *(["swing"] if "swing" in inferred else [])]
+        if full_universe(manifest):
+            keys = list(dict.fromkeys([*keys, *inferred]))
         if manifest["market"] == "india" and any(key.startswith("custom-") for key in keys):
             _, library = await read_library(db, owner)
             inferred.update({item["id"]: item["name"] for item in library.get("custom", [])})

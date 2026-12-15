@@ -92,6 +92,9 @@ def coverage_diagnostic(rows):
     if len(listings) > 3:
         sample += f" and {len(listings) - 3} more"
     if not unassessed:
+        chart_fallbacks = [row for row in rows if row.get("coverage") == "Provisional" and row.get("method") and row.get("channel_verified") is False]
+        if chart_fallbacks:
+            return f"Required price, moving-average or RSI inputs are missing for {sample}; CSV-only Tight Base scores do not verify channel qualification."
         return f"Required price, moving-average or RSI inputs are missing for {sample}."
     label = f"Scorecard inputs missing for {sample}."
     # Keep the affected tickers in the tile's first line. The remainder is

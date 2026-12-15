@@ -10,6 +10,9 @@ from .csv_scorecard_themes import (
     CHANNEL_CARD, CHANNEL_SCORE_FIELDS, CHANNEL_SCORE_VERSION, THEMES, channel_score_inputs, technical_parts,
 )
 from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY, eligible_tight_base_channel
+from .universe_scope import full_universe
+
+CHANNEL_FALLBACK_REASON = "Tight Base channel qualification is not verified; this score uses the separate CSV-only formula."
 
 CARD = "csv-scorecard"
 NAME = "CSV Scorecard"
@@ -318,7 +321,8 @@ def input_sources(manifest, card=CARD):
 def scoring_inputs(manifest, sources, currency, card=CARD):
     from .screener_parameters import REFERENCE, roster
 
-    if theme := THEMES.get(card):
+    if card in THEMES and not full_universe(manifest):
+        theme = THEMES[card]
         from .screener_queries import NAMES
 
         parameters = manifest.get("run_parameters")
@@ -345,7 +349,7 @@ def scoring_inputs(manifest, sources, currency, card=CARD):
         for stock, groups in roster(manifest, parameters["sources"]):
             row = parameters["rows"].get(stock["listing"])
             title = "Run parameters CSV" if parameters.get("csv") else row.get("source") if row else None
-            yield stock, REFERENCE if row else None, row, " + ".join(titles[key] for key in groups), title
+            yield stock, REFERENCE if row else None, row, " + ".join(titles[key] for key in groups) or "Merged Stage 2", title
         return
 
     portfolio_csv = manifest.get("portfolio_csv_holdings")
@@ -378,7 +382,8 @@ def calculate(manifest, weights, card=CARD):
     ranked = []
     for stock, reference, row, universe, title in scoring_inputs(manifest, sources, currency, card):
         chart = channel_chart(stock, manifest["screener_runs"]) if channel else None
-        if channel and not chart:
+        fallback = card == CHANNEL_CARD and not chart and full_universe(manifest)
+        if channel and not chart and not fallback:
             continue
         values = imported_values(row, sources[reference], currency) if row else {}
         if chart:
@@ -397,9 +402,21 @@ def calculate(manifest, weights, card=CARD):
         if (score is not None and manifest.get("us_og_rule_capture") and
                 any(values.get(key) is None for key in ("current price", "dma 50", "rsi"))):
             coverage = "Provisional"
+        quality = {}
+        if fallback:
+            if score is not None:
+                # Coverage describes this row's actual formula; it must not
+                # imply that the strict Tight Base channel screen qualified.
+                if any(values.get(key) is None for key in ("current price", "dma 50", "rsi")):
+                    coverage = "Provisional"
+                output["Input source"] += " · CSV-only (channel not verified)"
+            quality = {"method": THEMES[card].version, "channel_verified": False,
+                       "reason": CHANNEL_FALLBACK_REASON}
+        elif channel and chart and full_universe(manifest):
+            quality = {"method": CHANNEL_SCORE_VERSION, "channel_verified": True}
         ranked.append((row["line"] if row else 0, {"listing": stock["listing"], "score": score, "output": output,
                        "coverage": coverage,
-                       "missing_inputs": missing, "csv_reference": reference}))
+                       "missing_inputs": missing, "csv_reference": reference, **quality}))
     ranked.sort(key=lambda pair: (pair[1]["score"] is None, -(pair[1]["score"] or 0), pair[0], pair[1]["listing"]))
     rows = [row for _, row in ranked]
     for rank, row in enumerate(rows, 1):
@@ -431,7 +448,7 @@ def explain(manifest, result, saved_row, requested_factor=None):
         raise ValueError("The frozen inputs or saved weights for this score are unavailable.")
     values = imported_values(row, positions, currency)
     labels = {key: {"label": name, "unit": unit, "value": values[key]} for key, name, unit in fields}
-    if result.get("method") == CHANNEL_SCORE_VERSION:
+    if saved_row.get("method", result.get("method")) == CHANNEL_SCORE_VERSION:
         chart = channel_chart(stock or {}, manifest.get("screener_runs", {}))
         if not chart:
             raise ValueError("The frozen Tight Base chart evidence is unavailable.")

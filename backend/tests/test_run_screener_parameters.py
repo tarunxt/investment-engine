@@ -91,6 +91,8 @@ async def test_live_merge_uses_current_holdings_and_accepts_parameter_request(au
                                      workflow_screen_batch=True,
                                      use_screeners=True, include_run_parameters=True, strategy="og")
         first = await router.publish(portfolio, request, db, OWNER)
+        from app.domains.scorecards.universe_scope import FULL_UNIVERSE
+        assert first["manifest"]["scorecard_candidate_scope"] == FULL_UNIVERSE
         assert first["manifest"]["snapshot_at"] == later.isoformat()
         assert first["manifest"]["stocks"][0]["units"] == 2
         table = await routes.read_run(portfolio, Response(), 46, db, OWNER)

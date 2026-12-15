@@ -281,23 +281,21 @@ async def save_board(db, owner, change, *, commit=True, package_edit=None, portf
 
 def methodology(card, portfolio="india"):
     if theme := THEMES.get(card):
-        from .screener_queries import NAMES
-
         factors = csv_scorecard.factors_for(card)
-        inputs = f"The listings from this workflow’s Swing Scan or {NAMES[theme.screener]}, with frozen 33-input equity parameters."
+        inputs = "All verified Stage 1 holdings and merged Stage 2 screener listings, with frozen 33-input equity parameters."
         method = (f"{theme.summary} The score is the weighted sum of 13 factors on a 0–100 scale. "
                   "Missing components receive 50 points. An entirely empty row is unassessed.")
         if theme.screener == "tight-base":
-            inputs = "Verified Tight Base matches with frozen chart measurements and 33-input equity parameters."
+            inputs += " Verified qualifying Tight Base listings also use frozen chart measurements."
             method += (" Current captures qualify only in the bottom quarter of the prior 126 completed sessions. "
                        "Price compression uses the seven-session range and its contraction. Base support scores higher "
-                       "closer to the six-month floor. Earlier CSV-only attempts use absolute returns for price compression.")
+                       "closer to the six-month floor. Other listings use a separately labelled CSV-only formula; a score does not establish a qualifying channel setup. Earlier CSV-only attempts use absolute returns for price compression.")
         return {"id": card, "name": theme.name, "summary": theme.summary, "inputs": inputs, "prompt": method,
                 "columns": [*csv_scorecard.COLUMNS[:-len(factors)], *(label for _, label, _ in factors)],
                 "calculated_columns": {"Score /100": "total", **{label: key for key, label, _ in factors}}}
     if card == csv_scorecard.CARD:
         return {"id": card, "name": csv_scorecard.NAME, "summary": csv_scorecard.SUMMARY,
-                "inputs": "The 33 equity parameters from the frozen CSV Screener output and the Stage 1 holdings CSV.",
+                "inputs": "The frozen 33-input parameters for all verified Stage 1 holdings and merged Stage 2 screener listings.",
                 "prompt": csv_scorecard.METHOD, "columns": list(csv_scorecard.COLUMNS),
                 "calculated_columns": {"Score /100": "total", **{label: key for key, label, _ in csv_scorecard.FACTORS}}}
     from .rebalance_output import instructions
