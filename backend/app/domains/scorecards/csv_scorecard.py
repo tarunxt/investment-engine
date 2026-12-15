@@ -373,6 +373,10 @@ def scoring_inputs(manifest, sources, currency, card=CARD):
 
 
 def calculate(manifest, weights, card=CARD):
+    if full_universe(manifest) and "run_parameters" not in manifest:
+        from .screener_manifest import project
+
+        manifest = project(manifest, card)
     us = manifest.get("market") == "us"
     inputs, currency = (US_INPUTS, "USD") if us else (INPUTS, "INR")
     sources = input_sources(manifest, card)
@@ -432,6 +436,10 @@ def explain(manifest, result, saved_row, requested_factor=None):
     listing = saved_row["listing"]
     reference = saved_row.get("csv_reference")
     card = result.get("card", CARD)
+    if full_universe(manifest) and "run_parameters" not in manifest:
+        from .screener_manifest import project
+
+        manifest = project(manifest, card)
     positions = input_sources(manifest, card).get(reference)
     stock = next((stock for stock in manifest["stocks"] if stock["listing"] == listing), None)
     holdings = manifest.get("portfolio_csv_holdings") or {}

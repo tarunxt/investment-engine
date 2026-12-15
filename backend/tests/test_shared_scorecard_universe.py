@@ -120,3 +120,30 @@ def test_candidate_scope_is_versioned_and_intentional():
     assert uses_full_universe(SimpleNamespace(strategy="og", use_screeners=True))
     assert not uses_full_universe(SimpleNamespace(strategy="bfs", include_run_parameters=True))
     assert not uses_full_universe(SimpleNamespace(strategy=None))
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+def test_explicit_pinned_merge_without_new_parameter_capture_remains_replayable(market):
+    from datetime import timedelta
+    from app.domains.scorecards.csv_scorecard_schema import US_INPUTS
+
+    manifest = fixture(market)
+    del manifest["run_parameters"]
+    stamp = (datetime.fromisoformat(manifest["as_of"]) - timedelta(days=10)).isoformat()
+    stock = manifest["stocks"][0]
+    market_inputs = INPUTS if market == "india" else US_INPUTS
+    cells = [(40, "number") if key == "rsi" else (None, None) for key, _, _ in market_inputs]
+    stock["screener_runs"] = ["csv:5"]
+    stock["csv_inputs"] = {"csv:5": screener_parameters.receipt(2, stamp, stock["listing"], cells)}
+    manifest["screener_runs"]["csv:5"]["csv"] = {
+        "source": "Fixture", "uploaded_at": stamp,
+        "columns": [{"name": header} for _, header, _ in market_inputs],
+    }
+    assert not screener_parameters.seed_rows(manifest, {"csv": "CSV Screener"})
+    weights = {key: 100 if key == "rsi" else 0 for key in csv_scorecard.DEFAULTS}
+    rows = csv_scorecard.calculate(manifest, weights)
+    assert len(rows) == len(manifest["stocks"])
+    assert rows[0]["listing"] == stock["listing"] and rows[0]["score"] == 100
+    assert rows[0]["output"]["Input source"] == "Pinned Fixture"
+    assert rows[0]["output"]["Data as of"] == stamp
+    assert all(row["score"] is None for row in rows[1:])

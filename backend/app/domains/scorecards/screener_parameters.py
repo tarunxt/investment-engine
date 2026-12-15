@@ -77,7 +77,7 @@ def roster(manifest, sources):
     return sorted(rows, key=lambda row: (HOLDINGS not in row[1], row[0]["listing"]))
 
 
-def seed_rows(manifest, sources):
+def seed_rows(manifest, sources, *, allow_pinned=False):
     """Reuse only market/venue-compatible data from the original frozen CSVs."""
     market = manifest["market"]
     fields = measures(market)
@@ -91,7 +91,8 @@ def seed_rows(manifest, sources):
             candidates.append((holdings["csv"], row))
         candidates = [(meta, row) for meta, row in candidates if meta and row.get("as_of")
                       and row.get("reported_listing") == stock["listing"]
-                      and timedelta(0) <= cutoff - datetime.fromisoformat(row["as_of"]) <= timedelta(days=4)]
+                      and timedelta(0) <= cutoff - datetime.fromisoformat(row["as_of"])
+                      and (allow_pinned or cutoff - datetime.fromisoformat(row["as_of"]) <= timedelta(days=4))]
         for meta, row in sorted(candidates, key=lambda pair: pair[1]["as_of"], reverse=True):
             by_header = {col["name"]: (value, unit) for col, value, unit in
                          zip(meta["columns"], row["values"], row["units"], strict=True)}
@@ -101,7 +102,7 @@ def seed_rows(manifest, sources):
                 cells.append((value, unit) if actual_number(value, unit, measure, market) else (None, None))
             if any(value is not None for value, _ in cells):
                 seeds[stock["listing"]] = receipt(line, row["as_of"], stock["listing"], cells,
-                                                  source=meta["source"], uploaded_at=meta["uploaded_at"])
+                                                  source=f"Pinned {meta['source']}" if allow_pinned else meta["source"], uploaded_at=meta["uploaded_at"])
                 break
     return seeds
 

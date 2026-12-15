@@ -227,7 +227,7 @@ def project(manifest, card):
 
             sources = selected_sources(result)
             result["run_parameters"] = {"sources": sources, "eligible": len(result["stocks"]),
-                                        "rows": seed_rows(result, sources)}
+                                        "rows": seed_rows(result, sources, allow_pinned=True)}
         return result
     if theme := THEMES.get(card):
         return project_theme(manifest, card, theme.screener)
