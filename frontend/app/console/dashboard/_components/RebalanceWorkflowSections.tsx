@@ -83,7 +83,7 @@ import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
-import { basketBuyHistory, basketBuyHoldings } from "@/lib/basketBuyHistory";
+import { basketBuyHistory, basketBuyHoldings, buyHistoryCoverage } from "@/lib/basketBuyHistory";
 import type { BasketUnitsTrace } from "@/lib/basketUnitsExplanation";
 import { useWorkflowConfiguration } from "@/app/console/_components/WorkflowConfiguration";
 import { mergeStageEvidence, swingRecommendationCounts } from "@/lib/stockFlowEvidence";
@@ -3341,6 +3341,8 @@ function ScopedZerodhaBasketPreviewDialog({
   ]);
   const buyHistory = useBasketBuyHistory(open && !savedSwingRun && widthOwner != null, tradingViewMarket,
     Array.from(buyHoldings.values(), holding => holding.listing), buyHistorySnapshot?.captured_at);
+  const buyCoverage = !buyHistory.loading && !buyHistory.error && buyHoldings.size
+    ? buyHistoryCoverage(buyHoldings, buyHistory.rows) : null;
   const stockHistory = (symbol: string, exchange: string) => {
     const key = stockIdentity(symbol, exchange);
     const holding = buyHoldings.get(key);
@@ -3924,6 +3926,12 @@ function ScopedZerodhaBasketPreviewDialog({
               </div>
               <h3 className="sticky left-5 mb-2 text-lg font-bold text-slate-900">Order Basket</h3>
               {pilot.error && <p role="alert" className="sticky left-5 mb-3 text-sm text-red-700">{pilot.error}</p>}
+              {!savedSwingRun && buyCoverage && <p role="status" className={`sticky left-5 mb-2 text-xs ${buyCoverage.reconciled === buyCoverage.total ? "text-emerald-700" : "text-amber-800"}`}>
+                Buy history: {buyCoverage.reconciled}/{buyCoverage.total} holdings reconciled · {buyCoverage.scored}/{buyCoverage.total} with purchase scores.
+                {buyCoverage.missing.length > 0 && <> Missing execution records: {buyCoverage.missing.join(", ")}.</>}
+                {buyCoverage.unreconciled.length > 0 && <> Quantity/cost or earlier FIFO discrepancy: {buyCoverage.unreconciled.join(", ")}.</>}
+                {buyCoverage.reconciled < buyCoverage.total && <> <button type="button" className="underline font-semibold" onClick={() => buyHistory.setShown(true)}>Review/import trades</button> · <button type="button" className="underline" onClick={buyHistory.retry}>Retry</button></>}
+              </p>}
               {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
@@ -10177,3 +10185,4 @@ ${zerodhaExecutionMode === "direct_market"
   if (surface === null) return null;
   return surface ? createPortal(content, surface.target) : content;
 }
+

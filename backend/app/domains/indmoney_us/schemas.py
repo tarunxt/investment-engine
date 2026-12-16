@@ -4,11 +4,14 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, field_validator
 
+from app.domains.portfolio_trades.schemas import TradeImport
+
 
 class IndMoneyUsPortfolioSnapshotCreateRequest(BaseModel):
     raw_text: str
     captured_at: datetime | None = None
     market_session_date: date | None = None
+    trade_history: TradeImport | None = None
 
     @field_validator("raw_text")
     @classmethod
@@ -149,3 +152,4 @@ class IndMoneyUsCurrentPricesResponse(BaseModel):
     quotes: list[IndMoneyUsCurrentPriceQuoteResponse]
     market_open: bool = False
     fetched_at: datetime
+

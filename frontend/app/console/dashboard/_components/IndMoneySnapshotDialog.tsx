@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { workbookBase64 } from "@/lib/tradeReportFile";
 import { pasteIndmoneyWithDirections } from "@/lib/indmoneyPaste";
 import { cn } from "@/lib/utils";
 import { formatApiTimestamp } from "@/lib/datetime";
@@ -54,6 +55,9 @@ function SnapshotDialogContent({
   const [mode, setMode] = useState<IndMoneySyncMode>("paste");
   const [rawText, setRawText] = useState("");
   const [sessionDate, setSessionDate] = useState("");
+  const [tradeCsv, setTradeCsv] = useState("");
+  const [tradeReport, setTradeReport] = useState<File | null>(null);
+  const tradeFileRef = useRef<HTMLInputElement | null>(null);
   const pasteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [source, setSource] = useState<IndMoneyUsPortfolioSnapshotDetail | null>(null);
@@ -79,11 +83,25 @@ function SnapshotDialogContent({
   const handleContinue = useCallback(async () => {
     if (saving || verifying) return;
     if (mode === "paste") {
-      if (rawText.trim()) onContinue(mode, {
-        raw_text: rawText.trim(),
-        captured_at: new Date().toISOString(),
-        ...(sessionDate && { market_session_date: sessionDate }),
-      });
+      if (!rawText.trim()) return;
+      setVerifying(true);
+      setSourceError(null);
+      try {
+        if (tradeReport && tradeReport.size > 2_000_000) throw new Error("Choose a broker trades report under 2 MB");
+        if (tradeReport && tradeCsv.trim()) throw new Error("Choose either the file or pasted trade CSV");
+        const trade_history = tradeReport
+          ? tradeReport.name.toLowerCase().endsWith(".xlsx")
+            ? {xlsx: await workbookBase64(tradeReport)} : {csv: await tradeReport.text()}
+          : tradeCsv.trim() ? {csv: tradeCsv.trim()} : undefined;
+        onContinue(mode, {
+          raw_text: rawText.trim(),
+          captured_at: new Date().toISOString(),
+          ...(sessionDate && { market_session_date: sessionDate }),
+          ...(trade_history && {trade_history}),
+        });
+      } catch (cause) {
+        setSourceError(cause instanceof Error ? cause.message : "Unable to read trades report");
+      } finally { setVerifying(false); }
       return;
     }
     if (!source || sourceLoading) return;
@@ -106,7 +124,7 @@ function SnapshotDialogContent({
     } finally {
       if (current.active) setVerifying(false);
     }
-  }, [mode, onContinue, rawText, sessionDate, source, sourceLoading, loadSnapshot, saving, verifying]);
+  }, [mode, onContinue, rawText, sessionDate, tradeCsv, tradeReport, source, sourceLoading, loadSnapshot, saving, verifying]);
 
   useEffect(() => {
     if (!open) return;
@@ -207,6 +225,15 @@ function SnapshotDialogContent({
               placeholder="Paste the copied INDmoney portfolio screen here..."
               className="min-h-64 w-full resize-y rounded-2xl border border-blue-200 bg-white p-3 text-sm outline-none focus:border-blue-400"
             />
+            <details className="rounded-xl border border-amber-200 bg-amber-50 p-3" open>
+              <summary className="cursor-pointer text-sm font-semibold">Verified execution history</summary>
+              <p className="mt-2 text-xs text-slate-700">Include the latest INDmoney trade report when orders have executed. Holdings alone cannot establish purchase details. The report is imported atomically with this snapshot; missing ledger coverage is flagged even when omitted.</p>
+              <input className="mt-2 block text-xs" aria-label="INDmoney execution report" ref={tradeFileRef} type="file" accept=".csv,.xlsx" disabled={saving || verifying}
+                onChange={event => setTradeReport(event.currentTarget.files?.[0] ?? null)} />
+              {tradeReport && <button type="button" onClick={() => { setTradeReport(null); if (tradeFileRef.current) tradeFileRef.current.value = ""; }} className="ml-2 text-xs underline">Clear file</button>}
+              <textarea className="mt-2 w-full rounded border bg-white p-2 font-mono text-xs" rows={3} aria-label="INDmoney execution CSV" placeholder="Or paste verified symbol,trade_date,executed_at,side,quantity,price CSV"
+                value={tradeCsv} onChange={event => setTradeCsv(event.target.value)} disabled={saving || verifying} />
+            </details>
           </div>
         ) : null}
 
@@ -242,4 +269,5 @@ function SnapshotDialogContent({
     </div>
   );
 }
+
 

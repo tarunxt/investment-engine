@@ -1213,6 +1213,7 @@ export interface ZerodhaPortfolioSyncResponse {
 
 export interface IndMoneyUsPortfolioSnapshotCreateRequest {
   raw_text: string;
+  trade_history?: {csv: string} | {xlsx: string};
   captured_at?: string | null;
   market_session_date?: string | null;
 }
@@ -4108,3 +4109,4 @@ export interface UsVendorDisplayQuotes {
   provider: 'Alpaca'; feed: 'iex';
   quote_estimates?: UsVendorDisplayQuote[]; checked_at?: string;
 }
+

@@ -24,6 +24,7 @@ from app.domains.indmoney_us.schemas import (
 from app.domains.indmoney_us.service import IndMoneyUsPortfolioService
 from app.domains.indmoney_us.snapshot_validation import validate_holdings_snapshot
 from app.domains.zerodha.snapshot_updates import publish_indmoney_snapshot
+from app.domains.portfolio_trades.sync import import_verified_trades, us_snapshot_trade_coverage
 from app.infrastructure.database.session import get_async_db
 from app.shared.exceptions import NotFoundException
 
@@ -67,6 +68,20 @@ async def create_portfolio_snapshot(
         market_session_date=request.market_session_date,
     )
     validate_holdings_snapshot(snapshot_data)
+    try:
+        if request.trade_history is not None:
+            await import_verified_trades(db, current_user.id, "us", request.trade_history)
+        count, gaps = await db.run_sync(us_snapshot_trade_coverage, current_user.id,
+                                       snapshot_data["holdings"], snapshot_data["captured_at"])
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(422, str(exc)) from exc
+    if gaps:
+        snapshot_data["parse_warnings"] = [*snapshot_data.get("parse_warnings", []),
+            f"Execution history quantity coverage: {count - len(gaps)}/{count} holdings. "
+            f"Import the latest broker trades for {', '.join(gaps)}; holdings alone cannot verify buys."]
+        logger.warning("INDmoney execution history incomplete for user %s: %s/%s",
+                       current_user.id, count - len(gaps), count)
     snapshot = await repo.create_snapshot(
         {
             **snapshot_data,
@@ -166,3 +181,4 @@ async def get_verified_display_listings(
         raise HTTPException(422, str(exc)) from exc
     listings = await resolve_display_listings(current_user.id, keys)
     return {"listings": list(listings.values()), "reason": None if listings else "Verified US listing metadata unavailable"}
+

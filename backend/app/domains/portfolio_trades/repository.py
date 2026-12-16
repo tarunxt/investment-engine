@@ -1,13 +1,19 @@
+from datetime import timezone
 from hashlib import sha256
 import json
 
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from .models import PortfolioTrade
 from .schemas import Fill, Market
+
+
+def _minute(value):
+    return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None
+            else value.astimezone(timezone.utc)).replace(second=0, microsecond=0)
 
 
 def fill_key(market: Market, fill: Fill) -> str:
@@ -21,8 +27,11 @@ def fill_key(market: Market, fill: Fill) -> str:
 
 def save_fills(db: Session, user_id: int, market: Market, fills: list[Fill]) -> int:
     rows = {}
+    report_keys = set()
     for fill in fills:
         key = fill_key(market, fill)
+        if fill.trade_id.startswith("indmoney-report-"):
+            report_keys.add(key)
         previous = rows.get(key)
         values = fill.model_dump(exclude={"trade_id"})
         if previous is not None:
@@ -30,6 +39,42 @@ def save_fills(db: Session, user_id: int, market: Market, fills: list[Fill]) -> 
                 raise ValueError("The CSV contains conflicting fills for the same trade ID")
             continue
         rows[key] = {"user_id": user_id, "market": market, "trade_key": key, **values}
+    if market == "us" and rows:
+        # Serialize the overlap check with other imports for this owner.
+        if db.get_bind().dialect.name == "postgresql":
+            users = PortfolioTrade.__table__.metadata.tables["users"]
+            db.execute(select(users.c.id).where(users.c.id == user_id).with_for_update())
+        # Report exports may omit the receipt's execution time/ID. Reconcile
+        # overlapping economic records one-for-one, never sum a second copy.
+        # Keep actual repeated fills when the incoming report provides them.
+        keys = set(rows)
+        symbols = {row["symbol"] for row in rows.values()}
+        days = {row["trade_date"] for row in rows.values()}
+        existing = db.scalars(select(PortfolioTrade).where(
+            PortfolioTrade.user_id == user_id, PortfolioTrade.market == market,
+            PortfolioTrade.symbol.in_(symbols), PortfolioTrade.trade_date.in_(days),
+        )).all()
+        used = {trade.trade_key for trade in existing if trade.trade_key in keys}
+        for key, row in list(rows.items()):
+            if key in used or key not in report_keys:
+                continue
+            candidates = [
+                trade for trade in existing if trade.trade_key not in used
+                and (trade.symbol, trade.trade_date, trade.side, trade.quantity, trade.price)
+                == (row["symbol"], row["trade_date"], row["side"], row["quantity"], row["price"])
+                and (trade.exchange == row["exchange"] or "US" in (trade.exchange, row["exchange"]))
+                and not (trade.broker_order_id and row["broker_order_id"]
+                         and trade.broker_order_id != row["broker_order_id"])
+                and (not trade.executed_at or not row["executed_at"]
+                     or _minute(trade.executed_at) == _minute(row["executed_at"]))
+            ]
+            if len(candidates) == 1:
+                matched = candidates[0]
+                used.add(matched.trade_key)
+                rows.pop(key)
+                rows[matched.trade_key] = {**row, "trade_key": matched.trade_key}
+            elif len(candidates) > 1:
+                raise ValueError("Ambiguous overlapping US fills: import the broker report with execution references")
     values = list(rows.values())
     if not values:
         return 0
@@ -61,3 +106,4 @@ def save_fills(db: Session, user_id: int, market: Market, fills: list[Fill]) -> 
         if inserted.rowcount < len(values[offset:offset + 250]):
             db.execute(statement)
     return imported
+

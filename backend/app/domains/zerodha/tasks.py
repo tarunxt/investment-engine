@@ -100,9 +100,12 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                 broker_funds_observed_at=datetime.now(tz=timezone.utc),
             )
             fills = []
+            trade_status = "not_requested"
             if source in {"login", "manual", "scheduled"}:
+                trade_status = "unavailable"
                 try:
                     fills, invalid = parse_kite_fills(svc.get_trades_sync(token), holdings)
+                    trade_status = "partial" if invalid else "captured"
                     if invalid:
                         logger.warning("Skipped %s incomplete Kite equity fills for user %s", invalid, user_id)
                 except (KiteError, httpx.HTTPError):
@@ -147,8 +150,18 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                     with db.begin_nested():
                         save_fills(db, user_id, "india", fills)
                 except Exception:
+                    trade_status = "unavailable"
                     logger.exception("Could not save Kite equity fills for user %s", user_id)
+            result["trade_history_status"] = trade_status
+            if trade_status in {"partial", "unavailable"}:
+                audit.log(user_id, "portfolio_trade_history_incomplete", details={"status": trade_status, "source": source})
             db.commit()
+            if trade_status in {"partial", "unavailable"}:
+                try:
+                    capture_kite_trade_history.apply_async(
+                        args=(user_id, current_snapshot_date().isoformat()), countdown=30, expires=600)
+                except Exception:
+                    logger.exception("Could not enqueue Kite trade history recovery for user %s", user_id)
             if not superseded:
                 publish_saved_snapshot(user_id, saved_at)
             logger.info(
@@ -290,3 +303,4 @@ def enqueue_daily_portfolio_sync(self):
         "users": len(active_user_ids),
         "snapshot_date": snapshot_date.isoformat(),
     }
+
