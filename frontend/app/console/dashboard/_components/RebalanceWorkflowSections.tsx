@@ -3869,8 +3869,8 @@ function ScopedZerodhaBasketPreviewDialog({
                 ) : null}
 
                 {(!isZerodhaPreview || savedWorkflowEligibility !== null) && <div className="mb-5 space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-                  {savedWorkflowEligibility !== null && <p>{savedWorkflowEligibility} of {finalListings.length} listings met trade eligibility in the saved Final Actionables.</p>}
-                  {isZerodhaPreview ? <p>Basket quantities are portfolio allocation estimates.</p> :
+                  {savedWorkflowEligibility !== null && <p>Saved Stage 4 trade eligibility: {savedWorkflowEligibility} of {finalListings.length} listings.</p>}
+                  {isZerodhaPreview ? <p>Basket quantities use portfolio allocation targets and current quote checks.</p> :
                     <p>Basket groups, draft quantities and amounts are allocation estimates. Recommended cash uses saved holdings values. Projected cash uses the selected quantities and IEX estimate prices. Entry guidance uses the saved chart and the verified quote for the execution venue.</p>}
                 </div>}
 
@@ -4057,6 +4057,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   )}>
                                     {draftDirection(order.draftContext?.action) ?? "—"}
                                   </span>
+                                  {!swingRow && savedRow?.action && <span className="mt-1 block text-xs text-slate-600">Stage 4: {savedRow.action}</span>}
                                 </td>
                                 {swingRow ? swingCells(swingRow) : displayCalculations.cells({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) },
                                   entryReview ? entryCell(order.id, entryReview) : undefined)}
@@ -9306,9 +9307,19 @@ ${zerodhaExecutionMode === "direct_market"
     const parameterCsv = states[portfolio].swing.parameterCsv;
     const waitingForParameterCsv = parameterCsv?.sequence === displayedWorkflowSequence &&
       (parameterCsv?.status === "requesting" || parameterCsv?.status === "waiting");
+    const upstreamReceiptsConfirmed = ["sync", "swing", ...cards].every(stage => {
+      const receipt = savedActive?.stages.find(row => row.stage === stage);
+      return receipt !== undefined && !activeExecution(receipt.status);
+    });
+    const savedStage4Receipt = savedActive?.stages.find(row => row.stage === "actionables");
     const canPublishSaved = savedActive?.sequence === displayedWorkflowSequence && !waitingForParameterCsv &&
+      upstreamReceiptsConfirmed && (!savedStage4Receipt || activeExecution(savedStage4Receipt.status)) &&
       workflowWork.every(item => item.name === getStageTileLabel("actionables")) &&
       Boolean(states[section.portfolio].swing.sourceRevision);
+    const stageConfirmationNotice = parameterCsv?.sequence === displayedWorkflowSequence &&
+      parameterCsv?.status === "accepted" && !upstreamReceiptsConfirmed
+      ? "Stage 3 inputs accepted. Waiting for saved scorecard receipts."
+      : "Waiting for workflow stage confirmation";
     const recoveryKey = `${broker}:${displayedWorkflowSequence}`;
     const runningTiles = workflowWork.filter(({status}) => status === "running" || status === "processing").map(({name}) => name);
     const queuedTiles = workflowWork.filter(({status}) => status !== "running" && status !== "processing").map(({name}) => name);
@@ -9381,7 +9392,7 @@ ${zerodhaExecutionMode === "direct_market"
                 {runningTiles.length > 0 && <p><strong>Running</strong> · {runningTiles.join(", ")}</p>}
                 {queuedTiles.length > 0 && <p><strong>Queued</strong> · {queuedTiles.join(", ")}</p>}
                 {waitingForParameterCsv ? <p>Waiting for the Stage 3 parameter CSV</p> :
-                  workflowWork.length === 0 && <p>{showPauseKillControls || savedActive ? "Waiting for workflow stage confirmation" : "No workflow stages running"}</p>}
+                  workflowWork.length === 0 && <p>{showPauseKillControls || savedActive ? stageConfirmationNotice : "No workflow stages running"}</p>}
                 {backgroundWork.length > 0 && <p><strong>Background work</strong> · {backgroundWork.join(" · ")}</p>}
               </div>}
             <RunSideEffectPolicyNotice policy={
