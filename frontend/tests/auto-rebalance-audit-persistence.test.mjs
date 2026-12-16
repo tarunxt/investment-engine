@@ -439,6 +439,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       indiaBoard:null, boardIssue:"", reloadBoard:()=>{}, apiService:{}, customStatuses:{},excludedExtras:{zerodha:[]},
       indiaScreeners:{library:{assigned:{og:["swing"]}},remove:()=>{}},indiaScorecardRemoval:{remove:()=>{}},
       TileRunSelection:{Provider:({children})=>children},CustomBoardTiles:()=>null,
+      cards:["rebalance","technical","threats","pairwise"],
       isCard:stage=>["rebalance","technical","threats","pairwise"].includes(stage),exports: {}, technicalInputPlanIssue, selectedInputs: { zerodha: { technical: new Set(["technical:next"]) } },
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, RunSideEffectPolicyNotice: () => null,
@@ -494,6 +495,26 @@ test("workflow card retains pending status and omits the failed-history banner",
     assert.match(restoredHtml,/Pause and Kill 42/);
     assert.match(restoredHtml, /aria-label="Analysis only"[^>]*disabled=""/);
     assert.doesNotMatch(restoredHtml,/>RUN</);
+
+    const savedSwing = {
+      ...workflowStates.swing, workflowSequence: 42, sourceRevision: 93,
+      parameterCsv: { sequence: 42, status: "accepted", revision: 93 },
+    };
+    const renderStage4 = (receipts) => {
+      const deps = {
+        ...restored,
+        states: { zerodha: { ...workflowStates, swing: savedSwing } },
+        latestIndiaWorkflow: { ...restored.latestIndiaWorkflow, stages: receipts },
+      };
+      const render = new Function(...Object.keys(deps), source)(...Object.values(deps));
+      return renderToStaticMarkup(render({ portfolio: "zerodha", title: "OG Strategy", buttonLabel: "Run" }));
+    };
+    const finishedReceipts = ["sync", "swing", ...bindings.cards].map(stage => ({ stage, status: "completed" }));
+    const waiting = renderStage4(finishedReceipts.slice(0, 2));
+    assert.match(waiting, /Stage 3 inputs accepted. Waiting for saved scorecard receipts/);
+    assert.doesNotMatch(waiting, /Publish Stage 4 from saved scorecards/);
+    assert.match(renderStage4(finishedReceipts), /Publish Stage 4 from saved scorecards/);
+
     const backoffStates = {
       ...workflowStates,
       technical: { state: "idle", workflowSequence: 42, published: { technical_recovery: { state: "scheduled", next_retry: "2026-11-30T13:00:00Z" } } },
