@@ -36,6 +36,18 @@ function ParameterTable({ market, initial, waitingOnly }: {
   const rows = data.rows.filter(row => row.sources.some(source => selected.has(source)));
   const counts = new Map<string, number>();
   for (const row of data.rows) for (const source of row.sources) counts.set(source, (counts.get(source) ?? 0) + 1);
+  const readiness = data.input_readiness;
+  const coverage = readiness?.coverage;
+  const recovering = readiness?.input_state === "recovering";
+  useEffect(() => {
+    if (!recovering || busy) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      apiService.get<RunParameterCsv>(screenerParametersApi(market, initial.sequence), { signal: controller.signal })
+        .then(next => { if (!controller.signal.aborted) setData(next); }).catch(() => {});
+    }, 12_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [market, initial.sequence, recovering, busy]);
 
   async function publish(file: File) {
     if (busy) return;
@@ -113,9 +125,21 @@ function ParameterTable({ market, initial, waitingOnly }: {
     {busy && <p role="status" className="text-sm text-slate-600">Saving run CSV…</p>}
     {issue && <p role="alert" className="text-sm text-red-700">{issue}</p>}
     <div className="text-sm text-slate-700" role="status">
-      {data.upload ? <p className="break-words">{data.upload.filename} · Saved <time dateTime={data.upload.uploaded_at}>{runTime(data.upload.uploaded_at)}</time> · Stage 3 input revision #{data.revision_id}</p>
-        : <p>Run CSV awaiting upload. Showing data already saved with the merged listings.</p>}
+      {data.upload ? <p className="break-words">{data.upload.filename} · Saved <time dateTime={data.upload.uploaded_at}>{runTime(data.upload.uploaded_at)}</time>
+        {recovering ? " · Recovering missing inputs" : ` · Stage 3 input revision #${data.revision_id}`}</p>
+        : <p>{recovering ? "Recovering verified Stage 3 inputs." : "Run CSV awaiting upload. Showing data already saved with the merged listings."}</p>}
+      {coverage && <p>{coverage.ready}/{coverage.expected} listings have the required scorecard inputs.
+        {readiness?.input_state === "partial" && " The remaining listings are unassessed."}</p>}
     </div>
+    {readiness?.dispatch_error && <p role="alert" className="text-sm text-amber-800">{readiness.dispatch_error}</p>}
+    {!!coverage?.unavailable.length && <details open={readiness?.input_state === "partial"} className="text-sm text-slate-700">
+      <summary className="cursor-pointer font-medium">{coverage.unavailable.length} listings missing required inputs</summary>
+      <ul className="mt-2 space-y-1" aria-label="Listings missing scorecard inputs">
+        {coverage.unavailable.map(item => <li key={item.listing}>
+          <strong>{item.listing}</strong> · {item.missing.join(", ")}. {item.reason}
+        </li>)}
+      </ul>
+    </details>}
     {selected.size ? <PortfolioCsvTable key={[...selected].join("/")} data={{ ...data, rows }} market={market} />
       : <p className="text-sm text-slate-600">Select a list to view its stocks.</p>}
   </section>;

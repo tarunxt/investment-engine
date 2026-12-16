@@ -1,6 +1,5 @@
 """Read and publish run-scoped parameter CSVs through the authenticated console."""
 import asyncio
-import json
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Annotated
@@ -11,7 +10,6 @@ from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
 from app.domains.auth.dependencies import get_current_user
-from app.domains.auth.models import ActivityLog
 from app.domains.mails import scorecard_wakeup
 from app.domains.mails.completion_events import add_completion_event
 from app.domains.mails.service import get_mail_preferences_from_session, update_mail_preferences_sync
@@ -19,10 +17,12 @@ from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
 from app.domains.runs.workflow_events import record
 from app.infrastructure.database.session import get_async_db
 
-from . import screener_parameters as parameters, storage
+from . import run_parameter_work, screener_parameters as parameters, storage
 from .csv_import_format import MAX_ROWS, read_csv
 from .csv_imports import CsvFile, Portfolio, decode_upload
+from .csv_scorecard_themes import CsvCardId
 from .router import workflow
+from .run_parameter_coverage import assess
 from .storage import Stage, Workflow
 from .universe import digest
 
@@ -39,6 +39,11 @@ class Capture(CsvFile):
 
 class TriggerPreference(BaseModel):
     enabled: bool
+
+
+class ParameterPlan(BaseModel):
+    cards: list[CsvCardId] = Field(default_factory=list, max_length=4)
+    board_version: int | None = Field(default=None, ge=0)
 
 
 @router.get("/gpt-trigger")
@@ -90,9 +95,16 @@ async def latest_for_source(db, original):
     return storage.Document(row) if row else original
 
 
-def present(base, revision):
+def present(base, revision, request=None):
+    manifest = revision.manifest
+    status = handoff_status(revision, request)
+    staged = (request.data.get("capture") or {}) if request and not status["uploaded"] else {}
+    if staged:
+        manifest = {**manifest, "run_parameters": {**manifest["run_parameters"],
+                    "rows": request.data.get("collected") or staged["rows"],
+                    "csv": {key: value for key, value in staged.items() if key != "rows"}}}
     return {"sequence": base.manifest["sequence"], "base_revision_id": base.id, "revision_id": revision.id,
-            **parameters.dataset(revision.manifest)}
+            **parameters.dataset(manifest), **({"input_readiness": status} if "input_state" in status else {})}
 
 
 async def find_request(db, revision):
@@ -102,12 +114,24 @@ async def find_request(db, revision):
 
 
 def handoff_status(revision, request):
-    csv = revision.manifest.get("run_parameters", {}).get("csv")
+    manifest = revision.manifest
+    params = manifest.get("run_parameters", {})
+    csv = params.get("csv")
     result = {"revision_id": revision.id, "uploaded": bool(csv)}
     if request:
         result["requested_at"] = request.row.created_at.replace(tzinfo=timezone.utc).isoformat()
     if csv and csv.get("uploaded_at"):
         result["uploaded_at"] = csv["uploaded_at"]
+    if run_parameter_work.managed(manifest):
+        data = request.data if request else {}
+        coverage = params.get("input_coverage") if csv else data.get("input_coverage")
+        if coverage is None:
+            capture = data.get("capture") or {}
+            coverage = assess(manifest, capture.get("rows", params.get("rows", {})))
+        state = ("partial" if coverage["unavailable"] else "ready") if csv else "recovering" if request else "waiting"
+        result.update(input_state=state, coverage=coverage)
+        if data.get("dispatch_error"):
+            result["dispatch_error"] = data["dispatch_error"]
     return result
 
 
@@ -129,18 +153,18 @@ async def pending_runs(portfolio: Portfolio, response: Response, db=Depends(get_
     for sequence, revision_id in requests:
         base = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
         if base and not (await latest_for_source(db, base)).manifest["run_parameters"].get("csv"):
+            request = await find_request(db, base)
+            if request and request.data.get("capture"):
+                continue
             if portfolio == "indmoney_us" and base.manifest.get("us_og_rule_capture"):
-                from .us_run_parameters import queued
-
-                if await queued(db, user.id, base):
-                    continue
+                continue   # The US workflow has a native parameter collector.
             waiting.append({"sequence": sequence, "base_revision_id": revision_id})
     return waiting
 
 
 @router.post("/request")
 async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Response,
-                      db=Depends(get_async_db), user=Depends(get_current_user)):
+                      db=Depends(get_async_db), user=Depends(get_current_user), plan: ParameterPlan | None = None):
     response.headers["Cache-Control"] = "private, no-store"
     revision = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
     if revision is None:
@@ -148,31 +172,40 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
     sequence = revision.manifest["sequence"]
     parent = await workflow(db, user.id, portfolio, sequence)
     base = await base_revision(db, user.id, portfolio, sequence)
-    if base.id != revision_id or parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES:
+    if (base.id not in (revision_id, revision.data.get("parameters_base_revision_id"))
+            or parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES):
         raise HTTPException(409, "This run is no longer waiting for that Stage 2 revision.")
     if not base.manifest.get("run_parameters", {}).get("eligible"):
         raise HTTPException(422, "This run has no merged parameter rows.")
     enriched = await latest_for_source(db, base)
     request = await find_request(db, base)
-    if enriched.manifest["run_parameters"].get("csv"):
+    managed = run_parameter_work.managed(base.manifest)
+    accepted = enriched.manifest["run_parameters"].get("csv")
+    if accepted and (not managed or not (plan and plan.cards)):
         return handoff_status(enriched, request)
+    notify = request is None and not accepted and portfolio == "india"
     if request is None:
         request = await storage.append(db, parent.id, "parameters_request", str(base.id), {}, revision_id=base.id)
-        if portfolio == "indmoney_us" and base.manifest.get("us_og_rule_capture"):
-            from .screener_runs import PENDING
-            from .us_run_parameters import RESOURCE
+    new_plan = managed and plan and plan.cards and not request.data.get("rule_plan")
+    if new_plan:
+        from .board import read_board
 
-            db.add(ActivityLog(user_id=user.id, resource_id=parent.id, resource_type=RESOURCE, action=PENDING,
-                details=json.dumps(dict(status="queued", market="us", workflow_id=parent.id,
-                                        us_parameter_revision=base.id))))
-        elif scorecard_wakeup.recipient(user) and await db.run_sync(
-            lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
-        ):
-            add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
-                                 payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
-            record(db, parent.id, "parameters.wakeup_queued", "parameters",
-                   request_id=request.id, revision_id=base.id)
-    result = handoff_status(base, request)
+        board = await read_board(db, user.id, portfolio)
+        if plan.board_version != board["version"] or not set(plan.cards) <= set(board["enabled"]):
+            raise HTTPException(409, "The rule scorecard selection changed. Refresh the workflow board.")
+        request.row.summary_json = {**request.data, "rule_plan": {
+            "cards": list(dict.fromkeys(plan.cards)), "board_version": plan.board_version,
+        }}
+    if managed and (not accepted or new_plan):
+        await run_parameter_work.enqueue(db, user.id, base, immediate=bool(accepted))
+    if notify and scorecard_wakeup.recipient(user) and await db.run_sync(
+        lambda session: get_mail_preferences_from_session(session, user.id)[scorecard_wakeup.PREFERENCE]
+    ):
+        add_completion_event(db.sync_session, user_id=user.id, resource_id=parent.id,
+                             payload={"kind": scorecard_wakeup.KIND, "base_revision_id": base.id})
+        record(db, parent.id, "parameters.wakeup_queued", "parameters",
+               request_id=request.id, revision_id=base.id)
+    result = handoff_status(enriched, request)
     await db.commit()
     return result
 
@@ -182,7 +215,7 @@ async def read_run(portfolio: Portfolio, response: Response, sequence: Sequence 
                    db=Depends(get_async_db), user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
     base = await base_revision(db, user.id, portfolio, sequence)
-    return present(base, await latest_for_source(db, base))
+    return present(base, await latest_for_source(db, base), await find_request(db, base))
 
 
 @router.get("/ready")
@@ -205,9 +238,9 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     base = await base_revision(db, user.id, portfolio, sequence)
     if body.base_revision_id != base.id:
         raise HTTPException(409, "The merged Stage 2 inputs changed. Reload this run before publishing.")
-    if body.waiting_run_only and (parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES or not await storage.by_key(
-        db, "parameters_request", str(base.id), workflow_id=parent.id, revision_id=base.id,
-    )):
+    request = await find_request(db, base)
+    active = parent.status in AUTO_REBALANCE_ACTIVE_STATUSES
+    if body.waiting_run_only and (not active or not request):
         raise HTTPException(409, "This run is no longer waiting for a parameter CSV.")
     try:
         headers, records, _ = await asyncio.to_thread(read_csv, raw, max_bytes=MAX_RUN_CSV_BYTES,
@@ -216,15 +249,50 @@ async def publish_run(portfolio: Portfolio, sequence: Sequence, body: Capture, r
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
-    revision = await save_capture(db, base, filename, raw, as_of, rows, waiting_only=body.waiting_run_only)
-    result = present(base, revision)
+    if active and run_parameter_work.managed(base.manifest) and (request or base.manifest["run_parameters"].get("eligible")):
+        if request is None:
+            request = await storage.append(db, parent.id, "parameters_request", str(base.id), {}, revision_id=base.id)
+        revision = await stage_capture(db, user.id, base, request, filename, raw, as_of, rows)
+    else:
+        revision = await save_capture(db, base, filename, raw, as_of, rows, waiting_only=body.waiting_run_only)
+    result = present(base, revision, request)
     await db.commit()
     return result
 
 
-async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=False, source="Run parameters CSV"):
-    """Publish a validated capture while the caller holds the workflow lock."""
+async def stage_capture(db, owner, base, request, filename, raw, as_of, rows):
     content_hash = sha256(raw).hexdigest()
+    latest = await latest_for_source(db, base)
+    if latest.id != base.id:
+        if latest.manifest["run_parameters"]["csv"]["content_sha256"] == content_hash:
+            return latest
+        raise HTTPException(409, "This workflow already has a frozen Stage 3 input revision.")
+    previous = request.data.get("capture")
+    if previous:
+        if previous["content_sha256"] == content_hash:
+            return latest
+        if previous["data_as_of"] >= as_of:
+            raise HTTPException(409, "This run already has a CSV with the same or a later capture time.")
+    coverage = assess(base.manifest, rows)
+    if coverage["unavailable"]:
+        request.row.summary_json = {**request.data, "collected": {}, "input_coverage": coverage,
+            "capture": {"filename": filename, "source": "Run parameters CSV", "rows": rows, "records": len(rows), "content_sha256": content_hash,
+                        "data_as_of": as_of, "uploaded_at": datetime.now(timezone.utc).isoformat()}}
+        record(db, base.row.workflow_id, "parameters.capture_saved", "parameters", revision_id=base.id,
+               listings=len(rows), missing=len(coverage["unavailable"]))
+    else:
+        latest = await save_capture(db, base, filename, raw, as_of, rows, waiting_only=True, input_coverage=coverage)
+        request.row.summary_json = {key: value for key, value in request.data.items()
+                                    if key not in ("capture", "collected", "input_coverage")}
+    if coverage["unavailable"] or request.data.get("rule_plan"):
+        await run_parameter_work.enqueue(db, owner, base, immediate=True)
+    return latest
+
+
+async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=False, source="Run parameters CSV",
+                       content_hash=None, input_coverage=None):
+    """Publish a validated capture while the caller holds the workflow lock."""
+    content_hash = content_hash or sha256(raw).hexdigest()
     latest = await latest_for_source(db, base)
     previous = latest.manifest.get("run_parameters", {}).get("csv")
     if previous:
@@ -237,12 +305,13 @@ async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=Fal
 
     now = datetime.now(timezone.utc)
     cutoff = max(datetime.fromisoformat(base.manifest["as_of"]), datetime.fromisoformat(as_of)).isoformat()
-    if base.manifest["market"] == "india":
+    if base.manifest["market"] == "india" and input_coverage is None:
         from .india_run_technicals import backfill
 
         rows = await backfill(db, base.manifest, rows, as_of)
     manifest = {**base.manifest, "as_of": cutoff, "run_parameters": {
         "sources": parameters.selected_sources(base.manifest), "eligible": len(rows), "rows": rows,
+        **({"input_coverage": input_coverage} if input_coverage is not None else {}),
         "csv": {"filename": filename, "source": source, "records": len(rows),
                 "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash},
     }}

@@ -148,7 +148,14 @@ export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
 // Leave time for the BFF's bounded 20-second scorecard read.
 export const SCORECARD_READ_OPTIONS = { timeoutMs: 22_000 };
 const PAIRWISE_VALIDATION_READ_OPTIONS = { timeoutMs: 50_000 };
-type ParameterReadiness = { revision_id: number; uploaded: boolean; requested_at?: string; uploaded_at?: string };
+export type ParameterReadiness = {
+  revision_id: number; uploaded: boolean; requested_at?: string; uploaded_at?: string;
+  input_state?: "waiting" | "recovering" | "ready" | "partial";
+  dispatch_error?: string;
+  coverage?: { expected: number; ready: number; unavailable: {
+    listing: string; holding: boolean; missing: string[]; reason: string;
+  }[] };
+};
 export const isCard = (value:string):value is CardKey => (cards as readonly string[]).includes(value);
 export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, market: AutoRebalancePortfolioKey) {
   const base=URLs.runs.list()+"/scorecards/"+market;
@@ -159,8 +166,8 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     technicalCoverage:(sequence:number)=>client.get<WorkflowCoverage>(base+"/workflows/"+sequence+"/technical-coverage",SCORECARD_READ_OPTIONS),
     parameterReadiness:(revision:number)=>client.get<ParameterReadiness>(base+"/screener-parameters/ready?revision_id="+revision),
     pendingParameterRuns:()=>client.get<{sequence:number;base_revision_id:number}[]>(base+"/screener-parameters/pending"),
-    requestParameters:(revision:number)=>client.post<ParameterReadiness>(
-      base+"/screener-parameters/request?revision_id="+revision, {}),
+    requestParameters:(revision:number, plan?: {cards: string[]; board_version: number})=>client.post<ParameterReadiness>(
+      base+"/screener-parameters/request?revision_id="+revision, plan ?? {}),
     publishSavedActionables:(sequence:number)=>client.post<CardFinal>(base+"/workflows/"+sequence+"/publish-saved-actionables",{},{timeoutMs:65_000}),
     technicalExecutions:(rows:Record<string,unknown>[])=>client.post<Record<string,unknown>>(base+"/technical-execution-review",rows),
     pairTrials:()=>client.get<Record<string,unknown>[]>(base+"/pairwise-trials"),

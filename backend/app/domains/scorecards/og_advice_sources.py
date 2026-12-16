@@ -42,7 +42,8 @@ def _contiguous_same_feed(history, schedule):
 
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
-                           gaps=None, private=None, allow_short=False, allowed_feeds=None):
+                           gaps=None, private=None, allow_short=False, allowed_feeds=None,
+                           required_sessions=CHANNEL_HISTORY_SESSIONS):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -56,7 +57,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
     for venue, exact in groups.items():
         schedule = (archive_schedule(market, venue, decision, calendar_events)
                     if schedules is None else schedules.get(venue, {}))
-        if gaps is not None and len(schedule) < CHANNEL_HISTORY_SESSIONS:
+        if gaps is not None and len(schedule) < required_sessions:
             gaps.update(dict.fromkeys(exact, "calendar"))
             continue
         if not schedule:
@@ -74,7 +75,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             else:
                 dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()
                          if rows and (gaps is None or len(rows) >= (
-                             TIGHT_BASE_WIDTH_SESSIONS if allow_short else CHANNEL_HISTORY_SESSIONS))}
+                             TIGHT_BASE_WIDTH_SESSIONS if allow_short else required_sessions))}
             action_windows = await market_archive.read_action_windows(db, exact, dates, observed, combine=gaps is not None)
             if private:
                 await private.fill(exact, schedule, archive, action_windows, splits=splits)
@@ -96,7 +97,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             if allowed_feeds is not None and (not rows or rows[-1][1].get("feed") not in allowed_feeds):
                 continue
             if gaps is not None:
-                if len(rows) < CHANNEL_HISTORY_SESSIONS:
+                if len(rows) < required_sessions:
                     gaps[listing] = "bars"
                     if not (allow_short and len(rows) >= TIGHT_BASE_WIDTH_SESSIONS and listing in action_windows):
                         continue

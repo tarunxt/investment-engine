@@ -12,7 +12,7 @@ import { StrategyRiskHorizon } from "@/components/scorecards/StrategyRiskHorizon
 import { SavedBasketScore } from "@/components/scorecards/SavedBasketScore";
 import { BasketScorecardToggle, basketScorecardCells, basketScorecardColumns, basketScorecardHeaders } from "@/components/scorecards/BasketScorecardColumns";
 import { basketSourceRunIds, bindIndependentBasket, includeFinalListings, indiaBasketSourceNotice, routeIndiaFinal, usableIndiaBasketScore, type BasketScorecard } from "@/lib/scorecardBasket";
-import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights, cardLabel, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
+import { additionalBoardCards, boardApi, boardChanged, boardEvent, boardWeights, cardLabel, isCsvScorecard, notifyWeightRefresh, type Board, type BoardRunChoices } from "@/lib/scorecardBoard";
 import { useScorecardBoard } from "@/components/scorecards/useScorecardBoard";
 import { useScorecardRemoval } from "@/components/scorecards/useScorecardRemoval";
 import { CustomBoardTiles } from "@/components/scorecards/CustomBoardTiles";
@@ -6832,7 +6832,9 @@ ${zerodhaExecutionMode === "direct_market"
           ]);
           if (readiness?.uploaded) {
             swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id,
-              startedAt: readiness.requested_at, endedAt: readiness.uploaded_at };
+              startedAt: readiness.requested_at, endedAt: readiness.uploaded_at, missing: readiness.coverage?.unavailable.length };
+          } else if (readiness?.input_state === "recovering" && latest?.sequence === sequence && activeExecution(latest.status)) {
+            swing.parameterCsv = { sequence, status: "recovering", startedAt: readiness.requested_at };
           } else if (pending.some(run => run.sequence === sequence && run.base_revision_id === saved.revision_id)) {
             swing.parameterCsv = { sequence, status: "waiting", startedAt: readiness?.requested_at };
           }
@@ -8573,23 +8575,25 @@ ${zerodhaExecutionMode === "direct_market"
             sourceListingCount: source.manifest.stocks.length,
             parameterCsv: parameters?.csv ? {sequence, status: "accepted", revision: source.id} : undefined,
           });
-          if (parameters?.csv && source.manifest.sequence === sequence) {
-            const ready = await api.parameterReadiness(source.id).catch(() => null);
-            if (ready?.uploaded) updateStage(portfolio, "swing", { parameterCsv: {
-              sequence, status: "accepted", revision: ready.revision_id,
-              startedAt: ready.requested_at, endedAt: ready.uploaded_at,
-            } });
-          } else if (waitForParameters && (selectedCards.length || customToRun.length) && parameters?.eligible && !parameters.csv) {
+          const ruleCards = customToRun.filter(card => isCsvScorecard(card.id)).map(card => card.id);
+          if (source.manifest.sequence === sequence && waitForParameters && parameters?.eligible &&
+              (selectedCards.length || customToRun.length) && (!parameters.csv || ruleCards.length)) {
             let startedAt = new Date().toISOString();
             updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "requesting", startedAt}});
             const stopped = () => execution.cancelled || !isCurrentWorkflowOwner(runtimeOwner);
             let parameterCsv: StageInfo["parameterCsv"];
             try {
-              let ready = await retryWorkflowRead(() => api.requestParameters(source.id), "Request run parameters", stopped,
+              const plan = ruleCards.length ? {cards: ruleCards, board_version: board.version} : undefined;
+              let ready = await retryWorkflowRead(() => api.requestParameters(source.id, plan), "Request run parameters", stopped,
                 undefined, traceRetry("parameters", "parameters_request"));
               startedAt = ready.requested_at ?? startedAt;
-              if (!ready.uploaded) updateStage(portfolio, "swing", {parameterCsv: {sequence, status: "waiting", startedAt}});
+              let displayedStatus: "recovering" | "waiting" | undefined;
               while (!ready.uploaded) {
+                const status = ready.input_state === "recovering" ? "recovering" : "waiting";
+                if (displayedStatus !== status) {
+                  displayedStatus = status;
+                  updateStage(portfolio, "swing", {parameterCsv: {sequence, startedAt, status}});
+                }
                 if (await stopIfRequested()) return;
                 await sleep(10_000);
                 if (await stopIfRequested()) return;
@@ -8597,16 +8601,22 @@ ${zerodhaExecutionMode === "direct_market"
                   undefined, traceRetry("parameters", "parameters_readiness"));
               }
               parameterCsv = {sequence, status: "accepted", revision: ready.revision_id,
-                startedAt: ready.requested_at ?? (ready.uploaded_at ? undefined : startedAt),
-                endedAt: ready.uploaded_at ?? new Date().toISOString()};
+                startedAt: ready.requested_at, endedAt: ready.uploaded_at ?? new Date().toISOString(),
+                ...(ready.coverage ? {missing: ready.coverage.unavailable.length} : {})};
             } catch (error) {
               if (!parameterCsv && !stopped()) parameterCsv = {sequence, status: "failed",
                 startedAt, endedAt: new Date().toISOString()};
               throw error;
             } finally {
-              updateStage(portfolio, "swing", {parameterCsv});
+              if (parameterCsv) updateStage(portfolio, "swing", {parameterCsv});
             }
-            source = await api.read(parameterCsv.revision);
+            if (parameterCsv.revision !== source.id) source = await api.read(parameterCsv.revision);
+          } else if (parameters?.csv && source.manifest.sequence === sequence) {
+            const ready = await api.parameterReadiness(source.id).catch(() => null);
+            if (ready?.uploaded) updateStage(portfolio, "swing", { parameterCsv: {
+              sequence, status: "accepted", revision: ready.revision_id,
+              startedAt: ready.requested_at, endedAt: ready.uploaded_at, missing: ready.coverage?.unavailable.length,
+            } });
           }
           if (await stopIfRequested()) return;
           if (checkpoint) { checkpoint.scoringRevision = source.id; saveIndiaCheckpoint(checkpoint); }
@@ -9306,7 +9316,7 @@ ${zerodhaExecutionMode === "direct_market"
     const workflowWork = [...activeStages, ...customActivity];
     const parameterCsv = states[portfolio].swing.parameterCsv;
     const waitingForParameterCsv = parameterCsv?.sequence === displayedWorkflowSequence &&
-      (parameterCsv?.status === "requesting" || parameterCsv?.status === "waiting");
+      (parameterCsv?.status === "requesting" || parameterCsv?.status === "waiting" || parameterCsv?.status === "recovering");
     const upstreamReceiptsConfirmed = ["sync", "swing", ...cards].every(stage => {
       const receipt = savedActive?.stages.find(row => row.stage === stage);
       return receipt !== undefined && !activeExecution(receipt.status);
@@ -9391,7 +9401,7 @@ ${zerodhaExecutionMode === "direct_market"
               <div role="status" aria-label="Workflow activity" className="mt-2 space-y-1 text-sm text-slate-700">
                 {runningTiles.length > 0 && <p><strong>Running</strong> · {runningTiles.join(", ")}</p>}
                 {queuedTiles.length > 0 && <p><strong>Queued</strong> · {queuedTiles.join(", ")}</p>}
-                {waitingForParameterCsv ? <p>Waiting for the Stage 3 parameter CSV</p> :
+                {waitingForParameterCsv ? <p>{parameterCsv?.status === "recovering" ? "Recovering verified Stage 3 inputs" : "Waiting for the Stage 3 parameter CSV"}</p> :
                   workflowWork.length === 0 && <p>{showPauseKillControls || savedActive ? stageConfirmationNotice : "No workflow stages running"}</p>}
                 {backgroundWork.length > 0 && <p><strong>Background work</strong> · {backgroundWork.join(" · ")}</p>}
               </div>}

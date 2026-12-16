@@ -429,3 +429,176 @@ def test_recovery_allows_the_exact_trigger_and_keeps_general_mail_blocked():
     assert "app.domains.mails.tasks.deliver_completion_email" not in recovery_tasks()
     assert recovery_http_allowed("PUT", "/runs/scorecards/india/screener-parameters/gpt-trigger")
     assert not recovery_http_allowed("PUT", "/mails/preferences")
+
+
+def test_bse_recovery_resolves_scrip_on_the_original_venue_and_checks_isin():
+    from app.domains.scorecards.india_run_technicals import _verified_listings
+
+    info = {"isin": "INE917I01010", "series": "EQ"}
+    master = {"BSE:BAJAJ-AUTO": {**info, "exchange_token": "532977"}, "NSE:BAJAJ-AUTO": info,
+              "BSE:CONFLICT": {"isin": "INE000A01012", "series": "EQ", "exchange_token": "500002"}}
+    stocks = [stock("BSE", "532977"), {**stock("BSE", "CONFLICT"), "isin": info["isin"]}]
+    assert _verified_listings(stocks, master) == {"BSE:532977": ("BSE:BAJAJ-AUTO", info["isin"])}
+
+
+def test_filing_recovery_uses_the_same_unit_and_reporting_period():
+    from app.domains.scorecards.india_run_fundamentals import quarter_inputs
+
+    document = {"scope": "consolidated", "facts": [
+        {"period": ["2026-07-01", "2026-09-30"], "values": {"ProfitLossForPeriod": [125, "INR"]}},
+        {"period": ["2026-04-01", "2026-06-30"], "values": {"ProfitLossForPeriod": [95, "USD"]}},
+        {"period": ["2025-07-01", "2025-09-30"], "values": {"ProfitLossForPeriod": [100, "INR"]}},
+        {"period": ["2025-10-01", "2026-09-30"], "values": {"ProfitLossForPeriod": [600, "INR"]}},
+    ]}
+    assert quarter_inputs(document) == {"net profit latest quarter": (125, "INR"), "yoy quarterly profit growth": (25, "%")}
+    assert not quarter_inputs({**document, "scope": None})
+
+
+@pytest.mark.anyio
+async def test_us_recovery_refills_a_partial_seed_from_the_same_session(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    import httpx
+    from app.domains.scorecards import us_run_parameters
+    from app.domains.scorecards.run_parameter_coverage import missing_keys
+
+    cutoff = datetime(2026, 12, 16, 4, tzinfo=timezone.utc)
+    close = next(reversed(us_run_parameters.sessions(cutoff, 1).values()))
+    listing = "NASDAQ:GOOGL"
+    security = {**stock("NASDAQ", "GOOGL"), "identity": 'us:["SEC:1652044:GOOGL","XNAS","GOOGL"]'}
+    empty = parameters.receipt(2, cutoff.isoformat(), listing, [(None, None)] * 33)
+    seed = parameters.receipt(2, close, listing, [(210, "USD"), *([(None, None)] * 32)])
+    manifest = {"stocks": [security], "run_parameters": {"rows": {listing: seed}}}
+
+    @asynccontextmanager
+    async def cache():
+        yield None
+
+    def unexpected_request(request):
+        pytest.fail(f"Unexpected network request to {request.url.host}")
+
+    collect = AsyncMock(return_value=(close, {listing: {"current price": 211, "dma 50": 195, "rsi": 55}}))
+    monkeypatch.setattr(us_run_parameters, "redis_client", cache)
+    monkeypatch.setattr(us_run_parameters, "httpx", SimpleNamespace(
+        AsyncClient=lambda **options: httpx.AsyncClient(transport=httpx.MockTransport(unexpected_request), **options)))
+    monkeypatch.setattr(us_run_parameters, "us_directory", AsyncMock(return_value={}))
+    monkeypatch.setattr(us_run_parameters, "collect", collect)
+    recovered, reasons = await us_run_parameters.recover(OWNER.id, manifest, {listing: empty}, cutoff)
+    assert not reasons and not missing_keys(recovered[listing])
+    assert recovered[listing]["values"][0] == 210
+    assert recovered[listing]["technical_backfill"]["as_of"] == us_run_parameters.timestamp(close).isoformat()
+    assert collect.await_args.args[1][0]["identity"]["share_class"] == "GOOGL"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market,portfolio,exchange,sequence,count", [
+    ("india", "india", "BSE", 334, 79), ("us", "indmoney_us", "NASDAQ", 159, 41),
+])
+@pytest.mark.parametrize("available", [True, False])
+async def test_shared_parameter_recovery_replays_frozen_roster(audit_db, monkeypatch, market, portfolio,
+                                                        exchange, sequence, count, available):
+    import httpx
+    from app.domains.scorecards import board, final, run_parameter_work, screener_runs
+    from app.domains.scorecards.csv_scorecard_runs import start
+    from app.domains.scorecards.csv_scorecard_themes import THEMES
+    from app.domains.scorecards.universe_scope import FULL_UNIVERSE
+
+    rule_cards = [csv_scorecard.CARD, *THEMES]
+    monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"enabled": rule_cards, "version": 4}))
+    monkeypatch.setattr(scorecard_wakeup, "recipient", lambda user: None)
+    # Exercise the normal retry path without wall-clock waits.
+    monkeypatch.setattr(run_parameter_work, "RETRY_DELAYS", (0,))
+    symbols = ["BAJAJ-AUTO", "CONCORDBIO", "CROMPTON", "MPIMANIPAL", "TVSMOTOR"] if market == "india" else [
+        "AVGO", "GOOGL", "META", "MSFT", "NVDA"]
+    failed = {f"{exchange}:{symbol}" for symbol in symbols}
+    stocks = [stock(exchange, symbol, origin="holding", units=2) for symbol in symbols]
+    candidate_exchange = "NSE" if market == "india" else exchange
+    stocks += [stock(candidate_exchange, f"TEST{i}", sources=[1]) for i in range(count - len(stocks))]
+    for item in stocks:
+        item["settled"] = item["units"]
+    captured = datetime.now(timezone.utc) - timedelta(minutes=2)
+    manifest = {"market": market, "sequence": sequence, "strategy": "og", "snapshot_at": captured.isoformat(),
+                "as_of": captured.isoformat(), "stocks": stocks, "screener_runs": {}, "swing_job_ids": [1], "evidence": [],
+                "scorecard_candidate_scope": FULL_UNIVERSE, "us_og_rule_capture": market == "us",
+                "run_parameters": {"sources": {"swing": "Swing Scan"}, "eligible": count, "rows": {}}}
+
+    calls = 0
+
+    async def recover(_sessions, owner, frozen, capture, previous, cutoff):
+        nonlocal calls
+        calls += 1
+        assert owner == OWNER.id and frozen["sequence"] == sequence and len(frozen["stocks"]) == count
+        assert cutoff == captured and capture["records"] == count
+        if calls == 1:
+            request = httpx.Request("GET", "https://example.test/parameters")
+            response = httpx.Response(504, request=request)
+            raise httpx.HTTPStatusError("Gateway timeout", request=request, response=response)
+        rows = run_parameter_work.initial_rows(frozen, capture, previous, cutoff)
+        if available:
+            unit = "INR" if market == "india" else "USD"
+            for listing in failed:
+                for index, value, measure in [(0, 100, unit), (7, 57, "number"), (15, 96, unit)]:
+                    rows[listing]["values"][index], rows[listing]["units"][index] = value, measure
+        return rows, dict.fromkeys(failed, "Verified exchange history is unavailable.")
+
+    monkeypatch.setattr(run_parameter_work, "prepare", recover)
+    async with audit_db.sessions() as db:
+        workflow = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio=portfolio, sequence=sequence, label="Recovery", status="processing")
+        db.add(workflow)
+        await db.flush()
+        workflow_id = workflow.id
+        source = await storage.append(db, workflow_id, "revision", "frozen", {"manifest": manifest, "digest": "frozen"})
+        source_id = source.id
+        await db.commit()
+        plan = routes.ParameterPlan(cards=rule_cards, board_version=4)
+        assert (await routes.request_run(portfolio, source_id, Response(), db, OWNER, plan))["input_state"] == "recovering"
+        cells = []
+        for item in (await routes.read_run(portfolio, Response(), sequence, db, OWNER))["rows"]:
+            values = ["" if item["listing"] in failed else "10"] * 33
+            cells.append([*item["cells"][:3], captured.isoformat(), *values])
+        payload = upload(source_id, market, cells)
+        staged = await routes.publish_run(portfolio, sequence, payload, Response(), db, OWNER)
+        assert staged["revision_id"] == source_id and staged["input_readiness"]["uploaded"] is False
+        assert set(row["listing"] for row in staged["input_readiness"]["coverage"]["unavailable"]) == failed
+        assert await routes.publish_run(portfolio, sequence, payload, Response(), db, OWNER) == staged
+        with pytest.raises(HTTPException, match="verified Stage 3 input revision"):
+            await start(db, OWNER, source_id, SimpleNamespace(sequence=sequence, board_version=4), portfolio)
+        await db.rollback()
+
+    job = await screener_runs.claim(audit_db.sessions)
+    await screener_runs.execute(audit_db.sessions, *job)
+    async with audit_db.sessions() as db:
+        pending = await routes.readiness(portfolio, source_id, Response(), db, OWNER)
+        assert pending["input_state"] == "recovering" and pending["uploaded"] is False
+        assert all("504" in row["reason"] for row in pending["coverage"]["unavailable"])
+    retry = await screener_runs.claim(audit_db.sessions)
+    assert retry[0] == job[0] and retry[2]["attempts"] == 2
+    await screener_runs.execute(audit_db.sessions, *retry)
+    # A stale lease redelivery must leave the same revision and attempts.
+    await screener_runs.execute(audit_db.sessions, *retry)
+
+    async with audit_db.sessions() as db:
+        readiness = await routes.readiness(portfolio, source_id, Response(), db, OWNER)
+        assert readiness["uploaded"] and readiness["input_state"] == ("ready" if available else "partial")
+        assert readiness["coverage"]["ready"] == (count if available else count - 5)
+        latest = await storage.lookup(db, OWNER.id, portfolio, "revision", readiness["revision_id"])
+        assert latest.id != source_id and len(latest.manifest["run_parameters"]["rows"]) == count
+        attempts = (await db.scalars(select(storage.Stage).where(storage.Stage.workflow_id == workflow_id,
+                                     storage.of_kind("attempt", latest.id)))).all()
+        assert {row.summary_json["card"] for row in attempts} == set(rule_cards)
+        assert len(attempts) == 4 and calls == 2
+        for attempt in attempts:
+            result = attempt.summary_json["result"]
+            assert result["scored"] == readiness["coverage"]["ready"]
+            if not available:
+                for row in result["rows"]:
+                    if row["listing"] in failed:
+                        assert row["coverage"] == "Unassessed" and "Verified exchange history" in row["reason"]
+        outputs = {item.summary_json["card"]: item.summary_json["result"] for item in attempts}
+        final_rows = final.calculate_final(latest.manifest, outputs, {"aggregation": final.SCORECARD_MEAN})
+        if not available:
+            for row in final_rows:
+                if row["listing"] in failed:
+                    assert not row["trade_eligible"] and row["action"] is None and row["status"] == "Unassessed"
+        assert (await routes.request_run(portfolio, latest.id, Response(), db, OWNER, plan))["revision_id"] == latest.id
+        assert await screener_runs.claim(audit_db.sessions) is None

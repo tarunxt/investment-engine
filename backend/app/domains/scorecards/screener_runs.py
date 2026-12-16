@@ -256,8 +256,9 @@ async def claim(sessions):
     async with sessions() as db:
         payload = (type_coerce(ActivityLog.details, JSON) if db.bind.dialect.name == "sqlite"
                    else cast(ActivityLog.details, JSON))
+        retry_at = payload["retry_at"].as_string()
         row = await db.scalar(select(ActivityLog).where(or_(
-            ActivityLog.action.in_((PENDING, BULK_PENDING)),
+            ActivityLog.action.in_((PENDING, BULK_PENDING)) & (retry_at.is_(None) | (retry_at <= now.isoformat())),
             ActivityLog.action.in_((RUNNING, BULK_RUNNING)) &
             (payload["lease_until"].as_string() <= now.isoformat())
         )).order_by(ActivityLog.id).limit(1).with_for_update(skip_locked=True))
@@ -271,7 +272,10 @@ async def claim(sessions):
         data.update(status="running", token=uuid4().hex, attempts=data.get("attempts", 0) + 1,
                     lease_until=(now + timedelta(minutes=5)).isoformat())
         row.action, row.details = BULK_RUNNING if bulk else RUNNING, json.dumps(data)
-        if data.get("workflow_id") and data["workflow_id"] == row.resource_id:
+        if (data.get("parameter_revision") or data.get("us_parameter_revision")) and row.resource_id:
+            record(db, row.resource_id, "parameters.recovery_started", "parameters",
+                   revision_id=data.get("parameter_revision") or data["us_parameter_revision"], attempt=data["attempts"])
+        elif data.get("workflow_id") and data["workflow_id"] == row.resource_id:
             record(db, row.resource_id, "screener.started", "screeners",
                    screener_id=row.resource_type, record_id=row.id, attempt=data["attempts"],
                    lease_until=data["lease_until"])
@@ -353,6 +357,11 @@ async def execute_upstox(sessions, owner, data, record_id):
 
 
 async def execute(sessions, record_id, owner, data):
+    if "parameter_revision" in data or "us_parameter_revision" in data:
+        from .run_parameter_work import execute_job
+
+        await execute_job(sessions, record_id, owner, data)
+        return
     us = data.get("market") == "us"
     bulk = data.get("bulk") is True
     optional_bottom = bool(data.get("defer_bottom") and (bulk or us or data.get("bottom_settings")))
@@ -372,10 +381,6 @@ async def execute(sessions, record_id, owner, data):
 
                 output = await execute_rules(owner, data["us_rule_queries"], relaxed_queries=data.get("us_relaxed_queries"),
                                              tight_base_policy=data.get("tight_base_policy"), setup_policy=data.get("setup_policy"))
-            elif "us_parameter_revision" in data:
-                from .us_run_parameters import execute as execute_parameters
-
-                output = await execute_parameters(sessions, owner, data["us_parameter_revision"])
             else:
                 output = await (execute_us(sessions, read_only=optional_bottom) if us else execute_india(sessions, owner, data))
         if bulk and not bulk_candidates_ready(output["status"], output.get("report") or {}):

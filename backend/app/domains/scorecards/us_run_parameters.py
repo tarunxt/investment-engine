@@ -1,32 +1,22 @@
-"""Prepare the native CSV for the exact merged US workflow roster."""
-import csv
-import io
+"""Recover current US rule inputs for the exact merged workflow roster."""
 import json
-from datetime import datetime, timezone
 
 import httpx
-from fastapi import HTTPException
-from sqlalchemy import select
 
-from app.domains.auth.models import ActivityLog
 from app.domains.dashboard.distribution_reference import us_directory, us_ticker
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from . import screener_parameters as parameters, storage
-from .csv_scorecard_schema import US_CSV_HEADERS, US_INPUTS
-from .market_archive import identity_matches
+from .csv_scorecard_schema import US_INPUTS
+from .market_archive import identity_matches, timestamp
 from .research import NEW_YORK
+from .run_parameter_coverage import missing_keys
+from .screener_parameters import actual_number
 from .us_bottom_screener import REQUEST_HEADERS
-from .us_rule_screeners import SOURCE, collect
+from .us_market import sessions
+from .us_rule_metrics import PRICE_LOOKBACKS
+from .us_rule_screeners import collect
 
-RESOURCE = "us-og-run-parameters"
-
-
-async def queued(db, owner, base):
-    from .screener_runs import ACTIVE_ACTIONS
-
-    return await db.scalar(select(ActivityLog.id).where(ActivityLog.user_id == owner,
-        ActivityLog.resource_id == base.row.workflow_id, ActivityLog.resource_type == RESOURCE,
-        ActivityLog.action.in_(ACTIVE_ACTIONS)).limit(1))
+RESOURCE = "us-og-run-parameters"  # Receipts queued before the shared worker.
+UNITS = {"price": "USD", "amount": "USD", "%": "%", "number": "number", "ratio": "ratio", "shares": "shares"}
 
 
 def reference_rows(stocks, directory):
@@ -44,68 +34,48 @@ def reference_rows(stocks, directory):
                             "security_id": security, "share_class": share_class}}
 
 
-async def build_csv(owner, manifest, captured):
-    sources = parameters.selected_sources(manifest)
-    stocks = [stock for stock, _ in parameters.roster(manifest, sources)]
-    seeds = manifest["run_parameters"].get("rows", {})
-    since = captured.astimezone(NEW_YORK).date()
-    # The rule batch has already collected parameters for its verified matches.
-    # Stage 3 only needs a new lookup for the rest of this run's holdings and Swing candidates.
-    from .us_market import sessions
+def merge_row(row, fields, close):
+    values, units = list(row["values"]), list(row["units"])
+    missing = set(missing_keys(row))
+    history_headers = []
+    for index, (key, header, measure) in enumerate(US_INPUTS):
+        value, unit = fields.get(key), UNITS[measure]
+        if (values[index] is None or key in missing) and actual_number(value, unit, measure, "us"):
+            values[index], units[index] = value, unit
+            if key in PRICE_LOOKBACKS:
+                history_headers.append(header)
+    result = {**row, "values": values, "units": units}
+    if history_headers:
+        earlier = row.get("technical_backfill") or {}
+        result["technical_backfill"] = {"source": "Verified US daily history", "as_of": timestamp(close).isoformat(),
+                                         "headers": list(dict.fromkeys([*earlier.get("headers", ()), *history_headers]))}
+    return result
 
-    latest_close = next(reversed(sessions(captured, 1).values()))
-    fresh = {key: seed["values"] for key, seed in seeds.items()
-             if datetime.fromisoformat(seed["as_of"]) == datetime.fromisoformat(latest_close)}
-    missing = [row for row in stocks if row["listing"] not in fresh]
-    other = {}
-    if missing:
-        async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
-            directory = await us_directory(client, cache, since)
-        _, other = await collect(owner, list(reference_rows(missing, directory)), captured)
-    if not fresh and not any(data.get("current price") for data in other.values()):
-        raise ValueError("US run parameters need verified completed-session price data.")
-    out = io.StringIO(newline="")
-    writer = csv.writer(out)
-    writer.writerow(US_CSV_HEADERS)
-    typed = []
-    for line, stock in enumerate(stocks, 2):
+
+async def recover(owner, manifest, rows, cutoff):
+    close = next(reversed(sessions(cutoff, 1).values()), None)
+    recovered = dict(rows)
+    for listing, seed in manifest["run_parameters"].get("rows", {}).items():
+        if close and listing in recovered and timestamp(seed.get("as_of")) == timestamp(close):
+            fields = {key: value for (key, _, _), value in zip(US_INPUTS, seed["values"], strict=True)}
+            recovered[listing] = merge_row(recovered[listing], fields, close)
+    pending = [stock for stock in manifest["stocks"] if missing_keys(recovered[stock["listing"]])]
+    if not pending:
+        return recovered, {}
+    async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
+        directory = await us_directory(client, cache, cutoff.astimezone(NEW_YORK).date())
+    references = list(reference_rows(pending, directory))
+    identities = {ref["identity"]["instrument"] for ref in references}
+    market_close, observed = await collect(owner, references, cutoff) if references else (None, {})
+    if references and (not close or timestamp(market_close) != timestamp(close)):
+        raise ValueError("US Stage 3 recovery needs evidence for the frozen completed session.")
+    reasons = {}
+    for stock in pending:
         listing = stock["listing"]
-        values = fresh.get(listing)
-        if values is None:
-            values = [other.get(listing, {}).get(key) for key, _, _ in US_INPUTS]
-        row = [stock["name"], stock["symbol"], stock["exchange"], captured.isoformat(),
-               *(parameters.display_value(value, field[2], "us") for field, value in zip(US_INPUTS, values, strict=True))]
-        writer.writerow(row)
-        typed.append((line, row))
-    return out.getvalue().encode("utf-8"), *parameters.upload_rows(manifest, US_CSV_HEADERS, typed)
-
-
-async def execute(sessions, owner, revision_id):
-    from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
-    from .router import workflow
-    from .screener_parameters_routes import base_revision, find_request, latest_for_source, save_capture
-
-    async with sessions() as db:
-        started = await storage.lookup(db, owner, "indmoney_us", "revision", revision_id)
-        if not started or not started.manifest.get("us_og_rule_capture"):
-            raise ValueError("The US workflow parameters revision is unavailable.")
-        manifest = started.manifest
-        current = await latest_for_source(db, started)
-        if current.id != revision_id:
-            return {"status": "completed", "revision_id": current.id}
-    captured = datetime.now(timezone.utc)
-    raw, as_of, rows = await build_csv(owner, manifest, captured)
-    async with sessions() as db:
-        parent = await workflow(db, owner, "indmoney_us", manifest["sequence"])
-        base = await base_revision(db, owner, "indmoney_us", manifest["sequence"])
-        if base.id != revision_id or parent.status not in AUTO_REBALANCE_ACTIVE_STATUSES or not await find_request(db, base):
-            return {"status": "cancelled", "error": "This US workflow is no longer waiting for those parameters."}
-        saved = await latest_for_source(db, base)
-        if saved.id == revision_id:
-            try:
-                saved = await save_capture(db, base, f"us-workflow-{manifest['sequence']}-33-inputs.csv",
-                                           raw, as_of, rows, waiting_only=True, source=SOURCE)
-            except HTTPException as exc:
-                raise ValueError(str(exc.detail)) from exc
-        await db.commit()
-        return {"status": "completed", "revision_id": saved.id}
+        if listing not in identities:
+            reasons[listing] = "The US exchange and share class could not be verified."
+            continue
+        recovered[listing] = merge_row(recovered[listing], observed.get(listing, {}), market_close)
+        if missing_keys(recovered[listing]):
+            reasons[listing] = "The required completed-session history is unavailable for this US listing."
+    return recovered, reasons

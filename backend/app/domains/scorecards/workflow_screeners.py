@@ -40,14 +40,15 @@ async def workflow_id(db, owner, sequence, portfolio="india"):
 
 
 async def outputs(db, owner, key):
-    from .us_run_parameters import RESOURCE as PARAMETER_CAPTURE
+    from .run_parameter_work import RESOURCE as PARAMETER_CAPTURE
+    from .us_run_parameters import RESOURCE as LEGACY_PARAMETER_CAPTURE
 
     records = (await db.scalars(select(ActivityLog).where(ActivityLog.user_id == owner,
         ActivityLog.resource_id == key, ActivityLog.action.in_((BATCH, *WORKFLOW_ACTIONS)))
         .order_by(ActivityLog.id))).all()
     result = {}
     for record in records:
-        if record.resource_type == PARAMETER_CAPTURE:
+        if record.resource_type in (PARAMETER_CAPTURE, LEGACY_PARAMETER_CAPTURE):
             continue
         data = json.loads(record.details)
         if record.action == BATCH:
