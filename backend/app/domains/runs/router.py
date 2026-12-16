@@ -303,6 +303,8 @@ def _stage_response(
             status = derived_status
     partial_count = sum(_status_value(job.status) == "partial" for job in jobs)
     summary = dict(event.summary_json or {}) if event else {}
+    if stage == "actionables" and summary.get("prior_frozen_final"):
+        summary["partial_notice"] = summary.get("run_status") if status == "partial" else None
     costed_jobs = [job.estimated_cost for job in jobs if job.estimated_cost is not None]
     if costed_jobs:
         summary["cost_usd"] = round(sum(costed_jobs), 12)
