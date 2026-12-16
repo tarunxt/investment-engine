@@ -98,6 +98,13 @@ async def dispatch_rules(sessions, owner, portfolio, sequence, base_id, revision
     return receipts
 
 
+def recovery_capture(revision, request_data):
+    if revision.id == request_data.get("repair_revision"):
+        params = revision.manifest["run_parameters"]
+        return {**params["csv"], "rows": params["rows"]}
+    return request_data.get("capture")
+
+
 async def execute_job(sessions, record_id, owner, data):
     from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
     from .router import workflow
@@ -119,12 +126,12 @@ async def execute_job(sessions, record_id, owner, data):
         portfolio, sequence = parent.portfolio, parent.sequence
         request = await find_request(db, base)
         request_data = dict(request.data) if request else {}
-        capture = request_data.get("capture")
+        latest = await latest_for_source(db, base)
+        capture = recovery_capture(latest, request_data)
         previous = request_data.get("collected", {})
         cutoff = datetime.fromisoformat(capture["data_as_of"] if capture else data["started_at"])
-        latest = await latest_for_source(db, base)
         manifest = base.manifest
-        already_saved = latest.id != base_id
+        already_saved = latest.id not in (base_id, request_data.get("repair_revision"))
         active = parent.status in AUTO_REBALANCE_ACTIVE_STATUSES
 
     rows, reasons, failure = {}, {}, None
@@ -158,8 +165,9 @@ async def execute_job(sessions, record_id, owner, data):
             await db.commit()
             return
         published = await latest_for_source(db, current)
-        if published.id == base_id:
-            current_capture = request.data.get("capture")
+        repairing = published.id == request.data.get("repair_revision")
+        if published.id == base_id or repairing:
+            current_capture = recovery_capture(published, request.data)
             newer = (current_capture or {}).get("content_sha256") != (capture or {}).get("content_sha256")
             coverage = assess(manifest, rows, reasons)
             if newer or (coverage["unavailable"] and attempt <= len(RETRY_DELAYS)):
@@ -177,11 +185,14 @@ async def execute_job(sessions, record_id, owner, data):
             filename = (capture or {}).get("filename") or f"run-{sequence}-parameters-{manifest['market']}-verified.csv"
             content_hash = (capture or {}).get("content_sha256") or digest(rows)
             source = "Run parameters CSV" if capture else "Verified market and run inputs"
+            repair_id = published.id if repairing else None
+            if repairing:
+                content_hash = digest([repair_id, rows, coverage])
             published = await save_capture(db, current, filename, None, cutoff.isoformat(), rows,
                                            waiting_only=True, source=source, content_hash=content_hash,
-                                           input_coverage=coverage)
+                                           input_coverage=coverage, repair_revision=repair_id)
             request.row.summary_json = {key: value for key, value in request.data.items()
-                                        if key not in ("capture", "collected", "input_coverage")}
+                                        if key not in ("capture", "collected", "input_coverage", "repair_revision")}
         revision_id, plan = published.id, request.data.get("rule_plan")
         await db.commit()
 
@@ -204,8 +215,8 @@ async def execute_job(sessions, record_id, owner, data):
             job.details = json.dumps({**data, "status": "completed", "revision_id": revision_id,
                                       "rule_receipts": receipts, "dispatch_error": dispatch_error})
             request = await storage.by_key(db, "parameters_request", str(base_id), workflow_id=parent.id, revision_id=base_id)
-            if request and dispatch_error:
-                request.row.summary_json = {**request.data, "dispatch_error": dispatch_error}
+            if request and plan:
+                request.row.summary_json = {**request.data, "rule_receipts": receipts, "dispatch_error": dispatch_error}
             record(db, parent.id, "parameters.recovery_finished", "parameters", revision_id=revision_id,
                    scorecards=len(receipts), dispatch_error=bool(dispatch_error))
             await db.commit()

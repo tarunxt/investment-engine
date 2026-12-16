@@ -1793,6 +1793,7 @@ async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
                                     db: AsyncSession = Depends(get_async_db),
                                     user: User = Depends(get_current_user)):
     from app.domains.runs.router import _build_auto_rebalance_history
+    from .screener_parameters_routes import find_request
 
     parent = await workflow(db, user.id, portfolio, sequence)
     if parent.status not in {"queued", "pending", "running", "processing"}:
@@ -1803,8 +1804,6 @@ async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
     actionables = stages.get("actionables")
     if actionables and actionables.status not in active:
         raise HTTPException(409, "Stage 4 already has a terminal receipt")
-    if any(stage not in stages or stages[stage].status in active for stage in ("sync", "swing", *CARDS)):
-        raise HTTPException(409, "Upstream stages are still awaiting completion")
     stage = storage.Stage
     data = stage.summary_json
     own_source = await db.scalar(select(stage.id).where(
@@ -1818,6 +1817,15 @@ async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
         raise HTTPException(409, "This run has no saved Stage 2 revision")
     source = await owned(db, user.id, portfolio, "revision", source_id)
     settings = await board.read_board(db, user.id, portfolio)
+    request = await find_request(db, source)
+    upstream = ("sync", "swing", *CARDS)
+    if request and request.data.get("resume_saved"):
+        planned = set(request.data["rule_plan"]["cards"])
+        if not planned or not planned <= set(request.data.get("rule_receipts", {})):
+            raise HTTPException(409, "The resumed rule scorecards are still awaiting completion")
+        upstream = ("sync", "swing", *(card for card in CARDS if card in settings["enabled"]))
+    if any(stage not in stages or stages[stage].status in active for stage in upstream):
+        raise HTTPException(409, "Upstream stages are still awaiting completion")
     rows = await db.scalars(select(stage).where(
         stage.workflow_id == parent.id, storage.of_kind("attempt", source.id),
         data["card"].as_string().in_(settings["enabled"]),

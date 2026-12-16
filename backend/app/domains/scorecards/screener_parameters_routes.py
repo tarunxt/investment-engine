@@ -44,6 +44,7 @@ class TriggerPreference(BaseModel):
 class ParameterPlan(BaseModel):
     cards: list[CsvCardId] = Field(default_factory=list, max_length=4)
     board_version: int | None = Field(default=None, ge=0)
+    resume_saved: bool = False
 
 
 @router.get("/gpt-trigger")
@@ -117,19 +118,23 @@ def handoff_status(revision, request):
     manifest = revision.manifest
     params = manifest.get("run_parameters", {})
     csv = params.get("csv")
-    result = {"revision_id": revision.id, "uploaded": bool(csv)}
+    data = request.data if request else {}
+    ready = bool(csv) and data.get("repair_revision") != revision.id
+    result = {"revision_id": revision.id, "uploaded": ready}
     if request:
         result["requested_at"] = request.row.created_at.replace(tzinfo=timezone.utc).isoformat()
     if csv and csv.get("uploaded_at"):
         result["uploaded_at"] = csv["uploaded_at"]
     if run_parameter_work.managed(manifest):
-        data = request.data if request else {}
-        coverage = params.get("input_coverage") if csv else data.get("input_coverage")
+        coverage = params.get("input_coverage") if ready else data.get("input_coverage")
         if coverage is None:
             capture = data.get("capture") or {}
             coverage = assess(manifest, capture.get("rows", params.get("rows", {})))
-        state = ("partial" if coverage["unavailable"] else "ready") if csv else "recovering" if request else "waiting"
+        state = ("partial" if coverage["unavailable"] else "ready") if ready else "recovering" if request else "waiting"
         result.update(input_state=state, coverage=coverage)
+        if rule_plan := data.get("rule_plan"):
+            result["rule_recovery"] = {"planned": len(rule_plan["cards"]), "saved": len(data.get("rule_receipts", {})),
+                                       "legacy": bool(data.get("resume_saved"))}
         if data.get("dispatch_error"):
             result["dispatch_error"] = data["dispatch_error"]
     return result
@@ -193,9 +198,17 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
         board = await read_board(db, user.id, portfolio)
         if plan.board_version != board["version"] or not set(plan.cards) <= set(board["enabled"]):
             raise HTTPException(409, "The rule scorecard selection changed. Refresh the workflow board.")
-        request.row.summary_json = {**request.data, "rule_plan": {
+        details = {**request.data, "rule_plan": {
             "cards": list(dict.fromkeys(plan.cards)), "board_version": plan.board_version,
         }}
+        if plan.resume_saved and accepted:
+            details["resume_saved"] = True
+            params = enriched.manifest["run_parameters"]
+            previous_attempt = await db.scalar(select(Stage.id).where(Stage.workflow_id == parent.id,
+                storage.of_kind("attempt", enriched.id)).limit(1))
+            if not previous_attempt and not params.get("input_coverage") and assess(enriched.manifest, params["rows"])["unavailable"]:
+                details["repair_revision"] = enriched.id
+        request.row.summary_json = details
     if managed and (not accepted or new_plan):
         await run_parameter_work.enqueue(db, user.id, base, immediate=bool(accepted))
     if notify and scorecard_wakeup.recipient(user) and await db.run_sync(
@@ -225,8 +238,13 @@ async def readiness(portfolio: Portfolio, revision_id: Sequence, response: Respo
     base = await storage.lookup(db, user.id, portfolio, "revision", revision_id)
     if not base:
         raise HTTPException(404, "This Stage 2 revision is unavailable.")
+    request = await find_request(db, base)
+    if request and request.data.get("resume_saved") and base.data.get("parameters_base_revision_id"):
+        base = await storage.lookup(db, user.id, portfolio, "revision", base.data["parameters_base_revision_id"])
+        if not base:
+            raise HTTPException(404, "The original merged input revision is unavailable.")
     selected = await latest_for_source(db, base)
-    return handoff_status(selected, await find_request(db, base))
+    return handoff_status(selected, request)
 
 
 @router.post("", status_code=201)
@@ -290,12 +308,12 @@ async def stage_capture(db, owner, base, request, filename, raw, as_of, rows):
 
 
 async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=False, source="Run parameters CSV",
-                       content_hash=None, input_coverage=None):
+                       content_hash=None, input_coverage=None, repair_revision=None):
     """Publish a validated capture while the caller holds the workflow lock."""
     content_hash = content_hash or sha256(raw).hexdigest()
     latest = await latest_for_source(db, base)
     previous = latest.manifest.get("run_parameters", {}).get("csv")
-    if previous:
+    if previous and repair_revision != latest.id:
         if previous["content_sha256"] == content_hash:
             return latest
         if waiting_only:
@@ -313,7 +331,8 @@ async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=Fal
         "sources": parameters.selected_sources(base.manifest), "eligible": len(rows), "rows": rows,
         **({"input_coverage": input_coverage} if input_coverage is not None else {}),
         "csv": {"filename": filename, "source": source, "records": len(rows),
-                "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash},
+                "data_as_of": as_of, "uploaded_at": now.isoformat(), "content_sha256": content_hash,
+                **({"recovered_from": repair_revision} if repair_revision else {})},
     }}
     return await storage.append(db, base.row.workflow_id, "revision", f"parameters-{base.id}-{content_hash}", {
         "manifest": manifest, "digest": digest(manifest), "parameters_base_revision_id": base.id,

@@ -128,6 +128,7 @@ function ParameterTable({ market, initial, waitingOnly }: {
       {data.upload ? <p className="break-words">{data.upload.filename} · Saved <time dateTime={data.upload.uploaded_at}>{runTime(data.upload.uploaded_at)}</time>
         {recovering ? " · Recovering missing inputs" : ` · Stage 3 input revision #${data.revision_id}`}</p>
         : <p>{recovering ? "Recovering verified Stage 3 inputs." : "Run CSV awaiting upload. Showing data already saved with the merged listings."}</p>}
+      {data.upload?.recovered_from && <p>Recovered from saved input revision #{data.upload.recovered_from}.</p>}
       {coverage && <p>{coverage.ready}/{coverage.expected} listings have the required scorecard inputs.
         {readiness?.input_state === "partial" && " The remaining listings are unassessed."}</p>}
     </div>

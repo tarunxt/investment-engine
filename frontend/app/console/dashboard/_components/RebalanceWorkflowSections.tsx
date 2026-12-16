@@ -6832,9 +6832,11 @@ ${zerodhaExecutionMode === "direct_market"
           ]);
           if (readiness?.uploaded) {
             swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id,
-              startedAt: readiness.requested_at, endedAt: readiness.uploaded_at, missing: readiness.coverage?.unavailable.length };
+              startedAt: readiness.requested_at, endedAt: readiness.uploaded_at, missing: readiness.coverage?.unavailable.length,
+              ruleRecovery: readiness.rule_recovery };
           } else if (readiness?.input_state === "recovering" && latest?.sequence === sequence && activeExecution(latest.status)) {
-            swing.parameterCsv = { sequence, status: "recovering", startedAt: readiness.requested_at };
+            swing.parameterCsv = { sequence, status: "recovering", startedAt: readiness.requested_at,
+              ruleRecovery: readiness.rule_recovery };
           } else if (pending.some(run => run.sequence === sequence && run.base_revision_id === saved.revision_id)) {
             swing.parameterCsv = { sequence, status: "waiting", startedAt: readiness?.requested_at };
           }
@@ -9317,20 +9319,29 @@ ${zerodhaExecutionMode === "direct_market"
     const parameterCsv = states[portfolio].swing.parameterCsv;
     const waitingForParameterCsv = parameterCsv?.sequence === displayedWorkflowSequence &&
       (parameterCsv?.status === "requesting" || parameterCsv?.status === "waiting" || parameterCsv?.status === "recovering");
-    const upstreamReceiptsConfirmed = ["sync", "swing", ...cards].every(stage => {
+    const ruleRecovery = parameterCsv?.ruleRecovery;
+    const recoveredRules = Boolean(ruleRecovery?.legacy && ruleRecovery.planned > 0 && ruleRecovery.saved === ruleRecovery.planned);
+    const upstreamCards = recoveredRules ? cards.filter(card => board?.enabled.includes(card)) : cards;
+    const upstreamReceiptsConfirmed = ["sync", "swing", ...upstreamCards].every(stage => {
       const receipt = savedActive?.stages.find(row => row.stage === stage);
       return receipt !== undefined && !activeExecution(receipt.status);
     });
     const savedStage4Receipt = savedActive?.stages.find(row => row.stage === "actionables");
     const canPublishSaved = savedActive?.sequence === displayedWorkflowSequence && !waitingForParameterCsv &&
       upstreamReceiptsConfirmed && (!savedStage4Receipt || activeExecution(savedStage4Receipt.status)) &&
-      workflowWork.every(item => item.name === getStageTileLabel("actionables")) &&
+      (recoveredRules || workflowWork.every(item => item.name === getStageTileLabel("actionables"))) &&
       Boolean(states[section.portfolio].swing.sourceRevision);
     const stageConfirmationNotice = parameterCsv?.sequence === displayedWorkflowSequence &&
       parameterCsv?.status === "accepted" && !upstreamReceiptsConfirmed
       ? "Stage 3 inputs accepted. Waiting for saved scorecard receipts."
       : "Waiting for workflow stage confirmation";
     const recoveryKey = `${broker}:${displayedWorkflowSequence}`;
+    const legacyRuleCards = board ? additionalBoardCards(board)
+      .filter(card => isCsvScorecard(card.id) && !excludedExtras[portfolio].includes("card/" + card.id))
+      .map(card => card.id) : [];
+    const canResumeRules = savedActive?.sequence === displayedWorkflowSequence && parameterCsv?.status === "accepted" &&
+      parameterCsv.sequence === displayedWorkflowSequence && !ruleRecovery && !workflowExecution.current[portfolio].executing &&
+      legacyRuleCards.length > 0;
     const runningTiles = workflowWork.filter(({status}) => status === "running" || status === "processing").map(({name}) => name);
     const queuedTiles = workflowWork.filter(({status}) => status !== "running" && status !== "processing").map(({name}) => name);
     const usRecovery = isUs ? states.indmoneyUs.technical.published?.technical_recovery : undefined;
@@ -9412,6 +9423,35 @@ ${zerodhaExecutionMode === "direct_market"
                   ? latestWorkflow.side_effect_policy
                   : null
             } />
+            {canResumeRules && board && parameterCsv?.status === "accepted" && <Button type="button" variant="outline"
+              className="mt-2" disabled={actionablesRecovery?.busy} onClick={async () => {
+                setActionablesRecovery({key:recoveryKey,busy:true});
+                try {
+                  const api = scorecardApi(apiService, broker);
+                  let resumed = await api.requestParameters(parameterCsv.revision, {
+                    cards: legacyRuleCards, board_version: board.version, resume_saved: true,
+                  });
+                  const stopped = () => !isCurrentWorkflowOwner(runtimeOwner);
+                  while (!stopped()) {
+                    updateStage(portfolio, "swing", {parameterCsv: resumed.uploaded ? {
+                      ...parameterCsv, revision:resumed.revision_id, endedAt:resumed.uploaded_at,
+                      missing:resumed.coverage?.unavailable.length, ruleRecovery:resumed.rule_recovery,
+                    } : {sequence:parameterCsv.sequence,status:"recovering",startedAt:resumed.requested_at,
+                      ruleRecovery:resumed.rule_recovery}});
+                    if (resumed.dispatch_error) throw new Error(resumed.dispatch_error);
+                    if (!resumed.rule_recovery || resumed.rule_recovery.saved === resumed.rule_recovery.planned) break;
+                    await sleep(10_000);
+                    if (stopped()) return;
+                    resumed = await retryWorkflowRead(() => api.parameterReadiness(parameterCsv.revision), "Saved rule scorecards", stopped);
+                  }
+                  if (!stopped()) {
+                    await loadLatestIdleStageInfo();
+                    setActionablesRecovery(null);
+                  }
+                } catch (error) {
+                  setActionablesRecovery({key:recoveryKey,busy:false,error:normalizeError(error)});
+                }
+              }}>Resume saved rule scorecards</Button>}
             {canPublishSaved && savedActive && <div className="mt-2 text-sm">
               <Button type="button" variant="outline" disabled={actionablesRecovery?.busy} onClick={async () => {
                 setActionablesRecovery({key:recoveryKey,busy:true});
