@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -59,6 +59,27 @@ def read_history(
         by_symbol[trade.symbol].append(trade)
         if trade.isin:
             by_isin[trade.isin].append(trade)
+    # An early Kite fill may lack the ISIN if the holding was reported on
+    # the other exchange. Corroborate that exact trading listing with a
+    # nearby, ISIN-bearing execution from this same owner's tradebook.
+    # Never assume that identical NSE/BSE ticker strings identify one asset.
+    listing_evidence = defaultdict(list)
+    if market == "india":
+        for fills in by_symbol.values():
+            for trade in fills:
+                if trade.isin:
+                    listing_evidence[(trade.exchange, trade.symbol)].append(trade)
+
+    def matches_holding(trade, row, unique_us_symbol):
+        if _same_holding(trade, row, market, unique_us_symbol):
+            return True
+        if market != "india" or trade.isin or not row.isin:
+            return False
+        evidence = listing_evidence[(trade.exchange, trade.symbol)]
+        return bool(evidence) and {item.isin for item in evidence} == {row.isin} and any(
+            abs(item.trade_date - trade.trade_date) <= timedelta(days=30) for item in evidence
+        )
+
     matches = {}
     cutoffs = defaultdict(set)
     us_venues = defaultdict(set)
@@ -70,7 +91,7 @@ def read_history(
             candidates.update((trade.trade_key, trade) for trade in by_symbol[alias.split(":", 1)[1]])
         candidates.update((trade.trade_key, trade) for trade in by_isin[row.isin])
         matches[listing] = [
-            trade for trade in candidates.values() if _same_holding(trade, row, market, len(us_venues[row.symbol]) == 1)
+            trade for trade in candidates.values() if matches_holding(trade, row, len(us_venues[row.symbol]) == 1)
         ]
     linked, snapshots = linked_buy_contexts(db, user_id, list({
         trade.trade_key: trade for fills in matches.values() for trade in fills
@@ -98,3 +119,4 @@ def read_history(
                 evidence = purchase_fields(db, identities, scores[purchase_cutoff(fill)], linked.get(fill.trade_key), manifests)
             result[listing].append(HistoryFill(**_execution_fields(fill), **(evidence or {})))
     return result
+

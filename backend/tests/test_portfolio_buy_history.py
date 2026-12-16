@@ -301,3 +301,25 @@ def test_us_snapshot_coverage_excludes_later_fills_and_other_accounts(history_db
         {"symbol": "EXAMPLE", "quantity": 0.14772134},
         {"symbol": "LATER", "quantity": 1},
     ], cutoff) == (2, ["LATER"])
+
+
+def test_india_older_fill_without_isin_uses_nearby_corroborated_venue(history_db):
+    fills, _ = parse_tradebook(
+        "trade_id,symbol,exchange,trade_date,side,quantity,price,isin\n"
+        "old,EXAMPLE,NSE,2026-10-24,BUY,27,598.80,\n"
+        "recent,EXAMPLE,NSE,2026-10-28,BUY,3,586.20,INE001A01013\n"
+        "unverified,EXAMPLE,NSE,2026-07-01,BUY,10,500,\n",
+        "india",
+    )
+    save_fills(history_db, 1, "india", fills)
+    holding = HoldingListing(symbol="EXAMPLE", exchange="BSE", isin="INE001A01013")
+    assert [row.quantity for row in read_history(history_db, 1, "india", [holding])["BSE:EXAMPLE"]] == [3, 27]
+
+    # A conflicting security identifier defeats implicit cross-venue matching.
+    conflicting, _ = parse_tradebook(
+        "trade_id,symbol,exchange,trade_date,side,quantity,price,isin\n"
+        "other,EXAMPLE,NSE,2026-10-20,BUY,1,90,INE002A01013\n",
+        "india",
+    )
+    save_fills(history_db, 1, "india", conflicting)
+    assert [row.quantity for row in read_history(history_db, 1, "india", [holding])["BSE:EXAMPLE"]] == [3]
