@@ -45,6 +45,7 @@ export type RunParameterCsv = Omit<PortfolioCsvDataset, "rows"> & {
   tabs: { id: string; name: string }[];
   rows: (PortfolioCsvDataset["rows"][number] & { sources: string[] })[];
   upload: (Omit<PortfolioCsvUpload, "id"> & { data_as_of: string }) | null;
+  input_readiness?: import("@/lib/independentScorecards").ParameterReadiness;
 };
 export type CsvSummary = {
   id: number; upload_id: number; filename: string; uploaded_at: string; run_at?: string; source: string;

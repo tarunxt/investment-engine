@@ -10,6 +10,7 @@ from .csv_scorecard_themes import (
     CHANNEL_CARD, CHANNEL_SCORE_FIELDS, CHANNEL_SCORE_VERSION, THEMES, channel_score_inputs, technical_parts,
 )
 from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY, eligible_tight_base_channel
+from .run_parameter_coverage import unavailable_by_listing
 from .universe_scope import full_universe
 
 CHANNEL_FALLBACK_REASON = "Tight Base channel qualification is not verified; this score uses the separate CSV-only formula."
@@ -385,6 +386,7 @@ def calculate(manifest, weights, card=CARD):
     columns = factors_for(card)
     target = US_TURNOVER_TARGET if us else 50_000_000
     channel = method_version(manifest, card) == CHANNEL_SCORE_VERSION
+    unavailable = unavailable_by_listing(manifest)
     ranked = []
     for stock, reference, row, universe, title in scoring_inputs(manifest, sources, currency, card):
         chart = channel_chart(stock, manifest["screener_runs"]) if channel else None
@@ -395,7 +397,10 @@ def calculate(manifest, weights, card=CARD):
         if chart:
             values.update(channel_score_inputs(chart))
         missing = [header for key, header, _ in inputs if values.get(key) is None]
-        factors = scores_from_parts(parts_for(card, values, target)) if len(missing) < len(inputs) else {}
+        issue = unavailable.get(stock["listing"])
+        if issue:
+            missing = list(dict.fromkeys([*missing, *issue["missing"]]))
+        factors = scores_from_parts(parts_for(card, values, target)) if not issue and len(missing) < len(inputs) else {}
         score = round_score(sum(factors[key] * weights[key] for key in weights) / 100) if factors else None
         output = {
             "Rank": None, "Listing": stock["listing"], "Company": stock["name"],
@@ -421,6 +426,8 @@ def calculate(manifest, weights, card=CARD):
                        "reason": CHANNEL_FALLBACK_REASON}
         elif channel and chart and full_universe(manifest):
             quality = {"method": CHANNEL_SCORE_VERSION, "channel_verified": True}
+        if issue:
+            quality["reason"] = issue["reason"] + " Missing: " + ", ".join(issue["missing"]) + "."
         ranked.append((row["line"] if row else 0, {"listing": stock["listing"], "score": score, "output": output,
                        "coverage": coverage,
                        "missing_inputs": missing, "csv_reference": reference, **quality}))

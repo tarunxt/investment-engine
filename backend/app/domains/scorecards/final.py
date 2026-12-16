@@ -5,6 +5,7 @@ from .csv_scorecard import CARD as CSV_CARD
 from . import rebalance_sizing
 from .prompts import CARDS, CATEGORIES
 from .rebalance_rules import FACTOR_WEIGHTS, RULES_VERSION
+from .run_parameter_coverage import unavailable_by_listing
 from .scoring import ACTION_SCORES, R_WEIGHTS, T_WEIGHTS, favorable, weighted, number
 
 DEFAULT_WEIGHTS = dict(zip(CARDS, [98*17/22,98*5/22,1,1]))
@@ -179,11 +180,15 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
         config = {**config, "weights": available_card_weights(config, attempts)}
     tables={card:{r["listing"]:r for r in output["rows"]} for card,output in attempts.items()}
     deterministic_sizes = config.get("rebalance_sizing_version") == rebalance_sizing.VERSION
+    unavailable = unavailable_by_listing(manifest)
     rows=[]
     for stock in manifest["stocks"]:
         key=stock["listing"]
         replay = pairwise_replay.get(key) if pairwise_replay is not None else None
         scored, complete = score_listing(key, manifest.get("market"), tables, attempts, config, pairwise_replay=replay)
+        input_issue = unavailable.get(key)
+        if input_issue:
+            complete = False
         final = scored["final"]
         signed=6*final/100-3 if final is not None else None
         position=stock["settled"]
@@ -223,6 +228,9 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
                 action = units = None
             if not complete and eligibility == "Incomplete positive-weight scores":
                 eligibility = "Incomplete scorecard evidence" if scorecard_mean else "Incomplete core scorecard evidence"
+        if input_issue:
+            action = units = None
+            eligibility = "Missing Stage 3 inputs: " + ", ".join(input_issue["missing"])
         rows.append({**stock, **scored,"trade_eligible":eligibility==rebalance_sizing.ORDER_CHECKS,
                      **({"technical_method":attempts["technical"].get("stage4_method","legacy"),"technical_range":tech["technical_v3"].get("range")} if tech.get("technical_v3") else {}),
                      "signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})

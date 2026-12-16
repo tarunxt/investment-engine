@@ -63,17 +63,21 @@ function evidenceLabel(item: Stage) {
 
 function RunParametersTile({ info, sequence, now, destination }: { info: Stage["info"]; sequence?: number | null; now: number; destination: StageDestination }) {
   const csv = info.parameterCsv?.sequence === sequence ? info.parameterCsv : undefined;
-  const tone = csv?.status === "requesting" || csv?.status === "waiting" ? "running"
+  const tone = csv?.status === "requesting" || csv?.status === "waiting" || csv?.status === "recovering" ? "running"
     : csv?.status === "accepted" ? "completed" : csv?.status === "failed" ? "failed" : "idle";
   const duration = formatDuration(csv?.startedAt, csv?.endedAt,
     tone === "running" ? Math.max(now, parseTimestampMs(csv?.startedAt)) : 0);
   const listings = info.sourceListingCount;
   const detail = csv?.status === "requesting" ? "Requesting run CSV…"
     : csv?.status === "waiting" ? "CSV requested · Waiting for run file"
-    : csv?.status === "accepted" ? `CSV accepted · Revision #${csv.revision}`
+    : csv?.status === "recovering" ? "Recovering verified Stage 3 inputs"
+    : csv?.status === "accepted" ? csv.missing ? `${csv.missing} listings missing required inputs · Revision #${csv.revision}`
+      : `CSV accepted · Revision #${csv.revision}`
     : csv?.status === "failed" ? "Could not request or check the run CSV."
     : "Select to wait for the 33-input CSV before Stage 3.";
-  return <article className={`mt-2 rounded-lg border p-3 text-sm ${tone === "idle" ? "border-indigo-200 bg-indigo-50" : getStageClasses(tone)}`}>
+  const update = csv?.status === "accepted" && csv.missing;
+  const surface = update ? "border-amber-200 bg-amber-50" : tone === "idle" ? "border-indigo-200 bg-indigo-50" : getStageClasses(tone);
+  return <article className={`mt-2 rounded-lg border p-3 text-sm ${surface}`}>
     <WorkflowTileHeader tileId="parameters" title="Get Technical and Fundamental parameters" openStage={destination}
       status={tone === "running" && <LoaderCircle aria-hidden="true" className="ml-1 inline-block size-4 align-middle motion-safe:animate-spin" />} />
     <p role="status" className={`mt-1 text-xs ${tone === "idle" ? "text-slate-600" : ""}`}>

@@ -4,11 +4,14 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 
+import httpx
+from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import market_archive
 from .csv_scorecard_schema import INPUTS, REQUIRED_TECHNICAL_INPUTS
 from .research import INDIA
+from .run_parameter_coverage import missing_keys
 from .universe_scope import full_universe
 from .us_rule_metrics import PRICE_LOOKBACKS, price_metrics
 
@@ -26,6 +29,14 @@ def _verified_listings(stocks, master):
     for stock in stocks:
         listing = stock["listing"]
         archive_listing = aliases.get(listing, listing)
+        if listing.startswith("BSE:") and archive_listing not in master:
+            code = listing.split(":", 1)[1]
+            if code.isdigit():
+                matches = [key for key, data in master.items()
+                           if key.startswith("BSE:") and data.get("exchange_token") == code
+                           and (not stock.get("isin") or data.get("isin") == stock["isin"])]
+                if len(matches) == 1:
+                    archive_listing = matches[0]
         instrument = master.get(archive_listing) or {}
         if archive_listing.split(":", 1)[0] != listing.split(":", 1)[0]:
             continue
@@ -65,8 +76,9 @@ def _fill(row, listing, isin, observation):
     candles = {day: dict(zip(market_archive.OHLCV, values, strict=True)) for day, values in bars}
     metrics = price_metrics(candles, list(candles))
     values, units, headers = list(row["values"]), list(row["units"]), []
+    missing = set(missing_keys(row))
     for index, (key, header, measure) in enumerate(INPUTS):
-        if values[index] is None and (value := metrics.get(key)) is not None:
+        if (values[index] is None or key in missing) and (value := metrics.get(key)) is not None:
             values[index], units[index] = value, UNITS[measure]
             headers.append(header)
     if not headers:
@@ -77,6 +89,7 @@ def _fill(row, listing, isin, observation):
         "as_of": datetime.fromisoformat(observation["decision_at"]).astimezone(timezone.utc).isoformat(),
         "received_at": observation["received_at"],
         "first_session": bars[0][0], "last_session": observation["session"], "headers": headers,
+        **{key: observation[key] for key in ("history_sources", "action_sources") if key in observation},
     }}
 
 
@@ -97,3 +110,67 @@ async def backfill(db, manifest, rows, as_of):
         return rows
     return {listing: _fill(row, *observations[listing]) if listing in observations else row
             for listing, row in rows.items()}
+
+
+async def recover(db, owner, manifest, rows, cutoff):
+    """Recover verified venue observations outside the publication transaction."""
+    from app.domains.bottom_fishing.archive_readiness import archive_scope
+    from app.domains.zerodha.upstox_quotes import technical_instruments
+    from .india_run_fundamentals import recover_fundamentals
+    from .india_tight_base_archive import index_action_history, repair_india_tight_base_archive
+    from .india_tight_base_upstox import private_recovery
+    from .og_advice_sources import archived_windows
+
+    missing = [stock for stock in manifest["stocks"] if missing_keys(rows.get(stock["listing"], {}))]
+    if not missing:
+        return rows, {}
+    schedules, directory, _, _ = await archive_scope(db, cutoff.astimezone(INDIA).date(), cutoff, None, None, SESSIONS)
+    master = (directory.payload.get("instruments") or {}) if directory else {}
+    if any(stock["listing"] not in master for stock in missing):
+        try:
+            async with asyncio.timeout(12), httpx.AsyncClient(timeout=6) as client:
+                current = await technical_instruments(client)
+                master = {**current, **master}
+        except (OSError, httpx.HTTPError, ValueError, TimeoutError):
+            log.info("India run instrument directory unavailable", exc_info=True)
+
+    listings = _verified_listings(missing, master)
+    identities = dict(listings.values())
+    options = {"schedules": schedules, "required_sessions": SESSIONS}
+    gaps = {}
+    known_at = datetime.now(timezone.utc)
+    windows = await archived_windows(db, "india", identities, cutoff, known_at, gaps=gaps, **options)
+    pending = {key: isin for key, isin in identities.items() if key not in windows}
+    if pending:
+        await index_action_history(db, pending, schedules, master, known_at)
+        windows.update(await archived_windows(db, "india", pending, cutoff, known_at, gaps=gaps, **options))
+        pending = {key: isin for key, isin in pending.items() if key not in windows}
+    if pending:
+        await repair_india_tight_base_archive(db, pending, schedules, master, known_at)
+        windows.update(await archived_windows(db, "india", pending, cutoff, datetime.now(timezone.utc), gaps=gaps, **options))
+        pending = {key: isin for key, isin in pending.items() if key not in windows}
+    if pending:
+        try:
+            async with private_recovery(owner) as private:
+                if private:
+                    windows.update(await archived_windows(db, "india", pending, cutoff, datetime.now(timezone.utc),
+                                                          gaps=gaps, private=private, **options))
+        except (RedisError, OSError, RuntimeError):
+            log.warning("India run private history unavailable", exc_info=True)
+
+    recovered, reasons = dict(rows), {}
+    for stock in missing:
+        listing = stock["listing"]
+        if listing not in listings:
+            reasons[listing] = "The exchange listing and ISIN could not be verified."
+            continue
+        canonical, isin = listings[listing]
+        if canonical in windows:
+            recovered[listing] = _fill(rows[listing], canonical, isin, windows[canonical])
+        if missing_keys(recovered[listing]):
+            reasons[listing] = {
+                "calendar": "The exchange session calendar is incomplete.",
+                "bars": "The required completed-session history is unavailable for this exchange listing.",
+                "actions": "Corporate-action coverage for the exchange history could not be verified.",
+            }.get(gaps.get(canonical), "A compatible price and volume series could not be verified for this exchange listing.")
+    return await recover_fundamentals(recovered, listings, master, cutoff), reasons

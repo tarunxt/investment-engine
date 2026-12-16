@@ -158,8 +158,11 @@ async def review_swing_listings(db, owner, attempt):
             "excluded": [{"listing": listing, "reason": reason} for listing, reason in sorted(excluded.items())]}
 
 
-async def start(db, user, revision_id, body, portfolio="india", card=csv_scorecard.CARD):
+async def start(db, user, revision_id, body, portfolio="india", card=csv_scorecard.CARD, *, active_base=None):
+    from app.domains.runs.router import AUTO_REBALANCE_ACTIVE_STATUSES
     from .router import workflow
+    from .run_parameter_work import managed
+    from .screener_parameters_routes import base_revision, find_request, latest_for_source
 
     owner = user.id
     theme = THEMES.get(card)
@@ -174,6 +177,14 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
     saved = await storage.by_key(db, "attempt", identity, workflow_id=parent.id, revision_id=revision_id)
     if saved:
         return {"id": saved.id, "run_id": None}
+    active = parent.status in AUTO_REBALANCE_ACTIVE_STATUSES
+    if active_base is not None:
+        baseline = await base_revision(db, owner, portfolio, body.sequence)
+        if not active or baseline.id != active_base or (await latest_for_source(db, baseline)).id != revision_id:
+            raise HTTPException(409, "This workflow no longer uses that Stage 3 input revision.")
+    elif active and managed(revision.manifest) and not revision.data.get("parameters_base_revision_id"):
+        if await find_request(db, revision):
+            raise HTTPException(409, "Wait for the verified Stage 3 input revision before scoring this workflow.")
     configured = await board.read_board(db, owner, portfolio)
     if configured["version"] != body.board_version:
         raise HTTPException(409, "The scorecard board changed during this run. Start a new workflow.")
