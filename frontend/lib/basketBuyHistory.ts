@@ -171,3 +171,21 @@ export function basketBuyHistory(holding: Holding, ltp: number | null, fills: Bu
     reconciled,
   };
 }
+
+
+export function buyHistoryCoverage(holdings: Map<string, Holding>, rows: BuyHistoryResponse) {
+  const coverage = {total: holdings.size, reconciled: 0, scored: 0, missing: [] as string[], unreconciled: [] as string[]};
+  for (const [key, holding] of holdings) {
+    const history = basketBuyHistory(holding, null, rows[key] ?? []);
+    const transactions = history.primary ? [history.primary] : history.transactions;
+    const hasGap = transactions.some(transaction => !transaction.lots.length);
+    if (hasGap) coverage.missing.push(key);
+    else if (!history.reconciled) coverage.unreconciled.push(key);
+    if (history.reconciled) {
+      coverage.reconciled++;
+      if (transactions.every(transaction => transaction.lots.length > 0 &&
+        transaction.lots.every(({fill}) => fill.purchase_score != null))) coverage.scored++;
+    }
+  }
+  return coverage;
+}

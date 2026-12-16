@@ -2376,3 +2376,12 @@ test('dashboard snapshot guard compares naive UTC and Z API timestamps as the sa
     else assert.match(updates.at(-1).error,/snapshot changed/);
   }
 });
+
+
+test("buy history coverage separates missing executions, reconciliation and unavailable scores", () => {
+ const mk = (symbol, quantity=1) => ({listing:{symbol,exchange:'NYSE'},quantity,averagePrice:10,lastPrice:11,dayChange:0});
+ const holdings = new Map([['NYSE:A',mk('A')],['NYSE:B',mk('B')],['NYSE:C',mk('C')],['NYSE:D',mk('D')]]);
+ const buy = (symbol, price, purchase_score) => ({id:symbol, symbol, exchange:'NYSE',side:'BUY',trade_date:'2026-12-15',executed_at:'2026-12-15T18:59:00Z',quantity:1,price,purchase_score,purchase_score_count:purchase_score===null?0:1});
+ const coverage=buyHistoryMath.buyHistoryCoverage(holdings,{'NYSE:A':[buy('A',10,60)],'NYSE:B':[],'NYSE:C':[buy('C',20,70)],'NYSE:D':[buy('D',10,null)]});
+ assert.deepEqual(coverage,{total:4,reconciled:2,scored:1,missing:['NYSE:B'],unreconciled:['NYSE:C']});
+});

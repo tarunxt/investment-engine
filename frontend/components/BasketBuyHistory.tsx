@@ -168,7 +168,7 @@ export function buyHistoryTransactionRows(history: History | null, currency: Cur
   });
 }
 
-async function workbookBase64(file: File) {
+export async function workbookBase64(file: File) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 32_768) {
@@ -216,6 +216,7 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
             if (file) void importTrades(file);
           }} />
       </label>
+      <button type="button" disabled={loading || importing} onClick={onReload} className="underline">Refresh buy history</button>
       {loading && <span role="status">Loading dated trades…</span>}
       {!loading && !error && !hasTrades && <span>No saved trades for the active stocks in this basket.</span>}
       {error && <span role="alert" className="text-red-700">{error} <button type="button" className="underline" onClick={onReload}>Retry</button></span>}
@@ -241,3 +242,4 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
     </details>
   </div>;
 }
+

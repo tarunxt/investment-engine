@@ -257,3 +257,47 @@ def test_indmoney_excel_report_preserves_verified_fill_time_fraction_and_currenc
     )
     assert [fill.trade_id for fill in pasted] == [first.trade_id, second.trade_id]
     assert save_fills(history_db, 1, "us", pasted) == 0
+
+
+
+def test_us_overlapping_date_only_report_does_not_duplicate_receipt(history_db):
+    db = history_db
+    receipts, _ = parse_tradebook(
+        "symbol,trade_date,executed_at,side,quantity,price\n"
+        "EXAMPLE,2026-12-15,2026-12-16T00:29:00+05:30,BUY,0.147721348,1415.706\n", "us")
+    report, _ = parse_tradebook(
+        "symbol,trade_date,side,quantity,price\n"
+        "EXAMPLE,2026-12-15,BUY,0.147721348,1415.706\n", "us")
+    assert save_fills(db, 1, "us", receipts) == 1
+    assert save_fills(db, 1, "us", report) == 0
+    assert save_fills(db, 1, "us", receipts) == 0
+    fill, = read_executions(db, 1, "indmoney_us", 0, 10).rows
+    assert fill.quantity == 0.147721348
+    assert fill.executed_at == datetime(2026, 12, 15, 18, 59, tzinfo=timezone.utc)
+    assert save_fills(db, 2, "us", report) == 1
+
+
+def test_us_repeated_distinct_trade_references_preserved(history_db):
+    db = history_db
+    for reference in ("one", "two"):
+        fills, _ = parse_tradebook(
+            "trade_id,symbol,trade_date,executed_at,side,quantity,price\n"
+            f"{reference},EXAMPLE,2026-12-15,2026-12-15T18:59:00Z,BUY,0.5,100\n", "us")
+        assert save_fills(db, 1, "us", fills) == 1
+    assert len(read_executions(db, 1, "indmoney_us", 0, 10).rows) == 2
+
+
+def test_us_snapshot_coverage_excludes_later_fills_and_other_accounts(history_db):
+    from app.domains.portfolio_trades.sync import us_snapshot_trade_coverage
+    db = history_db
+    fills, _ = parse_tradebook(
+        "symbol,trade_date,executed_at,side,quantity,price\n"
+        "EXAMPLE,2026-12-15,2026-12-15T18:59:00Z,BUY,0.147721348,1415.706\n"
+        "LATER,2026-12-15,2026-12-15T20:00:00Z,BUY,1,100\n", "us")
+    save_fills(db, 1, "us", fills)
+    save_fills(db, 2, "us", fills)
+    cutoff = datetime(2026, 12, 15, 19, tzinfo=timezone.utc)
+    assert us_snapshot_trade_coverage(db, 1, [
+        {"symbol": "EXAMPLE", "quantity": 0.14772134},
+        {"symbol": "LATER", "quantity": 1},
+    ], cutoff) == (2, ["LATER"])
