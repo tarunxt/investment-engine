@@ -2,6 +2,7 @@
 
 EDITION_PREFIX = "screener-in-india-33-input-"
 METADATA = ("Name", "NSE Code", "BSE Code", "Data as of")
+REQUIRED_TECHNICAL_INPUTS = ("current price", "dma 50", "rsi")
 # Screener.in ratio name, imported header, measurement.
 INPUTS = (
     ("current price", "Current Price (INR)", "price"),

@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from math import isfinite
 
 from .csv_import_format import label
-from .csv_scorecard_schema import INPUTS, US_INPUTS
+from .csv_scorecard_schema import INPUTS, REQUIRED_TECHNICAL_INPUTS, US_INPUTS
 from .csv_scorecard_themes import (
     CHANNEL_CARD, CHANNEL_SCORE_FIELDS, CHANNEL_SCORE_VERSION, THEMES, channel_score_inputs, technical_parts,
 )
@@ -349,6 +349,8 @@ def scoring_inputs(manifest, sources, currency, card=CARD):
         for stock, groups in roster(manifest, parameters["sources"]):
             row = parameters["rows"].get(stock["listing"])
             title = "Run parameters CSV" if parameters.get("csv") else row.get("source") if row else None
+            if row and (history := row.get("technical_backfill")):
+                title = f"{title} + {history['source']}" if title else history["source"]
             yield stock, REFERENCE if row else None, row, " + ".join(titles[key] for key in groups) or "Merged Stage 2", title
         return
 
@@ -404,16 +406,17 @@ def calculate(manifest, weights, card=CARD):
         }
         coverage = "Unassessed" if score is None else "Complete"
         if (score is not None and manifest.get("us_og_rule_capture") and
-                any(values.get(key) is None for key in ("current price", "dma 50", "rsi"))):
+                any(values.get(key) is None for key in REQUIRED_TECHNICAL_INPUTS)):
             coverage = "Provisional"
         quality = {}
         if fallback:
             if score is not None:
                 # Coverage describes this row's actual formula; it must not
                 # imply that the strict Tight Base channel screen qualified.
-                if any(values.get(key) is None for key in ("current price", "dma 50", "rsi")):
+                if any(values.get(key) is None for key in REQUIRED_TECHNICAL_INPUTS):
                     coverage = "Provisional"
-                output["Input source"] += " · CSV-only (channel not verified)"
+                formula = "CSV formula" if row and row.get("technical_backfill") else "CSV-only"
+                output["Input source"] += f" · {formula} (channel not verified)"
             quality = {"method": THEMES[card].version, "channel_verified": False,
                        "reason": CHANNEL_FALLBACK_REASON}
         elif channel and chart and full_universe(manifest):

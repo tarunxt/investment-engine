@@ -26,15 +26,23 @@ def observations(stock, refs, cutoff):
         source = refs.get(reference, {}).get("csv")
         if not source:
             continue
-        observed = datetime.fromisoformat(row["as_of"]) if row["as_of"] else None
+        history = row.get("technical_backfill") or {}
+        filled = set(history.get("headers", ()))
+        csv_as_of = row["as_of"]
+        csv_observed = datetime.fromisoformat(csv_as_of) if csv_as_of else None
+        archive_observed = datetime.fromisoformat(history["as_of"]) if filled else None
         for column, value, unit in zip(source["columns"], row["values"], row["units"], strict=True):
             field = column["field"]
+            archive_field = column["name"] in filled
+            observed = archive_observed if archive_field else csv_observed
             max_age = timedelta(days=4 if field in {"price", "market_cap", "rsi_14", "volume", "relative_volume", "day_change"}
                                 else 120 if field != "parameter" else 4)
             status = ("missing" if value is None else "undated" if observed is None else
                       "fresh" if timedelta(0) <= cutoff - observed <= max_age else "stale")
             yield {"field": field, "name": column["name"], "value": value, "unit": unit, "status": status,
-                   "kind": "imported", "source": source["source"], "as_of": row["as_of"],
+                   "kind": "calculated" if archive_field else "imported",
+                   "source": history["source"] if archive_field else source["source"],
+                   "as_of": history["as_of"] if archive_field else csv_as_of,
                    "uploaded_at": source["uploaded_at"], "row": row["line"], "reference": reference,
                    "reported_listing": row.get("reported_listing")}
 
