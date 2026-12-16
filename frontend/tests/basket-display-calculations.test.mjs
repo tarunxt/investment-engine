@@ -1783,7 +1783,7 @@ test('Zerodha setup quotas reallocate live from 25 to 30 using saved mean ranks 
  assert.equal(edited.strategies.selected.size, 30);
 });
 
-test('Setup slots use whole-stock quotas, share one tag per ISIN and leave genuinely unmapped values visible', () => {
+test('Setup slots use whole-stock quotas, redistribute vacancies globally and share one tag per ISIN', () => {
  const { allocateStrategySlots, defaultStrategyAllocation, readStrategyAllocation, strategyExposure } = strategyMath;
  assert.equal(readStrategyAllocation({swing:'10', 'trend-pullback':'29.99', 'tight-base':'30', 'base-reclaim':'30'}).allocation, null);
  assert.ok(readStrategyAllocation({swing:'10.01', 'trend-pullback':'29.99', 'tight-base':'30', 'base-reclaim':'30'}).allocation);
@@ -1795,7 +1795,11 @@ test('Setup slots use whole-stock quotas, share one tag per ISIN and leave genui
    {key:'NSE:OVERFLOW', issuer:'OVERFLOW', matches:{swing:86}},
  ], defaultStrategyAllocation, 7);
  assert.deepEqual(Object.values(plan.quotas), [1,2,2,2]);
- assert.deepEqual([...plan.selected], ['SINGLE','DUPLICATE','OTHER']);
+ assert.deepEqual([...plan.selected], ['SINGLE','DUPLICATE','OVERFLOW','OTHER']);
+ assert.deepEqual([...plan.redistributed], ['OVERFLOW','OTHER']);
+ assert.equal(plan.redistributedFilled.swing, 1);
+ assert.equal(plan.filled.swing, 1);
+ assert.equal(plan.vacantSlots, 5);
  assert.equal(plan.listingTags.get('NSE:DUAL'), 'trend-pullback');
  assert.equal(plan.listingTags.get('BSE:DUAL'), 'trend-pullback');
  assert.equal(plan.unmappedCount, 1);
@@ -1803,6 +1807,85 @@ test('Setup slots use whole-stock quotas, share one tag per ISIN and leave genui
  const selected = strategyExposure(current, [{setup:undefined,amount:-500}, {setup:'swing',amount:200}]);
  assert.equal(selected.get(undefined), 0);
  assert.equal(selected.get('swing'), 800);
+});
+
+test('Both markets redistribute unused slots by remaining global score rank, including mapped overflow', () => {
+ const setup = {swing:20, 'trend-pullback':20, 'tight-base':40, 'base-reclaim':20};
+ const rows = [
+   {symbol:'SWING1', score:90, matches:{swing:80}},
+   {symbol:'OVERFLOW', score:85, matches:{swing:80}},
+   {symbol:'TREND1', score:80, matches:{'trend-pullback':80}},
+   {symbol:'UNMAPPED', score:75},
+   {symbol:'LOWER', score:70, matches:{swing:90}},
+   {symbol:'UNMAPPED2', score:65},
+   {symbol:'BASE1', score:20, matches:{'base-reclaim':80}},
+   {symbol:'ZERO', score:0, matches:{'tight-base':80}},
+ ];
+ const p = {...math.defaultDisplayParameters(),maximumStocks:5,normalised:95};
+ const us = math.allocateUsWorkflowBasket(rows.map(r=>({...r,key:'NYSE:'+r.symbol,currentValue:0})),p,100000,0,setup);
+ assert.deepEqual([...us.strategies.redistributed], ['NYSE:OVERFLOW','NYSE:UNMAPPED']);
+ assert.equal(us.strategies.unmappedCount,1);
+ assert.equal(us.allocation.denominator,350);
+ assert.equal(us.allocation.weights.get('NYSE:OVERFLOW'),85*.95/350);
+ assert.equal(us.allocation.weights.has('NYSE:LOWER'),false);
+ assert.equal(us.allocation.weights.has('NYSE:ZERO'),false);
+ const indiaRows=rows.map((r,i)=>({...r,key:'NSE:'+r.symbol,isin:`INE${String(i+1).padStart(9,'0')}`,holding:0,price:100}));
+ // The same high-scoring issuer listed on another venue must not consume two slots.
+ indiaRows.push({...indiaRows[1],key:'BSE:OVERFLOW'});
+ const india=math.allocateIndiaEquities(indiaRows,p,100000,undefined,setup);
+ assert.equal(india.strategies.selected.size,5);
+ assert.equal(india.denominator,350);
+ assert.equal(india.strategies.listingTags.get('BSE:OVERFLOW'),'swing');
+ assert.equal(india.venues.get('NSE:OVERFLOW').issuerWeight,us.allocation.weights.get('NYSE:OVERFLOW'));
+ assert.equal(india.venues.get('BSE:OVERFLOW').issuerWeight,us.allocation.weights.get('NYSE:OVERFLOW'));
+ assert.equal(india.venues.get('NSE:LOWER').weight,0);
+ assert.match(strategyMath.strategySelectionReason(us.strategies,'NYSE:OVERFLOW'),/redistributed slot.*rank #1/);
+ assert.match(strategyMath.strategySelectionReason(us.strategies,'NYSE:LOWER'),/rank #3 is outside the 2 redistributed slots/);
+ assert.match(strategyMath.strategySelectionReason(us.strategies,'NYSE:SWING1'),/reserved Swing Scan slot/);
+});
+
+test('Both basket weight popups explain reserved, redistributed and excluded selection without fake arithmetic', async () => {
+ const {renderToStaticMarkup} = require('react-dom/server');
+ const setup = {swing:20, 'trend-pullback':20, 'tight-base':40, 'base-reclaim':20};
+ const inputs = [
+   ['SWING1',90,'Swing Scan'], ['OVERFLOW',85,'Swing Scan'], ['TREND1',80,'Trend & Pullback Scan'],
+   ['UNMAPPED',75], ['LOWER',70,'Swing Scan'], ['UNMAPPED2',65], ['BASE1',20,'Base & Reclaim Scan'],
+ ];
+ for (const market of ['india','us']) {
+   const h=hooks(), exchange=market==='india'?'NSE':'NYSE';
+   const stocks=inputs.map(([symbol,score,screener],i)=>({
+     symbol,exchange,score,currentValue:0,holdingQuantity:0,isin:`INE${String(i+1).padStart(9,'0')}`,
+     ltp:100,upstoxLtp:100,upstoxSource:'Upstox fixture',upstoxAsOf:end,
+     vendorLtp:100,vendorSource:'US vendor fixture',vendorAsOf:end,screeners:screener?[screener]:[],
+   }));
+   const finalRows=new Map(stocks.map(stock=>[`${exchange}:${stock.symbol}`,{symbol:stock.symbol,exchange,status:'Complete',final:stock.score,screeners:stock.screeners}]));
+   const {useBasketDisplayCalculations}=load('../components/BasketDisplayCalculations.tsx',{
+     ...h.bindings,...math,apiService:{getBasketScoreHistory:async ({symbols})=>({...history([]),market,symbols,basis:'workflow_final',workflow_finals:stocks.map(stock=>({sequence:1,symbol:stock.symbol,exchange,covered_at:end,score:stock.score}))})},
+   });
+   const render=()=>{h.start(); return useBasketDisplayCalculations(true,market,stocks,100000,end,market==='india'?'Zerodha':'IndMoney',
+     {portfolioValue:0,availableMargin:100000},market==='india'?'issuer-v2':'listing-final',42,finalRows,undefined,undefined,setup);};
+   let basket=render();
+   basket.setParameters({...basket.parameters,maximumStocks:5,normalised:95});
+   render(); h.flush(); await tick(); basket=render();
+   assert.equal(basket.strategies.selected.size,5);
+   assert.ok(basket.metrics(stocks[1]).target>0);
+   assert.equal(basket.metrics(stocks[4]).target,0);
+   for (const [index,expected] of [[0,/reserved Swing Scan slot/],[1,/redistributed slot.*rank #1/],[4,/rank #3 is outside the 2 redistributed slots/]]) {
+     find(basket.cells(stocks[index]),n=>n.props?.['aria-label']===stocks[index].symbol+' Target Weight calculation').props.onClick();
+     basket=render();
+     const popup=basket.renderPopup();
+     assert.match(popup.props.summary.notice,expected);
+     const html=renderToStaticMarkup(popup.props.calculation || popup.props.children);
+     assert.match(html,expected);
+     if(index===4) {
+       assert.match(html,/Target weight = <strong>0%<\/strong>/i);
+       assert.doesNotMatch(html,/Proportional weight = 70 ÷/);
+     } else {
+       assert.match(html,/Proportional weight =/);
+       assert.match(html,/350/);
+     }
+   }
+ }
 });
 
 test('Zerodha issuer target, sizing and popup use the unshifted mean of saved workflow finals', async () => {

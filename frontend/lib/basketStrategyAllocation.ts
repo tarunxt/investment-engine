@@ -83,24 +83,44 @@ export function allocateStrategySlots(
   ]));
   const issuerTags = new Map(Array.from(choices, ([issuer, matches]) => [issuer, matches[0]] as const));
   const selected = new Set<string>();
-  const unmapped = [];
   for (const { key } of rankedIssuers) {
     const matches = choices.get(key);
-    if (!matches?.length) {
-      unmapped.push(key);
-      continue;
-    }
+    if (!matches?.length || selected.has(key)) continue;
     const open = matches.find(id => filled[id] < quotas[id]);
     if (!open) continue;
     issuerTags.set(key, open);
     filled[open] += 1;
     selected.add(key);
   }
-  // Genuinely unmapped candidates can use vacant slots after the four quotas.
-  const unmappedSelected = unmapped.slice(0, maximumStocks - selected.size);
-  unmappedSelected.forEach(key => selected.add(key));
+  // Preserve initial setup quotas, then redistribute EVERY unused slot to the
+  // highest-ranked remaining eligible issuer, mapped or unmapped. The caller's
+  // positive-score ordering (including its canonical tie-break) is unchanged.
+  const vacantSlots = Math.max(0, maximumStocks - selected.size);
+  const remaining = [...new Set(rankedIssuers.map(({ key }) => key))].filter(key => !selected.has(key));
+  const remainingRanks = new Map(remaining.map((key, i) => [key, i + 1]));
+  const redistributed = new Set(remaining.slice(0, vacantSlots));
+  const redistributedFilled: StrategyAllocation = { swing: 0, "trend-pullback": 0, "tight-base": 0, "base-reclaim": 0 };
+  let unmappedCount = 0;
+  for (const key of redistributed) {
+    selected.add(key);
+    const tag = issuerTags.get(key);
+    if (tag) redistributedFilled[tag] += 1;
+    else unmappedCount += 1;
+  }
   const listingTags = new Map(sources.map(({ key, issuer }) => [key, issuerTags.get(issuer)]));
-  return { quotas, filled, selected, unmappedCount: unmappedSelected.length, listingTags, issuerTags };
+  return { quotas, filled, selected, redistributed, redistributedFilled, remainingRanks, vacantSlots, unmappedCount, listingTags, issuerTags };
+}
+
+/** Describe the actual two-pass selection, not a misleading global top-N cutoff. */
+export function strategySelectionReason(plan: ReturnType<typeof allocateStrategySlots>, key: string) {
+  const rank = plan.remainingRanks.get(key);
+  const label = strategySetups.find(({ id }) => id === plan.issuerTags.get(key))?.label;
+  if (plan.redistributed.has(key)) return `Selected via redistributed slot (remaining-candidate rank #${rank} of ${plan.remainingRanks.size}; ${plan.vacantSlots} vacant slots after reserved quotas). Screener: ${label ?? "N/A"}.`;
+  if (plan.selected.has(key)) return `Selected in a reserved ${label ?? "strategy"} slot.`;
+  if (rank == null) return "Not selected: no eligible positive score.";
+  return plan.vacantSlots === 0
+    ? "Not selected: no matching reserved slot or unused slot remains."
+    : `Not selected: remaining-candidate rank #${rank} is outside the ${plan.vacantSlots} redistributed slots.`;
 }
 
 export type StrategyExposure = { setup: StrategySetup | undefined; amount: number };

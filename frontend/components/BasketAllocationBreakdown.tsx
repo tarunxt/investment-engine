@@ -1,5 +1,6 @@
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { TradingViewSymbolLink, tradingViewText } from "@/components/shared/TradingViewSymbolLink";
+import { strategySelectionReason } from "@/lib/basketStrategyAllocation";
 import type { allocateIndiaEquities, DisplayParameters, workflowFinalMean } from "@/lib/basketDisplayCalculations";
 
 const numeric = (value: number) => value.toLocaleString("en-IN", { maximumFractionDigits: 12 });
@@ -35,9 +36,12 @@ export function IndiaWeightCalculation({ allocation, venue, listing, members, pa
       <tr><td>Last selected{cutoff && " · " + cutoff.key}</td><td>{cutoff ? "#" + allocation.ranks.get(cutoff.key) : "—"}</td><td>{cutoff?.score == null ? "—" : numeric(cutoff.score)}</td></tr>
     </tbody></SortableDataTable>
     <p>Up to {parameters.maximumStocks} issuers qualify. {allocation.ranks.size} have positive scores. Equal scores are ordered by ISIN.</p>
-    {allocation.strategies && <p>In rank order, each stock fills the open slot matching its highest-scoring setup.</p>}
-    {raw == null ? <p>{allocation.strategies ? venue.reason : rank ? "Rank #" + rank + " falls outside the top " + parameters.maximumStocks : "Only a positive issuer score qualifies"}.
-      Target weight = <strong>0%</strong>.</p> : <>
+    {allocation.strategies && <>
+      <p>Reserved slots are filled in score order by matching setup. Any unused slots are redistributed to the highest-scoring remaining eligible issuers, irrespective of screener. The last selected issuer by score is not a global rank cutoff.</p>
+      <p><strong>{strategySelectionReason(allocation.strategies, venue.issuer)}</strong></p>
+    </>}
+    {raw == null ? <p>{allocation.strategies ? "No target allocation is calculated for an excluded issuer." : rank ? "Rank #" + rank + " falls outside the top " + parameters.maximumStocks + "." : "Only a positive issuer score qualifies."}
+      {" "}Target weight = <strong>0%</strong>.</p> : <>
       <p>Investable portfolio = 100% − {numeric(parameters.cash)}% cash = {percent(investable)}.</p>
       <p>Proportional weight = {numeric(venue.issuerScore)} ÷ {numeric(allocation.denominator)} (sum of selected scores) × {percent(investable)} = {percent(raw)}.</p>
       <p>Issuer weight = min({percent(raw)}, {numeric(parameters.normalised)}% effective cap) = <strong>{percent(venue.issuerWeight)}</strong>.</p>

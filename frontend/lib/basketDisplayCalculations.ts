@@ -405,7 +405,7 @@ export function allocateIndiaEquities(listings: IndiaAllocationListing[], parame
       row.holding != null && Number.isSafeInteger(row.holding) && row.holding >= 0 &&
       (Number.isSafeInteger(pricesPaise[i]) && pricesPaise[i] > 0 || row.holding === 0 && weight === 0));
     const reason = !eligible ? (strategies && score != null && parameters.valid ? "No eligible setup allocation" : "Issuer score or parameters unavailable") : score <= 0 ? "Nonpositive issuer score" :
-      !allocation.weights.has(issuer) ? (strategies ? "Outside available strategy slots" : "Outside positive-score rank cutoff") :
+      !allocation.weights.has(issuer) ? (strategies ? "Outside reserved and redistributed strategy slots" : "Outside positive-score rank cutoff") :
       weight === parameters.normalised / 100 ? "Issuer weight cap applied" : "Proportional issuer allocation";
     // Work in paise. Floor the budget and whole-share targets so even one share cannot breach the cap.
     const budget = priced && eligible ? Math.floor(weight * assets! * 100 + 1e-7) : null;
