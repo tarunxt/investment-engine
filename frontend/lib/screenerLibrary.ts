@@ -80,6 +80,20 @@ export function bulkScreenerHref(market: "india" | "us", strategy: Strategy, opt
   return url.split("?")[0] + (params.size ? "?" + params.toString() : "");
 }
 
+export type PriceHistoryCheck = {
+  attempt: number;
+  market_as_of: string | null;
+  universe: number;
+  pending: number;
+  latest_close_missing: number;
+  next_retry_at: string | null;
+  error: string | null;
+  provider_stats: {
+    history_deadline_exceeded?: number;
+    provider_outcomes?: Record<string, Record<string, number>>;
+  };
+};
+
 export type WorkflowScreens = Record<string, ClosingStatus & {
   id: number; status: string; market_as_of?: string; last_run_at?: string; count: number | null; error: string | null;
   parameters?: number; portfolio_upload_id?: number; duration_seconds?: number; unmatched?: number;
@@ -87,7 +101,8 @@ export type WorkflowScreens = Record<string, ClosingStatus & {
   capture_received_at?: string; captures_received?: number; captures_total?: number;
   capture_overdue?: boolean; relay_retried?: boolean;
   checking_tight_base_charts?: boolean; tight_base_evidence_id?: number;
-  native_capture?: boolean;
+  checking_setup_charts?: boolean; chart_evidence_id?: number; chart_coverage_missing?: number;
+  native_capture?: boolean; price_recovery?: PriceHistoryCheck;
 }>;
 
 export type UsRuleCaptureRefresh = {

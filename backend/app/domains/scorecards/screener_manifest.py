@@ -123,6 +123,8 @@ async def publish_us_with_screeners(db, owner, workflow, body):
     screeners, refs, states = [], {}, {}
     if us_capture:
         record_id, data = us_capture
+        if data["status"] in ("queued", "running"):
+            raise HTTPException(409, "Stage 2 is waiting for verified US closing prices.")
         captures = (data.get("report") or {}).get("scans", {})
         for source in batch:
             if source not in CSV_SCAN_NAMES or source == CSV_SCREENER and not og_capture:
@@ -136,6 +138,8 @@ async def publish_us_with_screeners(db, owner, workflow, body):
             refs[ref] = {"jobs": [], "source": captured["csv"]["source"], "csv": captured["csv"], "native_capture": True,
                          "query": captured["query"], "coverage": captured["missing_counts"],
                          "universe_size": captured["universe_size"], "total": captured["total"]}
+            if recovery := data.get("recovery"):
+                refs[ref]["price_coverage"] = {key: recovery[key] for key in ("attempt", "pending", "latest_close_missing")}
             if policy := captured.get("tight_base_policy"):
                 refs[ref]["tight_base_policy"] = policy
                 refs[ref]["verified_empty"] = captured["status"] == "completed" and captured["total"] == 0
@@ -186,6 +190,9 @@ async def publish_us_with_screeners(db, owner, workflow, body):
                     workflow_screener_runs=states, screener_runs=refs)
     if native_og:
         manifest["us_og_rule_capture"] = True
+        if us_capture and us_capture[1].get("decision_at"):
+            manifest.update(us_rule_market_as_of=us_capture[1]["market_as_of"],
+                            us_rule_decision_at=us_capture[1]["decision_at"])
     if csv_scorecard.CARD in (await board.read_board(db, owner, "indmoney_us"))["enabled"]:
         await portfolio_csv_holdings.attach(db, owner, manifest)
     return manifest

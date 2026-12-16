@@ -1,0 +1,244 @@
+"""Prepare US closing bars and retry rule scans on a frozen listing roster."""
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import JSON, cast, select, type_coerce
+
+from app.domains.auth.models import ActivityLog
+from app.domains.bottom_fishing import closing_edition, store
+from app.domains.runs.workflow_events import record
+from . import us_rule_screeners as rules
+from .og_chart_advice import TIGHT_BASE, TIGHT_BASE_CHANNEL_POLICY
+from .og_setup_gate import FIELDS as SETUP_FIELDS, POLICY as SETUP_POLICY
+from .us_bottom_edition import next_window
+from .us_market import sessions as completed_sessions
+
+ARCHIVE_RESOURCE = "us-og-closing-bars"
+PUBLICATION_DELAY = timedelta(minutes=17)
+RETRY_DELAYS = (45, 120, 240)
+ARCHIVE_RETRY_SECONDS = 30 * 60
+log = logging.getLogger(__name__)
+
+
+def listing_key(row):
+    return row["identity"]["instrument"]
+
+
+def market_close(cutoff):
+    return next(reversed(completed_sessions(cutoff, 1).values()), None)
+
+
+def payload_column(db):
+    return (type_coerce(ActivityLog.details, JSON) if db.bind.dialect.name == "sqlite"
+            else cast(ActivityLog.details, JSON))
+
+
+async def closing_archive(db, owner, close):
+    payload = payload_column(db)
+    return await db.scalar(select(ActivityLog).where(
+        ActivityLog.user_id == owner, ActivityLog.resource_type == ARCHIVE_RESOURCE,
+        payload["market_as_of"].as_string() == close,
+    ).order_by(ActivityLog.id.desc()).limit(1))
+
+
+async def queue_closing_archive(sessions, now):
+    from .screener_runs import PENDING
+
+    close = market_close(now)
+    if not close:
+        return False
+    stamp = datetime.fromisoformat(close)
+    next_open, _ = next_window(stamp)
+    if not stamp + PUBLICATION_DELAY <= now < next_open:
+        return False
+    async with sessions.begin() as db:
+        owner = await closing_edition.publisher(db)
+        if owner is None:
+            return False
+        await store.lock(db, owner)
+        if await closing_archive(db, owner, close):
+            return False
+        db.add(ActivityLog(user_id=owner, resource_type=ARCHIVE_RESOURCE, action=PENDING,
+                           details=json.dumps(dict(status="queued", market="us", market_as_of=close,
+                                                   decision_at=now.isoformat(), closing_archive=True))))
+    return True
+
+
+async def serve(sessions, wake):
+    while True:
+        try:
+            if await queue_closing_archive(sessions, datetime.now(timezone.utc)):
+                wake.set()
+        except Exception:
+            log.exception("US rule closing-history preparation could not be queued")
+        await asyncio.sleep(60)
+
+
+async def freeze(sessions, record_id, owner, data, close):
+    from .screener_runs import RUNNING
+
+    if "universe" in data:
+        return True
+    prepared = None
+    if not data.get("closing_archive"):
+        async with sessions() as db:
+            saved = await closing_archive(db, owner, close)
+            if saved:
+                prepared = json.loads(saved.details)
+    # Use the prepared roster for this close. A first run can freeze its own
+    # directory before the scheduled job has finished downloading bars.
+    if prepared and prepared.get("universe") and not prepared.get("unavailable_venues"):
+        listings, venues = prepared["universe"], []
+    else:
+        listings, venues = await rules.read_universe(datetime.fromisoformat(data["decision_at"]))
+    data.update(universe=listings, unavailable_venues=sorted(venues), market_as_of=close)
+    async with sessions.begin() as db:
+        row = await db.get(ActivityLog, record_id, with_for_update=True)
+        if not row or row.action != RUNNING or json.loads(row.details).get("token") != data["token"]:
+            return False
+        row.details = json.dumps(data, allow_nan=False)
+    return True
+
+
+def requested_listings(data):
+    pending = data.get("pending_listings")
+    if pending is None:
+        return data["universe"]
+    wanted = set(pending)
+    return [row for row in data["universe"] if listing_key(row) in wanted]
+
+
+async def warm(_owner, data, cutoff, now):
+    candidates = requested_listings(data)
+    evidence = {}
+    schedule, _ = await rules.daily_history(None, candidates, cutoff, observed_at=now, evidence=evidence)
+    pending = []
+    for row in candidates:
+        key = listing_key(row)
+        first = evidence["first_trades"].get(key)
+        expected = sum(day >= first for day in schedule) if first else len(schedule)
+        if evidence["window_quality"][key][0] < expected:
+            pending.append(key)
+    return {}, pending, evidence["provider_stats"]
+
+
+def keep_verified_values(data, fresh, evidence):
+    values = data.get("values", {})
+    quality = data.get("window_quality", {})
+    prices = set(rules.PRICE_LOOKBACKS) | {"tight_base_chart", *(f"{scan}_chart" for scan in SETUP_FIELDS)}
+    for key, current in fresh.items():
+        previous = values.get(key, {})
+        window = evidence["window_quality"][key]
+        # Preserve a better verified price series if a later provider read is
+        # missing bars. Filing data, when present, refer to the same cutoff.
+        previous_window = tuple(quality.get(key, (0, 0)))
+        previous_prices = prices & previous.keys()
+        current_prices = {field for field in prices & current.keys() if current[field] is not None}
+        if tuple(window) < previous_window or (tuple(window) == previous_window and previous_prices - current_prices):
+            evidence["bars"].pop(key, None)
+            continue
+        filings = {field: value for field, value in previous.items() if field not in prices}
+        values[key] = {**filings, **{field: value for field, value in current.items() if value is not None}}
+        quality[key] = window
+    data.update(values=values, window_quality=quality)
+    return values
+
+
+async def capture(owner, data, cutoff, now):
+    queries = data["us_rule_queries"]
+    relaxed = data.get("us_relaxed_queries", {})
+    channel = data.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
+    setups = tuple(scan for scan in queries if scan in SETUP_FIELDS) if data.get("setup_policy") == SETUP_POLICY else ()
+    evidence = {}
+    close, fresh = await rules.collect(owner, requested_listings(data), cutoff, queries, evidence=evidence,
+                                       relaxed_queries=relaxed, channel=channel, setups=setups, observed_at=now)
+    if close != data["market_as_of"]:
+        raise ValueError("US rule retries must use the original completed session.")
+    values = keep_verified_values(data, fresh, evidence)
+    previous = (data.get("report") or {}).get("scans", {})
+    scans = {}
+    for scan, query in queries.items():
+        coverage = {row["listing"]: row for row in previous.get(scan, {}).get("listing_coverage", ())}
+        scans[scan] = rules.capture(query, data["universe"], values, close, now, data["unavailable_venues"], evidence,
+                                    scan=scan, relaxed_query=relaxed.get(scan), channel=channel and scan == TIGHT_BASE,
+                                    setup=scan if scan in setups else None, previous_coverage=coverage)
+    pending = {item["listing"] for result in scans.values() for item in result["listing_coverage"]
+               if any(field in rules.PRICE_LOOKBACKS for field in item["missing_fields"])}
+    return {"scans": scans}, sorted(pending), evidence["provider_stats"]
+
+
+async def execute_job(sessions, record_id, owner, data):
+    from .screener_runs import FINISHED, PENDING, RUNNING
+
+    async with sessions() as db:
+        job = await db.get(ActivityLog, record_id)
+        if not job or job.user_id != owner or job.action != RUNNING or json.loads(job.details).get("token") != data["token"]:
+            return
+    attempt = data["attempts"]
+    data.setdefault("decision_at", data["started_at"])
+    cutoff = datetime.fromisoformat(data["decision_at"])
+    close = market_close(cutoff)
+    report, pending = data.get("report", {}), data.get("pending_listings") or []
+    stats, error = {}, None
+    try:
+        async with asyncio.timeout(190):
+            if not close:
+                raise ValueError("No completed US close could be verified for this run.")
+            if not await freeze(sessions, record_id, owner, data, close):
+                return
+            process = warm if data.get("closing_archive") else capture
+            report, pending, stats = await process(owner, data, cutoff, datetime.now(timezone.utc))
+    except (ValueError, TimeoutError) as exc:
+        error = str(exc) or "The US price-history request timed out."
+        log.warning("US rule price recovery %s attempt %s: %s", record_id, attempt, error)
+    except Exception as exc:
+        error = f"US price-history verification failed ({type(exc).__name__})."
+        log.exception("US rule price recovery %s failed", record_id)
+
+    finished = datetime.now(timezone.utc)
+    due = None
+    if pending or error:
+        if attempt <= len(RETRY_DELAYS):
+            due = finished + timedelta(seconds=RETRY_DELAYS[attempt - 1])
+        elif close and data.get("closing_archive"):
+            due = finished + timedelta(seconds=ARCHIVE_RETRY_SECONDS)
+        if close and data.get("closing_archive") and due and due >= next_window(datetime.fromisoformat(close))[0]:
+            due = None
+    due = due.isoformat() if due else None
+    retry = due is not None
+    scans = report.get("scans", {})
+    failed = all(item["status"] == "failed" for item in scans.values()) if scans else bool(error)
+    count = len(data.get("universe", ()))
+    diagnostics = dict(attempt=attempt, market_as_of=close, universe=count, pending=len(pending),
+                       latest_close_missing=len({item["listing"] for item in scans.values()
+                                                 for item in item["listing_coverage"]
+                                                 if "current price" in item["missing_fields"]}),
+                       next_retry_at=due, provider_stats=stats, error=error)
+    previous_checks = data.get("price_history_checks", [])[-7:]
+    data.update(status="queued" if retry else "failed" if failed else "completed", market_as_of=close,
+                report=report, error=error, retry_at=due, pending_listings=data.get("pending_listings") if error else pending,
+                price_history_checks=[*previous_checks, diagnostics], recovery=diagnostics)
+    if not retry:
+        data.update(finished_at=finished.isoformat(), pending_listings=pending)
+        data.pop("values", None)
+        data.pop("window_quality", None)
+    async with sessions.begin() as db:
+        row = await db.get(ActivityLog, record_id, with_for_update=True)
+        if not row or row.action != RUNNING or json.loads(row.details).get("token") != data["token"]:
+            return
+        row.action, row.details = (PENDING if retry else FINISHED), json.dumps(data, allow_nan=False)
+        if data.get("workflow_id") == row.resource_id and row.resource_id:
+            if retry:
+                record(db, row.resource_id, "screeners.price_retry", "screeners", record_id=row.id,
+                       market_as_of=close, attempt=attempt, missing=len(pending), retry_at=due, error=error)
+            else:
+                for scan, result in scans.items():
+                    record(db, row.resource_id, "screener.finished", "screeners", screener_id=scan,
+                           record_id=row.id, status=result["status"], listings=result["total"],
+                           has_diagnostic=bool(result.get("error")), market_as_of=close)
+                record(db, row.resource_id, "screener.finished", "screeners", screener_id=rules.RESOURCE,
+                       record_id=row.id, attempt=attempt, status=data["status"], market_as_of=close,
+                       missing=len(pending), has_diagnostic=bool(error or pending))

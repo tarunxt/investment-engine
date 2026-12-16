@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
 
 from app.core.recovery import RecoveryMiddleware
 from app.domains.auth.dependencies import get_current_user
@@ -19,7 +19,7 @@ from app.domains.runs.models import AutoRebalanceWorkflow
 from app.domains.scorecards import board, router, screener_parameters_routes, screener_queries
 from app.domains.scorecards import csv_import_identity, csv_scorecard, screener_manifest, universe
 from app.domains.scorecards import screener_runs, storage, us_market, us_rule_screeners, workflow_screeners
-from app.domains.scorecards import us_technical
+from app.domains.scorecards import us_rule_recovery, us_technical
 from app.domains.scorecards.csv_scorecard_themes import US_OG_CARDS
 from app.domains.scorecards.discovery_provenance import row_provenance, saved_native_tiers
 from app.domains.scorecards.final import SCORECARD_MEAN
@@ -414,8 +414,11 @@ async def test_sip_only_requests_eligible_exact_historical_listings(monkeypatch)
                                                      identities={listing: identity.replace("SEC:1", "SEC:2")})
         result = await us_technical.alpaca_history(client, 7, [listing], now, closes, feed="sip",
                                                   identities={listing: identity})
-    assert len(requests) == 1 and requests[0].url.params["feed"] == "sip"
-    assert datetime.fromisoformat(requests[0].url.params["end"]) == close + timedelta(minutes=4)
+        recovered = await us_technical.alpaca_history(client, 7, [listing], close, closes, feed="sip",
+                                                     identities={listing: identity}, data_available_at=now)
+    assert len(requests) == 2 and all(request.url.params["feed"] == "sip" for request in requests)
+    assert all(datetime.fromisoformat(request.url.params["end"]) == close + timedelta(minutes=4) for request in requests)
+    assert recovered == result
     assert result[listing][close.date()]["volume"] == 200_000
 
 
@@ -427,7 +430,12 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
     listing = {"venue": "NASDAQ", "symbol": "ABC", "name": "ABC Inc", "identity": {"instrument": key}}
     universe = AsyncMock(return_value=([listing], set()))
     monkeypatch.setattr(us_rule_screeners, "current_universe", universe)
-    monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {key: {"current price": 45}})))
+    async def collect(_, listings, cutoff, *args, evidence, **kwargs):
+        evidence.update(window_quality={key: (1, 1)}, bars={}, provider_stats={})
+        return close, {key: {"current price": 45}}
+
+    monkeypatch.setattr(us_rule_screeners, "collect", collect)
+    monkeypatch.setattr(us_rule_recovery, "RETRY_DELAYS", ())
     monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
     app = FastAPI()
     app.add_middleware(RecoveryMiddleware)
@@ -466,6 +474,140 @@ async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audi
         capture = await us_rule_screeners.saved_capture("trend-pullback", row.id, db, owner)
         assert capture["unassessed_listings"] == 1
         assert capture["selection"]["shortfall"] == 25
+
+
+@pytest.mark.anyio
+async def test_us_price_gap_retries_only_the_missing_listing_on_the_same_close(audit_db, monkeypatch):
+    owner, market = SimpleNamespace(id=7), "indmoney_us"
+    listings = [{"venue": "NASDAQ", "symbol": symbol, "name": symbol,
+                 "identity": {"instrument": f"NASDAQ:{symbol}"}} for symbol in ("AAPL", "MSFT")]
+    universe = AsyncMock(return_value=(listings, set()))
+    monkeypatch.setattr(us_rule_screeners, "read_universe", universe)
+    checked = []
+
+    async def collect(_, requested, cutoff, queries, *, evidence, **kwargs):
+        instruments = [entry["identity"]["instrument"] for entry in requested]
+        checked.append((instruments, cutoff))
+        close = us_rule_recovery.market_close(cutoff)
+        available = instruments if len(checked) == 2 else ["NASDAQ:AAPL"]
+        evidence.update(days=[close[:10]], bars={key: {} for key in instruments},
+                        window_quality={key: (int(key in available), int(key in available)) for key in instruments},
+                        provider_stats={"provider_outcomes": {"nasdaq_history": {"http_429": 1}}} if len(checked) == 1 else {})
+        return close, {key: {"current price": 45} if key in available else {} for key in instruments}
+
+    monkeypatch.setattr(us_rule_screeners, "collect", collect)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(screener_wake=asyncio.Event())))
+    async with audit_db.sessions() as db:
+        run = AutoRebalanceWorkflow(user_id=owner.id, portfolio=market, sequence=160, label="US OG", status="running")
+        db.add(run)
+        store.append(db, owner.id, screener_queries.action("csv", "us"), {"query": "Current price > 5"})
+        await db.commit()
+        run_id = run.id
+        await workflow_screeners.start_workflow_runs(160, request, db, owner,
+            workflow_screeners.ScreenSelection(screen_ids=["csv"], us_rule_capture=True), market)
+    first = await screener_runs.claim(audit_db.sessions)
+    await screener_runs.execute(audit_db.sessions, *first)
+    async with audit_db.sessions() as db:
+        result = (await workflow_screeners.outputs(db, owner.id, run_id))["csv"]
+        assert result["status"] == "queued" and result["price_recovery"]["latest_close_missing"] == 1
+        with pytest.raises(HTTPException, match="verified US closing prices"):
+            await screener_manifest.publish_us_with_screeners(db, owner.id, await db.get(AutoRebalanceWorkflow, run_id), None)
+        row = await db.get(ActivityLog, first[0])
+        row.details = json.dumps({**json.loads(row.details), "retry_at": None})
+        await db.commit()
+    second = await screener_runs.claim(audit_db.sessions)
+    await screener_runs.execute(audit_db.sessions, *second)
+    await screener_runs.execute(audit_db.sessions, *first)
+    assert checked == [(["NASDAQ:AAPL", "NASDAQ:MSFT"], checked[0][1]), (["NASDAQ:MSFT"], checked[0][1])]
+    assert universe.await_count == 1
+    async with audit_db.sessions() as db:
+        saved = await us_rule_screeners.saved_capture("csv", first[0], db, owner)
+        assert saved["valid"] == 2 and saved["unassessed_listings"] == 0
+        assert len(saved["price_history_checks"]) == 2
+        assert saved["price_history_checks"][0]["provider_stats"]["provider_outcomes"]["nasdaq_history"] == {"http_429": 1}
+
+
+@pytest.mark.anyio
+async def test_closing_archive_starts_once_after_data_delay(audit_db, monkeypatch):
+    monkeypatch.setattr(us_rule_recovery.closing_edition, "publisher", AsyncMock(return_value=7))
+    close = datetime.fromisoformat("2026-12-15T16:00:00-05:00")
+    assert not await us_rule_recovery.queue_closing_archive(audit_db.sessions, close + timedelta(minutes=8))
+    assert await us_rule_recovery.queue_closing_archive(audit_db.sessions, close + timedelta(minutes=20))
+    assert not await us_rule_recovery.queue_closing_archive(audit_db.sessions, close + timedelta(minutes=25))
+    assert not await us_rule_recovery.queue_closing_archive(audit_db.sessions, close + timedelta(hours=23))
+    job = await screener_runs.claim(audit_db.sessions)
+    assert job[2]["market_as_of"] == close.isoformat()
+    assert job[2]["closing_archive"]
+    assert await screener_runs.claim(audit_db.sessions) is None
+
+
+@pytest.mark.anyio
+async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audit_db, monkeypatch):
+    from sqlalchemy import select
+    from app.domains.scorecards import csv_scorecard_runs, og_saved_recovery, run_parameter_work
+    from app.domains.scorecards import screener_parameters as parameters
+    from app.domains.scorecards.csv_scorecard_schema import headers_for
+    from app.domains.scorecards.universe_scope import FULL_UNIVERSE
+    from test_run_screener_parameters import stock
+
+    owner, market = SimpleNamespace(id=7), "indmoney_us"
+    stamp = datetime.fromisoformat("2026-12-16T06:50:00+00:00")
+    candidate = stock("NASDAQ", "AXON", origin="holding", units=2)
+    candidate.update(exchange="NASDAQ", symbol="AXON", currency="USD", value=200, price=100, weight=50, settled=2)
+    other = {**candidate, "listing": "NASDAQ:TEST", "symbol": "TEST", "name": "Test"}
+    manifest = {"market": "us", "sequence": 160, "strategy": "og", "snapshot_at": stamp.isoformat(), "snapshot_id": 1,
+                "as_of": stamp.isoformat(), "stocks": [candidate, other], "screener_runs": {}, "swing_job_ids": [],
+                "evidence": [], "us_og_rule_capture": True, "scorecard_candidate_scope": FULL_UNIVERSE,
+                "run_parameters": {"sources": {}, "eligible": 2, "rows": {}}}
+    card = csv_scorecard.CARD
+    weights = {key: weight for key, _, weight in csv_scorecard.factors_for(card)}
+    cells = ["100"] * 33
+    cells[7] = "50"
+    incomplete = cells.copy()
+    incomplete[15] = ""
+    as_of, rows = parameters.upload_rows(manifest, headers_for("us"), [
+        (2, ["Axon", "AXON", "NASDAQ", stamp.isoformat(), *incomplete]),
+        (3, ["Test", "TEST", "NASDAQ", stamp.isoformat(), *cells]),
+    ])
+
+    async def recheck(_, uid, pinned, capture, prior, cutoff):
+        assert uid == owner.id and cutoff == stamp and pinned["snapshot_id"] == 1
+        recovered = run_parameter_work.initial_rows(pinned, capture, prior, cutoff)
+        recovered["NASDAQ:AXON"]["values"][15], recovered["NASDAQ:AXON"]["units"][15] = 95, "USD"
+        return recovered, {}
+
+    monkeypatch.setattr(run_parameter_work, "prepare", recheck)
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=owner.id, portfolio=market, sequence=160, label="Saved US", status="partial")
+        db.add(parent)
+        await db.flush()
+        base = await storage.append(db, parent.id, "revision", "merged", {"manifest": manifest, "digest": "merged"})
+        source = await screener_parameters_routes.save_capture(db, base, "original.csv", b"legacy", as_of, rows)
+        initial = await csv_scorecard_runs.save_attempt(db, parent, storage.Document(source.row, card), card,
+                                                        {"version": 8, "weights": weights})
+        final = await router.build_final(market, source.id, router.Finalize(sequence=160, attempts={card: initial["id"]},
+            weights={**dict.fromkeys(board.CARDS, 0), card: 100}, redistribute_unavailable=True), db, owner)
+        db.add(storage.Stage(workflow_id=parent.id, stage="actionables", status="partial", summary_json={
+            "frozen_final": {"schema": final["schema"], "final_id": final["id"], "workflow_sequence": 160},
+        }))
+        assert (await og_saved_recovery.queue(db, parent, base, source))["status"] == "queued"
+        source_id = source.id
+        await db.commit()
+    job = await screener_runs.claim(audit_db.sessions)
+    await screener_runs.execute(audit_db.sessions, *job)
+    async with audit_db.sessions() as db:
+        source = await storage.lookup(db, owner.id, market, "revision", source_id)
+        result = await screener_parameters_routes.read_run(market, Response(), 160, db, owner)
+        assert result["saved_recovery"]["status"] == "completed"
+        assert result["input_readiness"]["coverage"]["ready"] == 2 and result["revision_id"] != source_id
+        newer = await storage.latest_final(db, owner.id, market, 160)
+        assert newer.id != final["id"] and newer.id == result["saved_recovery"]["final_id"]
+        stage = await db.scalar(select(storage.Stage).where(storage.Stage.workflow_id == source.row.workflow_id,
+                                                            storage.Stage.stage == "actionables"))
+        assert stage.summary_json["prior_frozen_final"]["final_id"] == final["id"]
+        attempt = await storage.lookup(db, owner.id, market, "attempt", newer.result_json["attempts"][card])
+        assert attempt.data["settings"]["weights"] == weights
+        assert source.manifest["run_parameters"]["rows"]["NASDAQ:AXON"]["values"][15] is None
 
 
 @pytest.mark.anyio
@@ -531,7 +673,11 @@ async def test_us_og_workflow_pins_queries_parameters_scores_and_final(audit_db,
     from app.domains.scorecards.og_setup_gate import FIELDS, POLICY
     gates = {field: 1 for field in FIELDS.values()}
     gates.update({f"{scan}_chart": {"policy": POLICY, "setup": scan, "status": "Fits", "metrics": {}, "reasons": []} for scan in FIELDS})
-    monkeypatch.setattr(us_rule_screeners, "collect", AsyncMock(return_value=(close, {"NASDAQ:ABC": {**prices, **chart, **gates}})))
+    async def collect(_, listings, cutoff, *args, evidence, **kwargs):
+        evidence.update(window_quality={"NASDAQ:ABC": (len(schedule), len(schedule))}, bars={}, provider_stats={})
+        return close, {"NASDAQ:ABC": {**prices, **chart, **gates}}
+
+    monkeypatch.setattr(us_rule_screeners, "collect", collect)
 
     async with audit_db.engine.begin() as connection:
         await connection.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create)

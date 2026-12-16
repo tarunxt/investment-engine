@@ -12,5 +12,5 @@ export default async function Page({ params, searchParams }: {
   if (path.length > 1 || (path[0] && !isPlaybookScan(path[0]) && !/^(create|swing|bottom|bottom-bulk|csv|custom-[a-f0-9]{32})$/.test(path[0]))) notFound();
   return <ScreenerLibrary screen={path[0] ?? "explore"} strategy={strategy}
     sequence={screenerRecordId(sequence)} record={screenerRecordId(record)} view={typeof view === "string" ? view : undefined}
-    chartRevision={path[0] === "tight-base" ? chart_revision === "0" ? 0 : screenerRecordId(chart_revision) : undefined}/>;
+    chartRevision={isPlaybookScan(path[0] ?? "") ? chart_revision === "0" ? 0 : screenerRecordId(chart_revision) : undefined}/>;
 }

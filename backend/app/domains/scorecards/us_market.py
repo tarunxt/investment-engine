@@ -138,6 +138,24 @@ def recent_window_quality(rows, schedule):
     return sum(1 for _ in takewhile(rows.__contains__, reversed(schedule))), len(rows)
 
 
+def source_outcome(telemetry, source, outcome):
+    if telemetry is not None:
+        counts = telemetry.setdefault("provider_outcomes", {}).setdefault(source, {})
+        counts[outcome] = counts.get(outcome, 0) + 1
+
+
+def source_failure(telemetry, source, error):
+    if isinstance(error, httpx.HTTPStatusError):
+        outcome = f"http_{error.response.status_code}"
+    elif isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        outcome = "timeout"
+    elif isinstance(error, httpx.RequestError):
+        outcome = "request_failed"
+    else:
+        outcome = "unverified_response"
+    source_outcome(telemetry, source, outcome)
+
+
 async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_nasdaq=True, rule_inputs=False,
                   first_trades=None):
     if not schedule:
@@ -165,8 +183,10 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
             response.raise_for_status()
             rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule,
                                  str(response.request.url), first_trades=first_trades)
-        except ERRORS:
+        except ERRORS as exc:
+            source_failure(telemetry, "yahoo_chart", exc)
             continue
+        source_outcome(telemetry, "yahoo_chart", "received" if latest in rows else "window_close_missing")
         if rule_inputs and reconciled(best, rows):
             best = {**rows, **best}
         elif quality(rows) > quality(best):
@@ -187,10 +207,12 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
         })
         response.raise_for_status()
         rows = nasdaq_records(response.json()["data"], listing, cutoff, schedule, str(response.request.url))
-    except ERRORS:
+    except ERRORS as exc:
+        source_failure(telemetry, "nasdaq_history", exc)
         return best
     if first_trades is not None and listing in first_trades:
         rows = {day: row for day, row in rows.items() if day >= first_trades[listing]}
+    source_outcome(telemetry, "nasdaq_history", "received" if latest in rows else "window_close_missing")
     return max((best, rows), key=quality)
 
 
@@ -349,8 +371,20 @@ def in_progress_open(cutoff, schedule):
                           for day, close in session_schedule(local.date(), 1)) else None
 
 
+def archive_observation_cutoff(cutoff, schedule, observed_at):
+    if observed_at is None or not schedule:
+        return cutoff
+    from .us_bottom_edition import next_window
+
+    close = datetime.fromisoformat(next(reversed(schedule.values())))
+    next_open, _ = next_window(close)
+    # Admit late observations of the pinned close before the next opening can
+    # introduce a new split-adjustment basis. The session window stays frozen.
+    return max(cutoff, min(observed_at, next_open - timedelta(microseconds=1)))
+
+
 async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None,
-                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None):
+                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None, observed_at=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     # A 500-listing daily scan can read and write 126,000 candle observations.
@@ -375,7 +409,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         exact = {key: identities[key] for key in keys if key in identities
                  and market_archive.identity_matches("us", key, identities[key])}
         # A later capture may have restated prices around a split.
-        shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, cutoff,
+        known_at = archive_observation_cutoff(cutoff, schedule, observed_at)
+        shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, known_at,
                                                   timeout=8 if wide_rule_capture else 2)
         shared = {key: rows for key, rows in shared.items() if coherent(rows)}
         if prior_public is not None:
@@ -469,6 +504,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
 
         tasks = {key: asyncio.create_task(load(key)) for key in keys}
         available = await source_results(tasks, timeout=110 if wide_rule_capture else 38)
+        if durable:
+            archive_stats["history_deadline_exceeded"] = sum(task.cancelled() for task in tasks.values())
 
         def timed_out(key):
             bars = shared.get(key) or archived.get(key, {})
@@ -495,16 +532,24 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                 if not pending:
                     continue
                 options = {"feed": "sip", "identities": identities} if feed == "sip" else {}
+                verified_recovery = feed == "sip" and observed_at is not None
+                if verified_recovery:
+                    options.update(discover_verified=True, telemetry=archive_stats,
+                                   data_available_at=archive_observation_cutoff(cutoff, schedule, observed_at))
                 try:
                     if durable:
                         archive_stats["supplemental_history_requests"] += 1
                     fallback = await asyncio.wait_for(
-                        alpaca_history(client, owner, pending, cutoff, closes, **options), timeout=9)
-                except (TimeoutError, *ERRORS):
+                        alpaca_history(client, owner, pending, cutoff, closes, **options), timeout=16 if verified_recovery else 9)
+                except (TimeoutError, *ERRORS) as exc:
+                    source_failure(archive_stats, f"alpaca_{feed}", exc)
                     fallback = {}
                 except Exception:
                     log.exception("US fallback price feed unavailable")
+                    source_outcome(archive_stats, f"alpaca_{feed}", "unavailable")
                     fallback = {}
+                else:
+                    source_outcome(archive_stats, f"alpaca_{feed}", "received" if fallback else "unavailable")
                 for key in pending & fallback.keys():
                     listing_start = (first_trades or {}).get(key, "")
                     rows = captured_history({

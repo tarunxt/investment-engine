@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
@@ -226,9 +226,32 @@ async def request_run(portfolio: Portfolio, revision_id: Sequence, response: Res
 @router.get("")
 async def read_run(portfolio: Portfolio, response: Response, sequence: Sequence | None = None,
                    db=Depends(get_async_db), user=Depends(get_current_user)):
+    from . import og_saved_recovery
+
     response.headers["Cache-Control"] = "private, no-store"
     base = await base_revision(db, user.id, portfolio, sequence)
-    return present(base, await latest_for_source(db, base), await find_request(db, base))
+    source = await latest_for_source(db, base)
+    result = present(base, source, await find_request(db, base))
+    if recovery := await og_saved_recovery.status(db, base, source):
+        result["saved_recovery"] = recovery
+    return result
+
+
+@router.post("/recover-saved", status_code=202)
+async def recover_saved_run(portfolio: Portfolio, sequence: Sequence, request: Request, response: Response,
+                            db=Depends(get_async_db), user=Depends(get_current_user)):
+    from . import og_saved_recovery
+
+    response.headers["Cache-Control"] = "private, no-store"
+    parent = await workflow(db, user.id, portfolio, sequence)
+    base = await base_revision(db, user.id, portfolio, sequence)
+    source = await latest_for_source(db, base)
+    await og_saved_recovery.queue(db, parent, base, source)
+    result = present(base, source, await find_request(db, base))
+    result["saved_recovery"] = await og_saved_recovery.status(db, base, source)
+    await db.commit()
+    request.app.state.screener_wake.set()
+    return result
 
 
 @router.get("/ready")

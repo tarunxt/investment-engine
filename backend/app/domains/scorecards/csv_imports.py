@@ -226,9 +226,10 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
     previous = await db.scalar(records(owner, market, strategy, "analysis").where(ActivityLog.resource_id == upload_id)
                                .order_by(ActivityLog.id.desc()).limit(1))
     existing = json.loads(previous.details) if previous else None
-    evidence_id = source.get("tight_base_evidence_id")
+    evidence_id = source.get("tight_base_evidence_id") or source.get("chart_evidence_id")
     usable = existing and not existing.get("directory_unavailable")
-    if usable and existing["summary"].get("tight_base_evidence_id") == evidence_id:
+    previous_evidence = (existing or {}).get("summary", {})
+    if usable and (previous_evidence.get("tight_base_evidence_id") or previous_evidence.get("chart_evidence_id")) == evidence_id:
         active = {**existing["summary"], "id": previous.id}
     else:
         file = await archived_file(db, owner, market, upload_id, scope=scope)
@@ -254,7 +255,7 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
             info.update({key: source[key] for key in ("tight_base_policy", "tight_base_coverage", "required_query")})
             info["valid"] = source["tight_base_coverage"]["qualified"]
             if evidence_id:
-                revision = await tight_base_refresh.revision(db, owner, upload_id, evidence_id)
+                revision = await tight_base_refresh.revision(db, owner, upload_id, evidence_id, scan=scan)
                 if not revision:
                     raise HTTPException(409, "The verified Tight Base chart revision is unavailable.")
                 data["tight_base_charts"] = revision["charts"]
@@ -266,6 +267,12 @@ async def freeze_portfolio_csv(db, owner, market, strategy, saved=None, *, sourc
             if "setup_charts" in file:
                 data["setup_charts"] = file["setup_charts"]
                 info["valid"] = source["setup_coverage"]["qualified"]
+                if evidence_id:
+                    revision = await tight_base_refresh.revision(db, owner, upload_id, evidence_id, scan=scan)
+                    if not revision:
+                        raise HTTPException(409, "The verified screener chart revision is unavailable.")
+                    data["setup_charts"] = revision["charts"]
+                    info["chart_evidence_id"] = evidence_id
         active = await save_analysis(db, owner, market, strategy, upload_id, info, data)
     if saved is None:
         _, saved = await state(db, owner, market, strategy)

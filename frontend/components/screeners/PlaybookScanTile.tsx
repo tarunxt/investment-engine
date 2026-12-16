@@ -36,13 +36,17 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
   const href = market === "us" ? usRuleCaptureHref(scan, workflow?.native_capture ? workflow.id : undefined)
     : waiting ? portfolioCsvHref("india")
       : screenerHref("og", scan) + (workflow?.portfolio_upload_id ? "&record=" + workflow.portfolio_upload_id +
-        (tightBase ? "&chart_revision=" + (workflow.tight_base_evidence_id ?? 0) : "") : "");
+        "&chart_revision=" + (workflow.tight_base_evidence_id ?? workflow.chart_evidence_id ?? 0) : "");
+  const priceRecovery = workflow?.price_recovery;
   return <WorkflowDetailTile
     className={`mt-2 rounded-lg p-3 ${stageTileBorder(tileStatus, "border border-slate-200")} ${getStageLedgerTone(tileStatus)}`}
     tileId={"screen/" + scan} title={playbookScans[scan]} status={info && <StageStatusIcon info={tileStatus}/>}
     openStage={{ href }} navigation={market === "us" ? { kind: "rule-screener", href, parameter: "view" } : undefined}
     actions={[{ label: "Query", onSelect: () => setQueryOpen(true) }]} remove={remove}
     summary={waiting && workflow ? <FreshScanActivity workflow={workflow}/> : <>
+      {priceRecovery?.next_retry_at && <p role="status" className="mt-2 text-xs text-amber-900">
+        {priceRecovery.pending ? `Recovering daily data for ${priceRecovery.pending} listings` : "Retrying verified US closing data"}
+      </p>}
       <RuleTileMetrics kind="screener" at={at} llms={market === "us" ? "0" : "GPT Scheduler"} stocks={workflow ? workflow.count : latest?.valid}
         parameters={workflow?.parameters ?? latest?.parameters}
         startedAt={workflow?.started_at} finishedAt={workflow?.finished_at}

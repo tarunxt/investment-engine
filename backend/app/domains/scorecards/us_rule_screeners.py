@@ -21,7 +21,7 @@ from .research import NEW_YORK
 from .screener_library import read_us_library, us_router
 from .universe import utc
 from .us_bottom_screener import REQUEST_HEADERS, current_universe
-from .us_market import histories, issuer_packets
+from .us_market import histories, issuer_packets, recent_window_quality
 from .us_rule_metrics import PRICE_LOOKBACKS, channel_metrics, financial_metrics, price_metrics, price_session_gaps, setup_metrics
 
 RESOURCE = "us-og-rule-capture"
@@ -70,18 +70,30 @@ def relaxed_matches(scan, query, values, strict, *, channel=False, setup=None):
     return sorted(eligible, key=rank)[:needed]
 
 
-async def collect(owner, listings, cutoff, queries=None, *, evidence=None, relaxed_queries=None, channel=False, setups=()):
-    by_key = {row["identity"]["instrument"]: row for row in listings}
-    references = {key: row["identity"] for key, row in by_key.items()}
+async def daily_history(owner, listings, cutoff, *, observed_at=None, evidence=None):
+    references = {row["identity"]["instrument"]: row["identity"] for row in listings}
     identities = {key: resolve_listing(tuple(key.split(":", 1)), [row])[1] for key, row in references.items()}
-    ciks = {key: int(row["security_id"].split(":")[1]) for key, row in references.items()
-            if row["security_id"].startswith("SEC:") and row["security_id"].split(":")[1].isdigit()}
     archived = {} if evidence is not None else None
     first_trades = {} if evidence is not None else None
-    schedule, bars = await histories(by_key, cutoff, SESSION_COUNT, owner=owner, identities=identities,
-                                     archive_stats={}, rule_inputs=True, prior_public=archived, first_trades=first_trades)
+    stats = {}
+    schedule, bars = await histories(references, cutoff, SESSION_COUNT, owner=owner, identities=identities,
+                                     archive_stats=stats, rule_inputs=True, prior_public=archived, first_trades=first_trades,
+                                     **({"observed_at": observed_at} if observed_at is not None else {}))
     if not schedule:
         raise ValueError("The latest completed US market session could not be established.")
+    if evidence is not None:
+        evidence.update(days=list(schedule), bars=bars, archive=archived, first_trades=first_trades, provider_stats=stats,
+                        window_quality={key: recent_window_quality(bars.get(key, {}), schedule) for key in references})
+    return schedule, bars
+
+
+async def collect(owner, listings, cutoff, queries=None, *, evidence=None, relaxed_queries=None, channel=False, setups=(),
+                  observed_at=None):
+    by_key = {row["identity"]["instrument"]: row for row in listings}
+    references = {key: row["identity"] for key, row in by_key.items()}
+    ciks = {key: int(row["security_id"].split(":")[1]) for key, row in references.items()
+            if row["security_id"].startswith("SEC:") and row["security_id"].split(":")[1].isdigit()}
+    schedule, bars = await daily_history(owner, listings, cutoff, observed_at=observed_at, evidence=evidence)
     close = next(reversed(schedule.values()))
     session = next(reversed(schedule))
     def market_metrics(rows):
@@ -95,8 +107,7 @@ async def collect(owner, listings, cutoff, queries=None, *, evidence=None, relax
         cap = listing.get("cap") if session <= listing.get("as_of", "") <= cutoff.astimezone(NEW_YORK).date().isoformat() else None
         values[key] = {**prices, "market capitalization": cap}
     if evidence is not None:
-        evidence.update(days=list(schedule), bars=bars, archive=archived, first_trades=first_trades,
-                        previous={key: market_metrics(rows) for key, rows in archived.items()})
+        evidence["previous"] = {key: market_metrics(rows) for key, rows in evidence["archive"].items()}
     compiled = {scan: screener_queries.compile_us_run_query(query, channel and scan == TIGHT_BASE, scan if scan in setups else None)
                 for scan, query in (queries or {}).items()}
     candidates = {key for key, raw in values.items() if "current price" in raw
@@ -156,7 +167,7 @@ def listing_coverage(key, raw, compiled, fields, evidence):
 
 
 def capture(query, listings, values, close, now, missing_venues, evidence=None, *, scan=None, relaxed_query=None,
-            channel=False, setup=None):
+            channel=False, setup=None, previous_coverage=None):
     from .screener_parameters import display_value, metric_columns, receipt
     from .csv_import_format import normalize
 
@@ -176,7 +187,9 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
         raw = values[key]
         matched = rule_match(compiled, raw) if use_relaxed else strict_results[key]
         fields = rule_missing_inputs(compiled, raw) if matched is None else []
-        item = listing_coverage(key, raw, compiled, fields, evidence) if evidence is not None else None
+        item = (previous_coverage or {}).get(key)
+        if evidence is not None and (item is None or key in evidence.get("bars", {})):
+            item = listing_coverage(key, raw, compiled, fields, evidence)
         if matched is None:
             waiting = item and item.get("history_wait")
             # A verified first trade and a complete post-listing series distinguish age from a feed gap.
@@ -229,10 +242,14 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
+async def read_universe(now):
+    async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
+        return await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=UNIVERSE_LIMIT)
+
+
 async def execute(owner, queries, *, relaxed_queries=None, tight_base_policy=None, setup_policy=None):
     now = datetime.now(timezone.utc)
-    async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
-        listings, missing_venues = await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=UNIVERSE_LIMIT)
+    listings, missing_venues = await read_universe(now)
     evidence = {}
     relaxed_queries = relaxed_queries or {}
     channel = tight_base_policy == TIGHT_BASE_CHANNEL_POLICY and TIGHT_BASE in queries
@@ -248,12 +265,14 @@ async def execute(owner, queries, *, relaxed_queries=None, tight_base_policy=Non
 
 
 def stage_output(row, data, captured):
-    return dict(id=row.id, status=captured.get("status", data["status"]),
+    active = data["status"] in ("queued", "running")
+    return dict(id=row.id, status=data["status"] if active else captured.get("status", data["status"]),
                 count=captured.get("total"), market_as_of=data.get("market_as_of"),
-                error=captured.get("error") or data.get("error"),
+                error=None if active else captured.get("error") or data.get("error"),
                 started_at=data.get("started_at") or utc(row.created_at).isoformat(),
                 finished_at=data.get("finished_at"), last_run_at=data.get("finished_at"),
-                parameters=len(schema.US_INPUTS), native_capture=bool(captured))
+                parameters=len(schema.US_INPUTS), native_capture=bool(captured) and not active,
+                **({"price_recovery": data["recovery"]} if data.get("recovery") else {}))
 
 
 def refresh_status(row):
@@ -261,10 +280,10 @@ def refresh_status(row):
         return None
     data = json.loads(row.details)
     scans = (data.get("report") or {}).get("scans", {})
+    outputs = {scan: stage_output(row, data, scans.get(scan, {})) for scan in data.get("us_rule_queries", {})}
     return {"id": row.id, "status": data["status"], "error": data.get("error"),
-            "scans": {scan: scans.get(scan, {}).get("status", data["status"])
-                      for scan in data.get("us_rule_queries", {})},
-            "outputs": {scan: stage_output(row, data, result) for scan, result in scans.items()}}
+            "scans": {scan: output["status"] for scan, output in outputs.items()},
+            "outputs": outputs if scans or data.get("recovery") else {}}
 
 
 @us_router.get("/capture-refresh")
@@ -290,7 +309,8 @@ async def queue_refresh(request: Request, db=Depends(get_async_db), user=Depends
     if not queries:
         raise HTTPException(409, "Add a US rule screener to OG Strategy before refreshing.")
     row = ActivityLog(user_id=user.id, action=PENDING, resource_type=RESOURCE,
-                      details=json.dumps({"market": "us", "status": "queued", **screener_queries.us_run_queries(queries)}))
+                      details=json.dumps({"market": "us", "status": "queued", "decision_at": datetime.now(timezone.utc).isoformat(),
+                                          **screener_queries.us_run_queries(queries)}))
     db.add(row)
     await db.flush()
     result = refresh_status(row)
@@ -340,4 +360,5 @@ async def saved_capture(scan: screener_queries.ScanId, record: int | None = Quer
             "unassessed_listings": result.get("unassessed_listings"),
             "history_ineligible_listings": result.get("history_ineligible_listings"),
             "listing_coverage": result.get("listing_coverage"),
+            "price_history_checks": data.get("price_history_checks", []),
             "started_at": data.get("started_at"), "finished_at": data["finished_at"], "history": history}

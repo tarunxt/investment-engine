@@ -36,7 +36,8 @@ const providerIssue: Record<string, string> = {
   candle_basis: "Upstox candles could not be reconciled to the exchange price and volume basis",
 };
 
-function ChartCoverage({ client, capture, coverage, verifiedAt, revision, recoveredRevision }: {
+function ChartCoverage({ client, scan, capture, coverage, verifiedAt, revision, recoveredRevision }: {
+  scan: PlaybookScan;
   client: CsvClient; capture: number; coverage: TightBaseCoverage; verifiedAt?: string; revision?: number; recoveredRevision?: number;
 }) {
   const [recheck, setRecheck] = useState<{ coverage: TightBaseCoverage; error?: string; checked_at: string;
@@ -49,7 +50,9 @@ function ChartCoverage({ client, capture, coverage, verifiedAt, revision, recove
     setChecking(true);
     setIssue("");
     try {
-      setRecheck(await client.post(portfolioCsvApi("india") + `/${capture}/recheck-tight-base`, {}, { timeoutMs: 40_000 }));
+      const base = portfolioCsvApi("india") + `/${capture}`;
+      const endpoint = scan === "tight-base" ? base + "/recheck-tight-base" : scanCsvPath(base + "/recheck-charts", scan);
+      setRecheck(await client.post(endpoint, {}, { timeoutMs: 40_000 }));
     } catch (error) {
       setIssue(String(error));
     } finally {
@@ -89,7 +92,7 @@ function ChartCoverage({ client, capture, coverage, verifiedAt, revision, recove
     {recheck && <p role="status" className="text-sm">{csvDate(recheck.checked_at, "Asia/Kolkata")} · {recheck.error || "Chart coverage complete."}
     </p>}
     {verifiedRevision && <Link className="text-sm text-indigo-700 underline" href={
-      screenerHref("og", "tight-base") + `&record=${capture}&chart_revision=${verifiedRevision}&view=output`
+      screenerHref("og", scan) + `&record=${capture}&chart_revision=${verifiedRevision}&view=output`
     }>Open verified results</Link>}
     {!!recheck?.qualified_listings?.length && <div className="flex flex-wrap items-center gap-2 text-sm">
       <span>Qualified on recheck</span>
@@ -120,6 +123,7 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
   if (!result) return <p className="text-sm">No Screener.in capture has been published for this scan.</p>;
   const coverage = result.data.capture?.tight_base_coverage;
   const setupCoverage = result.data.capture?.setup_coverage;
+  const chartCoverage = setupCoverage ?? coverage;
   if (!showResults) return <StageEvidence title="Rules & Filters">
     {result.data.capture?.query
       ? <pre className="whitespace-pre-wrap break-words text-sm">{result.data.capture.query}</pre>
@@ -130,7 +134,7 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
     </>}
     {chartFitScan(scan) && <ChartFitPanel client={client} market="india" scan={scan}
       record={result.id} listings={result.data.rows.map(row => row.listing)}
-      chartRevision={scan === "tight-base" ? result.data.capture?.chart_revision ?? 0 : undefined}/>}
+      chartRevision={result.data.capture?.chart_revision ?? 0}/>}
   </StageEvidence>;
   return <>
     <CaptureSourceDisclosure id={result.id} source={result.data.capture?.source} at={result.data.capture?.data_as_of}
@@ -143,7 +147,7 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
       ["Unlinked", setupCoverage.excluded], ["Insufficient history", setupCoverage.history_ineligible],
       ...Object.entries(setupCoverage.rejected_reasons ?? {}),
     ]}/>}
-    {coverage && <ChartCoverage key={result.id} client={client} capture={result.id} coverage={coverage}
+    {chartCoverage && <ChartCoverage key={result.id} client={client} scan={scan} capture={result.id} coverage={chartCoverage}
       verifiedAt={result.data.capture?.chart_checked_at} revision={result.data.capture?.chart_revision}
       recoveredRevision={result.data.capture?.recovered_chart_revision}/>}
     <PortfolioCsvTable data={result.data} market="india" empty={coverage ? tightBaseEmptyMessage(coverage) : setupCoverage ? "No candidate met the verified setup and query requirements." : undefined}/>

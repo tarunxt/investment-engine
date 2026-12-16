@@ -1,4 +1,4 @@
-"""Retry partial Tight Base captures and publish complete evidence as a separate revision."""
+"""Retry incomplete India playbook chart evidence against the original capture."""
 
 import asyncio
 import json
@@ -15,7 +15,7 @@ from app.domains.zerodha.upstox_quote_guard import redis_client
 from .csv_imports import add, kind, records
 from .og_advice_sources import india_tight_base_error
 from .og_chart_advice import TIGHT_BASE_CHANNEL_POLICY, TIGHT_BASE
-from .og_setup_gate import POLICY as SETUP_POLICY
+from .og_setup_gate import POLICY as SETUP_POLICY, SCANS
 
 log = logging.getLogger(__name__)
 SCOPE = "gpt-output-2-tight-base"
@@ -24,9 +24,19 @@ REPAIR_GRACE = timedelta(seconds=90)
 RECENT_CAPTURE_AGE = timedelta(days=4)
 
 
+def scoped_scan(upload):
+    return upload.get("scan", TIGHT_BASE)
+
+
+def coverage_for(upload):
+    return upload.get("setup_coverage") or upload.get("tight_base_coverage") or {}
+
+
 def repairable(upload):
-    coverage = upload.get("tight_base_coverage") or {}
-    return (upload.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY and coverage.get("unverified", 0) > 0
+    coverage = coverage_for(upload)
+    supported = (upload.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
+                 or upload.get("setup_policy") == SETUP_POLICY and scoped_scan(upload) in SCANS)
+    return (supported and coverage.get("unverified", 0) > 0
             and not coverage.get("directory_unavailable"))
 
 
@@ -34,28 +44,33 @@ def wait_for_charts(upload, now):
     return repairable(upload) and now < datetime.fromisoformat(upload["uploaded_at"]) + REPAIR_GRACE
 
 
-async def revision(db, owner, upload_id, revision_id=None):
-    query = records(owner, "india", SCOPE, EVENT).where(ActivityLog.resource_id == upload_id)
+async def revision(db, owner, upload_id, revision_id=None, *, scan=TIGHT_BASE):
+    from .gpt_csv_output import scan_scope
+
+    query = records(owner, "india", scan_scope(scan), EVENT).where(ActivityLog.resource_id == upload_id)
     if revision_id is not None:
         query = query.where(ActivityLog.id == revision_id)
     row = await db.scalar(query.order_by(ActivityLog.id.desc()).limit(1))
     return {**json.loads(row.details), "id": row.id} if row else None
 
 
-async def selected_revision(db, owner, upload_id, revision_id):
+async def selected_revision(db, owner, upload_id, revision_id, *, scan=TIGHT_BASE):
     if revision_id == 0:
         return None
-    saved = await revision(db, owner, upload_id, revision_id)
+    saved = await revision(db, owner, upload_id, revision_id, scan=scan)
     if not saved and revision_id is not None:
-        raise HTTPException(404, "This Tight Base chart revision is unavailable for this capture.")
+        raise HTTPException(404, "This chart revision is unavailable for the selected capture.")
     return saved
 
 
 async def with_latest_evidence(db, owner, upload):
-    if repairable(upload) and (saved := await revision(db, owner, upload["id"])):
-        return {**upload, "tight_base_coverage": saved["coverage"], "valid": saved["coverage"]["qualified"],
-                **({"setup_coverage": saved["coverage"], "selection": saved["coverage"].get("selection")} if upload.get("setup_policy") else {}),
-                "chart_checked_at": saved["checked_at"], "tight_base_evidence_id": saved["id"]}
+    scan = scoped_scan(upload)
+    if repairable(upload) and (saved := await revision(db, owner, upload["id"], scan=scan)):
+        coverage = saved["coverage"]
+        return {**upload, "valid": coverage["qualified"], "chart_checked_at": saved["checked_at"],
+                **({"tight_base_coverage": coverage, "tight_base_evidence_id": saved["id"]} if scan == TIGHT_BASE else
+                   {"chart_evidence_id": saved["id"]}),
+                **({"setup_coverage": coverage, "selection": coverage.get("selection")} if upload.get("setup_policy") else {})}
     return upload
 
 
@@ -65,39 +80,41 @@ def result(charts, coverage, checked_at, revision_id=None):
 
 
 async def recheck(db, owner, upload, source):
+    from .gpt_csv_output import scan_scope
     from .og_advice_sources import india_tight_base_assessment
 
-    saved = await revision(db, owner, upload["id"])
+    scan = scoped_scan(upload)
+    saved = await revision(db, owner, upload["id"], scan=scan)
     if saved:
         return result(saved["charts"], saved["coverage"], saved["checked_at"], saved["id"])
     if not repairable(upload):
-        return result(source["tight_base_charts"], upload["tight_base_coverage"],
+        return result(source.get("tight_base_charts", source.get("setup_charts", {})), coverage_for(upload),
                       upload.get("chart_checked_at", upload["uploaded_at"]))
     cutoff = datetime.fromisoformat(upload["data_as_of"])
     setup = upload.get("setup_policy") == SETUP_POLICY
     charts, coverage = await india_tight_base_assessment(db, source["resolutions"], cutoff, recover=True,
                                                          directory_unavailable=bool(source.get("directory_warnings")),
-                                                         owner=owner, **({"setup": TIGHT_BASE} if setup else {}))
+                                                         owner=owner, **({"setup": scan} if setup else {}))
     if setup:
         import base64
         from .csv_import_format import read_csv
         from .india_setup_selection import select as select_setup
         headers, rows, _ = await asyncio.to_thread(read_csv, base64.b64decode(source["content"]),
                                                     allow_empty=source.get("verified_empty", False))
-        charts, coverage = select_setup(TIGHT_BASE, charts, coverage, headers, rows, source["resolutions"], upload)
+        charts, coverage = select_setup(scan, charts, coverage, headers, rows, source["resolutions"], upload)
     checked_at = datetime.now(timezone.utc).isoformat()
     await db.commit()
     if india_tight_base_error(coverage):
         # Another worker may have completed while this check was reading providers.
-        saved = await revision(db, owner, upload["id"])
+        saved = await revision(db, owner, upload["id"], scan=scan)
         if not saved:
             return result(charts, coverage, checked_at)
     else:
         await store.lock(db, owner)
-        saved = await revision(db, owner, upload["id"])
+        saved = await revision(db, owner, upload["id"], scan=scan)
         if not saved:
             data = {"charts": charts, "coverage": coverage, "checked_at": checked_at}
-            row = add(db, owner, "india", SCOPE, EVENT, data, upload["id"])
+            row = add(db, owner, "india", scan_scope(scan), EVENT, data, upload["id"])
             await db.flush()
             saved = {**data, "id": row.id}
         await db.commit()
@@ -107,12 +124,14 @@ async def recheck(db, owner, upload, source):
 async def recent_captures(db, now):
     from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowStage
     from .fresh_scan import AUTO_REBALANCE_ACTIVE_STATUSES
+    from .gpt_csv_output import scan_scope
 
     upload = ActivityLog
     witness = aliased(ActivityLog)
+    scopes = [scan_scope(scan) for scan in SCANS]
     ranked = select(upload.id, upload.resource_id, func.row_number().over(
-        partition_by=upload.user_id, order_by=upload.id.desc()).label("position")).where(
-        upload.action == kind("india", SCOPE, "upload"), upload.resource_id.is_not(None),
+        partition_by=(upload.user_id, upload.action), order_by=upload.id.desc()).label("position")).where(
+        upload.action.in_([kind("india", scope, "upload") for scope in scopes]), upload.resource_id.is_not(None),
         upload.created_at >= (now - RECENT_CAPTURE_AGE).replace(tzinfo=None),
     ).subquery()
     active = select(AutoRebalanceWorkflowStage.id).join(AutoRebalanceWorkflow).where(
@@ -121,14 +140,14 @@ async def recent_captures(db, now):
         AutoRebalanceWorkflow.portfolio == "india", AutoRebalanceWorkflow.status.in_(AUTO_REBALANCE_ACTIVE_STATUSES),
     ).exists()
     has_revision = select(witness.id).where(witness.user_id == upload.user_id, witness.resource_id == upload.id,
-                                            witness.action == kind("india", SCOPE, EVENT)).exists()
+                                            witness.action.in_([kind("india", scope, EVENT) for scope in scopes])).exists()
     rows = await db.execute(select(upload.id, upload.user_id, upload.details).join(ranked, ranked.c.id == upload.id)
                             .where(or_(ranked.c.position == 1, active), ~has_revision).order_by(upload.id.desc()))
     return [(owner, {**json.loads(details), "id": upload_id}) for upload_id, owner, details in rows]
 
 
 async def retry_recent_capture(sessions):
-    from .gpt_csv_output import archived_file
+    from .gpt_csv_output import archived_file, scan_scope
 
     async with sessions() as db:
         captures = await recent_captures(db, datetime.now(timezone.utc))
@@ -140,7 +159,7 @@ async def retry_recent_capture(sessions):
             if not await cache.set(f"tight-base:refresh:v1:{upload['id']}", "1", nx=True, ex=75):
                 continue
             async with sessions() as db:
-                source = await archived_file(db, owner, "india", upload["id"], scope=SCOPE)
+                source = await archived_file(db, owner, "india", upload["id"], scope=scan_scope(scoped_scan(upload)))
                 outcome = await recheck(db, owner, upload, source)
             remaining = outcome["coverage"]["unverified"]
             if remaining:
@@ -158,5 +177,5 @@ async def serve(sessions):
             async with asyncio.timeout(40):
                 await retry_recent_capture(sessions)
         except Exception:
-            log.exception("Could not refresh saved Tight Base chart coverage")
+            log.exception("Could not refresh saved India playbook chart coverage")
         await asyncio.sleep(30)
