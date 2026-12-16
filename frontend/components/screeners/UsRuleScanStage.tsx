@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { WorkflowStageTabs, StageEvidence, StageRun } from "@/components/shared/WorkflowStageNavigation";
 import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import { readStageSection } from "@/lib/workflowStageNavigation";
-import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
+import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type PriceHistoryCheck, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
 import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
@@ -28,6 +28,7 @@ type Capture = PortfolioCsvDataset & {
   setup_coverage?: Record<string, number>;
   history_ineligible_listings?: number | null;
   listing_coverage?: ListingCoverage[] | null;
+  price_history_checks?: PriceHistoryCheck[];
   selection?: { target: number; strict_matches: number; relaxed_matches: number; shortfall: number; relaxed_query: string };
   started_at?: string;
   finished_at: string;
@@ -50,7 +51,36 @@ const feedNames: Record<string, string> = {
   "nasdaq-history": "Nasdaq",
   "alpaca-sip": "Alpaca SIP",
   "alpaca-iex": "Alpaca IEX",
+  yahoo_chart: "Yahoo Finance",
+  nasdaq_history: "Nasdaq",
+  alpaca_sip: "Alpaca SIP",
+  alpaca_iex: "Alpaca IEX",
 };
+
+const outcomes: Record<string, string> = {
+  received: "Data received", window_close_missing: "Close missing", timeout: "Timed out",
+  request_failed: "Request failed", unverified_response: "Unverified response", unavailable: "Unavailable",
+};
+
+function PriceHistoryChecks({ checks }: { checks: PriceHistoryCheck[] }) {
+  if (!checks.length) return null;
+  return <details className="text-sm">
+    <summary className="cursor-pointer font-medium">Price-history recovery attempts</summary>
+    <ul className="mt-2 space-y-3">
+      {checks.map(check => <li key={check.attempt}>
+        <p>Attempt {check.attempt} · {check.pending} listings still missing required daily inputs</p>
+        {check.error && <p className="text-amber-900">{check.error}</p>}
+        {!!check.provider_stats.history_deadline_exceeded && <p>
+          {check.provider_stats.history_deadline_exceeded} requests exceeded the scan deadline
+        </p>}
+        {Object.entries(check.provider_stats.provider_outcomes ?? {}).map(([provider, statuses]) => <p key={provider}>
+          {feedNames[provider] ?? provider} · {Object.entries(statuses).map(([status, count]) =>
+            `${outcomes[status] ?? status.replace("http_", "HTTP ")} (${count})`).join(" · ")}
+        </p>)}
+      </li>)}
+    </ul>
+  </details>;
+}
 
 function SessionDates({ dates }: { dates: string[] }) {
   return dates.length > 5 ? <details>
@@ -133,6 +163,9 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
   const navigation = { kind: "rule-screener", href: usRuleCaptureHref(scan, record), parameter: "view" } as const;
   const stamp = (value?: string) => value ? csvDate(value, "America/New_York") : undefined;
   const selection = capture?.selection;
+  const historyChecks = capture?.price_history_checks ?? [];
+  const lastCheck = historyChecks.at(-1);
+  const refreshRecovery = refresh?.outputs?.[scan]?.price_recovery;
   return <main className="mx-auto max-w-6xl space-y-4 p-4 text-slate-900 sm:p-7">
     <div className="flex flex-wrap gap-4 text-sm font-medium text-indigo-700">
       <Link className="hover:underline" href="/console/indmoney-us#us-screeners">Back to OG Strategy · Stage 2</Link>
@@ -160,7 +193,11 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     {tab === "coverage" && <StageEvidence title="Data Coverage" rows={[
       ["Universe", capture?.universe_size], ["Matched listings", capture?.records], ["Input parameters", capture?.parameters],
       ["Unassessed listings", capture?.unassessed_listings], ["Awaiting trading history", capture?.history_ineligible_listings],
-    ]}>{capture?.listing_coverage && <ListingCoverageTable items={capture.listing_coverage}/>}</StageEvidence>}
+      ["Listings missing the completed close", lastCheck?.latest_close_missing],
+    ]}>
+      <PriceHistoryChecks checks={historyChecks}/>
+      {capture?.listing_coverage && <ListingCoverageTable items={capture.listing_coverage}/>}
+    </StageEvidence>}
     {tab === "rules" && <StageEvidence title="Rules & Filters">
       {selection && <h3 className="font-medium">Strict query</h3>}
       {capture?.query && <pre className="whitespace-pre-wrap break-words text-sm">{capture.query}</pre>}
@@ -187,7 +224,10 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
         setRefreshError("");
         return false;
       }}>
-        {refreshing && <p role="status" className="text-sm">Refresh {refresh.status} · Capture #{refresh.id}</p>}
+        {refreshing && <p role="status" className="text-sm">Refresh {refresh.status} · Capture #{refresh.id}
+          {refreshRecovery?.next_retry_at && (refreshRecovery.pending
+            ? ` · Retrying daily data for ${refreshRecovery.pending} listings` : " · Retrying verified US closing data")}
+        </p>}
         {!refreshing && refresh?.scans[scan] && !refresh.error && <Link className={csvButton}
           href={usRuleCaptureHref(scan, refresh.id) + "&view=coverage"}>View refreshed coverage · {refresh.scans[scan]}</Link>}
         {(refreshError || refresh?.error) && <p role="alert" className="text-sm text-rose-800">{refreshError || refresh?.error}</p>}

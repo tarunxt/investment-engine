@@ -13,7 +13,7 @@ async def active_policy(db, owner, portfolio="india"):
     current = await board.read_board(db, owner, portfolio)
     policy = await db.scalar(select(Stage.summary_json["result"]["policy"]).join(storage.Workflow).where(
         storage.Workflow.user_id == owner, storage.Workflow.portfolio == portfolio, storage.of_kind("final")
-    ).order_by(Stage.id.desc()).limit(1)) or {}
+    ).order_by(storage.Workflow.sequence.desc(), Stage.id.desc()).limit(1)) or {}
     name = current.get("investor_profile")
     weights = current["weights"]
     if not name and not current.get("manual_weights"):

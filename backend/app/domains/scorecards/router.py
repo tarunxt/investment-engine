@@ -586,7 +586,8 @@ async def rebalance_preflight(revision_id:int,db:AsyncSession=Depends(get_async_
 @router.get("/{portfolio}/revisions")
 async def revisions(portfolio:Portfolio, db:AsyncSession=Depends(get_async_db),user:User=Depends(get_current_user)):
     records=(await db.execute(select(Stage.id,Workflow.sequence,Stage.created_at).join(Workflow).where(
-        storage.of_kind("revision"),Workflow.user_id==user.id,Workflow.portfolio==portfolio).order_by(Stage.id.desc()).limit(100))).all()
+        storage.of_kind("revision"),Workflow.user_id==user.id,Workflow.portfolio==portfolio)
+        .order_by(Workflow.sequence.desc(), Stage.id.desc()).limit(100))).all()
     return [{"id":i,"sequence":seq,"created_at":at} for i,seq,at in records]
 
 

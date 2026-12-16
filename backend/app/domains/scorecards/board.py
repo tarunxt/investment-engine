@@ -122,7 +122,7 @@ async def read_board(db, owner, portfolio="india", *, legacy_us=False):
     stage = storage.Stage
     last = (await db.execute(select(stage.summary_json["result"]["policy"]["weights"]).join(Workflow).where(
         Workflow.user_id == owner, Workflow.portfolio == portfolio, storage.of_kind("final")
-    ).order_by(stage.id.desc()).limit(1))).first()
+    ).order_by(Workflow.sequence.desc(), stage.id.desc()).limit(1))).first()
     if last and last[0] and "bottom" not in last[0]:
         return {"version": 0, "enabled": list(CARDS), "weights": last[0], "custom": []}
     return defaults
@@ -378,11 +378,13 @@ async def present(db, owner, board, *, sequence=None, portfolio="india"):
         stage = storage.Stage
         card = stage.summary_json["card"].as_string()
         from sqlalchemy import func
-        ids = select(func.max(stage.id)).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio,
-            storage.of_kind("attempt"), card.in_(extra))
+        ranked = select(stage.id, func.row_number().over(partition_by=card,
+            order_by=(Workflow.sequence.desc(), stage.id.desc())).label("rank")).join(Workflow).where(
+                Workflow.user_id == owner, Workflow.portfolio == portfolio, storage.of_kind("attempt"), card.in_(extra))
         if sequence is not None:
-            ids = ids.where(Workflow.sequence == sequence)
-        ids = ids.group_by(card)
+            ranked = ranked.where(Workflow.sequence == sequence)
+        ranked = ranked.subquery()
+        ids = select(ranked.c.id).where(ranked.c.rank == 1)
         result = stage.summary_json["result"]
         expected = stage.summary_json["input_count"].as_integer()
         legacy_rows = case((expected.is_(None), result["rows"]))

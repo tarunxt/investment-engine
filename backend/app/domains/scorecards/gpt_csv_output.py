@@ -83,7 +83,7 @@ async def history(portfolio: Portfolio, response: Response, db=Depends(get_async
     query = records(user.id, market, feed_scope(market, "fresh", scan), "upload")
     entries = await db.scalars(query.order_by(ActivityLog.id.desc()).limit(HISTORY_LIMIT))
     uploads = [{**json.loads(entry.details), "id": entry.id} for entry in entries]
-    if uploads and scan == TIGHT_BASE:
+    if uploads and scan != CSV_SCREENER:
         uploads[0] = await tight_base_refresh.with_latest_evidence(db, user.id, uploads[0])
     return uploads
 
@@ -157,19 +157,21 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
         summary = await db.scalar(records(user.id, market, scope, "upload").where(ActivityLog.id == upload_id)
                                   .with_only_columns(ActivityLog.details))
         if summary:
-            values = json.loads(summary)
-            if qualified is not None and scan == TIGHT_BASE:
-                revised = await tight_base_refresh.selected_revision(db, user.id, upload_id, chart_revision)
+            values = {**json.loads(summary), "scan": scan}
+            if qualified is not None:
+                revised = await tight_base_refresh.selected_revision(db, user.id, upload_id, chart_revision, scan=scan)
                 if revised:
                     qualified = revised["charts"]
-                    values.update(tight_base_coverage=revised["coverage"], chart_checked_at=revised["checked_at"],
-                                  chart_revision=revised["id"])
+                    values.update(chart_checked_at=revised["checked_at"], chart_revision=revised["id"])
+                    if scan == TIGHT_BASE:
+                        values["tight_base_coverage"] = revised["coverage"]
                     if values.get("setup_policy"):
                         values.update(setup_coverage=revised["coverage"], selection=revised["coverage"].get("selection"))
                 elif chart_revision == 0 and tight_base_refresh.repairable(values):
                     latest = await tight_base_refresh.with_latest_evidence(db, user.id, {**values, "id": upload_id})
-                    if "tight_base_evidence_id" in latest:
-                        values["recovered_chart_revision"] = latest["tight_base_evidence_id"]
+                    recovered = latest.get("tight_base_evidence_id") or latest.get("chart_evidence_id")
+                    if recovered:
+                        values["recovered_chart_revision"] = recovered
             capture = {"capture": {"id": upload_id, "source": values.get("source"),
                                    "data_as_of": values.get("data_as_of"), "query": values.get("query"),
                                    **({field: values[field] for field in ("required_query", "tight_base_coverage",
@@ -202,16 +204,28 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
 @router.post("/{upload_id}/recheck-tight-base")
 async def recheck_tight_base(portfolio: Portfolio, upload_id: int, response: Response,
                              db=Depends(get_async_db), user=Depends(get_current_user)):
+    return await recheck_chart_capture(portfolio, upload_id, response, db, user, TIGHT_BASE)
+
+
+@router.post("/{upload_id}/recheck-charts")
+async def recheck_charts(portfolio: Portfolio, upload_id: int, response: Response, scan: ScanId,
+                         db=Depends(get_async_db), user=Depends(get_current_user)):
+    if scan not in REQUIREMENTS:
+        raise HTTPException(404, "Select a rule scan with chart evidence.")
+    return await recheck_chart_capture(portfolio, upload_id, response, db, user, scan)
+
+
+async def recheck_chart_capture(portfolio, upload_id, response, db, user, scan):
     response.headers["Cache-Control"] = "private, no-store"
     market, owner = market_for(portfolio), user.id
-    scope = feed_scope(market, "fresh", TIGHT_BASE)
+    scope = feed_scope(market, "fresh", scan)
     summary = await db.scalar(records(owner, market, scope, "upload").where(ActivityLog.id == upload_id)
                               .with_only_columns(ActivityLog.details))
     if not summary:
-        raise HTTPException(404, "This Tight Base capture is unavailable in this portfolio.")
-    saved = {**json.loads(summary), "id": upload_id}
-    if saved.get("tight_base_policy") != TIGHT_BASE_CHANNEL_POLICY:
-        raise HTTPException(409, "This capture predates the six-month chart filter.")
+        raise HTTPException(404, "This screener capture is unavailable in this portfolio.")
+    saved = {**json.loads(summary), "id": upload_id, "scan": scan}
+    if not tight_base_refresh.coverage_for(saved):
+        raise HTTPException(409, "This capture predates verified chart filtering.")
     data = await archived_file(db, owner, market, upload_id, scope=scope)
     return await tight_base_refresh.recheck(db, owner, saved, data)
 

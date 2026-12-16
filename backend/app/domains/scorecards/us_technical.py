@@ -22,7 +22,8 @@ ALPACA_BARS = "https://data.alpaca.markets/v2/stocks/bars"
 LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, OSError, OverflowError)
 
 
-async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex", identities=None):
+async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex", identities=None,
+                         discover_verified=False, telemetry=None, data_available_at=None):
     if not alpaca_quotes.configured_for(owner):
         return {}
     first, last = min(closes), max(closes)
@@ -31,12 +32,14 @@ async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex",
     if feed == "sip":
         from app.domains.runs.final_us_positions import resolve_listing
 
-        # Delay the historical request as required by the basic SIP data tier.
-        # Its complete daily candle needs to have been available at the decision cutoff.
-        delayed = cutoff - timedelta(minutes=16)
+        # SIP publication can lag the close. A recovery can check later while
+        # the original close and candle schedule continue to bound the prices.
+        delayed = (data_available_at or cutoff) - timedelta(minutes=16)
         if delayed < closes[last]:
             return {}
         end = min(delayed, datetime.combine(last + timedelta(days=1), time.min, NEW_YORK)).isoformat()
+        if discover_verified:
+            manifest = list((await alpaca_quotes.resolve_display_listings(owner, listings)).values())
         manifest = [
             row for row in manifest
             if resolve_listing(tuple(row["instrument"].split(":", 1)), [row])[1]
@@ -94,13 +97,29 @@ async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex",
                         break
                     tokens.add(token)
                     params = {**params, "page_token": token}
-        except (TimeoutError, *LOOKUP_ERRORS):
-            pass
+        except (TimeoutError, *LOOKUP_ERRORS) as exc:
+            if telemetry is not None:
+                from .us_market import source_failure
+
+                source_failure(telemetry, f"alpaca_{feed}", exc)
         return {symbols[vendor]: dates for vendor, dates in observed.items() if vendor not in duplicates}
 
     vendors = sorted(symbols)
     size = min(40, max(1, 1000 // len(closes)))
-    results = await asyncio.gather(*(batch(vendors[i:i+size]) for i in range(0, len(vendors), size)))
+    groups = [vendors[i:i+size] for i in range(0, len(vendors), size)]
+    if discover_verified:
+        from .us_market import source_results
+
+        gate = asyncio.Semaphore(6)
+
+        async def read(group):
+            async with gate:
+                return await batch(group)
+
+        tasks = {i: asyncio.create_task(read(group)) for i, group in enumerate(groups)}
+        results = (await source_results(tasks, timeout=8)).values()
+    else:
+        results = await asyncio.gather(*(batch(group) for group in groups))
     return {key: bars for result in results for key, bars in result.items()}
 
 

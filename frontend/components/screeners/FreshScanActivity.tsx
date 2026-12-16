@@ -7,6 +7,7 @@ import { portfolioCsvHref } from "./csvScreener";
 export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[string] }) {
   const { capture_received_at, captures_received, captures_total, started_at, count, capture_overdue, relay_retried,
     checking_tight_base_charts } = workflow;
+  const checkingCharts = workflow.checking_setup_charts || checking_tight_base_charts;
   const message = capture_received_at
     ? `Screener.in snapshot received${count == null ? "" : ` · ${count.toLocaleString("en-IN")} ${count === 1 ? "listing" : "listings"}`}`
     : "Waiting for a fresh Screener.in snapshot…";
@@ -15,21 +16,22 @@ export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[stri
   return <>
     <p role="status" className="mt-2 text-xs text-slate-700">
       {message}{progress && <span className="block">{progress}</span>}
-      {checking_tight_base_charts && <span className="block">Verifying six-month chart coverage…</span>}
+      {checkingCharts && <span className="block">Recovering verified six-month chart data…</span>}
     </p>
     {capture_overdue && <p className="mt-1 text-xs text-amber-900">
       {relay_retried ? "Capture delayed. Scheduler retry queued. " : "Capture delayed. "}
       <Link href={portfolioCsvHref("india")} className="font-medium underline">Review pending requests</Link>
     </p>}
     <TileMetrics rows={[["Duration", <RuleTileDuration startedAt={started_at}
-      finishedAt={checking_tight_base_charts ? undefined : capture_received_at} live/>]]}/>
+      finishedAt={checkingCharts ? undefined : capture_received_at} live/>]]}/>
   </>;
 }
 
 
 export function captureTileStatus(status: StageInfo, workflow?: WorkflowScreens[string], requireCompleteCoverage = false): StageInfo {
   if (workflow?.waiting_for_fresh_scan) return { state: "running" };
-  if (!requireCompleteCoverage && workflow?.status === "partial" && workflow.portfolio_upload_id && (workflow.count ?? 0) > 0) {
+  if (!requireCompleteCoverage && workflow?.status === "partial" && workflow.portfolio_upload_id &&
+      !workflow.chart_coverage_missing && (workflow.count ?? 0) > 0) {
     return { state: "completed" };
   }
   return status;

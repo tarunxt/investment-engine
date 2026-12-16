@@ -48,7 +48,7 @@ async def accepted_capture(db, owner, request_id, details):
             upload = legacy
     if not qualifies(upload, details["requested_at"]):
         return None
-    if scan == TIGHT_BASE:
+    if scan != CSV_SCREENER:
         from .tight_base_refresh import with_latest_evidence
 
         return await with_latest_evidence(db, owner, upload)
@@ -125,8 +125,10 @@ def workflow_progress(captures):
             progress[scan].update(capture_received_at=upload["uploaded_at"],
                                   count=(upload["valid"] if upload.get("tight_base_policy") or upload.get("setup_policy") else upload.get("records")),
                                   parameters=upload["parameters"])
-            if scan == TIGHT_BASE and wait_for_charts(upload, now):
-                progress[scan]["checking_tight_base_charts"] = True
+            if wait_for_charts(upload, now):
+                progress[scan]["checking_setup_charts"] = True
+                if scan == TIGHT_BASE:
+                    progress[scan]["checking_tight_base_charts"] = True
         elif capture_overdue(request, now):
             progress[scan].update(capture_overdue=True, relay_retried=relay_retried)
     return progress

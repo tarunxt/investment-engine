@@ -357,8 +357,18 @@ async def execute_upstox(sessions, owner, data, record_id):
 
 
 async def execute(sessions, record_id, owner, data):
+    if data.get("saved_rule_repair"):
+        from .og_saved_recovery import execute_job
+
+        await execute_job(sessions, record_id, owner, data)
+        return
     if "parameter_revision" in data or "us_parameter_revision" in data:
         from .run_parameter_work import execute_job
+
+        await execute_job(sessions, record_id, owner, data)
+        return
+    if data.get("closing_archive") or "us_rule_queries" in data:
+        from .us_rule_recovery import execute_job
 
         await execute_job(sessions, record_id, owner, data)
         return
@@ -376,11 +386,6 @@ async def execute(sessions, record_id, owner, data):
                 output = await workflow_output(sessions, owner, data["market"], data)
             elif data.get("upstox"):
                 output = await execute_upstox(sessions, owner, data, record_id)
-            elif "us_rule_queries" in data:
-                from .us_rule_screeners import execute as execute_rules
-
-                output = await execute_rules(owner, data["us_rule_queries"], relaxed_queries=data.get("us_relaxed_queries"),
-                                             tight_base_policy=data.get("tight_base_policy"), setup_policy=data.get("setup_policy"))
             else:
                 output = await (execute_us(sessions, read_only=optional_bottom) if us else execute_india(sessions, owner, data))
         if bulk and not bulk_candidates_ready(output["status"], output.get("report") or {}):
@@ -403,8 +408,6 @@ async def execute(sessions, record_id, owner, data):
         output["finished_at"] = datetime.now(timezone.utc).isoformat()
         if "csv_import" in data:
             output["csv_import"] = data["csv_import"]
-        if "us_rule_queries" in data:
-            output["us_rule_queries"] = data["us_rule_queries"]
         row = await db.get(ActivityLog, record_id, with_for_update=True)
         running = BULK_RUNNING if bulk else RUNNING
         if row and row.action == running and json.loads(row.details)["token"] == data["token"]:
@@ -433,9 +436,11 @@ async def run_claimed(sessions, job):
 
 async def serve(sessions, wake):
     from .tight_base_refresh import serve as refresh_tight_base
+    from .us_rule_recovery import serve as prepare_us_closes
 
     async with asyncio.TaskGroup() as active:
         active.create_task(refresh_tight_base(sessions))
+        active.create_task(prepare_us_closes(sessions, wake))
         while True:
             try:
                 wake.clear()

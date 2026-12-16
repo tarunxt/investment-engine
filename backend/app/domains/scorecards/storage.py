@@ -94,5 +94,5 @@ async def latest_final(db, uid, portfolio, sequence=None):
     query = select(Stage).join(Workflow).where(of_kind("final"), Workflow.user_id==uid, Workflow.portfolio==portfolio)
     if sequence is not None:
         query = query.where(Workflow.sequence==sequence)
-    row = await db.scalar(query.order_by(Stage.id.desc()).limit(1))
+    row = await db.scalar(query.order_by(Workflow.sequence.desc(), Stage.id.desc()).limit(1))
     return Document(row) if row else None

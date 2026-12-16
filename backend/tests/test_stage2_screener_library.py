@@ -1195,6 +1195,57 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
         assert (await client.post(recheck_path)).status_code == 404
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("scan", ["trend-pullback", "base-reclaim"])
+async def test_india_chart_recovery_pins_a_verified_child_for_the_waiting_run(audit_db, monkeypatch, scan):
+    from datetime import timedelta, timezone
+    from fakeredis.aioredis import FakeRedis
+    from fastapi import Response
+
+    from app.domains.runs.models import AutoRebalanceWorkflow
+    from app.domains.scorecards import fresh_scan, gpt_csv_output, og_advice_sources, storage, tight_base_refresh
+    from app.domains.scorecards.csv_imports import add
+    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, EDITION_PREFIX
+    from app.domains.scorecards.og_setup_gate import POLICY
+
+    verified = {"exchange": "NSE", "symbol": "RELIANCE", "isin": "INE002A01018"}
+    recovered = {"listing": "NSE:RELIANCE", "status": "Fits", "reasons": [], "metrics": {}}
+    read = AsyncMock(return_value=({"NSE:RELIANCE": recovered}, {"candidates": 1, "qualified": 1, "unverified": 0}))
+    monkeypatch.setattr(og_advice_sources, "india_tight_base_assessment", read)
+    monkeypatch.setattr(tight_base_refresh, "redis_client", lambda: FakeRedis(decode_responses=True))
+    now = datetime.now(timezone.utc)
+    data = ",".join(CSV_HEADERS) + "\n" + ",".join(["Reliance", "RELIANCE", "", now.isoformat(), *(["100"] * 33)]) + "\n"
+    scope = gpt_csv_output.scan_scope(scan)
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio="india", sequence=335, label="Waiting India run", status="running")
+        db.add(parent)
+        await db.flush()
+        request = await storage.append(db, parent.id, "fresh_scan_request", f"{parent.id}:{scan}", {
+            "requested_at": (now - timedelta(minutes=1)).isoformat(), "scan": scan,
+        })
+        upload = add(db, OWNER.id, "india", scope, "upload", {
+            "scan": scan, "filename": EDITION_PREFIX + "verified.csv", "source": "Screener.in", "parameters": 33,
+            "data_as_of": now.isoformat(), "uploaded_at": now.isoformat(), "records": 1, "valid": 0, "setup_policy": POLICY,
+            "setup_coverage": {"candidates": 1, "qualified": 0, "unverified": 1},
+        }, request.id)
+        await db.flush()
+        add(db, OWNER.id, "india", scope, "raw", {"content": base64.b64encode(data.encode()).decode(),
+            "charts": ["NSE:RELIANCE"], "warnings": [], "name_column": 0, "resolutions": [(verified, None, None)],
+            "setup_charts": {}}, upload.id)
+        await db.commit()
+        capture_id, request_id = upload.id, request.id
+        capture = await fresh_scan.accepted_capture(db, OWNER.id, request_id, request.data)
+        assert fresh_scan.workflow_progress({scan: (request, capture)})[scan]["checking_setup_charts"]
+    await tight_base_refresh.retry_recent_capture(audit_db.sessions)
+    await tight_base_refresh.retry_recent_capture(audit_db.sessions)
+    async with audit_db.sessions() as db:
+        rebuilt = await gpt_csv_output.dataset(capture_id, "india", Response(), db, OWNER, scan=scan)
+        original = await gpt_csv_output.dataset(capture_id, "india", Response(), db, OWNER, scan=scan, chart_revision=0)
+        assert len(original["rows"]) == 0 and rebuilt["rows"][0]["listing"] == "NSE:RELIANCE"
+        assert original["capture"]["recovered_chart_revision"] == rebuilt["capture"]["chart_revision"]
+        assert read.await_count == 1 and read.await_args.kwargs["setup"] == scan
+
+
 def test_india_v2_selection_respects_chart_pass_and_frozen_query():
     from app.domains.scorecards import screener_queries
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, INPUTS

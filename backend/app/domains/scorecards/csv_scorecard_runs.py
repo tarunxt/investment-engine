@@ -193,6 +193,14 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
         raise HTTPException(404, f"{board.INTRO[card][0]} is not installed on this board.")
 
     preferences = await settings(db, owner, portfolio, card)
+    result = await save_attempt(db, parent, revision, card, preferences)
+    await db.commit()
+    return {"id": result["id"], "run_id": None}
+
+
+async def save_attempt(db, parent, revision, card, preferences, *, recovered_from=None):
+    revision_id = revision.id
+    identity = f"{card}/workflow-{parent.sequence}"
     version = csv_scorecard.method_version(revision.manifest, card)
     started = datetime.now(timezone.utc)
     try:
@@ -207,7 +215,7 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
         status = "completed" if all(row["coverage"] == "Complete" for row in rows) else "partial"
     attempt = await storage.append(db, parent.id, "attempt", identity, {"card": card, "settings": {
         "weights": preferences["weights"], "version": preferences["version"], "method": version,
-    }}, revision_id=revision_id)
+    }, **({"recovered_from": recovered_from} if recovered_from else {})}, revision_id=revision_id)
     result = {"id": attempt.id, "revision_id": revision_id, "card": card, "name": board.INTRO[card][0],
               "status": status, "rows": rows, "jobs": 0, "completed": 0, "scored": scored,
               "input_count": len(rows), "as_of": revision.manifest.get("as_of"),
@@ -229,5 +237,4 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
     record(db, parent.id, "scorecard.finished", card, record_id=attempt.id, revision_id=revision.id,
            status=status, listings=len(rows), scored=scored, formula_version=version,
            duration_seconds=result["attempt_elapsed_seconds"])
-    await db.commit()
-    return {"id": result["id"], "run_id": None}
+    return result

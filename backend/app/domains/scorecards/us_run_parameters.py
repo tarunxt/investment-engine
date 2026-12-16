@@ -1,5 +1,6 @@
 """Recover current US rule inputs for the exact merged workflow roster."""
 import json
+from datetime import datetime, timezone
 
 import httpx
 
@@ -54,6 +55,12 @@ def merge_row(row, fields, close):
 
 async def recover(owner, manifest, rows, cutoff):
     close = next(reversed(sessions(cutoff, 1).values()), None)
+    if (pinned := timestamp(manifest.get("us_rule_market_as_of"))) and timestamp(close) != pinned:
+        saved_cutoff = timestamp(manifest.get("us_rule_decision_at"))
+        close = next(reversed(sessions(saved_cutoff, 1).values()), None) if saved_cutoff else None
+        if timestamp(close) != pinned:
+            raise ValueError("The original US screener session could not be verified.")
+        cutoff = saved_cutoff
     recovered = dict(rows)
     for listing, seed in manifest["run_parameters"].get("rows", {}).items():
         if close and listing in recovered and timestamp(seed.get("as_of")) == timestamp(close):
@@ -66,7 +73,7 @@ async def recover(owner, manifest, rows, cutoff):
         directory = await us_directory(client, cache, cutoff.astimezone(NEW_YORK).date())
     references = list(reference_rows(pending, directory))
     identities = {ref["identity"]["instrument"] for ref in references}
-    market_close, observed = await collect(owner, references, cutoff) if references else (None, {})
+    market_close, observed = await collect(owner, references, cutoff, observed_at=datetime.now(timezone.utc)) if references else (None, {})
     if references and (not close or timestamp(market_close) != timestamp(close)):
         raise ValueError("US Stage 3 recovery needs evidence for the frozen completed session.")
     reasons = {}

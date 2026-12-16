@@ -38,7 +38,9 @@ function ParameterTable({ market, initial, waitingOnly }: {
   for (const row of data.rows) for (const source of row.sources) counts.set(source, (counts.get(source) ?? 0) + 1);
   const readiness = data.input_readiness;
   const coverage = readiness?.coverage;
-  const recovering = readiness?.input_state === "recovering";
+  const savedRecovery = data.saved_recovery;
+  const retryingSaved = savedRecovery?.status === "queued" || savedRecovery?.status === "running";
+  const recovering = readiness?.input_state === "recovering" || retryingSaved;
   useEffect(() => {
     if (!recovering || busy) return;
     const controller = new AbortController();
@@ -48,6 +50,20 @@ function ParameterTable({ market, initial, waitingOnly }: {
     }, 12_000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [market, initial.sequence, recovering, busy]);
+
+  async function recoverSaved() {
+    if (busy || retryingSaved) return;
+    setBusy(true);
+    setIssue("");
+    try {
+      const url = screenerParametersApi(market) + `/recover-saved?sequence=${data.sequence}`;
+      setData(await apiService.post<RunParameterCsv>(url, {}));
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : "Could not queue the saved run recheck.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function publish(file: File) {
     if (busy) return;
@@ -100,6 +116,8 @@ function ParameterTable({ market, initial, waitingOnly }: {
           onClick={() => fileInput.current?.click()}>Upload CSV</button>
         <button type="button" className={scorecardButton} disabled={busy || !data.rows.length} aria-expanded={pasteOpen}
           onClick={() => { setPasteOpen(open => !open); setIssue(""); }}>Paste CSV</button>
+        {savedRecovery?.available && <button type="button" className={scorecardButton} disabled={busy || retryingSaved}
+          onClick={() => void recoverSaved()}>Recover inputs and recalculate scores</button>}
       </div>
     </div>
     <div className="flex flex-wrap gap-2" role="group" aria-label="CSV lists">
@@ -131,6 +149,9 @@ function ParameterTable({ market, initial, waitingOnly }: {
       {data.upload?.recovered_from && <p>Recovered from saved input revision #{data.upload.recovered_from}.</p>}
       {coverage && <p>{coverage.ready}/{coverage.expected} listings have the required scorecard inputs.
         {readiness?.input_state === "partial" && " The remaining listings are unassessed."}</p>}
+      {retryingSaved && <p>Rechecking the original session for this saved run.</p>}
+      {savedRecovery?.final_id && <p>Recalculated from verified inputs · Final #{savedRecovery.final_id}.</p>}
+      {savedRecovery?.status === "unchanged" && <p>{savedRecovery.error ?? "Verified inputs are still unavailable for the remaining listings."}</p>}
     </div>
     {readiness?.dispatch_error && <p role="alert" className="text-sm text-amber-800">{readiness.dispatch_error}</p>}
     {!!coverage?.unavailable.length && <details open={readiness?.input_state === "partial"} className="text-sm text-slate-700">

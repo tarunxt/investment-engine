@@ -46,6 +46,8 @@ export type RunParameterCsv = Omit<PortfolioCsvDataset, "rows"> & {
   rows: (PortfolioCsvDataset["rows"][number] & { sources: string[] })[];
   upload: (Omit<PortfolioCsvUpload, "id"> & { data_as_of: string; recovered_from?: number }) | null;
   input_readiness?: import("@/lib/independentScorecards").ParameterReadiness;
+  saved_recovery?: { available: boolean; id?: number; status?: "queued" | "running" | "completed" | "unchanged" | "cancelled";
+    final_id?: number; revision_id?: number; missing?: number; retry_at?: string | null; error?: string | null };
 };
 export type CsvSummary = {
   id: number; upload_id: number; filename: string; uploaded_at: string; run_at?: string; source: string;
