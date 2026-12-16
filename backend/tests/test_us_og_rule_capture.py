@@ -550,6 +550,7 @@ async def test_closing_archive_starts_once_after_data_delay(audit_db, monkeypatc
 @pytest.mark.anyio
 async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audit_db, monkeypatch):
     from sqlalchemy import select
+    from app.domains.runs.router import _stage_response
     from app.domains.scorecards import csv_scorecard_runs, og_saved_recovery, run_parameter_work
     from app.domains.scorecards import screener_parameters as parameters
     from app.domains.scorecards.csv_scorecard_schema import headers_for
@@ -595,6 +596,7 @@ async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audi
             weights={**dict.fromkeys(board.CARDS, 0), card: 100}, redistribute_unavailable=True), db, owner)
         db.add(storage.Stage(workflow_id=parent.id, stage="actionables", status="partial", summary_json={
             "frozen_final": {"schema": final["schema"], "final_id": final["id"], "workflow_sequence": 160},
+            "partial_notice": "Final saved with 1/2 complete listings.",
         }))
         assert (await og_saved_recovery.queue(db, parent, base, source))["status"] == "queued"
         source_id = source.id
@@ -626,6 +628,10 @@ async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audi
         stage = await db.scalar(select(storage.Stage).where(storage.Stage.workflow_id == source.row.workflow_id,
                                                             storage.Stage.stage == "actionables"))
         assert stage.summary_json["prior_frozen_final"]["final_id"] == final["id"]
+        assert stage.summary_json["partial_notice"] == "Final saved with 1/2 complete listings."
+        recovered_stage = _stage_response("actionables", event=stage, runs=[], standalone_jobs=[])
+        assert recovered_stage.status == "completed" and recovered_stage.summary["partial_notice"] is None
+        assert recovered_stage.summary["run_status"] == "Final saved with 2/2 required inputs."
         attempt = await storage.lookup(db, owner.id, market, "attempt", newer.result_json["attempts"][card])
         assert attempt.data["settings"]["weights"] == weights
         assert source.manifest["run_parameters"]["rows"]["NASDAQ:AXON"]["values"][15] is None
