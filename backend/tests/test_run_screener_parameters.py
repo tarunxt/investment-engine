@@ -602,3 +602,63 @@ async def test_shared_parameter_recovery_replays_frozen_roster(audit_db, monkeyp
                     assert not row["trade_eligible"] and row["action"] is None and row["status"] == "Unassessed"
         assert (await routes.request_run(portfolio, latest.id, Response(), db, OWNER, plan))["revision_id"] == latest.id
         assert await screener_runs.claim(audit_db.sessions) is None
+
+
+@pytest.mark.anyio
+async def test_resume_active_us_run_repairs_the_saved_revision_once(audit_db, monkeypatch):
+    from app.domains.scorecards import board, run_parameter_work, screener_runs
+    from app.domains.scorecards.universe_scope import FULL_UNIVERSE
+
+    card = csv_scorecard.CARD
+    monkeypatch.setattr(board, "read_board", AsyncMock(return_value={"enabled": [card], "version": 8}))
+    stamp = datetime.now(timezone.utc) - timedelta(minutes=5)
+    stocks = [stock("NASDAQ", symbol, origin="holding", units=2) for symbol in ("AXON", "MELI", "GOOGL")]
+    manifest = {"market": "us", "sequence": 159, "strategy": "og", "snapshot_at": stamp.isoformat(),
+                "as_of": stamp.isoformat(), "stocks": stocks, "screener_runs": {}, "swing_job_ids": [], "evidence": [],
+                "us_og_rule_capture": True, "scorecard_candidate_scope": FULL_UNIVERSE,
+                "run_parameters": {"sources": {}, "eligible": 3, "rows": {}}}
+    calls = 0
+
+    async def recover(_sessions, owner, frozen, capture, previous, cutoff):
+        nonlocal calls
+        calls += 1
+        assert owner == OWNER.id and cutoff == stamp and capture["filename"] == "original.csv"
+        rows = run_parameter_work.initial_rows(frozen, capture, previous, cutoff)
+        for listing in ("NASDAQ:AXON", "NASDAQ:MELI"):
+            rows[listing]["values"][15], rows[listing]["units"][15] = 90, "USD"
+        return rows, {}
+
+    monkeypatch.setattr(run_parameter_work, "prepare", recover)
+    async with audit_db.sessions() as db:
+        workflow = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio="indmoney_us", sequence=159,
+                                         label="Waiting US run", status="processing")
+        db.add(workflow)
+        await db.flush()
+        base = await storage.append(db, workflow.id, "revision", "merged", {"manifest": manifest, "digest": "merged"})
+        await storage.append(db, workflow.id, "parameters_request", str(base.id), {}, revision_id=base.id)
+        values = ["10"] * 33
+        incomplete = values.copy()
+        incomplete[15] = ""
+        supplied = [[item["name"], item["listing"].split(":")[1], "NASDAQ", stamp.isoformat(),
+                     *(values if item["listing"].endswith("GOOGL") else incomplete)] for item in stocks]
+        cutoff, rows = parameters.upload_rows(manifest, headers_for("us"), list(enumerate(supplied, 2)))
+        legacy = await routes.save_capture(db, base, "original.csv", b"legacy", cutoff, rows)
+        base_id, legacy_id = base.id, legacy.id
+        await db.commit()
+        plan = routes.ParameterPlan(cards=[card], board_version=8, resume_saved=True)
+        assert (await routes.request_run("indmoney_us", legacy_id, Response(), db, OWNER, plan))["input_state"] == "recovering"
+        assert not (await routes.readiness("indmoney_us", base_id, Response(), db, OWNER))["uploaded"]
+
+    job = await screener_runs.claim(audit_db.sessions)
+    await screener_runs.execute(audit_db.sessions, *job)
+    await screener_runs.execute(audit_db.sessions, *job)
+    async with audit_db.sessions() as db:
+        ready = await routes.readiness("indmoney_us", base_id, Response(), db, OWNER)
+        new = await storage.lookup(db, OWNER.id, "indmoney_us", "revision", ready["revision_id"])
+        previous = await storage.lookup(db, OWNER.id, "indmoney_us", "revision", legacy_id)
+        assert calls == 1 and ready["input_state"] == "ready" and ready["coverage"]["ready"] == 3
+        assert ready["rule_recovery"] == {"legacy": True, "planned": 1, "saved": 1}
+        assert await routes.readiness("indmoney_us", legacy_id, Response(), db, OWNER) == ready
+        assert new.manifest["run_parameters"]["csv"]["recovered_from"] == legacy_id
+        assert previous.manifest["run_parameters"]["rows"]["NASDAQ:AXON"]["values"][15] is None
+        assert new.manifest["run_parameters"]["rows"]["NASDAQ:AXON"]["values"][15] == 90

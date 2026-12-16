@@ -182,8 +182,9 @@ async def start(db, user, revision_id, body, portfolio="india", card=csv_scoreca
         baseline = await base_revision(db, owner, portfolio, body.sequence)
         if not active or baseline.id != active_base or (await latest_for_source(db, baseline)).id != revision_id:
             raise HTTPException(409, "This workflow no longer uses that Stage 3 input revision.")
-    elif active and managed(revision.manifest) and not revision.data.get("parameters_base_revision_id"):
-        if await find_request(db, revision):
+    elif active and managed(revision.manifest):
+        request = await find_request(db, revision)
+        if request and (not revision.data.get("parameters_base_revision_id") or request.data.get("repair_revision") == revision_id):
             raise HTTPException(409, "Wait for the verified Stage 3 input revision before scoring this workflow.")
     configured = await board.read_board(db, owner, portfolio)
     if configured["version"] != body.board_version:
