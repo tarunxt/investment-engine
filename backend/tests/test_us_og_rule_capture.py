@@ -205,6 +205,12 @@ def test_rule_coverage_distinguishes_gaps_from_recovered_inputs():
         "source": "yahoo-venue-chart", "restored_fields": ["return over 1week", "volume 1month average"],
         "backfilled_sessions": [added],
     }]
+    rejected = us_rule_screeners.capture(
+        f"Current price < 10 AND {query}", [listing], {key: prior}, close, now, set(), {"bars": {}},
+        previous_coverage={key: incomplete["listing_coverage"][0]},
+    )
+    assert rejected["unassessed_listings"] == 0 and rejected["listing_coverage"] == []
+    assert incomplete["listing_coverage"][0]["missing_sessions"] == [added]
 
 
 def test_us_equity_universe_filters_registered_debt_issue_names():

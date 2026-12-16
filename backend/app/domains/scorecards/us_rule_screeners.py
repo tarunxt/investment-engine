@@ -190,6 +190,13 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
         item = (previous_coverage or {}).get(key)
         if evidence is not None and (item is None or key in evidence.get("bars", {})):
             item = listing_coverage(key, raw, compiled, fields, evidence)
+        elif item and fields not in (item["missing_fields"], (item.get("history_wait") or {}).get("fields")):
+            # A retry can change which strict or relaxed branch is applicable.
+            # Old gaps cannot explain the current result for an untouched listing.
+            item = {name: value for name, value in item.items() if name != "history_wait"}
+            item.update(missing_fields=fields, missing_sessions=[], iex_volume=False)
+            if not fields and not item["restored_fields"]:
+                item = None
         if matched is None:
             waiting = item and item.get("history_wait")
             # A verified first trade and a complete post-listing series distinguish age from a feed gap.
