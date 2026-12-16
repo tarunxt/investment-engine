@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { workbookBase64 } from '@/components/BasketBuyHistory';
+import { workbookBase64 } from '@/lib/tradeReportFile';
 import { pasteIndmoneyWithDirections } from '@/lib/indmoneyPaste';
 import type { IndMoneyUsPortfolioSnapshotCreateRequest } from '@/types/api';
 import { IndMoneySessionDate, type ReadIndMoneySession } from './IndMoneySessionDate';

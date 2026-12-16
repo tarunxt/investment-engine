@@ -6,6 +6,7 @@ import {basketBuyHistory, type BuyHistoryListing, type BuyHistoryMarket, type Bu
 import {formatBasketDisplayCurrency} from "@/lib/basketDisplayCalculations";
 import {URLs} from "@/lib/urls";
 import {apiService} from "@/services/api";
+import {workbookBase64} from "@/lib/tradeReportFile";
 
 type Currency = "INR" | "USD";
 type History = ReturnType<typeof basketBuyHistory>;
@@ -168,14 +169,6 @@ export function buyHistoryTransactionRows(history: History | null, currency: Cur
   });
 }
 
-export async function workbookBase64(file: File) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 32_768) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
-  }
-  return btoa(binary);
-}
 
 export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
   market: BuyHistoryMarket; loading: boolean; error?: string; hasTrades: boolean; onReload: () => void;

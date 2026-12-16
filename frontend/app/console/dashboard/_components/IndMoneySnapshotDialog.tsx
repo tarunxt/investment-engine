@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { workbookBase64 } from "@/components/BasketBuyHistory";
+import { workbookBase64 } from "@/lib/tradeReportFile";
 import { pasteIndmoneyWithDirections } from "@/lib/indmoneyPaste";
 import { cn } from "@/lib/utils";
 import { formatApiTimestamp } from "@/lib/datetime";

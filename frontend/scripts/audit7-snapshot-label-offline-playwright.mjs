@@ -48,7 +48,16 @@ try{
  for(const[name,latest,error]of[
   ['missing',null],['missing identity',snapshot(0)],['missing capture',snapshot(87,{captured_at:null})],['invalid capture',snapshot(87,{captured_at:'invalid'})],['partial',snapshot(87,{reported_holdings_count:2})],['unparsed',snapshot(87,{parse_status:'unparsed'})],['unknown quantity',snapshot(87,{holdings:[{symbol:'SYNTH',quantity:null}]})],['read error',null,'Synthetic unavailable']
  ]){
-  const{page,context}=await start();await reply(page,0,latest,error);await page.getByText('Saved snapshot unavailable').waitFor();assert.equal(await page.getByRole('radio').nth(1).isDisabled(),true);await page.locator('textarea').fill('synthetic manual paste');await button(page).click();await page.waitForFunction(()=>window.consumed.length===1);const paste=await page.evaluate(()=>window.consumed[0]);assert.equal(paste.mode,'paste');assert.equal(paste.payload.raw_text,'synthetic manual paste');assert.ok(Number.isFinite(Date.parse(paste.payload.captured_at)));results.push(`${name}: reuse blocked; paste preserved`);await context.close();
+  const{page,context}=await start();await reply(page,0,latest,error);await page.getByText('Saved snapshot unavailable').waitFor();assert.equal(await page.getByRole('radio').nth(1).isDisabled(),true);await page.getByRole('textbox',{name:'Paste INDmoney data'}).fill('synthetic manual paste');await button(page).click();await page.waitForFunction(()=>window.consumed.length===1);const paste=await page.evaluate(()=>window.consumed[0]);assert.equal(paste.mode,'paste');assert.equal(paste.payload.raw_text,'synthetic manual paste');assert.ok(Number.isFinite(Date.parse(paste.payload.captured_at)));results.push(`${name}: reuse blocked; paste preserved`);await context.close();
+ }
+ {
+  const {page,context}=await start();await reply(page,0,snapshot());
+  await page.getByRole('textbox',{name:'Paste INDmoney data'}).fill('synthetic manual paste');
+  const trades='symbol,trade_date,side,quantity,price\nSYNTH,2026-11-01,BUY,1,10';
+  await page.getByRole('textbox',{name:'INDmoney execution CSV'}).fill(trades);
+  await button(page).click();await page.waitForFunction(()=>window.consumed.length===1);
+  assert.deepEqual(await page.evaluate(()=>window.consumed[0].payload.trade_history),{csv:trades});
+  results.push('verified execution report accompanies snapshot payload');await context.close();
  }
  {
   const{page,context}=await start();await page.getByRole('button',{name:'Cancel'}).click();await page.getByRole('button',{name:'Reopen'}).click();await page.waitForFunction(()=>window.requests.length===2);await reply(page,1,snapshot(90));await page.getByText(/Snapshot #90/).waitFor();await reply(page,0,snapshot(87));assert.match(await page.locator('body').innerText(),/Snapshot #90/);assert.doesNotMatch(await page.locator('body').innerText(),/Snapshot #87/);
@@ -59,3 +68,4 @@ try{
  }
  assert.deepEqual(errors,[]);console.log(`PASS ${results.length} actual modal/source-reader scenarios\n${results.join('\n')}`);
 }finally{await browser.close();}
+
