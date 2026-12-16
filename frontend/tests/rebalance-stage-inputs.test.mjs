@@ -26,6 +26,9 @@ modules['@/lib/rebalanceRunIdentity'] = load(read('../lib/rebalanceRunIdentity.t
 modules['@/lib/rebalanceStageInputs'] = load(read('../lib/rebalanceStageInputs.ts'));
 modules['@/lib/autoRebalanceAudit'] = load(read('../lib/autoRebalanceAudit.ts'));
 modules['@/lib/outputSourceJobs'] = load(read('../lib/outputSourceJobs.ts'), { crypto: webcrypto });
+modules['./urls'] = {};
+modules['./independentScorecards'] = {};
+const { isCsvScorecard } = load(read('../lib/scorecardBoard.ts'));
 const auditAst = ts.createSourceFile('audit.ts', read('../services/recommendationAudit.ts'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const auditHasher = load(auditAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'auditResponseHashes').getText(auditAst), { crypto: webcrypto }).auditResponseHashes;
 const inputs = modules['@/lib/rebalanceStageInputs'];
@@ -237,7 +240,7 @@ const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${dec
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
   sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false },
   rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus, waitForCard, onStage4,
-  waitForParameters = false } = {}) {
+  waitForParameters = false, ruleCard } = {}) {
   const created = [];
   const bottomStarts = [];
   const alerts = [];
@@ -251,6 +254,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const screenerRequests = [];
   const parameterReads = [];
   const parameterRequests = [];
+  const parameterPlans = [];
   const parameterProgress = [];
   const generatedSwing = swingResult ?? run();
   const generatedRebalance = run(60, [601, 602], 'rebalance');
@@ -291,15 +295,17 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     publish:async data=>{publications.push(data);await onPublish?.(data);return {id:77};},
     read:async id=>({id,attempts:[],finals:[],manifest:{sequence:100,stocks:[{}],
       ...(waitForParameters ? {run_parameters:{eligible:1,...(id===78 ? {csv:{filename:"run.csv"}} : {})}} : {})}}),
-    requestParameters:async id=>{
+    requestParameters:async (id, plan)=>{
       assert.deepEqual(created.map(item=>item.stage), ["swing"]);
       parameterRequests.push(id);
-      return {revision_id:id,uploaded:false,requested_at:"2026-12-07T17:00:00Z"};
+      if (plan) parameterPlans.push(plan);
+      return {revision_id:id,uploaded:false,requested_at:"2026-12-07T17:00:00Z",
+        ...(ruleCard ? {input_state:"recovering"} : {})};
     },
     parameterReadiness:async id=>{
       assert.deepEqual(created.map(item=>item.stage), ["swing"]);
       parameterReads.push(id);
-      return parameterReads.length===1 ? {revision_id:77,uploaded:false}
+      return parameterReads.length===1 ? {revision_id:77,uploaded:false,...(ruleCard ? {input_state:"recovering"} : {})}
         : {revision_id:78,uploaded:true,requested_at:"2026-12-07T17:00:00Z",uploaded_at:"2026-12-07T17:01:46Z"};
     },
     start:async(id,card,body)=>{created.push({revision:id,stage:card,...body});if(failCard===card)throw Error("offline fixture failure");return {id:created.length,run_id:card==="technical"&&body.technical_mode==="auto" ? null : created.length};},
@@ -319,14 +325,16 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const bindings = {
     recordWorkflowObservation: noop,
     indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
-    usBoard:{version:bottom ? 8 : 0,enabled:bottom ? [...cards,"bottom"] : cards,custom:[],catalog:[],
+    usBoard:{version:bottom ? 8 : 0,enabled:[...cards,...(bottom ? ["bottom"] : []),...(ruleCard ? [ruleCard] : [])],custom:[],catalog:[],
       weights:bottom ? {rebalance:45,technical:20,threats:20,pairwise:5,bottom:10} : {rebalance:50,technical:22.22,threats:22.22,pairwise:5.56}}, usBoardIssue:"", reloadUsBoard:noop,
     usScreenLibrary:{assigned:{og:screenStatus ? ["swing","bottom"] : ["swing"]}},
     screenerApi:market=>"/screeners/"+market,
     boardApi:(_,broker)=>({read:async()=>bindings.usBoard,start:async(revision,card,sequence,version)=>{
       bottomStarts.push({broker,revision,card,sequence,version});return {id:81,run_id:null};
     }}),
-    additionalBoardCards:()=>bottom ? [{id:"bottom",name:"Bottom Fishing Scorecard"}] : [],
+    additionalBoardCards:()=>[...(bottom ? [{id:"bottom",name:"Bottom Fishing Scorecard"}] : []),
+      ...(ruleCard ? [{id:ruleCard,name:"Tight Base Scorecard"}] : [])],
+    isCsvScorecard,
     cardLabel:(_board,card)=>card,
     boardWeights:board=>board.weights, workflowControlKey:()=>"fixture", localStorage:{getItem:()=>null},customSelection:[],
     excludedExtras:{indmoneyUs:[...(stages.includes("swing")?[]:["merge"]),...(skipBottom?["card/bottom"]:[])]},
@@ -383,7 +391,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs');
-  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterProgress };
+  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
 }
 
 test("selected parameters gate Stage 3 until the enriched revision for the same run is ready", async () => {
@@ -402,6 +410,15 @@ test("selected parameters gate Stage 3 until the enriched revision for the same 
   assert.equal(result.publications[0].snapshot_id, portfolioSnapshot.id);
   assert.ok(result.created.slice(1).every(card => card.revision === 78));
   assert.equal(result.bottomStarts[0].revision, 78);
+});
+
+test("parameter recovery persists only the selected deterministic rule scorecards", async () => {
+  const ruleCard = "tight-base-scorecard";
+  const result = await executeWorkflow({waitForParameters:true, bottom:true, ruleCard});
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.parameterPlans, [{cards:[ruleCard],board_version:8}]);
+  assert.deepEqual(result.parameterProgress.map(item=>item.status), ["requesting","recovering","accepted"]);
+  assert.equal(result.bottomStarts.find(item=>item.card===ruleCard)?.revision, 78);
 });
 
 test('invalid saved INDmoney snapshot fails sync before any paid stage is queued', async () => {

@@ -8587,9 +8587,13 @@ ${zerodhaExecutionMode === "direct_market"
               let ready = await retryWorkflowRead(() => api.requestParameters(source.id, plan), "Request run parameters", stopped,
                 undefined, traceRetry("parameters", "parameters_request"));
               startedAt = ready.requested_at ?? startedAt;
+              let displayedStatus: "recovering" | "waiting" | undefined;
               while (!ready.uploaded) {
-                updateStage(portfolio, "swing", {parameterCsv: {sequence, startedAt,
-                  status: ready.input_state === "recovering" ? "recovering" : "waiting"}});
+                const status = ready.input_state === "recovering" ? "recovering" : "waiting";
+                if (displayedStatus !== status) {
+                  displayedStatus = status;
+                  updateStage(portfolio, "swing", {parameterCsv: {sequence, startedAt, status}});
+                }
                 if (await stopIfRequested()) return;
                 await sleep(10_000);
                 if (await stopIfRequested()) return;
@@ -8598,7 +8602,7 @@ ${zerodhaExecutionMode === "direct_market"
               }
               parameterCsv = {sequence, status: "accepted", revision: ready.revision_id,
                 startedAt: ready.requested_at, endedAt: ready.uploaded_at ?? new Date().toISOString(),
-                missing: ready.coverage?.unavailable.length};
+                ...(ready.coverage ? {missing: ready.coverage.unavailable.length} : {})};
             } catch (error) {
               if (!parameterCsv && !stopped()) parameterCsv = {sequence, status: "failed",
                 startedAt, endedAt: new Date().toISOString()};
