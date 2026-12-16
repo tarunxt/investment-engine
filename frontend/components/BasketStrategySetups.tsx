@@ -50,7 +50,8 @@ export function BasketStrategySetups({
             <td className="bg-violet-50/50 px-3 py-2 text-right">
               {id && <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
                 {plan && <span className="text-xs text-violet-800">
-                  {ready ? `${plan.filled[id]} / ` : ""}{plan.quotas[id]} slots
+                  {ready ? `${plan.filled[id]} / ` : ""}{plan.quotas[id]} reserved slots
+                  {ready && plan.redistributedFilled[id] > 0 && ` + ${plan.redistributedFilled[id]} redistributed`}
                 </span>}
                 <label className="inline-flex items-center gap-1 rounded-md border border-violet-300 bg-white px-2 text-violet-950 focus-within:ring-2 focus-within:ring-violet-500">
                   <input aria-label={`Recommended allocation for ${label}`} aria-describedby={helpId}
@@ -59,7 +60,7 @@ export function BasketStrategySetups({
                   <span aria-hidden="true">%</span>
                 </label>
               </div>}
-              {!id && Boolean(plan?.unmappedCount) && <div className="text-xs text-violet-800">{plan?.unmappedCount} slots</div>}
+              {!id && Boolean(plan?.unmappedCount) && <div className="text-xs text-violet-800">{plan?.unmappedCount} redistributed slots</div>}
               <div className="mt-1 whitespace-nowrap text-xs font-semibold">{balance(recommendedAmount, id, "bg-violet-600")}</div>
             </td>
             <td className="whitespace-nowrap bg-emerald-50/40 px-3 py-2 text-right font-semibold">{balance(selectedAmount, id, "bg-emerald-600")}</td>
@@ -68,12 +69,12 @@ export function BasketStrategySetups({
       </table>
     </div>
     <div id={helpId} className="mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-slate-600">
-      {inputTotal === 10000 ? <span>Recommended percentages set the share of stock slots. Values are shown as a share of total assets.</span>
+      {inputTotal === 10000 ? <span>Percentages set reserved stock slots. Unused slots go to the highest-scoring remaining eligible stocks, irrespective of screener. Values are shown as a share of total assets.</span>
         : <span role="status" className="font-semibold text-amber-800">
           {inputTotal == null ? "Enter a percentage from 0 to 100 in each row." : `Total ${inputTotal / 100}%. Enter allocations that add up to 100%.`}
           {" "}The basket uses the last valid allocation until then.
         </span>}
-      {ready && filled != null && <output aria-label="Assigned strategy slots" className="font-semibold text-violet-950">{filled} of {maximumStocks} slots assigned</output>}
+      {ready && filled != null && <output aria-label="Assigned strategy slots" className="font-semibold text-violet-950">{filled} of {maximumStocks} slots assigned{Boolean(plan?.redistributed.size) && ` · ${plan?.redistributed.size} redistributed`}</output>}
     </div>
   </section>;
 }
