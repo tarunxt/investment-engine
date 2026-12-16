@@ -39,6 +39,12 @@ def action_days(start, end):
     return (start + timedelta(days=step) for step in range((end - start).days + 1))
 
 
+def action_batches(start, end):
+    for offset in range(0, (end - start).days + 1, ACTION_BATCH_DAYS):
+        last = end - timedelta(days=offset)
+        yield max(start, last - timedelta(days=ACTION_BATCH_DAYS - 1)), last
+
+
 async def action_receipts(db, start, end, known_at):
     """Read coverage intervals without loading the exchange's action records."""
     from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
@@ -124,18 +130,18 @@ async def action_receipt(client, cache, first, last):
     return rows, source, observed
 
 
-async def action_file(client, cache, first, last, isins):
-    receipt = await action_receipt(client, cache, first, last)
-    if receipt is None:
-        return None
+async def save_action_receipt(db, first, last, receipt):
+    from app.domains.bottom_fishing.closing_inputs import save_session
+
     rows, source, observed = receipt
-    return technical_sources.nse_actions(rows, isins), source, observed
+    if not market_archive.verified_action_source(source, first, last):
+        raise ValueError("The NSE action receipt does not cover the requested dates")
+    evidence = [{field: row[field] for field in ("isin", "exDate", "subject")} for row in rows]
+    await save_session(db, last, ACTION_ARCHIVE + first.isoformat(), {"evidence": evidence, "source": source}, observed)
 
 
 async def warm_action_history(sessions, client, cache, start, end, now):
     """Backfill public action evidence in small shared requests, newest dates first."""
-    from app.domains.bottom_fishing.closing_inputs import save_session
-
     if not await cache.set("tight-base:action-prep:v1", "1", nx=True, ex=55):
         return
     missing = set(action_days(start, end))
@@ -144,26 +150,18 @@ async def warm_action_history(sessions, client, cache, start, end, now):
             missing.difference_update(action_days(max(start, first), min(end, last)))
             if not missing:
                 return
-    for offset in range(0, (end - start).days + 1, ACTION_BATCH_DAYS):
-        last = end - timedelta(days=offset)
-        first = max(start, last - timedelta(days=ACTION_BATCH_DAYS - 1))
+    for first, last in action_batches(start, end):
         if not missing.intersection(action_days(first, last)):
             continue
         try:
             receipt = await action_receipt(client, cache, first.isoformat(), last.isoformat())
+            if receipt:
+                async with sessions.begin() as db:
+                    await save_action_receipt(db, first, last, receipt)
+                break
         except (httpx.HTTPError, TimeoutError, ValueError):
             log.warning("Tight Base action archive preparation failed for %s to %s", first, last, exc_info=True)
-            return
-        if receipt is None:
-            continue
-        rows, source, observed = receipt
-        if not market_archive.verified_action_source(source, first, last):
-            return
-        evidence = [{field: row[field] for field in ("isin", "exDate", "subject")} for row in rows]
-        async with sessions.begin() as db:
-            await save_session(db, last, ACTION_ARCHIVE + first.isoformat(),
-                               {"evidence": evidence, "source": source}, observed)
-        break
+            break
 
 
 def nse_backed(identities, master):
@@ -277,7 +275,30 @@ def first_action_gap(identities, windows, missing_days):
     return start.isoformat(), end.isoformat()
 
 
-async def repair_india_tight_base_archive(db, identities, schedules, master, known_at):
+async def repair_action_receipt(client, cache, identities, windows, missing_days, report):
+    start, end = (date.fromisoformat(day) for day in first_action_gap(identities, windows, missing_days))
+    first_session = date.fromisoformat(min(windows[key][0] for key in identities))
+    last_session = date.fromisoformat(max(windows[key][1] for key in identities))
+    intervals = [(start, end)]
+    # A single market-wide request can fill the window. If it fails or outlives
+    # the recheck, keep making progress in shared short windows on later passes.
+    if (last_session - first_session).days >= ACTION_BATCH_DAYS and (
+        (end - start).days < ACTION_BATCH_DAYS or not await cache.set(
+            f"tight-base:action-bulk:v1:{last_session}", "1", nx=True, ex=12 * 3600,
+        )
+    ):
+        missing = set().union(*(missing_days.get(key, set()) for key in identities))
+        intervals = [(first, last) for first, last in action_batches(first_session, last_session)
+                     if not missing or any(day.isoformat() in missing for day in action_days(first, last))]
+    for first, last in intervals:
+        report["action_window"] = f"{first} to {last}"
+        receipt = await action_receipt(client, cache, first.isoformat(), last.isoformat())
+        if receipt:
+            return first, last, receipt
+    return None
+
+
+async def repair_india_tight_base_archive(db, identities, schedules, master, known_at, *, prioritize_close=False):
     """Fill shared venue-date gaps and fetch at most one corporate-action window."""
     windows, needed_bars, missing_days, first_seen, splits = {}, defaultdict(dict), {}, {}, {}
     for venue, schedule in schedules.items():
@@ -336,7 +357,9 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
             def priority(item):
                 venue, day = item
                 remaining = min(gaps[key] for key in needed_bars[item])
-                if remaining <= MAX_DATES_PER_CHECK:
+                if prioritize_close and day == recent[venue][-1]:
+                    group = -1
+                elif remaining <= MAX_DATES_PER_CHECK:
                     group = 0
                 elif day in recent[venue][-TIGHT_BASE_WIDTH_SESSIONS:]:
                     group = 1
@@ -356,11 +379,8 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                     recover_bar_file(client, cache, venue, day, schedules[venue][day], needed_bars[venue, day]))
             report["session_files_attempted"] = len(tasks)
             if missing_actions:
-                first, last = first_action_gap(missing_actions, windows, missing_days)
-                report["action_window"] = f"{first} to {last}"
-                tasks["actions"] = asyncio.create_task(action_file(
-                    client, cache, first, last, {isin for key, isin in missing_actions.items()
-                                                  if windows[key][0] <= last and windows[key][1] >= first}))
+                tasks["actions"] = asyncio.create_task(repair_action_receipt(
+                    client, cache, missing_actions, windows, missing_days, report))
             if tasks:
                 _, pending = await asyncio.wait(tasks.values(), timeout=PUBLIC_TIMEOUT)
                 for task in pending:
@@ -385,8 +405,12 @@ async def repair_india_tight_base_archive(db, identities, schedules, master, kno
                          else technical_sources.action_failure_reason(outcome)] += 1
         elif source == "actions":
             if outcome:
-                actions, url, observed = outcome
-                await market_archive.store_action_windows(db, missing_actions, first, last, actions, url, observed)
+                first, last, receipt = outcome
+                rows, url, observed = receipt
+                await save_action_receipt(db, first, last, receipt)
+                actions = technical_sources.nse_actions(rows, set(missing_actions.values()))
+                await market_archive.store_action_windows(
+                    db, missing_actions, first.isoformat(), last.isoformat(), actions, url, observed)
                 report["actions"] = "NSE ledger received"
             else:
                 report["actions"] = "NSE ledger retry already requested"

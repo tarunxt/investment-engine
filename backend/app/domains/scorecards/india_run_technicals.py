@@ -71,8 +71,6 @@ async def _history(db, stocks, cutoff):
 
 def _fill(row, listing, isin, observation):
     bars = observation["bars"]
-    if len(bars) < SESSIONS:
-        return row
     candles = {day: dict(zip(market_archive.OHLCV, values, strict=True)) for day, values in bars}
     metrics = price_metrics(candles, list(candles))
     values, units, headers = list(row["values"]), list(row["units"]), []
@@ -84,6 +82,11 @@ def _fill(row, listing, isin, observation):
     if not headers:
         return row
     venue = listing.split(":", 1)[0]
+    prior = row.get("technical_backfill") or {}
+    if (prior.get("listing"), prior.get("isin"), prior.get("last_session"), prior.get("url")) == (
+        listing, isin, observation["session"], observation["source"],
+    ):
+        headers = list(dict.fromkeys([*prior.get("headers", ()), *headers]))
     return {**row, "values": values, "units": units, "technical_backfill": {
         "listing": listing, "isin": isin, "source": f"{venue} daily history", "url": observation["source"],
         "as_of": datetime.fromisoformat(observation["decision_at"]).astimezone(timezone.utc).isoformat(),
@@ -91,6 +94,26 @@ def _fill(row, listing, isin, observation):
         "first_session": bars[0][0], "last_session": observation["session"], "headers": headers,
         **{key: observation[key] for key in ("history_sources", "action_sources") if key in observation},
     }}
+
+
+async def _recover_closes(db, rows, listings, schedules, known_at):
+    """An exact exchange close remains usable when its longer history has gaps."""
+    repaired = dict(rows)
+    for venue, schedule in schedules.items():
+        pending = {listing: (canonical, isin) for listing, (canonical, isin) in listings.items()
+                   if canonical.startswith(venue + ":") and "current price" in missing_keys(rows[listing])}
+        if not pending or not schedule:
+            continue
+        day = next(reversed(schedule))
+        bars = await market_archive.read_bars(db, "india", dict(pending.values()), {day: schedule[day]}, known_at)
+        for listing, (canonical, isin) in pending.items():
+            bar = bars.get(canonical, {}).get(day)
+            if bar and bar["volume"] != 0:
+                repaired[listing] = _fill(rows[listing], canonical, isin, {
+                    "bars": [(day, tuple(bar[field] for field in market_archive.OHLCV))],
+                    "source": bar["url"], "decision_at": bar["as_of"], "received_at": bar["received_at"], "session": day,
+                })
+    return repaired
 
 
 async def backfill(db, manifest, rows, as_of):
@@ -135,10 +158,11 @@ async def recover(db, owner, manifest, rows, cutoff):
             log.info("India run instrument directory unavailable", exc_info=True)
 
     listings = _verified_listings(missing, master)
-    identities = dict(listings.values())
     options = {"schedules": schedules, "required_sessions": SESSIONS}
     gaps = {}
     known_at = datetime.now(timezone.utc)
+    rows = await _recover_closes(db, rows, listings, schedules, known_at)
+    identities = dict(pair for listing, pair in listings.items() if missing_keys(rows[listing]))
     windows = await archived_windows(db, "india", identities, cutoff, known_at, gaps=gaps, **options)
     pending = {key: isin for key, isin in identities.items() if key not in windows}
     if pending:
@@ -146,7 +170,7 @@ async def recover(db, owner, manifest, rows, cutoff):
         windows.update(await archived_windows(db, "india", pending, cutoff, known_at, gaps=gaps, **options))
         pending = {key: isin for key, isin in pending.items() if key not in windows}
     if pending:
-        await repair_india_tight_base_archive(db, pending, schedules, master, known_at)
+        await repair_india_tight_base_archive(db, pending, schedules, master, known_at, prioritize_close=True)
         windows.update(await archived_windows(db, "india", pending, cutoff, datetime.now(timezone.utc), gaps=gaps, **options))
         pending = {key: isin for key, isin in pending.items() if key not in windows}
     if pending:
@@ -158,19 +182,19 @@ async def recover(db, owner, manifest, rows, cutoff):
         except (RedisError, OSError, RuntimeError):
             log.warning("India run private history unavailable", exc_info=True)
 
-    recovered, reasons = dict(rows), {}
+    recovered = {listing: _fill(row, *listings[listing], windows[listings[listing][0]])
+                 if listing in listings and listings[listing][0] in windows else row for listing, row in rows.items()}
+    recovered = await _recover_closes(db, recovered, listings, schedules, datetime.now(timezone.utc))
+    reasons = {}
     for stock in missing:
         listing = stock["listing"]
         if listing not in listings:
             reasons[listing] = "The exchange listing and ISIN could not be verified."
             continue
-        canonical, isin = listings[listing]
-        if canonical in windows:
-            recovered[listing] = _fill(rows[listing], canonical, isin, windows[canonical])
         if missing_keys(recovered[listing]):
             reasons[listing] = {
                 "calendar": "The exchange session calendar is incomplete.",
                 "bars": "The required completed-session history is unavailable for this exchange listing.",
                 "actions": "Corporate-action coverage for the exchange history could not be verified.",
-            }.get(gaps.get(canonical), "A compatible price and volume series could not be verified for this exchange listing.")
+            }.get(gaps.get(listings[listing][0]), "A compatible price and volume series could not be verified for this exchange listing.")
     return await recover_fundamentals(recovered, listings, master, cutoff), reasons

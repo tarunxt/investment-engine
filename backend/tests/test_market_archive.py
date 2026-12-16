@@ -57,6 +57,41 @@ def us_candle(listing, close, observed, **extras):
 
 
 @pytest.mark.asyncio
+async def test_india_recovers_the_missing_close_without_requiring_an_action_window(db_factory):
+    from app.domains.scorecards import india_run_technicals as technicals
+    from app.domains.scorecards.run_parameter_coverage import missing_keys
+    from app.domains.scorecards.screener_parameters import receipt
+
+    day = "2026-12-15"
+    close = day + "T15:30:00+05:30"
+    cutoff = STAMP(day + "T16:00:00+05:30")
+    published = day + "T16:05:00+05:30"
+    bse, untraded = "BSE:ENRIN", "BSE:OTHER"
+    identities = {INDIA: ISIN, bse: ISIN, untraded: "INE1NPP01018"}
+    observations = {
+        INDIA: {day: {**india_candle(INDIA, ISIN, day, close, published), "close": 103.0}},
+        bse: {day: india_candle(bse, ISIN, day, close, published)},
+        untraded: {day: india_candle(untraded, identities[untraded], day, close, published, volume=0)},
+    }
+    cells = [(None, None)] * 33
+    cells[technicals.POSITIONS["dma 50"]] = (100.0, "INR")
+    cells[technicals.POSITIONS["rsi"]] = (44.0, "%")
+    rows = {listing: receipt(2, cutoff.isoformat(), listing, cells) for listing in (bse, untraded)}
+    listings = {listing: (listing, identities[listing]) for listing in rows}
+    schedules = {"NSE": {day: close}, "BSE": {day: close}}
+    async with db_factory.begin() as db:
+        await market_archive.store_bars(db, "india", identities, observations)
+        assert await technicals._recover_closes(db, rows, listings, schedules, cutoff) == rows
+        recovered = await technicals._recover_closes(db, rows, listings, schedules, STAMP(published))
+
+    assert recovered[untraded] == rows[untraded]
+    assert missing_keys(recovered[bse]) == []
+    assert recovered[bse]["values"][technicals.POSITIONS["current price"]] == 102.0
+    assert recovered[bse]["values"][technicals.POSITIONS["dma 50"]] == 100.0
+    assert recovered[bse]["technical_backfill"]["url"] == market_archive.india_bar_url("BSE", day)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("sessions,high,unverified", [(28, 120, 0), (8, 120, 0), (8, 104, 1), (7, 120, 1)])
 async def test_india_tight_base_can_reject_a_verified_local_range_without_longer_history(
     db_factory, monkeypatch, sessions, high, unverified,
@@ -207,12 +242,46 @@ async def test_action_archive_uses_the_official_mirror_even_if_the_viewer_fails(
         return httpx.Response(503)
 
     async with FakeRedis() as cache, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        actions, url, observed = await india_tight_base_archive.action_file(client, cache, first, last, {ISIN})
-        assert actions == {ISIN: [{"date": "2026-11-12", "kind": "Bonus 1:1", "multiplier": 2}]}
+        receipt = await india_tight_base_archive.action_receipt(client, cache, first, last)
+        rows, url, _ = receipt
+        assert technical_sources.nse_actions(rows, {ISIN}) == {
+            ISIN: [{"date": "2026-11-12", "kind": "Bonus 1:1", "multiplier": 2}],
+        }
         assert url == source
-        assert await india_tight_base_archive.action_file(client, cache, first, last, {ISIN}) == (actions, url, observed)
+        assert await india_tight_base_archive.action_receipt(client, cache, first, last) == receipt
         assert attempts == [source.replace("www.nseindia.in", "www.nseindia.com"),
                             india_tight_base_archive.NSE_ACTION_PAGE, source]
+
+
+@pytest.mark.asyncio
+async def test_action_repair_advances_through_small_windows_after_a_bulk_timeout(db_factory, monkeypatch):
+    from app.domains.scorecards import india_tight_base_archive as archive
+
+    start, end = date(2026, 11, 1), date(2026, 12, 15)
+    observed = STAMP("2026-12-16T15:30:00+05:30")
+    window = (start.isoformat(), end.isoformat())
+    last_two_weeks = end - timedelta(days=13)
+    rows = [{"isin": ISIN, "exDate": "14-Dec-2026", "subject": "Bonus 1:1"}]
+    fetched = (rows, market_archive.nse_action_url(last_two_weeks, end), observed)
+    fetch = AsyncMock(side_effect=[httpx.ReadTimeout("bulk request timed out"), fetched])
+    monkeypatch.setattr(archive, "action_receipt", fetch)
+
+    report = {}
+    identities, windows = {INDIA: ISIN}, {INDIA: window}
+    async with FakeRedis() as cache:
+        with pytest.raises(httpx.ReadTimeout):
+            await archive.repair_action_receipt(None, cache, identities, windows, {}, report)
+        first, last, receipt = await archive.repair_action_receipt(None, cache, identities, windows, {}, report)
+    assert (first, last) == (last_two_weeks, end)
+    assert fetch.await_args_list[0].args[-2:] == window
+    assert report["action_window"] == f"{last_two_weeks} to {end}"
+    async with db_factory.begin() as db:
+        await archive.save_action_receipt(db, first, last, receipt)
+        assert await archive.retain_closing_action_windows(db, identities, *window, observed) == 1
+        saved = await market_archive.read_action_windows(
+            db, identities, {INDIA: (first.isoformat(), last.isoformat())}, observed, combine=True)
+        assert saved[INDIA]["actions"][0]["multiplier"] == 2
+        assert await market_archive.read_action_windows(db, identities, windows, observed, combine=True) == {}
 
 
 @pytest.mark.asyncio
