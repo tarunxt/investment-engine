@@ -149,7 +149,7 @@ async def _refresh_threat_archive(*, filings=False):
         async with AsyncSessionLocal() as db:
             latest = (select(Workflow.user_id, stage.id).join(stage, stage.workflow_id == Workflow.id)
                       .where(Workflow.portfolio == "india", storage.of_kind("revision"))
-                      .distinct(Workflow.user_id).order_by(Workflow.user_id,stage.id.desc()).subquery())
+                      .distinct(Workflow.user_id).order_by(Workflow.user_id, Workflow.sequence.desc(), stage.id.desc()).subquery())
             manifests = (await db.scalars(select(stage.summary_json["manifest"]).join(latest, stage.id==latest.c.id))).all()
         stocks = {s["listing"]:s for manifest in manifests for s in manifest.get("stocks", [])}
         if stocks and filings:

@@ -592,6 +592,17 @@ async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audi
         }))
         assert (await og_saved_recovery.queue(db, parent, base, source))["status"] == "queued"
         source_id = source.id
+        later = AutoRebalanceWorkflow(user_id=owner.id, portfolio=market, sequence=161, label="Later US run", status="completed")
+        db.add(later)
+        await db.flush()
+        later_source = await storage.append(db, later.id, "revision", "merged", {
+            "manifest": {**source.manifest, "sequence": 161}, "digest": "later",
+        })
+        later_attempt = await csv_scorecard_runs.save_attempt(db, later, storage.Document(later_source.row, card), card,
+                                                              {"version": 8, "weights": weights})
+        later_final = await router.build_final(market, later_source.id, router.Finalize(sequence=161,
+            attempts={card: later_attempt["id"]}, weights={**dict.fromkeys(board.CARDS, 0), card: 100},
+            redistribute_unavailable=True), db, owner)
         await db.commit()
     job = await screener_runs.claim(audit_db.sessions)
     await screener_runs.execute(audit_db.sessions, *job)
@@ -602,6 +613,10 @@ async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audi
         assert result["input_readiness"]["coverage"]["ready"] == 2 and result["revision_id"] != source_id
         newer = await storage.latest_final(db, owner.id, market, 160)
         assert newer.id != final["id"] and newer.id == result["saved_recovery"]["final_id"]
+        assert (await storage.latest_final(db, owner.id, market)).id == later_final["id"]
+        unscoped_board = await board.present(db, owner.id, await board.read_board(db, owner.id, market), portfolio=market)
+        assert unscoped_board["latest"][card]["id"] == later_attempt["id"]
+        assert (await router.revisions(market, db, owner))[0]["id"] == later_source.id
         stage = await db.scalar(select(storage.Stage).where(storage.Stage.workflow_id == source.row.workflow_id,
                                                             storage.Stage.stage == "actionables"))
         assert stage.summary_json["prior_frozen_final"]["final_id"] == final["id"]
