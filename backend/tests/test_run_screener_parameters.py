@@ -2,7 +2,7 @@ import base64
 import csv
 import io
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -262,6 +262,106 @@ async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, 
                 "revision_id": enriched["revision_id"], "uploaded": True,
                 "requested_at": replacement_request["requested_at"], "uploaded_at": enriched["upload"]["uploaded_at"],
             }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("late_bse_close", [False, True])
+async def test_india_run_freezes_same_venue_technical_evidence(audit_db, late_bse_close):
+    from app.domains.bottom_fishing.archive_readiness import archive_scope
+    from app.domains.scorecards import final, market_archive
+    from app.domains.scorecards.csv_scorecard_schema import INPUTS
+    from app.domains.scorecards.csv_scorecard_themes import CHANNEL_CARD
+    from app.domains.scorecards.india_run_technicals import SESSIONS
+    from app.domains.scorecards.market_archive_models import MarketActionWindow, MarketDailyBar
+    from app.domains.scorecards.og_chart_advice import TIGHT_BASE_CHANNEL_POLICY
+    from app.domains.scorecards.universe_scope import FULL_UNIVERSE
+
+    async with audit_db.engine.begin() as conn:
+        for model in (MarketDailyBar, MarketActionWindow):
+            await conn.run_sync(model.__table__.create)
+    captured = datetime(2026, 11, 30, 13, 20, tzinfo=timezone.utc)
+    as_of = captured.isoformat()
+    bse = [f"BSE:HOLD{i}" for i in range(1, 5)]
+    sw = "swing:100"
+    picks = [stock("NSE", f"TEST{i}", screeners=[sw]) for i in range(78)]
+    holdings = [stock("BSE", key.split(":")[1], origin="holding", units=1) for key in bse]
+    for index, holding in enumerate(holdings, 1):
+        holding["isin"] = f"INEDEMO0102{index}"
+    manifest = {
+        "market": "india", "sequence": 46, "strategy": "og", "as_of": as_of, "snapshot_at": as_of,
+        "scorecard_candidate_scope": FULL_UNIVERSE, "stocks": picks + holdings,
+        "screener_runs": {"tight-base:300": {"tight_base_policy": TIGHT_BASE_CHANNEL_POLICY}},
+        "run_parameters": {"sources": {"swing": "Swing Scan"}, "rows": {}},
+    }
+    async with audit_db.sessions() as db:
+        parent = AutoRebalanceWorkflow(user_id=OWNER.id, portfolio="india", sequence=46, label="Test #46")
+        db.add(parent)
+        await db.flush()
+        base = await storage.append(db, parent.id, "revision", "workflow-46", {"manifest": manifest})
+        schedule, *_ = await archive_scope(db, captured.date(), captured, None, None, SESSIONS)
+        identities = {row["listing"]: row["isin"] for row in holdings}
+        # The other exchange has plenty of history for the same ISIN. It must
+        # supply neither the close nor the indicators for the BSE holding.
+        identities["NSE:HOLD3"] = identities["BSE:HOLD3"]
+        histories = {}
+        for key, isin in identities.items():
+            venue = key.split(":")[0]
+            sessions = schedule[venue]
+            assert len(sessions) == SESSIONS
+            histories[key] = {}
+            for i, (day, close) in enumerate(sessions.items()):
+                value = 100 + i if venue == "BSE" else 750
+                received = datetime.fromisoformat(close) + timedelta(minutes=30)
+                if late_bse_close and key == "BSE:HOLD3" and day == next(reversed(sessions)):
+                    received = captured + timedelta(minutes=1)
+                histories[key][day] = {
+                    "kind": "daily_bar", "isin": isin, "basis": "venue-raw", "as_of": close,
+                    "received_at": received.isoformat(), "url": market_archive.india_bar_url(venue, day),
+                    "open": value, "high": value + 2, "low": value - 2, "close": value, "volume": 1000,
+                }
+        await market_archive.store_bars(db, "india", identities, histories)
+        first, last = min(schedule["BSE"]), max(schedule["BSE"])
+        await market_archive.store_action_windows(
+            db, identities, first, last, {isin: [] for isin in identities.values()},
+            market_archive.nse_action_url(date.fromisoformat(first), date.fromisoformat(last)), captured,
+        )
+        await db.commit()
+
+        rows = [[*row["cells"][:3], as_of, *(
+            ["10"] * 33 if row["listing"] not in bse else
+            ["25" if key == "market capitalization" else "" for key, _, _ in INPUTS]
+        )] for row in (await routes.read_run("india", Response(), 46, db, OWNER))["rows"]]
+        payload = upload(base.id, "india", rows)
+        saved = await routes.publish_run("india", 46, payload, Response(), db, OWNER)
+        assert saved == await routes.publish_run("india", 46, payload, Response(), db, OWNER)
+        revision = await routes.latest_for_source(db, base)
+        assert not base.manifest["run_parameters"]["rows"]
+        actual = revision.manifest["run_parameters"]["rows"]
+        assert len(actual) == 82
+        weights = {key: weight for key, _, weight in csv_scorecard.factors_for(CHANNEL_CARD)}
+        tight_base = csv_scorecard.calculate(revision.manifest, weights, CHANNEL_CARD)
+        by_listing = {row["listing"]: row for row in tight_base}
+        assessed = [final.mean_listing(key, {CHANNEL_CARD: by_listing}, {CHANNEL_CARD: {}})[1] for key in actual]
+        assert sum(assessed) == (81 if late_bse_close else 82)
+        for key in bse:
+            assert by_listing[key]["channel_verified"] is False
+            evidence = actual[key].get("technical_backfill")
+            if late_bse_close and key == "BSE:HOLD3":
+                assert evidence is None
+                assert by_listing[key]["coverage"] == "Provisional"
+                continue
+            assert evidence["listing"] == key and evidence["last_session"] == last
+            assert evidence["url"] == market_archive.india_bar_url("BSE", last)
+            assert actual[key]["values"][0:2] == [149, 250_000_000]
+            replay = csv_scorecard.explain(revision.manifest,
+                {"id": 1, "card": CHANNEL_CARD, "weights": weights}, by_listing[key], "rsi")
+            assert replay["inputs"]["dma 50"]["value"] == 124.5
+            assert replay["inputs"]["rsi"]["value"] == 100
+            imported = csv_evidence.manifest_context(revision.manifest, [key])[key]
+            price = next(field for field in imported if field["field"] == "price")
+            assert price["source"] == "BSE daily history" and price["as_of"] != as_of
+            cap = next(field for field in imported if field["field"] == "market_cap")
+            assert cap["source"] == "Run parameters CSV" and cap["as_of"] == as_of
 
 
 @pytest.mark.anyio

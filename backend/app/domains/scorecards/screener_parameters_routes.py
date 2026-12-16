@@ -237,6 +237,10 @@ async def save_capture(db, base, filename, raw, as_of, rows, *, waiting_only=Fal
 
     now = datetime.now(timezone.utc)
     cutoff = max(datetime.fromisoformat(base.manifest["as_of"]), datetime.fromisoformat(as_of)).isoformat()
+    if base.manifest["market"] == "india":
+        from .india_run_technicals import backfill
+
+        rows = await backfill(db, base.manifest, rows, as_of)
     manifest = {**base.manifest, "as_of": cutoff, "run_parameters": {
         "sources": parameters.selected_sources(base.manifest), "eligible": len(rows), "rows": rows,
         "csv": {"filename": filename, "source": source, "records": len(rows),
