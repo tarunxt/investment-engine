@@ -27,7 +27,7 @@ const compactFields = new Set([
   "With usable category evidence", "Sources for ≥3 categories",
   "Leading blocker", "Commentary", "Rebalance inputs", "Stocks recommended", "Duration", "Cost incurred",
   "Stocks with action signals", "Sized workflow actions", "Assessed with available scorecards",
-  "Fully assessed", "Score Quality", "Stage 4 score coverage", "Next evidence retry", "Next check", "Error", "Assessment", "Evidence status", "Coverage issue",
+  "Fully assessed", "Complete scorecard coverage", "Tight Base chart evidence", "Score Quality", "Stage 4 score coverage", "Next evidence retry", "Next check", "Error", "Assessment", "Evidence status", "Coverage issue",
 ]);
 
 function kiteBoardRows(item: Stage, rebalance: Stage["info"] | undefined) {

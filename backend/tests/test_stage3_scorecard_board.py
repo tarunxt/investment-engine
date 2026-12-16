@@ -256,6 +256,42 @@ async def test_final_reports_numeric_contributors_for_the_saved_aggregation(audi
         if aggregation == SCORECARD_MEAN:
             expected["pairwise"] = {"output_id": attempts["pairwise"], "listings": 2}
         assert summary["contributors"] == expected
+        assert "tight_base_chart" not in summary
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ("india", "indmoney_us"))
+async def test_final_chart_evidence_uses_the_selected_attempt_without_inferred_qualification(audit_db, portfolio):
+    from app.domains.scorecards.coverage import available
+    from app.domains.scorecards.csv_scorecard_themes import CHANNEL_CARD
+
+    async with audit_db.sessions() as db:
+        workflow = await db.get(storage.Workflow, 7001)
+        workflow.portfolio = portfolio
+        rev = await storage.append(db, workflow.id, "revision", "chart-evidence", {
+            "manifest": {"stocks": [{}, {}, {}]}, "digest": "fixture",
+        })
+        scores = [
+            {"score": 80, "channel_verified": True},
+            {"score": 70, "channel_verified": False},
+            {"score": 60},
+        ]
+        selected = await storage.append(db, workflow.id, "attempt", "selected-tight-base", {
+            "card": CHANNEL_CARD, "result": {"rows": scores},
+        }, revision_id=rev.id)
+        await storage.append(db, workflow.id, "attempt", "newer-tight-base", {
+            "card": CHANNEL_CARD, "result": {"rows": [{"score": 90, "channel_verified": True}]},
+        }, revision_id=rev.id)
+        await storage.append(db, workflow.id, "final", "frozen-final", {"result": {
+            "attempts": {CHANNEL_CARD: selected.id}, "policy": {"weights": {CHANNEL_CARD: 100}},
+            "rows": [{"status": "Complete", "final": row["score"], "scores": {CHANNEL_CARD: row["score"]}}
+                     for row in scores],
+        }}, revision_id=rev.id)
+        await db.commit()
+        summary = (await available(db, 7, portfolio, workflow.sequence))["final_summary"]
+        assert (summary["scored"], summary["complete"]) == (3, 3)
+        assert summary["contributors"][CHANNEL_CARD] == {"output_id": selected.id, "listings": 3}
+        assert summary["tight_base_chart"] == {"verified": 1, "csv_only": 1, "unknown": 1}
 
 
 @pytest.mark.anyio
