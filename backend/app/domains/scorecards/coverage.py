@@ -5,6 +5,7 @@ from sqlalchemy import Integer, case, cast, func, literal, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from . import storage
+from .csv_scorecard_themes import CHANNEL_CARD
 from .storage import Stage
 from .final import SCORECARD_MEAN, technical_stage4_score
 
@@ -315,6 +316,14 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
             count = sum((r.get("contributions") or r.get("scores") or {}).get(card) is not None and r.get("final") is not None for r in rows)
             if (mean_policy or weight > 0) and count:
                 summary["contributors"][card] = {"output_id": attempt_id, "listings": count}
+        if tight_base := summary.get("contributors", {}).get(CHANNEL_CARD):
+            evidence = await read_rows(tight_base["output_id"], ("channel_verified",), "attempt")
+            flags = Counter(str(row.get("channel_verified")).lower() for row in evidence)
+            summary["tight_base_chart"] = {
+                "verified": flags["true"],
+                "csv_only": flags["false"],
+                "unknown": len(evidence) - flags["true"] - flags["false"],
+            }
         if any(r.get("final") is not None for r in rows):
             summary["scored"]=sum(r.get("final") is not None for r in rows)
         elif rows and all(r.get("status")=="Unassessed" for r in rows):

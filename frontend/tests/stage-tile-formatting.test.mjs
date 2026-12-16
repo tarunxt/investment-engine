@@ -240,7 +240,7 @@ test('an evidence-only Threats attempt explains its own threshold and a saved fi
   assert.equal(rows.find(r=>r.label==='Assessment').value,'No consolidated scores yet · see category evidence');
   const final=ui.getActionablesStageTileRows({state:'completed',finalSummary:{assessed:34,complete:0,scored:32,blocked:34}});
   assert.equal(final.find(r=>r.label==='Listings with a final score').value,'32/34');
-  assert.equal(final.find(r=>r.label==='Fully assessed').value,'0/34');
+  assert.equal(final.find(r=>r.label==='Complete scorecard coverage').value,'0/34');
 });
 
 test('an independent saved final shows its own coverage without a Rebalance input row', () => {
@@ -251,8 +251,28 @@ test('an independent saved final shows its own coverage without a Rebalance inpu
   };
   const rows = Object.fromEntries(ui.getActionablesStageTileRows(info).map(row => [row.label, row.value]));
   assert.equal(rows['Rebalance inputs'], undefined);
-  assert.equal(rows['Fully assessed'], '284/286');
+  assert.equal(rows['Complete scorecard coverage'], '284/286');
   assert.equal(rows['Assessment'], 'Incomplete scorecard coverage');
+  assert.equal(rows['Tight Base chart evidence'], undefined);
+});
+
+test('chart qualification is distinct from complete scorecard coverage on a saved final', () => {
+  const finalSummary = {
+    id: 401, assessed: 6, complete: 5, scored: 6,
+    contributors: {'tight-base-scorecard': {output_id: 102, listings: 6}},
+  };
+  const display = (tight_base_chart) => Object.fromEntries(ui.getActionablesStageTileRows({
+    state: 'partial', finalSummary: {...finalSummary, tight_base_chart},
+  }).map(row => [row.label, row]));
+  const verified = display({verified: 1, csv_only: 5, unknown: 0});
+  assert.equal(verified['Complete scorecard coverage'].value, '5/6');
+  assert.equal(verified['Tight Base chart evidence'].value, '1 chart-qualified · 5 CSV-only');
+  assert.match(verified['Tight Base chart evidence'].detail, /#102/);
+  assert.equal(display({verified: 0, csv_only: 2, unknown: 1})['Tight Base chart evidence'].value,
+    '0 chart-qualified · 2 CSV-only · 1 unknown');
+  for (const missing of [undefined, {verified: 0, csv_only: 0, unknown: 6}]) {
+    assert.equal(display(missing)['Tight Base chart evidence'].value, 'Not recorded');
+  }
 });
 
 test("Threats tile tracks pending table rows separately from paid assignments and verified cells", () => {

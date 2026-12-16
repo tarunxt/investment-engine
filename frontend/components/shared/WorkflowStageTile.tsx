@@ -547,6 +547,8 @@ export function getLlmStageTileRows(info: StageInfo, now: number, stage?: Workfl
 
 export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
   const threats = info.finalSummary?.threats;
+  const tightBase = info.finalSummary?.tight_base_chart;
+  const tightBaseOutput = info.finalSummary?.contributors?.["tight-base-scorecard"]?.output_id;
   const showRebalance = info.frozenFinal?.schema !== "independent-scorecards-v1" ||
     info.finalSummary?.rebalance_output != null || info.finalSummary?.pending_cards?.includes("rebalance");
   return [
@@ -560,7 +562,12 @@ export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
       ...(info.finalSummary.pairwise && info.finalSummary.pairwise.judged<info.finalSummary.pairwise.expected ? [{label:"Pairwise input",value:`Pending · ${info.finalSummary.pairwise.judged}/${info.finalSummary.pairwise.expected} judged in #${info.finalSummary.pairwise.used}${info.finalSummary.pairwise.completed_output ? " · completed output #"+info.finalSummary.pairwise.completed_output+" available for recalculation" : ""}`}] : []),
       ...(info.finalSummary.scored!=null ? [{label:"Listings with a final score",value:`${info.finalSummary.scored}/${info.finalSummary.assessed}`}] : []),
       ...(info.finalSources ? [{label:"Saved inputs",value:`Final #${info.finalSummary.id}`,detail:Object.entries(info.finalSources).map(([card,id]) => `${card} · ${id == null ? "No output selected" : "Output #"+id}`).join("\n")}] : []),
-      {label:info.finalSummary.action_signals != null && info.finalSummary.pending_cards?.length ? "Assessed with available scorecards" : "Fully assessed",value:`${info.finalSummary.complete}/${info.finalSummary.assessed}`},
+      {label:info.finalSummary.action_signals != null && info.finalSummary.pending_cards?.length ? "Assessed with available scorecards" : "Complete scorecard coverage",value:`${info.finalSummary.complete}/${info.finalSummary.assessed}`},
+      ...(tightBaseOutput != null ? [{label:"Tight Base chart evidence",
+        value:tightBase && tightBase.verified + tightBase.csv_only > 0
+          ? `${tightBase.verified} chart-qualified · ${tightBase.csv_only} CSV-only${tightBase.unknown ? ` · ${tightBase.unknown} unknown` : ""}`
+          : "Not recorded",
+        detail:`Saved Tight Base output #${tightBaseOutput}. Chart qualification uses verified six-month evidence.`}] : []),
       {label:"Eligibility",value:`${info.finalSummary.eligible} trade-eligible · ${info.finalSummary.holds} Hold · ${info.finalSummary.blocked} blocked`},
     ] : [{ label: "Rebalance inputs", value: info.rebalanceInputs?.toString() ?? "n/a" }]),
     ...(info.finalSummary?.action_signals == null ? [{ label: "Stocks recommended", value: info.recommendedStocks?.toString() ?? "n/a" }] : [
@@ -568,7 +575,7 @@ export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
       { label: "Sized workflow actions", value: String(info.finalSummary.eligible) },
     ]),
     ...(info.finalSummary && info.finalSummary.complete < info.finalSummary.assessed && (!getTileErrorDetail(info.error) || /partial/i.test(info.error ?? "")) ?
-      [{label:"Assessment",value:actionablesCoverageLabel(info),detail:`Final #${info.finalSummary.id} · ${info.finalSummary.complete}/${info.finalSummary.assessed} fully assessed. Open Final Actionables to inspect the frozen inputs and individual scores.`}] : stageErrorRows(info)),
+      [{label:"Assessment",value:actionablesCoverageLabel(info),detail:`Final #${info.finalSummary.id} · ${info.finalSummary.complete}/${info.finalSummary.assessed} with complete scorecard coverage. Open Final Actionables to inspect the frozen inputs and individual scores.`}] : stageErrorRows(info)),
   ];
 }
 
