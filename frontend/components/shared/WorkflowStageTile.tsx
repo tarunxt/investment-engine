@@ -56,6 +56,7 @@ export type StageInfo = StageCost & {
   lastRunId?: number | null;
   workflowSequence?: number | null;
   portfolioStockCount?: number | null;
+  portfolioSnapshotAt?: string | null;
   jobId?: number | null;
   completedLlms?: number | null;
   passedLlms?: number | null;
@@ -69,6 +70,7 @@ export type StageInfo = StageCost & {
   finalSummary?: import("@/lib/independentScorecards").FinalCounts;
   rebalanceInputs?: number | null;
   sourceRevision?: number;
+  sourceMergeRevision?: number;
   parameterCsv?: { sequence: number; startedAt?: string; endedAt?: string; missing?: number;
     ruleRecovery?: ParameterReadiness["rule_recovery"] } & (
     { status: "requesting" | "waiting" | "recovering" | "failed" } |
@@ -590,12 +592,10 @@ export function getIdleStageRows(stage: WorkflowStageKey, info: StageInfo, now: 
   }
   if (stage === "sync") {
     const failed = getStageOutcome(info) === "failed";
-    const rows: StageTileRow[] = [
-      {
-        label: failed ? "Sync attempt ended" : "Latest sync",
-        value: formatCompactStageTime(failed ? info.endedAt ?? info.completedAt : info.completedAt),
-      },
-    ];
+    const label = failed ? "Sync attempt ended" : info.portfolioSnapshotAt ? "Holdings snapshot"
+      : info.workflowSequence != null ? "Workflow sync finished" : "Latest sync";
+    const timestamp = failed ? info.endedAt ?? info.completedAt : info.portfolioSnapshotAt ?? info.completedAt;
+    const rows: StageTileRow[] = [{ label, value: formatCompactStageTime(timestamp) }];
     rows.push(...stageErrorRows(info));
     return rows;
   }

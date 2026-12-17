@@ -154,6 +154,8 @@ export const SCORECARD_READ_OPTIONS = { timeoutMs: 22_000 };
 const PAIRWISE_VALIDATION_READ_OPTIONS = { timeoutMs: 50_000 };
 export type ParameterReadiness = {
   revision_id: number; uploaded: boolean; requested_at?: string; uploaded_at?: string;
+  base_revision_id?: number;
+  holdings_as_of?: string | null;
   input_state?: "waiting" | "recovering" | "ready" | "partial";
   dispatch_error?: string;
   rule_recovery?: { planned: number; saved: number; legacy: boolean };

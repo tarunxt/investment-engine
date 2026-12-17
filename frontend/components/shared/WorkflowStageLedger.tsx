@@ -2,9 +2,10 @@
 
 import { SortableDataTable } from "@/components/shared/SortableDataTable";
 import { LoaderCircle } from "lucide-react";
-import { useId, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { useContext, useId, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import type { RankedListing } from "@/lib/workflowScorecardRanking";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
+import { TileRunSelection } from "./TileRunSelection";
 import { WorkflowBasketButton } from "./WorkflowBasketButton";
 import { WorkflowTileGroup } from "./WorkflowTileGroup";
 import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction, type TileRemoval } from "./WorkflowTileMenu";
@@ -22,7 +23,7 @@ import type { StageNavigation } from "@/lib/workflowStageNavigation";
 
 type Stage = ComponentProps<typeof WorkflowStageTile>;
 const compactFields = new Set([
-  "Latest sync", "Stocks synced", "Last Scan", "Last evidence update", "Last update",
+  "Holdings snapshot", "Workflow sync finished", "Latest sync", "Stocks synced", "Last Scan", "Last evidence update", "Last update",
   "Workflow", "Model jobs launched", "Model batches", "LLMs Used", "Model jobs", "Model coverage", "Score coverage",
   "With usable category evidence", "Sources for ≥3 categories",
   "Leading blocker", "Commentary", "Rebalance inputs", "Stocks recommended", "Duration", "Cost incurred",
@@ -45,10 +46,12 @@ function kiteBoardRows(item: Stage, rebalance: Stage["info"] | undefined) {
 
 function mergeSummary(info: Stage["info"], kite: boolean, expanded: boolean) {
   if (kite && info.sourceRevision != null) {
-    if (info.sourceListingCount == null) return `Revision #${info.sourceRevision}`;
-    return expanded
-      ? `Revision #${info.sourceRevision} · ${info.sourceListingCount} merged listings`
-      : `${info.sourceListingCount} unique listings`;
+    const revision = info.sourceMergeRevision;
+    const count = info.sourceListingCount;
+    if (expanded && revision != null) {
+      return count == null ? `Revision #${revision}` : `Revision #${revision} · ${count} merged listings`;
+    }
+    return count == null ? "Contenders merged" : `${count} unique listings`;
   }
   if (info.recommendedStocks == null) return "Waiting for selected screeners";
   return kite ? `${info.recommendedStocks} Swing listings · Stage 2 inputs pending` : `${info.recommendedStocks} unique listings`;
@@ -64,6 +67,7 @@ function evidenceLabel(item: Stage) {
 function RunParametersTile({ info, sequence, now, destination }: { info: Stage["info"]; sequence?: number | null; now: number; destination: StageDestination }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
+  const waitsForCsv = useContext(TileRunSelection)?.checked("parameters");
   const csv = info.parameterCsv?.sequence === sequence ? info.parameterCsv : undefined;
   const tone = csv?.status === "requesting" || csv?.status === "waiting" || csv?.status === "recovering" ? "running"
     : csv?.status === "accepted" ? "completed" : csv?.status === "failed" ? "failed" : "idle";
@@ -77,6 +81,7 @@ function RunParametersTile({ info, sequence, now, destination }: { info: Stage["
     : csv?.status === "accepted" ? csv.missing ? `${csv.missing} listings missing required inputs · Revision #${csv.revision}`
       : `CSV accepted · Revision #${csv.revision}`
     : csv?.status === "failed" ? "Could not request or check the run CSV."
+    : waitsForCsv ? "The Stage 3 input CSV follows the Stage 2 merge."
     : "Select to wait for the 33-input CSV before Stage 3.";
   const update = csv?.status === "accepted" && csv.missing;
   const surface = update ? "border-amber-200 bg-amber-50" : tone === "idle" ? "border-indigo-200 bg-indigo-50" : getStageClasses(tone);

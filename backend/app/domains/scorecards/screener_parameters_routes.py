@@ -120,7 +120,12 @@ def handoff_status(revision, request):
     csv = params.get("csv")
     data = request.data if request else {}
     ready = bool(csv) and data.get("repair_revision") != revision.id
-    result = {"revision_id": revision.id, "uploaded": ready}
+    result = {
+        "revision_id": revision.id,
+        "base_revision_id": revision.data.get("parameters_base_revision_id") or revision.id,
+        "holdings_as_of": manifest.get("snapshot_at"),
+        "uploaded": ready,
+    }
     if ready:
         result["listing_breakdown"] = parameters.listing_breakdown(manifest)
     if request:
