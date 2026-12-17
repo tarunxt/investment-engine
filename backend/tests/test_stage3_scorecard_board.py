@@ -279,10 +279,10 @@ async def test_final_chart_evidence_uses_the_selected_attempt_without_inferred_q
         selected = await storage.append(db, workflow.id, "attempt", "selected-tight-base", {
             "card": CHANNEL_CARD, "result": {"rows": scores},
         }, revision_id=rev.id)
-        await storage.append(db, workflow.id, "attempt", "newer-tight-base", {
+        newer = await storage.append(db, workflow.id, "attempt", "newer-tight-base", {
             "card": CHANNEL_CARD, "result": {"rows": [{"score": 90, "channel_verified": True}]},
         }, revision_id=rev.id)
-        await storage.append(db, workflow.id, "final", "frozen-final", {"result": {
+        frozen = await storage.append(db, workflow.id, "final", "frozen-final", {"result": {
             "attempts": {CHANNEL_CARD: selected.id}, "policy": {"weights": {CHANNEL_CARD: 100}},
             "rows": [{"status": "Complete", "final": row["score"], "scores": {CHANNEL_CARD: row["score"]}}
                      for row in scores],
@@ -292,6 +292,29 @@ async def test_final_chart_evidence_uses_the_selected_attempt_without_inferred_q
         assert (summary["scored"], summary["complete"]) == (3, 3)
         assert summary["contributors"][CHANNEL_CARD] == {"output_id": selected.id, "listings": 3}
         assert summary["tight_base_chart"] == {"verified": 1, "csv_only": 1, "unknown": 1}
+
+        await storage.append(db, workflow.id, "final", "later-final", {"result": {
+            "attempts": {CHANNEL_CARD: newer.id}, "policy": {"weights": {CHANNEL_CARD: 100}},
+            "rows": [{"status": "Complete", "final": 90, "scores": {CHANNEL_CARD: 90}}],
+        }}, revision_id=rev.id)
+        legacy_attempt = await storage.append(db, workflow.id, "attempt", "legacy-tight-base", {
+            "card": CHANNEL_CARD, "result": {"rows": [{"score": 64}]},
+        }, revision_id=rev.id)
+        legacy = await storage.append(db, workflow.id, "final", "legacy-final", {"result": {
+            "attempts": {CHANNEL_CARD: legacy_attempt.id},
+        }}, revision_id=rev.id)
+        await db.commit()
+
+        user = SimpleNamespace(id=7)
+        result = await router.saved_final_tight_base_chart(portfolio, frozen.id, db=db, user=user)
+        assert result == {"output_id": selected.id, "counts": summary["tight_base_chart"]}
+        assert await router.saved_final_tight_base_chart(portfolio, legacy.id, db=db, user=user) == {
+            "output_id": legacy_attempt.id, "counts": {"verified": 0, "csv_only": 0, "unknown": 1},
+        }
+        wrong_market = "indmoney_us" if portfolio == "india" else "india"
+        with pytest.raises(HTTPException) as denied:
+            await router.saved_final_tight_base_chart(wrong_market, frozen.id, db=db, user=user)
+        assert denied.value.status_code == 404
 
 
 @pytest.mark.anyio

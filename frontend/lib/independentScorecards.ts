@@ -54,8 +54,12 @@ export type RebalanceSizingPlan = {
   issuer_cap:number|null; fee_buffer?:number|null; share_increment?:number|null; reason?:string|null;
 };
 export type PairRecovery = {root:number;output:number;status?:string;phase:string;next_at:number;error?:string|null;listings:Record<string,{needs:string[];reason:string;attempts:number;next_retry:number|null;last_attempt:number|null;last_success:number|null}>};
+export const tightBaseScorecard = "tight-base-scorecard";
+export type TightBaseChartCounts = { verified: number; csv_only: number; unknown: number };
+export type FinalTightBaseChart = { output_id: number; counts: TightBaseChartCounts };
+
 export type FinalCounts = {contributors?:Record<string,{output_id:number;listings:number}>;pending_cards?:string[];scored?:number;pairwise?:{used:number;judged:number;expected:number;completed_output?:number};threats?:FinalThreats;id:number;rebalance_output:number|null;rebalance_inputs:number|null;assessed:number;complete:number;holds:number;eligible:number;blocked:number;action_signals?:number;
-  tight_base_chart?: {verified:number;csv_only:number;unknown:number};
+  tight_base_chart?: TightBaseChartCounts;
 };
 export type PairCounts = {scored_stocks?:number;mode:"full"|"balanced";listings:number;ready:number;expected:number;eligible:number;judged:number;returned:number;one_missing:number;both_missing:number;complete_stocks:number;jobs:number;errors:number;benchmark_ready:number;carried?:number};
 export type ThreatDiagnostics = {usable?:number; assessed?:number; scoreable:number; without_sources:number; confidence_rejected:number; confidence_recovered:number};
@@ -135,7 +139,7 @@ export type ScreenerProvenance = {
 };
 export type FinalRow = StockInput & {basket_reference?:{listing:string;isin:string;price:number;as_of:string;source:string};research_listing?:string;verified_venues?:{isin:string;listings:string[]};investor_profile?:string|null; formula_version?:string; aggregation?:typeof scorecardMean; score_details?:Record<string,ProfileFactor>;screeners?:string[];screener_provenance?:ScreenerProvenance[];trade_eligible?:boolean;symbol:string;exchange:string;scores:Record<string,number|null>;contributions:Record<CardKey,number|null>;technical_method?:"legacy"|"v3";status:string;rank:number|null;final:number|null;signed:number|null;action:string|null;suggested_units:number|null;sizing_reason?:string;sizing_plan?:RebalanceSizingPlan;settled:number|null;price:number|null;value:number|null;available_weight:number;threats?:FinalRowThreats};
 type RebalanceSizingShadow = {review_only:true;version:1;rows:Pick<FinalRow,"listing"|"final"|"status"|"action"|"suggested_units"|"sizing_reason"|"sizing_plan">[]};
-export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number;snapshot_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];selected_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};
+export type CardFinal = {dual_venues?:Record<string,{isin:string;listings:string[]}>;updated_at?:string;snapshot_id?:number;snapshot_at?:string;id:number;sequence:number;revision_id:number;schema:"independent-scorecards-v1";policy:CardPolicy;rows:FinalRow[];attempts:Partial<Record<CardKey | typeof tightBaseScorecard,number>>;source_runs:Partial<Record<CardKey,number|null>>;pending_cards?:string[];selected_cards?:string[];available_weights?:Record<string,number>;threats?:FinalThreats;rebalance_sizing_shadow?:RebalanceSizingShadow};
 export type BasketFinal = CardFinal | (Omit<CardFinal, "id"> & {
   id: null;
   preview: true;
@@ -217,6 +221,7 @@ export function scorecardApi(client: Pick<typeof apiService,"get"|"post">, marke
     result:(id:number,reviewSwing=false)=>client.get<CardResult>(base+"/attempts/"+id+(reviewSwing?"?review_swing=true":""),{timeoutMs:22_000}),
     rebalanceShadow:(id:number)=>client.get<CardResult>(base+"/attempts/"+id+"/rebalance-shadow?view=compact",SCORECARD_READ_OPTIONS),
     final:(id:number)=>client.get<CardFinal>(base+"/finals/"+id,SCORECARD_READ_OPTIONS),
+    finalTightBaseChart:(id:number)=>client.get<FinalTightBaseChart|null>(base+"/finals/"+id+"/tight-base-chart",SCORECARD_READ_OPTIONS),
     refreshTechnicalFinal:(id:number)=>client.post<CardFinal>(base+"/finals/"+id+"/refresh-technical",{},{timeoutMs:65_000}),
     compare:(revision:number,sequence:number,attempts:Partial<Record<CardKey,number>>,config:CardPolicy,previous:ScoreMatrixFormulaConfig)=>client.post<{comparison:Record<string,unknown>[]}>(base+"/revisions/"+revision+"/final",{sequence,attempts,...config,compare_with:previous}),
     finalize:(revision:number,sequence:number,attempts:Partial<Record<CardKey,number>>,config:CardPolicy,includeRecoveries=false,pendingCards?:string[],selectedCards?:string[])=>client.post<CardFinal>(base+"/revisions/"+revision+"/final",{sequence,attempts,...config,include_recoveries:includeRecoveries,selected_cards:selectedCards,...(pendingCards ? {redistribute_unavailable:true,pending_cards:pendingCards} : {})}),

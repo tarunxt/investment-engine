@@ -1709,6 +1709,23 @@ async def saved_final(portfolio:Portfolio,final_id:int,db:AsyncSession=Depends(g
     return await final_response(db, item, user.id, portfolio)
 
 
+@router.get("/{portfolio}/finals/{final_id}/tight-base-chart")
+async def saved_final_tight_base_chart(
+    portfolio: Portfolio, final_id: int,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .coverage import tight_base_chart_counts
+
+    item = await owned(db, user.id, portfolio, "final", final_id)
+    revision = item.data.get("revision_id")
+    attempts = (item.result_json or {}).get("attempts") or {}
+    attempt_id = attempts.get(csv_scorecard.CHANNEL_CARD)
+    if not revision or not attempt_id:
+        return None
+    counts = await tight_base_chart_counts(db, user.id, portfolio, revision, attempt_id)
+    return {"output_id": attempt_id, "counts": counts}
+
+
 class ProfilePreview(Request):
     investor_profile: str
 
