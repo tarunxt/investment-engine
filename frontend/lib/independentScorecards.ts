@@ -157,6 +157,7 @@ export type ParameterReadiness = {
   input_state?: "waiting" | "recovering" | "ready" | "partial";
   dispatch_error?: string;
   rule_recovery?: { planned: number; saved: number; legacy: boolean };
+  listing_breakdown?: { total: number; groups: { sources: string[]; label: string; count: number }[] };
   coverage?: { expected: number; ready: number; unavailable: {
     listing: string; holding: boolean; missing: string[]; reason: string;
   }[] };

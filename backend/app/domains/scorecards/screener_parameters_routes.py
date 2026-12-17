@@ -121,6 +121,8 @@ def handoff_status(revision, request):
     data = request.data if request else {}
     ready = bool(csv) and data.get("repair_revision") != revision.id
     result = {"revision_id": revision.id, "uploaded": ready}
+    if ready:
+        result["listing_breakdown"] = parameters.listing_breakdown(manifest)
     if request:
         result["requested_at"] = request.row.created_at.replace(tzinfo=timezone.utc).isoformat()
     if csv and csv.get("uploaded_at"):

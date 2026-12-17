@@ -130,12 +130,13 @@ async def test_live_merge_uses_current_holdings_and_accepts_parameter_request(au
 async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(audit_db, market, portfolio, exchange):
     now = datetime.now(timezone.utc)
     as_of = (now - timedelta(minutes=1)).isoformat()
-    sources = {"swing": "Swing Scan", "csv": "CSV Screener", "bottom": "Bottom Fishing", CUSTOM: "Value candidates"}
+    sources = {"swing": "Swing Scan", "csv": "CSV Screener", "bottom": "Bottom Fishing",
+               "tight-base": "Tight Base Scan", CUSTOM: "Value candidates"}
     manifest = {"market": market, "sequence": 46, "as_of": (now - timedelta(minutes=2)).isoformat(),
                 "snapshot_at": as_of, "swing_job_ids": [23], "evidence": [],
                 "screener_runs": {"swing:9": {"jobs": [23]}}, "screener_inputs": {"technical": {"swing": [9]}},
                 "stocks": [
-                    stock(exchange, "HOLD", origin="both", units=.25, sources=[23], screeners=["swing:9", "csv:8"]),
+                    stock(exchange, "HOLD", origin="both", units=.25, sources=[23], screeners=["swing:9", "csv:8", "csv:9"]),
                     stock(exchange, "FRESH", screeners=["csv:8"]),
                     stock(exchange, "MODEL", sources=[23], screeners=["swing:9"]),
                     stock(exchange, "RULE", screeners=["bottom:11", f"{CUSTOM}:12"]),
@@ -153,7 +154,7 @@ async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(
         response = Response()
         base = await routes.read_run(portfolio, response, 46, db, OWNER)
         assert response.headers["Cache-Control"] == "private, no-store"
-        assert [tab["id"] for tab in base["tabs"]] == ["holdings", "csv", "swing", "bottom", CUSTOM]
+        assert [tab["id"] for tab in base["tabs"]] == ["holdings", "csv", "swing", "bottom", "tight-base", CUSTOM]
         assert [row["listing"] for row in base["rows"]] == [f"{exchange}:{key}" for key in ("HOLD", "FRESH", "MODEL", "RULE")]
         assert base["rows"][0]["sources"] == ["holdings", "swing", "csv"]
         assert base["blank_values"] == 132
@@ -192,6 +193,19 @@ async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(
         assert saved == await routes.read_run(portfolio, Response(), 46, db, OWNER)
         assert await routes.readiness(portfolio, original_id, Response(), db, OWNER) == {
             "revision_id": saved["revision_id"], "uploaded": True, "uploaded_at": saved["upload"]["uploaded_at"],
+            "listing_breakdown": {
+                "total": 4,
+                "groups": [
+                    {"sources": ["holdings"], "label": "Active Stocks", "count": 0},
+                    {"sources": ["swing"], "label": "Swing Scan", "count": 1},
+                    {"sources": ["bottom"], "label": "Bottom Fishing", "count": 0},
+                    {"sources": ["csv"], "label": "CSV Screener", "count": 1},
+                    {"sources": ["holdings", "swing", "csv"], "label": "Active Stocks + Swing Scan + CSV Screener (Common)", "count": 1},
+                    {"sources": ["tight-base"], "label": "Tight Base Scan", "count": 0},
+                    {"sources": [CUSTOM], "label": "Value candidates", "count": 0},
+                    {"sources": ["bottom", CUSTOM], "label": "Bottom Fishing + Value candidates (Common)", "count": 1},
+                ],
+            },
         }
         assert (await router.detail(portfolio, original_id, db, OWNER))["manifest"]["run_parameters"]["rows"] == {}
 

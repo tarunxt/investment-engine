@@ -62,12 +62,15 @@ function evidenceLabel(item: Stage) {
 }
 
 function RunParametersTile({ info, sequence, now, destination }: { info: Stage["info"]; sequence?: number | null; now: number; destination: StageDestination }) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const csv = info.parameterCsv?.sequence === sequence ? info.parameterCsv : undefined;
   const tone = csv?.status === "requesting" || csv?.status === "waiting" || csv?.status === "recovering" ? "running"
     : csv?.status === "accepted" ? "completed" : csv?.status === "failed" ? "failed" : "idle";
   const duration = formatDuration(csv?.startedAt, csv?.endedAt,
     tone === "running" ? Math.max(now, parseTimestampMs(csv?.startedAt)) : 0);
-  const listings = info.sourceListingCount;
+  const breakdown = csv?.status === "accepted" ? csv.listingBreakdown : undefined;
+  const listings = breakdown?.total ?? info.sourceListingCount;
   const detail = csv?.status === "requesting" ? "Requesting run CSV…"
     : csv?.status === "waiting" ? "CSV requested · Waiting for run file"
     : csv?.status === "recovering" ? "Recovering verified Stage 3 inputs"
@@ -79,10 +82,21 @@ function RunParametersTile({ info, sequence, now, destination }: { info: Stage["
   const surface = update ? "border-amber-200 bg-amber-50" : tone === "idle" ? "border-indigo-200 bg-indigo-50" : getStageClasses(tone);
   return <article className={`mt-2 rounded-lg border p-3 text-sm ${surface}`}>
     <WorkflowTileHeader tileId="parameters" title="Get Technical and Fundamental parameters" openStage={destination}
+      disclosure={{ expanded, controls: detailsId, onToggle: () => setExpanded(value => !value) }}
       status={tone === "running" && <LoaderCircle aria-hidden="true" className="ml-1 inline-block size-4 align-middle motion-safe:animate-spin" />} />
     <p role="status" className={`mt-1 text-xs ${tone === "idle" ? "text-slate-600" : ""}`}>
       {detail}{listings != null && (tone === "running" || tone === "completed") ? ` · ${listings} listings` : ""}
     </p>
+    <div id={detailsId} hidden={!expanded} className="mt-2 text-xs">
+      {breakdown ? <dl aria-label="Listings by source" className="space-y-0.5">
+        {breakdown.groups.map(group => <div key={JSON.stringify(group.sources)} className="flex justify-between gap-2">
+          <dt className="min-w-0 break-words">{group.label}:</dt><dd className="shrink-0 tabular-nums">{group.count}</dd>
+        </div>)}
+      </dl> : <p className="text-slate-600">
+        {csv?.status === "accepted" ? "Listing breakdown unavailable for this revision."
+          : "The listing breakdown appears when the CSV is accepted."}
+      </p>}
+    </div>
     <dl className="mt-1 flex justify-between gap-2 text-xs">
       <dt>Duration</dt><dd className="tabular-nums">{duration ?? "—"}</dd>
     </dl>
