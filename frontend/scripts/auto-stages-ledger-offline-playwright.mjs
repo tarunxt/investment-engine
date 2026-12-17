@@ -28,6 +28,7 @@ try {
  const connect=async()=>{window.actions.push('connect');if(window.rejectLogin)throw new Error('Broker sign-in cancelled');window.brokerConnected=true;};
  function Fixture(){
  const [market,setMarket]=useState('India'),[view,setView]=useState('ledger'),[state,setState]=useState(new URLSearchParams(location.search).get('fixture')||'loaded'),[checks,setChecks]=useState({});
+ const board=new URLSearchParams(location.search).has('board');
  const call=(name)=>()=>window.actions.push(name);
  const stages=[...STAGE_ORDER].sort((a,b)=>["sync","swing","rebalance","technical","threats","pairwise","actionables"].indexOf(a)-["sync","swing","rebalance","technical","threats","pairwise","actionables"].indexOf(b)).map((stage,index)=>{
  const palette=new URLSearchParams(location.search).get('palette');
@@ -36,6 +37,19 @@ try {
  const info=state==='empty'?{state:'idle'}:{state:state==='loading'?'queued':state==='failed'&&stage==='rebalance'?'failed':'completed',completedAt:completed,startedAt:'2026-10-30T14:11:00Z',endedAt:'2026-10-30T14:13:00Z',totalLlms:2,completedLlms:2,passedLlms:partial?1:2,partialLlms:partial?${mixedFailure ? 0 : 1}:0,failedLlms:partial?${mixedFailure ? 1 : 0}:0,recommendedStocks:state==='zero'?0:stage==="threats"?null:13,rebalanceInputs:1,costInr:null,runStatus:partial?'partial':state==='stale'?'stale':null,error:state==='failed'&&stage==='rebalance'?'Provider timeout':null,partialNotice:partial?'${mixedFailure ? 'One provider completed and one provider failed.' : 'One saved LLM response was partial.'}':null};
  if(palette)Object.assign(info,{state:palette,runStatus:null,partialLlms:0,failedLlms:0,partialNotice:null});
  if(stage==='sync' && state!=='empty')info.portfolioStockCount=state==='zero'?0:8;
+ if(board && state==='loaded' && stage==='swing'){
+   const total=market==='India'?85:46;
+   info.sourceListingCount=total;
+   info.parameterCsv={
+     sequence:215, status:'accepted', revision:market==='India'?2680:2690,
+     listingBreakdown:{total,groups:[
+       {sources:['holdings'],label:'Active Stocks',count:19},
+       {sources:['swing'],label:'Swing Scan',count:total-21},
+       {sources:['holdings','swing'],label:'Active Stocks + Swing Scan (Common)',count:2},
+       {sources:['tight-base'],label:'Tight Base Scan',count:0},
+     ]},
+   };
+ }
  if(state==='recovered' && stage==='rebalance'){
    info.state='idle';
    info.runStatus='completed';
@@ -55,7 +69,7 @@ try {
  <label className="mb-3 block text-xs">Fixture state <select value={state} onChange={e=>setState(e.target.value)}>{['loaded','loading','empty','failed','stale','zero','selection','derived','recovered'].map(s=><option key={s}>{s}</option>)}</select></label>
  <article className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4"><div className="flex justify-between gap-3"><div><h2 className="text-xl font-bold text-slate-950">Run {market==='India'?'Zerodha':'Indmoney'} Auto-Rebalance</h2><p className="mt-2 text-sm">Last run: {state==='empty'?'n/a':'30 Oct 19:43'}</p></div><section aria-label="Run controls"><h3 className="text-sm font-semibold">Run controls</h3><ZerodhaRunGate getStatus={getStatus} connect={connect} disabled={false}><button className="mt-2 rounded-lg bg-indigo-700 px-4 py-2 text-white" onClick={call('run')}>Run</button></ZerodhaRunGate></section></div>
  <div data-palette-tiles hidden={!new URLSearchParams(location.search).has('palette')}>{stages}</div>
- <TileRunSelection.Provider value={{checked:id=>Boolean(checks[id]),toggle:id=>setChecks(old=>({...old,[id]:!old[id]})),disabled:false}}><WorkflowStageLedger board={new URLSearchParams(location.search).has("board")} enabled view={view} market={market==='India'?'zerodha':'indmoneyUs'} historyHref="#history" onOpenStage={stage=>call('open:'+stage)()} onManageSource={call('open:source')} onStockFlowClick={call('flow')}>{stages}</WorkflowStageLedger></TileRunSelection.Provider>
+ <TileRunSelection.Provider value={{checked:id=>Boolean(checks[id]),toggle:id=>setChecks(old=>({...old,[id]:!old[id]})),disabled:false}}><WorkflowStageLedger board={board} workflowSequence={board?215:undefined} enabled view={view} market={market==='India'?'zerodha':'indmoneyUs'} historyHref="#history" onOpenStage={stage=>call('open:'+stage)()} onManageSource={call('open:source')} onStockFlowClick={call('flow')}>{stages}</WorkflowStageLedger></TileRunSelection.Provider>
  <footer className="mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm">Cumulative LLM time: 00:08:39 · Total cost incurred in last Auto-rebalance: n/a</footer></article><p id="history">Offline fixture history destination</p></main>;
  }
  createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -81,21 +95,39 @@ try {
  await board.waitFor();
  const expandTiles=board.getByRole('button',{name:/^Expand .+ details$/});
  const tileNames=await expandTiles.evaluateAll(buttons=>buttons.map(button=>button.getAttribute('aria-label')));
- assert.equal(tileNames.length,8);
+ assert.equal(tileNames.length,9);
  for(const name of tileNames){
    const toggle=board.getByRole('button',{name,exact:true});
    const region=page.locator('[id="'+await toggle.getAttribute('aria-controls')+'"]');
-   const summary=await region.innerText();
+   const summary=await region.isVisible()?await region.innerText():null;
    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
    assert.match(await toggle.evaluate(el=>el.nextElementSibling.getAttribute('aria-label')),/ actions$/);
    await toggle.press('Enter');
    const minimise=board.getByRole('button',{name:name.replace('Expand','Collapse'),exact:true});
    assert.equal(await minimise.getAttribute('aria-expanded'),'true');
-   assert.notEqual(await region.innerText(),summary);
-   assert.equal(await expandTiles.count(),7);
+   assert.equal(await region.isVisible(),true);
+   if(summary!==null)assert.notEqual(await region.innerText(),summary);
+   assert.equal(await expandTiles.count(),tileNames.length-1);
    await minimise.press('Space');
-   assert.equal(await region.innerText(),summary);
+   if(summary===null)assert.equal(await region.isVisible(),false);
+   else assert.equal(await region.innerText(),summary);
  }
+ async function verifyParameterBreakdown(revision,total){
+   const title='Get Technical and Fundamental parameters';
+   const tile=board.locator('article').filter({has:page.getByRole('heading',{name:title,exact:true})});
+   const expand=tile.getByRole('button',{name:'Expand '+title+' details',exact:true});
+   assert.equal(await tile.getByRole('status').innerText(),'CSV accepted · Revision #'+revision+' · '+total+' listings');
+   await expand.click();
+   const rows=await tile.locator('dl[aria-label="Listings by source"] > div').evaluateAll(groups=>groups.map(group=>[
+     group.querySelector('dt').textContent,Number(group.querySelector('dd').textContent),
+   ]));
+   assert.deepEqual(rows,[
+     ['Active Stocks:',19],['Swing Scan:',total-21],['Active Stocks + Swing Scan (Common):',2],['Tight Base Scan:',0],
+   ]);
+   assert.equal(rows.reduce((sum,[,count])=>sum+count,0),total);
+   await tile.getByRole('button',{name:'Collapse '+title+' details',exact:true}).click();
+ }
+ await verifyParameterBreakdown(2680,85);
  const connectButton=page.getByRole('button',{name:'Connect Broker',exact:true});
  await connectButton.waitFor();
  assert.equal(await page.getByRole('button',{name:'Run',exact:true}).count(),0);
@@ -148,6 +180,7 @@ try {
  await board.getByRole('button',{name:'Place Order',exact:true}).click();
  assert.equal(await page.evaluate(()=>window.actions.at(-1)),'order:India');
  await page.getByRole('button',{name:'US stage ledger',exact:true}).click();
+ await verifyParameterBreakdown(2690,46);
  await board.getByRole('button',{name:'Actionables actions'}).click();
  assert.equal(await page.getByRole('menuitem',{name:'Final Order',exact:true}).count(),0);
  await page.keyboard.press('Escape');
