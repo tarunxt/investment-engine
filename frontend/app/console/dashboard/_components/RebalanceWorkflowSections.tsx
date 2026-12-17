@@ -2026,7 +2026,10 @@ function summarizeAutoRebalanceHistoryStage(
         "recommended_stocks",
       ),
       commonStocks: getAutoRebalanceSummaryNumber(summary, "common_stocks"),
-      ...(stage === "sync" ? { portfolioStockCount: getAutoRebalanceSummaryNumber(summary, "portfolio_stock_count") } : {}),
+      ...(stage === "sync" ? {
+        portfolioStockCount: getAutoRebalanceSummaryNumber(summary, "portfolio_stock_count"),
+        portfolioSnapshotAt: typeof summary.portfolio_snapshot_at === "string" ? summary.portfolio_snapshot_at : null,
+      } : {}),
       rebalanceInputs: getAutoRebalanceSummaryNumber(
         summary,
         "rebalance_inputs",
@@ -3898,7 +3901,10 @@ function ScopedZerodhaBasketPreviewDialog({
                 ) : null}
 
                 {(!isZerodhaPreview || savedWorkflowEligibility !== null) && <div className="mb-5 space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-                  {savedWorkflowEligibility !== null && <p>Saved Stage 4 trade eligibility: {savedWorkflowEligibility} of {finalListings.length} listings.</p>}
+                  {savedWorkflowEligibility !== null && <p>
+                    Saved Stage 4 trade eligibility: {savedWorkflowEligibility} of {finalListings.length} listings.
+                    {" "}The basket calculates its own draft sides and quantities from the allocation targets.
+                  </p>}
                   {isZerodhaPreview ? <p>Basket quantities use portfolio allocation targets and current quote checks.</p> :
                     <p>Basket groups, draft quantities and amounts are allocation estimates. Recommended cash uses saved holdings values. Projected cash uses the selected quantities and IEX estimate prices. Entry guidance uses the saved chart and the verified quote for the execution venue.</p>}
                 </div>}
@@ -4092,7 +4098,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   )}>
                                     {draftDirection(order.draftContext?.action) ?? "—"}
                                   </span>
-                                  {!swingRow && savedRow?.action && <span className="mt-1 block text-xs text-slate-600">Stage 4: {savedRow.action}</span>}
+                                  {!swingRow && savedRow?.action && <span className="mt-1 block text-xs text-slate-600">Stage 4 signal: {savedRow.action}</span>}
                                 </td>
                                 {swingRow ? swingCells(swingRow) : displayCalculations.cells({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) },
                                   entryReview ? entryCell(order.id, entryReview) : undefined)}
@@ -6688,10 +6694,16 @@ ${zerodhaExecutionMode === "direct_market"
                 const captured = zerodhaOverview?.latest;
                 const time = parseTimestampMs(captured?.captured_at);
                 const swingStart = latest.stages.find(entry => entry.stage === "swing")?.started_at;
-                info.portfolioStockCount ??= captured && time >= parseTimestampMs(latest.created_at) && time <= parseTimestampMs(swingStart ?? row.completed_at) ? captured.holdings_count : null;
+                if (captured && time >= parseTimestampMs(latest.created_at) && time <= parseTimestampMs(swingStart ?? row.completed_at)) {
+                  info.portfolioStockCount ??= captured.holdings_count;
+                  info.portfolioSnapshotAt ??= captured.captured_at;
+                }
               } else if (row.status === "completed" && row.completed_at) {
                 const matches = indmoneyOverview?.history.filter(snapshot => snapshot.captured_at === row.completed_at);
-                if (matches?.length === 1) info.portfolioStockCount ??= matches[0].holdings_count;
+                if (matches?.length === 1) {
+                  info.portfolioStockCount ??= matches[0].holdings_count;
+                  info.portfolioSnapshotAt ??= matches[0].captured_at;
+                }
               }
             }
             acc[portfolio][stage] = info;
@@ -6746,6 +6758,7 @@ ${zerodhaExecutionMode === "direct_market"
 
         const sync = mergeStageEvidence<Partial<StageInfo>>({
           completedAt: overview?.latest?.captured_at ?? null,
+          portfolioSnapshotAt: overview?.latest?.captured_at ?? null,
           runStatus: overview?.latest ? syncStatus : null,
           evidence: overview?.latest ? { kind: "saved", references: [`Portfolio snapshot · ${overview.latest.captured_at}`] } : undefined,
         }, historyInfo("sync"), true);
@@ -6867,6 +6880,12 @@ ${zerodhaExecutionMode === "direct_market"
               ? api.pendingParameterRuns().catch(() => [])
               : [],
           ]);
+          if (readiness) {
+            swing.sourceMergeRevision = readiness.base_revision_id;
+            if (latest?.sequence === sequence && readiness.holdings_as_of) {
+              nextByPortfolio[portfolio].sync.portfolioSnapshotAt = readiness.holdings_as_of;
+            }
+          }
           if (readiness?.uploaded) {
             swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id,
               startedAt: readiness.requested_at, endedAt: readiness.uploaded_at, missing: readiness.coverage?.unavailable.length,
@@ -7096,6 +7115,7 @@ ${zerodhaExecutionMode === "direct_market"
           ...(info.commonStocks != null ? { common_stocks: info.commonStocks } : {}),
           rebalance_inputs: info.rebalanceInputs ?? null,
           ...(info.portfolioStockCount != null ? { portfolio_stock_count: info.portfolioStockCount } : {}),
+          ...(info.portfolioSnapshotAt ? { portfolio_snapshot_at: info.portfolioSnapshotAt } : {}),
           ...(info.finalInputs ? { final_inputs: info.finalInputs } : {}),
           ...(info.evidenceCoverage ? { evidence_coverage: info.evidenceCoverage } : {}),
           ...(info.distinctModels != null ? { distinct_models: info.distinctModels } : {}),
@@ -8428,6 +8448,7 @@ ${zerodhaExecutionMode === "direct_market"
             await markCompleted(portfolio, "sync", {
               completedAt: snapshot.captured_at,
               portfolioStockCount: snapshot.holdings_count,
+              portfolioSnapshotAt: snapshot.captured_at,
               finalInputs: { snapshot_at: snapshot.captured_at },
               runStatus: "synced",
             });
@@ -8441,6 +8462,7 @@ ${zerodhaExecutionMode === "direct_market"
             await markCompleted(portfolio, "sync", {
               completedAt: snapshot.captured_at,
               portfolioStockCount: snapshot.holdings_count,
+              portfolioSnapshotAt: snapshot.captured_at,
               runStatus: snapshot.parse_status,
             });
           } else {
@@ -8453,6 +8475,7 @@ ${zerodhaExecutionMode === "direct_market"
             await markCompleted(portfolio, "sync", {
               completedAt: overview.latest?.captured_at,
               portfolioStockCount: overview.latest.holdings_count,
+              portfolioSnapshotAt: overview.latest.captured_at,
               runStatus: overview.latest?.parse_status ?? "last snapshot",
             });
           }
@@ -8627,6 +8650,7 @@ ${zerodhaExecutionMode === "direct_market"
               let ready = await retryWorkflowRead(() => api.requestParameters(source.id, plan), "Request run parameters", stopped,
                 undefined, traceRetry("parameters", "parameters_request"));
               startedAt = ready.requested_at ?? startedAt;
+              updateStage(portfolio, "swing", {sourceMergeRevision: ready.base_revision_id});
               let displayedStatus: "recovering" | "waiting" | undefined;
               while (!ready.uploaded) {
                 const status = ready.input_state === "recovering" ? "recovering" : "waiting";
@@ -8655,7 +8679,7 @@ ${zerodhaExecutionMode === "direct_market"
           } else if (parameters?.csv) {
             const ready = await api.parameterReadiness(source.id).catch(() => null);
             if (ready?.uploaded && (source.manifest.sequence === sequence || ready.revision_id === source.id)) {
-              updateStage(portfolio, "swing", { parameterCsv: {
+              updateStage(portfolio, "swing", { sourceMergeRevision: ready.base_revision_id, parameterCsv: {
                 sequence, status: "accepted", revision: ready.revision_id,
                 startedAt: ready.requested_at, endedAt: ready.uploaded_at, missing: ready.coverage?.unavailable.length,
                 ...(ready.listing_breakdown ? {listingBreakdown: ready.listing_breakdown} : {}),

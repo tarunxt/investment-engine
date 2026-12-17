@@ -160,7 +160,8 @@ async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(
         assert base["blank_values"] == 132
         assert base == await routes.read_run(portfolio, Response(), None, db, OWNER)
         assert await routes.readiness(portfolio, original_id, Response(), db, OWNER) == {
-            "revision_id": original_id, "uploaded": False,
+            "revision_id": original_id, "base_revision_id": original_id,
+            "holdings_as_of": base["holdings_as_of"], "uploaded": False,
         }
         with pytest.raises(HTTPException, match="No merged") as private:
             await routes.read_run(portfolio, Response(), 46, db, OTHER)
@@ -192,7 +193,8 @@ async def test_run_parameters_bind_every_selected_source_and_freeze_stage_three(
         assert saved == await routes.publish_run(portfolio, 46, payload, Response(), db, OWNER)
         assert saved == await routes.read_run(portfolio, Response(), 46, db, OWNER)
         assert await routes.readiness(portfolio, original_id, Response(), db, OWNER) == {
-            "revision_id": saved["revision_id"], "uploaded": True, "uploaded_at": saved["upload"]["uploaded_at"],
+            "revision_id": saved["revision_id"], "base_revision_id": original_id,
+            "holdings_as_of": base["holdings_as_of"], "uploaded": True, "uploaded_at": saved["upload"]["uploaded_at"],
             "listing_breakdown": {
                 "total": 4,
                 "groups": [
@@ -273,7 +275,8 @@ async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, 
         assert await routes.pending_runs(portfolio, Response(), db, OWNER) == []
         for revision in (new_base.id, enriched["revision_id"]):
             assert await routes.readiness(portfolio, revision, Response(), db, OWNER) == {
-                "revision_id": enriched["revision_id"], "uploaded": True,
+                "revision_id": enriched["revision_id"], "base_revision_id": new_base.id,
+                "holdings_as_of": enriched["holdings_as_of"], "uploaded": True,
                 "requested_at": replacement_request["requested_at"], "uploaded_at": enriched["upload"]["uploaded_at"],
             }
 
