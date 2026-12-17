@@ -1715,11 +1715,12 @@ async def saved_final_tight_base_chart(
     db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
 ):
     from .coverage import tight_base_chart_counts
+    from .csv_scorecard_themes import CHANNEL_CARD
 
     item = await owned(db, user.id, portfolio, "final", final_id)
     revision = item.data.get("revision_id")
     attempts = (item.result_json or {}).get("attempts") or {}
-    attempt_id = attempts.get(csv_scorecard.CHANNEL_CARD)
+    attempt_id = attempts.get(CHANNEL_CARD)
     if not revision or not attempt_id:
         return None
     counts = await tight_base_chart_counts(db, user.id, portfolio, revision, attempt_id)
