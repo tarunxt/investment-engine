@@ -1,11 +1,11 @@
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .basket_receipts import approved_buy_evidence
-from .imports import VENUES
+from .imports import MARKET_TIME, VENUES
 from .models import PortfolioTrade
 from .provenance import linked_buy_contexts, purchase_cutoff, purchase_fields, purchase_observations, utc
 from .schemas import ExecutionFill, ExecutionPage, HistoryFill, HoldingListing, Portfolio
@@ -41,6 +41,7 @@ def _same_holding(trade: PortfolioTrade, holding: HoldingListing, market: str, u
 
 def read_history(
     db: Session, user_id: int, portfolio: Portfolio, listings: list[HoldingListing],
+    as_of: datetime | None = None,
 ) -> dict[str, list[HistoryFill]]:
     market = "india" if portfolio == "india" else "us"
     if any(row.exchange not in VENUES[market] - {"US"} or
@@ -50,10 +51,16 @@ def read_history(
     symbols = {row.symbol for row in listings}
     symbols.update(alias.split(":", 1)[1] for row in listings for alias in row.aliases)
     isins = {row.isin for row in listings if row.isin}
-    trades = db.scalars(select(PortfolioTrade).where(
+    cutoff = utc(as_of) if as_of else None
+    query = select(PortfolioTrade).where(
         PortfolioTrade.user_id == user_id, PortfolioTrade.market == market,
         or_(PortfolioTrade.symbol.in_(symbols), PortfolioTrade.isin.in_(isins)),
-    ).order_by(PortfolioTrade.trade_date.desc(), PortfolioTrade.executed_at.desc().nulls_last(), PortfolioTrade.trade_key))
+    )
+    if cutoff:
+        query = query.where(PortfolioTrade.trade_date <= cutoff.astimezone(MARKET_TIME[market]).date(),
+                            or_(PortfolioTrade.executed_at.is_(None), PortfolioTrade.executed_at <= cutoff))
+    trades = db.scalars(query.order_by(PortfolioTrade.trade_date.desc(),
+                                      PortfolioTrade.executed_at.desc().nulls_last(), PortfolioTrade.trade_key))
     by_symbol = defaultdict(list)
     by_isin = defaultdict(list)
     for trade in trades:

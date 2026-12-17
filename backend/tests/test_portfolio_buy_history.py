@@ -12,8 +12,9 @@ from app.domains.portfolio_trades.imports import parse_kite_fills, parse_tradebo
 from app.domains.portfolio_trades.indmoney_workbook import parse_indmoney_workbook
 from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.portfolio_trades.provenance import capture_order_buy_snapshots
+from app.domains.portfolio_trades.reconciliation import reconcile_holdings, save_reconciliation
 from app.domains.portfolio_trades.repository import save_fills
-from app.domains.portfolio_trades.schemas import HoldingListing
+from app.domains.portfolio_trades.schemas import Fill, HoldingListing, ReconciliationIssue, ReconciliationStatus
 from app.domains.portfolio_trades.service import read_executions, read_history
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
 from app.domains.zerodha.audit import ZerodhaAuditLog
@@ -99,6 +100,81 @@ def test_kite_fill_with_verified_isin_matches_another_venue_in_the_basket(histor
     assert (fill.trade_date.isoformat(), fill.quantity) == ("2026-10-28", 4)
 
 
+def test_reconciliation_repairs_saved_cross_venue_fills_once_and_preserves_owner_scope(history_db):
+    db = history_db
+    stamp = datetime(2026, 12, 16, 5, 9, 55, tzinfo=timezone.utc)
+    saved = [Fill(trade_id=f"trade-{qty}", symbol="ALPHA", exchange="NSE", side="BUY", quantity=qty,
+                  price="443.25", trade_date=stamp.date(), executed_at=stamp) for qty in (2, 6)]
+    assert save_fills(db, 1, "india", saved) == 2
+    assert save_fills(db, 2, "india", saved) == 2
+    master = {
+        "NSE:ALPHA": {"isin": "INE001A01013", "series": "EQ"},
+        "BSE:ALPHAB": {"isin": "INE001A01013", "series": "EQ"},
+    }
+    holdings = [dict(tradingsymbol="ALPHAB", exchange="BSE", isin="INE001A01013",
+                     quantity=2, t1_quantity=6, average_price=443.25)]
+    snapshot = stamp + timedelta(days=1)
+    assert reconcile_holdings(db, 1, "india", holdings, snapshot, snapshot, master) == (1, [], 2)
+    assert reconcile_holdings(db, 1, "india", holdings, snapshot, snapshot, master) == (1, [], 0)
+    assert save_fills(db, 1, "india", saved) == 0
+    trades = read_history(db, 1, "india", [HoldingListing(symbol="ALPHAB", exchange="BSE", isin="INE001A01013")])
+    assert sorted((fill.quantity, fill.price) for fill in trades["BSE:ALPHAB"]) == [(2, 443.25), (6, 443.25)]
+    assert all(row.isin is None for row in db.scalars(select(PortfolioTrade).where(PortfolioTrade.user_id == 2)))
+
+
+def test_reconciliation_keeps_conflicting_or_stale_listing_evidence_unresolved(history_db):
+    db = history_db
+    stamp = datetime(2026, 12, 16, 5, tzinfo=timezone.utc)
+    fill = Fill(trade_id="trade-a", symbol="ALPHA", exchange="NSE", side="BUY", quantity=8,
+                price="443.25", trade_date=stamp.date(), executed_at=stamp)
+    conflicts = fill.model_copy(update={"trade_id": "known-other-security", "isin": "INE002A01013"})
+    recycled = fill.model_copy(update={"trade_id": "old-symbol", "trade_date": (stamp - timedelta(days=90)).date(),
+                                       "executed_at": stamp - timedelta(days=90)})
+    save_fills(db, 1, "india", [fill, conflicts])
+    save_fills(db, 2, "india", [recycled])
+    directory = {f"{venue}:ALPHA": {"isin": "INE001A01013", "series": "EQ"} for venue in ("NSE", "BSE")}
+    holdings = [dict(tradingsymbol="ALPHA", exchange="BSE", isin="INE001A01013", quantity=8, average_price=443.25)]
+    for owner in (1, 2):
+        _, issues, repaired = reconcile_holdings(db, owner, "india", holdings, stamp, stamp, directory)
+        assert repaired == 0
+        assert [issue.reason for issue in issues] == ["execution_missing"]
+
+
+def test_us_reconciliation_preserves_fractional_fifo_and_snapshot_cutoff(history_db):
+    db = history_db
+    start = datetime(2026, 12, 15, 16, tzinfo=timezone.utc)
+    trades = [Fill(trade_id=str(i), symbol="EXAMPLE", exchange="US", trade_date=start.date(),
+                   executed_at=start + timedelta(minutes=i), side=side, quantity=qty, price=price)
+              for i, (side, qty, price) in enumerate([("BUY", "0.25", 80), ("BUY", "0.5", 100),
+                                                      ("SELL", "0.25", 110), ("BUY", "0.5", 120)])]
+    save_fills(db, 1, "us", trades)
+    as_of = start + timedelta(minutes=2, seconds=30)
+    holding = dict(symbol="EXAMPLE", quantity=0.5, average_price=100)
+    assert reconcile_holdings(db, 1, "us", [holding], as_of, as_of, {}) == (1, [], 0)
+    _, issues, _ = reconcile_holdings(db, 1, "us", [{**holding, "average_price": 97}], as_of, as_of, {})
+    assert [(issue.reason, issue.open_cost) for issue in issues] == [("cost_mismatch", Decimal(100))]
+    assert len(read_history(db, 1, "indmoney_us", [HoldingListing(symbol="EXAMPLE", exchange="NYSE")],
+                            as_of)["NYSE:EXAMPLE"]) == 3
+
+
+def test_reconciliation_emits_one_new_incident_until_it_clears(history_db):
+    db = history_db
+    stamp = datetime(2026, 12, 17, 8, tzinfo=timezone.utc)
+    issue = ReconciliationIssue(key="INE001A01013:cost_mismatch", listing="NSE:ALPHA", reason="cost_mismatch")
+    first = ReconciliationStatus(checked_at=stamp, holding_count=1, issues=[issue.model_copy()])
+    assert save_reconciliation(db, 1, "india", first) == {"cost_mismatch"}
+    db.flush()
+    repeat = ReconciliationStatus(checked_at=stamp + timedelta(minutes=5), holding_count=1, issues=[issue.model_copy()])
+    assert save_reconciliation(db, 1, "india", repeat) == set()
+    assert repeat.issues[0].first_seen == stamp
+    assert len(list(db.scalars(select(ZerodhaAuditLog)))) == 1
+    save_reconciliation(db, 1, "india", ReconciliationStatus(checked_at=stamp + timedelta(minutes=10),
+                                                               holding_count=1, reconciled_count=1))
+    db.flush()
+    assert save_reconciliation(db, 1, "india", ReconciliationStatus(checked_at=stamp + timedelta(minutes=20),
+                                                                     holding_count=1, issues=[issue.model_copy()])) == {"cost_mismatch"}
+
+
 def test_indmoney_preserves_fractions_and_excludes_unverified_same_day_scores(history_db):
     db = history_db
     fills, _ = parse_tradebook(
@@ -179,9 +255,12 @@ def test_order_buy_snapshot_freezes_score_and_tags_across_broker_venues(history_
     assert snapshot["buy_screeners"] == ["Swing Scan"]
     assert snapshot["buy_screener_source"] == "linked_order"
     assert (snapshot["purchase_score"], snapshot["purchase_score_count"]) == (70, 2)
+    assert (snapshot["purchase_final_score"], snapshot["purchase_workflow_sequence"]) == (80, 1)
+    legacy = {key: value for key, value in snapshot.items() if key not in
+              {"purchase_final_score", "purchase_workflow_sequence", "purchase_workflow_final_id"}}
     db.add(ZerodhaAuditLog(user_id=1, action="place_protected_market_buy_phase", created_at=ordered,
         details={"buy_history": {"final_id": final_id, "orders": [
-            {"listing": "BSE:EXAMPLE", "order_id": "O1", "snapshot": snapshot},
+            {"listing": "BSE:EXAMPLE", "order_id": "O1", "snapshot": legacy},
         ]}}))
     publish(db, 1, "india", 3, "NSE:EXAMPLE", ordered + timedelta(minutes=1), 40, action="Hold", screener="bottom:2")
     fills, _ = parse_tradebook(
@@ -197,7 +276,9 @@ def test_order_buy_snapshot_freezes_score_and_tags_across_broker_venues(history_
     ])["NSE:EXAMPLE"]
     assert (linked.purchase_score, linked.purchase_score_count, linked.purchase_score_at) == (70, 2, ordered)
     assert (linked.buy_screeners, linked.buy_screener_source) == (["Swing Scan"], "linked_order")
+    assert (linked.purchase_final_score, linked.purchase_workflow_sequence, linked.purchase_workflow_final_id) == (80, 1, final_id)
     assert (manual.purchase_score, manual.purchase_score_at, manual.buy_screener_source) == (60, None, "saved_buy_signal")
+    assert manual.purchase_workflow_sequence is None
 
 
 def test_manual_purchase_can_show_prior_screener_from_non_buy_workflow(history_db):
@@ -347,12 +428,12 @@ def test_frozen_approved_basket_links_verified_fills_without_recomputing_purchas
     db.get(ZerodhaAuditLog, receipt["id"]).created_at = approved
     db.flush()
     fill_at = now - timedelta(minutes=5)
-    def fill(ref, at, side="BUY"):
+    def fill(ref, at, side="BUY", order_id=None, quantity="2.5"):
         return Fill(trade_id=ref, symbol="SYNTH", exchange="US",
                     trade_date=at.astimezone(MARKET_TIME["us"]).date(), executed_at=at,
-                    quantity="2.5", price="99.7", side=side)
+                    quantity=quantity, price="99.7", side=side, broker_order_id=order_id)
     assert save_fills(db, 1, "us", [fill("before", approved - timedelta(seconds=1)),
-                                    fill("after", fill_at), fill("wrong-side", fill_at, "SELL")]) == 3
+                                    fill("after", fill_at, order_id="buy-order"), fill("wrong-side", fill_at, "SELL")]) == 3
     assert save_fills(db, 2, "us", [fill("other-owner", fill_at)]) == 1
     view = approval_view(db, 1, "indmoney_us", receipt["id"])
     assert len(view["rows"][0]["candidates"]) == 1
@@ -373,6 +454,11 @@ def test_frozen_approved_basket_links_verified_fills_without_recomputing_purchas
     assert linked.buy_screener_source == "approved_basket"
     assert linked.buy_screeners == ["Base & Reclaim Scan"]
     assert all(trade.purchase_approval_id is None for trade in trades if trade.id != key)
+    assert save_fills(db, 1, "us", [fill("split", fill_at + timedelta(seconds=1), order_id="buy-order", quantity="0.1"),
+                                   fill("unrelated", fill_at + timedelta(seconds=1), order_id="other-order", quantity="0.2")]) == 2
+    later = read_history(db, 1, "indmoney_us", [HoldingListing(exchange="NYSE", symbol="SYNTH")])["NYSE:SYNTH"]
+    assert next(trade for trade in later if trade.quantity == 0.1).purchase_approval_id == receipt["id"]
+    assert next(trade for trade in later if trade.quantity == 0.2).purchase_approval_id is None
     second = approve_basket(db, 1, "indmoney_us", body.model_copy(update={"request_id": uuid4()}))
     db.get(ZerodhaAuditLog, second["id"]).created_at = approved
     db.flush()

@@ -10,6 +10,7 @@ import { PortfolioWorkflowSlot } from './WorkflowSurfaceSlots';
 import { GptScreenerOutput } from './GptScreenerOutput';
 import { GptCsvScreenerOutput } from './GptCsvScreenerOutput';
 import { scorecardTab } from '@/components/scorecards/ScorecardPresentation';
+import { PortfolioTradeReconciliation } from '@/components/PortfolioTradeReconciliation';
 import { PortfolioStrategyMenu } from './ZerodhaStrategyMenu';
 import { PortfolioStrategyTemplate, type ZerodhaTemplateSync } from './ZerodhaStrategyTemplate';
 import { usePortfolioStrategyPreferences, zerodhaStrategies, indmoneyStrategies } from './zerodhaStrategyPreferences';
@@ -83,6 +84,7 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
           setVisible={strategies.setVisible} onAdd={() => { window.location.hash = strategies.addTemplate(); }} />}
       </nav>
       <div aria-hidden="true" className="h-12" />
+      {userId && !showOthers && <PortfolioTradeReconciliation key={`${userId}:${market}`} market={market === 'zerodha' ? 'india' : 'us'} summaryOnly />}
       <div id="broker-portfolio" className="scroll-mt-16" hidden={showWorkflow || showOthers}>{children}</div>
       <div className="min-w-0 space-y-3" hidden={!showOthers}>
         {showOthers && <nav aria-label="Screener outputs" className="flex flex-wrap gap-2">

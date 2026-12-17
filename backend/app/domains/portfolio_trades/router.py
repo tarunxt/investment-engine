@@ -1,6 +1,7 @@
+import asyncio
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.auth.dependencies import get_current_user
@@ -8,9 +9,11 @@ from app.domains.auth.models import User
 from app.infrastructure.database.session import get_async_db
 
 from .basket_receipts import ApprovalRequest, LinkRequest, approve_basket, approval_list, approval_view, link_basket_fills
+from .reconciliation import last_reconciliation
 from .sync import import_verified_trades
-from .schemas import ExecutionPage, HistoryFill, HistoryQuery, ImportResult, Portfolio, TradeImport
+from .schemas import ExecutionPage, HistoryFill, HistoryQuery, ImportResult, Portfolio, ReconciliationStatus, TradeImport
 from .service import read_executions, read_history
+from .tasks import enqueue_reconciliation
 
 router = APIRouter()
 
@@ -30,14 +33,14 @@ async def basket_buy_history(
     user: User = Depends(get_current_user),
 ):
     try:
-        return await db.run_sync(read_history, user.id, portfolio, body.listings)
+        return await db.run_sync(read_history, user.id, portfolio, body.listings, body.as_of)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/{portfolio}/buy-history/import", response_model=ImportResult)
 async def import_buy_history(
-    portfolio: Portfolio, body: TradeImport, db: AsyncSession = Depends(get_async_db),
+    portfolio: Portfolio, body: TradeImport, background: BackgroundTasks, db: AsyncSession = Depends(get_async_db),
     user: User = Depends(get_current_user),
 ):
     market = "india" if portfolio == "india" else "us"
@@ -47,7 +50,23 @@ async def import_buy_history(
         await db.rollback()
         raise HTTPException(422, str(exc)) from exc
     await db.commit()
+    background.add_task(enqueue_reconciliation, user.id, market)
     return result
+
+
+@router.get("/{portfolio}/buy-history/reconciliation", response_model=ReconciliationStatus | None)
+async def trade_reconciliation(
+    portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    return await db.run_sync(last_reconciliation, user.id, "india" if portfolio == "india" else "us")
+
+
+@router.post("/{portfolio}/buy-history/reconciliation", status_code=202)
+async def request_trade_reconciliation(portfolio: Portfolio, user: User = Depends(get_current_user)):
+    queued = await asyncio.to_thread(enqueue_reconciliation, user.id, "india" if portfolio == "india" else "us", manual=True)
+    if not queued:
+        raise HTTPException(503, "The trade reconciliation worker is unavailable")
+    return {"status": "queued"}
 
 
 @router.post("/{portfolio}/buy-history/approvals")

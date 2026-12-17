@@ -186,6 +186,8 @@ def test_sync_notifies_dashboard_after_snapshot_and_trade_history_commit(monkeyp
     monkeypatch.setattr(tasks, "service_for_user", lambda *_: broker)
     store_trades = Mock(side_effect=lambda *_: db.commit.assert_not_called())
     monkeypatch.setattr(tasks, "save_fills", store_trades)
+    reconcile = Mock(side_effect=lambda *_: db.commit.assert_called_once())
+    monkeypatch.setattr(tasks, "enqueue_reconciliation", reconcile)
 
     redis_connection = MagicMock()
     publisher = redis_connection.__enter__.return_value
@@ -208,6 +210,7 @@ def test_sync_notifies_dashboard_after_snapshot_and_trade_history_commit(monkeyp
     result = tasks.sync_portfolio_snapshot_task.run(7, "scheduled")
 
     assert result["status"] == "completed"
+    reconcile.assert_called_once_with(7, "india")
     if superseded:
         publisher.publish.assert_not_called()
     else:
@@ -258,6 +261,15 @@ def test_trade_capture_uses_only_todays_confirmed_stock_fills(monkeypatch):
     monkeypatch.setattr(tasks, "SyncZerodhaPortfolioSnapshotRepository", lambda _: Mock(get_by_user_and_date=lambda *_: None))
     monkeypatch.setattr(tasks, "service_for_user", lambda *_: broker)
     monkeypatch.setattr(tasks, "save_fills", store)
+    def verify_committed(*_):
+        assert db.commit.call_count == 2
+
+    reconcile = Mock(side_effect=verify_committed)
+    monkeypatch.setattr(tasks, "enqueue_reconciliation", reconcile)
+    sync = Mock()
+    monkeypatch.setattr(tasks.sync_portfolio_snapshot_task, "apply_async", sync)
     assert tasks.capture_kite_trade_history.run(7, trade_day.isoformat())["imported"] == 2
     assert [(row.trade_id, row.side) for row in store.call_args.args[3]] == [("one", "BUY"), ("two", "SELL")]
     assert [call[0] for call in broker.method_calls] == ["get_trades_sync"]
+    reconcile.assert_called_once_with(7, "india")
+    sync.assert_called_once_with(args=(7, "trade_capture"), countdown=45, expires=600)
