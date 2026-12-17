@@ -9,7 +9,7 @@ from kombu.transport.redis import PrefixedStrictRedis
 from app.core.recovery import (
     ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
     BENCHMARK_TASK, DISTRIBUTION_TASK, LIVE_PERFORMANCE_TASK, PNL_BACKFILL_TASK, PORTFOLIO_RISK_TASK, SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, TECHNICAL_OUTCOMES_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
-    RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
+    KITE_TRADE_CAPTURE_TASK, TRADE_RECONCILIATION_TASK, RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
     require_indmoney_analysis,
 )
 from app.infrastructure.messaging.recovery_celery import (
@@ -391,9 +391,11 @@ def test_transport_prefix_keeps_legacy_reservations_outside_recovery(recovery):
     assert app.conf.task_create_missing_queues is False
     assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
                                          PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK, PNL_BACKFILL_TASK,
-                                         SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, LIVE_PERFORMANCE_TASK, PORTFOLIO_RISK_TASK}
+                                         SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, LIVE_PERFORMANCE_TASK, PORTFOLIO_RISK_TASK,
+                                         KITE_TRADE_CAPTURE_TASK, TRADE_RECONCILIATION_TASK}
     assert "app.domains.scorecards.tasks" in app.conf.imports
     assert "app.domains.portfolio_events.risk_tasks" in app.conf.imports
+    assert "app.domains.portfolio_trades.tasks" in app.conf.imports
     assert app.conf.beat_schedule == {}
     assert app.conf.worker_enable_remote_control is False
 
@@ -431,6 +433,28 @@ def test_threat_work_publication_and_consumption_use_recovery_queue(recovery, mo
         with pytest.raises(RecoveryBlocked):
             app.send_task(denied)
     assert len(published) == 1
+
+
+def test_trade_reconciliation_and_same_day_capture_use_only_the_isolated_queue(recovery, monkeypatch):
+    from app.domains.portfolio_trades.tasks import reconcile_trade_history
+    from app.domains.zerodha.tasks import capture_kite_trade_history
+
+    assert reconcile_trade_history.name == TRADE_RECONCILIATION_TASK
+    assert capture_kite_trade_history.name == KITE_TRADE_CAPTURE_TASK
+    calls = []
+    monkeypatch.setattr(Celery, "send_task", lambda self, name, **opts: calls.append((name, opts)))
+    app = RecoveryCelery("portfolio-recovery-test", broker="redis://localhost:6379/0",
+                         backend="redis://localhost:6379/0", task_cls=RecoveryTask)
+    configure_recovery_queue(app)
+    app.send_task(TRADE_RECONCILIATION_TASK, args=[7, "india"], queue="ai")
+    app.send_task(KITE_TRADE_CAPTURE_TASK, args=[7, "2026-12-17"], queue="ai")
+    assert [name for name, _ in calls] == [TRADE_RECONCILIATION_TASK, KITE_TRADE_CAPTURE_TASK]
+    assert all(all(options[key] == ANALYSIS_QUEUE for key in ("queue", "exchange", "routing_key")) for _, options in calls)
+    for unrelated in ("app.domains.portfolio_trades.tasks.enqueue_portfolio_trade_reconciliations",
+                      "app.domains.zerodha.tasks.enqueue_kite_trade_history",
+                      "app.domains.polymarket_auto_live.tasks.execute_auto_live_order_intent"):
+        with pytest.raises(RecoveryBlocked):
+            app.send_task(unrelated)
 
 
 def test_recovery_rejects_brokers_without_key_isolation(recovery):
@@ -570,6 +594,12 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/runs/scorecards/india/buy-history/import", True),
     ("POST", "/runs/scorecards/indmoney_us/buy-history/read", True),
     ("POST", "/runs/scorecards/indmoney_us/buy-history/import", True),
+    ("POST", "/runs/scorecards/india/buy-history/reconciliation", True),
+    ("POST", "/runs/scorecards/indmoney_us/buy-history/reconciliation", True),
+    ("POST", "/runs/scorecards/india/buy-history/approvals", True),
+    ("POST", "/runs/scorecards/indmoney_us/buy-history/approvals/7/link", True),
+    ("POST", "/runs/scorecards/india/buy-history/approvals/7/execute", False),
+    ("POST", "/runs/scorecards/indmoney_us/buy-history/reconciliation/orders", False),
     ("POST", "/runs/scorecards/india/buy-history/delete", False),
     ("POST", "/runs/scorecards/india/board/refresh", True),
     ("POST", "/runs/scorecards/india/revisions/7/custom/csv-scorecard/start", True),
