@@ -464,3 +464,55 @@ def test_frozen_approved_basket_links_verified_fills_without_recomputing_purchas
     db.flush()
     with pytest.raises(ValueError, match="already linked"):
         link_basket_fills(db, 1, "indmoney_us", second["id"], link)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("portfolio,zone_name", [("india", "Asia/Kolkata"), ("indmoney_us", "America/New_York")])
+async def test_strategy_analytics_owner_scope_and_utc_timestamp_bindings(history_db, monkeypatch, portfolio, zone_name):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    from sqlalchemy.dialects.postgresql import asyncpg
+    from app.domains.scorecards import strategy_performance as analytics
+
+    db = history_db
+    session_day = date(2026, 10, 28)
+    stamp = datetime(2026, 10, 28, 12)
+    listing = "NSE:ALPHA" if portfolio == "india" else "NASDAQ:ALPHA"
+    benchmark = "NSE:NIFTYBEES" if portfolio == "india" else "NYSEARCA:SPY"
+    for owner in (1, 2):
+        wf = Workflow(user_id=owner, portfolio=portfolio, sequence=1, label="analytics")
+        db.add(wf)
+        db.flush()
+        revision = Stage(workflow_id=wf.id, stage="sc1.r.fixture", status="completed", created_at=stamp,
+            summary_json={"manifest": {"stocks": [{"listing": listing, "screener_runs": ["swing:1"]}]}})
+        db.add(revision)
+        db.flush()
+        db.add(Stage(workflow_id=wf.id, stage="sc1.f.fixture", status="completed", created_at=stamp,
+            summary_json={"result": {"revision_id": revision.id, "rows": [{"listing": listing, "status": "Complete",
+                "action": "Buy New", "scores": {"csv-scorecard": 70}, "coverage": {"csv-scorecard": "Complete"}}]}}))
+    db.commit()
+    days = ["2026-10-28", "2026-10-29"]
+
+    async def archive(*args):
+        return benchmark, ZoneInfo(zone_name), {k: {days[1]: {"open": 100, "close": 101}}
+            for k in (benchmark, listing)}, days
+
+    monkeypatch.setattr(analytics, "archived_market_data", archive)
+
+    class Adapter:
+        async def execute(self, stmt):
+            # PostgreSQL's asyncpg timestamp-without-time-zone codec rejects
+            # aware datetime parameters even though SQLite accepts them.
+            compiled = stmt.compile(dialect=asyncpg.dialect())
+            assert all(not isinstance(v, datetime) or v.tzinfo is None for v in compiled.params.values())
+            return db.execute(stmt)
+
+        async def run_sync(self, fn, *args):
+            return fn(db, *args)
+
+    result = await analytics.evaluate_strategy(Adapter(), 1, portfolio, session_day,
+        date(2026, 10, 29), 1, ZoneInfo(zone_name))
+    assert result["workflow_cohorts"] == result["final_workflows"] == 1
+    assert result["screeners"][0]["name"] == "swing"
+    assert result["screeners"][0]["measured"] == 1
+    assert result["execution"]["verified_buy_fill_count"] == 0
