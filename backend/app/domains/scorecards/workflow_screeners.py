@@ -118,7 +118,9 @@ async def outputs(db, owner, key):
 
 @router.get("/workflow/{sequence}")
 async def read_runs(sequence: int, db=Depends(get_async_db), user=Depends(get_current_user)):
-    return await outputs(db, user.id, await workflow_id(db, user.id, sequence))
+    result = await outputs(db, user.id, await workflow_id(db, user.id, sequence))
+    await tight_base_refresh.attach_workflow_progress(db, user.id, result)
+    return result
 
 
 @us_router.get("/workflow/{sequence}")
@@ -167,6 +169,8 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
             from .csv_imports import current, freeze_portfolio_csv
 
             for scan, (item, upload) in captures.items():
+                if scan != CSV_SCREENER:
+                    upload = await tight_base_refresh.pin_progress(db, user.id, upload)
                 receipt = await freeze_portfolio_csv(db, user.id, market, "og", source=upload, scan=scan)
                 if receipt is None:
                     raise HTTPException(409, "The requested Screener.in snapshot could not be pinned for this run.")

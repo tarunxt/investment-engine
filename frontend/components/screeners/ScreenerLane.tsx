@@ -50,8 +50,13 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
   useEffect(() => {
     if (waitingState || strategy !== "og" || !sequence || !library?.assigned.og.some(id => id !== "swing")) return;
     let active = true;
+    let recoveringCharts = false;
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
+      if (recoveringCharts && !pending.current && document.visibilityState === "hidden") {
+        timer = setTimeout(read, 30_000);
+        return;
+      }
       try {
         const data = await client.get<WorkflowScreens>(screenerApi(market) + "/workflow/" + sequence, { cache: "no-store" });
         if (!active) return;
@@ -59,15 +64,20 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
         setReadFailed(false);
         const rows = Object.values(data);
         pending.current = rows.some(row => !["completed", "partial", "failed", "cancelled"].includes(row.status));
-        if (rows.length && !pending.current) return;
+        recoveringCharts = market === "india" && rows.some(row => {
+          const unchecked = row.chart_recovery?.unverified ?? row.setup_coverage?.unverified ?? row.tight_base_coverage?.unverified ?? 0;
+          const checkedAt = Date.parse(row.chart_recovery?.checked_at ?? row.finished_at ?? "");
+          return unchecked > 0 && Date.now() - checkedAt < 4 * 86_400_000;
+        });
+        if (rows.length && !pending.current && !recoveringCharts) return;
         if (!workflowActive && !rows.length) return;
       } catch {
         if (!active) return;
         setReadFailed(true);
         // A saved run can still be progressing in another tab or on the server.
-        if (!workflowActive && !pending.current) return;
+        if (!workflowActive && !pending.current && !recoveringCharts) return;
       }
-      timer = setTimeout(read, 5000);
+      timer = setTimeout(read, recoveringCharts && !pending.current ? 30_000 : 5000);
     };
     void read();
     return () => { active = false; clearTimeout(timer); };

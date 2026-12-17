@@ -1193,7 +1193,14 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
         assert original_dataset["capture"]["recovered_chart_revision"] == revision_id
         assert len(revised_dataset["rows"]) == int(recovered_before_freeze)
         async with audit_db.sessions() as db:
-            assert (await workflow_screeners.read_runs(42, db, OWNER))["tight-base"] == outputs["tight-base"]
+            current = (await workflow_screeners.read_runs(42, db, OWNER))["tight-base"]
+            recovery = current.pop("chart_recovery", None)
+            assert current == outputs["tight-base"]
+            if recovered_before_freeze:
+                assert recovery is None
+            else:
+                assert recovery == {"checked_at": rechecked.json()["checked_at"], "unverified": 0, "qualified": 0,
+                                    "query_unverified": 0, "revision": revision_id}
         app.dependency_overrides[get_current_user] = lambda: OTHER
         assert (await client.post(recheck_path)).status_code == 404
 
@@ -1257,7 +1264,7 @@ async def test_manual_recheck_resumes_an_older_capture_without_changing_its_pinn
     from fakeredis.aioredis import FakeRedis
     from fastapi import Response
 
-    from app.domains.scorecards import gpt_csv_output, og_advice_sources, tight_base_refresh
+    from app.domains.scorecards import csv_imports, gpt_csv_output, og_advice_sources, tight_base_refresh
     from app.domains.scorecards.csv_imports import add
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS
     from app.domains.scorecards.og_chart_advice import TIGHT_BASE_CHANNEL_POLICY
@@ -1285,8 +1292,10 @@ async def test_manual_recheck_resumes_an_older_capture_without_changing_its_pinn
         for request_id in (100, 101):
             upload = add(db, OWNER.id, "india", scope, "upload", {
                 "scan": scan, "uploaded_at": now.isoformat(), "data_as_of": now.isoformat(),
+                "filename": "frozen.csv", "source": "Screener.in", "parameters": 33,
                 "tight_base_policy": TIGHT_BASE_CHANNEL_POLICY,
                 "tight_base_coverage": {"candidates": 2, "qualified": 0, "unverified": 2},
+                "required_query": "Tight base chart fit = 1",
             }, request_id)
             await db.flush()
             captures.append(upload.id)
@@ -1300,6 +1309,13 @@ async def test_manual_recheck_resumes_an_older_capture_without_changing_its_pinn
         pinned = await gpt_csv_output.dataset(older, "india", Response(), db, OWNER, scan=scan, chart_revision=0)
         assert not pinned["rows"] and pinned["capture"]["tight_base_coverage"]["unverified"] == 2
         assert pinned["capture"]["chart_recovery"]["coverage"]["unverified"] == 1
+        upload = await gpt_csv_output.latest_upload(db, OWNER.id, "india", scope=scope, request_id=100)
+        source = await tight_base_refresh.pin_progress(db, OWNER.id, upload)
+        evidence_id = source["tight_base_evidence_id"]
+        receipt = await csv_imports.freeze_portfolio_csv(db, OWNER.id, "india", "og", source=source, scan=scan)
+        assert receipt["valid"] == receipt["tight_base_coverage"]["unverified"] == 1
+        assert await tight_base_refresh.revision(db, OWNER.id, older) is None
+        await db.commit()
 
     await tight_base_refresh.retry_recent_capture(audit_db.sessions)
     async with audit_db.sessions() as db:
@@ -1309,6 +1325,10 @@ async def test_manual_recheck_resumes_an_older_capture_without_changing_its_pinn
         assert source_rows["capture"]["recovered_chart_revision"] == repaired["capture"]["chart_revision"]
         assert repaired["capture"]["tight_base_coverage"]["unverified"] == 0
         assert {row["listing"] for row in repaired["rows"]} == set(keys)
+        frozen = await gpt_csv_output.dataset(older, "india", Response(), db, OWNER, scan=scan, chart_revision=evidence_id)
+        assert [row["listing"] for row in frozen["rows"]] == ["NSE:RELIANCE"]
+        assert frozen["capture"]["tight_base_coverage"]["unverified"] == 1
+        assert frozen["capture"]["recovered_chart_revision"] == repaired["capture"]["chart_revision"]
     assert batch_calls == [[], ["NSE:RELIANCE"]]
 
 

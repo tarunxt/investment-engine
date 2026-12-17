@@ -34,11 +34,12 @@ export function RuleTileDuration({ seconds, startedAt, finishedAt, live = false 
   return elapsed(seconds) ?? "—";
 }
 
-export function RuleTileMetrics({ kind, at, llms, stocks, parameters, quality, seconds, startedAt, finishedAt, live }: {
+export function RuleTileMetrics({ kind, at, llms, stocks, stocksLabel, parameters, quality, seconds, startedAt, finishedAt, live }: {
   kind: "screener" | "scorecard";
   at?: string | null;
   llms?: ReactNode;
   stocks?: number | null;
+  stocksLabel?: string;
   parameters?: number | null;
   quality?: string | null;
   seconds?: number | null;
@@ -50,8 +51,8 @@ export function RuleTileMetrics({ kind, at, llms, stocks, parameters, quality, s
   return <TileMetrics rows={[
     [score ? "Last Scoring" : "Last Scan", at ? formatCompactStageTime(at) : null],
     ["LLMs Used", llms],
-    [score ? "Stocks Scored" : "Stocks recommended", stocks?.toLocaleString("en-IN")],
+    [stocksLabel ?? (score ? "Stocks Scored" : "Stocks recommended"), stocks?.toLocaleString("en-IN")],
     score ? ["Score Quality", quality] : ["Input Parameters", parameters],
-    ["Duration", <RuleTileDuration seconds={seconds} startedAt={startedAt} finishedAt={finishedAt} live={live}/>],
+    ["Duration", <RuleTileDuration key="duration" seconds={seconds} startedAt={startedAt} finishedAt={finishedAt} live={live}/>],
   ]}/>;
 }
