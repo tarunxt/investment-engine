@@ -113,3 +113,18 @@ async def confirm_approved_execution_links(
         raise HTTPException(422, str(exc)) from exc
     await db.commit()
     return result
+
+
+@router.get("/{portfolio}/strategy-performance")
+async def strategy_performance(
+    portfolio: Portfolio, days: int = Query(7, ge=1, le=90),
+    horizon: int = Query(0, ge=0, le=60), db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(get_current_user),
+):
+    from datetime import datetime, timedelta
+    from app.domains.scorecards.research import INDIA, NEW_YORK
+    from app.domains.scorecards.strategy_performance import evaluate_strategy
+
+    zone = INDIA if portfolio == "india" else NEW_YORK
+    end = datetime.now(zone).date()
+    return await evaluate_strategy(db, user.id, portfolio, end - timedelta(days=days - 1), end, horizon, zone)
