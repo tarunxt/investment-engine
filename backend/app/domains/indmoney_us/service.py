@@ -15,6 +15,7 @@ from app.shared.portfolio_summary import (
 )
 
 IST = ZoneInfo("Asia/Kolkata")
+WALLET_UNVERIFIED = "Wallet balance is unavailable or conflicting in this capture; any earlier balance is stale."
 
 SUMMARY_LABELS = {
     "current value": "current_value",
@@ -93,6 +94,10 @@ class IndMoneyUsPortfolioService:
         derived = self._build_derived(holdings, summary)
         warnings = self._build_warnings(summary, holdings, derived)
         parse_status = self._build_parse_status(summary, holdings, market_indices, warnings)
+        # Holdings completeness and wallet freshness are independent. Do not
+        # invalidate a complete holdings capture solely because cash is missing.
+        if summary.get("wallet_balance") is None:
+            warnings.append(WALLET_UNVERIFIED)
         dashboard_top_holdings, _ = build_persisted_portfolio_summary(
             holdings,
             total_value=summary.get("current_value"),
@@ -128,6 +133,9 @@ class IndMoneyUsPortfolioService:
         wallet = snapshot.wallet_balance
         if wallet is None:
             wallet = self._parse_wallet_balance(self._normalized_lines(snapshot.raw_text or ""))
+        warnings = [warning for warning in (snapshot.parse_warnings or []) if warning != WALLET_UNVERIFIED]
+        if wallet is None:
+            warnings.append(WALLET_UNVERIFIED)
         return {
             "id": snapshot.id,
             "snapshot_date": snapshot.snapshot_date,
@@ -135,7 +143,7 @@ class IndMoneyUsPortfolioService:
             "captured_at": snapshot.captured_at,
             "source": snapshot.source,
             "parse_status": snapshot.parse_status,
-            "parse_warnings": snapshot.parse_warnings or [],
+            "parse_warnings": warnings,
             "holdings_count": snapshot.holdings_count,
             "reported_holdings_count": snapshot.reported_holdings_count,
             "indices_count": snapshot.indices_count,
@@ -268,34 +276,38 @@ class IndMoneyUsPortfolioService:
         return summary
 
     def _parse_wallet_balance(self, lines: list[str]) -> float | None:
-        current_value_idx = next(
-            (index for index, line in enumerate(lines) if line.casefold() == "current value"),
+        # Only inspect the portfolio header, so an investment or holding amount
+        # can never be mistaken for wallet cash.
+        end = next(
+            (i for i, line in enumerate(lines)
+             if line.casefold() == "current value" or line.casefold().startswith("current holdings")),
             len(lines),
         )
-        header = lines[:current_value_idx]
-        # The web header renders the wallet as an icon: the pasted text contains
-        # only "My Portfolio", the USD amount and "Add money".
-        balances = [
-            self._parse_money(header[i - 1])
-            for i in range(2, len(header))
-            if header[i].casefold() == "add money"
-            and header[i - 2].casefold() == "my portfolio"
-            and re.fullmatch(r"[+-]?\$\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?", header[i - 1])
-        ]
-        if balances:
-            return balances[0] if len(set(balances)) == 1 else None
-        for index, line in enumerate(lines[:current_value_idx]):
-            if line.casefold() != "wallet":
-                continue
-            candidate = self._find_next_matching(
-                lines,
-                start=index + 1,
-                end=current_value_idx,
-                predicate=self._looks_like_money,
-            )
-            if candidate:
-                return self._parse_money(candidate)
-        return None
+        header = lines[:end]
+        money = r"[+\-−]?\s*\$?\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?"
+        label = re.compile(r"^(?:wallet(?:\s+balance)?|go\s+to\s+wallet)\s*:?\s*(.*)$", re.IGNORECASE)
+        balances: list[float] = []
+
+        for index, line in enumerate(header):
+            match = label.fullmatch(line)
+            if match:
+                candidate = match.group(1).strip()
+                if not candidate and index + 1 < len(header):
+                    candidate = header[index + 1]
+                if re.fullmatch(money, candidate):
+                    value = self._parse_money(candidate)
+                    if value is not None:
+                        balances.append(value)
+            # Legacy icon-only header: My Portfolio / $amount / Add money.
+            if index >= 2 and line.casefold() == "add money" and header[index - 2].casefold() == "my portfolio":
+                candidate = header[index - 1]
+                if "$" in candidate and re.fullmatch(money, candidate):
+                    value = self._parse_money(candidate)
+                    if value is not None:
+                        balances.append(value)
+        # Accept repeated equivalent labels, including zero; fail closed if
+        # the copied header supplies inconsistent balances.
+        return balances[0] if balances and len(set(balances)) == 1 else None
 
     def _parse_reported_holdings_count(self, lines: list[str]) -> int | None:
         for line in lines:
