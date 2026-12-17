@@ -11,7 +11,11 @@ export type BuyHistoryFill = {
   buy_screeners?: string[];
   buy_signal_sequence?: number | null;
   buy_signal_at?: string | null;
-  buy_screener_source?: "linked_order" | "saved_buy_signal" | "prior_screener" | null;
+  buy_screener_source?: "linked_order" | "saved_buy_signal" | "prior_screener" | "approved_basket" | null;
+  purchase_final_score?: number | null;
+  purchase_approval_id?: number | null;
+  purchase_workflow_final_id?: number | null;
+  purchase_score_window_days?: number | null;
 };
 export type BuyHistoryResponse = Record<string, BuyHistoryFill[]>;
 type BasketListing = BuyHistoryListing & {

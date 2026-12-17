@@ -84,6 +84,7 @@ import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
 import { basketBuyHistory, basketBuyHoldings, buyHistoryCoverage } from "@/lib/basketBuyHistory";
+import { FreezeBasketButton, type ApprovalRow } from "@/components/BasketExecutionTracker";
 import type { BasketUnitsTrace } from "@/lib/basketUnitsExplanation";
 import { useWorkflowConfiguration } from "@/app/console/_components/WorkflowConfiguration";
 import { mergeStageEvidence, swingRecommendationCounts } from "@/lib/stockFlowEvidence";
@@ -3454,6 +3455,32 @@ function ScopedZerodhaBasketPreviewDialog({
   });
   const allSelected = bulkSelectableIds.length > 0 && bulkSelectableIds.every(id => selectedIds.has(id));
   const selectedOrders = selectableRows.filter(order => selectedIds.has(order.id));
+  const receiptRows: ApprovalRow[] = selectedOrders.flatMap((order): ApprovalRow[] => {
+    const listing = stockIdentity(order.symbol, order.exchange);
+    const saved = scoreRevision?.finalRows?.get(listing);
+    const action = draftGroups.get(order.id);
+    if (!saved || !(action === "Sell All" || action === "Trim" || action === "Add more" || action === "Buy New")
+      || !(order.orderKind === "Market" || order.orderKind === "Limit")) return [];
+    const metrics = displayCalculations.metrics?.({symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange)});
+    const labels = screenerLabels(saved, Boolean(order.stock.swingScanEntries?.length));
+    const strategy = strategyPlan?.listingTags.get(listing);
+    const assigned = strategy && (labels.find(label => screenerStrategy(label) === strategy && label !== strategy) || strategySetups.find(setup => setup.id === strategy)?.label);
+    const mean = metrics?.mean;
+    const decimal = (value: number | null, precision: number) =>
+      value != null && Number.isFinite(value) && value > 0 ? value.toFixed(precision) : null;
+    return [{
+      listing, action, side: order.side, quantity: decimal(order.units, 12),
+      amount: decimal(order.amount, 2), order_type: order.orderKind,
+      limit_price: order.orderKind === "Limit" ? decimal(order.price, 12) : null,
+      final_score: saved.final ?? null, mean_score: mean?.score ?? null,
+      mean_count: mean?.rows.length ?? 0, mean_days: displayCalculations.parameters.days,
+      screeners: [...new Set([...(assigned ? [assigned] : []), ...labels])],
+    }];
+  });
+  const receiptDisabled = Boolean(savedSwingRun || scoreRevision?.preview || placing || !displayCalculations.historyReady ||
+    receiptRows.length !== selectedOrders.length || !receiptRows.length);
+  const freezeApproved = <FreezeBasketButton market={tradingViewMarket} finalId={scoreRevision?.finalId}
+    sequence={scoreRevision?.sequence} rows={receiptRows} disabled={receiptDisabled} />;
   const selectedEstimates = selectedOrders;
   const usEstimatesOnly = usBasket && selectedOrders.some(order => usQuote(order.symbol, order.exchange)?.stale !== false);
   const kiteHoldings = editStrategySetups && currentWeights.portfolioValue != null
@@ -4230,6 +4257,7 @@ function ScopedZerodhaBasketPreviewDialog({
           {selectionIsOnlyBlocker
             ? <span id={orderBlockersId} className="text-sm text-slate-600">{orderBlockers[0]}</span>
             : reviewBlockers.length ? <details id={orderBlockersId} className="min-w-0 flex-1 text-sm text-amber-800"><summary>{usBasket ? "Why basket review is unavailable" : "Why Place Order is unavailable"}</summary><ul tabIndex={0} aria-label="Blocking order checks" className="mt-2 max-h-40 overflow-y-auto">{reviewBlockers.map((reason, index) => <li key={`${index}:${reason}`} className="grid grid-cols-[minmax(0,1fr)_minmax(5rem,1fr)] gap-3 py-1"><span>{reason}</span><strong>{issuesByReason.has(reason) ? issuesByReason.get(reason)!.size === selectedCount ? "All" : Array.from(issuesByReason.get(reason)!).join(", ") : selectedCount ? "All" : "—"}</strong></li>)}</ul></details> : null}
+          {!usBasket && !savedSwingRun && freezeApproved}
           {renderPlaceOrderButton("ml-auto self-end justify-center")}
         </div>
 
@@ -4245,6 +4273,7 @@ function ScopedZerodhaBasketPreviewDialog({
     {open && usOrderReview && <BasketModalLayer title={usReviewTitle} eyebrow="IndMoney US" onClose={() => setUsOrderReview(false)}
       footer={<>
         <button type="button" className="rounded border px-4 py-2" onClick={() => setUsOrderReview(false)}>Back to basket</button>
+        {freezeApproved}
         <button type="button" className="rounded border px-4 py-2" disabled={orderBlockers.length > 0} onClick={async () => {
           const lines = selectedOrders.map(order => [stockIdentity(order.symbol, order.exchange), order.side, order.units, order.amount?.toFixed(2), order.orderKind].join("\t"));
           try {

@@ -47,7 +47,11 @@ class PurchaseEvidence(BaseModel):
     buy_screeners: list[str] = Field(default_factory=list)
     buy_signal_sequence: int | None = None
     buy_signal_at: datetime | None = None
-    buy_screener_source: Literal["linked_order", "saved_buy_signal", "prior_screener"] | None = None
+    buy_screener_source: Literal["linked_order", "saved_buy_signal", "prior_screener", "approved_basket"] | None = None
+    purchase_final_score: float | None = Field(default=None, ge=0, le=100)
+    purchase_approval_id: int | None = None
+    purchase_workflow_final_id: int | None = None
+    purchase_score_window_days: int | None = None
 
 
 class ExecutionFill(BaseModel):

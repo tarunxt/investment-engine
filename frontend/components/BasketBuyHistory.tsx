@@ -7,13 +7,14 @@ import {formatBasketDisplayCurrency} from "@/lib/basketDisplayCalculations";
 import {URLs} from "@/lib/urls";
 import {apiService} from "@/services/api";
 import {workbookBase64} from "@/lib/tradeReportFile";
+import {BasketExecutionTracker} from "@/components/BasketExecutionTracker";
 
 type Currency = "INR" | "USD";
 type History = ReturnType<typeof basketBuyHistory>;
 type Transaction = History["transactions"][number];
 
 const columns = [
-  "Buy Date", "Buy Screener", "Buy Qty", "Buy Price", "Buy Amount", "Current Value", "P&L", "Net chg.", "Day chg.",
+  "Buy Date", "Buy Screener", "Purchase Workflow", "Purchase-time final score", "Buy Qty", "Buy Price", "Buy Amount", "Current Value", "P&L", "Net chg.", "Day chg.",
   "5-day mean of Workflow final score at the time of purchase",
 ] as const;
 const toggleColumn = "Buy History";
@@ -95,7 +96,7 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
     : fill?.executed_at ? tradeTime(fill.executed_at) : undefined;
   const date = fill ? <time dateTime={fill.trade_date} title={dateTitle}>{formatDate(fill.trade_date)}</time>
     : transaction ? "—" : null;
-  const scored = lots.filter(({fill}) => fill.purchase_score !== null);
+  const scored = lots.filter(({fill}) => fill.purchase_score != null && (fill.purchase_score_window_days == null || fill.purchase_score_window_days === 5));
   const scoredUnits = scored.reduce((sum, lot) => sum + lot.quantity, 0);
   const score = scoredUnits > 0
     ? (scored.reduce((sum, lot) => sum + lot.fill.purchase_score! * lot.quantity, 0) / scoredUnits).toFixed(5)
@@ -112,7 +113,7 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
   ].join("\n") || undefined;
   const screenerNotes = new Map<string, Set<string>>();
   for (const {fill} of lots) {
-    const source = fill.buy_screener_source === "linked_order" ? "Linked Cred-X order"
+    const source = fill.buy_screener_source === "approved_basket" ? "Frozen approved basket" : fill.buy_screener_source === "linked_order" ? "Linked Cred-X order"
       : fill.buy_screener_source === "prior_screener" ? "Pre-buy screener" : "Prior saved buy signal";
     const day = fill.buy_signal_at ? ` · ${formatDate(fill.buy_signal_at)}` : "";
     for (const label of fill.buy_screeners ?? []) {
@@ -125,6 +126,8 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
     "Buy Date": {value: date},
     "Buy Screener": {value: screenerNotes.size ? <>
       {[...screenerNotes.keys()].map(label => <div key={label}>{label}</div>)}
+      {lots.some(({fill}) => fill.buy_screener_source === "approved_basket")
+        && <div className="text-xs text-emerald-700">Frozen approved basket</div>}
       {lots.some(({fill}) => fill.buy_screener_source === "saved_buy_signal")
         && <div className="text-xs text-slate-500">Prior buy signal</div>}
       {lots.some(({fill}) => fill.buy_screener_source === "prior_screener")
@@ -132,6 +135,16 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
     </> : transaction ? "—" : null,
       title: screenerNotes.size ? [...new Set([...screenerNotes.values()].flatMap(notes => [...notes]))].join("\n")
         : transaction ? "Purchase-time screener evidence is unavailable" : undefined},
+    "Purchase Workflow": {value: transaction ? <>
+      {[...new Set(lots.filter(({fill}) => fill.purchase_approval_id != null).map(({fill}) =>
+        `Run #${fill.buy_signal_sequence} · approval #${fill.purchase_approval_id}`))].map(value => <div key={value}>{value}</div>)}
+      {lots.some(({fill}) => fill.purchase_approval_id == null) && <div>Not explicitly linked</div>}
+      {!lots.length && "—"}
+    </> : null},
+    "Purchase-time final score": {value: transaction ? <>
+      {[...new Set(lots.map(({fill}) => fill.purchase_final_score == null ? "—" : fill.purchase_final_score.toFixed(2)))].map(value => <div key={value}>{value}</div>)}
+      {!lots.length && "—"}
+    </> : null},
     "Buy Qty": {value: new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
       {maximumFractionDigits: 12}).format(metrics.quantity), title: fill ? "Shares still held from this purchase" : undefined},
     "Buy Price": {value: metrics.price === null ? "—" : new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US",
@@ -233,6 +246,7 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
           disabled={importing || !pastedCsv.trim()} type="submit">Import pasted trades</button>
       </form>
     </details>
+    <BasketExecutionTracker key={market} market={market} onLinked={onReload} />
   </div>;
 }
 

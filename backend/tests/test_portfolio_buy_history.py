@@ -323,3 +323,58 @@ def test_india_older_fill_without_isin_uses_nearby_corroborated_venue(history_db
     )
     save_fills(history_db, 1, "india", conflicting)
     assert [row.quantity for row in read_history(history_db, 1, "india", [holding])["BSE:EXAMPLE"]] == [3]
+
+
+def test_frozen_approved_basket_links_verified_fills_without_recomputing_purchase_evidence(history_db):
+    from uuid import uuid4
+    from app.domains.portfolio_trades.basket_receipts import (
+        ApprovalRequest, LinkRequest, approve_basket, approval_view, link_basket_fills,
+    )
+    from app.domains.portfolio_trades.imports import MARKET_TIME
+    from app.domains.portfolio_trades.schemas import Fill
+    db = history_db
+    now = datetime.now(timezone.utc)
+    approved = now - timedelta(minutes=10)
+    final = publish(db, 1, "indmoney_us", 99, "NYSE:SYNTH", approved - timedelta(minutes=1), 67.45)
+    body = ApprovalRequest(request_id=uuid4(), final_id=final, sequence=99, rows=[{
+        "listing": "NYSE:SYNTH", "action": "Buy New", "side": "BUY", "quantity": "2.5", "amount": "250",
+        "order_type": "Market", "final_score": 67.45, "mean_score": 68.055, "mean_count": 4, "mean_days": 5,
+        "screeners": ["Base & Reclaim Scan"],
+    }])
+    receipt = approve_basket(db, 1, "indmoney_us", body)
+    assert approve_basket(db, 1, "indmoney_us", body)["id"] == receipt["id"]
+    # Simulate a prior approval without relying on wall-clock test ordering.
+    db.get(ZerodhaAuditLog, receipt["id"]).created_at = approved
+    db.flush()
+    fill_at = now - timedelta(minutes=5)
+    def fill(ref, at, side="BUY"):
+        return Fill(trade_id=ref, symbol="SYNTH", exchange="US",
+                    trade_date=at.astimezone(MARKET_TIME["us"]).date(), executed_at=at,
+                    quantity="2.5", price="99.7", side=side)
+    assert save_fills(db, 1, "us", [fill("before", approved - timedelta(seconds=1)),
+                                    fill("after", fill_at), fill("wrong-side", fill_at, "SELL")]) == 3
+    assert save_fills(db, 2, "us", [fill("other-owner", fill_at)]) == 1
+    view = approval_view(db, 1, "indmoney_us", receipt["id"])
+    assert len(view["rows"][0]["candidates"]) == 1
+    key = view["rows"][0]["candidates"][0]["id"]
+    with pytest.raises(ValueError):
+        approval_view(db, 2, "indmoney_us", receipt["id"])
+    with pytest.raises(ValueError):
+        link_basket_fills(db, 1, "indmoney_us", receipt["id"], LinkRequest(listing="NYSE:SYNTH", fill_ids=["x" * 64]))
+    link = LinkRequest(listing="NYSE:SYNTH", fill_ids=[key])
+    actual = link_basket_fills(db, 1, "indmoney_us", receipt["id"], link)
+    assert actual["rows"][0]["status"] == "amount_review"
+    assert Decimal(actual["rows"][0]["filled_notional"]) == Decimal("249.25")
+    assert link_basket_fills(db, 1, "indmoney_us", receipt["id"], link)["rows"][0]["linked"] == actual["rows"][0]["linked"]
+    publish(db, 1, "indmoney_us", 100, "NYSE:SYNTH", fill_at - timedelta(seconds=1), 5)
+    trades = read_history(db, 1, "indmoney_us", [HoldingListing(exchange="NYSE", symbol="SYNTH")])["NYSE:SYNTH"]
+    linked = next(trade for trade in trades if trade.id == key)
+    assert (linked.purchase_final_score, linked.purchase_score, linked.purchase_approval_id) == (67.45, 68.055, receipt["id"])
+    assert linked.buy_screener_source == "approved_basket"
+    assert linked.buy_screeners == ["Base & Reclaim Scan"]
+    assert all(trade.purchase_approval_id is None for trade in trades if trade.id != key)
+    second = approve_basket(db, 1, "indmoney_us", body.model_copy(update={"request_id": uuid4()}))
+    db.get(ZerodhaAuditLog, second["id"]).created_at = approved
+    db.flush()
+    with pytest.raises(ValueError, match="already linked"):
+        link_basket_fills(db, 1, "indmoney_us", second["id"], link)
