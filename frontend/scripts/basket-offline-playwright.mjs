@@ -26,6 +26,7 @@ import {BasketDraftUnits} from ${modulePath('components/BasketDraftUnits.tsx')};
 import {BasketMarketClosedNotice} from ${modulePath('components/BasketMarketClosedNotice.tsx')};
 import {suggestedDraftUnits,editableDraftAmount,editableDraftIssues} from ${modulePath('lib/basketEditableDraft.ts')};
 import {PortfolioParametersTile} from ${modulePath('components/PortfolioParametersTile.tsx')};
+import {PortfolioTradeReconciliation} from ${modulePath('components/PortfolioTradeReconciliation.tsx')};
 import {DashboardPreferences} from ${modulePath('app/console/dashboard/preferences.tsx')};
 import {basketActionGroup,kiteWeightContext,kiteHoldingQuantity,verifiedFetchedDisplayQuote} from ${modulePath('lib/basketDisplayCalculations.ts')};
 import {AuthContext,useAuth} from ${modulePath('hooks/useAuth.ts')};
@@ -49,13 +50,17 @@ function ScopedZerodhaBasketPreviewDialog({open,onClose,columnPreferences}){
  <BasketColumnTable hidden={columnPreferences.hiddenColumns} order={columnPreferences.order} names={columnPreferences.names} onRequestRename={setRenaming} onOpen={setMenu}><table><thead><tr><th>Stock</th><th data-column-label='Selection'><input type='checkbox' aria-label='Select all fixture rows' checked={stocks.every(s=>selected.has(s.symbol))} onChange={()=>setSelected(current=>stocks.every(s=>current.has(s.symbol))?new Set():new Set(stocks.map(s=>s.symbol)))}/></th>{c.headers}<th>Units</th><th>Amount</th><th>Order Type</th></tr></thead><tbody>{sortedStocks.map(s=>{const m=c.metrics(s),suggestion=suggestedDraftUnits(m.actionSizing.stocks),qty=Object.hasOwn(edited,s.symbol)?edited[s.symbol]:suggestion,amount=editableDraftAmount(qty,m.actionSizing.price);return <tr key={s.symbol} data-symbol={s.symbol}><td>{s.symbol}</td><td><input type='checkbox' aria-label={'Select fixture '+s.symbol} checked={selected.has(s.symbol)} onChange={()=>setSelected(current=>{const next=new Set(current);next.has(s.symbol)?next.delete(s.symbol):next.add(s.symbol);return next;})}/></td>{c.cells(s)}<td><BasketDraftUnits symbol={s.symbol} action={m.comparison.action} units={qty} onChange={value=>setEdited(current=>({...current,[s.symbol]:value}))}>{c.units(s,'Units action',qty)}</BasketDraftUnits></td><td data-testid={'amount-'+s.symbol}>{amount===null?'Unavailable':String(amount)}</td><td>Market</td></tr>;})}</tbody></table></BasketColumnTable>
  </section>{c.renderPopup()}{menu&&<BasketColumnPicker covered={Boolean(renaming)} labels={menu} order={columnPreferences.order} names={columnPreferences.names} onReorder={columnPreferences.reorder} onRequestRename={setRenaming} hidden={columnPreferences.hiddenColumns} onToggle={columnPreferences.toggle} onClose={()=>setMenu(null)}/>} {renaming&&<BasketColumnRename key={renaming} id={renaming} name={columnPreferences.names[renaming]??renaming} onSave={name=>columnPreferences.rename(renaming,name)} onClose={()=>setRenaming(null)}/>}</>;
 }
-function Fixture(){const[open,setOpen]=useState(true);return <><button onClick={()=>setOpen(true)}>Open fixture basket</button><ZerodhaBasketPreviewDialog open={open} onClose={()=>setOpen(false)} detailsData={{portfolioSnapshot:snapshot}} basketBrokerLabel='Zerodha' tradingViewMarket='india'/></>;}
+function Fixture(){const[open,setOpen]=useState(true);if(new URL(location.href).searchParams.has('tradeReconciliation'))return <PortfolioTradeReconciliation market='india'/>;return <><button onClick={()=>setOpen(true)}>Open fixture basket</button><ZerodhaBasketPreviewDialog open={open} onClose={()=>setOpen(false)} detailsData={{portfolioSnapshot:snapshot}} basketBrokerLabel='Zerodha' tradingViewMarket='india'/></>;}
 const user=Number(new URL(location.href).searchParams.get('user')??71);createRoot(document.getElementById('root')).render(<AuthContext.Provider value={{user:{id:user}}}><DashboardPreferences owner={user}><Fixture/></DashboardPreferences></AuthContext.Provider>);`;
 await writeFile(path.join(temporary,'entry.tsx'),entry);
 await writeFile(path.join(temporary,'api.ts'),`
 const preferenceUrl = '/fixtures/preferences?user='+encodeURIComponent(new URL(location.href).searchParams.get('user')??'71');
 export const apiService={
-  get:()=>fetch(preferenceUrl).then(r=>r.json()),
+  get:url=>fetch(url?.endsWith('/buy-history/reconciliation')?'/fixtures/trade-reconciliation':preferenceUrl).then(r=>r.json()),
+  post:url=>{
+    if(!url?.endsWith('/buy-history/reconciliation'))throw new Error('Unexpected fixture POST');
+    return fetch('/fixtures/trade-reconciliation',{method:'POST'}).then(r=>r.json());
+  },
   put:(_url,body)=>fetch(preferenceUrl,{method:'PUT',body:JSON.stringify(body)}).then(r=>r.json()),
   zerodhaDisplayQuotes:keys=>fetch('/fixtures/quotes?symbols='+encodeURIComponent(keys.map(k=>k.split(':')[1]).join(','))).then(r=>r.json()),
   zerodhaQuoteCapabilities:()=>fetch('/fixtures/capabilities').then(r=>r.json()),
@@ -69,6 +74,7 @@ try{
  const bundle=await readFile(path.join(temporary,'bundle.js')),styles=(await readFile(path.join(frontend,'components/BasketMetricPopup.module.css'),'utf8')).replaceAll(':global(.dark)','.dark');
  const html=`<!doctype html><meta charset='utf-8'><style>${styles}body{font:14px sans-serif}button,input{padding:8px;margin:3px}td,th{padding:8px;border:1px solid #ccc}section[data-testid=basket]{position:relative;background:white;padding:16px}.fixed{position:fixed}.inset-0{inset:0}.z-\\[90\\]{z-index:90}.flex{display:flex}.items-center{align-items:center}.justify-center{justify-content:center}.bg-white{background:white}.overflow-auto{overflow:auto}.max-h-\\[85vh\\]{max-height:85vh}</style><div id='root'></div><script src='/bundle.js'></script>`;
  const savedPreferences = new Map();
+ let checkQueued=false, checksAfterQueue=0;
  server=createServer(async (req,res)=>{const url=new URL(req.url,'http://127.0.0.1');if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}if(url.pathname==='/bundle.js'){res.setHeader('Content-Type','text/javascript');return res.end(bundle);}let data;
  if(url.pathname==='/fixtures/quotes'){counters.quotes++;const symbols=url.searchParams.get('symbols').split(',');data={quotes:symbols.map(s=>({instrument:'NSE:'+s,price:100,as_of:asOf,source:'Kite offline fixture'})),missing:[],upstox_quotes:symbols.filter(s=>s!=='CCC').map(s=>({instrument:'NSE:'+s,price:s==='HAL'?4853.7:100,as_of:asOf,source:'Upstox offline fixture · older last trade · display only'}))};}
  else if(url.pathname==='/fixtures/capabilities'){counters.capabilities++;data={upstox_ltp_enabled:true};}
@@ -83,6 +89,11 @@ try{
    data=savedPreferences.get(owner)??{};
  }
  else if(url.pathname==='/fixtures/history'){counters.history++;const days=Number(url.searchParams.get('days'));data={market:'india',symbols:url.searchParams.get('symbols').split(','),days,as_of:asOf,window_start:new Date(Date.parse(asOf)-days*86400000).toISOString(),timezone:'Asia/Kolkata',truncated:false,notes:['OFFLINE fixture'],observations:Object.entries(scores).map(([symbol,score],i)=>({id:i+1,run_id:i+1,symbol,exchange:'NSE',score,covered_at:asOf,completed:true,coverage_status:'suggested',formula_version:'offline-fixture'}))};}
+ else if(url.pathname==='/fixtures/trade-reconciliation'){
+   if(req.method==='POST'){checkQueued=true;data={status:'queued'};}
+   else {const finished=checkQueued&&++checksAfterQueue>1;data={checked_at:finished?'2026-10-28T12:00:05Z':asOf,
+     snapshot_at:asOf,holding_count:30,reconciled_count:finished?29:23,repaired_executions:finished?7:0,issues:[]};}
+ }
  else{counters.denied++;res.writeHead(404);return res.end('Unexpected fixture request');}res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}:{})});
@@ -179,5 +190,16 @@ try{
  await page.goto(origin+'/?user=72');
  assert.equal(await page.getByLabel('Maximum Stocks',{exact:true}).inputValue(),'25');
  results.push('Maximum Stocks defaults to 25, saves when committed, reloads from the server and stays scoped to the account');
+ await page.clock.setFixedTime(Date.parse(asOf)+3600000);
+ await page.goto(origin+'/?tradeReconciliation=1');
+ const reconciliation=page.getByRole('region',{name:'Broker trade reconciliation',exact:true});
+ await reconciliation.getByText('23/30 holdings reconciled',{exact:true}).waitFor();
+ await reconciliation.getByRole('button',{name:'Recheck trade reconciliation',exact:true}).click();
+ await reconciliation.getByRole('button',{name:'Checking trade reconciliation…',exact:true}).waitFor();
+ await reconciliation.getByText('29/30 holdings reconciled',{exact:true}).waitFor();
+ await reconciliation.getByRole('button',{name:'Recheck trade reconciliation',exact:true}).waitFor();
+ assert.equal(await reconciliation.getByRole('button',{name:'Recheck trade reconciliation',exact:true}).isEnabled(),true);
+ assert.equal(checksAfterQueue>=2,true);
+ results.push('trade reconciliation clears its pending state only after a newer server result, even with a skewed browser clock');
  assert.deepEqual(denied,[]);assert.equal(counters.denied,0);assert.deepEqual(errors,[]);console.log(JSON.stringify({kind:'OFFLINE component/browser evidence only',passed:results.length,results,counters,externalRequests:denied.length,productionCalls:0},null,2));
 }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r));await rm(temporary,{recursive:true,force:true});}
