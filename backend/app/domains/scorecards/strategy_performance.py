@@ -50,9 +50,13 @@ async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
     begin = datetime.combine(start, time.min, zone).astimezone(timezone.utc)
     until = datetime.combine(end + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
     now = min(until, datetime.now(timezone.utc))
+    # Workflow TimestampMixin stores naive UTC (PostgreSQL timestamp without time zone).
+    # asyncpg cannot encode aware datetimes for that column type. Keep aware values
+    # for market-date conversions but bind naive UTC at the database boundary.
+    begin_db, now_db = begin.replace(tzinfo=None), now.replace(tzinfo=None)
     def scope(*fields):
         return select(*fields).select_from(Stage).join(Workflow).where(
-            Workflow.user_id == owner, Workflow.portfolio == portfolio, Stage.created_at >= begin, Stage.created_at < now)
+            Workflow.user_id == owner, Workflow.portfolio == portfolio, Stage.created_at >= begin_db, Stage.created_at < now_db)
     data = Stage.summary_json
     finals = (await db.execute(scope(Stage.id, Stage.workflow_id, Stage.created_at, data["result"])
         .where(of_kind("final"), Stage.status == "completed").order_by(Stage.id.desc()).limit(501))).all()
@@ -69,7 +73,7 @@ async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
     if missing_ids:
         pinned = (await db.execute(select(Stage.id, Stage.workflow_id, Stage.created_at, data["manifest"])
             .select_from(Stage).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio,
-                Stage.id.in_(missing_ids), Stage.created_at < now, of_kind("revision"), Stage.status == "completed"))).all()
+                Stage.id.in_(missing_ids), Stage.created_at < now_db, of_kind("revision"), Stage.status == "completed"))).all()
         revs.update({r.id: r for r in pinned})
     rev_by_workflow = {}
     for r in revisions:
