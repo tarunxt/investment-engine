@@ -35,7 +35,7 @@ export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
   const portfolio = market === "india" ? "india" : "indmoney_us";
   const endpoint = `${URLs.runs.create()}/scorecards/${portfolio}/buy-history/reconciliation`;
   const [loaded, setLoaded] = useState<{endpoint: string; status: Status | null} | null>(null);
-  const [requestedAt, setRequestedAt] = useState<number | null>(null);
+  const [pending, setPending] = useState<{baseline: string | null} | null>(null);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
   const status = loaded?.endpoint === endpoint ? loaded.status : null;
@@ -48,32 +48,32 @@ export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
         const result = await apiService.get<Status | null>(endpoint, {signal: controller.signal});
         if (controller.signal.aborted) return;
         setLoaded({endpoint, status: result});
-        if (requestedAt && result && new Date(result.checked_at).getTime() >= requestedAt) {
-          setRequestedAt(null);
+        if (pending && result && (pending.baseline === null || Date.parse(result.checked_at) > Date.parse(pending.baseline))) {
+          setPending(null);
           setMessage("");
         }
       } catch (error) {
-        if (requestedAt && !controller.signal.aborted) {
+        if (pending && !controller.signal.aborted) {
           setMessage(error instanceof Error ? error.message : "Could not read broker reconciliation.");
         }
       }
     };
     void read();
-    const interval = window.setInterval(() => { if (!document.hidden) void read(); }, requestedAt ? 4000 : 60000);
-    const timeout = requestedAt ? window.setTimeout(() => {
-      setRequestedAt(null);
+    const interval = window.setInterval(() => { if (!document.hidden) void read(); }, pending ? 4000 : 60000);
+    const timeout = pending ? window.setTimeout(() => {
+      setPending(null);
       setMessage("The check is queued. This panel will update when the worker finishes.");
     }, 90000) : undefined;
     return () => { controller.abort(); window.clearInterval(interval); window.clearTimeout(timeout); };
-  }, [endpoint, requestedAt]);
+  }, [endpoint, pending]);
 
   const request = async () => {
     setStarting(true);
     setMessage("");
-    const startedAt = Date.now();
     try {
+      const prior = await apiService.get<Status | null>(endpoint);
       await apiService.post(endpoint, {});
-      setRequestedAt(startedAt);
+      setPending({baseline: prior?.checked_at ?? null});
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not queue the broker reconciliation.");
     } finally {
@@ -97,9 +97,9 @@ export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
   return <section aria-label="Broker trade reconciliation" className="mt-3 rounded border border-slate-200 px-2.5 py-2 text-xs text-slate-700">
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
       <span className="font-semibold">{status?.snapshot_at ? `${status.reconciled_count}/${status.holding_count} holdings reconciled` : "Broker trade reconciliation"}</span>
-      <button type="button" onClick={() => void request()} disabled={starting || requestedAt !== null}
+      <button type="button" onClick={() => void request()} disabled={starting || pending !== null}
         className="font-semibold text-blue-800 underline disabled:opacity-50">
-        {starting || requestedAt ? "Checking trade reconciliation…" : "Recheck trade reconciliation"}
+        {starting || pending ? "Checking trade reconciliation…" : "Recheck trade reconciliation"}
       </button>
     </div>
     {status ? <p className="text-slate-600">Latest check {new Date(status.checked_at).toLocaleString("en-GB")}
