@@ -10,6 +10,7 @@ import math
 from uuid import uuid4
 
 import httpx
+from redis.exceptions import RedisError
 
 from app.domains.bottom_fishing import upstox_data
 from app.domains.zerodha.upstox_quote_guard import QuoteGuard, RELEASE, redis_client
@@ -23,11 +24,46 @@ REQUEST_SPACING = 0.075  # Leave room under the shared 20-read/second limit for 
 TIMEOUT = 11
 CACHE_TTL = 12 * 3600
 RETRY_TTL = 240
+PRIVATE_CACHE = "tight-base:private:v1"
 OHLCV = ("open", "high", "low", "close", "volume")
 NO_PRICE_ACTIONS = frozenset({"agm", "egm", "board meeting", "buyback", "annual general meeting",
                               "extraordinary general meeting", "annual general meeting (agm)",
                               "extraordinary general meeting (egm)"})
 FETCH_ERRORS = upstox_data.STOP_CODES | {"unavailable", "invalid_response"}
+
+
+def action_key(isin, first, last):
+    return f"actions:{isin}:{first}:{last}"
+
+
+def action_witness(isin, provider):
+    return {"actions": provider["actions"], "sources": [f"{upstox_data.FUNDAMENTALS_URL}/{isin}/corporate-actions"]}
+
+
+async def cached_action_windows(owner, identities, schedule):
+    """Reuse validated private observations for this owner and exact date window without a broker read."""
+    if not identities or not schedule:
+        return {}
+    first, last = next(iter(schedule)), next(reversed(schedule))
+    isins = list(dict.fromkeys(identities.values()))
+    keys = [f"{PRIVATE_CACHE}:{owner}:{action_key(isin, first, last)}" for isin in isins]
+    try:
+        async with asyncio.timeout(2), redis_client() as cache:
+            receipts = await cache.mget(keys)
+    except (TimeoutError, RedisError, OSError, RuntimeError):
+        log.warning("Could not read cached India chart action evidence")
+        return {}
+    windows = {}
+    for isin, saved in zip(isins, receipts, strict=True):
+        if saved is None:
+            continue
+        try:
+            provider = json.loads(saved)
+            if isinstance(provider["actions"], list):
+                windows[isin] = action_witness(isin, provider)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return {key: windows[isin] for key, isin in identities.items() if isin in windows}
 
 
 def effective_date(value):
@@ -106,7 +142,7 @@ class PrivateRecovery:
     def __init__(self, client, cache, owner, token):
         self.client, self.cache, self.token = client, cache, token
         self.guard = QuoteGuard(cache, owner, "tight-base-private-recovery", ())
-        self.namespace = f"tight-base:private:v1:{owner}"
+        self.namespace = f"{PRIVATE_CACHE}:{owner}"
         self.limit = asyncio.Semaphore(FETCH_CONCURRENCY)
         self.pace = asyncio.Lock()
         self.next_request_at = 0.0
@@ -167,13 +203,12 @@ class PrivateRecovery:
                 events = await upstox_data.corporate_actions(self.client, self.guard, self.token, isin)
                 return ledger(events, first, last)
 
-            provider, failure = await self.load(f"actions:{isin}:{first}:{last}", read_actions)
+            provider, failure = await self.load(action_key(isin, first, last), read_actions)
             if provider is None:
                 self.failures[listing] = f"actions_{failure}"
                 return
             if listing not in action_windows:
-                action_windows[listing] = {"actions": provider["actions"],
-                                            "sources": [f"{upstox_data.FUNDAMENTALS_URL}/{isin}/corporate-actions"]}
+                action_windows[listing] = action_witness(isin, provider)
                 self.stats["private_action_windows"] += 1
             if not need_bars:
                 return

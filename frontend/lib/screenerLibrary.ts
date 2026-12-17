@@ -102,6 +102,8 @@ export type WorkflowScreens = Record<string, ClosingStatus & {
   capture_overdue?: boolean; relay_retried?: boolean;
   checking_tight_base_charts?: boolean; tight_base_evidence_id?: number;
   checking_setup_charts?: boolean; chart_evidence_id?: number; chart_coverage_missing?: number;
+  setup_coverage?: { unverified: number }; tight_base_coverage?: { unverified: number };
+  chart_recovery?: { checked_at: string; qualified: number; unverified: number; query_unverified: number; revision: number | null };
   native_capture?: boolean; price_recovery?: PriceHistoryCheck;
 }>;
 

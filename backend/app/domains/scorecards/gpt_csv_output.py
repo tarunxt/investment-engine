@@ -167,14 +167,15 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
                         values["tight_base_coverage"] = revised["coverage"]
                     if values.get("setup_policy"):
                         values.update(setup_coverage=revised["coverage"], selection=revised["coverage"].get("selection"))
-                elif chart_revision == 0 and tight_base_refresh.repairable(values):
+                if chart_revision is not None and tight_base_refresh.repairable(values):
                     latest = await tight_base_refresh.with_latest_evidence(db, user.id, {**values, "id": upload_id})
                     recovered = latest.get("tight_base_evidence_id") or latest.get("chart_evidence_id")
-                    if recovered:
+                    if recovered and recovered != chart_revision:
                         values["recovered_chart_revision"] = recovered
-                if chart_revision in (None, 0) and not revised and "recovered_chart_revision" not in values:
+                if tight_base_refresh.repairable(values) and "recovered_chart_revision" not in values:
                     if progress := await tight_base_refresh.progress_summary(db, user.id, scope, upload_id):
-                        values["chart_recovery"] = progress
+                        if not revised or progress["checked_at"] > revised["checked_at"]:
+                            values["chart_recovery"] = progress
             capture = {"capture": {"id": upload_id, "source": values.get("source"),
                                    "data_as_of": values.get("data_as_of"), "query": values.get("query"),
                                    **({field: values[field] for field in ("required_query", "tight_base_coverage",
@@ -359,7 +360,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
     }, record.id)
     if chart_recovery is not None and tight_base_refresh.repairable(summary):
         outcome = tight_base_refresh.result(qualified, coverage, summary["chart_checked_at"])
-        tight_base_refresh.save_progress(db, owner, scope, record.id, chart_recovery, outcome)
+        tight_base_refresh.save_progress(db, owner, scope, record.id, chart_recovery, outcome, qualified)
     result = {**summary, "id": record.id}
     await db.commit()
     return result

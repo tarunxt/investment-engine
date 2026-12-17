@@ -30,7 +30,10 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
   const status = info ?? { state: "idle" };
   const waiting = workflow?.waiting_for_fresh_scan;
   const tightBase = market === "india" && scan === "tight-base";
-  const tileStatus = captureTileStatus(status, workflow, tightBase);
+  const recovery = market === "india" ? workflow?.chart_recovery : undefined;
+  const recoveryStatus = recovery && [recovery.unverified ? `${recovery.unverified.toLocaleString("en-IN")} charts still unverified` : "Chart recheck complete",
+    recovery.query_unverified ? `${recovery.query_unverified.toLocaleString("en-IN")} missing query inputs` : ""].filter(Boolean).join(" · ");
+  const tileStatus = captureTileStatus(recoveryStatus ? {...status, error: recoveryStatus} : status, workflow, tightBase);
   const at = workflow ? workflow.finished_at ?? workflow.last_run_at : latest?.uploaded_at;
   const captured = workflow ? workflow.market_as_of : latest?.data_as_of;
   const href = market === "us" ? usRuleCaptureHref(scan, workflow?.native_capture ? workflow.id : undefined)
@@ -48,17 +51,26 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
         {priceRecovery.pending ? `Recovering daily data for ${priceRecovery.pending} listings` : "Retrying verified US closing data"}
       </p>}
       <RuleTileMetrics kind="screener" at={at} llms={market === "us" ? "0" : "GPT Scheduler"} stocks={workflow ? workflow.count : latest?.valid}
+        stocksLabel={recovery ? "Stocks used at merge" : undefined}
         parameters={workflow?.parameters ?? latest?.parameters}
         startedAt={workflow?.started_at} finishedAt={workflow?.finished_at}
         seconds={workflow?.started_at ? undefined : workflow?.duration_seconds ?? latest?.duration_seconds}/>
       <UnmatchedScanRows count={workflow?.unmatched}/>
+      {recovery && <p className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs text-slate-700">
+        <span>Latest chart recheck</span>
+        <Link className="font-medium text-indigo-700 hover:underline" href={href + "&view=output"}>
+          {recovery.qualified.toLocaleString("en-IN")} qualified · {csvDate(recovery.checked_at, "Asia/Kolkata")}
+        </Link>
+      </p>}
       {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
         <span>Data as of</span><time dateTime={captured}>{csvDate(captured, market === "us" ? "America/New_York" : "Asia/Kolkata")}</time>
       </p>}
       {captureSource}
     </>}
     details={<>
-      {status.error && <p role="alert" className="text-xs text-rose-800">{status.error}</p>}
+      {status.error && (recovery
+        ? <p className="text-xs text-slate-700">At merge · {status.error}</p>
+        : <p role="alert" className="text-xs text-rose-800">{status.error}</p>)}
       <Link href={market === "us" ? href : portfolioCsvHref("india")} className="text-xs font-medium text-indigo-700 hover:underline">
         {market === "us" ? "View Screener Output" : "GPT inject Screener output 2"}</Link>
     </>}>

@@ -23,6 +23,7 @@ from .og_setup_gate import POLICY as SETUP_POLICY, SCANS
 log = logging.getLogger(__name__)
 SCOPE = "gpt-output-2-tight-base"
 EVENT = "chart-revision"
+PINNED_PARTIAL = "chart-revision-at-merge"
 PROGRESS = "chart-recovery"
 REPAIR_GRACE = timedelta(seconds=90)
 RECENT_CAPTURE_AGE = timedelta(days=4)
@@ -51,7 +52,10 @@ def wait_for_charts(upload, now):
 async def revision(db, owner, upload_id, revision_id=None, *, scan=TIGHT_BASE):
     from .gpt_csv_output import scan_scope
 
-    query = records(owner, "india", scan_scope(scan), EVENT).where(ActivityLog.resource_id == upload_id)
+    scope = scan_scope(scan)
+    events = (EVENT,) if revision_id is None else (EVENT, PINNED_PARTIAL)
+    query = select(ActivityLog).where(ActivityLog.user_id == owner, ActivityLog.resource_id == upload_id,
+                                      ActivityLog.action.in_([kind("india", scope, event) for event in events]))
     if revision_id is not None:
         query = query.where(ActivityLog.id == revision_id)
     row = await db.scalar(query.order_by(ActivityLog.id.desc()).limit(1))
@@ -72,8 +76,8 @@ async def progress_record(db, owner, scope, upload_id):
     return await db.scalar(query.order_by(ActivityLog.id.desc()).limit(1))
 
 
-def save_progress(db, owner, scope, upload_id, recovery, outcome, row=None, *, requested_at=None):
-    data = {"state": recovery.snapshot(), "outcome": outcome, "requested_at": requested_at}
+def save_progress(db, owner, scope, upload_id, recovery, outcome, charts, row=None, *, requested_at=None):
+    data = {"state": recovery.snapshot(), "outcome": outcome, "charts": charts, "requested_at": requested_at}
     if row is None:
         add(db, owner, "india", scope, PROGRESS, data, upload_id)
     else:
@@ -91,12 +95,69 @@ async def progress_summary(db, owner, scope, upload_id):
 async def with_latest_evidence(db, owner, upload):
     scan = scoped_scan(upload)
     if repairable(upload) and (saved := await revision(db, owner, upload["id"], scan=scan)):
-        coverage = saved["coverage"]
-        return {**upload, "valid": coverage["qualified"], "chart_checked_at": saved["checked_at"],
-                **({"tight_base_coverage": coverage, "tight_base_evidence_id": saved["id"]} if scan == TIGHT_BASE else
-                   {"chart_evidence_id": saved["id"]}),
-                **({"setup_coverage": coverage, "selection": coverage.get("selection")} if upload.get("setup_policy") else {})}
+        return apply_evidence(upload, saved["coverage"], saved["checked_at"], saved["id"])
     return upload
+
+
+def apply_evidence(upload, coverage, checked_at, evidence_id):
+    tight_base = scoped_scan(upload) == TIGHT_BASE
+    return {**upload, "valid": coverage["qualified"], "chart_checked_at": checked_at,
+            **({"tight_base_coverage": coverage, "tight_base_evidence_id": evidence_id} if tight_base else
+               {"chart_evidence_id": evidence_id}),
+            **({"setup_coverage": coverage, "selection": coverage.get("selection")} if upload.get("setup_policy") else {})}
+
+
+async def pin_progress(db, owner, upload):
+    """Freeze verified matches from a partial recheck in the existing Stage 2 transaction."""
+    from .gpt_csv_output import scan_scope
+
+    if not repairable(upload):
+        return upload
+    scope = scan_scope(scoped_scan(upload))
+    row = await progress_record(db, owner, scope, upload["id"])
+    if row is None:
+        return upload
+    progress = json.loads(row.details)
+    outcome, charts = progress["outcome"], progress.get("charts")
+    original, current = coverage_for(upload), outcome["coverage"]
+    if (charts is None or current.get("directory_unavailable") or current["qualified"] < original["qualified"]
+            or (current["qualified"] == original["qualified"] and current["unverified"] >= original["unverified"])):
+        return upload
+    checked_at = outcome["checked_at"]
+    saved = add(db, owner, "india", scope, PINNED_PARTIAL,
+                {"charts": charts, "coverage": current, "checked_at": checked_at}, upload["id"])
+    await db.flush()
+    return apply_evidence(upload, current, checked_at, saved.id)
+
+
+def json_payload(db, column):
+    return type_coerce(column, JSON) if db.bind.dialect.name == "sqlite" else cast(column, JSON)
+
+
+async def attach_workflow_progress(db, owner, outputs):
+    from .gpt_csv_output import scan_scope
+
+    captures = {row["portfolio_upload_id"]: scan for scan, row in outputs.items() if scan in SCANS
+                and row.get("portfolio_upload_id") and coverage_for(row).get("unverified")}
+    if not captures:
+        return
+    scope = {kind("india", scan_scope(scan), event): event for scan in captures.values() for event in (EVENT, PROGRESS)}
+    payload = json_payload(db, ActivityLog.details)
+    final = ActivityLog.action.in_([action for action, event in scope.items() if event == EVENT])
+    original, progress = payload["coverage"], payload["outcome"]["coverage"]
+    rows = await db.execute(select(
+        ActivityLog.resource_id, ActivityLog.id, final,
+        case((final, payload["checked_at"].as_string()), else_=payload["outcome"]["checked_at"].as_string()),
+        case((final, original["unverified"].as_integer()), else_=progress["unverified"].as_integer()),
+        case((final, original["qualified"].as_integer()), else_=progress["qualified"].as_integer()),
+        case((final, original["query_unverified"].as_integer()), else_=progress["query_unverified"].as_integer()),
+    ).where(ActivityLog.user_id == owner, ActivityLog.resource_id.in_(captures), ActivityLog.action.in_(scope))
+        .order_by(final.desc(), ActivityLog.id.desc()))
+    for upload_id, row_id, terminal, checked_at, unverified, qualified, query_unverified in rows:
+        row = outputs[captures[upload_id]]
+        if "chart_recovery" not in row and checked_at and checked_at > (row.get("finished_at") or row["last_run_at"]):
+            row["chart_recovery"] = {"checked_at": checked_at, "unverified": unverified, "qualified": qualified,
+                                     "query_unverified": query_unverified or 0, "revision": row_id if terminal else None}
 
 
 def result(charts, coverage, checked_at, revision_id=None):
@@ -156,7 +217,7 @@ async def recheck(db, owner, upload, source, *, requested=False):
                 row.details = json.dumps({**latest, "requested_at": checked_at}, ensure_ascii=False, allow_nan=False)
             outcome = latest["outcome"]
         else:
-            save_progress(db, owner, scope, upload["id"], recovery, outcome, row,
+            save_progress(db, owner, scope, upload["id"], recovery, outcome, charts, row,
                           requested_at=checked_at if requested else progress.get("requested_at"))
     else:
         data = {"charts": charts, "coverage": coverage, "checked_at": checked_at}
@@ -176,7 +237,7 @@ async def recent_captures(db, now):
     witness = aliased(ActivityLog)
     scopes = [scan_scope(scan) for scan in SCANS]
     cutoff = now - RECENT_CAPTURE_AGE
-    payload = (type_coerce(witness.details, JSON) if db.bind.dialect.name == "sqlite" else cast(witness.details, JSON))
+    payload = json_payload(db, witness.details)
     progress = select(witness.id).where(witness.user_id == upload.user_id, witness.resource_id == upload.id,
                                         witness.action.in_([kind("india", scope, PROGRESS) for scope in scopes]))
     requested = progress.where(payload["requested_at"].as_string() >= cutoff.isoformat()).exists()
@@ -195,7 +256,7 @@ async def recent_captures(db, now):
                                             witness.action.in_([kind("india", scope, EVENT) for scope in scopes])).exists()
     rows = await db.execute(select(upload.id, upload.user_id, upload.details).join(ranked, ranked.c.id == upload.id)
                             .where(or_(ranked.c.position == 1, active, requested), ~has_revision, ~no_chart_gaps)
-                            .order_by(case((requested, 0), else_=1), upload.id.desc()))
+                            .order_by(case((active, 0), (requested, 1), else_=2), upload.id.desc()))
     return [(owner, {**json.loads(details), "id": upload_id}) for upload_id, owner, details in rows]
 
 

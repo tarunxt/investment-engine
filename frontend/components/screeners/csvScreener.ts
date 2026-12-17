@@ -18,7 +18,7 @@ export type TightBaseCoverage = {
   recovery_batch?: { size: number; batches: number; remaining_in_sweep: number };
   archive_check?: { actions?: string; action_window?: string; session_files_needed?: number; session_files_used?: number;
     session_files_attempted?: number; session_files_deferred?: number; session_file_failures?: Record<string, number>;
-    private_requests?: number; private_action_windows?: number; private_candle_windows?: number;
+    private_requests?: number; private_action_windows?: number; private_cached_action_windows?: number; private_candle_windows?: number;
     private_stop?: "budget" | "rate_limit" | "access" | "connection" };
 };
 export type PortfolioCsvDataset = {

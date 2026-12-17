@@ -43,7 +43,7 @@ def _contiguous_same_feed(history, schedule):
 
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
-                           gaps=None, private=None, allow_short=False, allowed_feeds=None,
+                           gaps=None, private=None, cached_owner=None, cached_report=None, allow_short=False, allowed_feeds=None,
                            required_sessions=CHANNEL_HISTORY_SESSIONS):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
@@ -78,6 +78,14 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                          if rows and (gaps is None or len(rows) >= (
                              TIGHT_BASE_WIDTH_SESSIONS if allow_short else required_sessions))}
             action_windows = await market_archive.read_action_windows(db, exact, dates, observed, combine=gaps is not None)
+            if cached_owner is not None:
+                from .india_tight_base_upstox import cached_action_windows
+
+                wanted = {key: exact[key] for key in dates.keys() - action_windows.keys()}
+                cached = await cached_action_windows(cached_owner, wanted, schedule)
+                action_windows.update(cached)
+                if cached and cached_report is not None:
+                    cached_report["private_cached_action_windows"] = cached_report.get("private_cached_action_windows", 0) + len(cached)
             if private:
                 await private.fill(exact, schedule, archive, action_windows, splits=splits)
                 observed = datetime.now(timezone.utc)
@@ -169,14 +177,17 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         schedules, manifest, _, _ = await archive_scope(db, captured_at.astimezone(INDIA).date(),
                                                         min(known_at, captured_at), None, None, CHANNEL_HISTORY_SESSIONS)
 
-        async def read(candidates, observed, private=None):
+        async def read(candidates, observed, private=None, use_cached=False):
+            cache_args = {"cached_owner": owner, "cached_report": private_report} if use_cached else {}
             windows = await archived_windows(db, "india", candidates, captured_at, observed, schedules=schedules,
-                                             gaps=gaps, allow_short=recover and setup in (None, TIGHT_BASE), private=private)
+                                             gaps=gaps, allow_short=recover and setup in (None, TIGHT_BASE), private=private,
+                                             **cache_args)
             state.record_windows(windows, setup)
             return {key: isin for key, isin in candidates.items() if key not in state.decisions}
 
         # Evaluate every pending listing against saved evidence before choosing which can use network calls.
-        missing = await read({key: isin for key, isin in identities.items() if key not in state.decisions}, known_at)
+        missing = await read({key: isin for key, isin in identities.items() if key not in state.decisions}, known_at,
+                             use_cached=recover and owner is not None)
         if recover and missing:
             from .india_tight_base_archive import index_action_history, repair_india_tight_base_archive
 

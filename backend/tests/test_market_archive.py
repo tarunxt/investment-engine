@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from email.utils import format_datetime
 from io import BytesIO
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
@@ -530,6 +531,45 @@ async def test_india_chart_recovery_sweeps_598_gaps_and_preserves_verified_batch
     first_sweep = [key for batch in exchange_batches[:6] for key in batch]
     assert len(set(first_sweep)) == len(first_sweep) == 598
     assert priority_listing not in exchange_batches[6]
+
+
+@pytest.mark.asyncio
+async def test_india_scan_checks_cached_upstox_actions_outside_the_network_batch(db_factory, monkeypatch):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards import india_tight_base_archive, india_tight_base_identity, india_tight_base_upstox, og_advice_sources
+
+    captured = STAMP("2026-12-17T11:22:00+05:30")
+    schedule = technical_sources.session_calendar(captured, "NSE", [], 127)
+    first, last = next(iter(schedule)), next(reversed(schedule))
+    identities = {f"NSE:CACHED{n:03}": f"INE{n:09}" for n in range(105)}
+    resolutions = [({"exchange": "NSE", "symbol": key.split(":")[1], "isin": isin}, None, None)
+                   for key, isin in identities.items()]
+    candles = {
+        key: {day: india_candle(key, isin, day, stamp, captured.isoformat()) for day, stamp in schedule.items()}
+        for key, isin in identities.items()
+    }
+    cache = FakeRedis(decode_responses=True)
+    for isin in identities.values():
+        await cache.set(f"{india_tight_base_upstox.PRIVATE_CACHE}:42:{india_tight_base_upstox.action_key(isin, first, last)}",
+                        json.dumps({"actions": [], "ex_dates": [], "missing_cash_date": False}))
+
+    @asynccontextmanager
+    async def redis_client():
+        yield cache
+
+    repair = AsyncMock(side_effect=AssertionError("Covered listings require zero exchange requests"))
+    monkeypatch.setattr(india_tight_base_upstox, "redis_client", redis_client)
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
+    monkeypatch.setattr(india_tight_base_identity, "read_bars", AsyncMock(return_value=candles))
+    monkeypatch.setattr(india_tight_base_archive, "repair_india_tight_base_archive", repair)
+    async with db_factory.begin() as db:
+        _, coverage = await og_advice_sources.india_tight_base_assessment(db, resolutions, captured, recover=True, owner=42)
+    assert coverage["candidates"] == 105 and coverage["unverified"] == 0
+    assert coverage["archive_check"]["private_cached_action_windows"] == 105
+    assert await india_tight_base_upstox.cached_action_windows(8, identities, schedule) == {}
+    assert await india_tight_base_upstox.cached_action_windows(42, identities, dict(list(schedule.items())[:-1])) == {}
+    repair.assert_not_awaited()
+    await cache.aclose()
 
 
 @pytest.mark.asyncio
