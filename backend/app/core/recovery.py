@@ -13,6 +13,8 @@ from app.shared.exceptions import AppException
 
 ANALYSIS_TASK = "app.domains.jobs.tasks.execute_ai_job"
 ZERODHA_SYNC_TASK = "app.domains.zerodha.tasks.sync_portfolio_snapshot_task"
+KITE_TRADE_CAPTURE_TASK = "app.domains.zerodha.tasks.capture_kite_trade_history"
+TRADE_RECONCILIATION_TASK = "app.domains.portfolio_trades.tasks.reconcile_trade_history"
 PAIRWISE_TASK = "app.domains.scorecards.pair_task.advance_pairwise"
 THREATS_TASK = "app.domains.scorecards.tasks.process_threat_work"
 TECHNICAL_OUTCOMES_TASK = "app.domains.scorecards.tasks.backfill_technical_outcomes"
@@ -30,6 +32,7 @@ RECOVERY_TASKS = frozenset({
     ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK,
     US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
     SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, PNL_BACKFILL_TASK, LIVE_PERFORMANCE_TASK, PORTFOLIO_RISK_TASK,
+    KITE_TRADE_CAPTURE_TASK, TRADE_RECONCILIATION_TASK,
 })
 AUDIT_TASK = "app.domains.recommendation_audit.tasks.verify_reversal"
 
@@ -254,9 +257,12 @@ def recovery_http_allowed(method, path):
         ):
             # Owner-scoped preview observations. The optional override has separate replay and account gates.
             return True
-        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/buy-history/(?:read|import)", path):
-            # Read or import the authenticated owner's executed-trade records.
-            # Neither handler sends a broker order, queues work, or changes a workflow.
+        if re.fullmatch(
+            r"/runs/scorecards/(?:india|indmoney_us)/buy-history/"
+            r"(?:read|import|reconciliation|approvals(?:/[1-9][0-9]*/link)?)", path,
+        ):
+            # Owner-scoped trade evidence and approved-basket receipts. The
+            # isolated worker can reconcile evidence or read today's trades.
             return True
         if re.fullmatch(
             r"/runs/scorecards/(?:india|indmoney_us)/(?:csv-screeners/(?:og|bfs)/(?:upload|mapping|run|clear|reuse)"
