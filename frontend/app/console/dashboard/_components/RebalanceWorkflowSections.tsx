@@ -6870,7 +6870,7 @@ ${zerodhaExecutionMode === "direct_market"
           if (readiness?.uploaded) {
             swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id,
               startedAt: readiness.requested_at, endedAt: readiness.uploaded_at, missing: readiness.coverage?.unavailable.length,
-              ruleRecovery: readiness.rule_recovery };
+              ruleRecovery: readiness.rule_recovery, listingBreakdown: readiness.listing_breakdown };
           } else if (readiness?.input_state === "recovering" && latest?.sequence === sequence && activeExecution(latest.status)) {
             swing.parameterCsv = { sequence, status: "recovering", startedAt: readiness.requested_at,
               ruleRecovery: readiness.rule_recovery };
@@ -8641,6 +8641,7 @@ ${zerodhaExecutionMode === "direct_market"
               }
               parameterCsv = {sequence, status: "accepted", revision: ready.revision_id,
                 startedAt: ready.requested_at, endedAt: ready.uploaded_at ?? new Date().toISOString(),
+                listingBreakdown: ready.listing_breakdown,
                 ...(ready.coverage ? {missing: ready.coverage.unavailable.length} : {})};
             } catch (error) {
               if (!parameterCsv && !stopped()) parameterCsv = {sequence, status: "failed",
@@ -8650,12 +8651,15 @@ ${zerodhaExecutionMode === "direct_market"
               if (parameterCsv) updateStage(portfolio, "swing", {parameterCsv});
             }
             if (parameterCsv.revision !== source.id) source = await api.read(parameterCsv.revision);
-          } else if (parameters?.csv && source.manifest.sequence === sequence) {
+          } else if (parameters?.csv) {
             const ready = await api.parameterReadiness(source.id).catch(() => null);
-            if (ready?.uploaded) updateStage(portfolio, "swing", { parameterCsv: {
-              sequence, status: "accepted", revision: ready.revision_id,
-              startedAt: ready.requested_at, endedAt: ready.uploaded_at, missing: ready.coverage?.unavailable.length,
-            } });
+            if (ready?.uploaded && (source.manifest.sequence === sequence || ready.revision_id === source.id)) {
+              updateStage(portfolio, "swing", { parameterCsv: {
+                sequence, status: "accepted", revision: ready.revision_id,
+                startedAt: ready.requested_at, endedAt: ready.uploaded_at, missing: ready.coverage?.unavailable.length,
+                listingBreakdown: ready.listing_breakdown,
+              } });
+            }
           }
           if (await stopIfRequested()) return;
           if (checkpoint) { checkpoint.scoringRevision = source.id; saveIndiaCheckpoint(checkpoint); }
@@ -9473,6 +9477,7 @@ ${zerodhaExecutionMode === "direct_market"
                     updateStage(portfolio, "swing", {parameterCsv: resumed.uploaded ? {
                       ...parameterCsv, revision:resumed.revision_id, endedAt:resumed.uploaded_at,
                       missing:resumed.coverage?.unavailable.length, ruleRecovery:resumed.rule_recovery,
+                      listingBreakdown:resumed.listing_breakdown,
                     } : {sequence:parameterCsv.sequence,status:"recovering",startedAt:resumed.requested_at,
                       ruleRecovery:resumed.rule_recovery}});
                     if (resumed.dispatch_error) throw new Error(resumed.dispatch_error);

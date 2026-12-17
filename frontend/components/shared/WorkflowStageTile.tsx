@@ -10,7 +10,7 @@ import { StageErrorDetails } from "@/components/shared/StageErrorDetails";
 import { formatRebalanceCost, type StageCost } from "@/lib/rebalanceCost";
 import { cn } from "@/lib/utils";
 import { formatCompactStageTime } from "@/lib/datetime";
-import type { ThreatCounts, ThreatDiagnostics } from "@/lib/independentScorecards";
+import type { ParameterReadiness, ThreatCounts, ThreatDiagnostics } from "@/lib/independentScorecards";
 import { StageDurationBreakdownDialog } from "@/app/console/dashboard/_components/StageDurationBreakdownDialog";
 
 export type WorkflowStageKey =
@@ -70,8 +70,9 @@ export type StageInfo = StageCost & {
   rebalanceInputs?: number | null;
   sourceRevision?: number;
   parameterCsv?: { sequence: number; startedAt?: string; endedAt?: string; missing?: number;
-    ruleRecovery?: import("@/lib/independentScorecards").ParameterReadiness["rule_recovery"] } & (
-    { status: "requesting" | "waiting" | "recovering" | "failed" } | { status: "accepted"; revision: number }
+    ruleRecovery?: ParameterReadiness["rule_recovery"] } & (
+    { status: "requesting" | "waiting" | "recovering" | "failed" } |
+    { status: "accepted"; revision: number; listingBreakdown?: ParameterReadiness["listing_breakdown"] }
   );
   sourceListingCount?: number;
   finalInputs?: Record<string, unknown>;

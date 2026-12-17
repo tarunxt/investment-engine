@@ -1,6 +1,7 @@
 """Build the 33-input evidence table for a frozen Stage 1 and Stage 2 roster."""
 import json
 import math
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -75,6 +76,36 @@ def roster(manifest, sources):
         if groups or shared:
             rows.append((stock, groups))
     return sorted(rows, key=lambda row: (HOLDINGS not in row[1], row[0]["listing"]))
+
+
+def listing_breakdown(manifest):
+    """Count each parameter listing in its exact combination of frozen sources."""
+    sources = selected_sources(manifest)
+    labels = {HOLDINGS: "Active Stocks"}
+    for item in BUILTINS:
+        key = item["id"]
+        if key in sources:
+            labels[key] = sources[key] or item["name"]
+    for key, name in sources.items():
+        labels.setdefault(key, name or key)
+
+    source_ids = list(labels)
+    positions = {key: index for index, key in enumerate(source_ids)}
+    rows = roster(manifest, sources)
+    counts = Counter({(index,): 0 for index in range(len(source_ids))})
+    for _, groups in rows:
+        counts[tuple(sorted(positions[key] for key in groups))] += 1
+
+    # Place each overlap under its last source in the display order.
+    ordered = sorted(counts, key=lambda group: (group[-1] if group else len(source_ids), len(group), group))
+    breakdown = []
+    for group in ordered:
+        ids = [source_ids[index] for index in group]
+        label = " + ".join(labels[key] for key in ids) or "Source unavailable"
+        if len(group) > 1:
+            label += " (Common)"
+        breakdown.append({"sources": ids, "label": label, "count": counts[group]})
+    return {"total": len(rows), "groups": breakdown}
 
 
 def seed_rows(manifest, sources, *, allow_pinned=False):
