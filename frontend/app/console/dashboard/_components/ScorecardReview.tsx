@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScoreMatrixFormulaConfig } from "@/app/console/_components/FinalActionablesConsole";
 import { apiService } from "@/services/api";
 import { boardApi, boardEvent, cardLabel, type Board } from "@/lib/scorecardBoard";
-import { scorecardApi, scorecardMean, cards, isCard, type BasketFinal, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
+import { scorecardApi, scorecardMean, tightBaseScorecard, cards, isCard, type TightBaseChartCounts, type BasketFinal, type CardKey, type CardPolicy, type CardResult, type CardFinal, type SourceDetail, type SourceRevision, type VerifiedListing } from "@/lib/independentScorecards";
 import { CsvScorecardInputs } from "@/components/scorecards/CsvScorecardInputs";
 import { getCompatibleTargets, usesSingleScorecardJob, resolveStageModelKeys, type StageModelPreferences } from "@/lib/workflowStageModels";
 import { getAnalysisRunIdentity } from "@/lib/rebalanceRunIdentity";
@@ -49,6 +49,11 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   const [result,setResult]=useState<CardResult|null>(null),[final,setFinal]=useState<CardFinal|null>(null),[finalId,setFinalId]=useState(0);
   const [recoveredPreview,setRecoveredPreview]=useState<{from:number;basket:Extract<BasketFinal,{preview:true}>|null}|null>(null);
   const [followLatest,setFollowLatest]=useState(workflowSequence !== undefined);
+  const [chartRead, setChartRead] = useState<{
+    finalId: number; counts: TightBaseChartCounts | null; unavailable: boolean;
+  } | null>(null);
+  const pinnedFinalId = final?.id;
+  const pinnedTightBase = final?.attempts[tightBaseScorecard];
   const [comparison,setComparison]=useState<Record<string,unknown>[]>([]);
   const [chosen,setChosen]=useState<Record<string,number|undefined>>({});
   const [board,setBoard]=useState<Board|null>(null);
@@ -140,6 +145,32 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       window.removeEventListener("final-actionables-refresh", published);
     };
   },[api,followLatest,revisionId,stage,workflowSequence]);
+  useEffect(() => {
+    if (stage !== "actionables" || !pinnedFinalId || !pinnedTightBase) return;
+    let active = true;
+    void api.finalTightBaseChart(pinnedFinalId).then(evidence => {
+      if (!active) return;
+      const matching = evidence != null && evidence.output_id === pinnedTightBase;
+      setChartRead({
+        finalId: pinnedFinalId,
+        counts: matching ? evidence.counts : null,
+        unavailable: evidence != null && !matching,
+      });
+    }).catch(() => {
+      if (active) setChartRead({ finalId: pinnedFinalId, counts: null, unavailable: true });
+    });
+    return () => { active = false; };
+  }, [api, pinnedFinalId, pinnedTightBase, stage]);
+  const chart = chartRead?.finalId === pinnedFinalId ? chartRead : null;
+  const chartCounts = chart?.counts;
+  const chartText = !chart ? "Loading chart evidence…" : chart.unavailable ? "Chart evidence unavailable" :
+    chartCounts && chartCounts.verified + chartCounts.csv_only > 0
+      ? [
+          `${chartCounts.verified} chart-qualified`,
+          `${chartCounts.csv_only} CSV-only`,
+          ...(chartCounts.unknown ? [`${chartCounts.unknown} unknown`] : []),
+        ].join(" · ")
+      : "Not recorded";
   useEffect(()=>{if(stage!=="source")return;let active=true;void client.getRuns({limit:100,summary:true}).then(r=>active&&setSwings(r.items.filter(run=>{const i=getAnalysisRunIdentity(run);return i.stage==="swing"&&i.market===(broker==="india"?"india":"us");}))).catch(e=>active&&setError(String(e)));return()=>{active=false;};},[stage,client,broker]);
   const [rebalanceCheck,setRebalanceCheck]=useState<{revision:number;data:Awaited<ReturnType<typeof api.rebalanceReadiness>>}|null>(null);
   async function perform(action:()=>Promise<void>){if(requestGuard.current||!isCurrentWorkflowOwner(owner))return;requestGuard.current=true;setBusy(true);setError("");try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{requestGuard.current=false;setBusy(false);}}
@@ -337,6 +368,17 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
       <p>{final.pending_cards?.length ? "Provisional" : "Final"} #{final.id} · Stage 2 #{final.revision_id} · {meanForFinal
         ? "Simple average of available scores for each listing"
         : Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
+      <dl className="grid gap-2 rounded-lg border border-slate-200 p-3 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="font-semibold">{final.pending_cards?.length
+            ? "Complete coverage with available scorecards" : "Complete scorecard coverage"}</dt>
+          <dd>{final.rows.filter(row => row.status === "Complete").length}/{final.rows.length}</dd>
+        </div>
+        {pinnedTightBase != null && <div>
+          <dt className="font-semibold">Tight Base chart evidence · Output #{pinnedTightBase}</dt>
+          <dd role="status">{chartText}</dd>
+        </div>}
+      </dl>
       {final.policy.rebalance_sizing_version && <p className="text-sm text-slate-600">Saved portfolio sizing policy v{final.policy.rebalance_sizing_version}</p>}
       {final.threats && <div className="space-y-1 rounded-lg border border-slate-200 p-3 text-sm">
         <p className="font-semibold">Threats evidence used by this final</p>

@@ -229,7 +229,7 @@ async def available(db, owner, portfolio, sequence, *, technical_only=False):
         result=source.result_json
         if packet.get("packets"):
             pair["pair_counts"]=summarize(result["rows"],packet["packets"],"full",calls=result["jobs"],errors=len(result.get("errors",[])))
-    rebalance, final_summary = await rebalance_summary(db,scoped,rev,postgres,owner,portfolio)
+    rebalance, final_summary = await rebalance_summary(db, scoped, rev, owner, portfolio)
     if rebalance:
         cards["rebalance"]=rebalance
     if final_summary:
@@ -252,7 +252,39 @@ async def available(db, owner, portfolio, sequence, *, technical_only=False):
     return out
 
 
-async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
+async def saved_result_rows(db, owner, portfolio, revision, record_id, kind, fields, *, card=None):
+    data = Stage.summary_json
+    rows = data["result"]["rows"]
+
+    def scoped(*columns):
+        query = select(*columns).select_from(Stage).join(Workflow).where(
+            Stage.id == record_id, storage.of_kind(kind, revision),
+            Workflow.user_id == owner, Workflow.portfolio == portfolio,
+        )
+        return query.where(data["card"].as_string() == card) if card is not None else query
+
+    if db.get_bind().dialect.name != "postgresql":
+        return (await db.scalar(scoped(rows))) or []
+    # Only transfer the columns needed from this saved output.
+    array = func.jsonb_array_elements(jsonb_array(rows)).table_valued("value").lateral()
+    row = cast(array.c.value, JSONB)
+    columns = [
+        (row[name] if name in ("scores", "contributions") else row[name].as_string()).label(name)
+        for name in fields
+    ]
+    return (await db.execute(scoped(*columns).join(array, true()))).mappings().all()
+
+
+async def tight_base_chart_counts(db, owner, portfolio, revision, attempt_id):
+    rows = await saved_result_rows(
+        db, owner, portfolio, revision, attempt_id, "attempt", ("channel_verified",), card=CHANNEL_CARD,
+    )
+    flags = Counter(str(row.get("channel_verified")).lower() for row in rows)
+    return {"verified": flags["true"], "csv_only": flags["false"],
+            "unknown": len(rows) - flags["true"] - flags["false"]}
+
+
+async def rebalance_summary(db, scoped, revision, owner, portfolio):
     from .rebalance_audit import coverage_counts, final_counts
     data = Stage.summary_json
     result = data["result"]
@@ -264,21 +296,9 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
               result["policy"]["weights"], result["attempts"], result["policy"]["aggregation"].as_string())
               .where(storage.of_kind("final",revision))
               .order_by(Stage.id.desc()).limit(1))).first()
-    async def read_rows(record,fields, kind):
-        def specific(*columns):
-            return select(*columns).select_from(Stage).join(Workflow).where(Stage.id==record,
-                storage.of_kind(kind,revision),Workflow.user_id==owner,Workflow.portfolio==portfolio)
-        query = specific(result["rows"])
-        if not postgres:
-            return (await db.scalar(query)) or []
-        # Transfer only small scalar columns from the selected snapshot.
-        arr=func.jsonb_array_elements(jsonb_array(result["rows"])).table_valued("value").lateral()
-        obj=cast(arr.c.value,JSONB)
-        q=specific(*((obj[name] if name in ("scores","contributions") else obj[name].as_string()).label(name) for name in fields)).join(arr, true())
-        return (await db.execute(q)).mappings().all()
     has_output=None
     if latest:
-        rows=await read_rows(latest.id,("score","coverage","action"),"attempt")
+        rows=await saved_result_rows(db, owner, portfolio, revision, latest.id, "attempt", ("score", "coverage", "action"))
         counts=coverage_counts(rows)
         has_output={"output_id":latest.id,"run_id":latest.run_id,"covered":counts["assessed"],"expected":len(rows),
                     "used_output_id":final[1] if final else None,"final_id":final[0] if final else None,
@@ -300,8 +320,11 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
     if final:
         used=final[1]
         inputs=(has_output["expected"] if latest and used==latest.id else
-                len(await read_rows(used,("coverage",),"attempt")) if used else None)
-        rows=await read_rows(final[0],("status","action","sizing_reason","final","scores","contributions"),"final")
+                len(await saved_result_rows(db, owner, portfolio, revision, used, "attempt", ("coverage",))) if used else None)
+        rows = await saved_result_rows(
+            db, owner, portfolio, revision, final[0], "final",
+            ("status", "action", "sizing_reason", "final", "scores", "contributions"),
+        )
         summary={"id":final[0],"rebalance_output":used,"rebalance_inputs":inputs,**final_counts(rows)}
         if portfolio == "indmoney_us":
             summary["action_signals"] = sum(
@@ -317,13 +340,9 @@ async def rebalance_summary(db, scoped, revision, postgres, owner, portfolio):
             if (mean_policy or weight > 0) and count:
                 summary["contributors"][card] = {"output_id": attempt_id, "listings": count}
         if tight_base := summary.get("contributors", {}).get(CHANNEL_CARD):
-            evidence = await read_rows(tight_base["output_id"], ("channel_verified",), "attempt")
-            flags = Counter(str(row.get("channel_verified")).lower() for row in evidence)
-            summary["tight_base_chart"] = {
-                "verified": flags["true"],
-                "csv_only": flags["false"],
-                "unknown": len(evidence) - flags["true"] - flags["false"],
-            }
+            summary["tight_base_chart"] = await tight_base_chart_counts(
+                db, owner, portfolio, revision, tight_base["output_id"],
+            )
         if any(r.get("final") is not None for r in rows):
             summary["scored"]=sum(r.get("final") is not None for r in rows)
         elif rows and all(r.get("status")=="Unassessed" for r in rows):
