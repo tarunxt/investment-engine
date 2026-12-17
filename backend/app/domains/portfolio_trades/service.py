@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from .basket_receipts import approved_buy_evidence
 from .imports import VENUES
 from .models import PortfolioTrade
 from .provenance import linked_buy_contexts, purchase_cutoff, purchase_fields, purchase_observations, utc
@@ -93,9 +94,11 @@ def read_history(
         matches[listing] = [
             trade for trade in candidates.values() if matches_holding(trade, row, len(us_venues[row.symbol]) == 1)
         ]
-    linked, snapshots = linked_buy_contexts(db, user_id, list({
-        trade.trade_key: trade for fills in matches.values() for trade in fills
-    }.values()))
+    matched_trades = list({trade.trade_key: trade for fills in matches.values() for trade in fills}.values())
+    linked, snapshots = linked_buy_contexts(db, user_id, matched_trades)
+    # Explicit approval provenance takes priority over reconstructed signals.
+    # Do not mutate an older order receipt; it remains in the audit ledger.
+    snapshots.update(approved_buy_evidence(db, user_id, portfolio, matched_trades))
     for listing, fills in matches.items():
         row = requested[listing]
         for trade in fills:
