@@ -15,6 +15,7 @@ export type BuyHistoryFill = {
   purchase_final_score?: number | null;
   purchase_approval_id?: number | null;
   purchase_workflow_final_id?: number | null;
+  purchase_workflow_sequence?: number | null;
   purchase_score_window_days?: number | null;
 };
 export type BuyHistoryResponse = Record<string, BuyHistoryFill[]>;

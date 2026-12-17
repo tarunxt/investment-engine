@@ -38,6 +38,7 @@ class HoldingListing(BaseModel):
 
 class HistoryQuery(BaseModel):
     listings: list[HoldingListing] = Field(min_length=1, max_length=500)
+    as_of: datetime | None = None
 
 
 class PurchaseEvidence(BaseModel):
@@ -51,6 +52,7 @@ class PurchaseEvidence(BaseModel):
     purchase_final_score: float | None = Field(default=None, ge=0, le=100)
     purchase_approval_id: int | None = None
     purchase_workflow_final_id: int | None = None
+    purchase_workflow_sequence: int | None = None
     purchase_score_window_days: int | None = None
 
 
@@ -89,3 +91,24 @@ class ImportResult(BaseModel):
     imported: int
     duplicates: int
     ignored: int
+
+
+class ReconciliationIssue(BaseModel):
+    key: str
+    listing: str | None = None
+    reason: str
+    held_quantity: Decimal | None = None
+    open_quantity: Decimal | None = None
+    held_cost: Decimal | None = None
+    open_cost: Decimal | None = None
+    first_seen: datetime | None = None
+
+
+class ReconciliationStatus(BaseModel):
+    checked_at: datetime
+    snapshot_id: int | None = None
+    snapshot_at: datetime | None = None
+    holding_count: int = 0
+    reconciled_count: int = 0
+    repaired_executions: int = 0
+    issues: list[ReconciliationIssue] = Field(default_factory=list)

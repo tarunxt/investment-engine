@@ -34,6 +34,7 @@ celery.conf.imports = (
     "app.domains.scorecards.pair_task",
     "app.domains.scorecards.tasks",
     "app.domains.portfolio_events.risk_tasks",
+    "app.domains.portfolio_trades.tasks",
 )
 
 # Recovery of advisory verification requests lives in the consumer service,
@@ -98,6 +99,8 @@ celery.conf.task_routes = {
     "app.domains.scorecards.tasks.run_india_bottom_scorecard": {"queue": "ai"},
     "app.domains.scorecards.tasks.run_us_bottom_scorecard": {"queue": "ai"},
     "app.domains.zerodha.tasks.*": {"queue": "ai"},
+    "app.domains.portfolio_trades.tasks.reconcile_trade_history": {"queue": "ai"},
+    "app.domains.portfolio_trades.tasks.enqueue_portfolio_trade_reconciliations": {"queue": "beat"},
     "app.infrastructure.database.outbox.tasks.*": {"queue": "beat"},
 }
 
@@ -158,6 +161,19 @@ celery.conf.beat_schedule = {
         "task": "app.domains.zerodha.tasks.enqueue_kite_trade_history",
         "schedule": crontab(minute="*/15", hour="4-12"),
         "options": {"expires": 600},
+    },
+    # After each broker's regular close, allowing the holdings capture to settle.
+    "india-portfolio-trade-reconciliation": {
+        "task": "app.domains.portfolio_trades.tasks.enqueue_portfolio_trade_reconciliations",
+        "schedule": crontab(minute=15, hour=13),
+        "args": ("india",),
+        "options": {"expires": 1800},
+    },
+    "us-portfolio-trade-reconciliation": {
+        "task": "app.domains.portfolio_trades.tasks.enqueue_portfolio_trade_reconciliations",
+        "schedule": crontab(minute=15, hour=1),
+        "args": ("us",),
+        "options": {"expires": 1800},
     },
     "polymarket-auto-live-due-run-scan": {
         "task": "app.domains.polymarket_auto_live.tasks.enqueue_due_polymarket_auto_live_runs",

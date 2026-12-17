@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from app.core.logging import get_logger
 from app.domains.portfolio_trades.imports import parse_kite_fills
 from app.domains.portfolio_trades.repository import save_fills
+from app.domains.portfolio_trades.tasks import enqueue_reconciliation
 from app.domains.zerodha.audit import SyncZerodhaAuditRepository
 from app.domains.zerodha.portfolio import build_portfolio_snapshot, current_snapshot_date
 from app.domains.zerodha.repository import (
@@ -74,6 +75,7 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                 details={"reason": "session_expired", "source": source},
             )
             db.commit()
+            enqueue_reconciliation(user_id, "india")
             return {"status": "skipped", "reason": "session_expired"}
 
         token = cred_repo.get_plaintext_token(user_id)
@@ -84,6 +86,7 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                 details={"reason": "missing_token", "source": source},
             )
             db.commit()
+            enqueue_reconciliation(user_id, "india")
             return {"status": "skipped", "reason": "missing_token"}
 
         try:
@@ -156,6 +159,7 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
             if trade_status in {"partial", "unavailable"}:
                 audit.log(user_id, "portfolio_trade_history_incomplete", details={"status": trade_status, "source": source})
             db.commit()
+            enqueue_reconciliation(user_id, "india")
             if trade_status in {"partial", "unavailable"}:
                 try:
                     capture_kite_trade_history.apply_async(
@@ -248,6 +252,12 @@ def capture_kite_trade_history(self, user_id: int, trade_day: str):
                 logger.warning("Skipped %s incomplete Kite equity fills for user %s", invalid, user_id)
             imported = save_fills(db, user_id, "india", current_fills)
             db.commit()
+            enqueue_reconciliation(user_id, "india")
+            if imported:
+                try:
+                    sync_portfolio_snapshot_task.apply_async(args=(user_id, "trade_capture"), countdown=45, expires=600)
+                except Exception:
+                    logger.exception("Could not queue holdings refresh after trade capture for user %s", user_id)
             return {"status": "completed", "imported": imported, "observed": len(current_fills), "invalid": invalid}
         except KiteError as exc:
             db.rollback()

@@ -8,6 +8,7 @@ import {URLs} from "@/lib/urls";
 import {apiService} from "@/services/api";
 import {workbookBase64} from "@/lib/tradeReportFile";
 import {BasketExecutionTracker} from "@/components/BasketExecutionTracker";
+import {PortfolioTradeReconciliation} from "@/components/PortfolioTradeReconciliation";
 
 type Currency = "INR" | "USD";
 type History = ReturnType<typeof basketBuyHistory>;
@@ -41,10 +42,10 @@ export function useBasketBuyHistory(open: boolean, market: BuyHistoryMarket, lis
     setVersion(current => current + 1);
   };
   useEffect(() => {
-    const {listings: requested} = JSON.parse(key) as {listings: BuyHistoryListing[]};
+    const {listings: requested, snapshotAt: asOf} = JSON.parse(key) as {listings: BuyHistoryListing[]; snapshotAt?: string};
     if (!open || !requested.length) return;
     const controller = new AbortController();
-    apiService.post<BuyHistoryResponse>(tradeHistoryEndpoint(market, "read"), {listings: requested}, {
+    apiService.post<BuyHistoryResponse>(tradeHistoryEndpoint(market, "read"), {listings: requested, as_of: asOf}, {
       signal: controller.signal, timeoutMs: 60_000,
     }).then(rows => {
       if (!controller.signal.aborted) setRead({key, rows});
@@ -53,6 +54,13 @@ export function useBasketBuyHistory(open: boolean, market: BuyHistoryMarket, lis
     });
     return () => controller.abort();
   }, [open, market, key, version]);
+  useEffect(() => {
+    if (!open || !shown) return;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) setVersion(current => current + 1);
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [open, shown]);
   const result = read?.key === key ? read : null;
   return {
     shown, setShown, bodyId, retry, rows: result?.rows ?? {},
@@ -136,9 +144,12 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
       title: screenerNotes.size ? [...new Set([...screenerNotes.values()].flatMap(notes => [...notes]))].join("\n")
         : transaction ? "Purchase-time screener evidence is unavailable" : undefined},
     "Purchase Workflow": {value: transaction ? <>
-      {[...new Set(lots.filter(({fill}) => fill.purchase_approval_id != null).map(({fill}) =>
-        `Run #${fill.buy_signal_sequence} · approval #${fill.purchase_approval_id}`))].map(value => <div key={value}>{value}</div>)}
-      {lots.some(({fill}) => fill.purchase_approval_id == null) && <div>Not explicitly linked</div>}
+      {[...new Set(lots.flatMap(({fill}) => {
+        const sequence = fill.purchase_workflow_sequence ?? (fill.purchase_approval_id != null ? fill.buy_signal_sequence : null);
+        if (sequence == null) return [];
+        return [`Run #${sequence}${fill.purchase_approval_id != null ? ` · approval #${fill.purchase_approval_id}` : " · broker order"}`];
+      }))].map(value => <div key={value}>{value}</div>)}
+      {lots.some(({fill}) => fill.purchase_workflow_sequence == null && fill.purchase_approval_id == null) && <div>Not explicitly linked</div>}
       {!lots.length && "—"}
     </> : null},
     "Purchase-time final score": {value: transaction ? <>
@@ -228,6 +239,7 @@ export function BuyHistoryTools({market, loading, error, hasTrades, onReload}: {
       {error && <span role="alert" className="text-red-700">{error} <button type="button" className="underline" onClick={onReload}>Retry</button></span>}
       {message && <span role={message.error ? "alert" : "status"} className={message.error ? "text-red-700" : "text-emerald-700"}>{message.text}</span>}
     </div>
+    <PortfolioTradeReconciliation market={market} />
     <details className="mt-1">
       <summary className="w-max cursor-pointer">CSV format</summary>
       {market === "india"

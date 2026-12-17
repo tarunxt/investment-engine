@@ -4,6 +4,7 @@ The existing owner-scoped broker audit ledger preserves the original approval
 and link events without modifying either fills or prior historical purchases.
 No endpoint in this module submits, changes or cancels any broker order.
 """
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
@@ -253,19 +254,38 @@ def link_basket_fills(db: Session, user_id: int, portfolio: Portfolio, approval_
 
 
 def approved_buy_evidence(db: Session, user_id: int, portfolio: Portfolio, trades: list[PortfolioTrade]) -> dict:
-    keys = {trade.trade_key for trade in trades if trade.side == "BUY"}
-    if not keys:
+    buys = {trade.trade_key: trade for trade in trades if trade.side == "BUY"}
+    if not buys:
         return {}
-    links = {key: link for key, link in _linked_fills(db, user_id, portfolio).items() if key in keys}
+    links = {key: link for key, link in _linked_fills(db, user_id, portfolio).items() if key in buys}
     if not links:
         return {}
     receipts = {event.id: event for event in db.scalars(_events(db, user_id, portfolio, APPROVAL).where(
         ZerodhaAuditLog.id.in_({link["approval_id"] for link in links.values()})))}
-    result = {}
+    # Sibling fills share a confirmed broker order only when the full execution
+    # identity agrees. Similar price, size or ticker alone is insufficient.
+    def order_key(trade):
+        return trade.trade_date, trade.exchange, trade.symbol, trade.broker_order_id
+
+    order_links = defaultdict(set)
     for key, link in links.items():
-        receipt = receipts.get(link["approval_id"])
-        row = next((row for row in receipt.details["rows"] if row["listing"] == link["listing"]), None) if receipt else None
+        if buys[key].broker_order_id:
+            order_links[order_key(buys[key])].add((link["approval_id"], link["listing"]))
+    result = {}
+    for key, trade in buys.items():
+        if key in links:
+            approval_id, listing = links[key]["approval_id"], links[key]["listing"]
+        else:
+            established = order_links.get(order_key(trade), set())
+            if len(established) != 1 or not trade.executed_at:
+                continue
+            approval_id, listing = next(iter(established))
+        receipt = receipts.get(approval_id)
+        row = next((row for row in receipt.details["rows"] if row["listing"] == listing), None) if receipt else None
         if row is None or row["side"] != "BUY":
+            continue
+        if key not in links and (not _matches(row, trade, portfolio) or
+                                 not _utc(receipt.created_at) <= _utc(trade.executed_at) <= _utc(receipt.created_at) + timedelta(days=7)):
             continue
         result[key] = {
             "purchase_score": row["mean_score"], "purchase_score_count": row["mean_count"],
@@ -273,6 +293,7 @@ def approved_buy_evidence(db: Session, user_id: int, portfolio: Portfolio, trade
             "buy_signal_sequence": receipt.details["sequence"], "buy_signal_at": _utc(receipt.created_at),
             "buy_screener_source": "approved_basket", "purchase_final_score": row["final_score"],
             "purchase_approval_id": receipt.id, "purchase_workflow_final_id": receipt.details["final_id"],
+            "purchase_workflow_sequence": receipt.details["sequence"],
             "purchase_score_window_days": row["mean_days"],
         }
     return result

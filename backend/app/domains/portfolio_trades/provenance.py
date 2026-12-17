@@ -64,10 +64,21 @@ def _final_listing(final, listing: str) -> tuple[dict, list[str]] | None:
     row = matched[0]
     venues = row.get("venue_listings")
     identities = [listing, row.get("listing"), *(venues if isinstance(venues, list) else [])]
-    return saved_buy_context(
+    context = saved_buy_context(
         row, workflow_id=final.workflow_id, revision_id=final.revision_id, sequence=final.sequence,
         timestamp=utc(final.created_at),
-    ), list(dict.fromkeys(key for key in identities if isinstance(key, str) and ":" in key))
+    )
+    score = row.get("final")
+    context["purchase_workflow_final_id"] = final.id
+    context["purchase_final_score"] = score if type(score) in (int, float) and 0 <= score <= 100 else None
+    return context, list(dict.fromkeys(key for key in identities if isinstance(key, str) and ":" in key))
+
+
+def _linked_workflow(context: dict | None) -> dict:
+    if not context or "purchase_workflow_final_id" not in context:
+        return {}
+    return {"purchase_workflow_final_id": context["purchase_workflow_final_id"],
+            "purchase_workflow_sequence": context["sequence"], "purchase_final_score": context["purchase_final_score"]}
 
 
 def linked_buy_contexts(db: Session, user_id: int, trades: list[PortfolioTrade]) -> tuple[dict, dict]:
@@ -113,10 +124,11 @@ def linked_buy_contexts(db: Session, user_id: int, trades: list[PortfolioTrade])
         except ValidationError:
             snapshot = None
         for trade in buys[key]:
+            context = matched[0] if matched and _preceded_purchase(matched[0]["at"], trade) else None
             if snapshot and snapshot.purchase_score_at and _preceded_purchase(snapshot.purchase_score_at, trade):
-                snapshots[trade.trade_key] = snapshot.model_dump()
-            elif matched and _preceded_purchase(matched[0]["at"], trade):
-                contexts[trade.trade_key] = matched[0]
+                snapshots[trade.trade_key] = {**snapshot.model_dump(), **_linked_workflow(context)}
+            elif context:
+                contexts[trade.trade_key] = context
     return contexts, snapshots
 
 
@@ -165,6 +177,7 @@ def purchase_fields(db, identities, observations, linked, manifests):
     scores = next(([row["score"] for row in history if row["score"] is not None]
                    for history in histories if any(row["score"] is not None for row in history)), [])
     return dict(purchase_score=sum(scores) / len(scores) if scores else None, purchase_score_count=len(scores),
+                **_linked_workflow(linked),
                 **buy_screener_evidence(db, linked, [row for history in histories for row in history], manifests))
 
 
