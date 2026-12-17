@@ -172,11 +172,15 @@ async def dataset(upload_id: int, portfolio: Portfolio, response: Response,
                     recovered = latest.get("tight_base_evidence_id") or latest.get("chart_evidence_id")
                     if recovered:
                         values["recovered_chart_revision"] = recovered
+                if chart_revision in (None, 0) and not revised and "recovered_chart_revision" not in values:
+                    if progress := await tight_base_refresh.progress_summary(db, user.id, scope, upload_id):
+                        values["chart_recovery"] = progress
             capture = {"capture": {"id": upload_id, "source": values.get("source"),
                                    "data_as_of": values.get("data_as_of"), "query": values.get("query"),
                                    **({field: values[field] for field in ("required_query", "tight_base_coverage",
                                                                          "chart_checked_at", "chart_revision",
-                                                                         "recovered_chart_revision", "setup_policy", "setup_coverage", "selection")
+                                                                         "recovered_chart_revision", "chart_recovery",
+                                                                         "setup_policy", "setup_coverage", "selection")
                                        if field in values}
                                       if qualified is not None else {})}}
     from .og_advice_sources import india_listing
@@ -227,7 +231,7 @@ async def recheck_chart_capture(portfolio, upload_id, response, db, user, scan):
     if not tight_base_refresh.coverage_for(saved):
         raise HTTPException(409, "This capture predates verified chart filtering.")
     data = await archived_file(db, owner, market, upload_id, scope=scope)
-    return await tight_base_refresh.recheck(db, owner, saved, data)
+    return await tight_base_refresh.recheck(db, owner, saved, data, requested=True)
 
 
 @router.post("", status_code=201)
@@ -255,6 +259,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
         raise HTTPException(422, "A zero-match CSV must contain only the header.")
     as_of = digest = None
     tight_base_charts = setup_charts = None
+    chart_recovery = None
     if scope == HOLDINGS_SCOPE or filename.startswith(csv_scorecard_schema.EDITION_PREFIX) or tuple(headers) == csv_scorecard_schema.headers_for(market):
         if tuple(headers) != csv_scorecard_schema.headers_for(market) or any(len(cells) != len(headers) for _, cells in rows):
             raise HTTPException(422, "Use the 33 input columns and four metadata columns for this market.")
@@ -301,16 +306,21 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
             summary.update(request_id=request_id, scan=scan, query=query)
             setup = scan if request.get("setup_policy") == SETUP_POLICY and scan in REQUIREMENTS else None
             if scan == TIGHT_BASE or setup:
+                from .india_chart_recovery import ChartRecovery
+                from .india_setup_selection import recovery_priority, select as select_setup
                 from .og_advice_sources import india_tight_base_assessment
                 from .screener_queries import TIGHT_BASE_GATE
 
                 # Keep the per-owner lock off the public downloads. Recheck the frozen request before publishing.
                 await db.commit()
-                chart_args = {"setup": setup} if setup else {}
+                chart_recovery = ChartRecovery()
+                chart_args = {"recovery": chart_recovery}
+                if setup:
+                    chart_args.update(setup=setup, priority=await asyncio.to_thread(
+                        recovery_priority, scan, headers, rows, resolutions, request))
                 qualified, coverage = await india_tight_base_assessment(
                     db, resolutions, as_of, recover=True, directory_unavailable=bool(directory_warnings), owner=owner, **chart_args)
                 if setup:
-                    from .india_setup_selection import select as select_setup
                     qualified, coverage = select_setup(scan, qualified, coverage, headers, rows, resolutions, request)
                     summary.update(setup_policy=SETUP_POLICY, setup_coverage=coverage, required_query=REQUIREMENTS[scan],
                                    **({"selection": coverage["selection"]} if "selection" in coverage else {}))
@@ -347,6 +357,9 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
         **({"tight_base_charts": tight_base_charts} if tight_base_charts is not None else {}),
         **({"setup_charts": setup_charts} if setup_charts is not None else {}),
     }, record.id)
+    if chart_recovery is not None and tight_base_refresh.repairable(summary):
+        outcome = tight_base_refresh.result(qualified, coverage, summary["chart_checked_at"])
+        tight_base_refresh.save_progress(db, owner, scope, record.id, chart_recovery, outcome)
     result = {**summary, "id": record.id}
     await db.commit()
     return result

@@ -1,18 +1,21 @@
 """Retry incomplete India playbook chart evidence against the original capture."""
 
 import asyncio
+import base64
 import json
 import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import JSON, case, cast, func, or_, select, type_coerce
 from sqlalchemy.orm import aliased
 
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing import store
 from app.domains.zerodha.upstox_quote_guard import redis_client
+from .csv_import_format import read_csv
 from .csv_imports import add, kind, records
+from .india_chart_recovery import ChartRecovery
 from .og_advice_sources import india_tight_base_error
 from .og_chart_advice import TIGHT_BASE_CHANNEL_POLICY, TIGHT_BASE
 from .og_setup_gate import POLICY as SETUP_POLICY, SCANS
@@ -20,6 +23,7 @@ from .og_setup_gate import POLICY as SETUP_POLICY, SCANS
 log = logging.getLogger(__name__)
 SCOPE = "gpt-output-2-tight-base"
 EVENT = "chart-revision"
+PROGRESS = "chart-recovery"
 REPAIR_GRACE = timedelta(seconds=90)
 RECENT_CAPTURE_AGE = timedelta(days=4)
 
@@ -63,6 +67,27 @@ async def selected_revision(db, owner, upload_id, revision_id, *, scan=TIGHT_BAS
     return saved
 
 
+async def progress_record(db, owner, scope, upload_id):
+    query = records(owner, "india", scope, PROGRESS).where(ActivityLog.resource_id == upload_id)
+    return await db.scalar(query.order_by(ActivityLog.id.desc()).limit(1))
+
+
+def save_progress(db, owner, scope, upload_id, recovery, outcome, row=None, *, requested_at=None):
+    data = {"state": recovery.snapshot(), "outcome": outcome, "requested_at": requested_at}
+    if row is None:
+        add(db, owner, "india", scope, PROGRESS, data, upload_id)
+    else:
+        row.details = json.dumps(data, ensure_ascii=False, allow_nan=False)
+
+
+async def progress_summary(db, owner, scope, upload_id):
+    row = await progress_record(db, owner, scope, upload_id)
+    if row:
+        outcome = json.loads(row.details)["outcome"]
+        return {key: outcome[key] for key in ("coverage", "checked_at")}
+    return None
+
+
 async def with_latest_evidence(db, owner, upload):
     scan = scoped_scan(upload)
     if repairable(upload) and (saved := await revision(db, owner, upload["id"], scan=scan)):
@@ -79,46 +104,67 @@ def result(charts, coverage, checked_at, revision_id=None):
             "qualified_listings": sorted(charts), "chart_revision": revision_id}
 
 
-async def recheck(db, owner, upload, source):
+async def recheck(db, owner, upload, source, *, requested=False):
     from .gpt_csv_output import scan_scope
+    from .india_setup_selection import recovery_priority, select as select_setup
     from .og_advice_sources import india_tight_base_assessment
 
     scan = scoped_scan(upload)
+    scope = scan_scope(scan)
     saved = await revision(db, owner, upload["id"], scan=scan)
     if saved:
         return result(saved["charts"], saved["coverage"], saved["checked_at"], saved["id"])
+    original_charts = source.get("tight_base_charts", source.get("setup_charts", {}))
     if not repairable(upload):
-        return result(source.get("tight_base_charts", source.get("setup_charts", {})), coverage_for(upload),
-                      upload.get("chart_checked_at", upload["uploaded_at"]))
+        return result(original_charts, coverage_for(upload), upload.get("chart_checked_at", upload["uploaded_at"]))
+    row = await progress_record(db, owner, scope, upload["id"])
+    previous_details = row.details if row else None
+    progress = json.loads(previous_details) if previous_details else {}
+    if progress and not progress["outcome"]["coverage"]["unverified"]:
+        return progress["outcome"]
+    recovery = ChartRecovery.restore(progress.get("state"), original_charts)
     cutoff = datetime.fromisoformat(upload["data_as_of"])
     setup = upload.get("setup_policy") == SETUP_POLICY
-    charts, coverage = await india_tight_base_assessment(db, source["resolutions"], cutoff, recover=True,
-                                                         directory_unavailable=bool(source.get("directory_warnings")),
-                                                         owner=owner, **({"setup": scan} if setup else {}))
+    chart_args = {"recovery": recovery}
     if setup:
-        import base64
-        from .csv_import_format import read_csv
-        from .india_setup_selection import select as select_setup
         headers, rows, _ = await asyncio.to_thread(read_csv, base64.b64decode(source["content"]),
                                                     allow_empty=source.get("verified_empty", False))
+        chart_args.update(setup=scan, priority=await asyncio.to_thread(
+            recovery_priority, scan, headers, rows, source["resolutions"], upload))
+    charts, coverage = await india_tight_base_assessment(db, source["resolutions"], cutoff, recover=True,
+                                                         directory_unavailable=bool(source.get("directory_warnings")),
+                                                         owner=owner, **chart_args)
+    if setup:
         charts, coverage = select_setup(scan, charts, coverage, headers, rows, source["resolutions"], upload)
     checked_at = datetime.now(timezone.utc).isoformat()
+    outcome = result(charts, coverage, checked_at)
+    # Commit shared exchange evidence before coordinating the private capture update.
     await db.commit()
-    if india_tight_base_error(coverage):
-        # Another worker may have completed while this check was reading providers.
-        saved = await revision(db, owner, upload["id"], scan=scan)
-        if not saved:
-            return result(charts, coverage, checked_at)
-    else:
-        await store.lock(db, owner)
-        saved = await revision(db, owner, upload["id"], scan=scan)
-        if not saved:
-            data = {"charts": charts, "coverage": coverage, "checked_at": checked_at}
-            row = add(db, owner, "india", scan_scope(scan), EVENT, data, upload["id"])
-            await db.flush()
-            saved = {**data, "id": row.id}
+    await store.lock(db, owner)
+    saved = await revision(db, owner, upload["id"], scan=scan)
+    if saved:
         await db.commit()
-    return result(saved["charts"], saved["coverage"], saved["checked_at"], saved["id"])
+        return result(saved["charts"], saved["coverage"], saved["checked_at"], saved["id"])
+    # Refresh the pre-network row in case a worker or manual recheck advanced the same sweep.
+    row = await progress_record(db, owner, scope, upload["id"])
+    if row:
+        await db.refresh(row)
+    if outcome["error"]:
+        if row and row.details != previous_details:
+            latest = json.loads(row.details)
+            if requested:
+                row.details = json.dumps({**latest, "requested_at": checked_at}, ensure_ascii=False, allow_nan=False)
+            outcome = latest["outcome"]
+        else:
+            save_progress(db, owner, scope, upload["id"], recovery, outcome, row,
+                          requested_at=checked_at if requested else progress.get("requested_at"))
+    else:
+        data = {"charts": charts, "coverage": coverage, "checked_at": checked_at}
+        row = add(db, owner, "india", scope, EVENT, data, upload["id"])
+        await db.flush()
+        outcome["chart_revision"] = row.id
+    await db.commit()
+    return outcome
 
 
 async def recent_captures(db, now):
@@ -129,10 +175,16 @@ async def recent_captures(db, now):
     upload = ActivityLog
     witness = aliased(ActivityLog)
     scopes = [scan_scope(scan) for scan in SCANS]
+    cutoff = now - RECENT_CAPTURE_AGE
+    payload = (type_coerce(witness.details, JSON) if db.bind.dialect.name == "sqlite" else cast(witness.details, JSON))
+    progress = select(witness.id).where(witness.user_id == upload.user_id, witness.resource_id == upload.id,
+                                        witness.action.in_([kind("india", scope, PROGRESS) for scope in scopes]))
+    requested = progress.where(payload["requested_at"].as_string() >= cutoff.isoformat()).exists()
+    no_chart_gaps = progress.where(payload["outcome"]["coverage"]["unverified"].as_integer() == 0).exists()
     ranked = select(upload.id, upload.resource_id, func.row_number().over(
         partition_by=(upload.user_id, upload.action), order_by=upload.id.desc()).label("position")).where(
         upload.action.in_([kind("india", scope, "upload") for scope in scopes]), upload.resource_id.is_not(None),
-        upload.created_at >= (now - RECENT_CAPTURE_AGE).replace(tzinfo=None),
+        or_(upload.created_at >= cutoff.replace(tzinfo=None), requested),
     ).subquery()
     active = select(AutoRebalanceWorkflowStage.id).join(AutoRebalanceWorkflow).where(
         AutoRebalanceWorkflowStage.id == ranked.c.resource_id,
@@ -142,7 +194,8 @@ async def recent_captures(db, now):
     has_revision = select(witness.id).where(witness.user_id == upload.user_id, witness.resource_id == upload.id,
                                             witness.action.in_([kind("india", scope, EVENT) for scope in scopes])).exists()
     rows = await db.execute(select(upload.id, upload.user_id, upload.details).join(ranked, ranked.c.id == upload.id)
-                            .where(or_(ranked.c.position == 1, active), ~has_revision).order_by(upload.id.desc()))
+                            .where(or_(ranked.c.position == 1, active, requested), ~has_revision, ~no_chart_gaps)
+                            .order_by(case((requested, 0), else_=1), upload.id.desc()))
     return [(owner, {**json.loads(details), "id": upload_id}) for upload_id, owner, details in rows]
 
 
@@ -166,7 +219,7 @@ async def retry_recent_capture(sessions):
                 key = f"tight-base:refresh-progress:v1:{upload['id']}"
                 previous = await cache.get(key)
                 await cache.set(key, str(remaining), ex=86400)
-                if previous == str(remaining):
+                if previous == str(remaining) and not outcome["coverage"].get("recovery_batch", {}).get("remaining_in_sweep"):
                     await cache.expire(f"tight-base:refresh:v1:{upload['id']}", 300)
             return
 
