@@ -6870,7 +6870,8 @@ ${zerodhaExecutionMode === "direct_market"
           if (readiness?.uploaded) {
             swing.parameterCsv = { sequence, status: "accepted", revision: readiness.revision_id,
               startedAt: readiness.requested_at, endedAt: readiness.uploaded_at, missing: readiness.coverage?.unavailable.length,
-              ruleRecovery: readiness.rule_recovery, listingBreakdown: readiness.listing_breakdown };
+              ruleRecovery: readiness.rule_recovery,
+              ...(readiness.listing_breakdown ? {listingBreakdown: readiness.listing_breakdown} : {}) };
           } else if (readiness?.input_state === "recovering" && latest?.sequence === sequence && activeExecution(latest.status)) {
             swing.parameterCsv = { sequence, status: "recovering", startedAt: readiness.requested_at,
               ruleRecovery: readiness.rule_recovery };
@@ -8641,7 +8642,7 @@ ${zerodhaExecutionMode === "direct_market"
               }
               parameterCsv = {sequence, status: "accepted", revision: ready.revision_id,
                 startedAt: ready.requested_at, endedAt: ready.uploaded_at ?? new Date().toISOString(),
-                listingBreakdown: ready.listing_breakdown,
+                ...(ready.listing_breakdown ? {listingBreakdown: ready.listing_breakdown} : {}),
                 ...(ready.coverage ? {missing: ready.coverage.unavailable.length} : {})};
             } catch (error) {
               if (!parameterCsv && !stopped()) parameterCsv = {sequence, status: "failed",
@@ -8657,7 +8658,7 @@ ${zerodhaExecutionMode === "direct_market"
               updateStage(portfolio, "swing", { parameterCsv: {
                 sequence, status: "accepted", revision: ready.revision_id,
                 startedAt: ready.requested_at, endedAt: ready.uploaded_at, missing: ready.coverage?.unavailable.length,
-                listingBreakdown: ready.listing_breakdown,
+                ...(ready.listing_breakdown ? {listingBreakdown: ready.listing_breakdown} : {}),
               } });
             }
           }
