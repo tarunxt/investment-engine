@@ -36,15 +36,18 @@ const providerIssue: Record<string, string> = {
   candle_basis: "Upstox candles could not be reconciled to the exchange price and volume basis",
 };
 
-function ChartCoverage({ client, scan, capture, coverage, verifiedAt, revision, recoveredRevision }: {
+function ChartCoverage({ client, scan, capture, coverage, verifiedAt, revision, recoveredRevision, progress }: {
   scan: PlaybookScan;
   client: CsvClient; capture: number; coverage: TightBaseCoverage; verifiedAt?: string; revision?: number; recoveredRevision?: number;
+  progress?: { coverage: TightBaseCoverage; checked_at: string };
 }) {
   const [recheck, setRecheck] = useState<{ coverage: TightBaseCoverage; error?: string; checked_at: string;
     qualified_listings?: string[]; chart_revision?: number | null }>();
   const [checking, setChecking] = useState(false);
   const [issue, setIssue] = useState("");
-  const stats = recheck?.coverage ?? coverage;
+  const latest = recheck ?? progress;
+  const stats = latest?.coverage ?? coverage;
+  const batch = stats.recovery_batch;
   const verifiedRevision = recheck?.chart_revision ?? recoveredRevision;
   const check = async () => {
     setChecking(true);
@@ -59,10 +62,13 @@ function ChartCoverage({ client, scan, capture, coverage, verifiedAt, revision, 
       setChecking(false);
     }
   };
-  return <StageEvidence title={recheck ? "Rechecked chart coverage" : "Chart coverage"} rows={[
+  return <StageEvidence title={latest ? "Rechecked chart coverage" : "Chart coverage"} rows={[
     ["Screener.in candidates", stats.candidates], ["Qualified", stats.qualified],
+    ["Last rechecked", latest && csvDate(latest.checked_at, "Asia/Kolkata")],
     ["Chart evidence verified at", revision && verifiedAt ? csvDate(verifiedAt, "Asia/Kolkata") : undefined],
     ["Six-month history unverified", stats.unverified], ["Source rows excluded", stats.excluded],
+    ["Recovery batches", batch?.batches], ["Listings in latest recovery batch", batch?.size],
+    ["Unverified listings awaiting a batch this sweep", batch?.remaining_in_sweep],
     ["Listings with fewer than 127 sessions", stats.history_ineligible],
     ["Rejected by verified compression or volume checks", stats.verified_short_window_rejections],
     ["Missing exchange sessions", stats.gaps?.bars], ["Missing corporate-action evidence", stats.gaps?.actions],
@@ -149,7 +155,7 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
     ]}/>}
     {chartCoverage && <ChartCoverage key={result.id} client={client} scan={scan} capture={result.id} coverage={chartCoverage}
       verifiedAt={result.data.capture?.chart_checked_at} revision={result.data.capture?.chart_revision}
-      recoveredRevision={result.data.capture?.recovered_chart_revision}/>}
+      recoveredRevision={result.data.capture?.recovered_chart_revision} progress={result.data.capture?.chart_recovery}/>}
     <PortfolioCsvTable data={result.data} market="india" empty={coverage ? tightBaseEmptyMessage(coverage) : setupCoverage ? "No candidate met the verified setup and query requirements." : undefined}/>
   </>;
 }

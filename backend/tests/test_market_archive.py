@@ -469,6 +469,70 @@ async def test_tight_base_prepares_recent_actions_before_older_gaps(db_factory, 
 
 
 @pytest.mark.asyncio
+async def test_india_chart_recovery_sweeps_598_gaps_and_preserves_verified_batches(db_factory, monkeypatch):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards import india_tight_base_archive, india_tight_base_upstox, og_advice_sources
+    from app.domains.scorecards.india_chart_recovery import ChartRecovery
+
+    cutoff = STAMP("2026-12-16T15:45:00+05:30")
+    schedule = technical_sources.session_calendar(cutoff, "NSE", [], 127)
+    bars = list(zip(schedule, [(104, 108, 100, 104, 200_000)] * 119
+                    + [(102, 104, 101, 102, 100_000)] * 7 + [(101, 104, 100, 101, 150_000)], strict=True))
+    listing_ids = {f"NSE:GAP{index:03}": f"INE{index:09}" for index in range(598)}
+    resolutions = [({"exchange": "NSE", "symbol": key.split(":")[1], "isin": value}, None, None)
+                   for key, value in listing_ids.items()]
+    priority_listing = "NSE:GAP597"
+    archived_reads, exchange_batches, upstox_batches = [], [], []
+
+    async def network_repair(db, keys, *args):
+        exchange_batches.append(list(keys))
+        return {"actions": "NSE request timed out"}
+
+    async def windows(db, market, keys, decision, observed, *, gaps, private=None, **kwargs):
+        if private:
+            upstox_batches.append(list(keys))
+        else:
+            archived_reads.append(len(keys))
+        for key in keys:
+            gaps[key] = "actions"
+        if private and len(upstox_batches) == 1:
+            return {priority_listing: {"bars": bars, "action_sources": ["Upstox test receipt"]}}
+        return {}
+
+    @asynccontextmanager
+    async def private_recovery(owner):
+        assert owner == 42
+        yield SimpleNamespace(stats={}, calls=0, failures={}, stop=None)
+
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": schedule}, None, None, None)))
+    monkeypatch.setattr(india_tight_base_archive, "index_action_history", AsyncMock(return_value=0))
+    monkeypatch.setattr(india_tight_base_archive, "repair_india_tight_base_archive", network_repair)
+    monkeypatch.setattr(india_tight_base_upstox, "private_recovery", private_recovery)
+    monkeypatch.setattr(og_advice_sources, "archived_windows", windows)
+
+    saved = None
+    for batch in range(1, 8):
+        state = ChartRecovery.restore(saved, {})
+        async with db_factory.begin() as db:
+            charts, coverage = await og_advice_sources.india_tight_base_assessment(
+                db, resolutions, cutoff, recover=True, owner=42, recovery=state, priority={priority_listing: 0})
+        saved = state.snapshot()
+        assert coverage["candidates"] == 598 and coverage["unverified"] == 597
+        assert coverage["recovery_batch"]["batches"] == batch
+        assert set(charts) == {priority_listing} and "bars" not in charts[priority_listing]
+        if batch == 6:
+            assert coverage["recovery_batch"]["remaining_in_sweep"] == 0
+
+    assert archived_reads[0] == 598
+    assert exchange_batches == upstox_batches
+    assert [len(batch) for batch in exchange_batches] == [100] * 5 + [98, 100]
+    assert exchange_batches[0][0] == priority_listing
+    first_sweep = [key for batch in exchange_batches[:6] for key in batch]
+    assert len(set(first_sweep)) == len(first_sweep) == 598
+    assert priority_listing not in exchange_batches[6]
+
+
+@pytest.mark.asyncio
 async def test_bar_versions_move_forward_only_with_exact_identity_and_known_vintage(db_factory):
     day, close = "2026-11-25", "2026-11-25T15:30:00+05:30"
     first = india_candle(INDIA, ISIN, day, close, "2026-11-25T12:01:00+00:00",

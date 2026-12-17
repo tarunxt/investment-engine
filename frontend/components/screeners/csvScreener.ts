@@ -15,6 +15,7 @@ export type TightBaseCoverage = {
   selection?: { target: number; strict_matches: number; relaxed_matches: number; shortfall: number; relaxed_query: string };
   gaps?: Partial<Record<TightBaseGapReason, number>>;
   unverified_listings?: { listing: string; reason: TightBaseGapReason; provider_issue?: string }[];
+  recovery_batch?: { size: number; batches: number; remaining_in_sweep: number };
   archive_check?: { actions?: string; action_window?: string; session_files_needed?: number; session_files_used?: number;
     session_files_attempted?: number; session_files_deferred?: number; session_file_failures?: Record<string, number>;
     private_requests?: number; private_action_windows?: number; private_candle_windows?: number;
@@ -35,6 +36,7 @@ export type PortfolioCsvDataset = {
     chart_checked_at?: string;
     chart_revision?: number;
     recovered_chart_revision?: number;
+    chart_recovery?: { coverage: TightBaseCoverage; checked_at: string };
   };
   rows: { line: number; cells: string[]; listing: string | null; identity?: string | null; holding?: boolean;
     match_tier?: "strict" | "relaxed"; listing_issue?: string }[];

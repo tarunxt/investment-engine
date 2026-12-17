@@ -1173,7 +1173,10 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             }, scored, "moving_average")
             assert explanation["inputs"]["channel position"]["value"] == (0.2 if recovered_before_freeze else 0.125)
         assert india_assessment.await_count == (2 if recovered_before_freeze else 1)
-        assert india_assessment.await_args.kwargs == {"recover": True, "directory_unavailable": False, "owner": OWNER.id}
+        assert {key: value for key, value in india_assessment.await_args.kwargs.items() if key != "recovery"} == {
+            "recover": True, "directory_unavailable": False, "owner": OWNER.id,
+        }
+        assert india_assessment.await_args.kwargs["recovery"].batches == 0
         india_assessment.return_value = ({}, {"candidates": 3, "qualified": 0, "unverified": 0, "excluded": 1})
         rechecked = await client.post(recheck_path)
         assert rechecked.status_code == 200
@@ -1246,10 +1249,73 @@ async def test_india_chart_recovery_pins_a_verified_child_for_the_waiting_run(au
         assert read.await_count == 1 and read.await_args.kwargs["setup"] == scan
 
 
+@pytest.mark.anyio
+async def test_manual_recheck_resumes_an_older_capture_without_changing_its_pinned_rows(audit_db, monkeypatch):
+    import csv
+    import io
+    from datetime import timezone
+    from fakeredis.aioredis import FakeRedis
+    from fastapi import Response
+
+    from app.domains.scorecards import gpt_csv_output, og_advice_sources, tight_base_refresh
+    from app.domains.scorecards.csv_imports import add
+    from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS
+    from app.domains.scorecards.og_chart_advice import TIGHT_BASE_CHANNEL_POLICY
+
+    now = datetime.now(timezone.utc)
+    scan = "tight-base"
+    scope = gpt_csv_output.scan_scope(scan)
+    keys = {"NSE:HAL": "INE066F01020", "NSE:RELIANCE": "INE002A01018"}
+    source = [({"exchange": "NSE", "symbol": key.split(":")[1], "isin": isin}, None, None) for key, isin in keys.items()]
+    data = io.StringIO(newline="")
+    csv.writer(data).writerows([CSV_HEADERS, *[[key, key.split(":")[1], "", now.isoformat(), *(["10"] * 33)] for key in keys]])
+    batch_calls = []
+
+    async def assess(db, resolutions, cutoff, *, recovery, **kwargs):
+        batch_calls.append(list(recovery.decisions))
+        key = "NSE:RELIANCE" if not recovery.decisions else "NSE:HAL"
+        recovery.decisions[key] = {"chart": {"listing": key}}
+        charts, coverage, _ = recovery.coverage(keys, 0, None)
+        return charts, coverage
+
+    monkeypatch.setattr(og_advice_sources, "india_tight_base_assessment", assess)
+    monkeypatch.setattr(tight_base_refresh, "redis_client", lambda: FakeRedis(decode_responses=True))
+    async with audit_db.sessions.begin() as db:
+        captures = []
+        for request_id in (100, 101):
+            upload = add(db, OWNER.id, "india", scope, "upload", {
+                "scan": scan, "uploaded_at": now.isoformat(), "data_as_of": now.isoformat(),
+                "tight_base_policy": TIGHT_BASE_CHANNEL_POLICY,
+                "tight_base_coverage": {"candidates": 2, "qualified": 0, "unverified": 2},
+            }, request_id)
+            await db.flush()
+            captures.append(upload.id)
+            add(db, OWNER.id, "india", scope, "raw", {"content": base64.b64encode(data.getvalue().encode()).decode(),
+                "charts": list(keys), "warnings": [], "name_column": 0, "resolutions": source,
+                "tight_base_charts": {}}, upload.id)
+    older = captures[0]
+    async with audit_db.sessions() as db:
+        outcome = await gpt_csv_output.recheck_tight_base("india", older, Response(), db, OWNER)
+        assert outcome["coverage"]["unverified"] == 1 and not outcome["chart_revision"]
+        pinned = await gpt_csv_output.dataset(older, "india", Response(), db, OWNER, scan=scan, chart_revision=0)
+        assert not pinned["rows"] and pinned["capture"]["tight_base_coverage"]["unverified"] == 2
+        assert pinned["capture"]["chart_recovery"]["coverage"]["unverified"] == 1
+
+    await tight_base_refresh.retry_recent_capture(audit_db.sessions)
+    async with audit_db.sessions() as db:
+        source_rows = await gpt_csv_output.dataset(older, "india", Response(), db, OWNER, scan=scan, view="source", chart_revision=0)
+        repaired = await gpt_csv_output.dataset(older, "india", Response(), db, OWNER, scan=scan)
+        assert len(source_rows["rows"]) == 2
+        assert source_rows["capture"]["recovered_chart_revision"] == repaired["capture"]["chart_revision"]
+        assert repaired["capture"]["tight_base_coverage"]["unverified"] == 0
+        assert {row["listing"] for row in repaired["rows"]} == set(keys)
+    assert batch_calls == [[], ["NSE:RELIANCE"]]
+
+
 def test_india_v2_selection_respects_chart_pass_and_frozen_query():
     from app.domains.scorecards import screener_queries
     from app.domains.scorecards.csv_scorecard_schema import CSV_HEADERS, INPUTS
-    from app.domains.scorecards.india_setup_selection import select
+    from app.domains.scorecards.india_setup_selection import recovery_priority, select
     from app.domains.scorecards.og_setup_gate import POLICY
 
     scan = "trend-pullback"
@@ -1268,3 +1334,6 @@ def test_india_v2_selection_respects_chart_pass_and_frozen_query():
                                  CSV_HEADERS, rows, resolutions, request)
     assert {key: chart["match_tier"] for key, chart in qualified.items()} == {"NSE:PASS": "strict", "NSE:RELAX": "relaxed"}
     assert coverage["selection"]["shortfall"] == 23
+    priorities = recovery_priority(scan, CSV_HEADERS, rows, resolutions, request)
+    assert set(priorities) == {"NSE:PASS", "NSE:RELAX", "NSE:REJECT"}
+    assert priorities["NSE:PASS"] < priorities["NSE:RELAX"]
