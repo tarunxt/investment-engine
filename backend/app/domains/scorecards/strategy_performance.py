@@ -90,7 +90,14 @@ async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
                         "final_id": f.id if f else None, "final": f[3] if f else None,
                         "final_day": utc(f.created_at).astimezone(zone).date().isoformat() if f else None,
                         "screen_in_range": utc(r.created_at) >= begin})
-    benchmark, _, prices, calendar = await archived_market_data(db, owner, portfolio)
+    listings = {
+        row["listing"]
+        for cohort in cohorts
+        for rows in ((cohort["manifest"] or {}).get("stocks", []), (cohort["final"] or {}).get("rows", []))
+        for row in rows
+        if isinstance(row.get("listing"), str) and row["listing"]
+    }
+    benchmark, _, prices, calendar = await archived_market_data(db, owner, portfolio, listings=listings)
     sessions = sorted(set(calendar) | prices.get(benchmark, {}).keys())
     sessions = [d for d in sessions if d <= end.isoformat()]
     # An absent benchmark bar remains missing rather than shrinking the window.

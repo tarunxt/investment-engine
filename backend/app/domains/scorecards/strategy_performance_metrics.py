@@ -1,6 +1,7 @@
 """Forward-only strategy attribution with explicit price and execution coverage."""
 from bisect import bisect_right
 from collections import defaultdict, deque
+from functools import lru_cache
 from math import isfinite, sqrt
 from statistics import mean, median
 
@@ -27,8 +28,12 @@ def canonical_tag(value):
 
 
 def outcome(listing, day, sessions, prices, benchmark, horizon, cutoff):
-    # No same-session open: publication might have occurred after it.
     days = sorted(d for d in sessions if d <= cutoff)
+    return _outcome_for_sessions(listing, day, days, prices, benchmark, horizon)
+
+
+def _outcome_for_sessions(listing, day, days, prices, benchmark, horizon):
+    # No same-session open: publication might have occurred after it.
     start = bisect_right(days, day)
     window = days[start:start + horizon] if horizon else days[start:]
     if not window or horizon and len(window) != horizon:
@@ -87,6 +92,12 @@ def spearman(pairs):
 
 
 def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff, executed):
+    days = sorted(d for d in sessions if d <= cutoff)
+
+    @lru_cache(maxsize=16384)
+    def listing_outcome(listing, day):
+        return _outcome_for_sessions(listing, day, days, prices, benchmark, horizon)
+
     screens = defaultdict(list)
     stages = defaultdict(list)
     actions = defaultdict(list)
@@ -109,7 +120,7 @@ def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff,
             if not labels:
                 continue
             found[listing] = labels
-            result = outcome(listing, screen_day, sessions, prices, benchmark, horizon, cutoff)
+            result = listing_outcome(listing, screen_day)
             if cohort.get("screen_in_range", True):
                 stages["Stage 2 discoveries"].append(result)
                 for label in labels:
@@ -124,7 +135,7 @@ def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff,
         scored_rows = []
         for row in complete:
             listing = row["listing"]
-            result = outcome(listing, final_day, sessions, prices, benchmark, horizon, cutoff)
+            result = listing_outcome(listing, final_day)
             stages["Stage 3 complete final input"].append(result)
             action = row.get("action")
             if action:

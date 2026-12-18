@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+from app.domains.scorecards import strategy_performance_metrics as metrics
 from app.domains.scorecards.strategy_performance_metrics import actual_report, outcome, recommendation_report, spearman
 
 DAYS = ["2026-12-11", "2026-12-14", "2026-12-15"]
@@ -17,6 +20,16 @@ class TestStrategyPerformance(unittest.TestCase):
         result = recommendation_report([cohort], P, "NSE:B", DAYS, 2, DAYS[-1], set())
         self.assertEqual([r["signals"] for r in result["screeners"]], [1, 1])
         self.assertEqual(result["stages"][0]["signals"], 1)
+
+    def test_repeated_listing_reuses_only_the_same_signal_session(self):
+        revision = {"stocks": [{"listing": "NSE:X", "screener_runs": ["swing:1"]}]}
+        cohorts = [{"screen_day": day, "manifest": revision} for day in [DAYS[0], DAYS[0], DAYS[1]]]
+        with patch.object(metrics, "_outcome_for_sessions", wraps=metrics._outcome_for_sessions) as evaluate:
+            result = recommendation_report(cohorts, P, "NSE:B", DAYS, 1, DAYS[-1], set())
+        self.assertEqual(evaluate.call_count, 2)
+        swing, = result["screeners"]
+        self.assertEqual((swing["signals"], swing["measured"]), (3, 3))
+        self.assertAlmostEqual(swing["mean_return_pct"], 4.9206)
 
     def test_spearman_and_ties(self):
         self.assertAlmostEqual(spearman([(1, 1), (2, 2), (3, 3)]), 1)
