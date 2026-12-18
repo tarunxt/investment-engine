@@ -26,6 +26,18 @@ test('reviewed-buy defaults remove only parked buys after funding and preserve t
   assert.equal(pilot.parkedPilotBuy(rows[1], readyBuys), true);
   assert.equal(pilot.parkedPilotBuy(rows[1], pilot.initialReadyBuys(rows)), false);
 });
+test('INDmoney defaults select only full drafts funded above the configured cash floor', () => {
+  const buy = (id, amount) => ({ id, side: 'BUY', amount });
+  const sell = (id, amount) => ({ id, side: 'SELL', amount });
+  const rows = [buy('large', 250), buy('fits', 100), buy('next', 25), sell('sale', 200)];
+  assert.deepEqual(safety.fundedIndMoneySelection(rows, 120, 4000, 5), ['sale', 'fits']);
+  assert.deepEqual(safety.fundedIndMoneySelection(rows.slice(0, 3), 120, 4000, 5), []);
+  assert.deepEqual(safety.fundedIndMoneySelection(rows, null, 4000, 5), ['sale']);
+  assert.deepEqual(safety.fundedIndMoneySelection([buy('unknown', null), sell('empty', 0)], 120, 4000, 5), []);
+  assert.deepEqual(safety.fundedIndMoneySelection([buy('exact', 0.3)], 5.3, 100, 5), ['exact']);
+  assert.equal(rows[1].amount, 100);
+});
+
 test('affordability rejects missing/nonfinite funds and totals, includes buffer, and preserves funded sell-first',()=>{
  const buy=amount=>({side:'BUY',amount}),sell=amount=>({side:'SELL',amount});
  assert.equal(safety.basketAffordabilityIssue([buy(500)],550),null);

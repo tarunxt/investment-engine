@@ -9,6 +9,33 @@ export function basketAffordabilityIssue(orders: { side: string; amount: number 
   return !Number.isFinite(required) || !Number.isFinite(sellAmount) || required > margin + sellAmount
     ? 'Selected buys exceed available margin plus estimated selected sales after the safety buffer. Reduce buy Units or review the sell-first basket.' : null;
 }
+/** Default selections use the same cash floor as the INDmoney order review. */
+export function fundedIndMoneySelection(
+  orders: { id: string; side: string; amount: number | null }[],
+  margin: number | null,
+  assets: number | null,
+  cashPct: number,
+): string[] {
+  const priced = orders.flatMap(order => {
+    const amount = order.amount;
+    return amount !== null && Number.isFinite(amount) && amount > 0 ? [{ ...order, amount }] : [];
+  });
+  const sells = priced.filter(order => order.side === "SELL");
+  const selected = sells.map(order => order.id);
+  if (margin == null || assets == null || !Number.isFinite(margin) || margin < 0 ||
+    !Number.isFinite(assets) || assets <= 0 || !Number.isFinite(cashPct) || cashPct < 0 || cashPct > 100) return selected;
+
+  const minimum = assets * cashPct / 100;
+  let budget = margin + sells.reduce((total, order) => total + order.amount, 0) - minimum;
+  for (const order of priced) {
+    if (order.side === "BUY" && order.amount <= budget + 1e-7) {
+      selected.push(order.id);
+      budget -= order.amount;
+    }
+  }
+  return selected;
+}
+
 export const UNCERTAIN_BASKET_MESSAGE = 'A previous order attempt is awaiting Kite verification.';
 export function kiteOrderReadNeedsConnection(error: unknown) {
   return error instanceof Error && /Reconnect Zerodha to verify orders|Not connected to Zerodha/i.test(error.message);
