@@ -144,7 +144,7 @@ def saved_decision(stamp, sequence, technical, pairwise, weights, zone):
             "weights": [weights.get("technical", 0), weights.get("pairwise", 0)]}
 
 
-async def archived_market_data(db, owner, portfolio):
+async def archived_market_data(db, owner, portfolio, *, listings=None):
     is_us = portfolio == "indmoney_us"
     benchmark_listing, zone = (US_BENCHMARK, NEW_YORK) if is_us else (INDIA_BENCHMARK, INDIA)
     def scope(*cols):
@@ -172,10 +172,12 @@ async def archived_market_data(db, owner, portfolio):
             # Version-3 evidence may contain raw instrument bars, before the
             # corporate-action normalization applied to saved Pairwise packets.
             continue
-        listings = packet.get("listings") or {}
-        if not isinstance(listings, dict):
+        packet_listings = packet.get("listings") or {}
+        if not isinstance(packet_listings, dict):
             continue
-        for key, observations in {**listings, benchmark_listing: packet.get("benchmark")}.items():
+        for key, observations in {**packet_listings, benchmark_listing: packet.get("benchmark")}.items():
+            if listings is not None and key != benchmark_listing and key not in listings:
+                continue
             if not isinstance(observations, list):
                 continue
             for bar in observations:

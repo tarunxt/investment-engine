@@ -493,7 +493,8 @@ async def test_strategy_analytics_owner_scope_and_utc_timestamp_bindings(history
     db.commit()
     days = ["2026-10-28", "2026-10-29"]
 
-    async def archive(*args):
+    async def archive(*args, listings):
+        assert listings == {listing}
         return benchmark, ZoneInfo(zone_name), {k: {days[1]: {"open": 100, "close": 101}}
             for k in (benchmark, listing)}, days
 
