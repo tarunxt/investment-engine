@@ -52,7 +52,7 @@ import { SavedOutputDialog } from "@/components/shared/SavedOutputDialog";
 import { BasketResizeHandles } from "@/components/BasketResizeHandles";
 import { ZerodhaBasketLoading } from "@/components/ZerodhaBasketLoading";
 import { ZerodhaBasketReceipt } from "@/components/ZerodhaBasketReceipt";
-import { basketAffordabilityIssue, basketAttemptKey, basketResponseIssue, definitiveBasketRejection, kiteOrderReadNeedsConnection, kiteOrdersAreTerminal, pastKiteBasketSession, unsettledDeliveryBuy, UNSETTLED_DELIVERY_BUY } from "@/lib/basketSubmissionSafety";
+import { basketAffordabilityIssue, basketAttemptKey, basketResponseIssue, definitiveBasketRejection, kiteOrderReadNeedsConnection, kiteOrdersAreTerminal, fundedIndMoneySelection, pastKiteBasketSession, unsettledDeliveryBuy, UNSETTLED_DELIVERY_BUY } from "@/lib/basketSubmissionSafety";
 import { useKiteBasketReconciliation } from "@/hooks/useKiteBasketReconciliation";
 import { useBasketSubmissionSafety } from "@/hooks/useBasketSubmissionSafety";
 import { chunkKitePublisherBasket as chunkZerodhaBasketOrders, getZerodhaPublisherApiKey, postKitePublisherBasket, ZERODHA_KITE_PUBLISHER_BATCH_SIZE } from "@/lib/kitePublisherBasket";
@@ -3433,7 +3433,10 @@ function ScopedZerodhaBasketPreviewDialog({
       && (!usBasket || row.action === draftGroups.get(order.id));
   }) : selectableRows;
   const defaultSelection = isZerodhaPreview && !savedSwingRun
-    ? fundSelection(defaultRows) : defaultRows.map(order => order.id);
+    ? fundSelection(defaultRows)
+    : usBasket
+      ? fundedIndMoneySelection(defaultRows, availableMargin, portfolioAssets.totalAssets, displayCalculations.parameters.cash)
+      : defaultRows.map(order => order.id);
   const defaultIds = JSON.stringify(pilot.restrictDefaults(defaultSelection));
   const selectionEdited = useRef(false);
   const staleIds = [...selectedIds].some(id=>!selectableIds.includes(id));

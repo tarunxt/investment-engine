@@ -244,7 +244,7 @@ export function formatDuration(
   if (!started) return null;
   const ended = end ? parseTimestampMs(end) : now;
   if (!ended) return null;
-  if (ended < started) return "Invalid interval (end before start)";
+  if (ended < started) return end ? "Invalid interval (end before start)" : "Awaiting elapsed time";
   const totalSeconds = Math.floor((ended - started) / 1000);
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
