@@ -36,6 +36,19 @@ test('negative intervals remain explicit in both the tile and popup', () => {
   assert.match(build(bad,null,0).totalDuration,/Invalid interval/);
   assert.match(tileDuration(bad.startedAt,bad.endedAt),/Invalid interval/);
 });
+test('an active browser clock behind the start is pending, while recorded errors remain visible', () => {
+  const running = { ...info, state: 'running', endedAt: null };
+  const activeJob = { job: { ...job(1, info.startedAt, null).job, status: 'processing' } };
+  const beforeStart = Date.parse(info.startedAt) - 1000;
+  const afterStart = Date.parse(info.startedAt) + 1000;
+  const pending = build(running, { run_jobs: [activeJob] }, beforeStart);
+  assert.equal(pending.totalDuration, 'Awaiting elapsed time');
+  assert.equal(pending.steps[1].duration, 'Awaiting elapsed time');
+  assert.equal(pending.steps.at(-1).duration, 'n/a');
+  assert.equal(tileDuration(running.startedAt, null, beforeStart), 'Awaiting elapsed time');
+  assert.equal(tileDuration(running.startedAt, null, afterStart), '00:00:01');
+  assert.equal(build(running, null, afterStart).totalDuration, '00:00:01');
+});
 test('the workflow timer uses active elapsed time and excludes skipped and other-run stages', () => {
   const state = {
     swing: { ...info, workflowSequence: 12, totalLlms: 2 },

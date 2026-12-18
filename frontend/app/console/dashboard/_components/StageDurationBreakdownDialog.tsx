@@ -39,9 +39,9 @@ function parseTimestampMs(value?: string | null) {
   return parseApiTimestamp(value)?.getTime() ?? null;
 }
 
-function formatDurationMs(value: number | null) {
+function formatDurationMs(value: number | null, fromLiveClock = false) {
   if (value === null || !Number.isFinite(value)) return "n/a";
-  if (value < 0) return "Invalid interval (end before start)";
+  if (value < 0) return fromLiveClock ? "Awaiting elapsed time" : "Invalid interval (end before start)";
   const totalSeconds = Math.floor(value / 1000);
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -106,8 +106,9 @@ function buildDurationBreakdown(
 ): DurationBreakdown {
   const stageStartMs = parseTimestampMs(info.startedAt);
   const recordedStageEndMs = parseTimestampMs(info.endedAt ?? info.completedAt);
-  const stageEndMs = recordedStageEndMs ?? (isActiveStatus(info.state) ? now : null);
-  const totalDuration = formatDurationMs(getDurationMs(stageStartMs, stageEndMs));
+  const fromLiveClock = recordedStageEndMs === null && isActiveStatus(info.state);
+  const stageEndMs = fromLiveClock ? now : recordedStageEndMs;
+  const totalDuration = formatDurationMs(getDurationMs(stageStartMs, stageEndMs), fromLiveClock);
   const jobs = (run?.run_jobs ?? [])
     .map((link) => link.job)
     .filter((job): job is JobResponse => Boolean(job))
@@ -149,13 +150,13 @@ function buildDurationBreakdown(
     ...jobWindows.map(({ job, startMs, endMs }) => ({
       id: `job-${job.id}`,
       label: `LLM execution · ${job.provider} / ${job.model}`,
-      duration: formatDurationMs(getDurationMs(startMs, endMs)),
+      duration: formatDurationMs(getDurationMs(startMs, endMs), isActiveStatus(job.status)),
       detail: `Job #${job.id} · ${job.status || "unknown status"} · includes queue and provider processing time.`,
     })),
     {
       id: "finalisation",
       label: "Unattributed time after last job update",
-      duration: formatDurationMs(getDurationMs(latestJobEndMs, stageEndMs)),
+      duration: formatDurationMs(getDurationMs(latestJobEndMs, recordedStageEndMs)),
       detail: "Gap between the last job update and recorded stage end. Validation, aggregation and finalisation phases were not separately recorded; this gap is not a measured phase duration.",
     },
   ];
