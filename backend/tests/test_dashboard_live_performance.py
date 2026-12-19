@@ -56,6 +56,7 @@ async def test_upstox_index_moves_use_the_previous_session_close():
             await cache.set(index_key("india", key), PRICE_MAP.dump_json({
                 window.previous: close, window.day: levels[key],
             }))
+            await cache.set(index_key("india", key) + ":checked", "1")
         await live_performance.add_india_index_closes(cache, None, marks, window, INDIA_NOW)
 
     for key, mark in marks.items():
@@ -136,7 +137,7 @@ def test_lagging_feed_cannot_replace_fresher_us_pnl_for_the_same_holdings():
 
 
 @pytest.mark.asyncio
-async def test_live_reads_coalesce_by_market_and_owner_and_stop_after_close(monkeypatch):
+async def test_live_reads_coalesce_and_finalize_after_close_delay(monkeypatch):
     server = FakeServer()
     publish = Mock()
 
@@ -165,8 +166,12 @@ async def test_live_reads_coalesce_by_market_and_owner_and_stop_after_close(monk
     assert not us_closed.market_open and us_closed.day == date(2026, 12, 10)
     Clock.current = datetime(2026, 12, 11, 10, 1, tzinfo=UTC)
     closed = await live_performance.read_live_performance(13, None, "india")
-    assert not closed.market_open and publish.call_count == 2
-    assert [call.kwargs["args"][0] for call in publish.call_args_list] == [10, 12]
+    assert not closed.market_open and publish.call_count == 3
+    Clock.current = datetime(2026, 12, 11, 10, 16, tzinfo=UTC)
+    await live_performance.read_live_performance(13, None, "india")
+    await live_performance.read_live_performance(13, None, "india")
+    assert publish.call_count == 4
+    assert [call.kwargs["args"][0] for call in publish.call_args_list] == [10, 12, 10, 13]
     assert recovery_http_allowed("GET", "/dashboard/performance/india/live")
     assert not recovery_http_allowed("POST", "/dashboard/performance/india/live")
 
@@ -186,3 +191,64 @@ def test_yahoo_fallback_uses_qualified_indian_listing():
     mark = yahoo_mark(payload, "NSE:TEST", window, INDIA_NOW)
     assert mark and mark.benchmark().change_pct == pytest.approx(10)
     assert yahoo_mark(payload, "BSE:TEST", window, INDIA_NOW) is None
+
+
+@pytest.mark.parametrize("market, listing, exchange, currency, old, close, extended", [
+    ("us", "NYSE:TDY", "NYQ", "USD", 658.51, 665.99, 660.26),
+    ("india", "NSE:PERSISTENT", "NSI", "INR", 6195, 6429, 6322.5),
+])
+def test_final_regular_close_uses_two_completed_daily_bars(market, listing, exchange, currency, old, close, extended):
+    now = datetime(2026, 12, 19, 11, tzinfo=UTC)
+    window = latest_window(market, now)
+    payload = {
+        "meta": {"symbol": yahoo_listing_symbol(listing), "exchangeName": exchange, "currency": currency,
+                 "instrumentType": "EQUITY", "regularMarketPrice": extended,
+                 "regularMarketTime": int(now.timestamp()), "postMarketPrice": extended},
+        "timestamp": [
+            int(datetime(2026, 12, 17, 15, tzinfo=UTC).timestamp()),
+            int(datetime(2026, 12, 18, 15, tzinfo=UTC).timestamp()),
+        ],
+        "indicators": {"quote": [{"close": [old, close]}]},
+    }
+    mark = yahoo_mark(payload, listing, window, now, final_close=True)
+    assert mark and mark.price == close and mark.previous_close == old
+    assert mark.as_of == window.close
+    assert mark.benchmark().change_pct == pytest.approx(100 * (close / old - 1))
+    assert yahoo_mark(payload, listing, window, window.close, final_close=True) is None
+    payload["indicators"]["quote"][0]["close"][1] = None
+    assert yahoo_mark(payload, listing, window, now, final_close=True) is None
+
+
+@pytest.mark.asyncio
+async def test_saved_indmoney_moves_are_never_published_as_regular_session_changes():
+    from app.domains.dashboard.portfolio_performance import saved_movers
+    snapshot = SimpleNamespace(holdings=[{"symbol": "TDY", "quantity": 1,
+        "market_change_percent": -0.86}], holdings_count=1, captured_at=US_NOW,
+        parse_status="parsed", reported_holdings_count=1)
+    movers = await saved_movers(snapshot, "us")
+    assert movers.missing_changes == 1
+    assert not movers.gainers and not movers.losers
+
+
+def test_ambiguous_us_snapshot_returns_are_excluded_from_closing_history():
+    from app.domains.dashboard.pnl_history import broker_days, broker_market_values
+    assert broker_days("us", [None], {}) == {}
+    assert broker_market_values("us", [None], {}) == {}
+
+
+@pytest.mark.parametrize("market,key,previous,closing", [
+    ("india", "sensex", 83586.55, 83654.40),
+    ("us", "sp500", 7196.60, 7301.33),
+    ("us", "dow", 48973.79, 49574.63),
+])
+def test_closed_index_uses_daily_bars_not_stale_intraday_metadata(market, key, previous, closing):
+    now = datetime(2026, 12, 19, 11, tzinfo=UTC)
+    window = latest_window(market, now)
+    spec = next(index for index in INDICES[market] if index.key == key)
+    payload = {"meta": {"symbol": spec.symbol, "exchangeName": spec.exchange,
+        "currency": spec.currency, "instrumentType": "INDEX", "exchangeTimezoneName": spec.zone.key,
+        "regularMarketPrice": previous * 1.013},
+        "timestamp": [int(datetime(2026, 12, d, 15, tzinfo=UTC).timestamp()) for d in (17, 18)],
+        "indicators": {"quote": [{"close": [previous, closing]}]}}
+    mark = yahoo_mark(payload, spec, window, now, final_close=True)
+    assert mark and mark.benchmark().change_pct == pytest.approx(100 * (closing / previous - 1))
