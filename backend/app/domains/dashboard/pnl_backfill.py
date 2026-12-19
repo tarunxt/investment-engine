@@ -48,7 +48,7 @@ async def request_backfill(db, owner, market, start, end, now, *, automatic=Fals
     progressing = row.status == "partial" and row.result.get("reconstructed", 0) > 0
     if automatic and covers and current and not progressing and now - utc(row.requested_at) < timedelta(minutes=30):
         return False, row.status
-    if not current:
+    if not current and row.result.get("value_history_version") != 2:
         row.marks = {}
     row.start, row.end, row.requested_at, row.status = start, end, now, "queued"
     row.result = {"value_history_version": VALUE_HISTORY_VERSION}
