@@ -8,7 +8,8 @@ const now = Date.now();
 const stamp = new Date(now - 7200000).toISOString();
 const older = new Date(now - 3 * 86400000).toISOString();
 const india = { captured_at: stamp, holdings_market_value: 60000, kite_holdings: { market_value: 120000 }, available_margin: 8000, holdings: [] };
-const us = { id: 1, captured_at: stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50, holdings: [] };
+// The live-performance replay uses a fixed historical quote clock, so the saved holdings must refer to the same capture.
+const us = { id: 1, captured_at: scenario === "live-performance" ? "2026-12-01T21:00:00Z" : stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50, holdings: [] };
 const fx = { value: 84, source: "Test", as_of: new Date(now).toISOString(), stale_after_seconds: 3600, status: "valid" };
 const ids = ["india-portfolio", "us-portfolio"];
 if (scenario === "enabled") ids.push("bullpen-ai-review");

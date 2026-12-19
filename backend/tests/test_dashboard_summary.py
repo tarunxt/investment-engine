@@ -838,7 +838,8 @@ async def test_us_performance_values_fixed_fractional_positions_with_latest_owne
             assert today.portfolio_day_pnl == 10
             assert today.portfolio_pct == pytest.approx(100 * 10 / 175)
             assert today.portfolio_captured_at is None
-            assert friday.us_estimate is None and friday.portfolio_day_pnl == -5
+            assert friday.us_estimate is None and friday.portfolio_day_pnl is None
+            assert friday.portfolio_pct is None  # Pasted broker return has no verified cash-close basis.
 
             # The next ordinary quote capture supersedes the supplied quote.
             await save_us_prices(redis, 42, rows, {
@@ -910,18 +911,18 @@ async def test_portfolio_pnl_uses_one_closing_mark_per_session_and_owner(monkeyp
             history = await pnl_history.load_history(db, 42, "us", "7d", None)
             points = {row.day: row for row in history.days}
             assert history.start == start + timedelta(days=1)
-            assert history.total == 25
-            assert (history.broker_sessions, history.estimated_sessions) == (1, 1)
-            assert points[monday].pnl == 15 and points[monday].source == "broker"
+            assert history.total == 10
+            assert (history.broker_sessions, history.estimated_sessions) == (0, 1)
+            assert points[monday].pnl is None and points[monday].source is None
             assert points[tuesday].pnl == 10 and points[tuesday].source == "estimate"
-            assert points[tuesday].cumulative == 25
+            assert points[tuesday].cumulative == 10
             assert points[wednesday].cumulative is None
-            assert history.return_sessions == 2
-            assert history.total_return_pct == pytest.approx(100 * ((200 / 185) * (1 + 10 / 175) - 1))
+            assert history.return_sessions == 1
+            assert history.total_return_pct == pytest.approx(100 * 10 / 175)
             assert set(history.benchmarks[0].points) == {tuesday, wednesday}
             assert history.benchmarks[1].points[tuesday] == pytest.approx(5)
             isolated = await pnl_history.load_history(db, 43, "us", "7d", [])
-            assert isolated.total == 70 and not isolated.benchmarks
+            assert isolated.total is None and not isolated.benchmarks
             assert recovery_http_allowed("GET", "/dashboard/pnl-history/us")
             assert not recovery_http_allowed("POST", "/dashboard/pnl-history/us")
     finally:
@@ -1002,7 +1003,7 @@ def test_india_backfill_values_both_sides_of_a_missing_close_from_one_exchange()
                            official={isin: pair}, include_value=True)["market_value"] == 250
 
  
-def test_dashboard_value_mode_preserves_broker_value_even_without_pnl():
+def test_dashboard_value_mode_excludes_unverified_us_broker_value_and_preserves_verified_value_without_pnl():
     from app.domains.dashboard.pnl_history import broker_market_values, pnl_days
 
     day = date(2026, 12, 11)
@@ -1010,9 +1011,9 @@ def test_dashboard_value_mode_preserves_broker_value_even_without_pnl():
     capture = SimpleNamespace(captured_at=close + timedelta(minutes=20), market_session_date=day,
                               parse_status="parsed", reported_holdings_count=2, holdings_count=2, current_value=250)
     values = broker_market_values("us", [capture], {day: close})
-    assert values == {day: 250}
-    points, *_ = pnl_days([day], {}, {}, {}, {day: (values[day], "broker")})
-    assert points[0].market_value == 250 and points[0].value_source == "broker"
+    assert values == {}
+    points, *_ = pnl_days([day], {}, {}, {}, {day: (250, "reconstructed")})
+    assert points[0].market_value == 250 and points[0].value_source == "reconstructed"
     assert points[0].pnl is None
 
 

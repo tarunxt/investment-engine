@@ -231,4 +231,5 @@ class DashboardLiveData(BaseModel):
 class DashboardLivePerformance(DashboardLiveData):
     day: date | None = None
     market_open: bool = False
+    regular_close: bool = False
     checked_at: AwareDatetime

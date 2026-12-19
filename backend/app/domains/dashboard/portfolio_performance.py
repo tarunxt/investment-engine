@@ -9,7 +9,6 @@ from typing import NamedTuple
 from sqlalchemy import select
 
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
-from app.domains.indmoney_us.service import IndMoneyUsPortfolioService
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_totals
 from app.shared.portfolio_summary import daily_return_percent
@@ -21,7 +20,6 @@ from .schemas import DashboardMover, DashboardMovers, DashboardPerformanceRespon
 from .us_portfolio_estimate import estimate_us_portfolio
 
 MAX_QUOTE_AGE = timedelta(minutes=20).total_seconds()
-indmoney = IndMoneyUsPortfolioService()
 
 
 def number(value):
@@ -127,7 +125,7 @@ async def saved_movers(snapshot, market: Market):
     rows = snapshot.holdings or []
     partial = len(rows) != snapshot.holdings_count
     if market == "us":
-        rows = indmoney.holdings_with_day_moves(rows, snapshot.raw_text)
+        rows = [{**row, "market_change_percent": None} for row in rows if isinstance(row, dict)]
         partial = partial or snapshot.parse_status != "parsed" or snapshot.reported_holdings_count not in (None, len(rows))
     return await holding_movers(rows, market, snapshot.captured_at, partial=partial)
 
@@ -225,11 +223,12 @@ async def load_performance(db, owner: int, market: Market, *, saved_only: bool =
         day: end for day, end in session_closes(market, now, include_open=True).items() if day > last_known
     })
     closes = {day: end for day, end in closes.items() if session_open(market, day, end) <= now}
-    portfolio = portfolio_returns(rows, market, closes)
+    # US pasted returns have no reliable price-session basis; only verified price pairs may supply them.
+    portfolio = portfolio_returns(rows, market, closes) if market == "india" else {}
     estimate = None
     if market == "us" and closes and snapshot is not None:
         day = max(closes)
-        marked = await estimate_us_portfolio(owner, snapshot, day, now)
+        marked = await estimate_us_portfolio(owner, snapshot, day, now) if now < closes[day] else None
         if marked is not None:
             broker = portfolio.get(day)
             prices_at = marked.estimate.first_price_at

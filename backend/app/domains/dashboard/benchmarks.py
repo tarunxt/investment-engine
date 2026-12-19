@@ -110,7 +110,7 @@ async def daily_prices(client, index, closes):
     best = {}
     for host in ("query1", "query2"):
         try:
-            daily = await chart(client, host, index, interval="1d", range="2y")
+            daily = await chart(client, host, index, interval="1d", range="2y", includePrePost="false")
             points = {stamp.date(): value for stamp, value in daily if stamp.date() in closes}
             if points and max(points) == max(closes):
                 return points
@@ -163,7 +163,7 @@ async def fetch_index(cache, client, market, index, closes, now, holidays):
 
 
 def cache_key(market: Market) -> str:
-    return f"dashboard:benchmark-history:v1:{market}"
+    return f"dashboard:benchmark-history:v2:{market}"
 
 
 def decode_history(raw: str | None) -> IndexHistory:

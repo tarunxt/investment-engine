@@ -39,7 +39,7 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
     {
       label: config.name + (estimatedPnl ? " portfolio estimate" : " portfolio"),
       color: config.color,
-      value: visible ? session?.portfolio_pct : null,
+      value: visible ? session?.portfolio_pct ?? historicalDay?.total_return_pct : null,
       private: true,
       quote: undefined,
     },
@@ -112,8 +112,8 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
                       <span className="mx-1.5 text-slate-400">·</span>
                     </>}
                     {row.private && !visible ? "Hidden" : row.value == null ? "—" : (
-                      row.private && session?.portfolio_day_pnl != null
-                        ? `${formatDayPnl(market, session.portfolio_day_pnl)} (${percentChange(row.value)})`
+                      row.private && (session?.portfolio_day_pnl ?? historicalDay?.total) != null
+                        ? `${formatDayPnl(market, (session?.portfolio_day_pnl ?? historicalDay?.total)!)} (${percentChange(row.value)})`
                         : percentChange(row.value)
                     )}
                   </span>

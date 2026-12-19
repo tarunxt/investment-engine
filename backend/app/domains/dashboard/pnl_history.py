@@ -31,6 +31,8 @@ def range_start(end: date, period: Range) -> date:
 
 
 def broker_days(market, rows, closes):
+    if market == "us":
+        return {}  # INDmoney pasted returns do not identify the regular price session.
     result = {}
     for row in rows:
         captured = utc(row.captured_at)
@@ -55,6 +57,8 @@ def broker_days(market, rows, closes):
 
 
 def broker_market_values(market, rows, closes):
+    if market == "us":
+        return {}  # Reconstruct regular-session values from holdings and verified closes.
     result = {}
     for row in rows:
         captured = utc(row.captured_at)
@@ -190,7 +194,7 @@ async def load_history(db, owner, market, period, indices):
     reconstructed = {}
     values = {day: (value, "broker") for day, value in broker_market_values(market, snapshots, closes).items()}
     stale = backfill is not None and backfill.result.get("value_history_version") != VALUE_HISTORY_VERSION
-    if backfill and not stale:
+    if backfill and (not stale or backfill.result.get("value_history_version") == 2):
         for day in closes.keys() - values.keys():
             mark = backfill.marks.get(day.isoformat())
             if mark and (value := number(mark.get("market_value"))) is not None and value >= 0:
