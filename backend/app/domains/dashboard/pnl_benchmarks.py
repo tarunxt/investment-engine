@@ -90,7 +90,7 @@ async def current_holidays(cache, market, now):
 
 
 def index_key(market, index):
-    return f"dashboard:index-closes:v1:{market}:{index}"
+    return f"dashboard:index-closes:v2:{market}:{index}"
 
 
 def cached_prices(raw):
@@ -107,7 +107,7 @@ async def closing_prices(cache, client, market, index, closes):
     key = index_key(market, index.key)
     raw, checked = await cache.mget(key, key + ":checked")
     prices = cached_prices(raw)
-    if max(closes) in prices or checked or not await cache.set(key + ":fetch", "1", ex=60, nx=True):
+    if checked or not await cache.set(key + ":fetch", "1", ex=60, nx=True):
         return prices
     prices = {day: price for day, price in (prices | await daily_prices(client, index, closes)).items() if day in closes}
     async with cache.pipeline(transaction=True) as update:
@@ -137,7 +137,7 @@ async def plot_benchmarks(cache, market, indices, days, previous, latest):
         prices = cached_prices(raw)
         points = index_points(prices, days, previous)
         pending = bool(queued)
-        if latest and latest not in prices and not checked and not pending:
+        if latest and not checked and not pending:
             pending = bool(await cache.set(key + ":queued", "1", ex=90, nx=True))
             if pending:
                 needed.append(index)
