@@ -40,6 +40,7 @@ function Movers({ market, state, visible, live }: { market: Market; state?: Mark
       <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <h3 className="text-sm font-semibold" id={id}>{config.name} · {config.broker}</h3>
         {movers && <time className="text-xs text-slate-600" dateTime={movers.captured_at}>{formatCapture(movers.captured_at)}</time>}
+        {live && !live.market_open && <span className="text-xs text-slate-600">{live.portfolio?.movers || market === "india" ? "Regular session close" : "Awaiting verified close"}</span>}
         {movers && live?.market_open && Date.parse(live.checked_at) - Date.parse(movers.captured_at) > 120_000 && <span className="text-xs text-amber-700">Delayed</span>}
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -84,7 +85,7 @@ function Movers({ market, state, visible, live }: { market: Market; state?: Mark
                     </tr>
                   ))}
                   {!rows.length && <tr><td colSpan={2} className="px-3 py-4 text-xs text-slate-600">
-                    {movers ? configDirection.empty
+                    {movers ? (movers.missing_changes > 0 ? "Awaiting verified regular-session prices." : configDirection.empty)
                       : state?.failed ? "Couldn’t load saved holdings."
                       : state?.data ? "No saved portfolio snapshot." : "Loading saved holdings…"}
                   </td></tr>}
@@ -197,7 +198,7 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
     <section className="space-y-5 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-white via-white to-indigo-50/70 p-3 text-slate-900 sm:p-5" aria-label="Portfolio market performance">
       <div>
         <h2 className="text-lg font-semibold tracking-tight">Portfolio movers</h2>
-        <p className="mb-3 text-sm text-slate-600">Largest daily price moves in your holdings, up to five per table.</p>
+        <p className="mb-3 text-sm text-slate-600">Largest regular-session price moves in your holdings, up to five per table.</p>
         <div className={`grid gap-4 ${enabled.length === 2 ? "lg:grid-cols-2" : ""}`}>
           {enabled.map(market => <Movers key={market} market={market} state={state[market]} visible={visible} live={live[market]} />)}
         </div>
