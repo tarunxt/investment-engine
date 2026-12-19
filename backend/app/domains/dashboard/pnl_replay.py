@@ -7,8 +7,8 @@ from math import fsum, isfinite
 
 from app.domains.zerodha.portfolio import kite_holding_values
 
-# Version 2 invalidates price marks built before incremental replay support.
-VALUE_HISTORY_VERSION = 2
+# Version 3 replays US dates previously covered only by ambiguous broker price observations.
+VALUE_HISTORY_VERSION = 3
 
 
 @dataclass(frozen=True)
