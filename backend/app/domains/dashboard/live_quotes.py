@@ -1,7 +1,7 @@
 """Source-timestamped regular-session observations for the dashboard."""
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 import logging
 from urllib.parse import quote
 
@@ -92,15 +92,26 @@ def yahoo_listing_symbol(listing: str):
     return symbol + suffix if suffix else symbol.replace(".", "-")
 
 
-def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now):
+FINAL_CLOSE_DELAY = timedelta(minutes=15)
+
+
+def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now, *, final_close=False):
     meta = payload["meta"]
     if isinstance(spec, Index):
         prices = {stamp.date().isoformat(): value for stamp, value in observations(payload, spec)}
     else:
         venue, _, symbol = spec.partition(":")
-        prices = chart_prices(payload, yahoo_listing_symbol(spec), venue, now, window.previous)
+        prices = chart_prices(payload, yahoo_listing_symbol(spec), venue, now, window.day if final_close else window.previous)
     if not prices:
         return None
+    if final_close:
+        if now < window.close + FINAL_CLOSE_DELAY:
+            return None
+        closing = positive(prices.get(window.day.isoformat()))
+        previous = positive(prices.get(window.previous.isoformat()))
+        if closing is None or previous is None:
+            return None
+        return source_mark(closing, previous, window.close, "yahoo_finance", window, now)
     epoch = meta.get("regularMarketTime")
     stamp = datetime.fromtimestamp(epoch, UTC) if type(epoch) is int else None
     return source_mark(
@@ -109,11 +120,11 @@ def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now):
     )
 
 
-async def public_quote(cache, client, spec: Index | str, window: SessionWindow, *, close_only=False):
+async def public_quote(cache, client, spec: Index | str, window: SessionWindow, *, close_only=False, final_close=False):
     is_index = isinstance(spec, Index)
     symbol = spec.symbol if is_index else yahoo_listing_symbol(spec)
     identity = symbol if is_index else spec
-    key = f"dashboard:public-live:v1:{identity}:{window.day}"
+    key = f"dashboard:public-live:v2:{identity}:{window.day}:{'close' if final_close else 'live'}"
     raw, cooldown = await cache.mget(key, PUBLIC_COOLDOWN)
     try:
         previous = SessionQuote.model_validate_json(raw) if raw else None
@@ -121,7 +132,7 @@ async def public_quote(cache, client, spec: Index | str, window: SessionWindow, 
         previous = None
     if close_only and previous and previous.previous_close is not None:
         return previous
-    if cooldown or not await cache.set(key + ":checked", "1", nx=True, ex=30 if is_index else 60):
+    if cooldown or not await cache.set(key + ":checked", "1", nx=True, ex=900 if final_close else 30 if is_index else 60):
         return previous
     for host in ("query1", "query2"):
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}"
@@ -132,7 +143,7 @@ async def public_quote(cache, client, spec: Index | str, window: SessionWindow, 
                 break
             response.raise_for_status()
             payload = response.json()["chart"]["result"][0]
-            mark = yahoo_mark(payload, spec, window, datetime.now(UTC))
+            mark = yahoo_mark(payload, spec, window, datetime.now(UTC), final_close=final_close)
             if mark and (previous is None or mark.as_of >= previous.as_of):
                 if mark.previous_close is None and previous:
                     mark.previous_close = previous.previous_close
