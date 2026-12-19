@@ -47,6 +47,7 @@ export type LivePortfolio = {
 export type LivePerformance = {
   day: string | null;
   market_open: boolean;
+  regular_close?: boolean;
   checked_at: string;
   indices: Partial<Record<Benchmark, LiveIndex>>;
   portfolio: LivePortfolio | null;
@@ -90,6 +91,8 @@ export type MarketState = {
 
 export function mergeLivePerformance(market: Market, state: MarketState, live?: LivePerformance): MarketState {
   if (!live?.day || (!state.data && !live.market_open && !live.portfolio && !Object.keys(live.indices).length)) return state;
+  // Older responses can contain an intraday cache even after the exchange closes.
+  if (!live.market_open && !live.regular_close) return state;
   const data: Performance = state.data ?? { market, movers: null, sessions: [], benchmark_status: "pending" };
   const day = live.day;
   const saved = data.sessions.find(item => item.day === day);
@@ -101,23 +104,24 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
   const values = { ...session.benchmarks };
   for (const key of Object.keys(live.indices)) {
     const mark = live.indices[key];
-    if (mark && (live.market_open || session.basis === "intraday" || values[key] == null)) {
+    if (mark && mark.change_pct != null) {
       liveIndices[key] = mark;
       values[key] = mark.change_pct ?? undefined;
     }
   }
   const savedAt = session.portfolio_captured_at ?? session.us_estimate?.first_price_at;
   const portfolio = live.portfolio ?? undefined;
-  const useLiveDay = portfolio?.day_pct != null && (!savedAt || Date.parse(portfolio.as_of) >= Date.parse(savedAt));
+  const currentHoldings = !portfolio?.holdings_as_of || !data.movers || Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at);
+  const useLiveDay = portfolio?.day_pct != null && currentHoldings && (!live.market_open || !savedAt || Date.parse(portfolio.as_of) >= Date.parse(savedAt));
   const next: Session = {
-    ...session, benchmarks: values, live_indices: liveIndices, live_portfolio: portfolio,
+    ...session, benchmarks: values, live_indices: liveIndices, live_portfolio: currentHoldings ? portfolio : undefined,
     ...(useLiveDay ? {
-      basis: "intraday", portfolio_pct: portfolio.day_pct, portfolio_day_pnl: portfolio.day_pnl,
+      basis: live.market_open ? "intraday" : "close", portfolio_pct: portfolio.day_pct, portfolio_day_pnl: portfolio.day_pnl,
       portfolio_captured_at: portfolio.as_of, us_estimate: null,
     } : {}),
   };
   const useLiveMovers = portfolio?.movers && (!data.movers
-    || (live.market_open && !!portfolio.holdings_as_of && Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at))
+    || (!!portfolio.holdings_as_of && Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at))
     || Date.parse(portfolio.movers.captured_at) >= Date.parse(data.movers.captured_at));
   return {
     ...state,
@@ -180,8 +184,8 @@ export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHist
   const index = history.days.findIndex(row => row.day === day);
   const close = history.days[index];
   const previous = history.days[index - 1];
-  const pnl = close ? close.pnl : session.portfolio_day_pnl ?? null;
-  const dailyReturn = close ? close.return_pct ?? null : session.portfolio_pct;
+  const pnl = close?.pnl ?? session.portfolio_day_pnl ?? null;
+  const dailyReturn = close?.return_pct ?? session.portfolio_pct;
   const source = pnl == null ? null : close?.source ?? (session.us_estimate || session.live_portfolio?.holdings_as_of ? "estimate" : "broker");
 
   return {
@@ -203,7 +207,7 @@ export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHist
       const daily = end != null && start != null && start > -100
         ? (end - start) / (1 + start / 100)
         : undefined;
-      const value = close ? daily : session.benchmarks[benchmark.key as Benchmark];
+      const value = session.benchmarks[benchmark.key as Benchmark] ?? daily;
       return {
         key: benchmark.key,
         points: value == null ? {} : { [day]: value },
