@@ -27,7 +27,7 @@ from .benchmarks import INDICES, session_closes
 from .distribution_cache import read_us_prices
 from .distributions import finite
 from .live_quotes import (
-    KITE_INDICES, SessionWindow, broker_indices, iso_stamp, positive,
+    FINAL_CLOSE_DELAY, KITE_INDICES, SessionWindow, broker_indices, iso_stamp, positive,
     public_quote, source_mark, upstox_indices,
 )
 from .market_sessions import session_open
@@ -53,9 +53,9 @@ def latest_window(market, now, holidays=()):
     return SessionWindow(day, previous, session_open(market, day, closes[day]), closes[day])
 
 
-def live_key(owner, market, day):
+def live_key(owner, market, day, *, final_close=False):
     version = "v2" if market == "india" else "v1"
-    return f"dashboard:live:{version}:{owner}:{market}:{day}"
+    return f"dashboard:live:{version}:{owner}:{market}:{day}" + (":regular-close-v2" if final_close else "")
 
 
 def cached_data(raw):
@@ -76,12 +76,14 @@ async def read_live_performance(owner: int, username: str | None, market: Market
         async with redis_client() as cache:
             window = latest_window(market, now, await current_holidays(cache, market, now))
             if window:
-                key = live_key(owner, market, window.day)
+                closed = now >= window.close
+                key = live_key(owner, market, window.day, final_close=closed)
                 data = cached_data(await cache.get(key))
                 if indices is not None:
                     await cache.set(key + ":indices", ",".join(indices), ex=3600)
-                if (now < window.close and not await cache.exists(key + ":working")
-                        and await cache.set(key + ":queued", "1", nx=True, ex=REFRESH_SECONDS[market])):
+                due = not closed or now >= window.close + FINAL_CLOSE_DELAY
+                if (due and not await cache.exists(key + ":working")
+                        and await cache.set(key + ":queued", "1", nx=True, ex=180 if closed else REFRESH_SECONDS[market])):
                     try:
                         await asyncio.wait_for(asyncio.to_thread(
                             collect_live_performance.apply_async,
@@ -97,7 +99,8 @@ async def read_live_performance(owner: int, username: str | None, market: Market
         window = window or latest_window(market, now)
     return DashboardLivePerformance(
         **data.model_dump(), day=window.day if window else None,
-        market_open=bool(window and now < window.close), checked_at=now,
+        market_open=bool(window and now < window.close),
+        regular_close=bool(window and now >= window.close + FINAL_CLOSE_DELAY), checked_at=now,
     )
 
 
@@ -159,12 +162,12 @@ async def india_portfolio(raw, window, observed):
     )
 
 
-async def public_indices(cache, client, market, window, present, selected=()):
+async def public_indices(cache, client, market, window, present, selected=(), *, final_close=False):
     cutoff = datetime.now(UTC) - RECENT_QUOTE
     candidates = {spec.key: spec for spec in INDICES[market]}
     candidates.update({key: CATALOG[market][key][1] for key in selected if key in CATALOG[market]})
     specs = [spec for spec in candidates.values() if spec.key not in present or present[spec.key].as_of < cutoff]
-    marks = await asyncio.gather(*(public_quote(cache, client, spec, window) for spec in specs))
+    marks = await asyncio.gather(*(public_quote(cache, client, spec, window, final_close=final_close) for spec in specs))
     return {spec.key: mark for spec, mark in zip(specs, marks, strict=True)
             if mark and (spec.key not in present or mark.as_of > present[spec.key].as_of)}
 
@@ -189,7 +192,7 @@ async def add_india_index_closes(cache, client, marks, window, now):
     await asyncio.gather(*(add_close(spec) for spec in missing))
 
 
-async def india_public_portfolio(cache, client, owner, window):
+async def india_public_portfolio(cache, client, owner, window, *, final_close=False):
     # If Kite is unavailable, price only the authenticated user's latest saved
     # holdings. The capture time remains distinct from the quote timestamps.
     model = ZerodhaPortfolioSnapshot
@@ -209,7 +212,7 @@ async def india_public_portfolio(cache, client, owner, window):
 
     async def read(key):
         async with gate:
-            if mark := await public_quote(cache, client, key, window):
+            if mark := await public_quote(cache, client, key, window, final_close=final_close):
                 marks[key] = mark
 
     try:
@@ -251,7 +254,13 @@ async def india_public_portfolio(cache, client, owner, window):
     )
 
 
-async def collect_india(cache, client, owner, username, window, selected=()):
+async def collect_india(cache, client, owner, username, window, selected=(), *, final_close=False):
+    if final_close:
+        portfolio, marks = await asyncio.gather(
+            india_public_portfolio(cache, client, owner, window, final_close=True),
+            public_indices(cache, client, "india", window, {}, selected, final_close=True),
+        )
+        return make_data(marks, portfolio, "ready" if portfolio else "waiting")
     token = None
     try:
         async with AsyncSessionLocal() as db:
@@ -315,7 +324,7 @@ async def us_iex_quotes(owner, positions, window):
     return marks
 
 
-async def us_prices(cache, client, owner, positions, rows, window):
+async def us_prices(cache, client, owner, positions, rows, window, *, final_close=False):
     gate = asyncio.Semaphore(8)
     public = {}
     iex = {}
@@ -323,20 +332,23 @@ async def us_prices(cache, client, owner, positions, rows, window):
     async def load_public(key, cutoff):
         async with gate:
             close_only = key in iex and iex[key].as_of >= cutoff
-            if mark := await public_quote(cache, client, key, window, close_only=close_only):
+            if mark := await public_quote(cache, client, key, window, close_only=close_only, final_close=final_close):
                 public[key] = mark
 
-    try:
-        async with asyncio.timeout(8):
-            iex = await us_iex_quotes(owner, positions, window)
-    except TimeoutError:
-        log.info("Dashboard IEX quotes timed out")
+    if not final_close:
+        try:
+            async with asyncio.timeout(8):
+                iex = await us_iex_quotes(owner, positions, window)
+        except TimeoutError:
+            log.info("Dashboard IEX quotes timed out")
     cutoff = datetime.now(UTC) - RECENT_QUOTE
     try:
         async with asyncio.timeout(15):
             await asyncio.gather(*(load_public(key, cutoff) for key in positions))
     except TimeoutError:
         log.info("Dashboard US live prices reached their refresh budget")
+    if final_close:
+        return public
     saved = await read_us_prices(cache, owner, rows, window.day.isoformat())
     marks = public.copy()
     for key, current in iex.items():
@@ -412,7 +424,7 @@ async def us_portfolio(snapshot, positions, rows, marks):
     )
 
 
-async def collect_us(cache, client, owner, window, selected=()):
+async def collect_us(cache, client, owner, window, selected=(), *, final_close=False):
     async def holdings():
         async with AsyncSessionLocal() as db:
             snapshot = await IndMoneyUsPortfolioSnapshotRepository(db).get_latest_by_user(owner)
@@ -421,11 +433,11 @@ async def collect_us(cache, client, owner, window, selected=()):
         if existing is None:
             return None, "import_holdings"
         positions, rows = existing
-        marks = await us_prices(cache, client, owner, positions, rows, window)
+        marks = await us_prices(cache, client, owner, positions, rows, window, final_close=final_close)
         portfolio = await us_portfolio(snapshot, positions, rows, marks)
         return (portfolio, "ready") if portfolio else (await partial_us_portfolio(snapshot, positions, rows, marks), "waiting")
 
-    (portfolio, status), marks = await asyncio.gather(holdings(), public_indices(cache, client, "us", window, {}, selected))
+    (portfolio, status), marks = await asyncio.gather(holdings(), public_indices(cache, client, "us", window, {}, selected, final_close=final_close))
     return make_data(marks, portfolio, status)
 
 
@@ -444,7 +456,8 @@ def keep_newest(existing: DashboardLiveData, data: DashboardLiveData):
     old, new = existing.portfolio, data.portfolio
     if old and (
         (new is None and data.portfolio_status == "waiting")
-        or (new is not None and old.holdings_as_of == new.holdings_as_of and old.as_of > new.as_of)
+        or (new is not None and old.holdings_as_of == new.holdings_as_of and (old.as_of > new.as_of
+            or (old.as_of == new.as_of and old.day_pct is not None and new.day_pct is None)))
     ):
         data.portfolio = old
     return data
@@ -452,13 +465,16 @@ def keep_newest(existing: DashboardLiveData, data: DashboardLiveData):
 
 async def refresh_live_performance(owner, username, market, day):
     now = datetime.now(UTC)
-    key = live_key(owner, market, day)
     lease = uuid4().hex
     try:
         async with redis_client() as cache:
             window = latest_window(market, now, await current_holidays(cache, market, now))
-            if not window or window.day.isoformat() != day or now >= window.close:
+            if not window or window.day.isoformat() != day:
                 return
+            final_close = now >= window.close
+            if final_close and now < window.close + FINAL_CLOSE_DELAY:
+                return
+            key = live_key(owner, market, day, final_close=final_close)
             if not await cache.set(key + ":working", lease, nx=True, ex=37):
                 return
             try:
@@ -467,8 +483,8 @@ async def refresh_live_performance(owner, username, market, day):
                 ) as client:
                     raw_indices = await cache.get(key + ":indices")
                     selected = (raw_indices or "").split(",")
-                    data = await (collect_india(cache, client, owner, username, window, selected) if market == "india"
-                                  else collect_us(cache, client, owner, window, selected))
+                    data = await (collect_india(cache, client, owner, username, window, selected, final_close=final_close) if market == "india"
+                                  else collect_us(cache, client, owner, window, selected, final_close=final_close))
                 data = keep_newest(cached_data(await cache.get(key)), data)
                 await cache.set(key, data.model_dump_json(), ex=RETENTION_SECONDS)
             finally:
