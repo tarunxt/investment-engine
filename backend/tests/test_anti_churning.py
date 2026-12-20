@@ -111,3 +111,70 @@ def test_session_calendar_market_specific():
     now = datetime(2026,12,20,12,tzinfo=timezone.utc)
     assert max(schedule_for("india", now)) == date(2026,12,18)
     assert max(schedule_for("us", now)) == date(2026,12,18)
+
+
+def test_context_reconciles_current_snapshot_and_deduplicates_session_finals():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    import app.models  # register referenced tables
+    from app.domains.portfolio_trades.anti_churning_service import context, schedule_for
+    from app.domains.portfolio_trades.models import PortfolioTrade
+    from app.domains.portfolio_trades.reconciliation import save_reconciliation
+    from app.domains.portfolio_trades.schemas import ReconciliationStatus
+    from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+    from app.domains.zerodha.audit import ZerodhaAuditLog
+    from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+    now = datetime(2026,12,20,12,tzinfo=timezone.utc)
+    capture = datetime(2026,12,18,11,tzinfo=timezone.utc)
+    engine = create_engine("sqlite://")
+    for model in (PortfolioTrade, Workflow, Stage, ZerodhaAuditLog, ZerodhaPortfolioSnapshot):
+        model.__table__.create(engine)
+    with Session(engine) as db:
+        snap = ZerodhaPortfolioSnapshot(user_id=1,snapshot_date=capture.date(),market_session_date=capture.date(),
+            captured_at=capture, holdings_count=1, holdings_market_value=500, available_margin=100,
+            holdings=[dict(tradingsymbol="FIXTURE",exchange="NSE",quantity=5,average_price=100)])
+        wf=Workflow(user_id=1,portfolio="india",sequence=1,label="Fixture")
+        db.add_all([snap,wf]);db.flush()
+        save_reconciliation(db,1,"india",ReconciliationStatus(checked_at=now,snapshot_id=snap.id,snapshot_at=capture,
+            holding_count=1,reconciled_count=1))
+        attempt=Stage(workflow_id=wf.id,stage="sc1.a.1.test",status="completed",summary_json={"result":{"method":"fixture","weights":{"a":1}}})
+        db.add(attempt);db.flush()
+        result={"rows":[row(60)|{"listing":"NSE:FIXTURE"}],"attempts":{"csv":attempt.id}}
+        for i, stamp in enumerate((datetime(2026,12,17,11,tzinfo=timezone.utc),
+                                  datetime(2026,12,18,9,tzinfo=timezone.utc),capture,capture+timedelta(minutes=10))):
+            db.add(Stage(workflow_id=wf.id,stage=f"sc1.f.fixture{i}",status="completed",created_at=stamp,
+                         summary_json={"result":result|{"rows":[row(60-i)|{"listing":"NSE:FIXTURE"}]}}))
+        db.flush()
+        data=context(db,1,"india",result,now,schedule_for("india",now))
+        assert not data["stale"] and not data["pending"]
+        assert len(data["daily"])==2 and data["daily"][date(2026,12,18)]["NSE:FIXTURE"]["final"]==57
+        assert data["rows"]["NSE:FIXTURE"]["formula_version"] and data["assets"]==Decimal(600)
+        assert data["weekly_sold"]==0
+    engine.dispose()
+
+
+def test_us_context_preserves_unmapped_holdings_and_owner_boundary():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    import app.models
+    from app.domains.portfolio_trades.anti_churning_service import context, schedule_for
+    from app.domains.portfolio_trades.models import PortfolioTrade
+    from app.domains.runs.models import AutoRebalanceWorkflow as Workflow, AutoRebalanceWorkflowStage as Stage
+    from app.domains.zerodha.audit import ZerodhaAuditLog
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    now=datetime(2026,12,20,12,tzinfo=timezone.utc)
+    stamp=datetime(2026,12,18,22,tzinfo=timezone.utc)
+    engine=create_engine("sqlite://")
+    for model in (PortfolioTrade,Workflow,Stage,ZerodhaAuditLog,IndMoneyUsPortfolioSnapshot):
+        model.__table__.create(engine)
+    with Session(engine) as db:
+        for owner in (1,2):
+            db.add(IndMoneyUsPortfolioSnapshot(user_id=owner, snapshot_date=stamp.date(), market_session_date=stamp.date(),
+                captured_at=stamp,raw_text="synthetic",holdings_count=1,current_value=100*owner,wallet_balance=50,
+                holdings=[dict(symbol="OTHER" if owner==2 else "FIXTURE",quantity=1.5,average_price=60)]))
+        db.flush()
+        data=context(db,1,"indmoney_us",{"rows":[]},now,schedule_for("us",now))
+        assert data["assets"]==Decimal(150) and data["rows"].keys()=={"US:FIXTURE"}
+        assert data["pending"] and not data["stale"]
+        assert data["by_key"]["US:FIXTURE"][0].quantity==Decimal("1.5")
+    engine.dispose()
