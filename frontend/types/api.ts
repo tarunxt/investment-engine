@@ -1612,6 +1612,7 @@ export interface ZerodhaPrepareBasketOrderRequest {
 }
 
 export interface ZerodhaPrepareBasketRequest {
+  buy_history_final_id?: number;
   orders: ZerodhaPrepareBasketOrderRequest[];
 }
 

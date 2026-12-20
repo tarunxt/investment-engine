@@ -530,7 +530,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     return <button type="button" className={draftUnits !== undefined ? "min-w-10 px-2 py-2 text-inherit transition-colors hover:brightness-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" : "whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded"} aria-label={`${stock.symbol} ${label} calculation`} onClick={() => setPopup({ stock, kind: market === "india" ? "Action Zerodha Stocks" : "Action Indmoney Stocks", request, ...(draftUnits !== undefined && draftUnits !== null ? { draftUnits } : {}) })}>{quantity === null ? missingAllocation : `${draftUnits === undefined && quantity > 0 ? "+" : ""}${number(quantity)}`}</button>;
   };
   const issuerPeers = (stock: Stock) => stock.isin ? stocks.filter(other => other.isin === stock.isin && other.exchange !== stock.exchange) : [];
-  const cells = (stock: Stock, entryCell?: ReactNode) => {
+  const cells = (stock: Stock, entryCell?: ReactNode, churnCells?: ReactNode, finalTrade?: {units:number; amount:number; side:"BUY"|"SELL"|null}) => {
     const { mean, weight, pricing, target, comparison, shown, actionSizing, sourceStock, usTarget } = metrics(stock);
     const previousScore = previousHistory
       ? meanWithBasketScores(previousHistory.data, stock, previousHistory.finalRows, previousHistory.workflow).score
@@ -571,15 +571,17 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
           Target {pct(target)} · {actionSizing.stocks == null ? "Quantity unavailable" : actionSizing.stocks === 0 ? "Hold" : `${actionSizing.stocks < 0 ? "Sell" : "Buy"} ${Math.abs(actionSizing.stocks)} shares`}
         </small>}
       </td>
-      <td className="px-4 py-3">{units(stock)}</td>
-      <td className="whitespace-nowrap px-4 py-3"><button type="button" className="whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" aria-label={`${stock.symbol} ${labels.actionAmount} calculation`} onClick={() => setPopup({ stock, kind: labels.actionAmount, request })}>{actionAmount}</button></td>
+      {churnCells}
+      <td className="px-4 py-3">{finalTrade ? (finalTrade.side === "SELL" ? -finalTrade.units : finalTrade.units) : units(stock)}</td>
+      <td className="whitespace-nowrap px-4 py-3">{finalTrade ? formatBasketDisplayCurrency(finalTrade.side === "SELL" ? -finalTrade.amount : finalTrade.amount, market === "india" ? "INR" : "USD") : <button type="button" className="whitespace-nowrap text-blue-700 transition-colors hover:text-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded" aria-label={`${stock.symbol} ${labels.actionAmount} calculation`} onClick={() => setPopup({ stock, kind: labels.actionAmount, request })}>{actionAmount}</button>}</td>
       <td className="whitespace-nowrap px-4 py-3">{targetShown?.stocks == null && allocationPending ? missingAllocation : weight !== undefined || target === 0 ? button(labels.targetStocks, targetShown?.stocks) : "—"}</td>
       <td className="whitespace-nowrap px-4 py-3">{targetShown?.amount == null && allocationPending ? missingAllocation : weight !== undefined || target === 0 ? button(labels.targetAmount, targetShown?.amount, targetShown?.amount == null ? "Unavailable" : targetAmount) : "—"}</td>
     </>;
   };
 
   const sizingBroker = market === "india" ? "Zerodha" : "Indmoney";
-  const headers = <>{["Historical Weighted Score", ...(includeEntry ? ["Entry"] : []), "Current Weight", "Target Weight", "Weight Difference", "Action New", `Action ${sizingBroker} Stocks`, `Action ${sizingBroker} Amount`, `Target ${sizingBroker} Stocks`, `Target ${sizingBroker} Amount`].map(label => <th key={label} data-column-label={label} className="px-4 py-3">{useFinals && label === "Historical Weighted Score" ? meanLabel : label}</th>)}</>;
+  const headersWithChurn = (extra?: ReactNode) => <>{["Historical Weighted Score", ...(includeEntry ? ["Entry"] : []), "Current Weight", "Target Weight", "Weight Difference", "Action New", `Action ${sizingBroker} Stocks`, `Action ${sizingBroker} Amount`, `Target ${sizingBroker} Stocks`, `Target ${sizingBroker} Amount`].flatMap(label => [<th key={label} data-column-label={label} className="px-4 py-3">{useFinals && label === "Historical Weighted Score" ? meanLabel : label}</th>, ...(label === "Action New" && extra ? [extra] : [])])}</>;
+  const headers = headersWithChurn();
 
   const activePopup = open && popup?.request === request ? popup : null;
   const renderPopup = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
@@ -695,5 +697,5 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }
   return popupContent;
   };
-  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, indiaBasis, strategies: india?.strategies ?? us?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
+  return { historyReady: Boolean(data && !historyIncomplete), historyIncomplete, historyIssue: error || (historyIncomplete ? "Basket history is incomplete." : !parameters.valid ? "Review the basket parameters." : undefined), parameters, setParameters, cells, metrics, units, headers, headersWithChurn, renderDisclosure, renderPopup, popupOpen: Boolean(activePopup), lower, upper, showAll, loading, error, indiaBasis, strategies: india?.strategies ?? us?.strategies, strategyTrades, retry: () => setRetry(value => value + 1) };
 }

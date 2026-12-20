@@ -1,0 +1,446 @@
+"""Owner-scoped review evidence for a saved OG final.
+
+Read only: no broker requests, no AI calls, no changes to historical evidence.
+The published final and actual ledger are the sources of truth. The chart
+archive is refreshed by its existing ingestion workflow, not by opening a basket.
+"""
+from collections import defaultdict
+import json
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from sqlalchemy import select
+
+from app.domains.scorecards import storage, threat_lineage
+from app.domains.scorecards.og_advice_sources import archived_windows, manifest_identity
+from app.domains.scorecards.og_chart_advice import chart_summary
+from app.domains.scorecards.technical_sources import session_calendar
+from app.domains.scorecards.us_market_sessions import session_schedule
+from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
+from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+
+from .anti_churning import POLICY_VERSION, Policy, completed_after, evaluate, open_lots, score, score_signature
+from .imports import MARKET_TIME
+from .models import PortfolioTrade
+from app.domains.scorecards.og_setup_gate import chart_gate, SCANS
+from app.domains.scorecards.og_chart_advice import CHANNEL_HISTORY_SESSIONS
+from app.domains.scorecards.us_market import sessions as us_sessions
+from .provenance import utc
+from .reconciliation import _holdings, last_reconciliation, newer_executions
+from .schemas import HoldingListing
+from .service import read_history
+
+ZERO = Decimal(0)
+Stage, Workflow = storage.Stage, storage.Workflow
+
+
+def schedule_for(market, now):
+    if market == "india":
+        # This function intentionally declines a year with no verified calendar.
+        return {date.fromisoformat(d): datetime.fromisoformat(t)
+                for d, t in session_calendar(now, "NSE", [], sessions=80).items()}
+    local = now.astimezone(MARKET_TIME[market])
+    return dict((day, close) for day, close in session_schedule(local.date(), 120) if close <= local)
+
+
+def final_rows(result, methods=None):
+    """Attach a comparison fingerprint only to the evidence used in this saved final."""
+    methods = methods or {}
+    rows = {}
+    duplicate = set()
+    for row in (result or {}).get("rows", []):
+        if not isinstance(row, dict):
+            continue
+        key = row.get("listing")
+        if not isinstance(key, str) or ":" not in key:
+            continue
+        if key in rows:
+            duplicate.add(key)
+        row = dict(row)
+        if row.get("aggregation") == "scorecard-mean-v1":
+            cards = {card for card, value in (row.get("scores") or {}).items() if score(value) is not None}
+            if cards and cards <= methods.keys():
+                row["formula_version"] = json.dumps({card: methods[card] for card in sorted(cards)}, sort_keys=True)
+        rows[key] = row
+    return {key: row for key, row in rows.items() if key not in duplicate}
+
+
+def method_fingerprints(db, owner, portfolio, results):
+    ids = {i for result in results if isinstance(result, dict) for i in (result.get("attempts") or {}).values()
+           if isinstance(i, int)}
+    if not ids:
+        return {}
+    methods = {}
+    for item in db.execute(select(Stage.id, Stage.summary_json).join(Workflow).where(
+            Workflow.user_id == owner, Workflow.portfolio == portfolio, storage.of_kind("attempt"), Stage.id.in_(ids))):
+        data = item[1] or {}
+        output = data.get("result") or {}
+        # Explicit version fields and frozen scoring settings; do not infer an absent method.
+        keys = ("method", "formula_version", "scoring_version", "assessment_version", "threat_protocol",
+                "stage4_method", "rubric_version", "rebalance_version", "bottom_version", "shared_method_version")
+        versions = {key: output[key] for key in keys if output.get(key) is not None}
+        if versions:
+            methods[item.id] = {**versions, "weights": output.get("weights"), "factors": output.get("factors")}
+    return methods
+
+
+def with_methods(result, methods):
+    return final_rows(result, {card: methods[i] for card, i in (result.get("attempts") or {}).items() if i in methods})
+
+
+def saved_finals(db, owner, portfolio, predicate):
+    return db.execute(select(Stage.id, Stage.created_at, Stage.summary_json["result"], Workflow.sequence)
+        .join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio,
+          storage.of_kind("final"), Stage.status == "completed", predicate)
+        .order_by(Stage.created_at, Stage.id)).all()
+
+
+def context(db, owner, portfolio, result, now, schedule):
+    market = "india" if portfolio == "india" else "us"
+    model = ZerodhaPortfolioSnapshot if market == "india" else IndMoneyUsPortfolioSnapshot
+    snap = db.scalar(select(model).where(model.user_id == owner)
+                     .order_by(model.captured_at.desc(), model.id.desc()).limit(1))
+    rows = final_rows(result)
+    # Include every holding even if an incomplete final omitted it.
+    holdings = _holdings(snap.holdings, market) if snap else []
+    by_key = defaultdict(list)
+    symbol_listings = defaultdict(list)
+    for key, row in rows.items():
+        symbol_listings[key.split(":", 1)[1]].append(key)
+    for hold in holdings:
+        if market == "india":
+            key = hold.listing
+        else:
+            matches = symbol_listings[hold.symbol]
+            if len(matches) != 1:
+                # Show the broker symbol without inventing a research venue.
+                key = "US:" + hold.symbol
+            else:
+                key = matches[0]
+        by_key[key].append(hold)
+    for key in by_key:
+        if key not in rows:
+            rows[key] = {"listing": key}
+    # For a new India listing, a related ISIN already held on another venue is
+    # not a new issuer or a fresh position. Never create duplicate exposure.
+    isins = {h.isin for h in holdings if h.isin}
+    ambiguous = {key for key, row in rows.items() if market == "india" and
+                 row.get("isin") in isins and key not in by_key}
+    listing_inputs = []
+    for key, row in rows.items():
+        venue, symbol = key.split(":", 1)
+        if venue not in ({"NSE","BSE"} if market == "india" else {"NASDAQ","NYSE","NYSEARCA","NYSEAMERICAN"}):
+            continue
+        held = by_key.get(key, [])
+        # Only the exact listing or verified ISIN; don't pass user supplied aliases.
+        isin = held[0].isin if len(held) == 1 and market == "india" else None
+        if isin and sum(h.isin == isin for h in holdings) > 1:
+            ambiguous.add(key)
+            isin = None
+        listing_inputs.append(HoldingListing(symbol=symbol, exchange=venue, isin=isin))
+    fills = read_history(db, owner, portfolio, listing_inputs, now) if listing_inputs else {}
+    old_ids = {f.purchase_workflow_final_id for items in fills.values() for f in items if f.purchase_workflow_final_id}
+    old_finals = saved_finals(db, owner, portfolio, Stage.id.in_(old_ids)) if old_ids else []
+    history = []
+    # Use the latest published final per completed market date, not each scan.
+    daily = {}
+    local_zone = MARKET_TIME[market]
+    if schedule:
+        earliest = min(schedule)
+        start = datetime.combine(earliest, datetime.min.time(), tzinfo=local_zone).astimezone(timezone.utc)
+        history = saved_finals(db, owner, portfolio, Stage.created_at >= start.replace(tzinfo=None))
+        for entry in history:
+            stamp = utc(entry.created_at)
+            day = stamp.astimezone(local_zone).date()
+            # A morning/intraday scan cannot confirm the completed session.
+            if day in schedule and schedule[day] <= stamp <= now:
+                daily[day] = entry[2]
+    methods = method_fingerprints(db, owner, portfolio, [result, *(r[2] for r in old_finals), *daily.values()])
+    previous = {r.id: with_methods(r[2], methods) for r in old_finals}
+    current = with_methods(result, methods)
+    rows.update(current)
+    daily = {day: with_methods(value, methods) for day, value in daily.items()}
+    rec = last_reconciliation(db, owner, market)
+    stale = not snap or not schedule or (
+        not snap.market_session_date or snap.market_session_date < max(schedule)
+        or newer_executions(db, owner, market, utc(snap.captured_at)))
+    pending = not rec or not snap or rec.snapshot_id != snap.id or rec.snapshot_at is None or utc(rec.snapshot_at) != utc(snap.captured_at)
+    issues = {i.listing: i.reason for i in rec.issues} if rec else {}
+    total, cash = None, None
+    if snap:
+        total = snap.holdings_market_value if market == "india" else snap.current_value
+        cash = snap.available_margin if market == "india" else snap.wallet_balance
+    def money(v):
+        try:
+            d = Decimal(str(v))
+            return d if d.is_finite() and d >= ZERO else None
+        except Exception:
+            return None
+    cash, total = money(cash), money(total)
+    assets = total + cash if total is not None and cash is not None else None
+    week_start = now.astimezone(local_zone).date()
+    week_start -= timedelta(days=week_start.weekday())
+    sales = db.execute(select(PortfolioTrade.quantity, PortfolioTrade.price).where(
+        PortfolioTrade.user_id == owner, PortfolioTrade.market == market, PortfolioTrade.side == "SELL",
+        PortfolioTrade.trade_date >= week_start, PortfolioTrade.trade_date <= now.astimezone(local_zone).date())).all()
+    weekly_sold = sum((quantity * price for quantity, price in sales), ZERO)
+    return dict(weekly_sold=weekly_sold, rows=rows, snap=snap, holdings=holdings, by_key=by_key, fills=fills, daily=daily,
+                previous=previous, stale=stale, pending=pending, issues=issues, ambiguous=ambiguous,
+                cash=cash, assets=assets)
+
+
+def threat_status(row, final_result, now, schedule, assessment):
+    source = final_result.get("threats") or {}
+    evidence = row.get("threats") or {}
+    try:
+        stamp = datetime.fromisoformat(source["assessment_as_of"])
+        fresh = bool(schedule and stamp.tzinfo and max(schedule.values()) <= stamp <= now
+                     and evidence.get("assessment_freshness") == "current")
+    except (KeyError, ValueError, TypeError):
+        fresh = False
+    if not fresh:
+        return "Inconclusive — fresh verified threat assessment unavailable"
+    if not assessment:
+        return "Inconclusive — saved source assessment unavailable"
+    accepted = [event for event in assessment.get("evidence", ()) if event.get("Disposition") == "Accepted"
+                and event.get("Source") and event.get("As of")]
+    if evidence.get("severe") and any(str(event.get("Impact")) == "5" for event in accepted):
+        return "Verified major threat"
+    if any(str(event.get("Scenario", "")).lower() not in ("clear", "") for event in accepted):
+        return "Inconclusive — verified adverse evidence needs review"
+    return ("No verified material threat" if evidence.get("assessment_status") == "Complete"
+            and evidence.get("verified_categories") == 8 and len(accepted) >= 8
+            else "Inconclusive — incomplete threat categories")
+
+
+async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), max_stocks=25):
+    now = now or datetime.now(timezone.utc)
+    market = "india" if portfolio == "india" else "us"
+    final = await storage.lookup(db, owner, portfolio, "final", final_id)
+    if final is None or final.row.status != "completed" or not isinstance(final.result_json, dict):
+        raise ValueError("Saved final unavailable for this portfolio")
+    result = final.result_json
+    revision = await storage.lookup(db, owner, portfolio, "revision", result["revision_id"])
+    if revision is None or revision.manifest.get("strategy") != "og":
+        raise ValueError("Anti-churning review requires a saved OG workflow")
+    latest = await storage.latest_final(db, owner, portfolio)
+    schedule = schedule_for(market, now)
+    data = await db.run_sync(context, owner, portfolio, result, now, schedule)
+    identities = {stock["listing"]: manifest_identity(stock, market)
+                  for stock in revision.manifest.get("stocks", [])}
+    schedules = ({venue: session_calendar(now, venue, [], sessions=180) for venue in ("NSE", "BSE")}
+                 if market == "india" else {"us": us_sessions(now, 180)})
+    windows = await archived_windows(db, market, identities, now, now, schedules=schedules)
+    source = result.get("threats") or {}
+    assessment_doc = (await storage.lookup(db, owner, portfolio, "attempt", source["assessment_output_id"])
+                      if isinstance(source.get("assessment_output_id"), int) else None)
+    # A same-revision Threats attempt can finish after the saved final. It is
+    # reviewed independently without rewriting the score or historical receipt.
+    latest_assessment = await threat_lineage.latest_assessment(
+        db, workflow_id=final.row.workflow_id, revision_id=revision.id)
+    if latest_assessment and threat_lineage.final_source(latest_assessment, revision, final.row.workflow_id):
+        assessment_doc = latest_assessment
+        result = {**result, "threats": threat_lineage.decorate(
+            list(data["rows"].values()), assessment=assessment_doc, assessment_revision=revision,
+            used=None, used_revision=None, revision_id=revision.id, as_of=revision.manifest.get("as_of"),
+            assigned_weight=0, available_weight=0)}
+    grades = final_rows(assessment_doc.result_json) if assessment_doc and assessment_doc.data.get("card") == "threats" else {}
+    rows = {}
+    ranked = sorted((key for key, row in data["rows"].items() if row.get("status") == "Complete" and score(row.get("final")) is not None),
+                    key=lambda key: (-data["rows"][key]["final"], key))
+    ranks = {key: i + 1 for i, key in enumerate(ranked)}
+    sessions = sorted(schedule)
+    for key, row in data["rows"].items():
+        held = data["by_key"].get(key, [])
+        position = sum((h.quantity or ZERO for h in held), ZERO)
+        issue = None
+        if latest is None or latest.id != final_id:
+            issue = "Saved final is not the latest published final"
+        elif data["stale"] or data["pending"] or None in data["issues"]:
+            issue = "Holdings or trade reconciliation not current"
+        elif key.startswith("US:") or key in data["ambiguous"] or len(held) > 1:
+            issue = "Holding identity or venue ambiguous"
+        elif data["issues"].get(key) or any(h.quantity is None or h.average_price is None for h in held):
+            issue = data["issues"].get(key) or "Holding quantity/cost unknown"
+        elif market == "us" and data["issues"].get(key.split(":")[1]):
+            issue = data["issues"][key.split(":")[1]]
+        elif row.get("status") != "Complete" or score(row.get("final")) is None:
+            issue = "Saved final score unavailable"
+        fills = data["fills"].get(key, [])
+        lots, fifo_error = open_lots(fills)
+        if fifo_error:
+            issue = issue or fifo_error
+        if abs(sum((q for _, q in lots), ZERO) - position) > (ZERO if market == "india" else Decimal("0.00000001")):
+            issue = issue or "Open purchase lots disagree with holdings"
+        chart_window = windows.get(key)
+        if chart_window and (not sessions or chart_window.get("session") != sessions[-1].isoformat()):
+            chart_window = None
+        chart = chart_summary(chart_window["bars"]) if chart_window else {}
+        status = chart.get("exit_status", "Unverified")
+        # Reuse the exact existing OG setup admission gates for both markets.
+        bars = chart_window["bars"] if chart_window else []
+        tags = {value.partition(":")[0] for value in row.get("screener_runs", ())}
+        if status in ("Allocation-led", "Review breakout") and any(
+                chart_gate(scan, bars)["status"] == "Fits" for scan in SCANS if scan in tags):
+            status = "Verified buy setup"
+        # Reconstruct original setup only from comparable adjusted bars preceding
+        # the actual FIFO purchase. Absence of archived history is not invalidation.
+        if lots and len(bars) >= CHANNEL_HISTORY_SESSIONS + 2:
+            first = lots[0][0]
+            prior_row = data["previous"].get(first.purchase_workflow_final_id, {}).get(key, {})
+            prior_tags = {value.partition(":")[0] for value in prior_row.get("screener_runs", ())}
+            original = [bar for bar in bars if date.fromisoformat(bar[0]) < first.trade_date]
+            supports = []
+            for scan in SCANS:
+                if scan not in prior_tags:
+                    continue
+                fit = chart_gate(scan, original)
+                if fit["status"] == "Fits":
+                    metrics = fit["metrics"]
+                    support = metrics.get("base_support") or metrics.get("cross_level") or metrics.get("pullback_low")
+                    if support:
+                        supports.append(support)
+            if supports and all(bar[1][3] < min(supports) * .99 for bar in bars[-2:]):
+                status = "Original thesis invalidated"
+        sold = [f.trade_date for f in fills if f.side == "SELL"]
+        age = completed_after(max(sold), sessions) if sold else None
+        recent_sale = (None if age is None else age < policy.reentry_sessions) if sold else None
+        if not sold and sessions:
+            recent_sale = False
+        decision = evaluate(row=row, holding=position, lots=lots, data_issue=issue, sessions=sessions,
+                            purchase_rows={i: r[key] for i, r in data["previous"].items() if key in r},
+                            daily_rows={day: r[key] for day, r in data["daily"].items() if key in r},
+                            threat=threat_status(row, result, now, schedule, grades.get(key)), chart=status,
+                            rank=ranks.get(key), max_stocks=max_stocks, recent_sale=recent_sale, policy=policy)
+        decision["holding_quantity"] = str(position)
+        decision["rank"] = ranks.get(key)
+        decision["chart_source"] = chart_window.get("source") if chart_window else None
+        decision["chart_session"] = chart_window.get("session") if chart_window else None
+        decision["threat_output_id"] = assessment_doc.id if assessment_doc else None
+        observed = [data["daily"][day][key]["final"] for day in sessions[-5:] if key in data["daily"].get(day, {})
+                    and score_signature(row) is not None and score_signature(data["daily"][day][key]) == score_signature(row)
+                    and score(data["daily"][day][key].get("final")) is not None]
+        decision["five_session_mean"] = sum(observed) / len(observed) if observed else None
+        decision["five_session_count"] = len(observed)
+        decision["reference_price"] = str(bars[-1][1][3]) if bars else None
+        price = Decimal(decision["reference_price"] or "0")
+        decision["max_buy_amount"] = str(max(ZERO, (data["assets"] or ZERO) * Decimal(".10") - price * position)) if price else "0"
+        if ranks.get(key) is not None and position:
+            challengers = [(data["rows"][k]["final"], k) for k in ranked[:max_stocks] if not data["by_key"].get(k)]
+            if challengers:
+                best, candidate = max(challengers)
+                delta = best - row["final"]
+                decision["checks"]["replacement"] = f"{candidate}: {delta:+.2f} pts; verified net benefit unavailable, rank alone cannot trigger exit"
+
+        # No buy based on hypothetical sale proceeds. The existing basket also
+        # applies live quote and broker funding checks.
+        if decision["decision"] in ("Buy New", "Add more"):
+            if (decision["decision"] == "Buy New" and len(data["holdings"]) >= max_stocks) or (
+                data["cash"] is None or not data["assets"] or data["cash"] <= data["assets"] * policy.cash_reserve_fraction
+                or Decimal(decision["max_buy_amount"]) < data["assets"] * policy.weight_tolerance):
+                decision["decision"] = "Watchlist"
+                decision["reason"] = "Insufficient current cash or position capacity"
+                decision["checks"]["restrictions"] = decision["reason"]
+        rows[key] = decision
+    # Turnover is based on actual broker fills, not drafts. Allocate a
+    # conservative aggregate sale budget, with no unverified risk override.
+    remaining = max(ZERO, (data["assets"] or ZERO) * policy.weekly_sell_fraction - data["weekly_sold"])
+    starting_budget = remaining
+    for key in sorted(rows, key=lambda k: (rows[k]["rank"] or 100000, k), reverse=True):
+        decision = rows[key]
+        if decision["decision"] not in ("Trim", "Sell All"):
+            continue
+        price = Decimal(decision["reference_price"] or "0")
+        max_qty = Decimal(decision["max_sell_quantity"])
+        if price <= ZERO or data["assets"] is None:
+            max_qty = ZERO
+        else:
+            max_qty = min(max_qty, remaining / (price * Decimal("1.01")))
+        max_qty = max_qty.quantize(Decimal("1") if market == "india" else Decimal("0.00000001"), rounding="ROUND_DOWN")
+        decision["max_sell_quantity"] = str(max_qty)
+        if not max_qty:
+            decision["decision"] = "Hold"
+            decision["reason"] = "Weekly turnover budget exhausted or verified price unavailable"
+        elif max_qty < Decimal(decision["holding_quantity"]):
+            decision["decision"] = "Trim"
+            remaining -= max_qty * price * Decimal("1.01")
+        else:
+            remaining -= max_qty * price * Decimal("1.01")
+        decision["checks"]["restrictions"] = f"Executed weekly sales: {data['weekly_sold']:.2f}; allocated quantity: {max_qty}"
+    return {"policy": POLICY_VERSION, "final_id": final_id, "weekly_sold": str(data["weekly_sold"]),
+            "weekly_sell_budget": str(starting_budget),
+            "snapshot_id": data["snap"].id if data["snap"] else None,
+            "checked_at": now.isoformat(), "rows": rows,
+            "available_cash": str(data["cash"]) if data["cash"] is not None else None,
+            "assets": str(data["assets"]) if data["assets"] is not None else None,
+            "holding_count": len(data["holdings"]), "max_stocks": max_stocks}
+
+
+def validate_plan(review_result, orders):
+    """Reject orders outside the current owner-scoped guarded plan.
+
+    Uses actual ledger turnover and existing cash, never client-projected sell
+    proceeds. Reference prices come from completed, verified market observations.
+    The execution venue still independently validates funding and order prices.
+    """
+    from decimal import InvalidOperation
+    assets = Decimal(review_result["assets"] or "0")
+    cash = Decimal(review_result["available_cash"] or "0")
+    budget = Decimal(review_result["weekly_sell_budget"])
+    reserve = assets * Policy().cash_reserve_fraction
+    remaining = max(ZERO, cash - reserve)
+    capacity = max(0, review_result["max_stocks"] - review_result["holding_count"])
+    seen = set()
+    for order in orders:
+        key, side, quantity, amount = order
+        if key in seen:
+            raise ValueError(f"{key}: duplicate listing in anti-churning plan")
+        seen.add(key)
+        item = review_result["rows"].get(key)
+        if not item:
+            raise ValueError(f"{key}: anti-churning review missing")
+        try:
+            qty = Decimal(str(quantity)) if quantity is not None else ZERO
+            value = Decimal(str(amount)) if amount is not None else ZERO
+            price = Decimal(item["reference_price"] or "0")
+        except (InvalidOperation, TypeError):
+            raise ValueError(f"{key}: invalid trade size") from None
+        if not all(v.is_finite() and v >= ZERO for v in (qty, value, price)) or price <= ZERO:
+            raise ValueError(f"{key}: verified reference price and finite trade size required")
+        if side == "SELL":
+            if item["decision"] not in ("Sell All", "Trim") or not ZERO < qty <= Decimal(item["max_sell_quantity"]):
+                raise ValueError(f"{key}: anti-churning sale blocked — {item['reason']}")
+            cost = max(value, qty * price) * Decimal("1.01")
+            if cost > budget:
+                raise ValueError(f"{key}: weekly executed-sales budget exceeded")
+            budget -= cost
+        elif side == "BUY":
+            if item["decision"] not in ("Buy New", "Add more"):
+                raise ValueError(f"{key}: anti-churning buy blocked — {item['reason']}")
+            cost = max(value, qty * price) * Decimal("1.01")
+            if (not ZERO < cost <= remaining or cost > Decimal(item["max_buy_amount"])
+                    or cost < assets * Policy().weight_tolerance):
+                raise ValueError(f"{key}: cash reserve, minimum meaningful adjustment or issuer-weight cap would be violated")
+            remaining -= cost
+            if item["decision"] == "Buy New":
+                capacity -= 1
+                if capacity < 0:
+                    raise ValueError(f"{key}: portfolio stock-cap exceeded")
+        else:
+            raise ValueError(f"{key}: invalid order side")
+
+
+async def guard_saved_final(db, owner, portfolio, final_id, orders):
+    # Standalone manual orders and the separate Swing workflows remain unchanged.
+    if final_id is None:
+        return None
+    final = await storage.lookup(db, owner, portfolio, "final", final_id)
+    if not final or not isinstance(final.result_json, dict):
+        raise ValueError("Saved final unavailable for this portfolio")
+    if not any(row.get("aggregation") == "scorecard-mean-v1" for row in final.result_json.get("rows", ())):
+        return None
+    revision = await storage.lookup(db, owner, portfolio, "revision", final.result_json["revision_id"])
+    if not revision or revision.manifest.get("strategy") != "og":
+        return None
+    reviewed = await review(db, owner, portfolio, final_id)
+    validate_plan(reviewed, orders)
+    return reviewed

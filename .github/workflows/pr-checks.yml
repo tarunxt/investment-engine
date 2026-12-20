@@ -47,6 +47,7 @@ jobs:
         run: >-
           pytest -q
           backend/tests/test_portfolio_buy_history.py
+          backend/tests/test_anti_churning.py
           backend/tests/test_indmoney_wallet_capture.py
           backend/tests/test_zerodha_display_quotes.py
           backend/tests/test_indmoney_alpaca_quotes.py

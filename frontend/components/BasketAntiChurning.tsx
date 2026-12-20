@@ -1,0 +1,99 @@
+"use client";
+
+import { Fragment, useEffect, useState } from "react";
+import { ShieldCheck } from "lucide-react";
+import { apiService } from "@/services/api";
+import { URLs } from "@/lib/urls";
+
+const checks = [
+  ["data", "Data Validation"], ["threat", "Threat Assessment"],
+  ["holding", "Holding Period & Protection"], ["decline", "Score Deterioration"],
+  ["persistence", "Signal Persistence"], ["sessionMean", "5 Completed Session Mean"], ["thesis", "Thesis Validation"],
+  ["replacement", "Replacement Advantage"], ["restrictions", "Trade Restrictions"],
+] as const;
+const toggle = "Anti-Churning";
+const decisionLabels = ["Stage 4 Signal", "Anti-Churning Decision", "Anti-Churning Reason", "Guarded Target Weight"];
+
+export type ChurnRow = {
+  decision: string; reason: string; checks: Record<string, string>;
+  max_sell_quantity: string; holding_quantity: string; stage4_signal: string | null;
+  rank: number | null; max_buy_amount: string; reference_price: string | null;
+  five_session_mean: number | null; five_session_count: number; chart_source: string | null; chart_session: string | null; threat_output_id: number | null;
+};
+type Review = {
+  policy: string; final_id: number; snapshot_id: number | null; checked_at: string;
+  rows: Record<string, ChurnRow>; available_cash: string | null; assets: string | null;
+  holding_count: number; max_stocks: number; weekly_sold: string; weekly_sell_budget: string;
+};
+
+export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmoney_us",
+  owner: string | number | null | undefined, finalId: number | undefined, snapshotAt: string | undefined,
+  maxStocks: number) {
+  const key = JSON.stringify([portfolio, owner, finalId, snapshotAt, maxStocks]);
+  const [state, setState] = useState<{key: string; data?: Review; error?: string}>();
+  const [expanded, setExpanded] = useState(false);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!open || !finalId || !owner || !Number.isInteger(maxStocks) || maxStocks < 1 || maxStocks > 100) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({final_id: String(finalId), max_stocks: String(maxStocks)});
+    apiService.get<Review>(`${URLs.runs.create()}/scorecards/${portfolio}/anti-churning/review?${params}`, {
+      signal: controller.signal, timeoutMs: 60_000,
+    }).then(data => {
+      if (controller.signal.aborted) return;
+      if (data.final_id !== finalId || data.max_stocks !== maxStocks || data.policy !== "anti-churning-v1" || !data.rows) {
+        throw new Error("Anti-churning review response did not match the saved final.");
+      }
+      setState({key, data});
+    }).catch(error => {
+      if (!controller.signal.aborted) setState({key, error: error instanceof Error ? error.message : "Review unavailable"});
+    });
+    return () => controller.abort();
+  }, [open, portfolio, owner, finalId, key, maxStocks, version]);
+  useEffect(() => {
+    try { setExpanded(window.localStorage.getItem("credx:anti-churning-columns:" + owner + ":" + portfolio) === "true"); }
+    catch { setExpanded(false); }
+  }, [owner, portfolio]);
+  const toggleExpanded = () => {
+    setExpanded(!expanded);
+    try { window.localStorage.setItem("credx:anti-churning-columns:" + owner + ":" + portfolio, String(!expanded)); }
+    catch { /* Preference only; review is always fetched. */ }
+  };
+  const matching = state?.key === key ? state : undefined;
+  return { data: matching?.data, error: matching?.error, loading: Boolean(open && finalId && !matching),
+    expanded, toggleExpanded, retry: () => {setState(undefined); setVersion(v => v + 1);} };
+}
+export function churnColumns(expanded: boolean) {
+  return { after: "Action New", labels: [toggle, ...(expanded ? checks.map(([, label]) => label) : []), ...decisionLabels] };
+}
+export function churnHeaders(expanded: boolean, bodyId: string, onToggle: () => void) {
+  return <Fragment>
+    <th data-column-label={toggle} className="px-2 py-2">
+      <button type="button" aria-label="Anti-Churning" aria-expanded={expanded} aria-controls={bodyId}
+        title={expanded ? "Hide anti-churning checks" : "Show anti-churning checks"} onClick={onToggle}
+        className={`inline-flex size-8 items-center justify-center rounded-md border ${expanded ? "border-violet-300 bg-violet-100" : "border-transparent hover:bg-slate-100"}`}>
+        <ShieldCheck size={20} className="text-violet-700" />
+      </button>
+    </th>
+    {expanded && checks.map(([, label]) => <th key={label} data-column-label={label} className="min-w-44 px-3 py-2 bg-violet-50 text-violet-900">{label}</th>)}
+    {decisionLabels.map(label => <th key={label} data-column-label={label} className="px-3 py-2 font-semibold text-violet-900">{label}</th>)}
+  </Fragment>;
+}
+export function churnCells(expanded: boolean, row: ChurnRow | undefined, loading: boolean, weight?: number | null) {
+  const decision = row?.decision ?? (loading ? "Checking…" : "Manual Review");
+  return <Fragment>
+    <td data-column-label={toggle} className="px-2" />
+    {expanded && checks.map(([key, label]) => <td key={key} data-column-label={label} className="min-w-44 max-w-64 px-3 py-2 text-xs text-slate-700">
+      {key === "sessionMean" ? (row?.five_session_mean == null ? "Unavailable" : `${row.five_session_mean.toFixed(2)} / 100 · ${row.five_session_count}/5 sessions`) : row?.checks[key] ?? (loading ? "Checking…" : "Unavailable")}
+      {key === "thesis" && row?.chart_source && /^https?:\/\//i.test(row.chart_source) && <a href={row.chart_source} target="_blank" rel="noopener noreferrer" className="block underline">Chart source · {row.chart_session}</a>}
+      {key === "threat" && row?.threat_output_id && <small className="block">Assessment #{row.threat_output_id}</small>}
+    </td>)}
+    <td data-column-label={decisionLabels[0]} className="whitespace-nowrap px-3 py-2">{row?.stage4_signal ?? "Unavailable"}</td>
+    <td data-column-label={decisionLabels[1]} className="whitespace-nowrap px-3 py-2">
+      <span className={`rounded-full px-2 py-1 text-xs font-semibold ${decision === "Hold" ? "bg-blue-100 text-blue-800" :
+        decision === "Manual Review" || decision === "Watchlist" ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-800"}`}>{decision}</span>
+    </td>
+    <td data-column-label={decisionLabels[2]} className="min-w-48 max-w-72 px-3 py-2 text-xs text-slate-700">{row?.reason ?? "Review evidence pending"}</td>
+    <td data-column-label={decisionLabels[3]} className="whitespace-nowrap px-3 py-2">{weight == null || !Number.isFinite(weight) ? "Unavailable" : (Math.max(0,weight)*100).toFixed(2)+"%"}</td>
+  </Fragment>;
+}
