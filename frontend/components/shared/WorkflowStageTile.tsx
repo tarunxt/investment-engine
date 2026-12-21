@@ -359,7 +359,7 @@ export function getStageOutcome(info: StageInfo) {
   if (status === "stale") return "stale";
   if (hasStagePartialOutput(info)) return "partial";
   if (info.evidence?.kind === "derived") return "derived";
-  if (status.startsWith("using ") || status === "stage not selected" || status === "stage 4 not selected" || status === "skipped") return "skipped";
+  if (status.startsWith("using ") || status === "stage not selected" || status === "swing not selected" || status === "stage 4 not selected" || status === "skipped") return "skipped";
   if (status === "interrupted before launch") return "paused";
   if (status.startsWith("paused")) return "paused";
   if (["pending", "queued"].includes(status)) return "queued";
