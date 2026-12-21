@@ -19,6 +19,7 @@ import type {
   IndMoneyUsPortfolioSnapshotDetail,
 } from '@/types/api';
 import { IndMoneyUsPasteCard } from './IndMoneyUsPasteCard';
+import { IndMoneySessionDate } from './IndMoneySessionDate';
 import { IndMoneyUsSnapshotsPanel, MarketIndicesTable } from './IndMoneyUsSnapshotsPanel';
 
 const views = [
@@ -26,6 +27,23 @@ const views = [
   { value: 'paste', label: 'Paste snapshot' },
 ];
 const loadSessionSuggestion = (capturedAt?: string) => apiService.indmoneyUsSessionSuggestion(capturedAt);
+
+function ConfirmSourceSession({ snapshot, disabled, error, onConfirm }: {
+  snapshot: IndMoneyUsPortfolioSnapshotDetail;
+  disabled: boolean;
+  error: string | null;
+  onConfirm: (payload: IndMoneyUsPortfolioSnapshotCreateRequest) => Promise<void>;
+}) {
+  const [session, setSession] = useState("");
+  return <details className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+    <summary className="cursor-pointer font-medium text-amber-900">Confirm missing US session for snapshot #{snapshot.id}</summary>
+    <p className="my-2 text-xs">Only confirm a date verified from the original broker source. This creates a separate revision with the exact original capture timestamp, unchanged holdings and raw text; the historical snapshot remains intact.</p>
+    <IndMoneySessionDate value={session} onChange={setSession} capturedAt={snapshot.captured_at} disabled={disabled} loadSuggestion={loadSessionSuggestion}/>
+    <button type="button" disabled={!session || disabled} className="mt-2 rounded-md border border-amber-500 px-3 py-1 text-sm disabled:opacity-50"
+      onClick={() => void onConfirm({source_snapshot_id: snapshot.id, raw_text: snapshot.raw_text, market_session_date: session}).catch(() => {/* parent presents the error */})}>Save confirmed session revision</button>
+    {error && <p role="alert" className="mt-1 text-xs text-red-800">{error}</p>}
+  </details>;
+}
 
 export function IndMoneyUsSnapshotWorkspace({
   overview, selectedSnapshot, selectedSnapshotId, loading, selecting, saving,
@@ -58,12 +76,14 @@ export function IndMoneyUsSnapshotWorkspace({
   async function save(payload: IndMoneyUsPortfolioSnapshotCreateRequest) {
     await onCreateSnapshot(payload); switchView('saved');
   }
+  const confirmation = selectedSnapshot && !selectedSnapshot.market_session_date && selectedSnapshot.source === "manual_paste" && <ConfirmSourceSession
+    key={selectedSnapshot.id} snapshot={selectedSnapshot} disabled={saving || loading || selecting} error={saveError} onConfirm={save}/>;
   if (process.env.NEXT_PUBLIC_US_PORTFOLIO_DESIGN !== 'legacy' && selectedSnapshot) {
     return <div className="min-w-0 space-y-3">
       <header><h1 className="text-xl font-semibold">INDmoney US portfolio</h1><p className="text-sm text-muted-foreground">Manual snapshot · Holdings parse status: {selectedSnapshot.parse_status}</p></header>
       {view==='paste' ? <section id="us-snapshot-panel-paste"><button onClick={()=>switchView('saved')}>‹ Saved US snapshot</button>
         <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save} loadSessionSuggestion={loadSessionSuggestion}/></section> :
-      <section id="us-snapshot-panel-saved"><BrokerPortfolio p={usPortfolio(selectedSnapshot,overview?.history??[],overview?.latest?.id===selectedSnapshot.id)}
+      <section id="us-snapshot-panel-saved">{confirmation}<BrokerPortfolio p={usPortfolio(selectedSnapshot,overview?.history??[],overview?.latest?.id===selectedSnapshot.id)}
         error={loadError} select={key=>onSelectSnapshot(Number(key))} selecting={selecting||loading||saving}
         actions={<><button className={brokerStyles.primary} onClick={()=>switchView('paste')}>Paste snapshot</button><button disabled={loading||selecting||saving} onClick={()=>void onRefresh()}>{loading?'Refreshing…':'Refresh displayed data'}</button></>}
         sourceDetails={<><section className={brokerStyles.card}><h3>Saved source</h3><p>Refresh displayed data reloads saved records. Save a paste to capture new holdings.</p><button onClick={()=>setShowLastPaste(true)}>View last pasted snapshot</button>{showLastPaste&&<LastPasteDialog onClose={()=>setShowLastPaste(false)}/>}</section><MarketIndicesTable indices={selectedSnapshot.market_indices}/></>}/></section>}
@@ -128,7 +148,7 @@ export function IndMoneyUsSnapshotWorkspace({
         {loading && overview ? <p role="status" className="mb-3 flex items-center gap-2 text-sm text-gray-600"><Loader2 className="size-4 animate-spin" />Refreshing saved records…</p> : null}
 
         <TabsContent value="saved" forceMount hidden={view !== 'saved'} id="us-snapshot-panel-saved" aria-labelledby="us-snapshot-tab-saved">
-          <IndMoneyUsSnapshotsPanel overview={overview} selectedSnapshot={selectedSnapshot} selectedSnapshotId={selectedSnapshotId} loading={loading} selecting={selecting} error={null} onSelectSnapshot={onSelectSnapshot} />
+          {confirmation}<IndMoneyUsSnapshotsPanel overview={overview} selectedSnapshot={selectedSnapshot} selectedSnapshotId={selectedSnapshotId} loading={loading} selecting={selecting} error={null} onSelectSnapshot={onSelectSnapshot} />
         </TabsContent>
         <TabsContent value="paste" forceMount hidden={view !== 'paste'} id="us-snapshot-panel-paste" aria-labelledby="us-snapshot-tab-paste">
           <IndMoneyUsPasteCard saving={saving} error={saveError} onSubmit={save}
