@@ -1277,7 +1277,7 @@ restart_services_after_restore() {
       fi
     done
   fi
-  if [[ "$DEPLOY_FRONTEND" == "true" && "$FRONTEND_ROLLBACK_ATTEMPTED" == "true" ]]; then
+  if [[ "$DEPLOY_FRONTEND" == "true" ]] && [[ "$FRONTEND_ROLLBACK_ATTEMPTED" == "true" ]]; then
     if ! sudo systemctl restart "$FRONTEND_SERVICE_NAME"; then
       echo "Failed to restart the frontend after restoring configuration." >&2
       restart_failed=true
