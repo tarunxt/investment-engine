@@ -384,6 +384,7 @@ jobs:
         run: |
           bash -n scripts/wait-for-ssm-command.sh
           python3 -m unittest discover -s scripts -p test_ssm_deploy_failure.py -v
+          python3 -m unittest discover -s scripts -p test_ssm_host_diagnostics.py -v
 
       - name: Verify loopback gateway transaction
         run: python3 -m unittest discover -s deploy/no-docker -p test_recovery_gateway.py -v
