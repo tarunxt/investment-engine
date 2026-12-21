@@ -143,3 +143,20 @@ async def anti_churning_review(
         return await review(db, user.id, portfolio, final_id, max_stocks=max_stocks)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+@router.get("/{portfolio}/anti-churning/risk")
+async def anti_churning_risk_status(
+    portfolio: Portfolio, final_id: int = Query(gt=0),
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .anti_churning_risk import settings
+    return await settings(db, user.id, portfolio, final_id)
+
+
+@router.put("/{portfolio}/anti-churning/risk")
+async def anti_churning_risk_configure(
+    portfolio: Portfolio, final_id: int = Query(gt=0), enabled: bool = Query(),
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .anti_churning_risk import configure
+    return await configure(db, user, portfolio, final_id, enabled)

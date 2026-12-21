@@ -3,7 +3,7 @@ import asyncio
 import logging
 from sqlalchemy import select
 
-from app.core.recovery import TECHNICAL_OUTCOMES_TASK, THREATS_TASK
+from app.core.recovery import TECHNICAL_OUTCOMES_TASK, THREATS_TASK, ANTI_CHURN_RISK_TASK
 from app.infrastructure.messaging.celery_app import celery
 
 
@@ -213,3 +213,8 @@ def backfill_technical_outcomes():
     result = asyncio.run(_backfill_technical_outcomes())
     if result and result["claimed"]:
         logging.getLogger(__name__).info("Technical outcome batch checked, %s newly verified", result["verified"])
+
+@celery.task(name=ANTI_CHURN_RISK_TASK, soft_time_limit=45, time_limit=55, ignore_result=True)
+def admit_anti_churning_risk():
+    from app.domains.portfolio_trades.anti_churning_risk import scan_opted_in
+    return asyncio.run(scan_opted_in())

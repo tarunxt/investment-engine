@@ -22,3 +22,9 @@ Scope: Zerodha India and INDmoney US OG scorecard-mean workflows, exact owned sa
 - Confirm actual live regression after deployment; do not mark closed on unit tests alone.
 
 Initial local implementation does not establish that recurring threat generation, complete archived coverage, or historical replay/calibration are operational. Release status remains open until every applicable gate has evidence.
+
+### Independent risk queue and historical diagnostic
+- Verify owner and market opt-in is persisted, off for other accounts, optional to disable, and finite (INR 5 per workflow, still subject to the shared run and daily ceilings).
+- Reopen the basket without enabling risk: no new model job. With opt-in, fresh saved OG final can admit one exact-revision attempt; a stale cutoff or unverifiable pricing blocks dispatch. Verify restart relay and no scorecard rank mutation, duplicate jobs or broker orders.
+- Historical FIFO screen counts actual sale fragments inside the protection window over up to 30 completed sessions. Check missing/ambiguous lots and notional against the broker ledger; 10/25 bp fees are sensitivity only, not actual charges or net counterfactual performance.
+- A full after-cost benchmark still requires point-in-time comparable prices, corporate-action histories, actual costs and correct historical raw/guarded decisions. Do not infer a positive performance benefit from the protection diagnostic.

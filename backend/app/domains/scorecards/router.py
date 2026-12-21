@@ -602,7 +602,8 @@ async def detail(portfolio:Portfolio,revision_id:int,db:AsyncSession=Depends(get
         rev = storage.Document(enriched.row, card)
     attempts=(await db.execute(select(Stage.id,Stage.summary_json["card"].as_string(),Stage.run_id,Stage.status,
                                       Stage.summary_json["technical_evidence_id"].as_integer()).where(
-        storage.of_kind("attempt",rev.id)).order_by(Stage.id.desc()))).all()
+        storage.of_kind("attempt",rev.id),
+        Stage.summary_json["settings"]["risk_only"].as_boolean().is_not(True)).order_by(Stage.id.desc()))).all()
     # Present a linked paid review as one catalogue attempt. Its evidence is directly addressable.
     reviewed = {evidence for _, _, run, _, evidence in attempts if run is not None and evidence is not None}
     finals=(await db.execute(select(Stage.id,Stage.summary_json["digest"].as_string()).where(
@@ -1848,6 +1849,7 @@ async def publish_saved_actionables(portfolio: Portfolio, sequence: int,
     rows = await db.scalars(select(stage).where(
         stage.workflow_id == parent.id, storage.of_kind("attempt", source.id),
         data["card"].as_string().in_(settings["enabled"]),
+        data["settings"]["risk_only"].as_boolean().is_not(True),
     ).order_by(stage.id.desc()))
     outputs = {}
     for row in rows:
@@ -1928,7 +1930,7 @@ async def build_final(portfolio, revision_id, body, db, user, *, board_version=N
     selected={}
     for card,i in body.attempts.items():
         a=await owned(db,user.id,portfolio,"attempt",i)
-        if a.data["card"]!=card or a.data["revision_id"]!=rev.id or not a.result_json or (
+        if a.data.get("settings", {}).get("risk_only") or a.data["card"]!=card or a.data["revision_id"]!=rev.id or not a.result_json or (
                 body.redistribute_unavailable and (a.row.workflow_id != w.id or a.row.status not in {"completed", "partial", "unassessed"})):
             raise HTTPException(409,"All selected scorecard outputs must be terminal and use this Stage 2 revision")
         selected[card]=a

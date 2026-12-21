@@ -65,7 +65,11 @@ async def test_threats_persists_manifest_and_recovers_exact_gaps(audit_db, monke
                                    {"manifest": manifest, "digest": "test"})
         revision_id = rev.id
         await db.commit()
-        queued = await router.start(portfolio, revision_id, "threats", req, db, user)
+        async def start(body):
+            if portfolio == "india":
+                return await router.start(portfolio, revision_id, "threats", body, db, user)
+            return await threat_workflow.admit(db, user, portfolio, rev, body, risk_only=True)
+        queued = await start(req)
         initial = await router.attempt_result(portfolio, queued["id"], db, user)
         assert initial["status"] == "processing" and [r["listing"] for r in initial["rows"]] == [key, unknown]
         assert initial["rows"][0]["category_assessments"]["C6"]["status"] == "pending"
@@ -91,19 +95,18 @@ async def test_threats_persists_manifest_and_recovers_exact_gaps(audit_db, monke
         assert partial["rows"][0]["category_assessments"]["C7"]["status"] == "response_missing"
         assert partial["rows"][1]["category_assessments"]["C8"]["status"] == "source_unavailable"
 
-        duplicate = await router.start(portfolio, revision_id, "threats",
-                                       req.model_copy(update={"request_key": "new-key"}), db, user)
+        duplicate = await start(req.model_copy(update={"request_key": "new-key"}))
         assert duplicate["id"] == queued["id"] and len(launches) == 1
 
-        evidence = await router.start(portfolio, revision_id, "threats", req.model_copy(update={
-            "request_key": "free", "retry_attempt_id": queued["id"], "evidence_only": True}), db, user)
+        evidence = await start(req.model_copy(update={
+            "request_key": "free", "retry_attempt_id": queued["id"], "evidence_only": True}))
         await threat_workflow.advance(db, evidence["id"])
         assert len(launches) == 1
         evidence_result = await router.attempt_result(portfolio, evidence["id"], db, user)
         assert evidence_result["jobs"] == 0 and len(evidence_result["rows"]) == 2
 
-        retry = await router.start(portfolio, revision_id, "threats", req.model_copy(update={
-            "request_key": "retry", "retry_attempt_id": evidence["id"]}), db, user)
+        retry = await start(req.model_copy(update={
+            "request_key": "retry", "retry_attempt_id": evidence["id"]}))
         await threat_workflow.advance(db, retry["id"])
         assert len(launches) == 2
         assert launches[1].scorecard_batches[0]["scorecard_batch"]["threat_targets"] == {key: ["C8", "C7"]}

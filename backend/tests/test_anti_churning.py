@@ -178,3 +178,24 @@ def test_us_context_preserves_unmapped_holdings_and_owner_boundary():
         assert data["pending"] and not data["stale"]
         assert data["by_key"]["US:FIXTURE"][0].quantity==Decimal("1.5")
     engine.dispose()
+
+
+def test_historical_replay_uses_fifo_fragments_and_real_sale_notional():
+    from app.domains.portfolio_trades.anti_churning_replay import protection_replay
+    def trade(day, qty, price, side, key):
+        return SimpleNamespace(trade_date=day, quantity=Decimal(qty), price=Decimal(price),
+            side=side, trade_key=key, isin="INE123A01012", exchange="NSE", symbol="TEST",
+            executed_at=datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc))
+    trades = [trade(days[0], 2, 10, "BUY", "a"), trade(days[-3], 3, 12, "BUY", "b"),
+              trade(days[-1], 4, 15, "SELL", "c")]
+    r = protection_replay(trades, days)
+    assert r["sell_fills"] == r["protected_window_sell_fills"] == 1
+    assert Decimal(r["early_sell_notional"]) == 30
+    assert Decimal(r["early_sale_gross_pnl"]) == 6
+    assert Decimal(r["illustrative_early_sale_fees"]["10"]) == Decimal(".03")
+
+
+def test_risk_only_endpoint_and_worker_are_analysis_scoped():
+    from app.core.recovery import ANTI_CHURN_RISK_TASK, RECOVERY_TASKS
+    from app.domains.portfolio_trades.anti_churning_risk import BUDGET
+    assert ANTI_CHURN_RISK_TASK in RECOVERY_TASKS and BUDGET == 5

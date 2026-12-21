@@ -21,6 +21,7 @@ export type ChurnRow = {
   five_session_mean: number | null; five_session_count: number; chart_source: string | null; chart_session: string | null; threat_output_id: number | null;
 };
 type Review = {
+  replay?: {start?: string; end?: string; sell_fills?: number; protected_window_sell_fills?: number; unknown_sell_fills?: number; early_sell_notional?: string; illustrative_early_sale_fees?: Record<string,string>; basis?: string; error?: string};
   policy: string; final_id: number; snapshot_id: number | null; checked_at: string;
   rows: Record<string, ChurnRow>; available_cash: string | null; assets: string | null;
   holding_count: number; max_stocks: number; weekly_sold: string; weekly_sell_budget: string;
@@ -96,4 +97,44 @@ export function churnCells(expanded: boolean, row: ChurnRow | undefined, loading
     <td data-column-label={decisionLabels[2]} className="min-w-48 max-w-72 px-3 py-2 text-xs text-slate-700">{row?.reason ?? "Review evidence pending"}</td>
     <td data-column-label={decisionLabels[3]} className="whitespace-nowrap px-3 py-2">{weight == null || !Number.isFinite(weight) ? "Unavailable" : (Math.max(0,weight)*100).toFixed(2)+"%"}</td>
   </Fragment>;
+}
+
+type RiskStatus = {enabled: boolean; budget_inr: number; attempt_id: number | null; status: string; notice?: string};
+export function AntiChurningRiskControls({portfolio, finalId, owner, onReview}: {
+  portfolio: "india" | "indmoney_us"; finalId: number; owner: string | number | null | undefined; onReview: () => void;
+}) {
+  const key = JSON.stringify([owner, portfolio, finalId]);
+  const [state, setState] = useState<{key: string; value?: RiskStatus; error?: string}>();
+  const [pending, setPending] = useState(false);
+  const path = `${URLs.runs.create()}/scorecards/${portfolio}/anti-churning/risk?final_id=${finalId}`;
+  useEffect(() => {
+    if (!owner) return;
+    const controller = new AbortController();
+    apiService.get<RiskStatus>(path, {signal: controller.signal})
+      .then(value => {if (!controller.signal.aborted) setState({key,value});})
+      .catch(error => {if (!controller.signal.aborted) setState({key,error: String(error.message ?? error)});});
+    return () => controller.abort();
+  }, [key, path, owner]);
+  const value = state?.key === key ? state.value : undefined;
+  const error = state?.key === key ? state.error : undefined;
+  async function configure(enabled: boolean) {
+    setPending(true);
+    try {
+      const result = await apiService.put<RiskStatus>(path + "&enabled=" + enabled);
+      setState({key,value: result});
+      onReview();
+    } catch (e) {
+      setState({key, value, error: e instanceof Error ? e.message : String(e)});
+    } finally { setPending(false); }
+  }
+  return <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+    {value ? <>
+      <span>Independent threat review: {value.enabled ? "Enabled" : "Off"} · {value.status.replaceAll("_", " ")}{value.attempt_id ? ` #${value.attempt_id}` : ""} · ≤ ₹{value.budget_inr}/workflow, within existing run limits.</span>
+      <button type="button" disabled={pending} className="rounded border border-violet-300 px-2 py-1 disabled:opacity-50"
+        onClick={() => void configure(!value.enabled)}>{value.enabled ? "Disable future reviews" : "Enable capped risk reviews"}</button>
+      {value.enabled && value.status === "not_requested" && <button disabled={pending} type="button" className="underline" onClick={() => void configure(true)}>Check this scan</button>}
+      {value.notice && <span role="status">{value.notice}</span>}
+    </> : <span>{error ? "Risk settings unavailable" : "Checking risk settings…"}</span>}
+    {error && <span role="alert">{error}</span>}
+  </div>;
 }

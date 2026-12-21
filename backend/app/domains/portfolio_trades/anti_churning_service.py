@@ -366,7 +366,9 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         else:
             remaining -= max_qty * price * Decimal("1.01")
         decision["checks"]["restrictions"] = f"Executed weekly sales: {data['weekly_sold']:.2f}; allocated quantity: {max_qty}"
-    return {"policy": POLICY_VERSION, "final_id": final_id, "weekly_sold": str(data["weekly_sold"]),
+    from .anti_churning_replay import read_replay
+    replay = await db.run_sync(read_replay, owner, market, sessions)
+    return {"policy": POLICY_VERSION, "final_id": final_id, "replay": replay, "weekly_sold": str(data["weekly_sold"]),
             "weekly_sell_budget": str(starting_budget),
             "snapshot_id": data["snap"].id if data["snap"] else None,
             "checked_at": now.isoformat(), "rows": rows,

@@ -7,7 +7,7 @@ from celery import Celery, Task
 from kombu.transport.redis import PrefixedStrictRedis
 
 from app.core.recovery import (
-    ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
+    ANALYSIS_QUEUE, ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, ANTI_CHURN_RISK_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK, PAPER_TASK,
     BENCHMARK_TASK, DISTRIBUTION_TASK, LIVE_PERFORMANCE_TASK, PNL_BACKFILL_TASK, PORTFOLIO_RISK_TASK, SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, TECHNICAL_OUTCOMES_TASK, TRANSPORT_PREFIX, RecoveryBlocked,
     KITE_TRADE_CAPTURE_TASK, TRADE_RECONCILIATION_TASK, RecoveryMiddleware, recovery_mode, require_bullpen_command_allowed,
     require_indmoney_analysis,
@@ -389,7 +389,7 @@ def test_transport_prefix_keeps_legacy_reservations_outside_recovery(recovery):
         assert prefixed[1] not in legacy
     assert app.backend.get_key_for_task("fixture").startswith(TRANSPORT_PREFIX.encode())
     assert app.conf.task_create_missing_queues is False
-    assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
+    assert set(app.conf.task_routes) == {ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, ANTI_CHURN_RISK_TASK, INDIA_BOTTOM_SCORECARD_TASK, US_BOTTOM_SCORECARD_TASK,
                                          PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK, PNL_BACKFILL_TASK,
                                          SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, LIVE_PERFORMANCE_TASK, PORTFOLIO_RISK_TASK,
                                          KITE_TRADE_CAPTURE_TASK, TRADE_RECONCILIATION_TASK}

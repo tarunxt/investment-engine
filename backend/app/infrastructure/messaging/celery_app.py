@@ -112,6 +112,11 @@ celery.conf.update(
     enable_utc=True
 )
 celery.conf.beat_schedule = {
+    "anti-churning-risk-admissions": {
+        "task": "app.domains.scorecards.tasks.admit_anti_churning_risk",
+        "schedule": crontab(minute="*/5"),
+        "options": {"queue": "ai", "expires": 240},
+    },
     "portfolio-advisory-risk": {
         "task": "app.domains.portfolio_events.risk_tasks.refresh_portfolio_risk",
         "schedule": crontab(minute="*/5"),

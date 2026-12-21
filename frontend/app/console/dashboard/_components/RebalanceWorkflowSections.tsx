@@ -81,7 +81,7 @@ import { resolveTechnicalPriceEvidence } from "@/lib/technicalPriceEvidence";
 import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
-import { useAntiChurningReview, churnColumns, churnHeaders, churnCells } from "@/components/BasketAntiChurning";
+import { useAntiChurningReview, churnColumns, churnHeaders, churnCells, AntiChurningRiskControls } from "@/components/BasketAntiChurning";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
 import { basketBuyHistory, basketBuyHoldings, buyHistoryCoverage } from "@/lib/basketBuyHistory";
@@ -4030,6 +4030,8 @@ function ScopedZerodhaBasketPreviewDialog({
                 {churn.error && <p role="alert">{churn.error} <button type="button" className="underline" onClick={churn.retry}>Retry</button></p>}
                 <p>Raw model sell/trim proposals: {[...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · Final selectable trades: {selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
                 {churn.data && <p>Evidence checked {new Date(churn.data.checked_at).toLocaleString()} · weekly executed sales {Number(churn.data.weekly_sold).toFixed(2)} · remaining weekly sell budget {Number(churn.data.weekly_sell_budget).toFixed(2)} · {Object.values(churnRows).filter(r => r.decision === "Manual Review").length} manual reviews · {Object.values(churnRows).filter(r => r.decision === "Watchlist").length} watchlist candidates.</p>}
+                {churn.data?.replay && <p className="text-xs">{churn.data.replay.error ?? ("Historical FIFO check (" + churn.data.replay.start + "–" + churn.data.replay.end + "): " + churn.data.replay.protected_window_sell_fills + " early-sale fills / " + churn.data.replay.sell_fills + " total; " + churn.data.replay.unknown_sell_fills + " uncertain. Early sale notional " + Number(churn.data.replay.early_sell_notional).toFixed(2) + "; illustrative 10/25 bps fees " + Object.values(churn.data.replay.illustrative_early_sale_fees ?? {}).map(x => Number(x).toFixed(2)).join(" / ") + ". Not a return forecast.")}</p>}
+                {scoreRevision?.finalId && <AntiChurningRiskControls key={String(widthOwner) + ":" + basketMarket + ":" + scoreRevision.finalId} portfolio={basketMarket} finalId={scoreRevision.finalId} owner={widthOwner} onReview={churn.retry} />}
               </section>}
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
                   <BasketColumnTable hidden={hiddenColumns} order={columnPreferences?.order} names={displayCalculations.parameters ? { "Historical Weighted Score": `${displayCalculations.parameters.days}-day mean of Workflow final score`, ...columnNames } : columnNames} onOpen={setColumnMenu} onRequestRename={setRenameColumn}

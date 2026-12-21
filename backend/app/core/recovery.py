@@ -17,6 +17,7 @@ KITE_TRADE_CAPTURE_TASK = "app.domains.zerodha.tasks.capture_kite_trade_history"
 TRADE_RECONCILIATION_TASK = "app.domains.portfolio_trades.tasks.reconcile_trade_history"
 PAIRWISE_TASK = "app.domains.scorecards.pair_task.advance_pairwise"
 THREATS_TASK = "app.domains.scorecards.tasks.process_threat_work"
+ANTI_CHURN_RISK_TASK = "app.domains.scorecards.tasks.admit_anti_churning_risk"
 TECHNICAL_OUTCOMES_TASK = "app.domains.scorecards.tasks.backfill_technical_outcomes"
 PORTFOLIO_RISK_TASK = "app.domains.portfolio_events.risk_tasks.refresh_portfolio_risk"
 INDIA_BOTTOM_SCORECARD_TASK = "app.domains.scorecards.tasks.run_india_bottom_scorecard"
@@ -29,7 +30,7 @@ LIVE_PERFORMANCE_TASK = "app.domains.dashboard.tasks.collect_live_performance"
 PNL_BACKFILL_TASK = "app.domains.dashboard.tasks.backfill_portfolio_pnl"
 SCORECARD_WAKEUP_TASK = "app.domains.mails.tasks.deliver_scorecard_wakeup"
 RECOVERY_TASKS = frozenset({
-    ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, INDIA_BOTTOM_SCORECARD_TASK,
+    ANALYSIS_TASK, ZERODHA_SYNC_TASK, PAIRWISE_TASK, THREATS_TASK, ANTI_CHURN_RISK_TASK, INDIA_BOTTOM_SCORECARD_TASK,
     US_BOTTOM_SCORECARD_TASK, PAPER_TASK, DISTRIBUTION_TASK, TECHNICAL_OUTCOMES_TASK, BENCHMARK_TASK,
     SCORECARD_WAKEUP_TASK, SWING_PLAYBOOKS_TASK, PNL_BACKFILL_TASK, LIVE_PERFORMANCE_TASK, PORTFOLIO_RISK_TASK,
     KITE_TRADE_CAPTURE_TASK, TRADE_RECONCILIATION_TASK,
@@ -217,6 +218,10 @@ def recovery_http_allowed(method, path):
         return True
     if path == "/dashboard/preferences" and method in {"GET", "HEAD", "PUT"}:
         return True
+    if method == "PUT" and re.fullmatch(
+        r"/runs/scorecards/(?:india|indmoney_us)/anti-churning/risk", path,
+    ):
+        return True  # Owner opt-in for capped, analysis-only risk work.
     if method == "PUT" and re.fullmatch(
         r"/runs/scorecards/(?:india|indmoney_us)/screener-parameters/gpt-trigger", path,
     ):
