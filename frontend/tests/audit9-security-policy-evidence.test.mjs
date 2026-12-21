@@ -61,10 +61,15 @@ test('actual BFF handler has no independent origin gate when synthetic session i
   const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText;
   const exports = {};
   const calls = [];
+  const errors = {};
+  const errorSource = readFileSync(new URL('../lib/apiErrors.ts', import.meta.url), 'utf8');
+  new Function('exports', ts.transpileModule(errorSource, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText)(errors);
   const requireMock = name => {
     if (name === 'next/server') return {NextResponse};
+    if (name === '@/lib/apiErrors') return errors;
     if (name.includes('boundedApiTransport')) return {
       ApiOriginCircuitBreaker: class {}, ApiTransportDeadlineError: class extends Error {},
+      ApiTransportCircuitOpenError: class extends Error {},
       executeBoundedApiRequest: async options => {
         calls.push(options.method);
         return {response: {body: '{"synthetic":true}', status: 200, headers: new Headers()}};
