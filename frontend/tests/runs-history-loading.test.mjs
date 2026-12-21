@@ -45,6 +45,7 @@ function loadApiService() {
         url, stage: "primary", transport: "same-origin-proxy",
       }],
     },
+    "@/lib/apiErrors": loadModule("../lib/apiErrors.ts"),
     "@/lib/apiReadCircuitBreaker": loadModule("../lib/apiReadCircuitBreaker.ts"),
     "@/lib/privateRequestDeduplicator": loadModule("../lib/privateRequestDeduplicator.ts"),
   }).apiService;
