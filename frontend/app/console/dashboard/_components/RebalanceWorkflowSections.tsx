@@ -81,7 +81,7 @@ import { resolveTechnicalPriceEvidence } from "@/lib/technicalPriceEvidence";
 import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
-import { useAntiChurningReview, churnColumns, churnHeaders, churnCells, AntiChurningRiskControls } from "@/components/BasketAntiChurning";
+import { useAntiChurningReview, churnColumns, churnHeaders, churnCells, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
 import { basketBuyHistory, basketBuyHoldings, buyHistoryCoverage } from "@/lib/basketBuyHistory";
@@ -4033,7 +4033,7 @@ function ScopedZerodhaBasketPreviewDialog({
                 <p>Raw model sell/trim proposals: {displayCalculations.loading || quoteRead.loading || loading ? "Checking…" : displayCalculations.error || !displayCalculations.historyReady || displayCalculations.indiaBasis === "scores" ? "Unavailable" : [...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · Final selectable trades: {selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
                 {churn.data && <p>Evidence checked {new Date(churn.data.checked_at).toLocaleString()} · weekly executed sales {Number(churn.data.weekly_sold).toFixed(2)} · remaining weekly sell budget {Number(churn.data.weekly_sell_budget).toFixed(2)} · {Object.values(churnRows).filter(r => r.decision === "Manual Review").length} manual reviews · {Object.values(churnRows).filter(r => r.decision === "Watchlist").length} watchlist candidates.</p>}
                 {additionalChurnReviews.length > 0 && <details className="mt-2 text-xs"><summary className="cursor-pointer font-medium">{additionalChurnReviews.length} additional guarded listing{additionalChurnReviews.length === 1 ? "" : "s"} outside the displayed allocation rows — no order available</summary><ul className="list-disc pl-5">{additionalChurnReviews.map(([listing, checked]) => <li key={listing}>{listing}: {checked.decision} · {checked.reason}</li>)}</ul></details>}
-                {churn.data?.replay && <p className="text-xs">{churn.data.replay.error ?? ("Historical FIFO check (" + churn.data.replay.start + "–" + churn.data.replay.end + "): " + churn.data.replay.protected_window_sell_fills + " early-sale fills / " + churn.data.replay.sell_fills + " total; " + churn.data.replay.unknown_sell_fills + " uncertain. Early sale notional " + Number(churn.data.replay.early_sell_notional).toFixed(2) + "; illustrative 10/25 bps fees " + Object.values(churn.data.replay.illustrative_early_sale_fees ?? {}).map(x => Number(x).toFixed(2)).join(" / ") + ". Not a return forecast.")}</p>}
+                {churn.data?.replay && <AntiChurningReplay replay={churn.data.replay} portfolio={basketMarket} /> }
                 {scoreRevision?.finalId && <AntiChurningRiskControls key={String(widthOwner) + ":" + basketMarket + ":" + scoreRevision.finalId} portfolio={basketMarket} finalId={scoreRevision.finalId} owner={widthOwner} onReview={churn.retry} />}
               </section>}
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
