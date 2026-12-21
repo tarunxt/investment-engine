@@ -17,6 +17,51 @@ ACTION = "anti_churning.risk_opt_in"
 BUDGET = 5
 
 
+async def quoted_model(db, owner, cap_paise):
+    """Preflight only: read the configured route and its contractual ceiling.
+
+    This is also safe to run on a status read, so a deferred automatic
+    assessment cannot appear as an unexplained 'not requested' after reload.
+    No reservation, provider call or preference mutation occurs here.
+    """
+    from app.domains.runs.spend_guard import request_quote, SpendLimitError
+
+    choices = (await read_stage_models(db, owner)).get("threats", ["deepseek::deepseek-v4-flash"])
+    if not choices:
+        raise HTTPException(422, "Select a Threats model in your workflow preferences")
+    choice = choices[0]
+    if not isinstance(choice, str) or choice.count("::") != 1 or not all(choice.split("::")):
+        raise HTTPException(422, "The Threats model preference is invalid")
+    provider, model = choice.split("::")
+    try:
+        amount, _ = request_quote(provider, model)
+    except SpendLimitError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if amount > cap_paise:
+        raise HTTPException(422, f"One verified model request requires ₹{amount / 100:.2f}; the Threats allowance is ₹{cap_paise / 100:.2f}.")
+    return provider, model
+
+
+async def risk_preflight(db, owner, portfolio, final):
+    """Common non-dispatch checks for manual, scheduled and status paths."""
+    if not threat_workflow.enabled(portfolio):
+        raise HTTPException(503, "The verified Threats queue is disabled")
+    revision = await storage.lookup(db, owner, portfolio, "revision", final.data["revision_id"], card="threats")
+    if not revision or revision.manifest.get("strategy") != "og":
+        raise HTTPException(422, "An OG revision is required")
+    now = datetime.now(timezone.utc)
+    schedule = schedule_for("india" if portfolio == "india" else "us", now)
+    stamp = cutoff(revision.manifest.get("as_of"))
+    if not schedule or not stamp or not max(schedule.values()) <= stamp <= now:
+        raise HTTPException(409, "A fresh completed-session OG scan is required for a risk assessment")
+    saved = await db.scalar(threat_spend._cap(final.row.workflow_id))
+    cap = saved.summary_json["budget_paise"] if saved else BUDGET * 100
+    if type(cap) is not int or not 0 < cap <= BUDGET * 100:
+        raise HTTPException(409, "Existing Threats allowance is incompatible with the anti-churning cap")
+    provider, model = await quoted_model(db, owner, cap)
+    return revision, cap, provider, model
+
+
 async def enabled_for(db, owner, portfolio):
     value = await db.scalar(select(ActivityLog.details).where(
         ActivityLog.user_id == owner, ActivityLog.action == ACTION,
@@ -36,50 +81,35 @@ async def settings(db, owner, portfolio, final_id):
         storage.of_kind("attempt", revision_id),
         storage.Stage.summary_json["card"].as_string() == "threats",
     ).order_by(storage.Stage.id.desc()).limit(1))
-    return {"enabled": enabled, "budget_inr": BUDGET, "attempt_id": row.id if row else None,
-            "status": row.status if row else "not_requested"}
+    result = {"enabled": enabled, "budget_inr": BUDGET, "attempt_id": row.id if row else None,
+              "status": row.status if row else "not_requested"}
+    if enabled and not row:
+        try:
+            latest = await storage.latest_final(db, owner, portfolio)
+            if not latest or latest.id != final.id:
+                raise HTTPException(409, "Only the latest saved final can be assessed")
+            await risk_preflight(db, owner, portfolio, final)
+        except HTTPException as exc:
+            result.update(status="admission_blocked", notice=str(exc.detail))
+    return result
 
 
 async def enqueue(db, user, portfolio, final_id):
     from app.domains.scorecards.router import Start, workflow
     from app.domains.runs.schemas import RunModelTarget
-    from app.domains.runs.spend_guard import request_quote, SpendLimitError
-
     final = await storage.latest_final(db, user.id, portfolio)
     if not final or final.id != final_id:
         raise HTTPException(409, "Only the latest saved final can be assessed")
-    if not threat_workflow.enabled(portfolio):
-        raise HTTPException(503, "The verified Threats queue is disabled")
-    revision = await storage.lookup(db, user.id, portfolio, "revision", final.data["revision_id"], card="threats")
-    if not revision or revision.manifest.get("strategy") != "og":
-        raise HTTPException(422, "An OG revision is required")
-    now = datetime.now(timezone.utc)
-    schedule = schedule_for("india" if portfolio == "india" else "us", now)
-    stamp = cutoff(revision.manifest.get("as_of"))
-    if not schedule or not stamp or not max(schedule.values()) <= stamp <= now:
-        raise HTTPException(409, "A fresh completed-session OG scan is required for a risk assessment")
+    revision_id = final.data["revision_id"]
     wf = await workflow(db, user.id, portfolio, final.result_json["sequence"])
     existing = await db.scalar(select(storage.Stage).where(
         storage.Stage.workflow_id == wf.id,
-        storage.of_kind("attempt", revision.id),
+        storage.of_kind("attempt", revision_id),
         storage.Stage.summary_json["card"].as_string() == "threats",
     ).order_by(storage.Stage.id.desc()).limit(1))
     if existing:
         return {"id": existing.id, "status": existing.status}
-    # A pre-existing unlimited/higher allowance is not permission to exceed this
-    # feature's finite cap. Do not change another workflow's approval.
-    saved = await db.scalar(threat_spend._cap(wf.id))
-    cap = saved.summary_json["budget_paise"] if saved else BUDGET * 100
-    if type(cap) is not int or not 0 < cap <= BUDGET * 100:
-        raise HTTPException(409, "Existing Threats allowance is incompatible with the anti-churning cap")
-    choices = (await read_stage_models(db, user.id)).get("threats", ["deepseek::deepseek-v4-flash"])
-    if not choices:
-        raise HTTPException(422, "Select a Threats model in your workflow preferences")
-    provider, model = choices[0].split("::")
-    try:
-        request_quote(provider, model)
-    except SpendLimitError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    revision, cap, provider, model = await risk_preflight(db, user.id, portfolio, final)
     body = Start(request_key=f"anti-churn-{revision.id}", sequence=wf.sequence,
                  targets=[RunModelTarget(provider=provider, model=model)],
                  estimated_budget_inr=cap / 100)
@@ -123,7 +153,9 @@ async def scan_opted_in():
                     if not final or not await enabled_for(db, owner, portfolio):
                         continue
                     state = await settings(db, owner, portfolio, final.id)
-                    if state["attempt_id"]:
+                    if state["attempt_id"] or state["status"] == "admission_blocked":
+                        if state.get("notice"):
+                            log.info("Anti-churning risk admission deferred owner=%s portfolio=%s: %s", owner, portfolio, state["notice"])
                         continue
                     user = await db.get(User, owner)
                     if user:

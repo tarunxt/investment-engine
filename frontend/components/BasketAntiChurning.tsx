@@ -132,7 +132,7 @@ export function AntiChurningRiskControls({portfolio, finalId, owner, onReview}: 
       <span>Independent threat review: {value.enabled ? "Enabled" : "Off"} · {value.status.replaceAll("_", " ")}{value.attempt_id ? ` #${value.attempt_id}` : ""} · ≤ ₹{value.budget_inr}/workflow, within existing run limits.</span>
       <button type="button" disabled={pending} className="rounded border border-violet-300 px-2 py-1 disabled:opacity-50"
         onClick={() => void configure(!value.enabled)}>{value.enabled ? "Disable future reviews" : "Enable capped risk reviews"}</button>
-      {value.enabled && value.status === "not_requested" && <button disabled={pending} type="button" className="underline" onClick={() => void configure(true)}>Check this scan</button>}
+      {value.enabled && ["not_requested", "admission_blocked"].includes(value.status) && <button disabled={pending} type="button" className="underline" onClick={() => void configure(true)}>Check this scan</button>}
       {value.notice && <span role="status">{value.notice}</span>}
     </> : <span>{error ? "Risk settings unavailable" : "Checking risk settings…"}</span>}
     {error && <span role="alert">{error}</span>}

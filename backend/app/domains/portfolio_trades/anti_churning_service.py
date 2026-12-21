@@ -160,10 +160,24 @@ def context(db, owner, portfolio, result, now, schedule):
     rows.update(current)
     daily = {day: with_methods(value, methods) for day, value in daily.items()}
     rec = last_reconciliation(db, owner, market)
-    stale = not snap or not schedule or (
-        not snap.market_session_date or snap.market_session_date < max(schedule)
-        or newer_executions(db, owner, market, utc(snap.captured_at)))
-    pending = not rec or not snap or rec.snapshot_id != snap.id or rec.snapshot_at is None or utc(rec.snapshot_at) != utc(snap.captured_at)
+    if not snap:
+        stale_reason = "No broker holdings snapshot available"
+    elif not schedule:
+        stale_reason = "Verified market session calendar unavailable"
+    elif not snap.market_session_date:
+        stale_reason = "Holdings snapshot has no verified market session; refresh or confirm the source session"
+    elif snap.market_session_date < max(schedule):
+        stale_reason = f"Holdings snapshot session {snap.market_session_date} precedes latest completed session {max(schedule)}"
+    elif newer_executions(db, owner, market, utc(snap.captured_at)):
+        stale_reason = "Broker executions exist after the holdings snapshot; refresh holdings"
+    else:
+        stale_reason = None
+    if not rec:
+        pending_reason = "Broker trade reconciliation unavailable"
+    elif not snap or rec.snapshot_id != snap.id or rec.snapshot_at is None or utc(rec.snapshot_at) != utc(snap.captured_at):
+        pending_reason = "Broker trade reconciliation does not match the current holdings snapshot"
+    else:
+        pending_reason = None
     issues = {i.listing: i.reason for i in rec.issues} if rec else {}
     total, cash = None, None
     if snap:
@@ -184,7 +198,8 @@ def context(db, owner, portfolio, result, now, schedule):
         PortfolioTrade.trade_date >= week_start, PortfolioTrade.trade_date <= now.astimezone(local_zone).date())).all()
     weekly_sold = sum((quantity * price for quantity, price in sales), ZERO)
     return dict(weekly_sold=weekly_sold, rows=rows, snap=snap, holdings=holdings, by_key=by_key, fills=fills, daily=daily,
-                previous=previous, stale=stale, pending=pending, issues=issues, ambiguous=ambiguous,
+                previous=previous, stale=bool(stale_reason), pending=bool(pending_reason),
+                stale_reason=stale_reason, pending_reason=pending_reason, issues=issues, ambiguous=ambiguous,
                 cash=cash, assets=assets)
 
 
@@ -255,8 +270,8 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         issue = None
         if latest is None or latest.id != final_id:
             issue = "Saved final is not the latest published final"
-        elif data["stale"] or data["pending"] or None in data["issues"]:
-            issue = "Holdings or trade reconciliation not current"
+        elif data["stale_reason"] or data["pending_reason"] or None in data["issues"]:
+            issue = data["stale_reason"] or data["pending_reason"] or "Broker trade reconciliation has an unresolved account-level issue"
         elif key.startswith("US:") or key in data["ambiguous"] or len(held) > 1:
             issue = "Holding identity or venue ambiguous"
         elif data["issues"].get(key) or any(h.quantity is None or h.average_price is None for h in held):

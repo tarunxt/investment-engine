@@ -18,8 +18,26 @@ function loadModule(path, imports = {}, suffix = "") {
 function loadProxyBudgets() {
   return loadModule("../app/backend-api/[...path]/route.ts", {
     "@/lib/boundedApiTransport": { ApiOriginCircuitBreaker: class {} },
-  }, "\nexport { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs, getCapturedPortfolioAnalysisReadScope, getResearchHistoryReadScope };\n");
+  }, "\nexport { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs, getCapturedPortfolioAnalysisReadScope, getResearchHistoryReadScope, getEquityReadCircuitScope };\n");
 }
+
+test("historical strategy and anti-churning reads have distinct bounded circuits in each market", () => {
+  const proxy = loadProxyBudgets();
+  const scopes = new Set();
+  for (const market of ["india", "indmoney_us"]) {
+    for (const route of ["strategy-performance", "anti-churning/review"]) {
+      const path = `runs/scorecards/${market}/${route}`;
+      assert.equal(proxy.getProxyAttemptTimeoutMs("GET", path), 45_000);
+      assert.equal(proxy.getProxyTotalTimeoutMs("GET", path), 50_000);
+      assert.equal(proxy.getProxyTotalTimeoutMs("POST", path), 60_000);
+      scopes.add(proxy.getEquityReadCircuitScope("GET", path));
+    }
+    const routine = `runs/scorecards/${market}/latest`;
+    assert.equal(proxy.getProxyTotalTimeoutMs("GET", routine), 20_000);
+    assert.ok(!scopes.has(proxy.getEquityReadCircuitScope("GET", routine)));
+  }
+  assert.equal(scopes.size, 4);
+});
 
 function loadApiService() {
   const providerUrls = (provider) => ({

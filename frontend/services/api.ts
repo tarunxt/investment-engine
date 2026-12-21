@@ -7,7 +7,7 @@ import type { StockSourceObservationPage } from "@/types/api";
 
 import type { BasketScoreHistory, WorkflowFinalObservation, WorkflowScoreChartData } from "@/lib/basketDisplayCalculations";
 import { BROWSER_API_PROXY_BASE, resolveApiReadTransportCandidates, URLs } from "@/lib/urls";
-import { deriveApiErrorMessage, SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
+import { apiFailureDiagnostic, deriveApiErrorMessage, SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
 import {
   ApiReadCircuitBreaker,
   getApiReadAttemptBudget,
@@ -610,10 +610,8 @@ class apiServiceClass implements IApiService {
           response.statusText || `Request failed with status ${response.status}`;
         const errorMessage = deriveApiErrorMessage(errorData, fallbackMessage);
 
-        this.error(`API request failed with HTTP ${response.status}.`, {
-          method,
-          url,
-        });
+        this.error(apiFailureDiagnostic(method, url, response.status, response.headers,
+          (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
         throw new APIError(response.status, errorMessage, errorData);
       }
 

@@ -1,5 +1,24 @@
 export const SESSION_REFRESH_CONFLICT = "AUTH_SESSION_REFRESH_CONFLICT";
 
+/** A correlation receipt for dashboard failures, without query parameters,
+ * request bodies, credential-bearing URLs or upstream error details. */
+export function apiFailureDiagnostic(method: string, url: string, status: number, headers: Headers, durationMs: number) {
+  let resource = "other";
+  try {
+    const path = new URL(url, "http://localhost").pathname.replace(/^\/backend-api(?=\/)/, "");
+    if (/^\/(runs|zerodha|indmoney-us|dashboard)(?:\/[a-zA-Z0-9_.-]+)*\/?$/.test(path) && path.length <= 160) {
+      resource = path.replace(/\/[0-9]+(?=\/|$)/g, "/:id");
+    }
+  } catch { /* Route text is not required for correlation. */ }
+  const id = headers.get("X-Correlation-ID");
+  const budget = headers.get("X-Backend-Proxy-Budget-Ms");
+  return JSON.stringify({event: "api_http_failure", method, resource, status,
+    duration_ms: Math.round(durationMs),
+    ...(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? {correlation_id: id} : {}),
+    ...(budget && /^\d{1,7}$/.test(budget) ? {proxy_budget_ms: Number(budget)} : {}),
+  });
+}
+
 type ApiErrorLike = {
   details?: unknown;
   message?: string | null;

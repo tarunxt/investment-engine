@@ -23,6 +23,7 @@ dns.lookup = dns.resolve = deny;
 for (const name of ['spawn','spawnSync','exec','execSync','execFile','execFileSync','fork']) childProcess[name] = deny;
 
 const { performLogout, logoutRedirect, logoutWarning } = await import('../lib/logoutOutcome.ts');
+const { apiFailureDiagnostic } = await import('../lib/apiErrors.ts');
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 
 function providerLogout({ revoke, signOut, failCleanup = false, projectedUser = null, timers, apiClient } = {}) {
@@ -213,7 +214,7 @@ function genericClient(fetchImpl, signOutImpl) {
     process:{env:{NODE_ENV:'test'}},console:{debug:()=>{}},performance,
     createCorrelationId:()=> 'synthetic-correlation',hasHeader:(headers,name)=>Object.keys(headers).some(k=>k.toLowerCase()===name.toLowerCase()),
     createRequestAbortContext:()=>({signal:new AbortController().signal,didTimeout:()=>false,cleanup:()=>{}}),
-    deriveApiErrorMessage:(data,fallback)=>data.detail||fallback,
+    deriveApiErrorMessage:(data,fallback)=>data.detail||fallback,apiFailureDiagnostic,
   });
   vm.runInContext(stripTypeScriptTypes(`class Api {logoutInProgress=false;readDeduplicator={generation:'user-a',setSessionGeneration:()=>{}};${begin}${body}};globalThis.api=new Api();`,{mode:'transform'}),context);
   for(const name of ['groupCollapsed','log','error','warn','groupEnd'])context.api[name]=()=>{};

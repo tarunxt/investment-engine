@@ -40,6 +40,11 @@ const DEFAULT_BACKEND_PROXY_ATTEMPT_TIMEOUT_MS = 1_200;
 const DEFAULT_BACKEND_PROXY_TOTAL_TIMEOUT_MS = 4_000;
 // These reports replay saved comparisons and forward outcomes across a bounded history.
 const PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = 45_000;
+// Browser review requests already allow 60s. These two archive-backed reads
+// need their own bounded deadline and circuit rather than the fast scorecard
+// polling path; mutations retain their original budget and single transport.
+const EQUITY_ARCHIVE_REVIEW_ATTEMPT_TIMEOUT_MS = 45_000;
+const EQUITY_ARCHIVE_REVIEW_TOTAL_TIMEOUT_MS = 50_000;
 // Captured portfolio reports can wait for a DB connection and parse stored
 // model output. Keep these read-only routes inside the browser's 20s budget.
 const CAPTURED_ANALYSIS_PROXY_ATTEMPT_TIMEOUT_MS = 16_000;
@@ -283,6 +288,7 @@ function getResearchHistoryReadScope(method: string, path: string) {
 
 function getEquityReadCircuitScope(method: string, path: string) {
   if (!SAFE_FALLBACK_METHODS.has(method)) return undefined;
+  if (isEquityArchiveReviewRead(method, path)) return path;
   if (/^runs\/scorecards\/(india|indmoney_us)\/attempts\/[0-9]+\/rebalance-(shadow|observation)$/.test(path)) return "runs/scorecards/rebalance-review";
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return "runs/scorecards/read";
   if (path === "indmoney-us/portfolio") return "indmoney-us/portfolio-overview";
@@ -370,6 +376,11 @@ function isPairwiseValidationRead(method: string, path: string) {
     /^runs\/scorecards\/(india|indmoney_us)\/pairwise-(rollout|ranking-validation)$/.test(path);
 }
 
+function isEquityArchiveReviewRead(method: string, path: string) {
+  return SAFE_FALLBACK_METHODS.has(method) &&
+    /^runs\/scorecards\/(india|indmoney_us)\/(strategy-performance|anti-churning\/review)$/.test(path);
+}
+
 function indmoneyPricingTimeoutMs(method: string, path: string) {
   if (!SAFE_FALLBACK_METHODS.has(method)) return undefined;
   if (path === "indmoney-us/prices/listings") return INDMONEY_LISTINGS_PROXY_TIMEOUT_MS;
@@ -381,6 +392,7 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
   if (pricingTimeout !== undefined) return pricingTimeout;
   if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
+  if (isEquityArchiveReviewRead(method, path)) return EQUITY_ARCHIVE_REVIEW_ATTEMPT_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
   if (SAFE_FALLBACK_METHODS.has(method) && path === "zerodha/portfolio/quotes") return ZERODHA_QUOTES_PROXY_ATTEMPT_TIMEOUT_MS;
@@ -441,6 +453,7 @@ function getProxyTotalTimeoutMs(method: string, path: string) {
   if (pricingTimeout !== undefined) return pricingTimeout + 2_000;
   if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
   if (isPairwiseValidationRead(method, path)) return PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS;
+  if (isEquityArchiveReviewRead(method, path)) return EQUITY_ARCHIVE_REVIEW_TOTAL_TIMEOUT_MS;
   if (/^runs\/scorecards\/(india|indmoney_us)\//.test(path)) return method === "POST" ? 60_000 : 20_000;
   if (method === "POST" && ["zerodha/orders/place-protected-market", "zerodha/orders/place-protected-market-sequenced"].includes(path)) return ZERODHA_PROTECTED_ORDER_TIMEOUT_MS;
   if (SAFE_FALLBACK_METHODS.has(method) && path === "zerodha/portfolio/quotes") return ZERODHA_QUOTES_PROXY_TOTAL_TIMEOUT_MS;
@@ -637,7 +650,9 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
       },
     });
     responseStatus = result.response.status;
-    outcome = "success";
+    // A delivered upstream 5xx is a failed request, not a successful health
+    // observation. Preserve the exact status and correlation in server logs.
+    outcome = responseStatus >= 500 ? "upstream_http_error" : "success";
     const responseHeaders = result.response.headers;
     responseHeaders.set("X-Correlation-ID", correlationId);
     if (result.candidate) {
@@ -651,6 +666,7 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
   } catch (error) {
     if (error instanceof ApiTransportDeadlineError) {
       outcome = "timeout";
+      responseStatus = 504;
       return NextResponse.json(
         {
           message: `The backend did not respond in time (${formatTimeoutBudget(eventTrendsTimeoutMs ?? totalTimeoutMs)}). Please retry.`,
@@ -685,6 +701,7 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
     }
 
     outcome = "unreachable";
+    responseStatus = 502;
     return NextResponse.json(
       {
         message: "Unable to reach the backend API right now.",
