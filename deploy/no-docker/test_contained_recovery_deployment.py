@@ -176,6 +176,7 @@ if os.getenv('FIXTURE_RESOLVER'):
     else: raise SystemExit('Unexpected resolver git call')
     raise SystemExit(0)
 if action=='rev-parse': print((root/'head').read_text())
+elif action=='diff' and os.getenv('FIXTURE_RESTORED') and '--cached' not in args: raise SystemExit(1)
 elif action=='ls-files': sys.stdout.buffer.write(bytes([0]).join(p.encode() for p in json.loads((root/'tracked.json').read_text()))+bytes([0]))
 elif action=='show': sys.stdout.write((root/'candidate'/args[-1].rsplit('/',1)[-1]).read_text())
 elif action=='reset':
@@ -253,6 +254,38 @@ else: print('401',end='')
         self.assertLess(commands.index('gateway-start'),commands.index('systemctl stop investor-backend'))
         self.assertLess(commands.index('systemctl start investor-recovery-analysis investor-backend'),commands.index('gateway-canonical'))
         self.assertLess(commands.index('gateway-canonical'),commands.index('gateway-stop'))
+
+    def test_verified_retained_bridge_finishes_previous_recovery_only(self):
+        self.prepare_bridge_fixture()
+        (self.app / ".credx-deploy-read-bridge").mkdir()
+        # The actual restored-checkout verifier is exercised separately on a
+        # real temporary Git repository. Isolate the orchestration boundary.
+        proof = self.root / "candidate/backend-recovery-artifact.py"
+        proof.write_text("import sys\nassert sys.argv[1] == 'verify-restored'\nprint('a' * 40)\n")
+        result = self.run_workflow(FIXTURE_RESTORED="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("RECOVERED_PREVIOUS_RELEASE", result.stderr)
+        commands = (self.root / "commands").read_text()
+        self.assertLess(commands.index("verify-restored"), commands.index("gateway-recover-retained"))
+        self.assertNotIn("systemctl stop investor-backend", commands)
+        self.assertNotIn("reset --hard", commands)
+        self.assertNotIn("gateway-start", commands)
+        self.assertNotIn("snapshot ", commands)
+        self.unchanged_runtime()
+
+    def test_retained_bridge_failed_recovery_blocks_new_promotion(self):
+        self.prepare_bridge_fixture()
+        (self.app / ".credx-deploy-read-bridge").mkdir()
+        proof = self.root / "candidate/backend-recovery-artifact.py"
+        proof.write_text("import sys\nassert sys.argv[1] == 'verify-restored'\nprint('a' * 40)\n")
+        result = self.run_workflow(FIXTURE_RESTORED="1", FIXTURE_GATEWAY_FAIL="recover-retained")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("RECOVERED_PREVIOUS_RELEASE", result.stderr)
+        commands = (self.root / "commands").read_text()
+        self.assertIn("gateway-recover-retained", commands)
+        self.assertNotIn("systemctl stop investor-backend", commands)
+        self.assertNotIn("reset --hard", commands)
+        self.unchanged_runtime()
 
     def test_failed_bridge_arm_never_stops_canonical(self):
         self.prepare_bridge_fixture()

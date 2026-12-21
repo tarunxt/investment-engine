@@ -102,5 +102,58 @@ class GatewayTests(unittest.TestCase):
                 g.stop(self.root)
         command.assert_not_called()
 
+    def retained_bridge_fixture(self):
+        g.GATEWAY.write_text(g.render("bridge"))
+        g.bridge_root(self.root).mkdir()
+
+    def test_retained_bridge_recovery_checks_auth_before_switch_and_stop(self):
+        self.retained_bridge_fixture()
+        events = []
+        from types import SimpleNamespace
+        with patch.object(g, "command", return_value=SimpleNamespace(returncode=0)), \
+             patch.object(g, "wait_for", side_effect=lambda *a, **k: events.append("ready")), \
+             patch.object(g, "probe", side_effect=lambda *a, **k: events.append("probe") or True), \
+             patch.object(g, "switch", side_effect=lambda slot: events.append("switch-" + slot)), \
+             patch.object(g, "verify_topology", side_effect=lambda: events.append("topology")), \
+             patch.object(g, "stop", side_effect=lambda root: events.append("stop")):
+            g.recover_retained(self.root)
+        self.assertLess(events.index("probe"), events.index("switch-canonical"))
+        self.assertLess(events.index("switch-canonical"), events.index("topology"))
+        self.assertEqual(events[-1], "stop")
+
+    def test_retained_bridge_bad_canonical_auth_never_switches_or_stops(self):
+        self.retained_bridge_fixture()
+        from types import SimpleNamespace
+        with patch.object(g, "command", return_value=SimpleNamespace(returncode=0)), \
+             patch.object(g, "wait_for"), patch.object(g, "probe", return_value=False), \
+             patch.object(g, "switch") as switch, patch.object(g, "stop") as stop:
+            with self.assertRaisesRegex(RuntimeError, "did not reach authentication"):
+                g.recover_retained(self.root)
+        switch.assert_not_called()
+        stop.assert_not_called()
+
+    def test_retained_bridge_failed_topology_reverts_to_serving_bridge(self):
+        self.retained_bridge_fixture()
+        from types import SimpleNamespace
+        with patch.object(g, "command", return_value=SimpleNamespace(returncode=0)), \
+             patch.object(g, "wait_for"), patch.object(g, "probe", return_value=True), \
+             patch.object(g, "switch") as switch, patch.object(g, "stop") as stop, \
+             patch.object(g, "verify_topology", side_effect=RuntimeError("bad topology")):
+            with self.assertRaisesRegex(RuntimeError, "bad topology"):
+                g.recover_retained(self.root)
+        self.assertEqual([item.args for item in switch.call_args_list], [("canonical",), ("bridge",)])
+        stop.assert_not_called()
+
+    def test_retained_bridge_drain_failure_is_not_ignored(self):
+        self.retained_bridge_fixture()
+        from types import SimpleNamespace
+        with patch.object(g, "command", return_value=SimpleNamespace(returncode=0)), \
+             patch.object(g, "wait_for"), patch.object(g, "probe", return_value=True), \
+             patch.object(g, "switch"), patch.object(g, "verify_topology"), \
+             patch.object(g, "stop", side_effect=RuntimeError("connections did not drain")):
+            with self.assertRaisesRegex(RuntimeError, "connections did not drain"):
+                g.recover_retained(self.root)
+        self.assertTrue(g.bridge_root(self.root).is_dir())
+
 if __name__ == "__main__":
     unittest.main()

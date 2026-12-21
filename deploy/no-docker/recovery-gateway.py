@@ -284,6 +284,41 @@ def start(root, user, archive, backend_env):
         raise
 
 
+def recover_retained(root):
+    """Finish a previously blocked rollback, after the caller verifies source
+    and recovery service mode under the same exclusive production lock."""
+    path = bridge_root(root)
+    if path.is_symlink() or not path.is_dir():
+        raise RuntimeError("Retained bridge artifact not confirmed")
+    original = read_managed(GATEWAY, [render(s) for s in PORTS])
+    if original is None:
+        raise RuntimeError("Retained bridge gateway not installed")
+    if command("systemctl", "is-active", "--quiet", UNIT, check=False).returncode != 0:
+        raise RuntimeError("Retained bridge service not confirmed active")
+    original_slot = "bridge" if original == render("bridge") else "canonical"
+    wait_for(GATEWAY_URL + "/health/ready", original_slot, seconds=20)
+    wait_for("http://127.0.0.1:8001/health/ready", seconds=20)
+    wait_for("http://127.0.0.1:8000/health/ready", seconds=20)
+    if not all(probe("http://127.0.0.1:8000" + p, expected=401) for p in AUTH_PATHS):
+        raise RuntimeError("Restored canonical API did not reach authentication")
+    if not probe("http://127.0.0.1:8000/health/live"):
+        raise RuntimeError("Restored canonical liveness unavailable")
+    switch("canonical")
+    try:
+        verify_topology()
+        if not all(probe(GATEWAY_URL + p, expected=401, slot="canonical") for p in AUTH_PATHS):
+            raise RuntimeError("Restored gateway did not reach canonical authentication")
+    except Exception:
+        # No bridge stop or artifact removal has occurred. Revert the route
+        # only when the previous gateway was the confirmed serving bridge.
+        if original_slot == "bridge":
+            switch("bridge")
+        raise
+    # stop() requires canonical routing and drains prior connections before
+    # stopping or deleting the dedicated temporary bridge copy.
+    stop(root)
+
+
 def stop(root):
     if read_managed(GATEWAY, [render("canonical")]) is None:
         raise RuntimeError("Cannot stop bridge until canonical gateway is restored")
@@ -307,7 +342,7 @@ def stop(root):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("operation", choices=["bootstrap", "verify", "start", "canonical", "bridge", "stop"])
+    p.add_argument("operation", choices=["bootstrap", "verify", "start", "canonical", "bridge", "stop", "recover-retained"])
     p.add_argument("--root", type=Path)
     p.add_argument("--user")
     p.add_argument("--archive", type=Path)
@@ -323,6 +358,8 @@ def main():
             start(a.root, a.user, a.archive, a.backend_env)
         elif a.operation == "stop":
             stop(a.root)
+        elif a.operation == "recover-retained":
+            recover_retained(a.root)
         else:
             switch(a.operation)
         print("CREDX_RECOVERY_GATEWAY " + a.operation + " ok", flush=True)

@@ -54,6 +54,14 @@ canonical backend recovery.
   Never stop a potentially serving bridge based on a public endpoint
   alone.
 
+  For a recorded mixed checkout after a failed rollback, a reviewed full
+  deployment first verifies the restored source against Git, recovery-mode
+  services and live canonical authentication. If the prior bridge is retained,
+  it completes only the canonical handoff and connection drain, then exits
+  with `RECOVERED_PREVIOUS_RELEASE` without starting a new promotion. Verify
+  the restored authenticated UI and host receipt before dispatching the next
+  release. This result is a recovery milestone, not a successful deployment.
+
 The AWS role must not permit callers to supply their own commands to this
 document or add broad IAM, shell, network, secret or broker permissions.
 The workflow validates structured output and rejects missing, unexpected
