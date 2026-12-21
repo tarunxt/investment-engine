@@ -109,7 +109,7 @@ test("missing error details never render a literal null or undefined", async () 
 
 test("dashboard bootstrap read budgets are restricted, aligned and independently scoped", async () => {
   const { dashboardBootstrapReadBudget, apiFailureDiagnostic } = await loadApiErrorsModule();
-  const routes = ["/auth/me", "/auth/profile", "/auth/profile/sidebar-visibility", "/dashboard/preferences", "/zerodha/connection", "/indmoney-us/portfolio"];
+  const routes = ["/auth/me", "/auth/profile", "/auth/profile/sidebar-visibility", "/dashboard/preferences", "/zerodha/connection", "/indmoney-us/portfolio", "/swing-playbooks"];
   const scopes = new Set();
   for (const route of routes) {
     const get = dashboardBootstrapReadBudget("GET", "/backend-api" + route + "?ignored=1");
@@ -120,11 +120,12 @@ test("dashboard bootstrap read budgets are restricted, aligned and independently
     assert.equal(dashboardBootstrapReadBudget("POST", route), undefined);
   }
   assert.equal(scopes.size, routes.length);
-  for (const path of ["/zerodha/orders", "/zerodha/portfolio/quotes", "/auth/reset-password/private-token", "/indmoney-us/portfolio/123", "/runs/scorecards/india/attempts/1"]) {
+  for (const path of ["/zerodha/orders", "/zerodha/portfolio/quotes", "/auth/reset-password/private-token", "/indmoney-us/portfolio/123", "/swing-playbooks/runs", "/runs/scorecards/india/attempts/1"]) {
     assert.equal(dashboardBootstrapReadBudget("GET", path), undefined);
   }
   assert.equal(JSON.parse(apiFailureDiagnostic("GET", "/backend-api/auth/profile?secret=private", 504, new Headers(), 4000)).resource, "/auth/profile");
   assert.equal(JSON.parse(apiFailureDiagnostic("POST", "/backend-api/auth/profile", 500, new Headers(), 100)).resource, "other");
+  assert.equal(JSON.parse(apiFailureDiagnostic("GET", "/backend-api/swing-playbooks?private=1", 504, new Headers(), 5000)).resource, "/swing-playbooks");
   const routeSource = readFileSync(new URL("../app/backend-api/[...path]/route.ts", import.meta.url), "utf8");
   const clientSource = readFileSync(new URL("../services/api.ts", import.meta.url), "utf8");
   assert.match(routeSource, /dashboardBootstrapReadBudget\(method, `\/\$\{path\}`\)/);

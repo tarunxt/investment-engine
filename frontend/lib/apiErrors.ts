@@ -9,6 +9,7 @@ const DASHBOARD_BOOTSTRAP_READS = new Set([
   "/dashboard/preferences",
   "/zerodha/connection",
   "/indmoney-us/portfolio",
+  "/swing-playbooks",
 ]);
 export function dashboardBootstrapReadBudget(method: string, url: string) {
   if (method !== "GET" && method !== "HEAD") return undefined;
@@ -27,7 +28,7 @@ export function apiFailureDiagnostic(method: string, url: string, status: number
   let resource = "other";
   try {
     const path = new URL(url, "http://localhost").pathname.replace(/^\/backend-api(?=\/)/, "");
-    if (dashboardBootstrapReadBudget(method, url) && path.startsWith("/auth/")) {
+    if (dashboardBootstrapReadBudget(method, url) && (path.startsWith("/auth/") || path === "/swing-playbooks")) {
       resource = path;
     } else if (/^\/(runs|zerodha|indmoney-us|dashboard)(?:\/[a-zA-Z0-9_.-]+)*\/?$/.test(path) && path.length <= 160) {
       resource = path.replace(/\/[0-9]+(?=\/|$)/g, "/:id");
