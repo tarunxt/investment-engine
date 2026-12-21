@@ -14,6 +14,7 @@ type CircuitRecord = {
   failures: number;
   openedAt: number | null;
   probeInFlight: boolean;
+  cooldownMs: number;
 };
 
 export type CircuitLease = "normal" | "probe" | "skip";
@@ -29,6 +30,7 @@ export class ApiOriginCircuitBreaker {
   constructor(
     private readonly failureThreshold = 2,
     private readonly cooldownMs = 30_000,
+    private readonly gatewayCooldownMs = cooldownMs,
   ) {}
 
   acquire(candidate: BoundedApiCandidate, now: number): CircuitLease {
@@ -42,7 +44,7 @@ export class ApiOriginCircuitBreaker {
 
     if (
       record.openedAt !== null &&
-      now - record.openedAt < this.cooldownMs
+      now - record.openedAt < record.cooldownMs
     ) {
       return "skip";
     }
@@ -55,12 +57,20 @@ export class ApiOriginCircuitBreaker {
     return "probe";
   }
 
+  retryAfterMs(candidate: BoundedApiCandidate, now: number): number {
+    const record = this.records.get(candidateOrigin(candidate));
+    if (!record || record.phase === "closed") return 0;
+    if (record.phase === "half-open") return 250;
+    return Math.max(0, (record.openedAt ?? now) + record.cooldownMs - now);
+  }
+
   recordSuccess(candidate: BoundedApiCandidate) {
     this.records.set(candidateOrigin(candidate), {
       phase: "closed",
       failures: 0,
       openedAt: null,
       probeInFlight: false,
+      cooldownMs: this.cooldownMs,
     });
   }
 
@@ -68,17 +78,28 @@ export class ApiOriginCircuitBreaker {
     candidate: BoundedApiCandidate,
     lease: Exclude<CircuitLease, "skip">,
     now: number,
+    fastGatewayFailure = false,
   ) {
     const origin = candidateOrigin(candidate);
     const current = this.records.get(origin);
     const failures =
       lease === "probe" ? this.failureThreshold : (current?.failures ?? 0) + 1;
+    const failureCooldown = fastGatewayFailure
+      ? Math.min(this.gatewayCooldownMs, this.cooldownMs)
+      : this.cooldownMs;
+    // Mixed failures retain the longer cooldown. Concurrent, already-issued
+    // failures must not continually push an existing recovery time forward.
+    const cooldownMs = lease === "probe" || !current?.failures
+      ? failureCooldown : Math.max(failureCooldown, current.cooldownMs);
     if (failures >= this.failureThreshold) {
+      const openedAt = current?.phase === "open" && lease === "normal" &&
+        current.cooldownMs >= cooldownMs ? current.openedAt : now;
       this.records.set(origin, {
         phase: "open",
         failures,
-        openedAt: now,
+        openedAt,
         probeInFlight: false,
+        cooldownMs,
       });
       return;
     }
@@ -87,6 +108,7 @@ export class ApiOriginCircuitBreaker {
       failures,
       openedAt: null,
       probeInFlight: false,
+      cooldownMs,
     });
   }
 
@@ -97,6 +119,7 @@ export class ApiOriginCircuitBreaker {
         failures: 0,
         openedAt: null,
         probeInFlight: false,
+        cooldownMs: this.cooldownMs,
       }
     );
   }
@@ -106,6 +129,13 @@ export class ApiTransportDeadlineError extends Error {
   constructor() {
     super("The logical API request deadline was exhausted.");
     this.name = "ApiTransportDeadlineError";
+  }
+}
+
+export class ApiTransportCircuitOpenError extends Error {
+  constructor(public readonly retryAfterMs: number) {
+    super("Backend recovery circuit is open; no transport attempt was made.");
+    this.name = "ApiTransportCircuitOpenError";
   }
 }
 
@@ -141,6 +171,7 @@ type ExecuteBoundedApiRequestOptions = {
   callerSignal?: AbortSignal;
   totalBudgetMs: number;
   primaryAttemptBudgetMs: number;
+  circuitRecoveryWaitMs?: number;
   clock?: Clock;
 };
 
@@ -196,6 +227,22 @@ async function withinBudget<T>({
   }
 }
 
+async function waitForCircuitProbe(delayMs: number, clock: Clock, callerSignal?: AbortSignal) {
+  if (callerSignal?.aborted) throw abortError();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clock.clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onAbort);
+      reject(abortError());
+    };
+    const timer = clock.setTimeout(() => {
+      callerSignal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    callerSignal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export async function executeBoundedApiRequest({
   method,
   candidates,
@@ -205,6 +252,7 @@ export async function executeBoundedApiRequest({
   callerSignal,
   totalBudgetMs,
   primaryAttemptBudgetMs,
+  circuitRecoveryWaitMs = 0,
   clock = systemClock,
 }: ExecuteBoundedApiRequestOptions) {
   const startedAt = clock.now();
@@ -213,84 +261,112 @@ export async function executeBoundedApiRequest({
   let lastError: unknown = null;
   let lastRetryableResponse: BufferedTransportResponse | null = null;
 
-  for (const candidate of eligibleCandidates) {
-    const lease = circuit.acquire(candidate, clock.now());
-    if (lease === "skip") continue;
+  if (eligibleCandidates.length === 0) throw new Error("No eligible API transport");
 
-    let authenticationRefreshed = false;
-    while (true) {
-      const remainingMs = totalBudgetMs - (clock.now() - startedAt);
-      if (remainingMs <= 0) {
-        if (lease === "probe") circuit.recordFailure(candidate, lease, clock.now());
-        throw new ApiTransportDeadlineError();
-      }
-      const attemptBudgetMs =
-        candidate.stage === "primary" && eligibleCandidates.length > 1
-          ? Math.min(primaryAttemptBudgetMs, remainingMs)
-          : remainingMs;
-
-      let response: BufferedTransportResponse;
-      try {
-        response = await withinBudget({
-          operation: (signal) => fetchCandidate(candidate, signal),
-          callerSignal,
-          budgetMs: attemptBudgetMs,
-          clock,
-        });
-      } catch (error) {
-        if (
-          callerSignal?.aborted ||
-          (error instanceof Error && error.name === "AbortError")
-        ) {
-          // An interrupted recovery probe must leave the origin eligible for a later probe.
-          if (lease === "probe") circuit.recordFailure(candidate, lease, clock.now());
-          throw error;
-        }
-        circuit.recordFailure(candidate, lease, clock.now());
-        lastError = error;
-        break;
-      }
-
-      // A 401 proves that the transport is reachable. Refresh once, on the
-      // same candidate and inside the same absolute logical deadline.
-      if (
-        response.status === 401 &&
-        refreshAuthentication &&
-        !authenticationRefreshed
-      ) {
-        authenticationRefreshed = true;
-        const remainingAfter401 = totalBudgetMs - (clock.now() - startedAt);
-        try {
-          await withinBudget({
-            operation: refreshAuthentication,
-            callerSignal,
-            budgetMs: remainingAfter401,
-            clock,
-          });
-        } catch (error) {
-          if (lease === "probe") {
-            circuit.recordFailure(candidate, lease, clock.now());
-          }
-          throw error;
-        }
+  for (let pass = 0; ; pass += 1) {
+    if (callerSignal?.aborted) throw abortError();
+    let skipped = 0;
+    for (const candidate of eligibleCandidates) {
+      const lease = circuit.acquire(candidate, clock.now());
+      if (lease === "skip") {
+        skipped += 1;
         continue;
       }
 
-      // Application policy is authoritative; another origin cannot bypass it.
-      if (!isRetryableStatus(response.status) || isRecoveryContainment(response)) {
-        circuit.recordSuccess(candidate);
-        return { candidate, response };
+      let authenticationRefreshed = false;
+      while (true) {
+        const remainingMs = totalBudgetMs - (clock.now() - startedAt);
+        if (remainingMs <= 0) {
+          if (lease === "probe") circuit.recordFailure(candidate, lease, clock.now());
+          throw new ApiTransportDeadlineError();
+        }
+        const attemptBudgetMs =
+          candidate.stage === "primary" && eligibleCandidates.length > 1
+            ? Math.min(primaryAttemptBudgetMs, remainingMs)
+            : remainingMs;
+
+        const attemptStartedAt = clock.now();
+        let response: BufferedTransportResponse;
+        try {
+          response = await withinBudget({
+            operation: (signal) => fetchCandidate(candidate, signal),
+            callerSignal,
+            budgetMs: attemptBudgetMs,
+            clock,
+          });
+        } catch (error) {
+          if (
+            callerSignal?.aborted ||
+            (error instanceof Error && error.name === "AbortError")
+          ) {
+            // An interrupted recovery probe must leave the origin eligible for a later probe.
+            if (lease === "probe") circuit.recordFailure(candidate, lease, clock.now());
+            throw error;
+          }
+          circuit.recordFailure(candidate, lease, clock.now(),
+            canFallback && error instanceof TypeError && clock.now() - attemptStartedAt < 1_000);
+          lastError = error;
+          break;
+        }
+
+        // A 401 proves that the transport is reachable. Refresh once, on the
+        // same candidate and inside the same absolute logical deadline.
+        if (
+          response.status === 401 &&
+          refreshAuthentication &&
+          !authenticationRefreshed
+        ) {
+          authenticationRefreshed = true;
+          const remainingAfter401 = totalBudgetMs - (clock.now() - startedAt);
+          try {
+            await withinBudget({
+              operation: refreshAuthentication,
+              callerSignal,
+              budgetMs: remainingAfter401,
+              clock,
+            });
+          } catch (error) {
+            if (lease === "probe") {
+              circuit.recordFailure(candidate, lease, clock.now());
+            }
+            throw error;
+          }
+          continue;
+        }
+
+        // Application policy is authoritative; another origin cannot bypass it.
+        if (!isRetryableStatus(response.status) || isRecoveryContainment(response)) {
+          circuit.recordSuccess(candidate);
+          return { candidate, response };
+        }
+
+        circuit.recordFailure(candidate, lease, clock.now(),
+          canFallback && response.status === 502 && clock.now() - attemptStartedAt < 1_000);
+        lastRetryableResponse = response;
+        break;
       }
-
-      circuit.recordFailure(candidate, lease, clock.now());
-      lastRetryableResponse = response;
-      break;
     }
-  }
 
-  if (lastRetryableResponse) {
-    return { candidate: null, response: lastRetryableResponse };
+    if (lastRetryableResponse) {
+      return { candidate: null, response: lastRetryableResponse };
+    }
+    if (lastError) throw lastError;
+    if (skipped !== eligibleCandidates.length) throw new Error("API transport did not return a result");
+
+    // Every candidate was skipped, not timed out. Safe reads may wait once for
+    // a short half-open recovery opportunity, never extend their original
+    // deadline or replay a mutation.
+    const now = clock.now();
+    const remaining = totalBudgetMs - (now - startedAt);
+    if (remaining <= 0) throw new ApiTransportDeadlineError();
+    const retryAfterMs = Math.max(25, Math.min(...eligibleCandidates.map(
+      (candidate) => circuit.retryAfterMs(candidate, now),
+    )));
+    if (canFallback && pass === 0 && retryAfterMs <= circuitRecoveryWaitMs &&
+        retryAfterMs + 250 < remaining) {
+      await waitForCircuitProbe(retryAfterMs, clock, callerSignal);
+      continue;
+    }
+    throw new ApiTransportCircuitOpenError(retryAfterMs);
   }
-  if (lastError) throw lastError;
-  throw new ApiTransportDeadlineError();
 }
