@@ -2,8 +2,11 @@ import copy
 import datetime
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
+import shutil
+import tempfile
 import sys
 import textwrap
 import unittest
@@ -45,6 +48,39 @@ def encode(data):
 
 
 class ReceiptTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("jq"), "jq required for SSM transport regression")
+    def test_ssm_transport_preserves_exact_receipt_bytes(self):
+        data = receipt()
+        expected = encode(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            invocation = tmp_path / "invocation.json"
+            invocation.write_text(json.dumps({"Status": "Success", "StandardOutputContent": expected}),
+                                  encoding="utf-8")
+            fake_aws = tmp_path / "aws"
+            fake_aws.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "if sys.argv[1:3] == ['ssm', 'send-command']:\n"
+                "    print('12345678-1234-1234-1234-123456789abc')\n"
+                "elif sys.argv[1:3] == ['ssm', 'get-command-invocation']:\n"
+                "    print(Path(os.environ['CREDX_TEST_INVOCATION']).read_text(encoding='utf-8'))\n"
+                "else:\n"
+                "    raise SystemExit(3)\n",
+                encoding="utf-8",
+            )
+            fake_aws.chmod(0o700)
+            env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ.get("PATH", ""),
+                       RUNNER_TEMP=str(tmp_path), CREDX_TEST_INVOCATION=str(invocation))
+            r = subprocess.run(["bash", str(ROOT / "scripts/wait-for-ssm-command.sh"),
+                                "CredXReadHostDiagnostics", "i-0123456789abcdef0", "{}", "10"],
+                               env=env, text=True, capture_output=True, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            actual = (tmp_path / "ssm-output").read_bytes()
+            self.assertEqual(actual, expected.encode("utf-8"))
+            self.assertEqual(parser.read_receipt(actual.decode("utf-8"), NOW), data)
+
     def test_canonical_and_bridge_distinction(self):
         data = receipt()
         self.assertTrue(parser.canonical_path_observed(parser.read_receipt(encode(data), NOW)))
