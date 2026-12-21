@@ -310,6 +310,8 @@ for (const phase of ["extraction", "host-validation", "candidate-verification"])
       await readFile(path.join(harness.frontendRoot, ".next", "active-marker"), "utf8"),
       "previous-untouched\n",
     );
+    const commands = await readFile(harness.logPath, "utf8").catch(() => "");
+    assert.doesNotMatch(commands, /systemctl restart investor-frontend/);
   });
 }
 
@@ -355,3 +357,4 @@ for (const phase of [
     );
   });
 }
+

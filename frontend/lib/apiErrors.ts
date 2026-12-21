@@ -6,7 +6,10 @@ const DASHBOARD_BOOTSTRAP_READS = new Set([
   "/auth/me",
   "/auth/profile",
   "/auth/profile/sidebar-visibility",
+  "/auth/profile/workflow-models",
   "/dashboard/preferences",
+  "/dashboard/summary",
+  "/dashboard/fx",
   "/zerodha/connection",
   "/indmoney-us/portfolio",
   "/swing-playbooks",
@@ -216,3 +219,4 @@ export function formatUnknownError(error: unknown) {
   if (typeof error === "string" && error.trim()) return error.trim();
   return `Unexpected error: ${String(error)}`;
 }
+

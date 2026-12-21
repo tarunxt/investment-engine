@@ -97,9 +97,19 @@ async def wanted(session_factory, market, now):
     return exact, action_ids, f"{conflicts}_conflicting_listings_excluded"
 
 
+def india_session_page(schedule, index):
+    # A fixed recent page on one of every three market-specific ticks makes
+    # new completed sessions available promptly while the other ticks sweep
+    # the entire historical range. Do not restart the sweep at each new day.
+    if index % 3 == 0:
+        return dict(sorted(schedule.items())[-INDIA_PAGE:])
+    sweep_index = index - index // 3 - 1
+    return page(schedule, sweep_index, INDIA_PAGE)
+
+
 async def india_batch(sessions, client, exact, action_ids, venue, schedule, index, now):
     subset = {key: identity for key, identity in exact.items() if key.startswith(venue + ":")}
-    days = page(schedule, index, INDIA_PAGE)
+    days = india_session_page(schedule, index)
     if not days or not subset:
         return {"requested_bars": 0, "received_bars": 0, "stored_bars": 0, "action_receipts": 0}
     async with sessions() as db:
@@ -180,3 +190,4 @@ async def run_batch(sessions, tick):
             result = await india_batch(sessions, client, exact, action_ids, venue, schedule, tick // 3, now)
     return {"claimed": True, "market": market, "venue": venue, "status": reason,
             "identities": len(exact), "sessions": len(schedule), **result}
+
