@@ -462,8 +462,18 @@ function stageErrorRows(info: StageInfo): StageTileRow[] {
 }
 
 export function getLlmStageTileRows(info: StageInfo, now: number, stage?: WorkflowStageKey): StageTileRow[] {
+  const outcome = getStageOutcome(info);
+  if (outcome === "skipped" && !info.published && (info.totalLlms ?? 0) === 0 && !info.activeRunId) {
+    return [
+      {label:"Stage skipped at",value:formatCompactStageTime(info.completedAt ?? info.startedAt)},
+      {label:"LLMs Used",value:"0 · not dispatched"},
+      {label:"Stocks recommended",value:"Not applicable"},
+      {label:"Duration",value:"—"},
+      {label:"Cost incurred",value:"No model dispatch"},
+    ];
+  }
   const cost = formatRebalanceCost(info);
-  const running = getStageOutcome(info) === "running";
+  const running = outcome === "running";
   const pairs=info.published?.pair_counts;
   const tech=info.published?.technical_counts;
   const work=info.published?.technical_recovery;
