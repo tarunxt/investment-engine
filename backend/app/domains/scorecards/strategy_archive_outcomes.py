@@ -4,7 +4,7 @@ No provider requests, no scoring reruns, and no mixing price bases or listing
 identities. The legacy research-packet reader stays independent.
 """
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from math import isfinite
 
@@ -64,26 +64,32 @@ async def action_receipts(db, identities, start, end, known):
     return result
 
 
-def comparable_window(market, listing, identity, window, history, schedule, receipts, known):
-    if not window or any(day not in schedule for day in window):
+def comparable_window(market, listing, identity, window, history, schedule, receipts, known, *, failures=None):
+    def reject(reason):
+        if failures is not None:
+            failures.append(reason)
         return None
+    if not window or any(day not in schedule for day in window):
+        return reject("calendar")
     bars = [history.get(day) for day in window]
     for day, bar in zip(window, bars, strict=True):
-        if not bar or archive.normalized_bar(market, listing, identity, day, bar) is None:
-            return None
+        if not bar:
+            return reject("missing_bars")
+        if archive.normalized_bar(market, listing, identity, day, bar) is None:
+            return reject("bar_identity_or_source")
         received = archive.timestamp(bar["received_at"])
         close = archive.timestamp(schedule[day])
         if not close or archive.timestamp(bar["as_of"]) != close or not received or not close <= received <= known:
-            return None
+            return reject("bar_timestamp")
         if not bar.get("volume") or bar["volume"] <= 0:
-            return None
+            return reject("no_trade_volume")
     actions = []
     if market == "us":
         # A split-adjusted capture is coherent only within the same observed vintage.
         if any((bar["basis"], bar["feed"]) != ("provider-split-adjusted", "yahoo-venue-chart") for bar in bars):
-            return None
+            return reject("adjusted_basis")
         if len({archive.timestamp(bar["received_at"]) for bar in bars}) != 1:
-            return None
+            return reject("mixed_capture")
     else:
         end_close = archive.timestamp(schedule[window[-1]])
         try:
@@ -91,22 +97,44 @@ def comparable_window(market, listing, identity, window, history, schedule, rece
                 [row for row in receipts if end_close <= archive.utc_stamp(row.observed_at) <= known],
                 date.fromisoformat(window[0]), date.fromisoformat(window[-1]))
         except (KeyError, TypeError, ValueError):
-            return None
+            return reject("action_receipt_invalid")
         if coverage is None:
-            return None
+            return reject("action_receipt_missing")
         actions = coverage["actions"]
         if any(not isinstance(action, dict) or type(action.get("multiplier")) not in (float, int)
                or not isfinite(action["multiplier"]) or action["multiplier"] <= 0 for action in actions):
-            return None
+            return reject("action_multiplier_unresolved")
     prices, faults = technical_v3.normalise(bars, window, actions, schedule[window[-1]])
     if faults or set(prices) != set(window):
-        return None
+        return reject("normalization")
     return {day: {"open": values[0], "close": values[3]} for day, values in prices.items()}
 
 
-async def load_outcomes(db, portfolio, cohorts, benchmark, cutoff, known, horizon):
+def capture_window(listing, identity, window, newest, captures, schedule, known, failures):
+    # Preserve the newest-per-day result if it is already a verified coherent
+    # capture. Otherwise try independently complete captures, not a patched
+    # together series; never choose a candidate by its measured return.
+    for history in (newest, *captures):
+        if result := comparable_window("us", listing, identity, window, history, schedule, (), known,
+                                      failures=failures):
+            return result
+    return None
+
+
+def needs_coherent_capture(history, window):
+    bars = [history.get(day) for day in window]
+    if not bars or any(not bar or (bar.get("basis"), bar.get("feed")) !=
+                       ("provider-split-adjusted", "yahoo-venue-chart") or not bar.get("volume") for bar in bars):
+        return True
+    stamps = {archive.timestamp(bar.get("received_at")) for bar in bars}
+    return None in stamps or len(stamps) != 1
+
+
+async def load_outcomes(db, portfolio, cohorts, benchmark, cutoff, known, horizon, *, diagnostics=None):
     market = "us" if portfolio == "indmoney_us" else "india"
     exact, requests = frozen_requests(cohorts, market)
+    if diagnostics is not None:
+        diagnostics.update(frozen_identities=len(exact), requested_windows=len(requests))
     if not requests:
         return {}, None, "no_frozen_identities"
     if len(exact) > MAX_IDENTITIES or len(requests) > MAX_SIGNALS:
@@ -138,29 +166,67 @@ async def load_outcomes(db, portfolio, cohorts, benchmark, cutoff, known, horizo
         selected = {key: identity for key, identity in exact.items()
                     if market == "us" or key.partition(":")[0] == venue}
         histories.update(await archive.read_bars(db, market, selected, schedule, known))
+    coherent = {}
+    if market == "us":
+        # A coherent lookup is needed only for affected listings/windows. Do
+        # not reread every archive version when the latest read suffices.
+        missing = set()
+        for key, day, _ in requests:
+            first = bisect_right(days, day)
+            window = days[first:first + horizon] if horizon else days[first:]
+            if not window or horizon and len(window) != horizon:
+                continue
+            for listing in (key, benchmark):
+                if listing not in missing and needs_coherent_capture(histories.get(listing, {}), window):
+                    missing.add(listing)
+        if missing:
+            coherent = await archive.read_us_coherent_captures(db, {key: exact[key] for key in missing},
+                calendar[primary_venue], known, capture_limit=2)
     latest_bar = max(histories.get(benchmark, {}), default=None)
     receipts = await action_receipts(db, exact, date.fromisoformat(days[0]), date.fromisoformat(days[-1]), known) if market == "india" else {}
     if receipts is None:
         return {}, latest_bar, "action_receipt_query_bound"
     results, baseline = {}, {}
+    counts = Counter()
+    def evaluate(key, identity, window, venue):
+        reasons = []
+        if market == "us":
+            value = capture_window(key, identity, window, histories.get(key, {}), coherent.get(key, ()),
+                                   calendar[venue], known, reasons)
+        else:
+            value = comparable_window(market, key, identity, window, histories.get(key, {}), calendar[venue],
+                                      receipts.get(identity, ()), known, failures=reasons)
+        return value, (reasons[0] if reasons and not value else None)
     for key, day, identity in sorted(requests):
         if key == benchmark:
+            counts["benchmark_signal_excluded"] += 1
             continue
         first = bisect_right(days, day)
         window = days[first:first + horizon] if horizon else days[first:]
         # No shortened horizon, no gaps around the start of a calendar segment.
         if not window or (horizon and len(window) != horizon) or (date.fromisoformat(window[0]) - date.fromisoformat(day)).days > 5:
+            counts["immature_or_calendar"] += 1
             continue
         win = tuple(window)
         if win not in baseline:
-            baseline[win] = comparable_window(market, benchmark, exact[benchmark], window, histories.get(benchmark, {}),
-                calendar[primary_venue], receipts.get(exact[benchmark], ()), known)
-        if not baseline[win]:
+            baseline[win] = evaluate(benchmark, exact[benchmark], window, primary_venue)
+        base, reason = baseline[win]
+        if not base:
+            counts[f"benchmark_{reason or 'unavailable'}"] += 1
             continue
         venue = "us" if market == "us" else key.partition(":")[0]
-        stock = comparable_window(market, key, identity, window, histories.get(key, {}), calendar[venue], receipts.get(identity, ()), known)
+        stock, reason = evaluate(key, identity, window, venue)
         if stock:
-            result = _outcome_for_sessions(key, day, window, {key: stock, benchmark: baseline[win]}, benchmark, horizon)
+            result = _outcome_for_sessions(key, day, window, {key: stock, benchmark: base}, benchmark, horizon)
             if result is not None:
                 results[(key, day, identity)] = result
+                counts["complete"] += 1
+            else:
+                counts["return_continuity"] += 1
+        else:
+            counts[f"stock_{reason or 'unavailable'}"] += 1
+    if diagnostics is not None:
+        diagnostics.update(window_status_counts=dict(sorted(counts.items())),
+                           benchmark_bar_sessions=len(histories.get(benchmark, {})))
     return results, latest_bar, "complete_windows_only"
+

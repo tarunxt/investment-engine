@@ -12,6 +12,16 @@ from .strategy_performance_metrics import actual_report, recommendation_report
 from .strategy_archive_outcomes import load_outcomes
 
 
+def archive_coverage_label(diagnostics):
+    counts = diagnostics.get("window_status_counts") or {}
+    labels = {"immature_or_calendar": "immature/calendar", "benchmark_signal_excluded": "benchmark-only",
+              "return_continuity": "return continuity"}
+    details = [f"{labels.get(key, key.replace('_', ' '))}: {count}"
+               for key, count in counts.items() if key != "complete" and count]
+    return (f"; archive window exclusions ({diagnostics.get('requested_windows', 0)} unique listing/session/identity requests): "
+            + ", ".join(details)) if details else ""
+
+
 def execution_data(db, owner, portfolio, start, end):
     market = "india" if portfolio == "india" else "us"
     trades = list(db.scalars(select(PortfolioTrade).where(
@@ -103,17 +113,21 @@ async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
     sessions = [d for d in sessions if d <= end.isoformat()]
     # An absent benchmark bar remains missing rather than shrinking the window.
     latest_bar = max((d for d in prices.get(benchmark, {}) if d <= end.isoformat()), default=None)
+    diagnostics = {}
     archive_outcomes, archive_latest, archive_status = await load_outcomes(
-        db, portfolio, cohorts, benchmark, now, datetime.now(timezone.utc), horizon)
+        db, portfolio, cohorts, benchmark, now, datetime.now(timezone.utc), horizon, diagnostics=diagnostics)
     fills, links = await db.run_sync(execution_data, owner, portfolio, start, end)
     result = recommendation_report(cohorts, prices, benchmark, sessions, horizon, latest_bar or "", links,
                                    archive_outcomes=archive_outcomes)
     return {**result, "start": start.isoformat(), "end": end.isoformat(), "horizon_sessions": horizon,
             "benchmark": benchmark, "latest_archived_benchmark_session": max(filter(None, (latest_bar, archive_latest)), default=None),
             "verified_archive_outcome_windows": len(archive_outcomes), "verified_archive_status": archive_status,
+            "verified_archive_diagnostics": diagnostics,
             "workflow_cohorts": len(cohorts), "final_workflows": len(latest),
             "missing_pinned_revisions": sum(f[3].get("revision_id") not in revs for f in latest.values()),
             "execution": fills, "price_basis": (f"Verified archive: {len(archive_outcomes)} complete windows ({archive_status.replace('_', ' ')}); "
-                                           "or separate saved version-2 normalized research packets; incomplete windows excluded"),
+                                           "or separate saved version-2 normalized research packets; incomplete windows excluded"
+                                           + archive_coverage_label(diagnostics)),
             "recommendation_basis": "Next regular session open to selected horizon close; gross, no assumed execution",
             "execution_basis": "Gross FIFO matched sell fragments only. No open marks, fees or corporate-action adjustments."}
+

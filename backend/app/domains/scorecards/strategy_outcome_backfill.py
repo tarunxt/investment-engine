@@ -5,7 +5,7 @@ The reader independently admits only complete, coherent benchmark windows.
 """
 import asyncio
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -23,6 +23,7 @@ MAX_REVISIONS = 500
 MAX_IDENTITIES = 1200
 INDIA_PAGE = 3
 US_PAGE = 8
+ACTION_WINDOW_DAYS = 30
 
 
 def collect_identities(manifests, market):
@@ -55,6 +56,37 @@ def page(mapping, index, count):
     return {key: mapping[key] for key in keys[first:first + count]}
 
 
+def prioritized_us_page(exact, priority, index):
+    candidates = {key: identity for key, identity in exact.items() if key != archive.US_BENCHMARK}
+    priority = {key: candidates[key] for key in priority if key in candidates}
+    # Two targeted pages, one full-universe page. Targeted pages use only
+    # saved, pinned OG buy signals, never a retroactively recomputed ranking.
+    if priority and index % 3:
+        return page(priority, index - index // 3 - 1, US_PAGE)
+    return page(candidates, index // 3 if priority else index, US_PAGE)
+
+
+def buy_priority(finals, manifests, exact, market):
+    priority = set()
+    for final in finals:
+        if not isinstance(final, dict) or type(final.get("revision_id")) is not int:
+            continue
+        pinned = manifests.get(final["revision_id"])
+        if not isinstance(pinned, dict) or pinned.get("strategy") != "og":
+            continue
+        identities = defaultdict(set)
+        for stock in pinned.get("stocks") or ():
+            if isinstance(stock, dict) and archive.identity_matches(market, stock.get("listing"), manifest_identity(stock, market)):
+                identities[stock["listing"]].add(manifest_identity(stock, market))
+        for row in final.get("rows") or ():
+            if not isinstance(row, dict) or row.get("status") != "Complete" or row.get("action") not in ("Buy New", "Add more"):
+                continue
+            key = row.get("listing")
+            if isinstance(key, str) and key in exact and identities.get(key) == {exact[key]}:
+                priority.add(key)
+    return priority
+
+
 async def india_benchmark_identity(db, now):
     # Never invent a historical benchmark ISIN. An observed exchange bar or
     # verified instrument-master receipt is required before archive requests.
@@ -78,23 +110,31 @@ async def wanted(session_factory, market, now):
     begin = (now - timedelta(days=DAYS + 2)).replace(tzinfo=None)
     data = storage.Stage.summary_json
     async with session_factory() as db:
-        manifests = (await db.execute(select(data["manifest"]).select_from(storage.Stage)
+        manifest_rows = (await db.execute(select(storage.Stage.id, data["manifest"]).select_from(storage.Stage)
             .join(storage.Workflow).where(storage.Workflow.portfolio == portfolio,
               storage.of_kind("revision"), storage.Stage.status == "completed",
               storage.Stage.created_at >= begin, data["manifest"]["strategy"].as_string() == "og")
-            .order_by(storage.Stage.id.desc()).limit(MAX_REVISIONS + 1))).scalars().all()
+            .order_by(storage.Stage.id.desc()).limit(MAX_REVISIONS + 1))).all()
+        manifests = dict(manifest_rows)
         if len(manifests) > MAX_REVISIONS:
-            return None, None, "revision_bound"
-        exact, action_ids, conflicts = collect_identities(manifests, market)
+            return None, None, "revision_bound", set()
+        exact, action_ids, conflicts = collect_identities(manifests.values(), market)
         if len(exact) > MAX_IDENTITIES:
-            return None, None, "identity_bound"
+            return None, None, "identity_bound", set()
+        priority = set()
         if market == "india":
             if benchmark := await india_benchmark_identity(db, now):
                 exact[INDIA_BENCHMARK] = benchmark
                 action_ids.add(benchmark)
         elif exact:
             exact[archive.US_BENCHMARK] = archive.US_BENCHMARK
-    return exact, action_ids, f"{conflicts}_conflicting_listings_excluded"
+            finals = (await db.execute(select(data["result"]).select_from(storage.Stage).join(storage.Workflow).where(
+                storage.Workflow.portfolio == portfolio, storage.of_kind("final"), storage.Stage.status == "completed",
+                storage.Stage.created_at >= begin, data["result"]["revision_id"].as_integer().in_(list(manifests)))
+                .order_by(storage.Stage.id.desc()).limit(MAX_REVISIONS + 1))).scalars().all()
+            if len(finals) <= MAX_REVISIONS:
+                priority = buy_priority(finals, manifests, exact, market)
+    return exact, action_ids, f"{conflicts}_conflicting_listings_excluded", priority
 
 
 def india_session_page(schedule, index):
@@ -107,6 +147,30 @@ def india_session_page(schedule, index):
     return page(schedule, sweep_index, INDIA_PAGE)
 
 
+def india_action_page(schedule, index):
+    """Rotate contiguous, bounded calendar-day action receipts independently.
+
+    The previous worker retried a single 90-day request indefinitely, even
+    when a smaller receipt could be obtained. A partition must cover every
+    calendar day (including holidays) before it may be combined by the reader.
+    """
+    if not schedule:
+        return None
+    first, last = map(date.fromisoformat, (min(schedule), max(schedule)))
+    # Use fixed UTC-independent date blocks so
+    # successive sliding 90-day queries reuse already verified receipts.
+    offset = first.toordinal() % ACTION_WINDOW_DAYS
+    block = first - timedelta(days=offset)
+    windows = []
+    while block <= last:
+        start, end = max(first, block), min(last, block + timedelta(days=ACTION_WINDOW_DAYS - 1))
+        closes = [close for day, close in schedule.items() if day <= end.isoformat()]
+        if closes:
+            windows.append((start.isoformat(), end.isoformat(), max(closes)))
+        block += timedelta(days=ACTION_WINDOW_DAYS)
+    return windows[index % len(windows)] if windows else None
+
+
 async def india_batch(sessions, client, exact, action_ids, venue, schedule, index, now):
     subset = {key: identity for key, identity in exact.items() if key.startswith(venue + ":")}
     days = india_session_page(schedule, index)
@@ -114,11 +178,11 @@ async def india_batch(sessions, client, exact, action_ids, venue, schedule, inde
         return {"requested_bars": 0, "received_bars": 0, "stored_bars": 0, "action_receipts": 0}
     async with sessions() as db:
         known = await archive.read_bars(db, "india", subset, days, now)
-        start, end = min(schedule), max(schedule)
+        start, end, verified_end_close = india_action_page(schedule, index)
         eligible = {key: identity for key, identity in subset.items() if identity in action_ids}
         receipts = await archive.read_action_windows(db, eligible, {key: (start, end) for key in eligible}, now)
     missing = {day: close for day, close in days.items() if any(day not in known.get(key, {}) for key in subset)}
-    end_close = archive.timestamp(schedule[end])
+    end_close = archive.timestamp(verified_end_close)
     missing_actions = {identity for key, identity in eligible.items() if key not in receipts
                        or not archive.timestamp(receipts[key].get("observed_at"))
                        or archive.timestamp(receipts[key]["observed_at"]) < end_close}
@@ -142,22 +206,30 @@ def complete_us_vintage(history, schedule):
     if not schedule or not set(schedule) <= set(history):
         return False
     bars = [history[day] for day in schedule]
+    # Conflicting immutable observations in a single capture are explicit
+    # unknowns (None), not complete bar data.
+    if any(not isinstance(bar, dict) for bar in bars):
+        return False
     stamps = {archive.timestamp(bar.get("received_at")) for bar in bars}
     return (len(stamps) == 1 and None not in stamps and all(
         (bar.get("basis"), bar.get("feed")) == ("provider-split-adjusted", "yahoo-venue-chart")
         and (bar.get("volume") or 0) > 0 for bar in bars))
 
 
-async def us_batch(sessions, client, exact, schedule, index, now):
-    subset = page({key: value for key, value in exact.items() if key != archive.US_BENCHMARK}, index, US_PAGE)
+async def us_batch(sessions, client, exact, schedule, index, now, *, priority=()):
+    subset = prioritized_us_page(exact, priority, index)
     if archive.US_BENCHMARK in exact:
         subset[archive.US_BENCHMARK] = archive.US_BENCHMARK
     if not subset or not schedule:
         return {"requested_bars": 0, "received_bars": 0, "stored_bars": 0}
     async with sessions() as db:
         known = await archive.read_bars(db, "us", subset, schedule, now)
-    missing = {key: identity for key, identity in subset.items()
-               if not complete_us_vintage(known.get(key, {}), schedule)}
+        missing = {key: identity for key, identity in subset.items()
+                   if not complete_us_vintage(known.get(key, {}), schedule)}
+        if missing:
+            captures = await archive.read_us_coherent_captures(db, missing, schedule, now, capture_limit=2)
+            missing = {key: identity for key, identity in missing.items()
+                       if not any(complete_us_vintage(capture, schedule) for capture in captures.get(key, ()))}
     if not missing:
         return {"requested_bars": 0, "received_bars": 0, "stored_bars": 0}
     candidates = [SimpleNamespace(source_listing=key, identity=identity) for key, identity in missing.items()]
@@ -172,7 +244,7 @@ async def run_batch(sessions, tick):
     now = datetime.now(timezone.utc)
     venue = ("NSE", "BSE", "us")[tick % 3]
     market = "us" if venue == "us" else "india"
-    exact, action_ids, reason = await wanted(sessions, market, now)
+    exact, action_ids, reason, priority = await wanted(sessions, market, now)
     if not exact:
         return {"claimed": False, "market": market, "venue": venue, "status": reason}
     benchmark = archive.US_BENCHMARK if market == "us" else INDIA_BENCHMARK
@@ -185,9 +257,9 @@ async def run_batch(sessions, tick):
         timeout=5, headers={"User-Agent": evidence.us_market.AGENT}, follow_redirects=False,
     ) as client:
         if market == "us":
-            result = await us_batch(sessions, client, exact, schedule, tick // 3, now)
+            result = await us_batch(sessions, client, exact, schedule, tick // 3, now, priority=priority)
         else:
             result = await india_batch(sessions, client, exact, action_ids, venue, schedule, tick // 3, now)
     return {"claimed": True, "market": market, "venue": venue, "status": reason,
-            "identities": len(exact), "sessions": len(schedule), **result}
+            "identities": len(exact), "sessions": len(schedule), "prioritized_buy_identities": len(priority), **result}
 

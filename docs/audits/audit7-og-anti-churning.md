@@ -28,3 +28,12 @@ Initial local implementation does not establish that recurring threat generation
 - Reopen the basket without enabling risk: no new model job. With opt-in, fresh saved OG final can admit one exact-revision attempt; a stale cutoff or unverifiable pricing blocks dispatch. Verify restart relay and no scorecard rank mutation, duplicate jobs or broker orders.
 - Historical FIFO screen counts actual sale fragments inside the protection window over up to 30 completed sessions. Check missing/ambiguous lots and notional against the broker ledger; 10/25 bp fees are sensitivity only, not actual charges or net counterfactual performance.
 - A full after-cost benchmark still requires point-in-time comparable prices, corporate-action histories, actual costs and correct historical raw/guarded decisions. Do not infer a positive performance benefit from the protection diagnostic.
+
+### Historical outcome acceptance (India and US)
+
+- Count each frozen listing/session/identity request once. Expose distinct exclusion counts for immature/calendar windows, benchmark failures, stock price provenance/volume, corporate-action coverage and return continuity. Missing is not a zero return, a bad trade, or proof of a failed thesis.
+- For US, first validate the newest-per-session view; if its adjusted-price capture is mixed or incomplete, select a bounded older independently complete capture by evidence coverage/receipt chronology, never by observed return. No future receipt or cross-capture stitching. Prioritize pinned completed OG buy signals while retaining a full public-universe sweep.
+- For India, rotate contiguous calendar-day corporate-action partitions of at most 30 days, retaining independently observed, verified NSE receipts. Every required calendar day and exact venue candle remains mandatory; a failed request is not an empty action ledger.
+- Require chronologically separated, point-in-time raw/guarded policy decisions, verified transaction costs, comparable completed windows and a genuine untouched holdout before changing policy parameters. A recommendation gross-return table or FIFO protection sensitivity alone cannot calibrate the anti-churning strategy.
+- The DeepSeek public USD rate card is not a verified account-specific all-in INR request ceiling. Keep paid risk-only admissions blocked until an enforceable valid ceiling with documented tool, tax and FX treatment is verified; do not substitute an indicative FX estimate or historical average charge.
+

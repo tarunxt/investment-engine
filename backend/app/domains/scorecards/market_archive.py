@@ -9,7 +9,7 @@ import re
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -259,6 +259,61 @@ async def read_bars(db, market, identities, schedule, known_at):
     return result
 
 
+async def read_us_coherent_captures(db, identities, schedule, known_at, *, capture_limit=3):
+    """Read a bounded set of broad adjusted captures, never stitch their days.
+
+    A newest-per-session read can mix a recent short chart refresh with an
+    older, fully observed historical pull. Rank by distinct session coverage
+    first, then receipt time, and retain only a few independent vintages per
+    listing. The caller still validates every required session and prefers
+    the newest *complete* eligible capture for its exact outcome window.
+    """
+    exact = [(key, identity) for key, identity in identities.items() if identity_matches("us", key, identity)]
+    known = timestamp(known_at)
+    closes = {date.fromisoformat(day): (close, stamp) for day, close in schedule.items() if (stamp := timestamp(close))}
+    if not exact or not closes or not known or type(capture_limit) is not int or not 1 <= capture_limit <= 4:
+        return {}
+    table = MarketDailyBar.__table__
+    bar = table.c
+    result = {}
+    for start in range(0, len(exact), 50):
+        condition = and_(bar.market == "us", tuple_(bar.listing, bar.security_identity).in_(exact[start:start + 50]),
+                         bar.session.between(min(closes), max(closes)), bar.known_at <= known,
+                         bar.close_at.in_([value[1] for value in closes.values()]),
+                         bar.basis == "provider-split-adjusted", bar.feed == "yahoo-venue-chart", bar.volume > 0)
+        # Reuse one filtered CTE rather than the same expanding bind in
+        # multiple SELECTs (which SQLAlchemy cannot compile on SQLite).
+        eligible = select(table).where(condition).cte("eligible_us_bars")
+        candidate = eligible.c
+        captures = select(candidate.listing, candidate.security_identity, candidate.received_at,
+                          func.count(func.distinct(candidate.session)).label("coverage")).group_by(
+                              candidate.listing, candidate.security_identity, candidate.received_at).subquery()
+        ranked = select(captures, func.row_number().over(
+            partition_by=(captures.c.listing, captures.c.security_identity),
+            order_by=(captures.c.coverage.desc(), captures.c.received_at.desc()),
+        ).label("capture_rank")).subquery()
+        selected = select(ranked).where(ranked.c.capture_rank <= capture_limit).subquery()
+        rows = await db.execute(select(eligible).join(selected, and_(candidate.listing == selected.c.listing,
+            candidate.security_identity == selected.c.security_identity,
+            candidate.received_at == selected.c.received_at)).order_by(
+                candidate.listing, candidate.received_at.desc(), candidate.session, candidate.version))
+        for row in rows:
+            expected = closes.get(row.session)
+            if not expected or expected[1] != utc_stamp(row.close_at):
+                continue
+            history = result.setdefault(row.listing, {}).setdefault(utc_stamp(row.received_at), {})
+            day = row.session.isoformat()
+            restored = restored_bar(row, expected[0])
+            if day in history and history[day] != restored:
+                # Two different observations with one capture timestamp are
+                # ambiguous. The complete-window validator must reject it.
+                history[day] = None
+            elif day not in history:
+                history[day] = restored
+    return {listing: [history for _, history in sorted(captures.items(), reverse=True)]
+            for listing, captures in result.items()}
+
+
 def nse_action_url(start, end):
     return ("https://www.nseindia.in/api/corporates-corporateActions?index=equities"
             f"&from_date={start:%d-%m-%Y}&to_date={end:%d-%m-%Y}")
@@ -372,3 +427,4 @@ async def write_cached(writer, *args, timeout=4):
     except (SQLAlchemyError, OSError, TimeoutError, ValueError, TypeError, KeyError, OverflowError):
         log.warning("Public market evidence archive write unavailable", exc_info=True)
         return 0
+
