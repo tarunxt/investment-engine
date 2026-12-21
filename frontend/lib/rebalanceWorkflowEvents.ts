@@ -22,9 +22,9 @@ export function recordWorkflowObservation(
   details: Observation,
 ) {
   if (!isCurrentWorkflowOwner(owner)) return;
-  void apiService.post(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/events", {
+  void apiService.post<void>(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/events", {
     observation_id: crypto.randomUUID(), ...details,
-  }).catch(() => {
+  }, { expectNoContent: true }).catch(() => {
     console.warn("Workflow observation was not confirmed", portfolio, sequence, details.kind);
   });
 }
