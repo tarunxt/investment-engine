@@ -605,3 +605,37 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   This is a gross recommendation outcome diagnostic, not after-cost
   counterfactual portfolio performance or threshold calibration. Record new
   measurable/unknown counts and status for both markets before changing policy.
+
+### Recovery deployment read continuity (India and INDmoney US)
+
+The contained production release must preserve the existing analysis-only policy.
+A one-time full-stack bootstrap binds an internal Nginx gateway on
+`127.0.0.1:8010` and points both the existing frontend service and public API
+upstream at it. The canonical backend remains `127.0.0.1:8000`. No external
+listener, new AWS resources, new credentials or financial consumers are permitted.
+The initial bootstrap still uses the existing service restart; a subsequent
+backend-only release must prove the handoff.
+
+Subsequent backend promotions use an exact, digest-verified previous source
+artifact on an isolated, short-lived `127.0.0.1:8001` deployment read bridge.
+The bridge runs in recovery mode, with scheduler loops and prompt seeding
+disabled, authenticated reads and session/preview operations supported, and
+other writes returning an explicit retryable handoff status. It must reach
+readiness and authentication checks for both markets, meet live capacity
+thresholds, route the gateway successfully and drain canonical HTTP connections
+before canonical services stop. The existing financial-consumer guard and
+source rollback remain mandatory. Failed bridge admission must not stop the
+canonical backend. Failed canonical promotion must retain the bridge through
+the rollback, restoring the route only after the previous canonical backend
+is ready. Stop the bridge only after the canonical gateway is verified and
+bridge connections drain. Any retained bridge or route mismatch blocks a
+subsequent promotion rather than overwriting evidence.
+
+Acceptance requires a bootstrap release and a second actual backend-only
+promotion with start/canonical/verify/stop receipts, public gateway health
+samples during deployment, authenticated India and US dashboard and basket
+reads after refresh, and unchanged broker/order protection. Bootstrap and
+frontend service restarts are not claimed uninterrupted; isolated read
+continuity does not guarantee mutation availability or uninterrupted in-flight
+worker tasks. Failed samples, insufficient capacity or missing receipts remain
+open audit findings. Do not delete older artifacts to make capacity pass.
