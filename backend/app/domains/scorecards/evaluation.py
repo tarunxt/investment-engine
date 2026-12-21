@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 from math import isfinite
 from statistics import mean
 
-from sqlalchemy import select
+from sqlalchemy import JSON, Text, case, cast, column, func, literal, select, type_coerce
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from . import storage
 from .investor_profiles import pair_evidence
@@ -144,15 +144,49 @@ def saved_decision(stamp, sequence, technical, pairwise, weights, zone):
             "weights": [weights.get("technical", 0), weights.get("pairwise", 0)]}
 
 
+def _project_research_packets(recent, benchmark_listing, listings):
+    """Send only the archive data used by a listing-scoped report."""
+    research = recent.c.research
+    version = research["version"]
+    normalized_packet = cast(version, Text) == "2"
+    venue = benchmark_listing.split(":", 1)[0]
+    calendar = func.json_build_object(venue, research["calendars"][venue])
+    listing_map = research["listings"]
+    listing_objects = case(
+        (func.json_typeof(listing_map) == "object", listing_map),
+        else_=literal({}, type_=JSON),
+    )
+    series = func.json_each(listing_objects).table_valued(column("key", Text), column("value", JSON))
+    selected_series = (
+        select(func.json_object_agg(series.c.key, series.c.value))
+        .select_from(series)
+        .where(series.c.key.in_(sorted(listings - {benchmark_listing})))
+        .correlate(recent)
+        .scalar_subquery()
+    )
+    packet = func.json_build_object(
+        "version", version,
+        "benchmark_listing", func.coalesce(research["benchmark_listing"], literal(INDIA_BENCHMARK, type_=JSON)),
+        "calendars", calendar,
+        "benchmark", case((normalized_packet, research["benchmark"])),
+        "listings", case((normalized_packet, selected_series)),
+    )
+    return select(type_coerce(packet, JSON)).select_from(recent).order_by(recent.c.id.desc())
+
+
 async def archived_market_data(db, owner, portfolio, *, listings=None):
     is_us = portfolio == "indmoney_us"
     benchmark_listing, zone = (US_BENCHMARK, NEW_YORK) if is_us else (INDIA_BENCHMARK, INDIA)
     def scope(*cols):
         return select(*cols).select_from(Stage).join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio)
     data = Stage.summary_json
-    packets = (await db.execute(scope(data["research"])
+    recent = (scope(Stage.id, data["research"].label("research"))
         .where(storage.of_kind("packet"), data["research"]["version"].as_integer().in_([2, 3]))
-        .order_by(Stage.id.desc()).limit(180))).scalars().all()
+        .order_by(Stage.id.desc()).limit(180)).subquery()
+    query = select(recent.c.research).order_by(recent.c.id.desc())
+    if listings is not None and db.get_bind().dialect.name == "postgresql":
+        query = _project_research_packets(recent, benchmark_listing, listings)
+    packets = (await db.execute(query)).scalars().all()
     prices = defaultdict(dict)
     recorded_sessions = set()
     for packet in packets:
