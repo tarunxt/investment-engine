@@ -91,11 +91,13 @@ def spearman(pairs):
     return sum(v*w for v, w in zip(a, b)) / denom if denom else None
 
 
-def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff, executed):
+def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff, executed, *, archive_outcomes=None):
     days = sorted(d for d in sessions if d <= cutoff)
 
     @lru_cache(maxsize=16384)
-    def listing_outcome(listing, day):
+    def listing_outcome(listing, day, identity=None):
+        if identity and archive_outcomes and (listing, day, identity) in archive_outcomes:
+            return archive_outcomes[(listing, day, identity)]
         return _outcome_for_sessions(listing, day, days, prices, benchmark, horizon)
 
     screens = defaultdict(list)
@@ -112,6 +114,19 @@ def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff,
         final_day = cohort.get("final_day") or screen_day
         source_jobs = revision.get("swing_job_ids", [])
         found = {}
+        # Retrospective archive prices are bound to the exact pinned security,
+        # not reused across a recycled ticker or an unidentified cohort.
+        identities = defaultdict(set)
+        for stock in revision.get("stocks", []):
+            if not isinstance(stock, dict):
+                continue
+            listing = stock.get("listing")
+            if not isinstance(listing, str):
+                continue
+            identity = stock.get("isin") if listing.startswith(("NSE:", "BSE:")) else stock.get("identity")
+            if isinstance(identity, str):
+                identities[listing].add(identity)
+        frozen = {key: next(iter(values)) for key, values in identities.items() if len(values) == 1}
         for row in revision.get("stocks", []):
             listing = row.get("listing")
             if not listing or listing in found:
@@ -120,7 +135,7 @@ def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff,
             if not labels:
                 continue
             found[listing] = labels
-            result = listing_outcome(listing, screen_day)
+            result = listing_outcome(listing, screen_day, frozen.get(listing))
             if cohort.get("screen_in_range", True):
                 stages["Stage 2 discoveries"].append(result)
                 for label in labels:
@@ -135,7 +150,7 @@ def recommendation_report(cohorts, prices, benchmark, sessions, horizon, cutoff,
         scored_rows = []
         for row in complete:
             listing = row["listing"]
-            result = listing_outcome(listing, final_day)
+            result = listing_outcome(listing, final_day, frozen.get(listing))
             stages["Stage 3 complete final input"].append(result)
             action = row.get("action")
             if action:

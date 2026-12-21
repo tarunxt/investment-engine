@@ -48,6 +48,8 @@ jobs:
           pytest -q
           backend/tests/test_portfolio_buy_history.py
           backend/tests/test_anti_churning.py
+          backend/tests/test_strategy_archive_outcomes.py
+          backend/tests/test_strategy_performance_metrics.py
           backend/tests/test_threats_workflow.py
           backend/tests/test_threat_stage4_lineage.py
           backend/tests/test_threats_spending.py
@@ -373,6 +375,9 @@ jobs:
             deploy/no-docker/package-frontend-artifact.sh \
             deploy/no-docker/scripts/run-frontend.sh \
             scripts/release-prod.sh
+
+      - name: Verify redacted read-only deployment capacity receipt
+        run: python3 -m unittest discover -s deploy/no-docker -p test_host_capacity_report.py -v
 
       - name: Run deployment contract tests
         run: |

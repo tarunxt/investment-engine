@@ -125,6 +125,12 @@ source_sync_started_at="$(date +%s)"
 sudo -u "$APP_USER" -H git -C "$APP_ROOT" diff --cached --quiet
 sudo -u "$APP_USER" -H git -C "$APP_ROOT" fetch origin main
 sudo -u "$APP_USER" -H git -C "$APP_ROOT" cat-file -e "${DEPLOY_COMMIT_SHA}^{commit}"
+# Collect a fixed, read-only host-capacity receipt before any backend stop.
+# The reviewed script is fetched from the exact release commit, not user input.
+if ! sudo -u "$APP_USER" -H git -C "$APP_ROOT" show "$DEPLOY_COMMIT_SHA:deploy/no-docker/host-capacity-report.py" |
+  sudo python3 - capture "$APP_ROOT"; then
+  echo 'CREDX_HOST_CAPACITY null'
+fi
 if [[ "$DEPLOY_SCOPE" == frontend-only ]]; then
   # Proof is bound to the runner's exact immutable diff. Reject host
   # source drift before checkout; no backend driver runs on this path.

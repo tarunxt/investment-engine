@@ -9,6 +9,7 @@ from app.domains.portfolio_trades.basket_receipts import approved_buy_evidence
 from .storage import Stage, Workflow, of_kind
 from .evaluation import archived_market_data
 from .strategy_performance_metrics import actual_report, recommendation_report
+from .strategy_archive_outcomes import load_outcomes
 
 
 def execution_data(db, owner, portfolio, start, end):
@@ -102,12 +103,17 @@ async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
     sessions = [d for d in sessions if d <= end.isoformat()]
     # An absent benchmark bar remains missing rather than shrinking the window.
     latest_bar = max((d for d in prices.get(benchmark, {}) if d <= end.isoformat()), default=None)
+    archive_outcomes, archive_latest, archive_status = await load_outcomes(
+        db, portfolio, cohorts, benchmark, now, datetime.now(timezone.utc), horizon)
     fills, links = await db.run_sync(execution_data, owner, portfolio, start, end)
-    result = recommendation_report(cohorts, prices, benchmark, sessions, horizon, latest_bar or "", links)
+    result = recommendation_report(cohorts, prices, benchmark, sessions, horizon, latest_bar or "", links,
+                                   archive_outcomes=archive_outcomes)
     return {**result, "start": start.isoformat(), "end": end.isoformat(), "horizon_sessions": horizon,
-            "benchmark": benchmark, "latest_archived_benchmark_session": latest_bar,
+            "benchmark": benchmark, "latest_archived_benchmark_session": max(filter(None, (latest_bar, archive_latest)), default=None),
+            "verified_archive_outcome_windows": len(archive_outcomes), "verified_archive_status": archive_status,
             "workflow_cohorts": len(cohorts), "final_workflows": len(latest),
             "missing_pinned_revisions": sum(f[3].get("revision_id") not in revs for f in latest.values()),
-            "execution": fills, "price_basis": "Saved version-2 normalized research packets only",
+            "execution": fills, "price_basis": (f"Verified archive: {len(archive_outcomes)} complete windows ({archive_status.replace('_', ' ')}); "
+                                           "or separate saved version-2 normalized research packets; incomplete windows excluded"),
             "recommendation_basis": "Next regular session open to selected horizon close; gross, no assumed execution",
             "execution_basis": "Gross FIFO matched sell fragments only. No open marks, fees or corporate-action adjustments."}

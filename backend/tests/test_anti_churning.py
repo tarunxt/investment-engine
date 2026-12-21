@@ -284,3 +284,28 @@ def test_replay_excludes_ambiguous_same_day_execution_and_unknown_calendar_age()
     assert r["unknown_sell_fills"] == r["sell_fills"] == 2
     assert r["verified_sell_fills"] == r["protected_window_sell_fills"] == 0
     assert Decimal(r["matched_sell_notional"]) == 0
+
+
+def test_india_score_projects_only_frozen_isin_and_explicit_execution_alias():
+    from app.domains.portfolio_trades.anti_churning_service import india_execution_lineage, project_scores
+    from app.domains.portfolio_trades.reconciliation import Holding
+    isin = "INE123A01016"
+    holding = Holding("EXAMPLE", "BSE:EXAMPLE", isin, Decimal(5), Decimal(100))
+    rows = {"NSE:EXAMPLE": row(75) | {"listing": "NSE:EXAMPLE", "trade_eligible": True}}
+    stock = {"listing": "NSE:EXAMPLE", "isin": isin, "venue_listings": ["NSE:EXAMPLE", "BSE:EXAMPLE"]}
+    manifest = {"stocks": [stock], "listing_aliases": {"BSE:EXAMPLE": "NSE:EXAMPLE"}}
+    projected, exact = india_execution_lineage(rows, [holding], manifest)
+    assert projected == {"BSE:EXAMPLE": "NSE:EXAMPLE"}
+    assert exact == {"NSE:EXAMPLE": isin, "BSE:EXAMPLE": isin}
+    resolved = project_scores(rows, projected)
+    assert set(resolved) == {"BSE:EXAMPLE"}
+    assert resolved["BSE:EXAMPLE"]["final"] == 75
+    assert not resolved["BSE:EXAMPLE"]["trade_eligible"]
+    assert rows["NSE:EXAMPLE"]["trade_eligible"]  # frozen source untouched
+    assert not india_execution_lineage(rows, [holding], {**manifest, "listing_aliases": {}})[0]
+    wrong = Holding("EXAMPLE", "BSE:EXAMPLE", "INE456A01010", Decimal(5), Decimal(100))
+    assert not india_execution_lineage(rows, [wrong], manifest)[0]
+    both = Holding("EXAMPLE", "NSE:EXAMPLE", isin, Decimal(2), Decimal(100))
+    assert not india_execution_lineage(rows, [holding, both], manifest)[0]
+    assert not india_execution_lineage({**rows, "BSE:EXAMPLE": row(60)}, [holding], manifest)[0]
+    assert not india_execution_lineage(rows, [holding], {**manifest, "stocks": [stock, {"listing": "BSE:OTHER", "isin": isin}]})[0]

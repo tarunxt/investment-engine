@@ -375,6 +375,7 @@ jobs:
           DEPLOY_SCOPE: ${{ needs.detect-changes.outputs.scope }}
         run: |
           : > "${RUNNER_TEMP}/remote-deploy.log"
+          python3 deploy/no-docker/host-capacity-report.py extract "$RUNNER_TEMP/ssm-output" "$RUNNER_TEMP/host-capacity.json"
           if [[ -f "$RUNNER_TEMP/ssm-output" ]]; then
             awk '/^INVESTOR_DEPLOY_TIMING\t[a-zA-Z0-9_.-]+\t[0-9.]+$/ || /^==> EC2 deployment total: [0-9]+s$/' \
               "$RUNNER_TEMP/ssm-output" | tee "${RUNNER_TEMP}/remote-deploy.log"
@@ -425,6 +426,7 @@ jobs:
           path: |
             ${{ runner.temp }}/deployment-timings.json
             ${{ runner.temp }}/remote-deploy.log
+            ${{ runner.temp }}/host-capacity.json
           if-no-files-found: warn
           retention-days: 14
 
