@@ -173,6 +173,18 @@ else
   fi
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     bash "$contained_driver/deploy-recovery.sh" --preflight
+  # The prior failed-rollback receipt is not itself proof that the restored
+  # API is ready. Only a recorded checkout restoration verified against Git,
+  # plus the recovery-mode preflight and live gateway/auth probes, permits
+  # completion of an earlier retained bridge handoff. Do not start the next
+  # promotion in the same invocation: verify the restored live UI first.
+  if [[ -n "$restored_source_sha" ]] &&
+    sudo test -f /etc/nginx/conf.d/credx-recovery-gateway.conf &&
+    sudo test -d "$APP_ROOT/.credx-deploy-read-bridge"; then
+    sudo python3 "$contained_driver/recovery-gateway.py" recover-retained --root "$APP_ROOT"
+    echo 'RECOVERED_PREVIOUS_RELEASE: canonical routing restored; new promotion intentionally not started.' >&2
+    exit 1
+  fi
   export CREDX_RECOVERY_ROLLBACK_DIR="$APP_ROOT/.recovery-release-${DEPLOY_COMMIT_SHA:0:12}-$(date +%s)-$$"
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     CREDX_RECOVERY_RESTORED_SHA="$restored_source_sha" \
