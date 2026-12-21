@@ -92,13 +92,13 @@ def linked_buy_contexts(db: Session, user_id: int, trades: list[PortfolioTrade])
     receipts = defaultdict(list)
     first_date = min(key[0] for key in buys)
     first_at = datetime.combine(first_date, time.min, MARKET_TIME["india"]).astimezone(timezone.utc)
-    for details, created_at in db.execute(select(ZerodhaAuditLog.details, ZerodhaAuditLog.created_at).where(
+    buy_history = ZerodhaAuditLog.details["buy_history"]
+    for receipt, created_at in db.execute(select(buy_history, ZerodhaAuditLog.created_at).where(
         ZerodhaAuditLog.user_id == user_id, ZerodhaAuditLog.action.in_(ORDER_RECEIPTS),
         ZerodhaAuditLog.created_at >= first_at,
-        ZerodhaAuditLog.details["buy_history"]["orders"].as_string().is_not(None),
+        buy_history["orders"].as_string().is_not(None),
     )):
         day = utc(created_at).astimezone(MARKET_TIME["india"]).date()
-        receipt = details.get("buy_history") if isinstance(details, dict) else None
         if not isinstance(receipt, dict):
             continue
         final_id = receipt.get("final_id")

@@ -6,6 +6,7 @@ from math import isfinite
 from statistics import mean
 
 from sqlalchemy import JSON, Text, case, cast, column, func, literal, select, type_coerce
+from sqlalchemy.dialects.postgresql import JSONB
 from app.domains.runs.models import AutoRebalanceWorkflow as Workflow
 from . import storage
 from .investor_profiles import pair_evidence
@@ -146,32 +147,47 @@ def saved_decision(stamp, sequence, technical, pairwise, weights, zone):
 
 def _project_research_packets(recent, benchmark_listing, listings):
     """Send only the archive data used by a listing-scoped report."""
-    research = recent.c.research
+    venue = benchmark_listing.split(":", 1)[0]
+    raw = recent.c.research
+    # Technical v3 packets only contribute calendars to this normalized-price report.
+    # Materialize each v2 packet as JSONB once so its large JSON text is not parsed
+    # again for each field in the projection.
+    calendar_packet = func.jsonb_build_object(
+        "version", raw["version"],
+        "benchmark_listing", func.coalesce(raw["benchmark_listing"], literal(INDIA_BENCHMARK, type_=JSON)),
+        "calendars", func.json_build_object(venue, raw["calendars"][venue]),
+    )
+    archived = select(
+        recent.c.id,
+        type_coerce(case((cast(raw["version"], Text) == "2", cast(raw, JSONB)), else_=calendar_packet), JSONB)
+        .label("research"),
+    ).cte().prefix_with("MATERIALIZED")
+
+    research = archived.c.research
     version = research["version"]
     normalized_packet = cast(version, Text) == "2"
-    venue = benchmark_listing.split(":", 1)[0]
-    calendar = func.json_build_object(venue, research["calendars"][venue])
+    calendar = func.jsonb_build_object(venue, research["calendars"][venue])
     listing_map = research["listings"]
     listing_objects = case(
-        (func.json_typeof(listing_map) == "object", listing_map),
-        else_=literal({}, type_=JSON),
+        (func.jsonb_typeof(listing_map) == "object", listing_map),
+        else_=literal({}, type_=JSONB),
     )
-    series = func.json_each(listing_objects).table_valued(column("key", Text), column("value", JSON))
+    series = func.jsonb_each(listing_objects).table_valued(column("key", Text), column("value", JSONB))
     selected_series = (
-        select(func.json_object_agg(series.c.key, series.c.value))
+        select(func.jsonb_object_agg(series.c.key, series.c.value))
         .select_from(series)
         .where(series.c.key.in_(sorted(listings - {benchmark_listing})))
-        .correlate(recent)
+        .correlate(archived)
         .scalar_subquery()
     )
-    packet = func.json_build_object(
+    packet = func.jsonb_build_object(
         "version", version,
-        "benchmark_listing", func.coalesce(research["benchmark_listing"], literal(INDIA_BENCHMARK, type_=JSON)),
+        "benchmark_listing", func.coalesce(research["benchmark_listing"], literal(INDIA_BENCHMARK, type_=JSONB)),
         "calendars", calendar,
         "benchmark", case((normalized_packet, research["benchmark"])),
         "listings", case((normalized_packet, selected_series)),
     )
-    return select(type_coerce(packet, JSON)).select_from(recent).order_by(recent.c.id.desc())
+    return select(type_coerce(packet, JSONB)).select_from(archived).order_by(archived.c.id.desc())
 
 
 async def archived_market_data(db, owner, portfolio, *, listings=None):
