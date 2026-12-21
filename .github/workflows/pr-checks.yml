@@ -380,6 +380,11 @@ jobs:
       - name: Verify redacted read-only deployment capacity receipt
         run: python3 -m unittest discover -s deploy/no-docker -p test_host_capacity_report.py -v
 
+      - name: Verify redacted failure-only SSM evidence
+        run: |
+          bash -n scripts/wait-for-ssm-command.sh
+          python3 -m unittest discover -s scripts -p test_ssm_deploy_failure.py -v
+
       - name: Verify loopback gateway transaction
         run: python3 -m unittest discover -s deploy/no-docker -p test_recovery_gateway.py -v
 
