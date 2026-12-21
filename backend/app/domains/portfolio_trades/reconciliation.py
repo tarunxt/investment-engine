@@ -82,6 +82,31 @@ def _catalog_listings(holdings: list[Holding], master: dict) -> dict[str, str]:
     return candidates
 
 
+def _recent_closed_venue_catalog(trades: list[PortfolioTrade], master: dict) -> dict[str, str]:
+    """Resolve only recently traded, directory-confirmed dual-venue identities.
+
+    Closed positions are absent from the holdings list, so the usual held-ISIN
+    catalog cannot repair a recent cross-exchange exit. Require actual owner
+    fills on both venues, an exact listed-equity identity on both, and no
+    conflicting broker ISIN. Older/history-only symbols remain unmodified.
+    """
+    groups = defaultdict(dict)
+    conflicted = set()
+    for trade in trades:
+        listing = f"{trade.exchange}:{trade.symbol}"
+        if trade.exchange not in ("NSE", "BSE"):
+            continue
+        isin = swing_isin({"listing": listing, "exchange": trade.exchange}, master)
+        if not isin:
+            continue
+        groups[isin][listing] = isin
+        if trade.isin and trade.isin != isin:
+            conflicted.add(isin)
+    return {listing: isin for isin, listings in groups.items()
+            if isin not in conflicted and {k.split(":", 1)[0] for k in listings} == {"NSE", "BSE"}
+            for listing in listings}
+
+
 def _repair_recent_isins(db: Session, trades: list[PortfolioTrade], catalog: dict[str, str],
                          master: dict, observed_day: date) -> int:
     # A current catalogue cannot identify a recycled symbol in old history.
@@ -214,8 +239,23 @@ def reconcile_holdings(db: Session, user_id: int, market: Market, rows: list[dic
         PortfolioTrade.user_id == user_id, PortfolioTrade.market == market, PortfolioTrade.trade_date <= day,
         or_(PortfolioTrade.symbol.in_(symbols), PortfolioTrade.isin.in_(isins)),
     )))
-    repairs = (_repair_recent_isins(db, trades, catalog, master, now.astimezone(MARKET_TIME[market]).date())
-               if catalog else 0)
+    repairs = 0
+    if market == "india" and master:
+        observed_day = now.astimezone(MARKET_TIME[market]).date()
+        # Read recent closed-position fills separately. Do not broaden the
+        # historical holdings reconciliation or infer old/recycled symbols.
+        recent = [trade for trade in db.scalars(select(PortfolioTrade).where(
+            PortfolioTrade.user_id == user_id, PortfolioTrade.market == market,
+            PortfolioTrade.trade_date >= observed_day - RECENT_IDENTITY_EVIDENCE,
+            PortfolioTrade.trade_date <= day,
+        )) if not trade.executed_at or utc(trade.executed_at) <= cutoff]
+        closed = _recent_closed_venue_catalog(recent, master)
+        repair_catalog = {**closed, **catalog}
+        repair_rows = {trade.trade_key: trade for trade in trades
+                       if not trade.executed_at or utc(trade.executed_at) <= cutoff}
+        repair_rows.update((trade.trade_key, trade) for trade in recent)
+        if repair_catalog:
+            repairs = _repair_recent_isins(db, list(repair_rows.values()), repair_catalog, master, observed_day)
     exact, by_isin, by_symbol = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in trades:
         if row.executed_at and utc(row.executed_at) > cutoff:

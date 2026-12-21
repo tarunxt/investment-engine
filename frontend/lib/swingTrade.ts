@@ -20,6 +20,21 @@ const DEFAULT_SWING_SCAN_SETTINGS: Record<SwingTradeMarket, SwingScanSettings> =
 
 export type SwingScanFxQuote = { rate: number; label: string };
 
+export function ogSwingResearchProfile(profile?: string | null) {
+  const [risk, horizon, ...extra] = (profile ?? "").split(" / ");
+  if (extra.length || !["Very aggressive", "Moderately aggressive", "Lower aggression"].includes(risk)
+      || !["<1 week", "1 week–1 month", "1–3 months", "3–6 months", "6–12 months", ">1 year"].includes(horizon)) return null;
+  return { risk, horizon: horizon === "<1 week" ? "less than 1 week" : horizon === ">1 year" ? "more than 1 year" : horizon };
+}
+
+export function buildOgSwingTradePrompt(
+  market: SwingTradeMarket, settings: SwingScanSettings, profile?: string | null, quote?: SwingScanFxQuote,
+) {
+  const preset = ogSwingResearchProfile(profile);
+  return buildSwingTradePrompt(market, settings.investmentAmount,
+    preset ? { ...settings, horizon: preset.horizon } : settings, quote, preset?.risk);
+}
+
 export function validateSwingScanSettings(draft: SwingScanSettings):
   { settings: SwingScanSettings; error?: undefined } | { settings?: undefined; error: string } {
   const count = draft.stockCount.trim();
@@ -122,6 +137,7 @@ export function buildSwingTradePrompt(
   rawInvestmentAmount?: string | null,
   selection?: Pick<SwingScanSettings, 'stockCount' | 'horizon'>,
   usdInrQuote?: SwingScanFxQuote,
+  riskProfile?: string,
 ) {
   const inputAmount = normalizeSwingTradeInvestmentAmount(market, rawInvestmentAmount);
   const quote = market === 'us' ? usdInrQuote : undefined;
@@ -140,10 +156,12 @@ export function buildSwingTradePrompt(
   // The worker accepts this stable alias and maps it back to the export column.
   const shortTermColumn = selection ? 'Rationale Technical Short Term' : 'Rationale Technical Setup Short Term 1–3 Months';
 
-  return `Act as a top-tier ${marketLabel} aggressive swing-trading strategist combining the skills of a hedge fund trader, technical analyst, momentum screener, and sell-side strategist.
+  const approach = riskProfile ? `${riskProfile.toLowerCase()} ` : "aggressive ";
+  const riskInstruction = riskProfile ? `\nRespect the selected risk appetite: ${riskProfile}. Do not recommend setups outside that mandate.` : "";
+  return `Act as a top-tier ${marketLabel} ${approach}swing-trading strategist combining the skills of a hedge fund trader, technical analyst, momentum screener, and sell-side strategist.
 
 Objective:
-Identify the BEST long aggressive swing-trade opportunities in ${marketLabel} equities right now for deploying exactly ${currencyCode} ${investmentAmount}${budgetBasis} today, targeting maximum returns over the next ${horizon}.
+Identify the BEST long ${approach}swing-trade opportunities in ${marketLabel} equities right now for deploying exactly ${currencyCode} ${investmentAmount}${budgetBasis} today, targeting maximum returns over the next ${horizon}.${riskInstruction}
 
 Use only fresh, recent, and credible market intelligence such as:
 - Brokerage upgrades/downgrades

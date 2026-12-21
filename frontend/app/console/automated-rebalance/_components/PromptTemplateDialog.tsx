@@ -2,9 +2,9 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { buildSwingTradePrompt, validateSwingScanSettings, type SwingScanFxQuote, type SwingScanSettings, type SwingTradeMarket } from "../../../../lib/swingTrade";
+import { buildOgSwingTradePrompt, buildSwingTradePrompt, ogSwingResearchProfile, validateSwingScanSettings, type SwingScanFxQuote, type SwingScanSettings, type SwingTradeMarket } from "../../../../lib/swingTrade";
 
-export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swingSettings, onSaveSwingSettings, swingMarket = "india", usdInrQuote }: {
+export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swingSettings, onSaveSwingSettings, swingMarket = "india", usdInrQuote, ogProfile }: {
   title: string;
   body: string;
   onClose: () => void;
@@ -13,6 +13,7 @@ export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swi
   onSaveSwingSettings?: (settings: SwingScanSettings) => void;
   swingMarket?: SwingTradeMarket;
   usdInrQuote?: SwingScanFxQuote;
+  ogProfile?: string | null;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -21,8 +22,10 @@ export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swi
   const [draft, setDraft] = useState(swingSettings);
   const [saveStatus, setSaveStatus] = useState("");
   const validated = draft && validateSwingScanSettings(draft);
+  const preset = ogSwingResearchProfile(ogProfile);
   const preview = validated?.settings
-    ? buildSwingTradePrompt(swingMarket, validated.settings.investmentAmount, validated.settings, usdInrQuote)
+    ? ogProfile ? buildOgSwingTradePrompt(swingMarket, validated.settings, ogProfile, usdInrQuote)
+      : buildSwingTradePrompt(swingMarket, validated.settings.investmentAmount, validated.settings, usdInrQuote)
     : body;
   const dirty = draft && swingSettings && (Object.keys(draft) as (keyof SwingScanSettings)[])
     .some(key => draft[key] !== swingSettings[key]);
@@ -90,6 +93,7 @@ export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swi
           </button>
         </div>
         {draft && <form className="mx-5 mb-4 shrink-0" onSubmit={event => { event.preventDefault(); save(); }}>
+          {preset && <p className="mb-3 rounded-md border border-violet-200 bg-white p-2 text-sm">Applied OG research mandate: <strong>{preset.risk} · {preset.horizon}</strong>. The saved Swing horizon below is the fallback for a custom or unset strategy profile. The amount is a research budget, not an executable order.</p>}
           <div className="grid gap-3 sm:grid-cols-3">
             {([
               ["stockCount", "Stocks to search", "numeric"],
@@ -97,7 +101,7 @@ export function PromptTemplateDialog({ title, body, onClose, onReviewInputs, swi
               ["horizon", "Swing horizon", "text"],
             ] as const).map(([key, label, inputMode]) => (
               <label key={key} className="text-sm font-medium text-slate-800">
-                {label}
+                {key === "horizon" && preset ? "Fallback swing horizon" : label}
                 <input className="mt-1 block w-full rounded-lg border border-violet-200 bg-white px-3 py-2 text-slate-950 focus-visible:outline-2 focus-visible:outline-violet-600"
                   inputMode={inputMode} required value={draft[key]} onChange={event => {
                     setDraft({ ...draft, [key]: event.target.value });

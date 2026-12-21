@@ -583,3 +583,43 @@ def test_delivery_candidate_never_guesses_cross_venue_or_partial_session_offsets
         _, issues, _ = reconcile_holdings(db, owner, "india", [holding], snapshot, snapshot, {}, receipts)
         assert not receipts
         assert [issue.reason for issue in issues] == ["cost_mismatch"]
+
+
+def test_closed_positions_reconcile_recent_verified_cross_venue_fills_without_fabricating_holdings(history_db):
+    db = history_db
+    stamp = datetime(2026, 12, 11, 8, 43, tzinfo=timezone.utc)
+    isin = "INE001A01013"
+    buy = Fill(trade_id="closed-buy", symbol="ALPHA", exchange="NSE", side="BUY", quantity=4,
+               price="100", trade_date=(stamp-timedelta(days=4)).date(), executed_at=stamp-timedelta(days=4))
+    sell = Fill(trade_id="closed-sell", symbol="ALPHAB", exchange="BSE", side="SELL", quantity=4,
+                price="110", trade_date=stamp.date(), executed_at=stamp)
+    old = buy.model_copy(update={"trade_id": "old", "trade_date": (stamp-timedelta(days=90)).date(),
+                                 "executed_at": stamp-timedelta(days=90)})
+    master = {"NSE:ALPHA": {"isin": isin, "series": "EQ"},
+              "BSE:ALPHAB": {"isin": isin, "series": "EQ"}}
+    save_fills(db, 1, "india", [buy, sell, old])
+    save_fills(db, 2, "india", [buy, sell])
+    snapshot = stamp + timedelta(days=1)
+    assert reconcile_holdings(db, 1, "india", [], snapshot, snapshot, master) == (0, [], 2)
+    assert reconcile_holdings(db, 1, "india", [], snapshot, snapshot, master) == (0, [], 0)
+    owner_trades = list(db.scalars(select(PortfolioTrade).where(PortfolioTrade.user_id == 1)))
+    assert sum(trade.isin == isin for trade in owner_trades) == 2
+    assert all(trade.isin is None for trade in db.scalars(select(PortfolioTrade).where(PortfolioTrade.user_id == 2)))
+    assert [(fill.side, fill.quantity, fill.price) for fill in read_history(
+        db, 1, "india", [HoldingListing(symbol="ALPHA", exchange="NSE", isin=isin)],
+        as_of=snapshot)["NSE:ALPHA"]][:2] == [("SELL", 4, 110), ("BUY", 4, 100)]
+
+
+def test_closed_position_identity_repair_requires_two_venues_and_no_conflicting_broker_isin(history_db):
+    db = history_db
+    stamp = datetime(2026, 12, 11, 8, 43, tzinfo=timezone.utc)
+    buy = Fill(trade_id="buy", symbol="ALPHA", exchange="NSE", side="BUY", quantity=4,
+               price="100", trade_date=stamp.date(), executed_at=stamp)
+    sell = Fill(trade_id="sell", symbol="ALPHA", exchange="BSE", side="SELL", quantity=4,
+                price="110", trade_date=stamp.date(), executed_at=stamp)
+    master = {f"{venue}:ALPHA": {"isin": "INE001A01013", "series": "EQ"} for venue in ("NSE", "BSE")}
+    save_fills(db, 1, "india", [buy])
+    save_fills(db, 2, "india", [buy, sell.model_copy(update={"isin": "INE002A01013"})])
+    snapshot = stamp + timedelta(days=1)
+    assert reconcile_holdings(db, 1, "india", [], snapshot, snapshot, master) == (0, [], 0)
+    assert reconcile_holdings(db, 2, "india", [], snapshot, snapshot, master) == (0, [], 0)

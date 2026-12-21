@@ -679,3 +679,18 @@ async def test_resume_active_us_run_repairs_the_saved_revision_once(audit_db, mo
         assert new.manifest["run_parameters"]["csv"]["recovered_from"] == legacy_id
         assert previous.manifest["run_parameters"]["rows"]["NASDAQ:AXON"]["values"][15] is None
         assert new.manifest["run_parameters"]["rows"]["NASDAQ:AXON"]["values"][15] == 90
+
+def test_india_quarter_recovery_is_independent_of_minimum_technical_coverage():
+    from app.domains.scorecards.india_run_fundamentals import missing_quarter_inputs, POSITIONS
+    from app.domains.scorecards.run_parameter_coverage import missing_keys
+    row = {"values": [100] * 33}
+    row["values"][POSITIONS["yoy quarterly sales growth"][0]] = None
+    assert not missing_keys(row)
+    assert missing_quarter_inputs(row) == {"yoy quarterly sales growth"}
+
+def test_us_optional_recovery_does_not_count_unsupported_fields_as_recoverable():
+    from app.domains.scorecards.us_run_parameters import missing_supported_inputs
+    from app.domains.scorecards.csv_scorecard_schema import US_INPUTS
+    row = {"values": [None if key in ("market capitalization", "industry pe", "historical pe 3years", "pledged percentage") else 100
+                      for key, _, _ in US_INPUTS]}
+    assert missing_supported_inputs(row) == {"market capitalization"}
