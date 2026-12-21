@@ -165,6 +165,9 @@ export async function rotateBackendTokens(
   if (signal?.aborted) {
     throw new DOMException("Request aborted", "AbortError");
   }
+  // Only a new request carrying the updated browser cookie can acknowledge
+  // delivery. A second 401 or proxy fallback on this request cannot do so.
+  if (context.rotatedTokens) return;
   if (!context.refreshToken) {
     throw new BackendRuntimeHttpError(
       401,
@@ -265,7 +268,7 @@ export async function fetchBackendJsonWithSession<T = unknown>(
       method,
     });
   } catch (error) {
-    if (!(error instanceof BackendRuntimeHttpError) || error.status !== 401) {
+    if (!(error instanceof BackendRuntimeHttpError) || error.status !== 401 || context.rotatedTokens) {
       throw error;
     }
 

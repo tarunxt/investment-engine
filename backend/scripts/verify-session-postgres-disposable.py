@@ -200,17 +200,25 @@ class Proof(unittest.IsolatedAsyncioTestCase):
         from app.domains.auth.models import ActivityLog
         root=Path(__file__).resolve().parents[1]
         tree=ast.parse((root/'app/domains/auth/router.py').read_text())
-        nodes=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef)and n.name in {'refresh_token','claim_refresh_intent','logout_refresh'}]
+        paths = {
+            'refresh': 'refresh_token',
+            'refresh-intent': 'claim_refresh_intent',
+            'browser-refresh': 'browser_refresh',
+            'logout-refresh': 'logout_refresh',
+        }
+        nodes=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef)and n.name in paths.values()]
         for n in nodes:n.decorator_list=[]
         async def db_dependency():
             async with self.sessions()as db:yield db
         scope=dict(RefreshTokenRequest=RefreshTokenRequest,LoginResponse=LoginResponse,UserResponse=UserResponse,
             AsyncSession=AsyncSession,Depends=Depends,get_async_db=db_dependency,SessionLifecycle=SessionLifecycle,
-            SqlSessionFamilies=SqlSessionFamilies,JWTUtils=JWTUtils,HTTPException=HTTPException,ActivityLog=ActivityLog,
+            SqlSessionFamilies=SqlSessionFamilies,RefreshIntents=RefreshIntents,JWTUtils=JWTUtils,
+            HTTPException=HTTPException,ActivityLog=ActivityLog,
             subject=__import__('app.domains.auth.session_lifecycle',fromlist=['subject']).subject)
         exec(compile(ast.Module(body=nodes,type_ignores=[]),'actual-auth-http-paths','exec'),scope)
         app=FastAPI()
-        for path,name in [('refresh','refresh_token'),('refresh-intent','claim_refresh_intent'),('logout-refresh','logout_refresh')]:app.post('/auth/'+path)(scope[name])
+        for path, name in paths.items():
+            app.post('/auth/'+path)(scope[name])
         pair,other=await self.issue(),await self.issue()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://synthetic.invalid')as client:
             wrong=await client.post('/auth/refresh-intent',json={'refresh_token':pair['access_token']});self.assertEqual(wrong.status_code,401)
@@ -218,6 +226,9 @@ class Proof(unittest.IsolatedAsyncioTestCase):
             result=await client.post('/auth/refresh',json={'refresh_token':pair['refresh_token'],'intent_nonce':claim.json()['intent_nonce']});self.assertEqual(result.status_code,200)
             rotated=result.json()
             duplicate=await client.post('/auth/refresh-intent',json={'refresh_token':pair['refresh_token']});self.assertEqual(duplicate.status_code,409)
+            browser = await client.post('/auth/browser-refresh', json={'refresh_token': rotated['refresh_token']})
+            self.assertEqual(browser.status_code, 200)
+            self.assertGreater(browser.json()['expires_in'], 0)
             ack=await client.post('/auth/logout-refresh',json={'refresh_token':rotated['refresh_token']});self.assertEqual(ack.status_code,200)
             self.assertEqual(ack.json()['session_revocation'],'confirmed')
         with self.assertRaises(HTTPException):await self.active(rotated)

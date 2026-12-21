@@ -91,6 +91,13 @@ test('expired preparation writes the successor before signaling a retry',async()
   await w.api.fetchBackendJsonWithSession(await w.context(),'/synthetic/private');
   assert.equal(w.updates[1].refreshToken,'r2');
 });
+test('a repeated refresh within the same request cannot acknowledge cookie delivery',async()=>{
+  const server=backend(),w=await worker(server),context=await w.context();
+  await w.api.rotateBackendTokens(context);
+  await w.api.rotateBackendTokens(context);
+  assert.equal(server.state.refreshes,1);
+  assert.equal(server.state.current,'r0');
+});
 test('expired-access logout revokes without rotating or competing for intent',async()=>{
   const server=backend(),w=await worker(server);
   const result=await w.api.fetchBackendJsonWithSession(await w.context(),'/auth/logout',{method:'POST'});
