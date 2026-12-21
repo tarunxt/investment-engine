@@ -188,7 +188,7 @@ def context(db, owner, portfolio, result, now, schedule, manifest=None):
             ambiguous.add(key)
             isin = None
         listing_inputs.append(HoldingListing(symbol=symbol, exchange=venue, isin=isin))
-    fills = read_history(db, owner, portfolio, listing_inputs, now) if listing_inputs else {}
+    fills = read_history(db, owner, portfolio, listing_inputs, utc(snap.captured_at) if snap and market == "india" else now) if listing_inputs else {}
     old_ids = {f.purchase_workflow_final_id for items in fills.values() for f in items if f.purchase_workflow_final_id}
     old_finals = saved_finals(db, owner, portfolio, Stage.id.in_(old_ids)) if old_ids else []
     history = []
@@ -346,6 +346,11 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         lots, fifo_error = open_lots(fills)
         if fifo_error:
             issue = issue or fifo_error
+        delivery_netted = any(getattr(fill, "delivery_quantity", None) is not None for fill in fills)
+        if position and len(held) == 1 and held[0].average_price is not None:
+            cost = sum((Decimal(str(fill.price)) * units for fill, units in lots), ZERO)
+            if abs(cost / position - held[0].average_price) > Decimal("0.005" if delivery_netted else "0.02"):
+                issue = issue or "Open lot cost no longer agrees with broker snapshot"
         if abs(sum((q for _, q in lots), ZERO) - position) > (ZERO if market == "india" else Decimal("0.00000001")):
             issue = issue or "Open purchase lots disagree with holdings"
         chart_window = windows.get(key)
@@ -397,6 +402,8 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
                 decision["decision"] = "Manual Review"
                 decision["reason"] = "Cross-venue execution needs separate verified eligibility"
                 decision["max_sell_quantity"] = "0"
+        if delivery_netted and not issue:
+            decision["checks"]["data"] += " · Broker-corroborated delivery netting"
         decision["holding_quantity"] = str(position)
         decision["rank"] = ranks.get(key)
         decision["chart_source"] = chart_window.get("source") if chart_window else None
