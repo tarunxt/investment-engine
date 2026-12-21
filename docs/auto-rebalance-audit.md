@@ -487,7 +487,10 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   `/runs/auto-rebalance-history/{india|indmoney_us}/{positive sequence}/events`
   for authenticated, owner-scoped browser observations. Verify missing auth
   returns 401, another owner's or unknown run returns 404, invalid payloads
-  return 422, and a valid observation returns 204. Retrying an observation UUID
+  return 422, and a valid legacy observation returns a bodyless 204. Opt-in
+  `?receipt=true` returns HTTP 200 only after commit, with the exact observation
+  UUID, market and sequence, and `saved: true`. Both responses are private,
+  no-store. Retrying an observation UUID
   must leave the first receipt unchanged; no workflow state, provider dispatch,
   or broker operation may change. Adjacent POST paths, noncanonical sequence
   numbers, and PUT/DELETE remain blocked; existing policy is otherwise unchanged.
@@ -497,7 +500,9 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   must be returned as a null-body 204, not an empty ArrayBuffer converted to a
   false 502. Also cover HEAD, 205, 304, ordinary JSON, and actual 422/503 errors;
   the mutation must not be automatically replayed after a successful response.
-  The actual browser observation reporter must explicitly expect HTTP 204, not
-  parse its empty body as JSON. Verify a 204 produces no false unconfirmed
-  warning, 422/503 and unexpected 200 responses still warn, stale owners do not
-  post, and ordinary JSON callers still reject an unexpected bodyless response.
+  The browser reporter requests and validates the opt-in JSON receipt. Verify
+  exact matching receipts produce no false unconfirmed warning, while 422/503,
+  missing/malformed receipts, mismatched identity and unexpected bodyless
+  responses warn with a bounded failure category. Do not replay after an
+  ambiguous response. Stale owners do not post, and ordinary JSON callers
+  still reject an unexpected bodyless response.

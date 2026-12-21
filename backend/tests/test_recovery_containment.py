@@ -188,16 +188,29 @@ async def test_recovery_workflow_observations_are_authenticated_owned_and_append
     path = f"/runs/auto-rebalance-history/{portfolio}/42/events"
     body = {"observation_id": str(uuid4()), "kind": "basket", "stage": "basket", "status": "ready", "listings": 25, "drafts": 0}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        assert (await client.post(path, json=body)).status_code == 401
+        receipt_path = path + "?receipt=true"
+        for endpoint in (path, receipt_path):
+            assert (await client.post(endpoint, json=body)).status_code == 401
         app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
-        assert (await client.post(path, json=body)).status_code == 404
+        for endpoint in (path, receipt_path):
+            assert (await client.post(endpoint, json=body)).status_code == 404
         app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
-        assert (await client.post(path.replace("/42/", "/43/"), json=body)).status_code == 404
-        assert (await client.post(path, json={**body, "user_id": 8})).status_code == 422
-        assert (await client.post(path, json={**body, "drafts": -1})).status_code == 422
-        assert (await client.post(path, json=body)).status_code == 204
+        for endpoint in (path, receipt_path):
+            assert (await client.post(endpoint.replace("/42/", "/43/"), json=body)).status_code == 404
+            assert (await client.post(endpoint, json={**body, "user_id": 8})).status_code == 422
+            assert (await client.post(endpoint, json={**body, "drafts": -1})).status_code == 422
+        saved = await client.post(receipt_path, json=body)
+        assert saved.status_code == 200
+        expected_receipt = {"saved": True, "observation_id": body["observation_id"],
+                            "portfolio": portfolio, "sequence": 42}
+        assert saved.json() == expected_receipt
+        assert saved.headers["cache-control"] == "private, no-store"
         # A retry, even with altered facts, must not rewrite existing evidence.
-        assert (await client.post(path, json={**body, "drafts": 12})).status_code == 204
+        duplicate = await client.post(receipt_path, json={**body, "drafts": 12})
+        assert duplicate.status_code == 200 and duplicate.json() == expected_receipt
+        legacy = await client.post(path, json=body)
+        assert legacy.status_code == 204 and legacy.content == b""
+        assert legacy.headers["cache-control"] == "private, no-store"
         receipt = (await client.get(path)).json()
         assert len(receipt["items"]) == 1
         assert receipt["items"][0]["type"] == "browser.basket"
