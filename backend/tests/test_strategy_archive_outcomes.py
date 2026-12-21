@@ -285,6 +285,59 @@ def test_action_pages_cover_contiguous_calendar_dates_with_bounded_requests():
 
 
 @pytest.mark.asyncio
+async def test_india_cross_partition_refresh_replaces_stale_receipt_without_mixing_or_rewriting(monkeypatch):
+    from app.domains.scorecards import strategy_outcome_backfill as backfill
+    from unittest.mock import AsyncMock
+    days = ["2026-11-27", "2026-11-30"]
+    first_end = "2026-11-29"  # Actual fixed 30-calendar-day partition boundary
+    exact = {INDIA_STOCK: INDIA_ISIN, INDIA_BENCH: BENCH_ISIN}
+    history = {key: {day: make_bar("india", key, identity, day, 100 + i)
+                     for i, day in enumerate(days)} for key, identity in exact.items()}
+    schedule = {day: history[INDIA_STOCK][day]["as_of"] for day in days}
+    assert backfill.india_action_page(schedule, 0)[:2] == (days[0], first_end)
+    old = datetime.fromisoformat("2026-11-29T12:00:00+00:00")
+    later = datetime.fromisoformat("2026-11-30T12:00:00+00:00")
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            for table in (MarketDailyBar, MarketActionWindow):
+                await conn.run_sync(table.__table__.create)
+        sessions = async_sessionmaker(engine)
+        async with sessions.begin() as db:
+            await archive.store_bars(db, "india", exact, history)
+            for day, observed in zip(days, (old, later)):
+                partition_end = first_end if day == days[0] else day
+                await archive.store_action_windows(db, exact, day, partition_end,
+                    {identity: [] for identity in exact.values()},
+                    archive.nse_action_url(date.fromisoformat(day), date.fromisoformat(partition_end)), observed.isoformat())
+        async with sessions() as db:
+            receipts = await outcomes.action_receipts(db, exact, *map(date.fromisoformat, days), KNOWN)
+            assert outcomes.comparable_window("india", INDIA_STOCK, INDIA_ISIN, days,
+                history[INDIA_STOCK], schedule, receipts[INDIA_ISIN], KNOWN) is None
+        async def actions(client, start, end, identities):
+            assert (start, end) == (days[0], first_end)
+            return {id_: {"actions": [], "url": archive.nse_action_url(date.fromisoformat(start), date.fromisoformat(end)),
+                          "observed_at": KNOWN.isoformat()} for id_ in identities}
+        monkeypatch.setattr(backfill.evidence, "india_prices", AsyncMock(return_value={}))
+        monkeypatch.setattr(backfill.evidence, "india_actions", actions)
+        result = await backfill.india_batch(sessions, None, exact, set(exact.values()), "NSE", schedule, 0, KNOWN)
+        assert result["requested_bars"] == 0
+        assert result["requested_action_receipts"] == result["action_receipts"] == 2
+        async with sessions() as db:
+            receipts = await outcomes.action_receipts(db, exact, *map(date.fromisoformat, days), KNOWN)
+            assert len(receipts[INDIA_ISIN]) == 2
+            assert outcomes.comparable_window("india", INDIA_STOCK, INDIA_ISIN, days,
+                history[INDIA_STOCK], schedule, receipts[INDIA_ISIN], KNOWN)
+            previous = await outcomes.action_receipts(db, exact, *map(date.fromisoformat, days), later)
+            assert len(previous[INDIA_ISIN]) == 2
+            assert max(archive.utc_stamp(r.observed_at) for r in previous[INDIA_ISIN]) == later
+        again = await backfill.india_batch(sessions, None, exact, set(exact.values()), "NSE", schedule, 0, KNOWN)
+        assert again["requested_action_receipts"] == again["action_receipts"] == 0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_outcome_repair_uses_verified_bse_csv_when_zip_unavailable(monkeypatch):
     from app.domains.scorecards import technical_outcome_evidence as evidence
     import httpx

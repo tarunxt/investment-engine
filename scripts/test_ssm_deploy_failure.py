@@ -35,5 +35,31 @@ class FailureEvidenceTest(unittest.TestCase):
         self.assertEqual(report["last_observed_phase"], "unavailable")
         self.assertIsNone(report["response_code"])
 
+    def test_frontend_pre_promotion_failure_is_not_fingerprint_failure(self):
+        report = module.report({
+            "DocumentName": "CredXDeployRelease", "Status": "Failed", "ResponseCode": 1,
+            "StandardOutputContent": "CREDX_RECOVERY_GATEWAY canonical ok\n"
+            "INVESTOR_DEPLOY_TIMING\tfrontend-service-restart\t3\n"
+            "INVESTOR_DEPLOY_TIMING\tPRIVATE_REDACT_ME\t9\n"
+            "INVESTOR_DEPLOY_TIMING\tec2-deploy-total\t19\n",
+            "StandardErrorContent": "RuntimeError: Insufficient spare memory for verified frontend handoff\n"
+        })
+        self.assertEqual(report["failure_categories"], ["frontend_handoff_memory"])
+        self.assertEqual(report["attempted_timing_phases"], ["frontend-service-restart", "ec2-deploy-total"])
+        self.assertEqual(report["frontend_receipts"], [])
+        self.assertNotIn("PRIVATE_REDACT_ME", json.dumps(report))
+
+    def test_fingerprint_mismatch_and_receipts_are_redacted(self):
+        report = module.report({
+            "DocumentName": "CredXDeployRelease", "Status": "Failed",
+            "StandardOutputContent": "CREDX_FRONTEND_HANDOFF bridge_ready " + "a" * 40 + "\n"
+            "INVESTOR_DEPLOY_TIMING\tfrontend-fingerprint\t42\n",
+            "StandardErrorContent": "The active frontend is not serving the expected build: expected=" + "b" * 40 + " actual=" + "a" * 40,
+        })
+        self.assertEqual(report["failure_categories"], ["frontend_fingerprint_mismatch"])
+        self.assertEqual(report["frontend_receipts"], ["bridge_ready"])
+        self.assertNotIn("a" * 40, json.dumps(report))
+        self.assertNotIn("b" * 40, json.dumps(report))
+
 if __name__ == "__main__":
     unittest.main()

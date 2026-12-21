@@ -291,6 +291,26 @@ try {
   await page.getByRole("dialog",{name:"Qty calculation for NSE:TENNIND"}).getByText("Basket preview quantity = 0 shares.").waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await zeroQty.evaluate(el=>el===document.activeElement),true);
+  // Native close events are delivered asynchronously. Reopening in the same
+  // turn must not let the old close event clear the newly selected row/field.
+  await zeroQty.press("Enter");
+  await page.getByRole("dialog",{name:"Qty calculation for NSE:TENNIND"}).waitFor();
+  await page.evaluate(() => {
+    const dialog = document.querySelector('dialog[aria-label="Qty calculation for NSE:TENNIND"]');
+    assertForBrowser(dialog instanceof HTMLDialogElement && dialog.open);
+    dialog.close();
+    const next = document.querySelector('input[aria-label="NSE:WATCH preview Qty"]');
+    assertForBrowser(next instanceof HTMLInputElement);
+    next.click();
+    function assertForBrowser(condition) {if (!condition) throw new Error("Missing calculation fixture");}
+  });
+  const reopened = page.getByRole("dialog",{name:"Qty calculation for NSE:WATCH"});
+  await reopened.getByText("Basket preview quantity = 0 shares.",{exact:true}).waitFor();
+  // Wait past the queued event and prove the new selection is still present.
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await reopened.getByText("Basket preview quantity = 0 shares.",{exact:true}).isVisible(),true);
+  await page.keyboard.press("Escape");
+  await reopened.waitFor({state:"hidden"});
   const decisionTable=basket.getByRole("table",{name:"Bottom Fishing basket decisions"});
   const priced=decisionTable.getByRole("row").filter({hasText:"NSE:WATCH"});
   const qty=priced.getByRole("textbox",{name:"NSE:WATCH preview Qty"});

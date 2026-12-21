@@ -639,3 +639,9 @@ frontend service restarts are not claimed uninterrupted; isolated read
 continuity does not guarantee mutation availability or uninterrupted in-flight
 worker tasks. Failed samples, insufficient capacity or missing receipts remain
 open audit findings. Do not delete older artifacts to make capacity pass.
+
+### Historical cross-partition receipts and frontend release diagnostics
+
+- A completed India historical outcome spanning multiple 30-calendar-day action partitions must require each contributing receipt to be observed after the outcome exit close. Refresh older partitions against the latest completed venue session, with the existing bounded request and market rotation; never interpret a missing source as an empty corporate-action list. Select the latest receipt per exact identity/range/source as of the requested evidence cutoff to bound read amplification, retain every immutable version, and verify that earlier as-of queries still see the correct older receipts. Test both cross-partition recovery and repeat-run skip. US adjusted capture selection stays unchanged.
+- Failed release timing rows describe attempts, not completed phases. The allowlisted diagnostic must distinguish frontend bridge admission, readiness, memory, routing, fingerprint, and rollback without emitting raw logs. A successful rollback is not a successful candidate deployment. Verify both market views after the exact released build is confirmed.
+- The India Bottom Fishing preview calculation must preserve its selected row and field across rapid native dialog close/reopen, including the zero-quantity keyboard path; queued close events must not clear a newer open dialog. A synthetic offline regression must prove the new selection persists after the old close event. This changes no quantities or execution eligibility.

@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from math import isfinite
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import market_archive as archive, technical_v3
 from .market_archive_models import MarketActionWindow, MarketDailyBar
@@ -49,12 +49,23 @@ async def action_receipts(db, identities, start, end, known):
     values = sorted(set(identities.values()))
     result = defaultdict(list)
     count = 0
-    col = MarketActionWindow.__table__.c
+    table = MarketActionWindow.__table__
+    col = table.c
     for offset in range(0, len(values), 200):
-        query = select(MarketActionWindow.__table__).where(
+        # Once known_at is applied, a later receipt for the same identity,
+        # exact date range and source supersedes the older versions for every
+        # exit cutoff. Keep all different source/range observations, while
+        # avoiding an ever-growing set of superseded copies on every read.
+        ranked = select(table, func.row_number().over(
+            partition_by=(col.security_identity, col.start_day, col.end_day, col.source),
+            order_by=(col.observed_at.desc(), col.version),
+        ).label("capture_rank")).where(
             col.security_identity.in_(values[offset:offset + 200]), col.start_day <= end,
             col.end_day >= start, col.observed_at <= known,
-        ).order_by(col.observed_at.desc(), col.version).limit(MAX_ACTION_RECEIPTS + 1)
+        ).subquery()
+        query = select(*(ranked.c[column.name] for column in table.c)).where(
+            ranked.c.capture_rank == 1,
+        ).order_by(ranked.c.observed_at.desc(), ranked.c.version).limit(MAX_ACTION_RECEIPTS + 1)
         for row in await db.execute(query):
             count += 1
             if count > MAX_ACTION_RECEIPTS:
