@@ -506,3 +506,28 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   responses warn with a bounded failure category. Do not replay after an
   ambiguous response. Stale owners do not post, and ordinary JSON callers
   still reject an unexpected bodyless response.
+
+### Shared gateway recovery after production restarts
+
+* Incident 21 Dec 2026, 12:16–12:18 IST: backend-only release #2613 began
+  after full-stack #2612 was healthy. Redacted host evidence confirmed
+  19 Nginx connection refusals, 20 public HTTP 502 and 35 public HTTP 504
+  responses; all 55 proxy failure durations were below 1s, and 12/12
+  browser correlation IDs matched. Existing open-circuit skips were
+  reproduced locally with zero attempts and zero elapsed time.
+* Distinguish a truly exhausted deadline (504) from all candidates
+  skipped by open circuits (explicit 503 BACKEND_RECONNECTING and
+  Retry-After). Fast read gateway failures (502 / network TypeError
+  within 1s) use a two-second recovery interval; provider throttling,
+  actual timeouts, mixed failures, and other upstream failures retain
+  the long cooldown. Maintain per-origin and per-scope concurrency,
+  exactly one half-open probe and the original request deadline.
+* Only GET and HEAD may wait once for a short recovery interval inside
+  the remaining deadline. Never wait/replay mutations, and never bypass
+  application containment, authenticated ownership or the refresh boundary.
+  Verify the real BFF response, failure log classification, cancellation,
+  mixed cooldowns, and both market workflows after release.
+* Single-host backend service restarts can still interrupt requests.
+  Do not claim zero downtime from local readiness or deployment smoke
+  checks alone; verify public readiness, the actual saved workflows and
+  a bounded post-release observation interval, and retain any new errors.
