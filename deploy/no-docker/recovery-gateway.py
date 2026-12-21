@@ -219,6 +219,61 @@ def bridge_root(root):
     return root / ".credx-deploy-read-bridge"
 
 
+def require_retained_bridge(root, expected_sha):
+    """Prove the previous frontend and currently serving read bridge first."""
+    if not isinstance(expected_sha, str) or not re.fullmatch(r"[a-f0-9]{40}", expected_sha):
+        raise RuntimeError("Restored source fingerprint unavailable")
+    path = bridge_root(root)
+    if path.is_symlink() or not path.is_dir():
+        raise RuntimeError("Retained bridge artifact unavailable")
+    if read_managed(GATEWAY, [render("bridge")]) is None:
+        raise RuntimeError("Retained bridge gateway not installed")
+    wait_for(GATEWAY_URL + "/health/ready", "bridge", seconds=20)
+    pid = command("systemctl", "show", UNIT, "--property=MainPID", "--value").stdout.strip()
+    if not re.fullmatch(r"[1-9][0-9]*", pid) or command("systemctl", "is-active", "--quiet", UNIT, check=False).returncode:
+        raise RuntimeError("Retained bridge process is not active")
+    flags = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    required = (b"CREDX_RECOVERY_MODE=1", b"CREDX_DEPLOYMENT_BRIDGE=1",
+                b"ZERODHA_RECOVERY_MANUAL_ORDERS_ENABLED=false",
+                ("APP_ROOT=" + str(path)).encode(), ("PYTHONPATH=" + str(path / "backend")).encode())
+    if not all(flags.count(value) == 1 for value in required):
+        raise RuntimeError("Retained bridge containment flags not confirmed")
+    if not all(probe("http://127.0.0.1:8001" + p, expected=401) for p in AUTH_PATHS):
+        raise RuntimeError("Retained bridge authentication boundary unavailable")
+    if not probe("http://127.0.0.1:8001/health/live"):
+        raise RuntimeError("Retained bridge liveness unavailable")
+    result = command("curl", "--noproxy", "*", "-fsS", "--max-time", "4",
+                     "--max-filesize", "4096", "http://127.0.0.1:3000/api/runtime-fingerprint", timeout=5)
+    data = json.loads(result.stdout)
+    if not isinstance(data, dict) or data.get("build_sha") != expected_sha:
+        raise RuntimeError("Retained frontend fingerprint does not match restored backend source")
+
+
+def recover_check(root, expected_sha):
+    require_retained_bridge(root, expected_sha)
+    # The old read bridge is still serving the gateway; the direct canonical
+    # socket must be drained before the outer locked driver restarts it.
+    drain(8000)
+
+
+def recover_finish(root, expected_sha):
+    require_retained_bridge(root, expected_sha)
+    wait_for("http://127.0.0.1:8000/health/ready", seconds=20)
+    if not all(probe("http://127.0.0.1:8000" + p, expected=401) for p in AUTH_PATHS):
+        raise RuntimeError("Restored canonical authentication boundary unavailable")
+    switch("canonical")
+    try:
+        verify_topology()
+    except Exception:
+        # The bridge has not yet been stopped. Restore its proven route if the
+        # canonical topology or frontend proxy check is not successful.
+        switch("bridge")
+        raise
+    # Never switch back after this point: stop may have retired the bridge.
+    # Failure retains the canonical route and blocks another promotion.
+    stop(root)
+
+
 def start(root, user, archive, backend_env):
     verify_topology()
     check_capacity(root)
@@ -307,11 +362,12 @@ def stop(root):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("operation", choices=["bootstrap", "verify", "start", "canonical", "bridge", "stop"])
+    p.add_argument("operation", choices=["bootstrap", "verify", "start", "canonical", "bridge", "stop", "recover-check", "recover-finish"])
     p.add_argument("--root", type=Path)
     p.add_argument("--user")
     p.add_argument("--archive", type=Path)
     p.add_argument("--backend-env", type=Path)
+    p.add_argument("--expected-sha")
     a = p.parse_args()
     try:
         # Actual production invocations are serialized by the parent script.
@@ -323,6 +379,10 @@ def main():
             start(a.root, a.user, a.archive, a.backend_env)
         elif a.operation == "stop":
             stop(a.root)
+        elif a.operation in ("recover-check", "recover-finish"):
+            if a.root is None:
+                raise RuntimeError("Retained bridge application root required")
+            (recover_check if a.operation == "recover-check" else recover_finish)(a.root, a.expected_sha)
         else:
             switch(a.operation)
         print("CREDX_RECOVERY_GATEWAY " + a.operation + " ok", flush=True)
@@ -336,3 +396,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

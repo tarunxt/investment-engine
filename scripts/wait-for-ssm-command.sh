@@ -28,14 +28,17 @@ while (( SECONDS < deadline )); do
     case "$status" in
       Pending|InProgress|Delayed|Cancelling) ;;
       Success)
-        jq -er .StandardOutputContent <<< "$invocation" > "$output"
+        # Preserve the output exactly: jq -r appends a newline even when
+        # StandardOutputContent already ends in one. The fixed diagnostic
+        # receipt intentionally rejects additional lines.
+        jq -ej '.StandardOutputContent | strings' <<< "$invocation" > "$output"
         exit 0
         ;;
       *)
         # Preserve only in private runner scratch for the existing allowlisted
         # receipt extractor. Never upload or echo raw SSM output.
         if [[ "$document" == CredXDeployRelease ]]; then
-          jq -er '.StandardOutputContent // ""' <<< "$invocation" > "$output"
+          jq -ej '(.StandardOutputContent // "") | strings' <<< "$invocation" > "$output"
           python3 "$(dirname "$0")/ssm-deploy-failure.py" <<< "$invocation" || true
         fi
         echo "Systems Manager command $command_id ended with status $status. See the private invocation for output." >&2

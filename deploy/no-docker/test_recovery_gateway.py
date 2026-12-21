@@ -1,6 +1,8 @@
 """Transaction tests with fake Nginx/systemd and temporary managed files."""
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -102,5 +104,50 @@ class GatewayTests(unittest.TestCase):
                 g.stop(self.root)
         command.assert_not_called()
 
+    def test_retained_bridge_requires_exact_frontend_fingerprint_and_flags(self):
+        path = g.bridge_root(self.root)
+        path.mkdir()
+        g.GATEWAY.write_text(g.render("bridge"))
+        expected = "a" * 40
+        flags = b"\0".join((b"CREDX_RECOVERY_MODE=1", b"CREDX_DEPLOYMENT_BRIDGE=1",
+                            b"ZERODHA_RECOVERY_MANUAL_ORDERS_ENABLED=false",
+                            ("APP_ROOT=" + str(path)).encode(),
+                            ("PYTHONPATH=" + str(path / "backend")).encode()))
+        def cmd(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0,
+                "123" if args[:2] == ("systemctl", "show") else
+                json.dumps({"build_sha": expected}) if args[0] == "curl" else "", "")
+        with patch.object(g, "command", side_effect=cmd), patch.object(g, "wait_for"), patch.object(g, "probe", return_value=True), patch.object(Path, "read_bytes", return_value=flags), patch.object(g, "drain") as drain:
+            g.recover_check(self.root, expected)
+            drain.assert_called_once_with(8000)
+            with self.assertRaisesRegex(RuntimeError, "fingerprint does not match"):
+                g.recover_check(self.root, "b" * 40)
+            drain.assert_called_once_with(8000)
+        with patch.object(g, "command", side_effect=cmd), patch.object(g, "wait_for"), patch.object(g, "probe", return_value=True), patch.object(Path, "read_bytes", return_value=b"CREDX_RECOVERY_MODE=1"), patch.object(g, "drain") as drain:
+            with self.assertRaisesRegex(RuntimeError, "containment flags"):
+                g.recover_check(self.root, expected)
+            drain.assert_not_called()
+
+    def test_recovered_canonical_must_pass_auth_and_topology_before_bridge_stop(self):
+        events = []
+        with patch.object(g, "require_retained_bridge", side_effect=lambda *a: events.append("bridge")), patch.object(g, "wait_for", side_effect=lambda *a, **k: events.append("ready")), patch.object(g, "probe", return_value=True), patch.object(g, "switch", side_effect=lambda s: events.append(s)), patch.object(g, "verify_topology", side_effect=lambda: events.append("topology")), patch.object(g, "stop", side_effect=lambda r: events.append("stop")):
+            g.recover_finish(self.root, "a" * 40)
+        self.assertEqual(events, ["bridge", "ready", "canonical", "topology", "stop"])
+
+    def test_recovery_topology_failure_routes_back_before_stop(self):
+        with patch.object(g, "require_retained_bridge"), patch.object(g, "wait_for"), patch.object(g, "probe", return_value=True), patch.object(g, "switch") as switch, patch.object(g, "verify_topology", side_effect=RuntimeError("topology unavailable")), patch.object(g, "stop") as stop:
+            with self.assertRaisesRegex(RuntimeError, "topology unavailable"):
+                g.recover_finish(self.root, "a" * 40)
+            self.assertEqual([call.args for call in switch.call_args_list], [("canonical",), ("bridge",)])
+            stop.assert_not_called()
+
+    def test_recovery_rejects_auth_failure_and_does_not_switch(self):
+        with patch.object(g, "require_retained_bridge"), patch.object(g, "wait_for"), patch.object(g, "probe", return_value=False), patch.object(g, "switch") as switch, patch.object(g, "stop") as stop:
+            with self.assertRaisesRegex(RuntimeError, "authentication boundary"):
+                g.recover_finish(self.root, "a" * 40)
+            switch.assert_not_called()
+            stop.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
+
