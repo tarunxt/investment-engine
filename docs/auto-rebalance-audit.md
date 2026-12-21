@@ -569,3 +569,39 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   newer revision at the identical full-precision captured_at; do not override
   later actual captures or rewrite the frozen run. Cross-owner, invalid session
   and mixed capture/trade requests must fail without a new record.
+
+### 2026-12-21: bounded release-capacity receipt, verified India venue lineage and archive outcomes
+
+- Production releases continue using the existing exact-main-SHA GitHub OIDC and
+  allowlisted SSM document, without adding SSH rules, IAM access, a diagnostic
+  shell endpoint, or another host. Before stopping the existing backend, the
+  release captures a fixed numeric/enum report (CPU, memory, swap, disk, load,
+  specific service resource/state/pre-start presence, recognized Nginx upstream
+  counts, and local readiness status). Raw Nginx configuration, unit command
+  contents, environment values, account identifiers and private logs are never
+  uploaded. The runner validates the exact schema, accepts only one receipt,
+  and writes the redacted JSON beside the existing deployment timings. Null or
+  missing data is explicitly unavailable, never inferred. A capacity snapshot
+  is not itself a safe dual-slot promotion or zero-downtime proof.
+- OG guard evidence for India maps a pinned canonical researched listing to a
+  single current execution holding only when its verified ISIN, frozen
+  listing_aliases and venue_listings agree and there are no conflicting rows or
+  split holdings. The canonical final is retained in history. The review
+  displays one execution-keyed guarded row, links score/history to the canonical
+  listing, uses only execution-venue charts, and never transfers the canonical
+  trade-eligible flag. Ambiguous or absent evidence still requires review.
+  Unheld candidates can reconcile exact FIFO history using the verified pinned
+  instrument ISIN, not ticker equivalence. US uses its existing unique-symbol
+  venue checks. Historical quantity/cost disagreements remain visible.
+- Strategy Analytics additionally evaluates **complete** retrospective windows
+  from the durable public market archive against the cohort's pinned instrument
+  identity. India requires same-venue raw bars and verified corporate-action
+  receipts covering the full outcome window, observed on/after its exit close.
+  US requires one homogeneous split-adjusted capture for each instrument and
+  benchmark. Each window uses the full verified regular-session calendar;
+  missing prices, reused tickers, ambiguous identities, partial horizons and
+  mixed captures are excluded. No newly recovered prices enter the frozen score
+  or decision. Existing version-2 packet outcomes are kept separate per window.
+  This is a gross recommendation outcome diagnostic, not after-cost
+  counterfactual portfolio performance or threshold calibration. Record new
+  measurable/unknown counts and status for both markets before changing policy.
