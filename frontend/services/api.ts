@@ -7,7 +7,7 @@ import type { StockSourceObservationPage } from "@/types/api";
 
 import type { BasketScoreHistory, WorkflowFinalObservation, WorkflowScoreChartData } from "@/lib/basketDisplayCalculations";
 import { BROWSER_API_PROXY_BASE, resolveApiReadTransportCandidates, URLs } from "@/lib/urls";
-import { apiFailureDiagnostic, deriveApiErrorMessage, SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
+import { apiFailureDiagnostic, dashboardBootstrapReadBudget, deriveApiErrorMessage, SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
 import {
   ApiReadCircuitBreaker,
   getApiReadAttemptBudget,
@@ -710,8 +710,9 @@ class apiServiceClass implements IApiService {
     const candidates = apiReadCircuitBreaker.order(
       resolveApiReadTransportCandidates(url),
     );
+    const bootstrap = dashboardBootstrapReadBudget("GET", url);
     const totalBudgetMs =
-      options.timeoutMs ?? DEFAULT_API_READ_TOTAL_TIMEOUT_MS;
+      options.timeoutMs ?? bootstrap?.browserMs ?? DEFAULT_API_READ_TOTAL_TIMEOUT_MS;
     const startedAt =
       typeof performance !== "undefined" ? performance.now() : Date.now();
     let lastError: unknown = null;
@@ -726,7 +727,7 @@ class apiServiceClass implements IApiService {
         candidateStage: candidate.stage,
         candidateCount: candidates.length,
         totalBudgetMs,
-        primaryAttemptBudgetMs: DEFAULT_API_READ_PRIMARY_ATTEMPT_TIMEOUT_MS,
+        primaryAttemptBudgetMs: bootstrap?.attemptMs ?? DEFAULT_API_READ_PRIMARY_ATTEMPT_TIMEOUT_MS,
       });
       if (attemptBudgetMs <= 0) {
         break;
