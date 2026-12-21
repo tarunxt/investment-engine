@@ -16,7 +16,7 @@ import type { UsVendorDisplayQuote, ZerodhaBasketReference } from "@/types/api";
 import { apiService } from "@/services/api";
 import { stockStrategyMatches, strategySelectionReason, type StrategyAllocation } from "@/lib/basketStrategyAllocation";
 import type { CashPlan } from "@/lib/zerodhaCashAllocation";
-import { ALLOCATION_SCORE_POLICY, BASKET_QUOTE_MAX_AGE_MS, allocationScoreContract, allocationDisclosure, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateUsWorkflowBasket, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
+import { ALLOCATION_SCORE_POLICY, BASKET_QUOTE_MAX_AGE_MS, allocationScoreContract, allocationDisclosure, allocationValuationBridge, indmoneyActionSizing, indmoneyPositionSizing, allocateIndiaEquities, allocateUsWorkflowBasket, allocateDisplayScores, sellHoldingDisplay, weightComparison, displaySizingPrice, formatBasketIntegerCurrency, formatBasketDisplayCurrency, brokerDisplayAllocation, defaultDisplayParameters, historicalMean, workflowFinalMean, scoreSourceIssues, stockIdentity, type BasketScoreHistory, type WorkflowFinalObservation, type CurrentScoreCalculation } from "@/lib/basketDisplayCalculations";
 
 function historyCoverage(rows: readonly { source_run_ids?: unknown; covered_at: string }[], timezone: string) {
   const current = rows.filter(row => Array.isArray(row.source_run_ids)).length;
@@ -469,6 +469,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
   }) : null;
   const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
     const cashPlan = india?.cashPlan;
+    const valuation = allocationValuationBridge(recommendedInvestments, aggregate.roundedAmount);
     return <section aria-label="Allocation disclosure" className="my-3 text-sm">
       {renderBasketAllocation(
         { investments: assetInputs?.portfolioValue, cash: assetInputs?.availableMargin },
@@ -481,6 +482,12 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     {india && open && data && !allocationPending && <section className="mb-3 text-sm" aria-label="Whole-share cash allocation">
       {cashPlan && recommendedInvestments != null ? <>
         <p>Preferred cash {parameters.cash}%–{Math.min(100, parameters.cash + 0.25)}% after estimated delivery charges. {cashPlan.reason}</p>
+        {valuation && Math.abs(valuation.difference) >= 0.01 && <p aria-label="Model target valuation bridge" className="mt-1 text-xs text-slate-600">
+          Recommended investments on the saved portfolio and net-trade accounting basis: {formatBasketDisplayCurrency(valuation.snapshotBasis, "INR")}.
+          Model target rows on the preview price basis: {formatBasketDisplayCurrency(valuation.markedTargets, "INR")}.
+          Difference (saved-basis amount minus model row total): {formatBasketDisplayCurrency(valuation.difference, "INR")}.
+          This can reflect price-basis differences or holdings carried outside the model rows; cash and executable quantities are unchanged.
+        </p>}
         <details className="mt-1 max-w-2xl">
           <summary className="cursor-pointer font-semibold text-indigo-800 underline">
             Recommended delivery charges {formatBasketDisplayCurrency(cashPlan.fees, "INR")}
