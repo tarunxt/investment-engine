@@ -7,6 +7,7 @@ instance_id=$2
 parameters=$3
 wait_seconds=$4
 output="${RUNNER_TEMP:?}/ssm-output"
+umask 077
 rm -f -- "$output"
 [[ "$instance_id" =~ ^i-[0-9a-f]{17}$ ]]
 [[ "$wait_seconds" =~ ^[1-9][0-9]+$ ]]
@@ -31,6 +32,12 @@ while (( SECONDS < deadline )); do
         exit 0
         ;;
       *)
+        # Preserve only in private runner scratch for the existing allowlisted
+        # receipt extractor. Never upload or echo raw SSM output.
+        if [[ "$document" == CredXDeployRelease ]]; then
+          jq -er '.StandardOutputContent // ""' <<< "$invocation" > "$output"
+          python3 "$(dirname "$0")/ssm-deploy-failure.py" <<< "$invocation" || true
+        fi
         echo "Systems Manager command $command_id ended with status $status. See the private invocation for output." >&2
         exit 1
         ;;
