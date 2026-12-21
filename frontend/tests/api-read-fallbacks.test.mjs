@@ -84,7 +84,7 @@ function loadBackendProxy(upstreamResponse) {
       return imports[name];
     }, async (url, options) => {
       calls.push({ url, options });
-      return upstreamResponse();
+      return upstreamResponse(url, options);
     }, { env: { BACKEND_API_URL: "http://backend.invalid" } },
   );
   return { handlers: loaded.exports, calls };
@@ -135,32 +135,57 @@ function loadObservationClient(upstreamResponse) {
     "@/lib/apiErrors": loadModule("../lib/apiErrors.ts"),
     "@/lib/apiReadCircuitBreaker": loadModule("../lib/apiReadCircuitBreaker.ts"),
     "@/lib/privateRequestDeduplicator": loadModule("../lib/privateRequestDeduplicator.ts"),
-  }, async (url, options) => proxy.handlers[options.method](new NextRequest(`https://credx.invalid${url}`, options), { params: Promise.resolve({ path: url.replace("/backend-api/", "").split("/") }) }));
+  }, async (url, options) => {
+    const target = new URL(`https://credx.invalid${url}`);
+    return proxy.handlers[options.method](new NextRequest(target, options), { params: Promise.resolve({ path: target.pathname.replace("/backend-api/", "").split("/") }) });
+  });
   let posted;
   const observer = loadModule("../lib/rebalanceWorkflowEvents.ts", {
-    "@/services/api": { apiService: { post: (...args) => (posted = api.apiService.post(...args)) } },
+    "@/services/api": { ...api, apiService: { post: (...args) => (posted = api.apiService.post(...args)) } },
     "@/lib/urls": { URLs: urls },
     "@/lib/workflowOwnerLifetime": { isCurrentWorkflowOwner: (owner) => owner === "current" },
   });
   return { ...api, warnings, calls: proxy.calls, observe(market, owner = "current") { observer.recordWorkflowObservation(owner, market, 42, { kind: "basket", stage: "basket", status: "ready", listings: 35 }); return posted; } };
 }
 
+function receiptFor(url, options, overrides = {}) {
+  const target = new URL(url);
+  assert.equal(target.searchParams.get("receipt"), "true");
+  const body = JSON.parse(typeof options.body === "string" ? options.body : new TextDecoder().decode(options.body));
+  const [, , , portfolio, sequence] = target.pathname.split("/");
+  return Response.json({ saved: true, observation_id: body.observation_id, portfolio, sequence: Number(sequence), ...overrides });
+}
+
 for (const market of ["india", "indmoney_us"]) {
-  test(`browser observation confirms actual no-content acknowledgement in ${market}`, async () => {
-    const fixture = loadObservationClient(() => new Response(null, { status: 204 }));
-    assert.equal(await fixture.observe(market), undefined);
+  test(`browser observation validates its exact saved receipt in ${market}`, async () => {
+    const fixture = loadObservationClient(receiptFor);
+    const receipt = await fixture.observe(market);
+    assert.equal(receipt.saved, true);
+    assert.equal(receipt.portfolio, market);
+    assert.equal(receipt.sequence, 42);
+    assert.match(receipt.observation_id, /^[a-f0-9-]{36}$/);
     assert.equal(fixture.calls.length, 1);
     assert.deepEqual(fixture.warnings, []);
   });
 }
 
-test("observation continues to warn on failed, malformed, or unexpected acknowledgements without replay", async () => {
-  for (const [status, body] of [[422, '{"detail":"invalid"}'], [503, '{"code":"RECOVERY_CONTAINMENT"}'], [200, '{"ok":true}'], [200, 'not JSON']]) {
-    const fixture = loadObservationClient(() => new Response(body, { status }));
+test("observation warns with bounded failure categories on failed or invalid receipts without replay", async () => {
+  const scenarios = [
+    [() => new Response('{"detail":"invalid"}', { status: 422 }), "http_422"],
+    [() => new Response('{"code":"RECOVERY_CONTAINMENT"}', { status: 503 }), "http_503"],
+    [() => new Response('{"ok":true}', { status: 200 }), "invalid_receipt"],
+    [() => new Response('not JSON', { status: 200 }), "invalid_receipt"],
+    [() => new Response(null, { status: 204 }), "invalid_receipt"],
+    [(url, options) => receiptFor(url, options, { observation_id: "other" }), "invalid_receipt"],
+    [(url, options) => receiptFor(url, options, { portfolio: "indmoney_us" }), "invalid_receipt"],
+    [(url, options) => receiptFor(url, options, { sequence: 43 }), "invalid_receipt"],
+    [(url, options) => receiptFor(url, options, { saved: false }), "invalid_receipt"],
+  ];
+  for (const [respond, reason] of scenarios) {
+    const fixture = loadObservationClient(respond);
     await assert.rejects(fixture.observe("india"));
     assert.equal(fixture.calls.length, 1);
-    assert.equal(fixture.warnings.length, 1);
-    assert.match(fixture.warnings[0][0], /Workflow observation was not confirmed/);
+    assert.deepEqual(fixture.warnings, [["Workflow observation was not confirmed", "india", 42, "basket", reason]]);
   }
 });
 
