@@ -42,8 +42,10 @@ schema='a9_auth_migration_probe'
 with engine.begin()as db:
     db.execute(CreateSchema(schema))
 try:
-    with engine.begin()as connection:
-        db=connection.execution_options(schema_translate_map={None:schema})
+    with engine.begin()as db:
+        # Alembic emits unqualified ALTER TABLE here. Select the fixture schema
+        # for the whole transaction so it cannot hit the ORM suite's tables.
+        db.exec_driver_sql('SET LOCAL search_path TO '+db.dialect.identifier_preparer.quote_schema(schema))
         Table('users',MetaData(),Column('id',Integer,primary_key=True)).create(db)
         migrations=[]
         with Operations.context(MigrationContext.configure(db)):
