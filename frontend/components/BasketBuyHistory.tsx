@@ -184,6 +184,7 @@ export function buyHistoryTransactionRows(history: History | null, currency: Cur
         title={transaction.lots.length ? undefined : "Import the broker's executed trades to date these shares."}>
         {transaction.lots.length ? "Buy" : "Buy details unavailable"}
         {venues.length > 0 && <span className="ml-1 text-slate-500">{venues.join(" / ")}</span>}
+        {history.deliveryNetted && <span className="ml-1 text-emerald-700" title="Delivery lots corroborated by the broker holdings average; raw executed trades are unchanged.">Delivery netted</span>}
       </td>
       {buyHistoryCells(true, currency, transaction.metrics, transaction)}
       <td data-column-label="Screener" className={cellClass} title="Screeners in this basket">

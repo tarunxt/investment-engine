@@ -517,3 +517,69 @@ async def test_strategy_analytics_owner_scope_and_utc_timestamp_bindings(history
     assert result["screeners"][0]["name"] == "swing"
     assert result["screeners"][0]["measured"] == 1
     assert result["execution"]["verified_buy_fill_count"] == 0
+
+
+def test_broker_corroborated_delivery_netting_preserves_raw_fills(history_db):
+    db = history_db
+    stamp = datetime(2026, 12, 10, 5, tzinfo=timezone.utc)
+    rows = [
+        (0, "BUY", 42, "491.75"), (1, "SELL", 8, "491.90"),
+        (5, "SELL", 8, "492.00"), (6, "BUY", 1, "496.70"),
+        (6, "SELL", 26, "495.10"), (7, "BUY", 17, "489.80"),
+    ]
+    fills = []
+    for i, (day, side, qty, price) in enumerate(rows):
+        at = stamp + timedelta(days=day, minutes=i)
+        fills.append(Fill(trade_id=str(i), symbol="HEXT", exchange="BSE" if day == 5 else "NSE",
+                          isin="INE001A01013", trade_date=at.date(), executed_at=at,
+                          side=side, quantity=qty, price=price))
+    save_fills(db, 1, "india", fills)
+    snapshot = stamp + timedelta(days=11)
+    holding = dict(tradingsymbol="HEXT", exchange="BSE", isin="INE001A01013",
+                   quantity=18, average_price="489.91")
+    receipts = []
+    count, issues, repairs = reconcile_holdings(db, 1, "india", [holding], snapshot, snapshot, {}, receipts)
+    assert (count, issues, repairs) == (1, [], 0)
+    receipt, = receipts
+    assert round(receipt.fifo_average, 2) == Decimal("490.18")
+    assert round(receipt.delivery_average, 2) == Decimal("489.91")
+    assert sorted(receipt.quantities.values()) == [Decimal(0), Decimal(25)]
+    save_reconciliation(db, 1, "india", ReconciliationStatus(checked_at=snapshot, snapshot_at=snapshot,
+                         holding_count=1, reconciled_count=1, delivery_netting=receipts))
+    db.flush()
+    listings = [HoldingListing(symbol="HEXT", exchange="BSE", isin="INE001A01013")]
+    raw = read_executions(db, 1, "india", 0, 100).rows
+    history = read_history(db, 1, "india", listings, snapshot)["BSE:HEXT"]
+    assert sorted((row.quantity, row.delivery_quantity) for row in history if row.delivery_quantity is not None) == [(1, 0), (26, 25)]
+    assert sorted(row.quantity for row in raw) == sorted(row.quantity for row in history)
+    assert all(row.delivery_quantity is None for row in read_history(db, 1, "india", listings, snapshot + timedelta(minutes=1))["BSE:HEXT"])
+    from app.domains.portfolio_trades.anti_churning import open_lots
+    lots, issue = open_lots(history)
+    assert not issue
+    assert [(float(fill.price), int(q)) for fill, q in lots] == [(491.75, 1), (489.8, 17)]
+    for cost in ("490.18", "488.00"):
+        receipts = []
+        _, issues, _ = reconcile_holdings(db, 1, "india", [{**holding, "average_price": cost}], snapshot, snapshot, {}, receipts)
+        assert not receipts
+        assert bool(issues) == (cost == "488.00")
+
+
+def test_delivery_candidate_never_guesses_cross_venue_or_partial_session_offsets(history_db):
+    db = history_db
+    stamp = datetime(2026, 12, 10, 5, tzinfo=timezone.utc)
+    holding = dict(tradingsymbol="HEXT", exchange="NSE", isin="INE001A01013",
+                   quantity=10, average_price="100")
+    for owner, same_day_buy, sell_exchange in [(1, 2, "BSE"), (2, 7, "NSE")]:
+        quantities = [10, same_day_buy, same_day_buy if owner == 1 else 2]
+        holding["quantity"] = sum(quantities[:2]) - quantities[2]
+        rows = [("BUY", stamp, "NSE", 100), ("BUY", stamp + timedelta(days=1), "NSE", 120),
+                ("SELL", stamp + timedelta(days=1, minutes=1), sell_exchange, 125)]
+        fills = [Fill(trade_id=str(i), symbol="HEXT", exchange=exchange, isin="INE001A01013",
+                       trade_date=at.date(), executed_at=at, side=side, quantity=qty, price=price)
+                 for i, ((side, at, exchange, price), qty) in enumerate(zip(rows, quantities))]
+        save_fills(db, owner, "india", fills)
+        snapshot = stamp + timedelta(days=2)
+        receipts = []
+        _, issues, _ = reconcile_holdings(db, owner, "india", [holding], snapshot, snapshot, {}, receipts)
+        assert not receipts
+        assert [issue.reason for issue in issues] == ["cost_mismatch"]

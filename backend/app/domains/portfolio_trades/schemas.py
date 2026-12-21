@@ -68,7 +68,9 @@ class ExecutionFill(BaseModel):
 
 
 class HistoryFill(ExecutionFill, PurchaseEvidence):
-    pass
+    # Raw quantity remains immutable; an adjusted quantity is available only
+    # when an owner-scoped holdings snapshot corroborates delivery netting.
+    delivery_quantity: float | None = None
 
 
 class ExecutionPage(BaseModel):
@@ -104,6 +106,16 @@ class ReconciliationIssue(BaseModel):
     first_seen: datetime | None = None
 
 
+class DeliveryNetting(BaseModel):
+    listing: str
+    isin: str
+    session: date
+    fifo_average: Decimal
+    delivery_average: Decimal
+    quantities: dict[str, Decimal]
+    fills_sha256: str
+
+
 class ReconciliationStatus(BaseModel):
     checked_at: datetime
     snapshot_id: int | None = None
@@ -112,3 +124,4 @@ class ReconciliationStatus(BaseModel):
     reconciled_count: int = 0
     repaired_executions: int = 0
     issues: list[ReconciliationIssue] = Field(default_factory=list)
+    delivery_netting: list[DeliveryNetting] = Field(default_factory=list)

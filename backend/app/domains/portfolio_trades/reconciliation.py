@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import re
+import hashlib
+import json
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, attributes
@@ -14,7 +16,7 @@ from app.domains.zerodha.audit import ZerodhaAuditLog
 from .imports import MARKET_TIME
 from .models import PortfolioTrade
 from .provenance import utc
-from .schemas import Market, ReconciliationIssue, ReconciliationStatus
+from .schemas import DeliveryNetting, Market, ReconciliationIssue, ReconciliationStatus
 
 ACTION = {"india": "portfolio_trade_reconciled_india", "us": "portfolio_trade_reconciled_us"}
 VALID_ISIN = re.compile(r"^IN[A-Z0-9]{9}[0-9]$")
@@ -122,13 +124,15 @@ def _repair_recent_isins(db: Session, trades: list[PortfolioTrade], catalog: dic
     return repaired
 
 
-def _open_lots(trades: list[PortfolioTrade]) -> tuple[Decimal, Decimal | None, str | None]:
+def _open_lots(trades: list[PortfolioTrade], quantities: dict[str, Decimal] | None = None) -> tuple[Decimal, Decimal | None, str | None]:
     lots: deque[tuple[Decimal, Decimal]] = deque()
     buys, sells = defaultdict(set), defaultdict(set)
     earlier_sale = False
     for trade in sorted(trades, key=lambda row: (row.trade_date, utc(row.executed_at).timestamp()
                                                if row.executed_at else float("-inf"), row.trade_key)):
-        part = trade.quantity
+        part = (quantities or {}).get(trade.trade_key, trade.quantity)
+        if not part:
+            continue
         stamp = utc(trade.executed_at) if trade.executed_at else None
         if trade.side == "BUY":
             buys[trade.trade_date].add(stamp)
@@ -149,8 +153,56 @@ def _open_lots(trades: list[PortfolioTrade]) -> tuple[Decimal, Decimal | None, s
     return quantity, average, issue
 
 
+def delivery_fingerprint(trades):
+    rows = sorted((trade.trade_key, trade.isin or "", trade.exchange, trade.symbol,
+                   trade.trade_date.isoformat(), utc(trade.executed_at).isoformat() if trade.executed_at else "",
+                   trade.side, str(trade.quantity.normalize()), str(trade.price.normalize())) for trade in trades)
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
+def delivery_candidate(trades, holding, expected, expected_average, original_average):
+    """Infer delivery lots, not tax P&L, only from an exact broker cost tie.
+
+    Without historical product/series metadata, do not guess partial offsets,
+    combine different exchanges, or search many alternative lot permutations.
+    """
+    if not holding.isin or not trades or any(
+            trade.isin != holding.isin or not trade.executed_at or
+            trade.exchange not in {"NSE", "BSE"} for trade in trades):
+        return None
+    by_session = defaultdict(list)
+    for trade in trades:
+        by_session[trade.trade_date].append(trade)
+    mixed = [rows for rows in by_session.values() if {row.side for row in rows} == {"BUY", "SELL"}]
+    if len(mixed) != 1:
+        return None
+    rows, = mixed
+    buys = [trade for trade in rows if trade.side == "BUY"]
+    sells = sorted((trade for trade in rows if trade.side == "SELL"),
+                   key=lambda trade: (utc(trade.executed_at), trade.trade_key))
+    if len({(trade.exchange, trade.symbol) for trade in rows}) != 1 or (
+            max(utc(trade.executed_at) for trade in buys) >= min(utc(trade.executed_at) for trade in sells)):
+        return None
+    remaining = sum((trade.quantity for trade in buys), Decimal(0))
+    if not remaining or remaining > sum((trade.quantity for trade in sells), Decimal(0)):
+        return None
+    quantities = {trade.trade_key: Decimal(0) for trade in buys}
+    for trade in sells:
+        if not remaining:
+            break
+        offset = min(remaining, trade.quantity)
+        quantities[trade.trade_key] = trade.quantity - offset
+        remaining -= offset
+    quantity, average, issue = _open_lots(trades, quantities)
+    if issue or quantity != expected or average is None or abs(average - expected_average) > Decimal("0.005"):
+        return None
+    return DeliveryNetting(listing=holding.listing, isin=holding.isin, session=rows[0].trade_date,
+                           fifo_average=original_average, delivery_average=average, quantities=quantities,
+                           fills_sha256=delivery_fingerprint(trades))
+
+
 def reconcile_holdings(db: Session, user_id: int, market: Market, rows: list[dict], captured_at: datetime,
-                       now: datetime, master: dict) -> tuple[int, list[ReconciliationIssue], int]:
+                       now: datetime, master: dict, delivery_evidence: list[DeliveryNetting] | None = None) -> tuple[int, list[ReconciliationIssue], int]:
     holdings = _holdings(rows, market)
     symbols = {row.symbol for row in holdings}
     isins = {row.isin for row in holdings if row.isin}
@@ -210,6 +262,11 @@ def reconcile_holdings(db: Session, user_id: int, market: Market, rows: list[dic
             reason = "holding_cost_unverified"
         elif abs(average - expected_average) > AVERAGE_COST_TOLERANCE:
             reason = "cost_mismatch"
+            if market == "india" and len(position) == 1 and delivery_evidence is not None:
+                receipt = delivery_candidate(list(candidates.values()), holding, expected, expected_average, average)
+                if receipt:
+                    delivery_evidence.append(receipt)
+                    reason = None
         if reason:
             issues.append(ReconciliationIssue(key=f"{key}:{reason}", listing=listing, reason=reason,
                                               held_quantity=expected, open_quantity=quantity,

@@ -8,6 +8,7 @@ from .basket_receipts import approved_buy_evidence
 from .imports import MARKET_TIME, VENUES
 from .models import PortfolioTrade
 from .provenance import linked_buy_contexts, purchase_cutoff, purchase_fields, purchase_observations, utc
+from .reconciliation import delivery_fingerprint, last_reconciliation
 from .schemas import ExecutionFill, ExecutionPage, HistoryFill, HoldingListing, Portfolio
 
 
@@ -117,8 +118,25 @@ def read_history(
     payload_cache, manifests = {}, {}
     for end, score_symbols in sorted(cutoffs.items()):
         scores[end] = purchase_observations(db, user_id, portfolio, score_symbols, end, payload_cache)
+    # Use only a reconciliation receipt for this exact requested snapshot.
+    # Historical reports without that receipt keep their original raw fills.
+    rec = last_reconciliation(db, user_id, market) if market == "india" and cutoff else None
+    deliveries = {receipt.listing: receipt for receipt in rec.delivery_netting} if (
+        rec and rec.snapshot_at and utc(rec.snapshot_at) == cutoff) else {}
+    # A receipt is valid for its confirmed ISIN, including a frozen alias.
     result = {}
     for listing, fills in matches.items():
+        row = requested[listing]
+        matching = [receipt for receipt in deliveries.values() if receipt.isin == row.isin
+                    and (receipt.listing == listing or receipt.listing in row.aliases)]
+        offsets = {}
+        if len(matching) == 1:
+            proposed = matching[0].quantities
+            originals = {fill.trade_key: fill for fill in fills}
+            if matching[0].fills_sha256 == delivery_fingerprint(fills) and all(
+                    key in originals and originals[key].isin == row.isin and 0 <= units <= originals[key].quantity
+                    for key, units in proposed.items()):
+                offsets = proposed
         result[listing] = []
         for fill in sorted(fills, key=lambda trade: (
             trade.trade_date, trade.executed_at is not None, purchase_cutoff(trade), trade.trade_key,
@@ -127,6 +145,7 @@ def read_history(
             evidence = snapshots.get(fill.trade_key)
             if evidence is None and fill.side == "BUY":
                 evidence = purchase_fields(db, identities, scores[purchase_cutoff(fill)], linked.get(fill.trade_key), manifests)
-            result[listing].append(HistoryFill(**_execution_fields(fill), **(evidence or {})))
+            result[listing].append(HistoryFill(**_execution_fields(fill), **(evidence or {}),
+                                                delivery_quantity=float(offsets[fill.trade_key]) if fill.trade_key in offsets else None))
     return result
 

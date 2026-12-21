@@ -13,6 +13,7 @@ type Issue = {
 type Status = {
   checked_at: string; snapshot_at: string | null; holding_count: number; reconciled_count: number;
   repaired_executions: number; issues: Issue[];
+  delivery_netting?: {listing: string; session: string; fifo_average: string; delivery_average: string}[];
 };
 
 const messages: Record<string, string> = {
@@ -105,6 +106,13 @@ export function PortfolioTradeReconciliation({market, summaryOnly = false}: {
     {status ? <p className="text-slate-600">Latest check {new Date(status.checked_at).toLocaleString("en-GB")}
       {status.repaired_executions > 0 && ` · ${status.repaired_executions} saved execution links repaired`}
     </p> : <p className="text-slate-600">Waiting for a reconciliation result.</p>}
+    {!!status?.delivery_netting?.length && <ul className="mt-1 list-disc pl-4 text-emerald-800">
+      {status.delivery_netting.map(receipt => <li key={receipt.listing}>
+        {receipt.listing} · Broker-corroborated same-session delivery netting ({receipt.session}).
+        Ledger average {currency.format(Number(receipt.fifo_average))} → delivery average {currency.format(Number(receipt.delivery_average))}.
+        Raw executions unchanged.
+      </li>)}
+    </ul>}
     {!!status?.issues.length && <ul className="mt-1 max-h-36 list-disc space-y-1 overflow-auto pl-4 text-red-800">
       {status.issues.map(issue => <li key={issue.key}>
         {issue.listing && <strong>{issue.listing} · </strong>}{messages[issue.reason] ?? issue.reason}
