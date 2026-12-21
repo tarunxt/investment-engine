@@ -1347,8 +1347,13 @@ render_nginx_template() {
   local frontend_host="$3"
   local api_host="$4"
 
+  local backend_port=8000
+  if sudo test -f "$NGINX_CONFIG_ROOT/conf.d/credx-recovery-gateway.conf"; then
+    backend_port=8010
+  fi
   FRONTEND_HOST="$frontend_host" \
   API_HOST="$api_host" \
+  BACKEND_GATEWAY_PORT="$backend_port" \
   python3 - "$template" "$destination" <<'PY'
 import os
 import sys
@@ -1360,6 +1365,7 @@ text = template_path.read_text(encoding="utf-8")
 replacements = [
     ("api.yourdomain.com", os.environ["API_HOST"]),
     ("yourdomain.com", os.environ["FRONTEND_HOST"]),
+    ("server 127.0.0.1:8000;", "server 127.0.0.1:" + os.environ["BACKEND_GATEWAY_PORT"] + ";"),
 ]
 
 for old, new in replacements:
