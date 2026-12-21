@@ -1,5 +1,6 @@
 
 from app.core.recovery import RecoveryMiddleware
+from app.core.deployment_bridge import deployment_bridge, DeploymentBridgeMiddleware
 from app.domains.jobs.resource_body import ResourceBodyMiddleware
 
 from app.core.recovery import recovery_mode
@@ -125,6 +126,7 @@ cors_allowed_origins = _build_cors_allowed_origins()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     recovery_mode()  # Refuse malformed recovery configuration before startup work.
+    bridge = deployment_bridge()
     from app.domains.auth.session_startup import require_session_schema
     async with AsyncSessionLocal() as session_schema_db:
         await require_session_schema(session_schema_db)
@@ -140,6 +142,20 @@ async def lifespan(app: FastAPI):
     logger.info(
         "Auto-Live restart recovery is deferred to the dedicated worker grace period."
     )
+
+    if bridge:
+        # Route handlers may require these events, but the bridge owns no polling
+        # loop, bot manager, scheduler or consumer. Queue-backed writes are gated.
+        for wake in ("bottom_review_wake", "screener_wake", "private_bfs_wake",
+                     "upstox_screen_wake", "us_bfs_wake"):
+            setattr(app.state, wake, asyncio.Event())
+        logger.info("Recovery deployment bridge ready; background tasks disabled")
+        try:
+            yield
+        finally:
+            await close_bullpen_runtime_broker()
+            await async_engine.dispose()
+        return
 
     # Seed default prompts (idempotent — only inserts if missing)
     async with AsyncSessionLocal() as db:
@@ -349,6 +365,7 @@ async def correlation_id_middleware(request: Request, call_next):
         end_request_timing(timing_token)
 
 
+app.add_middleware(DeploymentBridgeMiddleware)
 app.add_middleware(RecoveryMiddleware)
 app.add_middleware(ResourceBodyMiddleware)
 
