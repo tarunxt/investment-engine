@@ -173,6 +173,23 @@ else
   fi
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     bash "$contained_driver/deploy-recovery.sh" --preflight
+  # A previously blocked rollback can leave the old read bridge serving even
+  # after the canonical backend eventually recovers. Resume only the proven
+  # restored source view, under this same deployment lock, before creating a
+  # new snapshot. Never overwrite or stop an unverified serving bridge.
+  if sudo test -e "$APP_ROOT/.credx-deploy-read-bridge" ||
+     sudo test -L "$APP_ROOT/.credx-deploy-read-bridge" ||
+     sudo systemctl is-active --quiet investor-deploy-read-bridge.service; then
+    [[ "$restored_source_sha" =~ ^[a-f0-9]{40}$ ]] || {
+      echo 'RECOVERY_BRIDGE_BLOCKED: restored source proof unavailable.' >&2; exit 1;
+    }
+    sudo python3 "$contained_driver/recovery-gateway.py" recover-check \
+      --root "$APP_ROOT" --expected-sha "$restored_source_sha"
+    APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+      bash "$contained_driver/deploy-recovery.sh" --recheck-restored
+    sudo python3 "$contained_driver/recovery-gateway.py" recover-finish \
+      --root "$APP_ROOT" --expected-sha "$restored_source_sha"
+  fi
   export CREDX_RECOVERY_ROLLBACK_DIR="$APP_ROOT/.recovery-release-${DEPLOY_COMMIT_SHA:0:12}-$(date +%s)-$$"
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     CREDX_RECOVERY_RESTORED_SHA="$restored_source_sha" \
@@ -247,3 +264,4 @@ fi
 rollback_armed=false
 
 echo "==> EC2 deployment total: $(( $(date +%s) - deploy_started_at ))s"
+

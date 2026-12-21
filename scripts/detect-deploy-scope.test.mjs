@@ -188,6 +188,7 @@ test("failed-release diagnostics and handoff orchestration must not auto-promote
   const input = { sha, before, event: "push", ref: "refs/heads/main", repository: "fixture/repo" };
   for (const filename of ["scripts/ssm-deploy-failure.py", "scripts/test_ssm_deploy_failure.py",
       "deploy/no-docker/frontend-handoff.py", "deploy/no-docker/test_frontend_handoff.py",
+      "deploy/no-docker/deploy-recovery.sh", "deploy/no-docker/recovery-gateway.py", "deploy/no-docker/test_recovery_gateway.py",
       "scripts/ssm-host-diagnostics.py", "scripts/test_ssm_host_diagnostics.py"]) {
     const io = {git: args => args[0] === "rev-parse" ? sha : filename + "\0",
                 api: () => {throw new Error("Must hold before API or runtime dispatch");}};

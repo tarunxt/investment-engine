@@ -99,6 +99,24 @@ restore_backend() {
 }
 if [[ "${1:-}" == --restore ]]; then restore_backend; exit 0; fi
 if [[ "${1:-}" == --preflight ]]; then preflight; exit 0; fi
+if [[ "${1:-}" == --recheck-restored ]]; then
+  # The locked outer driver has verified the restored tracked source and a
+  # ready, contained read bridge before this operation. Restart only these
+  # two consumers from the proven source so an old in-memory process cannot
+  # be confused with restored runtime. The gateway stays on the bridge.
+  require_lock
+  preflight
+  sudo systemctl stop investor-backend investor-recovery-analysis
+  sudo systemctl start investor-recovery-analysis investor-backend
+  wait_for_backend_ready
+  preflight
+  for path in /zerodha/status /zerodha/portfolio /runs/scorecards/india/revisions /runs/scorecards/indmoney_us/revisions; do
+    code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8000$path")
+    [[ "$code" == 401 ]]
+  done
+  echo 'Verified restored canonical API and isolated worker; bridge retained until routing verification.'
+  exit 0
+fi
 if [[ "${1:-}" == --post-frontend-check ]]; then
   require_lock
   preflight
@@ -197,3 +215,4 @@ for path in /zerodha/status /zerodha/connection /zerodha/login-url /zerodha/port
 done
 assert_financial_stopped
 echo 'Recovery API and isolated worker promoted; financial services remain stopped.'
+

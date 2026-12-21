@@ -150,7 +150,11 @@ if args[:2]==['python3','-']:
 if args and args[0]=='chown': raise SystemExit(0)
 os.execvp(args[0],args)
 """)
-        self.executable(self.bin/"python3",common+"os.execv(os.environ['FIXTURE_PYTHON'],[os.environ['FIXTURE_PYTHON'],*args])\n")
+        self.executable(self.bin/"python3",common+"""
+if os.getenv('FIXTURE_RESTORED_PROOF') and len(args) > 1 and args[0].endswith('backend-recovery-artifact.py') and args[1]=='verify-restored':
+    print('a'*40);raise SystemExit(0)
+os.execv(os.environ['FIXTURE_PYTHON'],[os.environ['FIXTURE_PYTHON'],*args])
+""")
         self.executable(self.bin/"systemctl",common+"""
 states=json.loads((root/'state.json').read_text());action=args[0]
 if action=='show':
@@ -191,6 +195,7 @@ elif action=='reset':
     if os.getenv('FIXTURE_CORRUPT_BACKUP'):
         backup=next(app.glob('.recovery-release-*/backend-source.tar.gz'))
         with backup.open('ab') as target: target.write(b'corrupt')
+elif action=='diff' and os.getenv('FIXTURE_RESTORED_PROOF') and '--cached' not in args: raise SystemExit(1)
 elif action not in ('diff','fetch','cat-file'): raise SystemExit('Unexpected git mutation')
 """)
         self.executable(self.bin/"gh",common+"""
@@ -261,6 +266,29 @@ else: print('401',end='')
         commands=(self.root/'commands').read_text()
         self.assertIn('gateway-start',commands)
         self.assertNotIn('systemctl stop investor-backend',commands)
+        self.assertNotIn('reset --hard',commands)
+
+    def test_retained_bridge_without_restored_source_proof_blocks_all_promotion(self):
+        self.prepare_bridge_fixture()
+        (self.app/'.credx-deploy-read-bridge').mkdir()
+        result=self.run_workflow()
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('RECOVERY_BRIDGE_BLOCKED',result.stderr)
+        commands=(self.root/'commands').read_text()
+        self.assertNotIn('systemctl stop investor-backend',commands)
+        self.assertNotIn('gateway-recover-check',commands)
+        self.assertNotIn('reset --hard',commands)
+
+    def test_retained_bridge_check_gates_restored_restart_and_failed_finish_blocks_new_release(self):
+        self.prepare_bridge_fixture()
+        (self.app/'.credx-deploy-read-bridge').mkdir()
+        result=self.run_workflow(FIXTURE_RESTORED_PROOF='1',FIXTURE_GATEWAY_FAIL='recover-finish')
+        self.assertNotEqual(result.returncode,0)
+        commands=(self.root/'commands').read_text()
+        self.assertLess(commands.index('verify-restored'),commands.index('gateway-recover-check'))
+        self.assertLess(commands.index('gateway-recover-check'),commands.index('systemctl stop investor-backend'))
+        self.assertLess(commands.index('systemctl start investor-recovery-analysis investor-backend'),commands.index('gateway-recover-finish'))
+        self.assertNotIn('snapshot ',commands)
         self.assertNotIn('reset --hard',commands)
 
     def test_bridge_retained_through_failed_backend_rollback(self):
@@ -467,3 +495,4 @@ else: print('401',end='')
 
 
 if __name__=='__main__': unittest.main()
+

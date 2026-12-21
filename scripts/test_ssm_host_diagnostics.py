@@ -2,10 +2,12 @@ import copy
 import datetime
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import textwrap
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -45,6 +47,37 @@ def encode(data):
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_ssm_transport_preserves_exact_stdout_including_existing_newline(self):
+        # Exercise the actual transport and CLI, not a reimplementation of jq.
+        # AWS SSM's StandardOutputContent already contains a terminal newline.
+        data = receipt()
+        data["observed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        stdout = encode(data)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            aws = root / "aws"
+            aws.write_text("#!/usr/bin/env python3\n"
+                           "import json, os, sys\n"
+                           "if sys.argv[2] == 'send-command':\n"
+                           " print('01234567-89ab-cdef-0123-456789abcdef')\n"
+                           "elif sys.argv[2] == 'get-command-invocation':\n"
+                           " print(json.dumps({'Status':'Success','StandardOutputContent':os.environ['FIXTURE_STDOUT']}))\n"
+                           "else: raise SystemExit(2)\n")
+            aws.chmod(0o700)
+            env = {**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                   'RUNNER_TEMP': str(root), 'FIXTURE_STDOUT': stdout}
+            invocation = subprocess.run(
+                ['bash', str(ROOT / 'scripts/wait-for-ssm-command.sh'),
+                 'CredXReadHostDiagnostics', 'i-' + '1' * 17, '{}', '90'],
+                env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(invocation.returncode, 0, invocation.stderr)
+            saved = (root / 'ssm-output').read_bytes()
+            self.assertEqual(saved, stdout.encode())
+            validated = subprocess.run([sys.executable, str(PARSER_PATH)], input=saved,
+                                       capture_output=True, timeout=5)
+            self.assertEqual(validated.returncode, 0, validated.stdout.decode())
+            self.assertIn(b'CREDX_CANONICAL_PATH_OBSERVED yes', validated.stdout)
+
     def test_canonical_and_bridge_distinction(self):
         data = receipt()
         self.assertTrue(parser.canonical_path_observed(parser.read_receipt(encode(data), NOW)))
