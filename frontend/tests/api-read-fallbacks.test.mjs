@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { NextRequest, NextResponse } from "next/server.js";
 
 function read(relativePath) {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -57,6 +58,64 @@ function loadUrlsModule() {
     },
   );
   return loaded.exports;
+}
+
+// Exercise the real BFF handler, bounded transport and NextResponse, with
+// synthetic upstream responses only. The actual response constructor rejects
+// even a zero-length ArrayBuffer for statuses that must have no body.
+function loadBackendProxy(upstreamResponse) {
+  const transport = { exports: {} };
+  new Function("exports", "module", transpileTypeScript("../lib/boundedApiTransport.ts", ts.ModuleKind.CommonJS))(transport.exports, transport);
+  const loaded = { exports: {} };
+  const calls = [];
+  const imports = {
+    "next/server": { NextRequest, NextResponse },
+    "@/lib/apiErrors": { SESSION_REFRESH_CONFLICT: "SESSION_REFRESH_CONFLICT" },
+    "@/lib/boundedApiTransport": transport.exports,
+    "@/app/api/bullpen-ai/_lib/serverBackendSession": {
+      createBackendSessionContext: async () => ({ accessToken: "synthetic" }),
+      rotateBackendTokens: async () => { throw new Error("Unexpected refresh"); },
+    },
+    "@/app/api/bullpen-ai/_lib/backendBullpenRuntime": { BackendRuntimeHttpError: class extends Error {} },
+  };
+  new Function("exports", "module", "require", "fetch", "process", transpileTypeScript("../app/backend-api/[...path]/route.ts", ts.ModuleKind.CommonJS))(
+    loaded.exports, loaded, (name) => {
+      assert.ok(imports[name], `Unexpected import: ${name}`);
+      return imports[name];
+    }, async (url, options) => {
+      calls.push({ url, options });
+      return upstreamResponse();
+    }, { env: { BACKEND_API_URL: "http://backend.invalid" } },
+  );
+  return { handlers: loaded.exports, calls };
+}
+
+for (const market of ["india", "indmoney_us"]) {
+  test(`workflow observation acknowledgement survives the BFF for ${market}`, async () => {
+    const { handlers, calls } = loadBackendProxy(() => new Response(null, { status: 204, headers: { "cache-control": "private, no-store" } }));
+    const path = ["runs", "auto-rebalance-history", market, "42", "events"];
+    const result = await handlers.POST(new NextRequest(`https://credx.invalid/backend-api/${path.join("/")}`, {
+      method: "POST", body: JSON.stringify({ type: "basket" }), headers: { "x-correlation-id": "receipt-test", "content-type": "application/json" },
+    }), { params: Promise.resolve({ path }) });
+    assert.equal(result.status, 204);
+    assert.equal(result.body, null);
+    assert.equal(result.headers.get("x-correlation-id"), "receipt-test");
+    assert.equal(result.headers.get("cache-control"), "private, no-store");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.method, "POST");
+  });
+}
+
+for (const [method, status, body] of [["GET", 304, null], ["POST", 205, null], ["HEAD", 200, null], ["GET", 200, '{"ok":true}'], ["POST", 422, '{"detail":"invalid"}'], ["POST", 503, '{"code":"RECOVERY_CONTAINMENT"}']]) {
+  test(`BFF preserves ${method} ${status} status and response body contract`, async () => {
+    const { handlers, calls } = loadBackendProxy(() => new Response(body, { status }));
+    const path = ["runs", "synthetic"];
+    const result = await handlers[method](new NextRequest(`https://credx.invalid/backend-api/${path.join("/")}`, { method }), { params: Promise.resolve({ path }) });
+    assert.equal(result.status, status);
+    if (body === null) assert.equal(result.body, null);
+    else assert.equal(await result.text(), body);
+    assert.equal(calls.length, 1);
+  });
 }
 
 test("authenticated browser API reads stay on the same-origin BFF", () => {
