@@ -103,6 +103,9 @@ if [[ "${1:-}" == --post-frontend-check ]]; then
   require_lock
   preflight
   curl -fsS --max-time 5 http://127.0.0.1:8000/health/ready >/dev/null
+  if [[ "${CREDX_RECOVERY_GATEWAY_REQUIRED:-0}" == 1 ]]; then
+    sudo python3 "$SCRIPT_DIR/recovery-gateway.py" verify
+  fi
   exit 0
 fi
 require_lock
