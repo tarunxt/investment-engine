@@ -336,3 +336,35 @@ async def test_simultaneous_overall_email_requests_share_one_durable_outbox_even
         event_id = rows[0].id
     assert [call.args for call in postgres_db.dispatch.call_args_list].count((event_id,)) == 1
     assert redis.calls == 1
+
+
+@pytest.mark.anyio
+async def test_india_basket_chart_reads_saved_calendar_with_aware_final(postgres_db, monkeypatch):
+    """Exercise asyncpg's real naive-UTC Stage timestamp binding."""
+    from fastapi import Response
+    from app.domains.scorecards import og_advice_routes, storage
+
+    manifest = {"as_of": START.isoformat(), "strategy": "og"}
+    revision = SimpleNamespace(id=17, manifest=manifest, row=SimpleNamespace(workflow_id=7001))
+    final = SimpleNamespace(data={"revision_id": 17}, row=SimpleNamespace(created_at=FINISH))
+    calendar = [{"date": "2026-01-02"}]
+
+    async def lookup(db, uid, portfolio, kind, record, *, sequence):
+        assert (uid, portfolio, sequence) == (OWNER.id, "india", 42)
+        return revision if kind == "revision" else final
+
+    async def chart(db, portfolio, inputs, final_at, *, calendar_events=None):
+        assert inputs is manifest and final_at == FINISH
+        assert calendar_events == calendar
+        return {"rows": {}}
+
+    monkeypatch.setattr(og_advice_routes.storage, "lookup", lookup)
+    monkeypatch.setattr(og_advice_routes, "basket_chart_reviews", chart)
+    async with postgres_db.sessions() as db:
+        db.add(AutoRebalanceWorkflowStage(workflow_id=7001,
+            stage=storage.stage_key("packet", "technical-v3", revision.id), status="completed",
+            created_at=START.replace(tzinfo=None), summary_json={"research": {"calendar_events": calendar}}))
+        await db.commit()
+        assert await og_advice_routes.basket_chart_review(
+            "india", 42, revision.id, Response(), 99, db, OWNER
+        ) == {"rows": {}}

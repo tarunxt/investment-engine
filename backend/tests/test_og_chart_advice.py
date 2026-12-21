@@ -99,3 +99,43 @@ async def test_basket_final_has_same_owned_revision_before_its_cutoff_is_used(mo
     response = Response()
     assert await og_advice_routes.basket_chart_review("indmoney_us", 41, 17, response, 99, object(), owner) == {"rows": {}}
     assert response.headers["Cache-Control"] == "private, no-store"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_final", [False, True])
+async def test_india_basket_calendar_query_uses_naive_utc_bind(monkeypatch, with_final):
+    """The saved Stage timestamp column is UTC without timezone."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from sqlalchemy.dialects import postgresql
+
+    final_at = datetime(2026, 12, 21, 9, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    manifest_at = datetime(2026, 12, 21, 8, 42, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    manifest = {"as_of": manifest_at.isoformat(), "strategy": "og"}
+    revision = SimpleNamespace(id=17, manifest=manifest, row=SimpleNamespace(workflow_id=3))
+    final = SimpleNamespace(data={"revision_id": 17}, row=SimpleNamespace(created_at=final_at))
+    calendar = [{"date": "2026-12-18"}]
+    cutoff = (final_at if with_final else manifest_at).astimezone(timezone.utc)
+
+    class DB:
+        async def scalar(self, stmt):
+            params = stmt.compile(dialect=postgresql.dialect()).params
+            dates = [v for v in params.values() if isinstance(v, datetime)]
+            assert dates == [cutoff.replace(tzinfo=None)]
+            return calendar
+
+    async def lookup(db, uid, portfolio, kind, record, *, sequence):
+        assert (uid, portfolio, sequence) == (9, "india", 41)
+        return revision if kind == "revision" else final
+
+    async def chart(db, portfolio, inputs, cutoff_at, *, calendar_events=None):
+        assert inputs is manifest and calendar_events is calendar
+        assert cutoff_at == (cutoff if with_final else None)
+        return {"rows": {}}
+
+    monkeypatch.setattr(og_advice_routes.storage, "lookup", lookup)
+    monkeypatch.setattr(og_advice_routes, "basket_chart_reviews", chart)
+    result = await og_advice_routes.basket_chart_review(
+        "india", 41, 17, Response(), 99 if with_final else None, DB(), SimpleNamespace(id=9)
+    )
+    assert result == {"rows": {}}
