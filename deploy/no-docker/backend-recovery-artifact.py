@@ -66,7 +66,8 @@ def snapshot(app_root, destination, previous_sha, *, restored=False):
     if len(previous_sha)!=40 or any(c not in "0123456789abcdef" for c in previous_sha): raise ValueError("Invalid previous SHA")
     backend=app_root/"backend"
     if backend.is_symlink() or destination.is_relative_to(backend) or any(destination.is_relative_to(app_root/name) for name in DIRECTORIES): raise ValueError("Unsafe artifact location")
-    paths=checked_files(app_root,tracked_sources(app_root, previous_sha if restored else None))
+    tracked = tracked_sources(app_root, previous_sha) if restored else tracked_sources(app_root)
+    paths=checked_files(app_root,tracked)
     if not any(p.is_relative_to(backend/"app") for p in paths): raise ValueError("No complete backend app found")
     destination.mkdir(mode=0o700,parents=True,exist_ok=False)
     archive=destination/"backend-source.tar.gz"
