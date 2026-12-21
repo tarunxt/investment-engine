@@ -331,3 +331,25 @@ test("changed fallback TypeScript modules parse", () => {
     transpileTypeScript(relativePath);
   }
 });
+
+test("open read circuits return a retryable recovery response rather than a false 504 or replayed mutation", async () => {
+  const { handlers, calls } = loadBackendProxy(() => new Response('{"message":"overloaded"}', { status: 503 }));
+  const path = ["runs", "synthetic"];
+  const request = (method) => new NextRequest(`https://credx.invalid/backend-api/${path.join("/")}`, { method });
+  const options = { params: Promise.resolve({ path }) };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await handlers.GET(request("GET"), options);
+    assert.equal(result.status, 503);
+    assert.equal((await result.json()).message, "overloaded");
+  }
+  const previous = calls.length;
+  const result = await handlers.GET(request("GET"), options);
+  assert.equal(result.status, 503);
+  assert.equal((await result.json()).code, "BACKEND_RECONNECTING");
+  assert.equal(result.headers.get("x-credx-error"), "BACKEND_RECONNECTING");
+  assert.ok(Number(result.headers.get("retry-after")) > 1);
+  assert.equal(calls.length, previous);
+  const mutation = await handlers.POST(request("POST"), options);
+  assert.equal(mutation.status, 503);
+  assert.equal(calls.length, previous + 1);
+});
