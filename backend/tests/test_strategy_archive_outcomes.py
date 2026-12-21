@@ -288,14 +288,15 @@ def test_action_pages_cover_contiguous_calendar_dates_with_bounded_requests():
 async def test_india_cross_partition_refresh_replaces_stale_receipt_without_mixing_or_rewriting(monkeypatch):
     from app.domains.scorecards import strategy_outcome_backfill as backfill
     from unittest.mock import AsyncMock
-    days = ["2026-11-30", "2026-12-01"]
+    days = ["2026-11-27", "2026-11-30"]
+    first_end = "2026-11-29"  # Actual fixed 30-calendar-day partition boundary
     exact = {INDIA_STOCK: INDIA_ISIN, INDIA_BENCH: BENCH_ISIN}
     history = {key: {day: make_bar("india", key, identity, day, 100 + i)
                      for i, day in enumerate(days)} for key, identity in exact.items()}
     schedule = {day: history[INDIA_STOCK][day]["as_of"] for day in days}
-    assert backfill.india_action_page(schedule, 0)[:2] == (days[0], days[0])
-    old = datetime.fromisoformat("2026-11-30T12:00:00+00:00")
-    later = datetime.fromisoformat("2026-12-01T12:00:00+00:00")
+    assert backfill.india_action_page(schedule, 0)[:2] == (days[0], first_end)
+    old = datetime.fromisoformat("2026-11-29T12:00:00+00:00")
+    later = datetime.fromisoformat("2026-11-30T12:00:00+00:00")
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
         async with engine.begin() as conn:
@@ -305,15 +306,16 @@ async def test_india_cross_partition_refresh_replaces_stale_receipt_without_mixi
         async with sessions.begin() as db:
             await archive.store_bars(db, "india", exact, history)
             for day, observed in zip(days, (old, later)):
-                d = date.fromisoformat(day)
-                await archive.store_action_windows(db, exact, day, day,
-                    {identity: [] for identity in exact.values()}, archive.nse_action_url(d, d), observed.isoformat())
+                partition_end = first_end if day == days[0] else day
+                await archive.store_action_windows(db, exact, day, partition_end,
+                    {identity: [] for identity in exact.values()},
+                    archive.nse_action_url(date.fromisoformat(day), date.fromisoformat(partition_end)), observed.isoformat())
         async with sessions() as db:
             receipts = await outcomes.action_receipts(db, exact, *map(date.fromisoformat, days), KNOWN)
             assert outcomes.comparable_window("india", INDIA_STOCK, INDIA_ISIN, days,
                 history[INDIA_STOCK], schedule, receipts[INDIA_ISIN], KNOWN) is None
         async def actions(client, start, end, identities):
-            assert (start, end) == (days[0], days[0])
+            assert (start, end) == (days[0], first_end)
             return {id_: {"actions": [], "url": archive.nse_action_url(date.fromisoformat(start), date.fromisoformat(end)),
                           "observed_at": KNOWN.isoformat()} for id_ in identities}
         monkeypatch.setattr(backfill.evidence, "india_prices", AsyncMock(return_value={}))
