@@ -534,7 +534,10 @@ async function bufferBackendResponse(
   // Browser-facing API calls are JSON payloads. Buffering makes the BFF
   // deadline cover body delivery too (not merely response headers), which
   // prevents a stalled upstream stream from leaving client state unresolved.
-  const body = method === "HEAD" ? null : await response.arrayBuffer();
+  // A Fetch response with no body (including 204/205/304) must remain null.
+  // Turning it into even an empty ArrayBuffer makes NextResponse throw and
+  // incorrectly reports a successful upstream mutation as an HTTP 502.
+  const body = method === "HEAD" || response.body === null ? null : await response.arrayBuffer();
   return {
     body,
     status: response.status,
