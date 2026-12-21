@@ -188,3 +188,31 @@ test('skipped no-job stage reports a skip timestamp instead of a scan in the sha
   assert.match(block, /No model dispatch/);
   assert.doesNotMatch(block, /Last Scan/);
 });
+
+
+test('persisted rule-only Swing skip is recognized by actual outcome and row functions', () => {
+  const tileSource = read('../components/shared/WorkflowStageTile.tsx');
+  // Unrelated rendering imports are not exercised by these pure status/row functions.
+  const unused = ['@/lib/stageDiagnostic', '@/lib/technicalReason', '@/lib/pairwisePresentation', '@/components/shared/StageErrorDetails', '@/lib/rebalanceCost', '@/app/console/dashboard/_components/StageDurationBreakdownDialog'];
+  const added = unused.filter(name => !modules[name]);
+  for (const name of added) modules[name] = {};
+  const hadDatetime = Object.hasOwn(modules, '@/lib/datetime');
+  if (!hadDatetime) modules['@/lib/datetime'] = { formatCompactStageTime: stamp => stamp || '—' };
+  try {
+    const { getStageOutcome, getLlmStageTileRows } = load(tileSource);
+    const savedSkip = { state: 'idle', runStatus: 'Swing not selected', completedAt: '2026-12-21T19:11:00Z', totalLlms: 0 };
+    assert.equal(getStageOutcome(savedSkip), 'skipped');
+    const rows = getLlmStageTileRows(savedSkip, 0, 'swing');
+    assert.equal(rows[0].label, 'Stage skipped at');
+    assert.equal(rows.find(row => row.label === 'LLMs Used').value, '0 · not dispatched');
+    assert.equal(rows.find(row => row.label === 'Cost incurred').value, 'No model dispatch');
+    assert.equal(rows.some(row => row.label === 'Last Scan'), false);
+    assert.equal(getStageOutcome({ state: 'idle' }), 'idle');
+    assert.equal(getStageOutcome({ ...savedSkip, state: 'failed' }), 'failed');
+    assert.equal(getStageOutcome({ ...savedSkip, state: 'running' }), 'running');
+    assert.equal(getStageOutcome({ state: 'completed', runStatus: 'completed' }), 'completed');
+  } finally {
+    for (const name of added) delete modules[name];
+    if (!hadDatetime) delete modules['@/lib/datetime'];
+  }
+});
