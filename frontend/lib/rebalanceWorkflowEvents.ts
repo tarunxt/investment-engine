@@ -1,4 +1,4 @@
-import { apiService } from "@/services/api";
+import { apiService, APIError, InvalidAPIResponseError, RequestTimeoutError, NetworkError } from "@/services/api";
 import { URLs } from "@/lib/urls";
 import { isCurrentWorkflowOwner, type WorkflowOwner } from "@/lib/workflowOwnerLifetime";
 
@@ -22,10 +22,24 @@ export function recordWorkflowObservation(
   details: Observation,
 ) {
   if (!isCurrentWorkflowOwner(owner)) return;
-  void apiService.post<void>(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/events", {
-    observation_id: crypto.randomUUID(), ...details,
-  }, { expectNoContent: true }).catch(() => {
-    console.warn("Workflow observation was not confirmed", portfolio, sequence, details.kind);
+  const observationId = crypto.randomUUID();
+  void apiService.post<unknown>(URLs.runs.autoRebalanceHistoryDetail(portfolio, sequence) + "/events?receipt=true", {
+    observation_id: observationId, ...details,
+  }, {
+    validate: (value) => {
+      if (!value || typeof value !== "object") return false;
+      const receipt = value as Record<string, unknown>;
+      return receipt.saved === true && receipt.observation_id === observationId &&
+        receipt.portfolio === portfolio && receipt.sequence === sequence;
+    },
+  }).catch((error: unknown) => {
+    // A failure can occur after commit. Keep it observable without logging
+    // payloads, credentials, raw server errors, or replaying the mutation.
+    const reason = error instanceof APIError ? `http_${error.status}` :
+      error instanceof InvalidAPIResponseError ? "invalid_receipt" :
+      error instanceof RequestTimeoutError ? "timeout" :
+      error instanceof NetworkError ? "network" : "unexpected";
+    console.warn("Workflow observation was not confirmed", portfolio, sequence, details.kind, reason);
   });
 }
 
