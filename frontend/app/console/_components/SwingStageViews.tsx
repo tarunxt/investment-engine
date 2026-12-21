@@ -60,6 +60,8 @@ export function SwingStageViews({ market, section, sequence, execution, strategy
   const run = record?.run;
   const stage = record?.stage;
   const jobs = run?.run_jobs ?? [];
+  // Only expose settings explicitly stated in the saved template; do not substitute today's standalone defaults.
+  const savedObjective = run?.prompt?.match(/for deploying exactly (INR|USD) ([\d,.]+)(?: \([^\r\n]*?\))? today, targeting maximum returns over the next ([^.\r\n]+)\./i);
   const result = run ? buildSwingFlow([run]) : undefined;
   const tab = readStageSection("ai-screener", section);
   const portfolio = "/console/" + (market === "india" ? "zerodha" : "indmoney-us");
@@ -87,9 +89,13 @@ export function SwingStageViews({ market, section, sequence, execution, strategy
     {record?.error && <p role="alert" className="text-rose-800">{record.error}</p>}
     {!record && ((sequence || id) || loadingRuns) && <p role="status">Loading Swing Scan evidence…</p>}
     {tab === "inputs" && <StageEvidence title="Inputs" rows={[...facts,
-      ["Investment amount for new runs", exportInvestmentAmount || undefined], ["Model targets", run ? jobs.length : selectedTargets.size],
+      ...(run ? [
+        ["Research amount in saved prompt", savedObjective ? savedObjective[1] + " " + savedObjective[2] : "See saved prompt"],
+        ["Research horizon in saved prompt", savedObjective?.[3] ?? "See saved prompt"],
+      ] as const : []),
+      ["Standalone new scan default", exportInvestmentAmount || undefined], ["Model targets", run ? jobs.length : selectedTargets.size],
     ]}>
-      <p className="text-sm">The market, candidate rules and strategy instructions are preserved in the prompt used by each run.</p>
+      <p className="text-sm">The saved prompt is authoritative for this execution. The standalone new-scan amount is a separate setting, not the OG workflow allocation or saved execution budget.</p>
       <Link className={scorecardButton} href={stageSectionHref(navigation,"prompts")}>Prompt</Link>
     </StageEvidence>}
     {tab === "coverage" && <StageEvidence title="Data Coverage" rows={[
