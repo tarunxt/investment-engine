@@ -23,7 +23,8 @@ export function useValueCalculation(output:Output, draftFor?:(row:Row)=>Draft) {
   }
   function popup(editor?:(row:Row)=>ReactNode) {
     const label = field && row ? `${labelFor(field)} calculation for ${row.symbol}` : "Calculation details";
-    // The native close event is queued. A rapid keyboard/click reopen can\n    // occur before the old close event is delivered; never clear a new modal.\n    return <dialog ref={dialog} aria-label={label} onClose={event=>{if(!event.currentTarget.open)setSelection(null);}}
+    // Native close is queued; never clear a newly reopened modal.
+    return <dialog ref={dialog} aria-label={label} onClose={event=>{if(!event.currentTarget.open)setSelection(null);}}
       className="m-auto max-h-[85vh] w-[min(40rem,94vw)] overflow-auto whitespace-normal rounded-xl border border-slate-200 p-5 text-left text-sm text-slate-800 shadow-lg backdrop:bg-slate-900/40">
       <div className="mb-3 flex items-start justify-between gap-4">
         <h2 className="text-lg font-semibold">{row?.symbol} · {field && labelFor(field)} calculation</h2>
