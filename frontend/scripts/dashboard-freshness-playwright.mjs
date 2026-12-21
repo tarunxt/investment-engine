@@ -391,7 +391,9 @@ try {
       assert.ok(await page.evaluate(() => window.kitePopups.length > 0 && window.kitePopups.every(popup => popup.closed)));
       if (state === "kite-connected") {
         await page.getByText("Kite capture 1").waitFor({ timeout: 4000 });
-        await indmoney.getByRole("button", { name: "Use 1 Dec 2026" }).click();
+        await indmoney.getByText("No verified session:", { exact: false }).waitFor();
+        await indmoney.getByRole("button", { name: "Confirm source shows 1 Dec 2026" }).click();
+        assert.equal(await indmoney.getByText("No verified session:", { exact: false }).count(), 0);
         assert.equal(await indmoney.getByLabel("US trading session").inputValue(), "2026-12-01");
         const input = indmoney.getByRole("textbox", { name: "Paste INDmoney data" });
         await input.evaluate(el => {
