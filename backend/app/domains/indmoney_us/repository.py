@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from datetime import date
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,3 +71,35 @@ class IndMoneyUsPortfolioSnapshotRepository:
             .limit(limit)
         )
         return list(result.scalars().all())
+
+    async def confirm_session(self, user_id: int, snapshot_id: int, confirmed: date, raw_text: str):
+        """Append an owner-attested session revision, retaining exact frozen source facts."""
+        from app.domains.dashboard.market_sessions import indmoney_capture_session
+
+        model = IndMoneyUsPortfolioSnapshot
+        original = await self._db.scalar(select(model).where(
+            model.user_id == user_id, model.id == snapshot_id,
+        ).with_for_update())
+        if original is None:
+            return None
+        if original.source != "manual_paste" or original.market_session_date is not None:
+            raise ValueError("Only a manual capture with an unverified session can be confirmed")
+        if original.raw_text != raw_text:
+            raise ValueError("Source snapshot contents no longer match")
+        if indmoney_capture_session(original.captured_at, confirmed) != confirmed:
+            raise ValueError("The confirmed session must be a real US session started by the original capture time")
+        marker = f"Market session {confirmed.isoformat()} attested by account owner for source snapshot #{snapshot_id}."
+        revisions = (await self._db.scalars(select(model).where(
+            model.user_id == user_id, model.captured_at == original.captured_at,
+            model.market_session_date == confirmed, model.raw_text == original.raw_text,
+        ).order_by(model.id.desc()))).all()
+        for revision in revisions:
+            if marker in (revision.parse_warnings or []):
+                return revision
+        # Copy the stored observations, not a fresh parse or a rounded client clock.
+        excluded = {"id", "created_at", "updated_at", "market_session_date", "parse_warnings"}
+        data = {column.key: deepcopy(getattr(original, column.key))
+                for column in model.__table__.columns if column.key not in excluded}
+        data["market_session_date"] = confirmed
+        data["parse_warnings"] = [*(original.parse_warnings or []), marker]
+        return await self.create_snapshot(data)
