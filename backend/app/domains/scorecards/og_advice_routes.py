@@ -46,7 +46,10 @@ async def basket_chart_review(
         events = await db.scalar(select(stage.summary_json["research"]["calendar_events"]).where(
             stage.workflow_id == revision.row.workflow_id,
             stage.stage == storage.stage_key("packet", "technical-v3", revision.id),
-            stage.created_at <= cutoff,
+            # TimestampMixin stores naive UTC; asyncpg cannot bind aware
+            # datetime values to a timestamp without time zone. Preserve the
+            # aware cutoff for market/calendar logic, normalize only this bind.
+            stage.created_at <= utc(cutoff).replace(tzinfo=None),
         ))
     return await basket_chart_reviews(db, portfolio, revision.manifest, final_at, calendar_events=events)
 

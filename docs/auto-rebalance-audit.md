@@ -479,3 +479,7 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   exclusions and an untouched out-of-sample period. Report gross FIFO and
   illustrative cost sensitivity separately from counterfactual net performance;
   do not claim an optimal threshold without sufficient measured evidence.
+* Verify India basket chart-review's saved technical calendar lookup against a
+  real PostgreSQL timestamp-without-timezone column. Bind naive UTC only at
+  the database boundary; preserve the original aware final/capture cutoff for
+  market logic. The US path does not perform this India calendar lookup.
