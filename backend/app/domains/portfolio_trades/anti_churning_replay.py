@@ -9,13 +9,17 @@ ZERO = Decimal(0)
 
 
 def protection_replay(fills, sessions, protection=10):
+    # Compare every threshold on the same fully verified sale cohort.
+    sessions = sorted(set(sessions))
     begin = sessions[-30] if len(sessions) >= 30 else (sessions[0] if sessions else None)
+    thresholds = sorted({5, 10, 15, 20, protection})
+    maximum = max(thresholds)
     groups = defaultdict(list)
     for fill in fills:
-        # Without a verified cross-venue identity, never merge symbols.
         groups[fill.isin or (fill.exchange, fill.symbol)].append(fill)
-    proceeds = cost = early_proceeds = early_cost = ZERO
-    recent_count = early_count = unknown = 0
+    proceeds = cost = ZERO
+    recent_count = known = unknown = 0
+    cohort = {n: {"sell_fills": 0, "notional": ZERO, "gross_pnl": ZERO} for n in thresholds}
     for group in groups.values():
         days = defaultdict(list)
         for fill in group:
@@ -28,46 +32,59 @@ def protection_replay(fills, sessions, protection=10):
                 tainted = True
             for fill in sorted(events, key=lambda f: (str(f.executed_at or ""), f.trade_key)):
                 if fill.side == "BUY":
-                    lots.append([fill.trade_date, fill.quantity, fill.price])
+                    lots.append([day, fill.quantity, fill.price])
                     continue
                 recent = begin is not None and begin <= day <= sessions[-1]
                 qty = fill.quantity
-                short = False
+                fragments = []
                 if recent:
                     recent_count += 1
+                valid = recent and day in sessions and not tainted and qty > ZERO
                 while qty > ZERO and lots:
                     lot = lots[0]
                     matched = min(qty, lot[1])
-                    if recent and not tainted:
-                        if lot[0] >= sessions[0] and day in sessions:
-                            age = sum(lot[0] < d < day for d in sessions)
-                            proceeds += matched * fill.price
-                            cost += matched * lot[2]
-                            if age < protection:
-                                early_proceeds += matched * fill.price
-                                early_cost += matched * lot[2]
-                                short = True
-                        elif sum(lot[0] < d < day for d in sessions) >= protection:
-                            proceeds += matched * fill.price
-                            cost += matched * lot[2]
+                    if valid:
+                        age = sum(lot[0] < d < day for d in sessions)
+                        # A pre-calendar lot is old enough only if its lower bound
+                        # exceeds every tested threshold. No invented exact age.
+                        if lot[0] not in sessions and not (lot[0] < sessions[0] and age >= maximum):
+                            valid = False
                         else:
-                            tainted = True
+                            fragments.append((age, matched * fill.price, matched * lot[2]))
                     qty -= matched
                     lot[1] -= matched
                     if not lot[1]:
                         lots.popleft()
-                if qty or tainted:
+                if qty:
                     tainted = True
-                    if recent:
-                        unknown += 1
-                if short:
-                    early_count += 1
+                if not recent:
+                    continue
+                if not valid or qty or tainted:
+                    unknown += 1
+                    continue
+                known += 1
+                proceeds += sum((p for _, p, _ in fragments), ZERO)
+                cost += sum((c for _, _, c in fragments), ZERO)
+                for threshold, stats in cohort.items():
+                    early = [(p, c) for age, p, c in fragments if age < threshold]
+                    if early:
+                        stats["sell_fills"] += 1
+                        stats["notional"] += sum((p for p, _ in early), ZERO)
+                        stats["gross_pnl"] += sum((p - c for p, c in early), ZERO)
+    sensitivity = {
+        str(n): {"protected_window_sell_fills": stats["sell_fills"],
+                 "early_sell_notional": str(stats["notional"]),
+                 "early_sale_gross_pnl": str(stats["gross_pnl"]),
+                 "illustrative_early_sale_fees": {
+                     str(bps): str(stats["notional"] * Decimal(bps) / 10000) for bps in (10, 25)}}
+        for n, stats in cohort.items()
+    }
     return {"start": str(begin) if begin else None, "end": str(sessions[-1]) if sessions else None,
-            "sell_fills": recent_count, "protected_window_sell_fills": early_count, "unknown_sell_fills": unknown,
-            "matched_sell_notional": str(proceeds), "early_sell_notional": str(early_proceeds),
-            "matched_gross_pnl": str(proceeds - cost), "early_sale_gross_pnl": str(early_proceeds - early_cost),
-            "illustrative_early_sale_fees": {str(bps): str(early_proceeds * Decimal(bps) / 10000) for bps in (10, 25)},
-            "basis": "Actual matched FIFO sell fragments; 30 completed sessions. Fee sensitivity only; not verified charges or counterfactual returns."}
+            "sell_fills": recent_count, "verified_sell_fills": known, "unknown_sell_fills": unknown,
+            "protection_sessions": protection, **sensitivity[str(protection)],
+            "matched_sell_notional": str(proceeds), "matched_gross_pnl": str(proceeds - cost),
+            "threshold_sensitivity": sensitivity, "calibration_status": "insufficient_counterfactual_evidence",
+            "basis": "Fully verified actual FIFO sell fills only, last 30 completed sessions. Uncertain fills excluded in full. Same cohort across thresholds. Illustrative fees only; not actual charges or counterfactual returns."}
 
 
 def read_replay(db, owner, market, sessions):
