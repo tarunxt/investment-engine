@@ -76,6 +76,8 @@ async def create_portfolio_snapshot(
         if snapshot is None:
             raise HTTPException(404, "Source snapshot not found")
         await db.commit()
+        # Reconciliation binds to the new snapshot ID even when holdings are unchanged.
+        background.add_task(enqueue_reconciliation, current_user.id, "us")
         await asyncio.to_thread(publish_indmoney_snapshot, current_user.id, snapshot.id)
         logger.info("INDmoney session attestation source %s revision %s for user %s",
                     request.source_snapshot_id, snapshot.id, current_user.id)
