@@ -364,3 +364,46 @@ async def test_outcome_repair_uses_verified_bse_csv_when_zip_unavailable(monkeyp
     assert bar["url"] == csv_url and bar["isin"] == wanted["BSE:500470"]
     assert archive.normalized_bar("india", "BSE:500470", wanted["BSE:500470"], day, bar)
 
+
+@pytest.mark.asyncio
+async def test_india_archive_does_not_read_stock_evidence_when_benchmark_is_unusable(monkeypatch):
+    from unittest.mock import AsyncMock
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            for table in (MarketDailyBar, MarketActionWindow):
+                await conn.run_sync(table.__table__.create)
+        sessions = async_sessionmaker(engine)
+        exact = {INDIA_BENCH: BENCH_ISIN}
+        async with sessions.begin() as db:
+            await archive.store_bars(db, "india", exact, {
+                INDIA_BENCH: {d: make_bar("india", INDIA_BENCH, BENCH_ISIN, d, 100) for d in DAYS}})
+        actual_read = archive.read_bars
+        read = AsyncMock(wraps=actual_read)
+        receipts = AsyncMock(wraps=outcomes.action_receipts)
+        monkeypatch.setattr(archive, "read_bars", read)
+        monkeypatch.setattr(outcomes, "action_receipts", receipts)
+        cohort = {"manifest": {"stocks": [{"listing": INDIA_STOCK, "isin": INDIA_ISIN}]},
+                  "screen_day": FRIDAY}
+        async with sessions() as db:
+            diagnostics = {}
+            loaded, latest, _ = await outcomes.load_outcomes(db, "india", [cohort], INDIA_BENCH,
+                datetime.fromisoformat("2026-12-16T00:00:00+00:00"), KNOWN, 2, diagnostics=diagnostics)
+            assert loaded == {} and latest == DAYS[-1]
+            assert diagnostics["window_status_counts"] == {"benchmark_action_receipt_missing": 1}
+            assert diagnostics["stock_archive_identities_read"] == 0
+            assert read.await_count == 1 and read.await_args.args[2] == exact
+            assert receipts.await_count == 1 and receipts.await_args.args[1] == exact
+            # An immature signal also needs only the benchmark bars, no actions.
+            read.reset_mock()
+            receipts.reset_mock()
+            diagnostics = {}
+            loaded, _, _ = await outcomes.load_outcomes(db, "india",
+                [{**cohort, "screen_day": DAYS[0]}], INDIA_BENCH,
+                datetime.fromisoformat("2026-12-16T00:00:00+00:00"), KNOWN, 2, diagnostics=diagnostics)
+            assert loaded == {}
+            assert diagnostics["window_status_counts"] == {"immature_or_calendar": 1}
+            assert read.await_count == 1
+            receipts.assert_not_awaited()
+    finally:
+        await engine.dispose()

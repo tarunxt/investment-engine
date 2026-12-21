@@ -1,5 +1,7 @@
 """Owner-scoped read-only review of existing immutable workflow records."""
 from datetime import datetime, time, timedelta, timezone
+import logging
+from time import perf_counter
 
 from sqlalchemy import select
 
@@ -10,6 +12,9 @@ from .storage import Stage, Workflow, of_kind
 from .evaluation import archived_market_data
 from .strategy_performance_metrics import actual_report, recommendation_report
 from .strategy_archive_outcomes import load_outcomes
+
+
+logger = logging.getLogger(__name__)
 
 
 def archive_coverage_label(diagnostics):
@@ -58,6 +63,14 @@ def execution_data(db, owner, portfolio, start, end):
 
 
 async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
+    phase_start = perf_counter()
+    phase_ms = {}
+    def phase(name):
+        nonlocal phase_start
+        now_tick = perf_counter()
+        phase_ms[name] = round((now_tick - phase_start) * 1000)
+        phase_start = now_tick
+        logger.info("strategy analytics phase market=%s phase=%s duration_ms=%d", portfolio, name, phase_ms[name])
     begin = datetime.combine(start, time.min, zone).astimezone(timezone.utc)
     until = datetime.combine(end + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
     now = min(until, datetime.now(timezone.utc))
@@ -108,7 +121,9 @@ async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
         for row in rows
         if isinstance(row.get("listing"), str) and row["listing"]
     }
+    phase("frozen_cohorts")
     benchmark, _, prices, calendar = await archived_market_data(db, owner, portfolio, listings=listings)
+    phase("legacy_market_packets")
     sessions = sorted(set(calendar) | prices.get(benchmark, {}).keys())
     sessions = [d for d in sessions if d <= end.isoformat()]
     # An absent benchmark bar remains missing rather than shrinking the window.
@@ -116,10 +131,13 @@ async def evaluate_strategy(db, owner, portfolio, start, end, horizon, zone):
     diagnostics = {}
     archive_outcomes, archive_latest, archive_status = await load_outcomes(
         db, portfolio, cohorts, benchmark, now, datetime.now(timezone.utc), horizon, diagnostics=diagnostics)
+    phase("verified_market_archive")
     fills, links = await db.run_sync(execution_data, owner, portfolio, start, end)
+    phase("execution_attribution")
     result = recommendation_report(cohorts, prices, benchmark, sessions, horizon, latest_bar or "", links,
                                    archive_outcomes=archive_outcomes)
-    return {**result, "start": start.isoformat(), "end": end.isoformat(), "horizon_sessions": horizon,
+    phase("recommendation_report")
+    return {**result, "phase_ms": phase_ms, "start": start.isoformat(), "end": end.isoformat(), "horizon_sessions": horizon,
             "benchmark": benchmark, "latest_archived_benchmark_session": max(filter(None, (latest_bar, archive_latest)), default=None),
             "verified_archive_outcome_windows": len(archive_outcomes), "verified_archive_status": archive_status,
             "verified_archive_diagnostics": diagnostics,
