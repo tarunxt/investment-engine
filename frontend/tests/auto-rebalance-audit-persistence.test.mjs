@@ -15,6 +15,9 @@ function compile(source) {
   assert.deepEqual(result.diagnostics, []);
   return result.outputText;
 }
+const timestampModule = { exports: {} };
+new Function("exports", "module", compile(readFileSync(new URL("../lib/workflowStartTimestamp.ts", import.meta.url), "utf8")))(timestampModule.exports, timestampModule);
+const { workflowStartTimestamp } = timestampModule.exports;
 const helperModule = { exports: {} };
 new Function("exports", "module", compile(readFileSync(new URL("../lib/autoRebalanceAudit.ts", import.meta.url), "utf8")))(helperModule.exports, helperModule);
 const { AutoRebalanceAuditSession, assertAutoRebalanceRunMetadata, autoRebalanceAuditKey, restoreAutoRebalanceAuditState } = helperModule.exports;
@@ -445,7 +448,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, actionablesRecovery: null, RunSideEffectPolicyNotice: () => null,
       auditStates: { zerodha: { key: "india:42", label: "India 42", status, message: "History not acknowledged" } },
-      activeAutoRebalanceMetadata: {}, preflightPortfolios: {}, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolios: {}, workflowExecution:{current:{zerodha:{}}}, states: { zerodha: workflowStates },
+      workflowStartTimestamp, activeAutoRebalanceMetadata: {}, preflightPortfolios: {}, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolios: {}, workflowExecution:{current:{zerodha:{}}}, states: { zerodha: workflowStates },
       hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(), activeExecution: value => ["queued", "running", "processing"].includes(value),
       technicalRecoveryActive: false, pairRecoveryActive: false, pairRecovery: undefined,
       pairPlanningBudget: {}, runSpendLimit: {}, RunSpendLimitNotice: () => null, scoreSupportedFactors: true,
