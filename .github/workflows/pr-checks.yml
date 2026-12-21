@@ -425,6 +425,8 @@ jobs:
           tests/bullpen-history-portfolio.test.mjs
           tests/runtime-performance-regressions.test.mjs
           tests/bullpen-server-auth.test.mjs
+          tests/audit9-auth-catch-boundaries.test.mjs
+          tests/audit9-security-policy-evidence.test.mjs
           tests/dashboard-refresh-errors.test.mjs
           tests/dashboard-portfolio-totals.test.mjs
           tests/automated-rebalance-popup-reliability.test.mjs
