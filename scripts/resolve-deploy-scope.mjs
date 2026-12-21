@@ -15,6 +15,8 @@ export const REVIEWED_ORCHESTRATION_PATHS = new Set([
   'deploy/no-docker/production-deploy.sh',
   'deploy/no-docker/credx-ssm-deploy.yml',
   'scripts/wait-for-ssm-command.sh',
+  'scripts/ssm-deploy-failure.py',
+  'scripts/test_ssm_deploy_failure.py',
 ]);
 const shaPattern = /^[0-9a-f]{40}$/;
 export function frontendProofPaths(paths) {
@@ -77,3 +79,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     for (const [key, value] of Object.entries(result)) console.log(`${key}=${value}`);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
+

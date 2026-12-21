@@ -181,3 +181,14 @@ test("production build and install use environment-scoped OIDC and Systems Manag
   assert.match(deploy, /wait-for-ssm-command\.sh CredXDeployRelease/);
   assert.doesNotMatch(deployWorkflow, /appleboy\/|runner_ssh_window|secrets\.EC2_SSH_KEY/);
 });
+
+
+test("read-only failed-release diagnostics must not auto-promote runtime", () => {
+  const sha = "1".repeat(40), before = "2".repeat(40);
+  const input = { sha, before, event: "push", ref: "refs/heads/main", repository: "fixture/repo" };
+  for (const filename of ["scripts/ssm-deploy-failure.py", "scripts/test_ssm_deploy_failure.py"]) {
+    const io = {git: args => args[0] === "rev-parse" ? sha : filename + "\0",
+                api: () => {throw new Error("Must hold before API or runtime dispatch");}};
+    assert.equal(resolveReleaseScope(input, io).scope, "held");
+  }
+});
