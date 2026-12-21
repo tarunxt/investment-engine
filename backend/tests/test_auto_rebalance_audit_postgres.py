@@ -107,6 +107,59 @@ async def postgres_db(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("portfolio,listing,benchmark", [
+    ("india", "NSE:ALPHA", "NSE:NIFTYBEES"),
+    ("indmoney_us", "NASDAQ:ALPHA", "NYSEARCA:SPY"),
+])
+async def test_strategy_archive_projection_preserves_saved_evidence(postgres_db, portfolio, listing, benchmark):
+    from app.domains.scorecards.evaluation import archived_market_data
+
+    venue = benchmark.split(":", 1)[0]
+    day = "2026-01-02"
+    calendar_only_day = "2026-01-05"
+    older = {"kind": "daily_bar", "as_of": f"{day}T15:00:00+00:00", "open": 100, "close": 102}
+    newer = {**older, "close": 105}
+    unrelated = f"{listing.split(':', 1)[0]}:OTHER"
+
+    async with postgres_db.sessions() as db:
+        workflow = await db.get(AutoRebalanceWorkflow, 7001)
+        workflow.portfolio = portfolio
+        db.add(User(id=8, email="other@example.test", username="other", password_hash="unused"))
+        await db.flush()
+        db.add(AutoRebalanceWorkflow(id=8001, user_id=8, portfolio=portfolio, sequence=1, label="Other owner"))
+        await db.flush()
+        packets = [
+            (7001, {"version": 2, "benchmark_listing": benchmark, "benchmark": [older],
+                    "listings": {listing: [older], unrelated: [older]}}),
+            (7001, {"version": 2, "benchmark_listing": benchmark, "listings": ["malformed legacy value"]}),
+            (7001, {"version": 2, **({"benchmark_listing": benchmark} if portfolio == "indmoney_us" else {}),
+                    "listings": {listing: [newer]}}),
+            (7001, {"version": 2, "benchmark_listing": None, "listings": {listing: [{**newer, "close": 300}]}}),
+            (7001, {"version": 3, "benchmark_listing": benchmark, "calendars": {venue: {calendar_only_day: {}}},
+                    "benchmark": [{**newer, "close": 400}], "listings": {listing: [{**newer, "close": 400}]}}),
+            (8001, {"version": 2, "benchmark_listing": benchmark, "benchmark": [{**newer, "close": 500}]}),
+        ]
+        for index, (workflow_id, research) in enumerate(packets):
+            db.add(AutoRebalanceWorkflowStage(workflow_id=workflow_id, stage=f"sc1.p.{index}",
+                                             status="completed", summary_json={"research": research}))
+        await db.commit()
+
+        broad_benchmark, broad_zone, broad_prices, broad_calendar = await archived_market_data(db, OWNER.id, portfolio)
+        scoped_benchmark, scoped_zone, scoped_prices, scoped_calendar = await archived_market_data(
+            db, OWNER.id, portfolio, listings={listing},
+        )
+        assert (scoped_benchmark, scoped_zone, scoped_calendar) == (broad_benchmark, broad_zone, broad_calendar)
+        assert scoped_calendar == {calendar_only_day}
+        assert scoped_prices == {key: broad_prices[key] for key in (listing, benchmark)}
+        assert scoped_prices[listing][day] == newer
+        assert scoped_prices[benchmark][day] == older
+
+        _, _, benchmark_only, retained_calendar = await archived_market_data(db, OWNER.id, portfolio, listings=set())
+        assert benchmark_only == {benchmark: broad_prices[benchmark]}
+        assert retained_calendar == scoped_calendar
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
 async def test_screener_start_can_overlap_swing_insert(postgres_db, monkeypatch, portfolio):
     from app.domains.runs.run_identity import guard_workflow_dispatch
