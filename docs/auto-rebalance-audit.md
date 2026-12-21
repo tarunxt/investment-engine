@@ -560,3 +560,12 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   in the test harness; do not weaken the authentication assertions to mask
   import changes. Verify the malformed, expired, chunked and valid cookie
   cases, and the previously recorded synthetic security-policy evidence.
+* When a historical INDmoney paste lacks a confirmed session, use its source-linked
+  session revision on the existing authenticated portfolio save route. Validate
+  owner, exact raw text, original timestamp/calendar, and absence of new trades;
+  copy frozen values instead of reparsing or rounding time. Keep original row,
+  persist the source ID in the attestation note, and deduplicate repeated
+  confirmations under the source-row lock. Longitudinal reads select the
+  newer revision at the identical full-precision captured_at; do not override
+  later actual captures or rewrite the frozen run. Cross-owner, invalid session
+  and mixed capture/trade requests must fail without a new record.
