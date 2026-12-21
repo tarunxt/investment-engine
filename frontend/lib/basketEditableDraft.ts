@@ -7,6 +7,11 @@ export function draftDirection(action: string | null | undefined): 'BUY' | 'SELL
   if (['Buy New','Add More','Add more','Buy'].includes(action ?? '')) return 'BUY';
   return null;
 }
+/** Presentation only: known zero-quantity, non-trade rows are not invalid orders. */
+export function nonTradePreviewStatus(group: string, units: number | null, action: string | null | undefined): string | null {
+  return (group === 'Hold' || group === 'No Action') && units === 0 && !draftDirection(action)
+    ? '0 shares to trade' : null;
+}
 export function suggestedDraftUnits(signed: number | null | undefined): number | null {
   return typeof signed === 'number' && Number.isFinite(signed) ? Math.abs(signed) : null;
 }

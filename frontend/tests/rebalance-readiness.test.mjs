@@ -161,3 +161,30 @@ test('OG research prompt uses saved risk and horizon in both markets without ove
   assert.match(buildSwingTradePrompt('india', settings.investmentAmount, settings), /next 1–3 months/);
   assert.equal(settings.horizon, '1–3 months');
 });
+
+
+test('zero guarded rows use non-trade display status without weakening any execution validator', () => {
+  const { nonTradePreviewStatus, editableDraftIssues } = load(read('../lib/basketEditableDraft.ts'));
+  for (const group of ['Hold', 'No Action']) {
+    for (const action of ['Hold', null, undefined]) {
+      assert.equal(nonTradePreviewStatus(group, 0, action), '0 shares to trade');
+      assert.equal(nonTradePreviewStatus(group, null, action), null);
+      assert.equal(nonTradePreviewStatus(group, 1, action), null);
+    }
+    for (const action of ['Trim', 'Sell All', 'Buy New', 'Add more'])
+      assert.equal(nonTradePreviewStatus(group, 0, action), null);
+  }
+  assert.equal(nonTradePreviewStatus('Review scores', 0, 'Hold'), null);
+  assert.ok(editableDraftIssues({ units: 0, price: null, currentUnits: 1, exchange: 'NSE', side: 'BUY', draftContext: { action: 'Hold', suggestedUnits: 0 } }).length > 0);
+  assert.match(read('../app/console/dashboard/_components/RebalanceWorkflowSections.tsx'), /nonTradePreviewStatus\(group\.action, order\.units, order\.draftContext\?\.action\)/);
+});
+
+test('skipped no-job stage reports a skip timestamp instead of a scan in the shared tile', () => {
+  const tile = read('../components/shared/WorkflowStageTile.tsx');
+  const block = tile.slice(tile.indexOf('export function getLlmStageTileRows'), tile.indexOf('const cost = formatRebalanceCost(info);', tile.indexOf('export function getLlmStageTileRows')));
+  assert.match(block, /outcome === "skipped" && !info\.published && \(info\.totalLlms \?\? 0\) === 0 && !info\.activeRunId/);
+  assert.match(block, /Stage skipped at/);
+  assert.match(block, /0 · not dispatched/);
+  assert.match(block, /No model dispatch/);
+  assert.doesNotMatch(block, /Last Scan/);
+});
