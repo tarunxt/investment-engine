@@ -5,6 +5,7 @@ import type { WorkflowStageKey } from "@/components/shared/WorkflowStageTile";
 export interface IndiaWorkflowCheckpoint {
   owner: number;
   metadata: AutoRebalanceRunMetadata;
+  reservationStartedAt?: string;
   boardVersion: number;
   stages: WorkflowStageKey[];
   screens: string[];

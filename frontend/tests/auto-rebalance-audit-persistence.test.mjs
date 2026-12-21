@@ -15,6 +15,9 @@ function compile(source) {
   assert.deepEqual(result.diagnostics, []);
   return result.outputText;
 }
+const timestampModule = { exports: {} };
+new Function("exports", "module", compile(readFileSync(new URL("../lib/workflowStartTimestamp.ts", import.meta.url), "utf8")))(timestampModule.exports, timestampModule);
+const { workflowStartTimestamp } = timestampModule.exports;
 const helperModule = { exports: {} };
 new Function("exports", "module", compile(readFileSync(new URL("../lib/autoRebalanceAudit.ts", import.meta.url), "utf8")))(helperModule.exports, helperModule);
 const { AutoRebalanceAuditSession, assertAutoRebalanceRunMetadata, autoRebalanceAuditKey, restoreAutoRebalanceAuditState } = helperModule.exports;
@@ -445,7 +448,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       require: (name) => { assert.equal(name, "react/jsx-runtime"); return jsxRuntime; },
       scoreRevision: null, zerodhaBasketOrders: [], latestIndiaWorkflow: null, indiaHistoryReady:true, preparedSwing: null, actionablesRecovery: null, RunSideEffectPolicyNotice: () => null,
       auditStates: { zerodha: { key: "india:42", label: "India 42", status, message: "History not acknowledged" } },
-      activeAutoRebalanceMetadata: {}, preflightPortfolios: {}, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolios: {}, workflowExecution:{current:{zerodha:{}}}, states: { zerodha: workflowStates },
+      workflowStartTimestamp, activeAutoRebalanceMetadata: {}, preflightPortfolios: {}, preflightErrors: {}, completionEmailWarnings: {}, runningPortfolios: {}, workflowExecution:{current:{zerodha:{}}}, states: { zerodha: workflowStates },
       hasActiveWorkflowStage: () => false, getQueuedStages: () => new Set(), activeExecution: value => ["queued", "running", "processing"].includes(value),
       technicalRecoveryActive: false, pairRecoveryActive: false, pairRecovery: undefined,
       pairPlanningBudget: {}, runSpendLimit: {}, RunSpendLimitNotice: () => null, scoreSupportedFactors: true,
@@ -488,7 +491,7 @@ test("workflow card retains pending status and omits the failed-history banner",
     const usCard = new Function(...Object.keys(usBindings), source)(...Object.values(usBindings));
     const usHtml = renderToStaticMarkup(usCard({ portfolio: "indmoneyUs", title: "OG Strategy", buttonLabel: "Run" }));
     assert.match(usHtml, /aria-label="Analysis only"[^>]*checked=""/);
-    const restored = { ...brokerBindings, latestIndiaWorkflow:{sequence:42,status:"processing",stages:[]},
+    const restored = { ...brokerBindings, latestIndiaWorkflow:{sequence:42,portfolio:"india",status:"processing",stages:[]},
       activeExecution:value=>value==="processing", runtimeOwner:{id:7}, loadLatestIdleStageInfo:async()=>{},
       SavedWorkflowControls:({workflow})=>createElement("button",null,"Pause and Kill "+workflow.sequence) };
     const restoredCard = new Function(...Object.keys(restored), source)(...Object.values(restored));
@@ -521,7 +524,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       technical: { state: "idle", workflowSequence: 42, published: { technical_recovery: { state: "scheduled", next_retry: "2026-11-30T13:00:00Z" } } },
       pairwise: { state: "idle", workflowSequence: 42 },
     };
-    const recovered = { ...restored, latestIndiaWorkflow: { sequence: 42, status: "partial", stages: [], created_at: "2026-12-11T03:16:49Z" },
+    const recovered = { ...restored, latestIndiaWorkflow: { sequence: 42, portfolio: "india", status: "partial", stages: [], created_at: "2026-12-11T03:16:49Z" },
       states: { zerodha: backoffStates }, technicalRecoveryActive: true, pairRecoveryActive: true,
       pairRecovery: { phase: "waiting for market evidence", next_at: 1796043600 }, stageLedger: true,
       StrategyRiskHorizon: ({market})=>createElement("button",null,"Strategy Risk & Horizon for "+market) };

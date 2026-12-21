@@ -702,6 +702,9 @@ async def reserve_auto_rebalance_label(
         await db.rollback()
         raise HTTPException(422, str(exc)) from exc
     await db.flush()
+    created_at = workflow.created_at
+    created_at = (created_at.replace(tzinfo=timezone.utc) if created_at.tzinfo is None
+                  else created_at.astimezone(timezone.utc))
     workflow_events.record(db, workflow.id, "workflow.created", "sync",
                            status=workflow.status, policy_mode=(workflow.side_effect_policy_json or {}).get("mode"))
     await db.commit()
@@ -710,6 +713,7 @@ async def reserve_auto_rebalance_label(
         portfolio=body.portfolio,
         sequence=sequence,
         label=workflow.label,
+        created_at=created_at,
         side_effect_policy=workflow.side_effect_policy_json,
     )
 
