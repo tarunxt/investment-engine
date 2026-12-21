@@ -206,6 +206,10 @@ def complete_us_vintage(history, schedule):
     if not schedule or not set(schedule) <= set(history):
         return False
     bars = [history[day] for day in schedule]
+    # Conflicting immutable observations in a single capture are explicit
+    # unknowns (None), not complete bar data.
+    if any(not isinstance(bar, dict) for bar in bars):
+        return False
     stamps = {archive.timestamp(bar.get("received_at")) for bar in bars}
     return (len(stamps) == 1 and None not in stamps and all(
         (bar.get("basis"), bar.get("feed")) == ("provider-split-adjusted", "yahoo-venue-chart")

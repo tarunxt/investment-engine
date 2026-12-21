@@ -213,6 +213,7 @@ def test_only_coherent_complete_adjusted_us_capture_is_already_covered():
     assert not complete_us_vintage({"2026-12-17": row}, days)
     assert not complete_us_vintage({**good, "2026-12-18": {**row, "received_at": "2026-12-21T12:02:00+00:00"}}, days)
     assert not complete_us_vintage({**good, "2026-12-18": {**row, "volume": None}}, days)
+    assert not complete_us_vintage({**good, "2026-12-18": None}, days)
 
 
 @pytest.mark.asyncio
