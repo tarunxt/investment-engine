@@ -18,6 +18,7 @@ function loadModule(path, imports = {}, suffix = "") {
 function loadProxyBudgets() {
   return loadModule("../app/backend-api/[...path]/route.ts", {
     "@/lib/boundedApiTransport": { ApiOriginCircuitBreaker: class {} },
+    "@/lib/apiErrors": loadModule("../lib/apiErrors.ts"),
   }, "\nexport { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs, getCapturedPortfolioAnalysisReadScope, getResearchHistoryReadScope, getEquityReadCircuitScope };\n");
 }
 
@@ -148,7 +149,7 @@ test("Zerodha quotes and order books have a browser deadline beyond the BFF dead
 test("captured-read budgets do not expand unrelated reads or mutations", () => {
   const { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs } = loadProxyBudgets();
   for (const path of [
-    "zerodha/portfolio/2026-10-07", "indmoney-us/portfolio", "jobs/42",
+    "zerodha/portfolio/2026-10-07", "jobs/42",
     "zerodha/events/run", "zerodha/events/42/extra", "other/events/latest",
     "indmoney-us/threats/not-an-id",
   ]) {
@@ -276,4 +277,13 @@ test('workflow score history reads have isolated budgets and a slow chart can lo
   await advance(18000); await rejected;
   const retry = await executeBoundedApiRequest({ ...base, fetchCandidate: async () => response });
   assert.equal(retry.response.status, 200);
+});
+
+test("observed dashboard bootstrap routes have isolated longer read deadlines but unchanged mutation deadlines", () => {
+  const { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs } = loadProxyBudgets();
+  for (const path of ["zerodha/connection", "indmoney-us/portfolio", "dashboard/preferences", "auth/profile"]) {
+    assert.equal(getProxyAttemptTimeoutMs("GET", path), 7_000);
+    assert.equal(getProxyTotalTimeoutMs("GET", path), 12_000);
+    assert.equal(getProxyTotalTimeoutMs("POST", path), 8_000);
+  }
 });
