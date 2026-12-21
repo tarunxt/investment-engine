@@ -5,7 +5,7 @@ export type BuyHistoryMarket = "india" | "us";
 export type BuyHistoryListing = {symbol: string; exchange: string; isin?: string; aliases?: string[]};
 export type BuyHistoryFill = {
   id: string; symbol: string; exchange: string; trade_date: string; executed_at: string | null;
-  side: "BUY" | "SELL"; quantity: number; price: number;
+  side: "BUY" | "SELL"; quantity: number; price: number; delivery_quantity?: number | null;
   purchase_score: number | null; purchase_score_count: number;
   purchase_score_at?: string | null;
   buy_screeners?: string[];
@@ -119,16 +119,24 @@ export function basketBuyHistory(holding: Holding, ltp: number | null, fills: Bu
   const dayTrades = new Map<string, {buys: Set<string | null>; sells: Set<string | null>}>();
   let queueIndex = 0;
   let unmatchedSale = false;
+  let adjusted = false;
   for (const fill of ordered) {
+    // Only the backend's broker-snapshot corroborated receipt can change
+    // remaining delivery quantities. Executed quantities remain raw.
+    const delivery = indiaVenue(holding.listing.exchange) ? fill.delivery_quantity : null;
+    const units = delivery ?? fill.quantity;
+    if (!finite(units) || units < 0 || units > fill.quantity) { unmatchedSale = true; continue; }
+    if (delivery != null && delivery !== fill.quantity) adjusted = true;
+    if (!units) continue;
     const day = dayTrades.get(fill.trade_date) ?? {buys: new Set(), sells: new Set()};
     dayTrades.set(fill.trade_date, day);
     if (fill.side === "BUY") {
       day.buys.add(fill.executed_at);
-      lots.push({fill, remaining: fill.quantity});
+      lots.push({fill, remaining: units});
       continue;
     }
     day.sells.add(fill.executed_at);
-    let stillToMatch = fill.quantity;
+    let stillToMatch = units;
     while (queueIndex < lots.length && stillToMatch > 0) {
       const lot = lots[queueIndex];
       const matched = Math.min(lot.remaining, stillToMatch);
@@ -174,6 +182,7 @@ export function basketBuyHistory(holding: Holding, ltp: number | null, fills: Bu
     primary: single ? transactions[0] : null,
     transactions: single ? [] : transactions,
     reconciled,
+    deliveryNetted: adjusted && reconciled,
   };
 }
 
