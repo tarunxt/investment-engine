@@ -2,6 +2,7 @@ import redis.asyncio as aioredis
 from redis.exceptions import WatchError
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -825,12 +826,21 @@ async def get_auto_rebalance_events(
     return await workflow_events.list_events(db, current_user.id, portfolio, sequence, before, limit)
 
 
-@router.post("/auto-rebalance-history/{portfolio}/{sequence}/events", status_code=204)
+@router.post("/auto-rebalance-history/{portfolio}/{sequence}/events", status_code=204,
+             responses={200: {"description": "Saved observation identity (opt-in receipt)"}})
 async def save_auto_rebalance_observation(
     portfolio: Literal["india", "indmoney_us"], sequence: int, body: workflow_events.BrowserObservation,
+    receipt: bool = Query(False),
     db: AsyncSession = Depends(get_async_db), current_user: User = Depends(get_current_user),
 ):
     await workflow_events.save_observation(db, current_user.id, portfolio, sequence, body)
+    headers = {"Cache-Control": "private, no-store"}
+    if receipt:
+        return JSONResponse({
+            "saved": True, "observation_id": str(body.observation_id),
+            "portfolio": portfolio, "sequence": sequence,
+        }, headers=headers)
+    return Response(status_code=204, headers=headers)
 
 
 @router.post("/auto-rebalance-history/{portfolio}/{sequence}/cancel")
