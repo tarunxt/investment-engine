@@ -64,6 +64,31 @@ class FailureEvidenceTest(unittest.TestCase):
             self.assertIn(expected, result["failure_categories"])
             self.assertNotIn("PRIVATE_REDACT_ME", json.dumps(result))
 
+    def test_recovery_only_requires_exact_paired_receipts(self):
+        invocation = {
+            "DocumentName": "CredXDeployRelease", "Status": "Failed", "ResponseCode": 1,
+            "StandardOutputContent": "==> Verified checked-out sources after production rollback\n"
+            "CREDX_RECOVERY_GATEWAY recover-retained ok\n",
+            "StandardErrorContent": "RECOVERED_PREVIOUS_RELEASE: canonical routing restored; new promotion intentionally not started.\n",
+        }
+        actual = module.report(invocation)
+        self.assertEqual(actual["last_observed_phase"], "retained_recovery_complete")
+        self.assertEqual(actual["failure_categories"], ["recovery_only_exit"])
+        self.assertEqual(actual["status"], "Failed")
+        for partial in (
+            {"StandardOutputContent": "CREDX_RECOVERY_GATEWAY recover-retained ok\n"},
+            {"StandardOutputContent": invocation["StandardOutputContent"].replace("recover-retained ok", "recover-retained ok extra")},
+            {"StandardErrorContent": "prefix " + invocation["StandardErrorContent"]},
+            {"StandardErrorContent": invocation["StandardErrorContent"] + "ROLLBACK_BLOCKED: error\n"},
+            {"StandardOutputContent": invocation["StandardOutputContent"] + "==> Exact source sync: candidate\n"},
+            {"ResponseCode": 2},
+            {"Status": "TimedOut"},
+        ):
+            with self.subTest(partial=partial):
+                actual = module.report({**invocation, **partial})
+                self.assertNotIn("recovery_only_exit", actual["failure_categories"])
+                self.assertNotEqual(actual["last_observed_phase"], "retained_recovery_complete")
+
     def test_fingerprint_mismatch_and_receipts_are_redacted(self):
         report = module.report({
             "DocumentName": "CredXDeployRelease", "Status": "Failed",

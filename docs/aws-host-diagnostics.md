@@ -61,6 +61,11 @@ canonical backend recovery.
   with `RECOVERED_PREVIOUS_RELEASE` without starting a new promotion. Verify
   the restored authenticated UI and host receipt before dispatching the next
   release. This result is a recovery milestone, not a successful deployment.
+  The redacted deployment diagnostic reports `retained_recovery_complete` /
+  `recovery_only_exit` only when the verified source, exact paired recovery
+  receipts and failure exit code agree and no other failure or promotion
+  receipt contradicts them. Always confirm the separate host receipt and
+  authenticated live UI; the failed release status remains unchanged.
 
 The AWS role must not permit callers to supply their own commands to this
 document or add broad IAM, shell, network, secret or broker permissions.
