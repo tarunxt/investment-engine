@@ -18,6 +18,7 @@ function loadTypescriptModule(relativePath) {
 
 const {
   ApiOriginCircuitBreaker,
+  ApiTransportCircuitOpenError,
   ApiTransportDeadlineError,
   executeBoundedApiRequest,
 } = loadTypescriptModule("../lib/boundedApiTransport.ts");
@@ -464,4 +465,94 @@ test('protected-order POST pre-execution 401/403/422 remains authoritative with 
     assert.deepEqual(calls,status===401?['direct','direct']:['direct']);
     assert.equal(refreshes,status===401?1:0);
   }
+});
+
+test("all open circuits return a recovery error, not a false deadline, without sending a request", async () => {
+  const circuit = new ApiOriginCircuitBreaker(1, 30_000, 2_000);
+  const clock = new FakeClock();
+  for (const candidate of [direct, proxy]) circuit.recordFailure(candidate, "normal", 0);
+  let attempts = 0;
+  await assert.rejects(executeBoundedApiRequest(baseOptions({
+    circuit, clock, totalBudgetMs: 18_000, circuitRecoveryWaitMs: 2_000,
+    fetchCandidate: async () => { attempts++; return response(); },
+  })), (error) => error instanceof ApiTransportCircuitOpenError && error.retryAfterMs === 30_000);
+  assert.equal(clock.nowMs, 0);
+  assert.equal(attempts, 0);
+});
+
+test("fast read gateway failures permit one bounded recovery probe once the 2s interval passes", async () => {
+  const circuit = new ApiOriginCircuitBreaker(1, 30_000, 2_000);
+  const clock = new FakeClock();
+  const calls = [];
+  const failed = await executeBoundedApiRequest(baseOptions({
+    circuit, clock, totalBudgetMs: 4_000,
+    fetchCandidate: async (candidate) => { calls.push(candidate.stage); return response(502); },
+  }));
+  assert.equal(failed.response.status, 502);
+  calls.length = 0;
+  const recovered = executeBoundedApiRequest(baseOptions({
+    circuit, clock, totalBudgetMs: 4_000, circuitRecoveryWaitMs: 2_000,
+    fetchCandidate: async (candidate) => { calls.push(candidate.stage); return response(); },
+  }));
+  assert.deepEqual(calls, []);
+  clock.advance(1_999);
+  assert.deepEqual(calls, []);
+  clock.advance(1);
+  assert.equal((await recovered).response.status, 200);
+  assert.deepEqual(calls, ["primary"]);
+  assert.equal(circuit.snapshot(direct).phase, "closed");
+});
+
+test("fast network failures recover sooner, but overload and actual deadline failures keep full cooldown", async () => {
+  const circuit = new ApiOriginCircuitBreaker(1, 30_000, 2_000);
+  const clock = new FakeClock();
+  await assert.rejects(executeBoundedApiRequest(baseOptions({
+    candidates: [direct], circuit, clock, fetchCandidate: async () => { throw new TypeError("offline"); },
+  })), TypeError);
+  assert.equal(circuit.retryAfterMs(direct, 0), 2_000);
+  const overload = await executeBoundedApiRequest(baseOptions({
+    candidates: [proxy], circuit, clock, fetchCandidate: async () => response(429),
+  }));
+  assert.equal(overload.response.status, 429);
+  assert.equal(circuit.retryAfterMs(proxy, 0), 30_000);
+});
+
+test("late concurrent gateway failures do not prolong the already-open cooldown or shorten overload protection", () => {
+  const circuit = new ApiOriginCircuitBreaker(2, 30_000, 2_000);
+  circuit.recordFailure(direct, "normal", 0, true);
+  circuit.recordFailure(direct, "normal", 10, true);
+  circuit.recordFailure(direct, "normal", 100, true);
+  assert.equal(circuit.retryAfterMs(direct, 100), 1_910);
+  circuit.recordFailure(proxy, "normal", 0, false);
+  circuit.recordFailure(proxy, "normal", 10, true);
+  assert.equal(circuit.retryAfterMs(proxy, 10), 30_000);
+});
+
+test("mutations never wait or replay even if a circuit is already open", async () => {
+  const circuit = new ApiOriginCircuitBreaker(1, 30_000, 2_000);
+  const clock = new FakeClock();
+  circuit.recordFailure(direct, "normal", 0, true);
+  let attempts = 0;
+  await assert.rejects(executeBoundedApiRequest(baseOptions({
+    method: "POST", circuit, clock, totalBudgetMs: 4_000, circuitRecoveryWaitMs: 2_000,
+    fetchCandidate: async () => { attempts++; return response(); },
+  })), ApiTransportCircuitOpenError);
+  assert.equal(clock.nowMs, 0);
+  assert.equal(attempts, 0);
+});
+
+test("cancelling a safe recovery wait does not dispatch any request", async () => {
+  const circuit = new ApiOriginCircuitBreaker(1, 30_000, 2_000);
+  const clock = new FakeClock();
+  for (const candidate of [direct, proxy]) circuit.recordFailure(candidate, "normal", 0, true);
+  const caller = new AbortController();
+  let attempts = 0;
+  const result = executeBoundedApiRequest(baseOptions({
+    circuit, clock, totalBudgetMs: 4_000, circuitRecoveryWaitMs: 2_000, callerSignal: caller.signal,
+    fetchCandidate: async () => { attempts++; return response(); },
+  }));
+  caller.abort();
+  await assert.rejects(result, { name: "AbortError" });
+  assert.equal(attempts, 0);
+  assert.equal(clock.timers.size, 0);
 });

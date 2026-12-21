@@ -3,6 +3,7 @@ import { SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
 
 import {
   ApiOriginCircuitBreaker,
+  ApiTransportCircuitOpenError,
   ApiTransportDeadlineError,
   executeBoundedApiRequest,
   type BufferedTransportResponse,
@@ -85,7 +86,11 @@ const PUBLIC_BACKEND_PATHS = new Set([
   "health/live",
   "health/ready",
 ]);
-const originCircuit = new ApiOriginCircuitBreaker(2, 30_000);
+// A fast connection refusal / gateway 502 during backend restart is unlike
+// provider throttling or a true deadline. Probe the former sooner, keeping
+// the normal long cooldown for all other failure classes.
+const GATEWAY_RECOVERY_WAIT_MS = 2_000;
+const originCircuit = new ApiOriginCircuitBreaker(2, 30_000, GATEWAY_RECOVERY_WAIT_MS);
 // Read fallbacks share a circuit so a dead primary does not consume every
 // dashboard poll budget. Mutations are single-target and carry server-side
 // idempotency keys; they must still reach that target when a prior read opened
@@ -623,6 +628,7 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
       callerSignal: request.signal,
       totalBudgetMs: totalTimeoutMs,
       primaryAttemptBudgetMs: primaryAttemptTimeoutMs,
+      circuitRecoveryWaitMs: SAFE_FALLBACK_METHODS.has(request.method) ? GATEWAY_RECOVERY_WAIT_MS : 0,
       refreshAuthentication: backendSession && !revokeWithRefresh
         ? (signal) => rotateBackendTokens(backendSession, signal)
         : undefined,
@@ -699,6 +705,22 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
         {
           status: 401,
           headers: { "X-Correlation-ID": correlationId },
+        },
+      );
+    }
+
+    if (error instanceof ApiTransportCircuitOpenError) {
+      outcome = "circuit_open";
+      responseStatus = 503;
+      return NextResponse.json(
+        { code: "BACKEND_RECONNECTING", message: "Backend temporarily unavailable. Retry after the recovery interval." },
+        {
+          status: 503,
+          headers: {
+            "Retry-After": String(Math.max(1, Math.ceil(error.retryAfterMs / 1_000))),
+            "X-Correlation-ID": correlationId,
+            "X-CredX-Error": "BACKEND_RECONNECTING",
+          },
         },
       );
     }
