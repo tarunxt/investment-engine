@@ -18,6 +18,15 @@ const strategyMath = load('../lib/basketStrategyAllocation.ts');
 const parameterMath=load('../lib/portfolioParameters.ts');
 Object.assign(sharedColumnBindings, cashMath, strategyMath, parameterMath);
 const math=load('../lib/basketDisplayCalculations.ts');
+
+test('model valuation bridge discloses the snapshot-basis difference without altering targets', () => {
+  assert.deepEqual(math.allocationValuationBridge(1000.42, 840.77), { snapshotBasis: 1000.42, markedTargets: 840.77, difference: 159.65 });
+  assert.deepEqual(math.allocationValuationBridge(840.77, 1000.42), { snapshotBasis: 840.77, markedTargets: 1000.42, difference: -159.65 });
+  assert.deepEqual(math.allocationValuationBridge(100, 100), { snapshotBasis: 100, markedTargets: 100, difference: 0 });
+  assert.equal(math.allocationValuationBridge(null, 100), null);
+  assert.equal(math.allocationValuationBridge(100, NaN), null);
+  assert.equal(math.allocationValuationBridge(100, -1), null);
+});
 const buyHistoryMath = load('../lib/basketBuyHistory.ts', math);
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useMemo:React.useMemo,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
