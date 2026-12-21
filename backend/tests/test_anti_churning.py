@@ -240,3 +240,47 @@ def test_risk_admission_read_preserves_declined_ceiling(monkeypatch):
         assert result["status"] == "admission_blocked" and result["attempt_id"] is None
         assert result["notice"] == "No verified all-in INR ceiling"
     assert preflight.await_count == 2
+
+
+def test_replay_thresholds_share_verified_cohort_and_exclude_incomplete_fills():
+    from app.domains.portfolio_trades.anti_churning_replay import protection_replay
+    calendar = [date(2026, 10, 1) + timedelta(days=i) for i in range(72)]
+    calendar = [day for day in calendar if day.weekday() < 5]
+    def trade(i, qty, price, side, symbol, key):
+        day = calendar[i]
+        return SimpleNamespace(trade_date=day, quantity=Decimal(qty), price=Decimal(price),
+            side=side, trade_key=key, isin=None, exchange="NSE", symbol=symbol,
+            executed_at=datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc))
+    trades = [
+        trade(-8, 3, 10, "BUY", "VERIFIED", "a"),
+        trade(-1, 3, 12, "SELL", "VERIFIED", "b"),
+        trade(-2, 1, 10, "BUY", "INCOMPLETE", "c"),
+        trade(-1, 2, 12, "SELL", "INCOMPLETE", "d"),
+    ]
+    r = protection_replay(trades, calendar)
+    assert (r["sell_fills"], r["verified_sell_fills"], r["unknown_sell_fills"]) == (2, 1, 1)
+    assert Decimal(r["matched_sell_notional"]) == 36
+    assert Decimal(r["matched_gross_pnl"]) == 6
+    assert r["protected_window_sell_fills"] == 1
+    assert Decimal(r["early_sell_notional"]) == 36
+    assert [r["threshold_sensitivity"][str(n)]["protected_window_sell_fills"] for n in (5, 10, 15, 20)] == [0, 1, 1, 1]
+    assert r["calibration_status"] == "insufficient_counterfactual_evidence"
+
+
+def test_replay_excludes_ambiguous_same_day_execution_and_unknown_calendar_age():
+    from app.domains.portfolio_trades.anti_churning_replay import protection_replay
+
+    def trade(day, side, symbol, key, stamp):
+        return SimpleNamespace(trade_date=day, quantity=Decimal(1), price=Decimal(10),
+            side=side, trade_key=key, isin=None, exchange="NSE", symbol=symbol,
+            executed_at=stamp)
+    trades = [
+        trade(days[-1], "BUY", "AMBIGUOUS", "a", None),
+        trade(days[-1], "SELL", "AMBIGUOUS", "b", None),
+        trade(days[0] - timedelta(days=1), "BUY", "OLD", "c", None),
+        trade(days[-1], "SELL", "OLD", "d", None),
+    ]
+    r = protection_replay(trades, days)
+    assert r["unknown_sell_fills"] == r["sell_fills"] == 2
+    assert r["verified_sell_fills"] == r["protected_window_sell_fills"] == 0
+    assert Decimal(r["matched_sell_notional"]) == 0
