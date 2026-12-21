@@ -178,11 +178,16 @@ async def india_batch(sessions, client, exact, action_ids, venue, schedule, inde
         return {"requested_bars": 0, "received_bars": 0, "stored_bars": 0, "action_receipts": 0}
     async with sessions() as db:
         known = await archive.read_bars(db, "india", subset, days, now)
-        start, end, verified_end_close = india_action_page(schedule, index)
+        start, end, _ = india_action_page(schedule, index)
         eligible = {key: identity for key, identity in subset.items() if identity in action_ids}
         receipts = await archive.read_action_windows(db, eligible, {key: (start, end) for key in eligible}, now)
     missing = {day: close for day, close in days.items() if any(day not in known.get(key, {}) for key in subset)}
-    end_close = archive.timestamp(verified_end_close)
+    # A partition collected after its own last close is insufficient for an
+    # outcome window that crosses into a later partition. The outcome reader
+    # requires every receipt contributing to a window to be observed after
+    # that window's exit. Refresh the older partition through the newest
+    # completed session while keeping the same one-request-per-batch bound.
+    end_close = max(archive.timestamp(close) for close in schedule.values())
     missing_actions = {identity for key, identity in eligible.items() if key not in receipts
                        or not archive.timestamp(receipts[key].get("observed_at"))
                        or archive.timestamp(receipts[key]["observed_at"]) < end_close}
