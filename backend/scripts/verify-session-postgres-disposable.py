@@ -26,6 +26,8 @@ config=types.ModuleType('app.core.config')
 config.settings=types.SimpleNamespace(jwt_signing_key=SecretStr('synthetic-disposable-session-signing-material-'*3))
 sys.modules['app.core.config']=config
 import asyncio, unittest, json, time
+from datetime import datetime, timedelta
+from unittest.mock import patch
 from sqlalchemy import ForeignKey, Integer, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
@@ -82,6 +84,52 @@ class Proof(unittest.IsolatedAsyncioTestCase):
     async def claim(self,pair):
         async with self.sessions()as db:
             nonce=await RefreshIntents(SqlSessionFamilies(db)).claim(pair['refresh_token']);await db.commit();return nonce
+    async def browser_refresh(self, pair):
+        async with self.sessions() as db:
+            prepared = await RefreshIntents(SqlSessionFamilies(db)).prepare_browser_refresh(pair['refresh_token'])
+            await db.commit()
+            return prepared
+
+    async def test_browser_refresh_survives_lost_responses_and_legacy_reservations(self):
+        original = await self.issue()
+        # A release can interrupt a legacy request after it claims a nonce.
+        await self.claim(original)
+        first, retry = await asyncio.gather(self.browser_refresh(original), self.browser_refresh(original))
+        self.assertEqual(first['refresh_token'], retry['refresh_token'])
+        self.assertEqual(first['access_token'], retry['access_token'])
+        self.assertEqual((await self.active(first)).refresh_digest, digest(original['refresh_token']))
+
+        # The first request using the delivered cookie confirms it and prepares
+        # the next renewal. A lost response here can also be retried safely.
+        next_pair, next_retry = await asyncio.gather(self.browser_refresh(first), self.browser_refresh(first))
+        self.assertEqual(next_pair['refresh_token'], next_retry['refresh_token'])
+        self.assertEqual((await self.active(next_pair)).refresh_digest, digest(first['refresh_token']))
+        with self.assertRaises(HTTPException) as stale:
+            await self.browser_refresh(original)
+        self.assertEqual(stale.exception.status_code, 409)
+        await self.active(next_pair)
+
+        # Presenting the rotated credential to the legacy refresh endpoint
+        # still revokes the family. A prepared successor cannot restore it.
+        with self.assertRaises(HTTPException):
+            await self.rotate(original)
+        with self.assertRaises(HTTPException) as revoked:
+            await self.browser_refresh(next_pair)
+        self.assertEqual(revoked.exception.status_code, 401)
+
+    async def test_browser_refresh_never_extends_prepared_access_when_response_is_delayed(self):
+        original = await self.issue()
+        earlier = datetime.utcnow() - timedelta(minutes=16)
+        with patch('app.domains.auth.refresh_intent.datetime', wraps=datetime) as clock:
+            clock.utcnow.return_value = earlier
+            first = await self.browser_refresh(original)
+        expired = await self.browser_refresh(original)
+        self.assertEqual(expired['refresh_token'], first['refresh_token'])
+        self.assertEqual(expired['expires_in'], 0)
+        self.assertIsNone(JWTUtils.verify_access_token(expired['access_token']))
+        self.assertEqual((await self.active(original)).refresh_digest, digest(original['refresh_token']))
+        self.assertGreater((await self.browser_refresh(expired))['expires_in'], 0)
+
     async def test_current_logout_isolation(self):
         a,b,c=await self.issue(),await self.issue(),await self.issue(self.uid+1)
         async with self.sessions()as db:

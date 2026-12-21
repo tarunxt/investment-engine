@@ -685,7 +685,7 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
     if (error instanceof BackendRuntimeHttpError && error.status === 409) {
       outcome = "refresh_coordination_required";
       return NextResponse.json(
-        { code: SESSION_REFRESH_CONFLICT, message: "Your session update is in progress or could not be confirmed. Reload this page, or sign in again." },
+        { code: SESSION_REFRESH_CONFLICT, message: "Cred-X is restoring your session. Retry this page. If it still cannot load, sign in again." },
         { status: 409, headers: { "X-Correlation-ID": correlationId, "X-CredX-Error": SESSION_REFRESH_CONFLICT } },
       );
     }

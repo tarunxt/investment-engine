@@ -71,6 +71,7 @@ ns = dict(datetime=datetime, timedelta=timedelta, Optional=Optional, Dict=Dict,
           settings=SimpleNamespace(jwt_signing_key=SimpleNamespace(get_secret_value=lambda: KEY)))
 load("app/core/security.py", ns, {"JWTUtils", "AuthUtils"})
 load("app/domains/auth/session_lifecycle.py", ns)
+load("app/domains/auth/refresh_intent.py", ns)
 Lifecycle, JWT = ns["SessionLifecycle"], ns["JWTUtils"]
 
 
@@ -79,6 +80,7 @@ class Database:
         self.users = {uid: SimpleNamespace(id=uid, email=f"fixture{uid}@example.invalid",
                        is_active=True, role=SimpleNamespace(value="user")) for uid in (42, 99)}
         self.families = {}
+        self.intents = {}
         self.locks = {uid: asyncio.Lock() for uid in self.users}
         self.fail = False
         self.fail_commit = False
@@ -88,6 +90,7 @@ class Store:
     def __init__(self, db):
         self.db = db
         self.pending = {}
+        self.pending_intents = {}
         self.locked = None
 
     def check(self):
@@ -115,7 +118,17 @@ class Store:
 
     async def lock_intent(self, token_digest):
         self.check()
-        return None  # Baseline model suite has no dispatch-intent fixtures.
+        row = self.db.intents.get(token_digest)
+        if row is not None:
+            return self.pending_intents.setdefault(token_digest, copy.copy(row))
+        return self.pending_intents.get(token_digest)
+
+    async def create_intent(self, token_digest, sid, nonce_digest):
+        self.check()
+        intent = SimpleNamespace(family_id=sid, nonce_digest=nonce_digest, started=False,
+                                 browser_prepared_at=None)
+        self.pending_intents[token_digest] = intent
+        return intent
 
     async def active(self, uid, sid):
         self.check()
@@ -144,10 +157,12 @@ class Store:
         if self.db.fail_commit:
             raise RuntimeError("synthetic commit failure")
         self.db.families.update(self.pending)
+        self.db.intents.update(self.pending_intents)
         self.release()
 
     def release(self):
         self.pending = {}
+        self.pending_intents = {}
         if self.locked is not None:
             self.db.locks[self.locked].release()
             self.locked = None
@@ -180,6 +195,35 @@ class Proof(unittest.IsolatedAsyncioTestCase):
         if payload is None:
             raise ns["denied"]()
         return await Lifecycle(Store(self.db)).require_active(payload)
+
+    async def browser_refresh(self, token):
+        store = Store(self.db)
+        try:
+            pair = await ns["RefreshIntents"](store).prepare_browser_refresh(token)
+            await store.commit()
+            return pair
+        finally:
+            store.release()
+
+    async def test_lost_browser_response_recovers_until_successor_is_presented(self):
+        original = (await self.issue())["refresh_token"]
+        first, retry = await asyncio.gather(self.browser_refresh(original), self.browser_refresh(original))
+        self.assertEqual(first["refresh_token"], retry["refresh_token"])
+        self.assertEqual(first["access_token"], retry["access_token"])
+        family = await self.active(first["access_token"])
+        self.assertEqual(family.refresh_digest, ns["digest"](original))
+
+        next_pair = await self.browser_refresh(first["refresh_token"])
+        family = await self.active(next_pair["access_token"])
+        self.assertEqual(family.refresh_digest, ns["digest"](first["refresh_token"]))
+        with self.assertRaises(Denied) as stale:
+            await self.browser_refresh(original)
+        self.assertEqual(stale.exception.status_code, 409)
+        with self.assertRaises(Denied):
+            await self.rotate(original)
+        with self.assertRaises(Denied) as revoked:
+            await self.browser_refresh(next_pair["refresh_token"])
+        self.assertEqual(revoked.exception.status_code, 401)
 
     async def test_new_family_and_valid_rotation_preserve_purpose_and_lifetimes(self):
         pair = await self.issue()

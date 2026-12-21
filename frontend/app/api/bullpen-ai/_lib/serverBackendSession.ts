@@ -182,37 +182,22 @@ export async function rotateBackendTokens(
       BACKEND_REFRESH_TIMEOUT_MS,
     );
     try {
-      // Durable claim precedes dispatch across processes and delayed cookies.
-      // A duplicate/lost claim never recovers credentials or retries refresh.
-      const intent = await waitIndependently(
-        fetchBackendRuntimeJson<{ intent_nonce?: string }>("/auth/refresh-intent", {
-          method: "POST", body: { refresh_token: currentRefreshToken }, signal: controller.signal,
-        }), controller.signal,
-      );
-      if (typeof intent.intent_nonce !== "string" || !intent.intent_nonce) {
-        throw new Error("Refresh intent unavailable; sign in again.");
-      }
-      // Abort the upstream fetch and retire the flight even if a stalled body
-      // or transport does not settle on abort. Otherwise every later request
-      // for this session can rejoin the same hung promise after its own 504.
+      // The backend keeps the current credential until a later renewal presents
+      // its signed successor. Losing this response cannot strand the cookie.
       const refreshed = await waitIndependently(
-        fetchBackendRuntimeJson<BackendRefreshResponse>("/auth/refresh", {
+        fetchBackendRuntimeJson<BackendRefreshResponse>("/auth/browser-refresh", {
           method: "POST",
-          body: { refresh_token: currentRefreshToken, intent_nonce: intent.intent_nonce },
+          body: { refresh_token: currentRefreshToken },
           signal: controller.signal,
         }),
         controller.signal,
       );
       const accessToken = refreshed.access_token?.trim() || null;
       const refreshToken = refreshed.refresh_token?.trim() || null;
-      const expiresIn =
-        typeof refreshed.expires_in === "number" &&
-        Number.isFinite(refreshed.expires_in) &&
-        refreshed.expires_in > 0
-          ? refreshed.expires_in
-          : 15 * 60;
+      const expiresIn = refreshed.expires_in;
 
-      if (!accessToken || !refreshToken) {
+      if (!accessToken || !refreshToken || typeof expiresIn !== "number" ||
+          !Number.isFinite(expiresIn) || expiresIn < 0) {
         throw new Error("Backend token refresh returned incomplete credentials.");
       }
       return { accessToken, refreshToken, expiresIn };
@@ -237,6 +222,12 @@ export async function rotateBackendTokens(
       subject: context.sessionSubject, generation: context.sessionGeneration,
       previousRefreshToken: currentRefreshToken, replacement: rotated,
     }, () => unstable_update({} as never));
+  }
+  if (rotated.expiresIn === 0) {
+    // An earlier delivery was interrupted long enough for its access token to
+    // expire. Send the successor cookie now so the next request can renew it.
+    // Avoid sending an expired bearer upstream and clearing the valid session.
+    throw new BackendRuntimeHttpError(409, { detail: "Session is ready. Retry with the updated cookie." });
   }
 }
 

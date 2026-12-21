@@ -352,7 +352,7 @@ def recovery_http_allowed(method, path):
         ):
             return True
         return path in {
-            "/auth/login", "/auth/google", "/auth/refresh", "/auth/refresh-intent",
+            "/auth/login", "/auth/google", "/auth/refresh", "/auth/refresh-intent", "/auth/browser-refresh",
             "/auth/logout", "/auth/logout-refresh", "/auth/websocket-ticket",
             "/indmoney-us/portfolio", "/indmoney-us/prices/current",
             "/indmoney-us/events/run", "/indmoney-us/threats/run",

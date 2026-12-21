@@ -45,8 +45,9 @@ async def fault(request:Request,call_next):
  if not path.startswith('/__proof/control'):
   state['events'].append({'path':path,'status':response.status_code})
  if path=='/__proof/private' and request.headers.get('x-proof-lane')=='b' and state['mode']=='concurrent':await asyncio.sleep(.6)
- if response.status_code==200 and ((state['mode']=='lost_claim' and path=='/auth/refresh-intent')or(state['mode']=='lost_refresh' and path=='/auth/refresh')):await asyncio.sleep(4.2)
- if response.status_code==200 and state['mode']=='concurrent' and path=='/auth/refresh':await asyncio.sleep(.3)
+ if response.status_code==200 and path=='/auth/browser-refresh':
+  if state['mode']=='lost_refresh':await asyncio.sleep(4.2)
+  if state['mode']=='concurrent':await asyncio.sleep(.3)
  return response
 @app.get('/health')
 async def health():return {'ok':True}

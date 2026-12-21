@@ -224,14 +224,9 @@ function loadRefreshRuntime({ fetch, clock, update = async () => {} }) {
     "@/lib/trustedSessionUpdate": "trusted",
   };
   const fixtureCookie = { id: "42", sub: "42", sessionGeneration: "fixture-session", refreshToken: "fixture-refresh" };
-  const intents = new Set();
   const fixtureFetch = async (url, options) => {
-    if (url.endsWith("/auth/refresh-intent")) {
-      const credential = JSON.parse(options.body).refresh_token;
-      if (intents.has(credential)) return Response.json({detail: "Refresh reserved or uncertain; sign in again"}, {status: 409});
-      intents.add(credential);
-      fixtureCookie.refreshToken = credential;
-      return Response.json({intent_nonce: "synthetic-intent"});
+    if (url.endsWith("/auth/browser-refresh")) {
+      fixtureCookie.refreshToken = JSON.parse(options.body).refresh_token;
     }
     return fetch(url, options);
   };
@@ -323,13 +318,9 @@ test("a timed-out BFF waiter cannot pin later requests to a hung refresh", async
   clock.advance(2_000);
   await flushRefreshPromises();
   assert.equal(calls[0].options.signal.aborted, true);
-  // The hung flight is retired, but durable intent forbids replay/takeover
-  // with the same credential. Reauthentication is honest recovery.
-  const retry = assert.rejects(request(), error => error instanceof runtime.BackendRuntimeHttpError && error.status === 409);
-  await flushRefreshPromises();
-  clock.advance(1_000);
-  await retry;
-  assert.equal(calls.length, 1);
+  const retry = await request();
+  assert.equal(retry.response.status, 200);
+  assert.equal(calls.length, 2);
   assert.equal(clock.timers.size, 0);
 });
 
@@ -401,7 +392,7 @@ test("one caller cancellation does not abort another caller's shared refresh", a
   const surviving = runtime.rotateBackendTokens(survivingContext);
   caller.abort();
   await cancelled;
-  await flushRefreshPromises(); // The separate durable-intent response precedes dispatch.
+  await flushRefreshPromises();
   assert.equal(calls, 1);
   assert.equal(upstreamSignal.aborted, false);
   resolveFetch(refreshedResponse());

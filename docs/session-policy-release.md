@@ -55,10 +55,29 @@ authorized request may complete across a later logout; this does not cancel jobs
 or financial work. WebSockets check family/expiry before forwarding messages and
 on a five-second idle watch; this is not instantaneous remote memory erasure.
 
-## Cross-BFF refresh intent and uncertainty
+## Browser renewals across releases
+
+The web application renews through `/auth/browser-refresh`. Under the user and
+family locks, the backend records a preparation time and returns a signed
+successor. Repeated requests with the current credential receive the same
+successor and access expiry. A later request presenting the successor proves
+the browser received it and retires its predecessor in that same transaction.
+A restart between preparing the successor and delivering the cookie leaves a
+valid credential available for retry. Once retired, a credential cannot obtain
+a successor. Explicit logout, password changes and expiry still end the session.
+
+Apply `browser_session_refresh_001` before starting the updated backend. It adds
+a nullable timestamp to the existing digest-only intent table. The browser
+keeps credentials in its encrypted Auth.js cookie. Public Auth.js session reads
+and updates leave that cookie alone, so a delayed tab cannot write back the
+cookie it sent earlier. Retain the renewal-aware backend after issuing browser
+successors. Sessions already stranded after a legacy rotation require a fresh
+sign-in. This change does not increase the seven-day refresh lifetime.
+
+## Legacy API refresh intent and uncertainty
 
 Process-local single-flight remains an optimization, not the security boundary.
-The BFF first calls `/auth/refresh-intent`. Authoritative token/user/family checks
+Legacy clients first call `/auth/refresh-intent`. Authoritative token/user/family checks
 and user/family locks issue one nonce and commit a digest-only intent before any
 refresh dispatch. The table contains only token/nonce digests, family ID and a
 started bit. It is neither canonical credential storage nor account authorization.

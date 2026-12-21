@@ -153,7 +153,7 @@ export const authConfig = {
           if (
             typeof expiresIn === "number" &&
             Number.isFinite(expiresIn) &&
-            expiresIn > 0
+            expiresIn >= 0
           ) {
             token.expiresIn = expiresIn;
             token.accessTokenExpiresAt = Date.now() + expiresIn * 1_000;

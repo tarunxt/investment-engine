@@ -49,6 +49,8 @@ class SqlSessionFamilies:
             .execution_options(populate_existing=True))).scalar_one_or_none()
 
     async def create_intent(self, token_digest, sid, nonce_digest):
-        self.db.add(AuthRefreshIntent(token_digest=token_digest, family_id=sid,
-                                     nonce_digest=nonce_digest, started=False))
+        intent = AuthRefreshIntent(token_digest=token_digest, family_id=sid,
+                                   nonce_digest=nonce_digest, started=False)
+        self.db.add(intent)
         await self.db.flush()
+        return intent

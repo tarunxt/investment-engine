@@ -38,6 +38,21 @@ def digest(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+async def confirm_browser_refresh(store, payload, family, token_hash):
+    """A signed successor returned by the browser acknowledges cookie delivery."""
+    parent = payload.get("browser_parent")
+    refresh_id = payload.get("jti")
+    if (not isinstance(parent, str) or not isinstance(refresh_id, str)
+            or not secrets.compare_digest(family.refresh_digest, parent)):
+        return False
+    intent = await store.lock_intent(parent)
+    if (intent is None or intent.family_id != family.id or intent.browser_prepared_at is None
+            or not secrets.compare_digest(intent.nonce_digest, refresh_id)):
+        return False
+    family.refresh_digest = token_hash
+    return True
+
+
 class SessionLifecycle:
     def __init__(self, store):
         self.store = store
@@ -74,7 +89,9 @@ class SessionLifecycle:
         if (user is None or not user.is_active or family is None or
                 not family.is_active or family.expires_at <= datetime.utcnow()):
             raise denied()
-        if not secrets.compare_digest(family.refresh_digest, digest(token)):
+        token_hash = digest(token)
+        if (not secrets.compare_digest(family.refresh_digest, token_hash)
+                and not await confirm_browser_refresh(self.store, payload, family, token_hash)):
             family.is_active = False
             # Persist revocation before reporting denial: a normal exception
             # would otherwise roll back the security event with the request.
@@ -82,6 +99,7 @@ class SessionLifecycle:
             raise denied()
         if intent_nonce is not None:
             from .refresh_intent import RefreshIntents
+
             await RefreshIntents(self.store).begin(token, intent_nonce, uid, sid)
             # A password event or logout may win after the intent commit.
             user = await self.store.lock_user(uid)
@@ -89,11 +107,14 @@ class SessionLifecycle:
             if (user is None or not user.is_active or family is None or not family.is_active
                     or family.expires_at <= datetime.utcnow()):
                 raise denied()
-            if not secrets.compare_digest(family.refresh_digest, digest(token)):
+            intent = await self.store.lock_intent(token_hash)
+            if intent is not None and intent.browser_prepared_at is not None:
+                raise HTTPException(409, detail="Session is being updated in the browser.")
+            if not secrets.compare_digest(family.refresh_digest, token_hash):
                 family.is_active = False
                 await self.store.commit()
                 raise denied()
-        elif await self.store.lock_intent(digest(token)) is not None:
+        elif await self.store.lock_intent(token_hash) is not None:
             # A caller cannot bypass an already-reserved/uncertain BFF dispatch
             # by omitting its nonce. Old rotated credentials still take the
             # strict reuse-revocation branch above.

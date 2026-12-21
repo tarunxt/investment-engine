@@ -47,12 +47,14 @@ try:
         Table('users',MetaData(),Column('id',Integer,primary_key=True)).create(db)
         migrations=[]
         with Operations.context(MigrationContext.configure(db)):
-            for filename in ['session_families_001.py','session_refresh_intents_001.py']:
+            for filename in ['session_families_001.py','session_refresh_intents_001.py','browser_session_refresh_001.py']:
                 spec=importlib.util.spec_from_file_location(filename,root/'alembic/versions'/filename)
                 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
                 module.upgrade();migrations.append(module)
             inspector=inspect(db)
-            assert {c['name']for c in inspector.get_columns('auth_refresh_intents',schema=schema)}=={'token_digest','family_id','nonce_digest','started'}
+            columns={c['name']:c for c in inspector.get_columns('auth_refresh_intents',schema=schema)}
+            assert set(columns)=={'token_digest','family_id','nonce_digest','started','browser_prepared_at'}
+            assert columns['browser_prepared_at']['nullable'] is True
             assert {'auth_session_families','auth_refresh_intents'}<=set(inspector.get_table_names(schema=schema))
             for module in reversed(migrations):module.downgrade()
             assert not {'auth_session_families','auth_refresh_intents'}&set(inspect(db).get_table_names(schema=schema))
