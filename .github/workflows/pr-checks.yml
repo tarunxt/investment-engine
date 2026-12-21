@@ -389,6 +389,12 @@ jobs:
       - name: Verify loopback gateway transaction
         run: python3 -m unittest discover -s deploy/no-docker -p test_recovery_gateway.py -v
 
+      - name: Verify retained bridge recovery-only orchestration
+        run: |
+          PYTHONPATH=deploy/no-docker python3 -m unittest -v \
+            test_contained_recovery_deployment.ContainedDeploymentTests.test_verified_retained_bridge_finishes_previous_recovery_only \
+            test_contained_recovery_deployment.ContainedDeploymentTests.test_retained_bridge_failed_recovery_blocks_new_promotion
+
       - name: Verify continuous frontend handoff transaction
         run: python3 -m unittest discover -s deploy/no-docker -p test_frontend_handoff.py -v
 

@@ -99,6 +99,17 @@ def report(invocation):
     frontend_receipts = [key for key, pattern in FRONTEND_RECEIPTS
                          if any(re.fullmatch(pattern, line) for line in stdout.splitlines())]
     response_code = invocation.get("ResponseCode")
+    # The retained-bridge driver deliberately returns 1 after recovering only
+    # the previous release. Distinguish its exact paired receipts from a real
+    # promotion failure; never report a successful new release or mask errors.
+    if (status == "Failed" and type(response_code) is int and response_code == 1
+            and "rollback_source" in phases and not reasons
+            and not any(p in phases for p in ("bridge_ready", "source_synced", "canonical_ready", "release_complete"))
+            and not frontend_receipts
+            and "CREDX_RECOVERY_GATEWAY recover-retained ok" in stdout.splitlines()
+            and "RECOVERED_PREVIOUS_RELEASE: canonical routing restored; new promotion intentionally not started." in stderr.splitlines()):
+        phases.append("retained_recovery_complete")
+        reasons.append("recovery_only_exit")
     return {"status": status, "response_code": response_code if type(response_code) is int and -1 <= response_code <= 255 else None,
             "last_observed_phase": phases[-1] if phases else "unavailable",
             "attempted_timing_phases": list(dict.fromkeys(attempted)),

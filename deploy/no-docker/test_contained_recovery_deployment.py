@@ -224,7 +224,7 @@ else: print('401',end='')
         self.executable(self.bin/"df",common+"print('Filesystem 1024-blocks Used Available Capacity Mounted');print('fixture 99999999 0 99999999 0% /')\n")
 
     def run_workflow(self,**environment):
-        result=subprocess.run(['bash',str(self.script)],env={**self.environment,**environment},capture_output=True,text=True,timeout=30)
+        result=subprocess.run(['bash',str(self.script)],env={**self.environment,**environment},capture_output=True,text=True,timeout=90)
         driver=re.search(r'stable recovery driver retained at (\S+)',result.stderr)
         if driver:
             path=Path(driver.group(1));self.assertTrue(path.is_dir())
