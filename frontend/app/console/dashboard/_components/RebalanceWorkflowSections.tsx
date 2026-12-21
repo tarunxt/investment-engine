@@ -4285,7 +4285,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700">
                                   {isZerodhaPreview && !swingRow ? (
                                     <BasketDraftUnits symbol={row.symbol} action={action} units={units}
-                                      onChange={value => setManualDraftUnits(current => ({ ...current, [row.listing]: value }))}>
+                                      onChange={churnEnabled && !churnAllowed.has(id) ? undefined : value => setManualDraftUnits(current => ({ ...current, [row.listing]: value }))}>
                                       {displayCalculations.units(stock, "Units action", units)}
                                     </BasketDraftUnits>
                                   ) : "—"}
