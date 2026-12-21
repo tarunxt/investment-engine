@@ -63,7 +63,7 @@ import type { DisplayParameters } from "@/lib/basketDisplayCalculations";
 import { usEquitySession } from "@/lib/usEquitySession";
 import { BasketModalLayer } from "@/components/BasketMetricPopup";
 import { BasketMarketClosedNotice } from "@/components/BasketMarketClosedNotice";
-import { draftDirection, suggestedDraftUnits, editableDraftAmount, editableDraftIssues, type BasketDraftContext } from "@/lib/basketEditableDraft";
+import { draftDirection, nonTradePreviewStatus, suggestedDraftUnits, editableDraftAmount, editableDraftIssues, type BasketDraftContext } from "@/lib/basketEditableDraft";
 import { useAuth } from "@/hooks/useAuth";
 import { readBasketColumnLayout, writeBasketColumnLayout, emptyBasketColumnLayout, type BasketColumnLayout } from "@/lib/basketColumnPreferences";
 import { useBasketDisplayQuotes, useBasketDisplayCalculations } from "@/components/BasketDisplayCalculations";
@@ -4226,8 +4226,8 @@ function ScopedZerodhaBasketPreviewDialog({
                                     <span className="inline-flex rounded-full bg-amber-100 px-3 py-1 font-bold text-amber-800">Failed / check Kite</span>
                                   ) : (
                                     <span className="inline-block max-w-xs whitespace-normal">{swingRow ? swingRow.reason
-                                      : useIndiaDraftPrice && group.action === "No Action" && (order.units ?? 0) === 0 ? "0 shares to trade"
-                                      : rowDraftIssues(order).join(" ") || (isZerodhaPreview ? "Ready for broker validation" : "Estimate for manual review · not an execution quote")}</span>
+                                      : nonTradePreviewStatus(group.action, order.units, order.draftContext?.action)
+                                      ?? (rowDraftIssues(order).join(" ") || (isZerodhaPreview ? "Ready for broker validation" : "Estimate for manual review · not an execution quote"))}</span>
                                   )}
                                 </td>
                               </tr>
