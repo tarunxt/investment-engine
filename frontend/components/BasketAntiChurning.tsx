@@ -65,7 +65,7 @@ export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmo
     expanded, toggleExpanded, retry: () => {setState(undefined); setVersion(v => v + 1);} };
 }
 export function churnColumns(expanded: boolean) {
-  return { after: "Action New", labels: [toggle, ...(expanded ? checks.map(([, label]) => label) : []), ...decisionLabels] };
+  return { after: "Action New", independent: true, labels: [toggle, ...(expanded ? checks.map(([, label]) => label) : []), ...decisionLabels] };
 }
 export function churnHeaders(expanded: boolean, bodyId: string, onToggle: () => void) {
   return <Fragment>
