@@ -15,6 +15,21 @@ PHASES = (
     ("release_complete", "==> EC2 deployment total: "),
 )
 REASONS = (
+    ("frontend_handoff_outstanding", r"Previous frontend handoff is outstanding; preserve both runtime slots"),
+    ("frontend_handoff_port_busy", r"Frontend bridge port already in use|Bridge listener still active; retaining handoff receipt"),
+    ("frontend_handoff_upstream", r"Unexpected frontend upstream; refused to change routing|Unexpected active Nginx configuration|No verified enabled frontend Nginx upstream; refusing restart|Unexpected rollback upstream"),
+    ("frontend_handoff_runtime", r"Prior immutable standalone runtime is unavailable|Frontend handoff requires an immutable standalone rollback slot|Node runtime missing|No runnable frontend build"),
+    ("frontend_handoff_memory", r"Insufficient spare memory for verified frontend handoff"),
+    ("frontend_handoff_canonical_readiness", r"Canonical frontend is not ready|Canonical frontend is not verified; keeping bridge|Canonical frontend not verified; keeping bridge|Frontend probe failed"),
+    ("frontend_handoff_bridge_readiness", r"Old frontend bridge failed readiness|Rollback bridge not verified; cannot safely switch"),
+    ("frontend_handoff_nginx_drain", r"Old Nginx workers did not drain|Could not identify Nginx workers|Nginx not running"),
+    ("frontend_handoff_unit", r"Cannot verify bridge unit state|Failed to start transient service unit|Failed to connect to bus|Failed to start investor-deploy-frontend-bridge"),
+    ("frontend_handoff_http_error", r"urllib\.error\.HTTPError: HTTP Error (?:401|403|404|429|500|502|503|504)\b"),
+    ("frontend_handoff_connection", r"urllib\.error\.URLError: .*?(?:Connection refused|timed out)|TimeoutError: timed out"),
+    ("frontend_fingerprint_unavailable", r"Frontend fingerprint unavailable|The active frontend is not serving the expected build: expected=[a-f0-9]{40} actual=<missing>"),
+    ("frontend_fingerprint_mismatch", r"The active frontend is not serving the expected build: expected=[a-f0-9]{40} actual=[a-f0-9]{40}\b"),
+    ("frontend_candidate_not_ready", r"Frontend candidate build is not ready for promotion|Refusing frontend promotion because no validated rollback runtime is available|Frontend promotion pointer mismatch|Frontend build slot is incomplete"),
+    ("frontend_rollback_blocked", r"Frontend rollback bridge not verified|Rollback frontend not verified; bridge retained|Frontend handoff state missing during rollback|CRITICAL: deployment failed and its rollback protections could not be fully verified"),
     ("storage_blocked", r"STORAGE_BLOCKED:"),
     ("lock_timeout", r"Timed out waiting for the production host deployment lock"),
     ("dirty_staged_source", r"changes staged for commit"),
@@ -34,6 +49,24 @@ REASONS = (
     ("artifact_missing", r"No such file or directory"),
 )
 
+# The redeploy timing summary includes attempted phases, even if they failed.
+# Never mistake a timing row for successful completion or the rollback gateway
+# for the forward promotion. Reject unknown phase labels and arbitrary output.
+TIMING_PHASES = frozenset((
+    "environment-validation", "source-sync", "configuration",
+    "frontend-candidate-preparation", "frontend-artifact-extraction",
+    "frontend-candidate-verification", "backend-service-restart",
+    "backend-smoke-tests", "frontend-service-restart", "frontend-fingerprint",
+    "frontend-smoke-tests", "frontend-rollback", "ec2-deploy-total",
+))
+
+FRONTEND_RECEIPTS = (
+    ("bridge_ready", r"CREDX_FRONTEND_HANDOFF bridge_ready [a-f0-9]{40}"),
+    ("canonical_ready", r"CREDX_FRONTEND_HANDOFF canonical_ready [a-f0-9]{40}"),
+    ("bridge_drained", r"CREDX_FRONTEND_HANDOFF bridge_drained"),
+    ("fingerprint_verified", r"==> Active frontend fingerprint verified: [a-f0-9]{40}"),
+)
+
 def report(invocation):
     if not isinstance(invocation, dict) or invocation.get("DocumentName") != "CredXDeployRelease":
         raise ValueError("not a Cred-X release invocation")
@@ -47,9 +80,18 @@ def report(invocation):
     output = (stdout + "\n" + stderr)[:65536]
     phases = [key for key, marker in PHASES if any(line.startswith(marker) for line in stdout.splitlines())]
     reasons = [key for key, pattern in REASONS if re.search(pattern, output, re.IGNORECASE)]
+    attempted = []
+    for line in stdout.splitlines():
+        match = re.fullmatch(r"INVESTOR_DEPLOY_TIMING\t([a-z0-9-]+)\t([0-9]{1,6})", line)
+        if match and match[1] in TIMING_PHASES:
+            attempted.append(match[1])
+    frontend_receipts = [key for key, pattern in FRONTEND_RECEIPTS
+                         if any(re.fullmatch(pattern, line) for line in stdout.splitlines())]
     response_code = invocation.get("ResponseCode")
     return {"status": status, "response_code": response_code if type(response_code) is int and -1 <= response_code <= 255 else None,
             "last_observed_phase": phases[-1] if phases else "unavailable",
+            "attempted_timing_phases": list(dict.fromkeys(attempted)),
+            "frontend_receipts": frontend_receipts,
             "failure_categories": reasons or ["unclassified"],
             "stdout_present": bool(stdout), "stderr_present": bool(stderr)}
 
