@@ -281,17 +281,22 @@ async def read_us_coherent_captures(db, identities, schedule, known_at, *, captu
                          bar.session.between(min(closes), max(closes)), bar.known_at <= known,
                          bar.close_at.in_([value[1] for value in closes.values()]),
                          bar.basis == "provider-split-adjusted", bar.feed == "yahoo-venue-chart", bar.volume > 0)
-        captures = select(bar.listing, bar.security_identity, bar.received_at,
-                          func.count(func.distinct(bar.session)).label("coverage")).where(condition).group_by(
-                              bar.listing, bar.security_identity, bar.received_at).subquery()
+        # Reuse one filtered CTE rather than the same expanding bind in
+        # multiple SELECTs (which SQLAlchemy cannot compile on SQLite).
+        eligible = select(table).where(condition).cte("eligible_us_bars")
+        candidate = eligible.c
+        captures = select(candidate.listing, candidate.security_identity, candidate.received_at,
+                          func.count(func.distinct(candidate.session)).label("coverage")).group_by(
+                              candidate.listing, candidate.security_identity, candidate.received_at).subquery()
         ranked = select(captures, func.row_number().over(
             partition_by=(captures.c.listing, captures.c.security_identity),
             order_by=(captures.c.coverage.desc(), captures.c.received_at.desc()),
         ).label("capture_rank")).subquery()
         selected = select(ranked).where(ranked.c.capture_rank <= capture_limit).subquery()
-        rows = await db.execute(select(table).join(selected, and_(bar.listing == selected.c.listing,
-            bar.security_identity == selected.c.security_identity, bar.received_at == selected.c.received_at)).where(
-                condition).order_by(bar.listing, bar.received_at.desc(), bar.session, bar.version))
+        rows = await db.execute(select(eligible).join(selected, and_(candidate.listing == selected.c.listing,
+            candidate.security_identity == selected.c.security_identity,
+            candidate.received_at == selected.c.received_at)).order_by(
+                candidate.listing, candidate.received_at.desc(), candidate.session, candidate.version))
         for row in rows:
             expected = closes.get(row.session)
             if not expected or expected[1] != utc_stamp(row.close_at):
