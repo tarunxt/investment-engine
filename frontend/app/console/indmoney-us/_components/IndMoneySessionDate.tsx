@@ -46,13 +46,14 @@ export function IndMoneySessionDate({ value, onChange, capturedAt, disabled, loa
         {suggested && value !== suggested && (
           <button type="button" disabled={disabled} onClick={() => onChange(suggested)}
             className="text-xs font-medium text-blue-700 underline underline-offset-2">
-            Use {formatSession(suggested)}
+            Confirm source shows {formatSession(suggested)}
           </button>
         )}
       </div>
       <p id={id + "-help"} className="text-xs text-slate-600">
-        Confirm the U.S. market date for off-session snapshots. For a past date, use that session’s closing figures.
+        Confirm the date from the broker’s price/session evidence, not the paste time. The suggested exchange date is not proof of the source session. For a past date, use that session’s closing figures.
       </p>
+      {!value && <p role="status" className="text-xs font-medium text-amber-800">No verified session: you may save for analysis, but the anti-churning data safeguard prevents trades.</p>}
     </div>
   );
 }
