@@ -309,6 +309,13 @@ export function allocationDisclosure(weights: Map<string, number>, amounts: (num
   return { weight, residualWeight: weight === null ? null : 1 - weight, roundedAmount, roundedResidual: roundedAmount === null || assets === null ? null : assets - roundedAmount };
 }
 
+/** Display-only reconciliation between the snapshot/cash accounting basis and marked model rows. */
+export function allocationValuationBridge(snapshotBasis: number | null | undefined, markedTargets: number | null | undefined) {
+  if (typeof snapshotBasis !== "number" || !Number.isFinite(snapshotBasis) || snapshotBasis < 0 ||
+      typeof markedTargets !== "number" || !Number.isFinite(markedTargets) || markedTargets < 0) return null;
+  return { snapshotBasis, markedTargets, difference: Math.round((snapshotBasis - markedTargets) * 100) / 100 };
+}
+
 /** USD calculations preserve fractional shares and full intermediate precision. */
 export function indmoneyActionSizing(targetWeight: number | null, totalAssets: number | null, invested: number | null, vendorLtp: number | null) {
   const valid = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
