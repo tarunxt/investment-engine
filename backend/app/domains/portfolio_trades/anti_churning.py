@@ -1,0 +1,191 @@
+"""Versioned, deterministic anti-churning policy. It never submits broker orders.
+
+Evidence is gathered by the server; a missing fact is not a failed thesis or a
+clearance. Risk exceptions produce review recommendations, never auto-orders.
+"""
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from math import isfinite
+
+POLICY_VERSION = "anti-churning-v1"
+ZERO = Decimal(0)
+
+
+@dataclass(frozen=True)
+class Policy:
+    protection_sessions: int = 10
+    decline_points: float = 8.0
+    confirmation_sessions: int = 2
+    retention_buffer: int = 10
+    replacement_points: float = 8.0
+    weight_tolerance: Decimal = Decimal("0.01")
+    weekly_sell_fraction: Decimal = Decimal("0.10")
+    cash_reserve_fraction: Decimal = Decimal("0.05")
+    reentry_sessions: int = 10
+
+
+def score(value):
+    return float(value) if type(value) in (int, float) and isfinite(value) and 0 <= value <= 100 else None
+
+
+def score_signature(row):
+    """Only like-for-like scores are evidence of deterioration."""
+    scores = row.get("scores")
+    if row.get("status") != "Complete" or not isinstance(scores, dict):
+        return None
+    names = tuple(sorted(k for k, v in scores.items() if score(v) is not None))
+    if not names:
+        return None
+    if row.get("aggregation") == "scorecard-mean-v1":
+        if not row.get("formula_version"):
+            return None
+        return ("mean", row["formula_version"], names)
+    details = row.get("score_details")
+    if not isinstance(details, dict) or not row.get("formula_version"):
+        return None
+    try:
+        weights = tuple((k, float(details[k]["effective"])) for k in names)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(isfinite(w) for _, w in weights):
+        return None
+    return (row["formula_version"], row.get("investor_profile"), weights)
+
+
+def open_lots(fills):
+    """Return remaining FIFO lots, or uncertainty rather than guessed ordering."""
+    lots = []
+    days = {}
+    for fill in sorted(fills, key=lambda f: (f.trade_date, f.executed_at.isoformat() if f.executed_at else "", f.id)):
+        units = Decimal(str(fill.quantity))
+        if units <= ZERO:
+            return [], "Invalid fill quantity"
+        day = days.setdefault(fill.trade_date, {"BUY": set(), "SELL": set()})
+        day[fill.side].add(fill.executed_at)
+        if fill.side == "BUY":
+            lots.append((fill, units))
+        else:
+            while units and lots:
+                buy, remaining = lots[0]
+                part = min(units, remaining)
+                units -= part
+                remaining -= part
+                if remaining:
+                    lots[0] = (buy, remaining)
+                else:
+                    lots.pop(0)
+            if units:
+                return [], "Earlier sale has no matching purchases"
+    if any(d["BUY"] and d["SELL"] and
+           (None in d["BUY"] or None in d["SELL"] or d["BUY"] & d["SELL"]) for d in days.values()):
+        return [], "Same-session execution order is ambiguous"
+    return lots, None
+
+
+def completed_after(purchase: date, sessions: list[date]) -> int | None:
+    """Calendar coverage must span the purchase; don't infer dates from weekdays."""
+    if not sessions or purchase > sessions[-1]:
+        return 0 if sessions and purchase >= sessions[-1] else None
+    if purchase < sessions[0]:
+        # A full recent calendar suffices to certify expiration, not exact age.
+        return len(sessions)
+    return sum(day > purchase for day in sessions)
+
+
+def confirmed_decline(purchase_score, daily_scores, sessions, policy=Policy()):
+    if purchase_score is None:
+        return 0
+    count = 0
+    for day in reversed(sessions):
+        value = daily_scores.get(day)
+        if value is None or purchase_score - value < policy.decline_points:
+            break
+        count += 1
+        if count == policy.confirmation_sessions:
+            break
+    return count
+
+
+def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
+             daily_rows, threat, chart, rank, max_stocks, recent_sale, policy=Policy()):
+    """Evaluate a listing independently of raw weights; portfolio limits run next."""
+    checks = {
+        "data": data_issue or "Verified holdings and saved final",
+        "threat": threat,
+        "holding": "N/A" if not holding else "Unavailable",
+        "decline": "N/A" if not holding else "Unavailable",
+        "persistence": "N/A" if not holding else "Unavailable",
+        "thesis": chart,
+        "replacement": "Not evaluated; allocation rank alone cannot justify exit",
+        "restrictions": "Pending portfolio checks",
+    }
+    def result(action, reason, quantity=ZERO):
+        return {"decision": action, "reason": reason, "max_sell_quantity": str(quantity),
+                "checks": checks, "stage4_signal": row.get("action")}
+    if threat == "Verified major threat":
+        return result("Manual Review", "Verified adverse evidence — urgent exit review")
+    if data_issue:
+        return result("Manual Review", data_issue)
+    if chart == "Chart exit supported":
+        return result("Manual Review", "Verified support break — urgent exit review")
+    if not holding:
+        if recent_sale is None:
+            return result("Watchlist", "Trading-session or recent-sale evidence unavailable")
+        if recent_sale:
+            return result("Watchlist", "Recent sale — re-entry protection")
+        if not row.get("trade_eligible") or row.get("action") != "Buy New" or score(row.get("final")) is None:
+            return result("Watchlist", "No eligible Stage 4 Buy New signal")
+        if rank is None or rank > max_stocks:
+            return result("Watchlist", "Outside entry ranking")
+        if threat != "No verified material threat" or chart != "Verified buy setup":
+            return result("Watchlist", "Fresh threat and setup verification required")
+        return result("Buy New", "Eligible buy setup; subject to cash and capacity")
+    if not lots:
+        return result("Manual Review", "Open purchase lots unavailable")
+    # Only a FIFO prefix may be sold. A recent top-up never resets older lots.
+    ages = [completed_after(fill.trade_date, sessions) for fill, _ in lots]
+    checks["holding"] = ", ".join(f"{qty} shares: {age if age is not None else '?'} completed sessions"
+                                 for (_, qty), age in zip(lots, ages))
+    signature = score_signature(row)
+    comparisons = []
+    permitted = ZERO
+    prefix_eligible = True
+    for (fill, quantity), age in zip(lots, ages):
+        old = purchase_rows.get(fill.purchase_workflow_final_id)
+        purchase = score(fill.purchase_final_score)
+        comparable = bool(old and signature and score_signature(old) == signature and score(old.get("final")) == purchase)
+        current = score(row.get("final"))
+        delta = current - purchase if comparable and purchase is not None and current is not None else None
+        days = {day: score(observation.get("final")) for day, observation in daily_rows.items()
+                if signature and score_signature(observation) == signature and day > fill.trade_date}
+        persistent = confirmed_decline(purchase, days, sessions, policy) if comparable else 0
+        comparisons.append((delta, persistent))
+        if age is None or age < policy.protection_sessions or delta is None or delta > -policy.decline_points or persistent < policy.confirmation_sessions:
+            prefix_eligible = False
+        if prefix_eligible:
+            permitted += quantity
+    checks["decline"] = ", ".join(f"{delta:+.2f} pts" if delta is not None else "Not comparable" for delta, _ in comparisons)
+    checks["persistence"] = ", ".join(f"{count}/{policy.confirmation_sessions} sessions" for _, count in comparisons)
+    if any(age is None for age in ages):
+        return result("Manual Review", "Trading calendar coverage unavailable")
+    if permitted == ZERO:
+        if ages[0] < policy.protection_sessions:
+            return result("Manual Review" if chart == "Original thesis invalidated" else "Hold",
+                          "Original thesis invalidation during protection — urgent review" if chart == "Original thesis invalidated" else "FIFO purchase lot protected")
+        if comparisons[0][0] is None:
+            return result("Manual Review", "Purchase and current scores not comparable")
+        # A verified strong add can pass without using an exit signal.
+        if row.get("trade_eligible") and row.get("action") == "Add more" and threat == "No verified material threat" and chart == "Verified buy setup":
+            return result("Add more", "Eligible add setup; subject to cash and weight")
+        return result("Hold", "No persistent material deterioration")
+    if threat != "No verified material threat" or chart in ("Unverified", "Confirm downside"):
+        return result("Manual Review", "Persistent deterioration; threat or chart evidence incomplete")
+    if chart == "Original thesis invalidated" and row.get("trade_eligible") and row.get("action") in ("Trim", "Sell All"):
+        quantity = min(permitted, lots[0][1], holding / 2 if row["action"] == "Trim" else holding)
+        return result("Sell All" if quantity == holding else "Trim", "Confirmed invalidation of original setup and persistent material deterioration", quantity)
+    if rank is not None and rank <= max_stocks + policy.retention_buffer and row.get("action") not in ("Trim", "Sell All"):
+        return result("Hold", "Retained within ranking buffer")
+    # A comparison alone is not a thesis break. Explicit risk or thesis review is
+    # required, so no discretionary sell is automatically authorised here.
+    return result("Manual Review", "Persistent deterioration — thesis / replacement review required", permitted)

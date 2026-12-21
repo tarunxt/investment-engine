@@ -103,7 +103,7 @@ def _get_approval(db, user_id, portfolio, approval_id):
     return receipt
 
 
-def approve_basket(db: Session, user_id: int, portfolio: Portfolio, body: ApprovalRequest) -> dict:
+def approve_basket(db: Session, user_id: int, portfolio: Portfolio, body: ApprovalRequest, guarded_review=None) -> dict:
     _lock_owner(db, user_id)
     payload = body.model_dump(mode="json")
     prior = db.scalar(_events(db, user_id, portfolio, APPROVAL).where(
@@ -146,7 +146,13 @@ def approve_basket(db: Session, user_id: int, portfolio: Portfolio, body: Approv
         if type(final_score) not in (int, float) or row.final_score is None or abs(row.final_score - final_score) > 0.000001:
             raise ValueError(f"Saved final score changed or unavailable for {row.listing}; reopen the basket")
     receipt = ZerodhaAuditLog(user_id=user_id, action=APPROVAL,
-                              details={"version": 1, "portfolio": portfolio, **payload})
+                              details={"version": 1, "portfolio": portfolio, **payload,
+                                       **({"anti_churning": {
+                                           "policy": guarded_review["policy"], "checked_at": guarded_review["checked_at"],
+                                           "snapshot_id": guarded_review["snapshot_id"],
+                                           "weekly_sell_budget": guarded_review["weekly_sell_budget"],
+                                           "rows": {row.listing: guarded_review["rows"][row.listing] for row in body.rows},
+                                       }} if guarded_review else {})})
     db.add(receipt)
     db.flush()
     return {"id": receipt.id, "approved_at": _utc(receipt.created_at)}

@@ -157,6 +157,7 @@ class ZerodhaPrepareBasketOrderRequest(BaseModel):
 
 
 class ZerodhaPrepareBasketRequest(BaseModel):
+    buy_history_final_id: int | None = Field(default=None, gt=0)
     orders: list[ZerodhaPrepareBasketOrderRequest]
 
 

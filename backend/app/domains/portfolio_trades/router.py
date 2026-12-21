@@ -75,7 +75,10 @@ async def freeze_approved_basket(
     user: User = Depends(get_current_user),
 ):
     try:
-        result = await db.run_sync(approve_basket, user.id, portfolio, body)
+        from .anti_churning_service import guard_saved_final
+        guarded_review = await guard_saved_final(db, user.id, portfolio, body.final_id,
+            [(row.listing, row.side, row.quantity, row.amount) for row in body.rows])
+        result = await db.run_sync(approve_basket, user.id, portfolio, body, guarded_review)
     except ValueError as exc:
         await db.rollback()
         raise HTTPException(422, str(exc)) from exc
@@ -128,3 +131,32 @@ async def strategy_performance(
     zone = INDIA if portfolio == "india" else NEW_YORK
     end = datetime.now(zone).date()
     return await evaluate_strategy(db, user.id, portfolio, end - timedelta(days=days - 1), end, horizon, zone)
+
+
+@router.get("/{portfolio}/anti-churning/review")
+async def anti_churning_review(
+    portfolio: Portfolio, final_id: int = Query(gt=0), max_stocks: int = Query(25, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .anti_churning_service import review
+    try:
+        return await review(db, user.id, portfolio, final_id, max_stocks=max_stocks)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+@router.get("/{portfolio}/anti-churning/risk")
+async def anti_churning_risk_status(
+    portfolio: Portfolio, final_id: int = Query(gt=0),
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .anti_churning_risk import settings
+    return await settings(db, user.id, portfolio, final_id)
+
+
+@router.put("/{portfolio}/anti-churning/risk")
+async def anti_churning_risk_configure(
+    portfolio: Portfolio, final_id: int = Query(gt=0), enabled: bool = Query(),
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .anti_churning_risk import configure
+    return await configure(db, user, portfolio, final_id, enabled)

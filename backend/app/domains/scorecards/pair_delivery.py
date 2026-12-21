@@ -6,7 +6,7 @@ from threading import Event, Thread
 
 from celery import bootsteps
 from sqlalchemy import or_, select
-from app.core.recovery import PAIRWISE_TASK, PORTFOLIO_RISK_TASK, TECHNICAL_OUTCOMES_TASK, THREATS_TASK, recovery_mode
+from app.core.recovery import PAIRWISE_TASK, PORTFOLIO_RISK_TASK, TECHNICAL_OUTCOMES_TASK, THREATS_TASK, ANTI_CHURN_RISK_TASK, recovery_mode
 from app.domains.scorecards import pair_work, storage
 
 log = logging.getLogger(__name__)
@@ -72,6 +72,8 @@ class PairwiseDelivery(bootsteps.StartStopStep):
                     next_outcome_scan = now + OUTCOME_SCAN_INTERVAL_SECONDS
                     try:
                         consumer.app.send_task(TECHNICAL_OUTCOMES_TASK, expires=90, retry=False)
+                        if recovery_mode():
+                            consumer.app.send_task(ANTI_CHURN_RISK_TASK, expires=90, retry=False)
                     except Exception:
                         log.exception("Technical outcome scan deferred; the next scan can resume saved work")
         self.thread = Thread(target=relay,name="pairwise-delivery",daemon=True)

@@ -94,7 +94,7 @@ def _placeholder(attempt, manifest):
     return _base(attempt, manifest, projection, "processing")
 
 
-async def admit(db, user, portfolio, revision, body):
+async def admit(db, user, portfolio, revision, body, *, risk_only=False):
     """Persist all rows before publishing work. The relay recovers a lost broker message."""
     from .router import owned, workflow
 
@@ -103,7 +103,8 @@ async def admit(db, user, portfolio, revision, body):
     parent = None
     if body.retry_attempt_id:
         parent = await owned(db, user.id, portfolio, "attempt", body.retry_attempt_id)
-        if (parent.data["card"] != "threats" or parent.data["revision_id"] != revision.id or
+        if (bool(parent.data["settings"].get("risk_only")) != risk_only or
+                parent.data["card"] != "threats" or parent.data["revision_id"] != revision.id or
                 not parent.result_json or parent.row.status not in ("completed", "partial", "unassessed")):
             raise HTTPException(422, "Select a finished Threats output from this Stage 2 revision.")
         if parent.data["settings"]["targets"] != [body.targets[0].model_dump()]:
@@ -115,7 +116,7 @@ async def admit(db, user, portfolio, revision, body):
         raise HTTPException(422, "Select a Threats output from this workflow.")
     settings = {"targets": [body.targets[0].model_dump()], "parent": body.retry_attempt_id,
                 "threat_protocol": 1, "evidence_only": body.evidence_only, "shared_scorecard": True,
-                "estimated_budget_inr": body.estimated_budget_inr, "assignments": [], "threat_targets": {}}
+                "estimated_budget_inr": body.estimated_budget_inr, "assignments": [], "threat_targets": {}, "risk_only": risk_only}
     if parent and parent.data["settings"].get("estimated_budget_inr") is not None:
         original_budget = parent.data["settings"]["estimated_budget_inr"]
         if body.estimated_budget_inr not in (None, original_budget):
@@ -130,7 +131,7 @@ async def admit(db, user, portfolio, revision, body):
     identity = "threats/" + body.request_key
     existing = await storage.by_key(db, "attempt", identity, workflow_id=wf.id, revision_id=revision.id)
     if existing:
-        if any(existing.data["settings"].get(key) != settings[key]
+        if bool(existing.data["settings"].get("risk_only")) != risk_only or any(existing.data["settings"].get(key) != settings[key]
                for key in ("targets", "parent", "evidence_only", "estimated_budget_inr")):
             raise HTTPException(409, "Attempt key already names different inputs.")
         return {"id": existing.id, "run_id": existing.row.run_id}
@@ -143,6 +144,7 @@ async def admit(db, user, portfolio, revision, body):
             storage.of_kind("attempt", revision.id), storage.Stage.workflow_id == wf.id,
             data["settings"]["threat_protocol"].as_integer() == 1,
             data["settings"]["evidence_only"].as_boolean().is_(False),
+            (data["settings"]["risk_only"].as_boolean().is_(True) if risk_only else data["settings"]["risk_only"].as_boolean().is_not(True)),
             data["settings"]["execution_key"].as_string() == execution_key,
         ).order_by(storage.Stage.id.desc()).limit(1))
         if matching and (matching.status == "processing" or matching.run_id is not None

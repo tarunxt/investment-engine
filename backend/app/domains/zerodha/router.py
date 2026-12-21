@@ -649,6 +649,20 @@ async def get_orders(
     return {"data": orders, "checked_at": checked_at.isoformat()}
 
 
+
+async def _guard_og_basket_orders(db, owner, final_id, orders):
+    from app.domains.portfolio_trades.anti_churning_service import guard_saved_final
+    try:
+        await guard_saved_final(db, owner, "india", final_id, [
+            (_instrument_key(order.exchange, order.tradingsymbol), order.transaction_type,
+             order.quantity, order.quantity * (getattr(order, "price", None)
+                 or getattr(order, "estimated_price", None) or getattr(order, "last_price", None) or 0))
+            for order in orders
+        ])
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
 @router.post("/orders/prepare-basket", response_model=ZerodhaPrepareBasketResponse)
 async def prepare_basket_orders(
     request: Request,
@@ -761,6 +775,7 @@ async def prepare_basket_orders(
                 400, detail=f"Could not compute a safe order price for {key}: {exc}"
             )
 
+    await _guard_og_basket_orders(db, current_user.id, body.buy_history_final_id, prepared_orders)
     adjusted_count = sum(1 for order in prepared_orders if order.adjusted)
     await audit.log(
         current_user.id,
@@ -781,6 +796,7 @@ async def place_protected_market_orders(
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
+    await _guard_og_basket_orders(db, current_user.id, body.buy_history_final_id, body.orders)
     svc = service_for_user(current_user.id, _svc)
     ip = _client_ip(request)
     repo = ZerodhaCredentialRepository(db)
@@ -884,6 +900,7 @@ async def place_protected_market_orders_sequenced(
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
+    await _guard_og_basket_orders(db, current_user.id, body.buy_history_final_id, body.orders)
     svc = service_for_user(current_user.id, _svc)
     ip = _client_ip(request)
     repo = ZerodhaCredentialRepository(db)

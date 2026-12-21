@@ -47,6 +47,10 @@ jobs:
         run: >-
           pytest -q
           backend/tests/test_portfolio_buy_history.py
+          backend/tests/test_anti_churning.py
+          backend/tests/test_threats_workflow.py
+          backend/tests/test_threat_stage4_lineage.py
+          backend/tests/test_threats_spending.py
           backend/tests/test_indmoney_wallet_capture.py
           backend/tests/test_zerodha_display_quotes.py
           backend/tests/test_indmoney_alpaca_quotes.py
@@ -437,6 +441,7 @@ jobs:
           tests/technical-price-evidence.test.mjs
           tests/portfolio-parameters.test.mjs
           tests/basket-display-calculations.test.mjs
+          tests/zerodha-kite-basket-payload.test.mjs
           tests/basket-stable-row-order.test.mjs
           tests/basket-column-preferences.test.mjs
           tests/output-source-jobs.test.mjs
