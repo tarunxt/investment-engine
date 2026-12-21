@@ -491,7 +491,7 @@ test("workflow card retains pending status and omits the failed-history banner",
     const usCard = new Function(...Object.keys(usBindings), source)(...Object.values(usBindings));
     const usHtml = renderToStaticMarkup(usCard({ portfolio: "indmoneyUs", title: "OG Strategy", buttonLabel: "Run" }));
     assert.match(usHtml, /aria-label="Analysis only"[^>]*checked=""/);
-    const restored = { ...brokerBindings, latestIndiaWorkflow:{sequence:42,status:"processing",stages:[]},
+    const restored = { ...brokerBindings, latestIndiaWorkflow:{sequence:42,portfolio:"india",status:"processing",stages:[]},
       activeExecution:value=>value==="processing", runtimeOwner:{id:7}, loadLatestIdleStageInfo:async()=>{},
       SavedWorkflowControls:({workflow})=>createElement("button",null,"Pause and Kill "+workflow.sequence) };
     const restoredCard = new Function(...Object.keys(restored), source)(...Object.values(restored));
@@ -524,7 +524,7 @@ test("workflow card retains pending status and omits the failed-history banner",
       technical: { state: "idle", workflowSequence: 42, published: { technical_recovery: { state: "scheduled", next_retry: "2026-11-30T13:00:00Z" } } },
       pairwise: { state: "idle", workflowSequence: 42 },
     };
-    const recovered = { ...restored, latestIndiaWorkflow: { sequence: 42, status: "partial", stages: [], created_at: "2026-12-11T03:16:49Z" },
+    const recovered = { ...restored, latestIndiaWorkflow: { sequence: 42, portfolio: "india", status: "partial", stages: [], created_at: "2026-12-11T03:16:49Z" },
       states: { zerodha: backoffStates }, technicalRecoveryActive: true, pairRecoveryActive: true,
       pairRecovery: { phase: "waiting for market evidence", next_at: 1796043600 }, stageLedger: true,
       StrategyRiskHorizon: ({market})=>createElement("button",null,"Strategy Risk & Horizon for "+market) };
