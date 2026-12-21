@@ -109,8 +109,13 @@ require_lock
 [[ -n "$rollback_dir" ]]
 if [[ "${1:-}" == --prepare ]]; then
   preflight
-  previous_sha=$(sudo -u "$APP_USER" git -C "$APP_ROOT" rev-parse HEAD)
-  sudo -u "$APP_USER" python3 "$SCRIPT_DIR/backend-recovery-artifact.py" snapshot "$APP_ROOT" "$rollback_dir" --previous-sha "$previous_sha"
+  if [[ -n "${CREDX_RECOVERY_RESTORED_SHA:-}" ]]; then
+    sudo -u "$APP_USER" python3 "$SCRIPT_DIR/backend-recovery-artifact.py" snapshot "$APP_ROOT" "$rollback_dir" \
+      --previous-sha "$CREDX_RECOVERY_RESTORED_SHA" --restored
+  else
+    previous_sha=$(sudo -u "$APP_USER" git -C "$APP_ROOT" rev-parse HEAD)
+    sudo -u "$APP_USER" python3 "$SCRIPT_DIR/backend-recovery-artifact.py" snapshot "$APP_ROOT" "$rollback_dir" --previous-sha "$previous_sha"
+  fi
   exit 0
 fi
 sudo -u "$APP_USER" test -f "$rollback_dir/manifest.json"

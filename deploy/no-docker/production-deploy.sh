@@ -122,7 +122,6 @@ if (( AVAILABLE_KB < MIN_FREE_KB )); then
 fi
 
 source_sync_started_at="$(date +%s)"
-sudo -u "$APP_USER" -H git -C "$APP_ROOT" diff --quiet
 sudo -u "$APP_USER" -H git -C "$APP_ROOT" diff --cached --quiet
 sudo -u "$APP_USER" -H git -C "$APP_ROOT" fetch origin main
 sudo -u "$APP_USER" -H git -C "$APP_ROOT" cat-file -e "${DEPLOY_COMMIT_SHA}^{commit}"
@@ -130,6 +129,7 @@ if [[ "$DEPLOY_SCOPE" == frontend-only ]]; then
   # Proof is bound to the runner's exact immutable diff. Reject host
   # source drift before checkout; no backend driver runs on this path.
   [[ "$FRONTEND_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+  sudo -u "$APP_USER" -H git -C "$APP_ROOT" diff --quiet
   current_sha="$(sudo -u "$APP_USER" -H git -C "$APP_ROOT" rev-parse HEAD)"
   [[ "$current_sha" == "$FRONTEND_BASE_SHA" || "$current_sha" == "$DEPLOY_COMMIT_SHA" ]]
 else
@@ -142,10 +142,17 @@ else
   done
   sudo -u "$APP_USER" git -C "$APP_ROOT" show "$DEPLOY_COMMIT_SHA:backend/app/core/jwt_configuration.py" > "$contained_driver/jwt_configuration.py"
   chmod 0644 "$contained_driver/jwt_configuration.py"
+  restored_source_sha=""
+  if ! sudo -u "$APP_USER" -H git -C "$APP_ROOT" diff --quiet; then
+    restored_source_sha=$(sudo -u "$APP_USER" python3 "$contained_driver/backend-recovery-artifact.py" verify-restored "$APP_ROOT")
+    [[ "$restored_source_sha" =~ ^[0-9a-f]{40}$ ]]
+    echo "==> Verified checked-out sources after production rollback"
+  fi
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     bash "$contained_driver/deploy-recovery.sh" --preflight
   export CREDX_RECOVERY_ROLLBACK_DIR="$APP_ROOT/.recovery-release-${DEPLOY_COMMIT_SHA:0:12}-$(date +%s)-$$"
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
+    CREDX_RECOVERY_RESTORED_SHA="$restored_source_sha" \
     bash "$contained_driver/deploy-recovery.sh" --prepare
   rollback_armed=true
   sudo systemctl stop investor-backend investor-recovery-analysis
