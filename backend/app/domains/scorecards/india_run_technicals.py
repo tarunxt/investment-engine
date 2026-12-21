@@ -139,17 +139,22 @@ async def recover(db, owner, manifest, rows, cutoff):
     """Recover verified venue observations outside the publication transaction."""
     from app.domains.bottom_fishing.archive_readiness import archive_scope
     from app.domains.zerodha.upstox_quotes import technical_instruments
-    from .india_run_fundamentals import recover_fundamentals
+    from .india_run_fundamentals import missing_quarter_inputs, recover_fundamentals
     from .india_tight_base_archive import index_action_history, repair_india_tight_base_archive
     from .india_tight_base_upstox import private_recovery
     from .og_advice_sources import archived_windows
 
     missing = [stock for stock in manifest["stocks"] if missing_keys(rows.get(stock["listing"], {}))]
-    if not missing:
+    # Filing evidence must not depend on a missing technical input. A fully
+    # price-ready capture may still have recoverable quarterly fundamentals.
+    needed = [stock for stock in manifest["stocks"] if
+              missing_keys(rows.get(stock["listing"], {}))
+              or missing_quarter_inputs(rows.get(stock["listing"], {}))]
+    if not needed:
         return rows, {}
     schedules, directory, _, _ = await archive_scope(db, cutoff.astimezone(INDIA).date(), cutoff, None, None, SESSIONS)
     master = (directory.payload.get("instruments") or {}) if directory else {}
-    if any(stock["listing"] not in master for stock in missing):
+    if any(stock["listing"] not in master for stock in needed):
         try:
             async with asyncio.timeout(12), httpx.AsyncClient(timeout=6) as client:
                 current = await technical_instruments(client)
@@ -157,7 +162,9 @@ async def recover(db, owner, manifest, rows, cutoff):
         except (OSError, httpx.HTTPError, ValueError, TimeoutError):
             log.info("India run instrument directory unavailable", exc_info=True)
 
-    listings = _verified_listings(missing, master)
+    listings = _verified_listings(needed, master)
+    if not missing:
+        return await recover_fundamentals(rows, listings, master, cutoff), {}
     options = {"schedules": schedules, "required_sessions": SESSIONS, "cached_owner": owner}
     gaps = {}
     known_at = datetime.now(timezone.utc)

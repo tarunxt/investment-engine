@@ -15,6 +15,14 @@ log = logging.getLogger(__name__)
 NET_PROFIT = ("ProfitLossForPeriod", "ProfitLossForThePeriod", "ProfitLoss")
 REVENUE = ("RevenueFromOperations", "RevenueFromOperationsNet")
 POSITIONS = {key: (index, header) for index, (key, header, _) in enumerate(INPUTS)}
+QUARTER_FIELDS = ("net profit latest quarter", "net profit preceding quarter",
+                  "yoy quarterly sales growth", "yoy quarterly profit growth")
+
+
+def missing_quarter_inputs(row):
+    values = row.get("values", ())
+    return {key for key in QUARTER_FIELDS if POSITIONS[key][0] >= len(values)
+            or values[POSITIONS[key][0]] is None}
 
 
 def quarter_inputs(document):
@@ -51,7 +59,7 @@ def quarter_inputs(document):
 
 async def recover_fundamentals(rows, listings, master, cutoff):
     needed = {listing: (canonical, isin) for listing, (canonical, isin) in listings.items()
-              if rows[listing]["values"][POSITIONS["net profit latest quarter"][0]] is None
+              if missing_quarter_inputs(rows[listing])
               and master.get(canonical, {}).get("isin") == isin}
     if not needed:
         return rows
@@ -68,11 +76,16 @@ async def recover_fundamentals(rows, listings, master, cutoff):
         async with redis_client() as cache, httpx.AsyncClient(timeout=6) as client:
             async def fetch(isin, nse, bse):
                 async with semaphore:
-                    docs, _ = await issuer_results(client, cache, isin, nse, bse, cutoff)
-                    for doc in docs:
-                        if values := quarter_inputs(doc):
-                            results[isin] = (doc, values)
-                            return
+                    try:
+                        docs, _ = await issuer_results(client, cache, isin, nse, bse, cutoff)
+                        for doc in docs:
+                            if values := quarter_inputs(doc):
+                                results[isin] = (doc, values)
+                                return
+                    except (TimeoutError, RedisError, OSError, httpx.HTTPError, ValueError, TypeError, KeyError):
+                        # One unavailable issuer must not cancel every other
+                        # independent filing request in the same batch.
+                        log.info("Issuer filing unavailable during India parameter recovery", exc_info=True)
 
             async with asyncio.timeout(28):
                 async with asyncio.TaskGroup() as tasks:

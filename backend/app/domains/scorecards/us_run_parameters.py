@@ -1,5 +1,7 @@
 """Recover current US rule inputs for the exact merged workflow roster."""
+import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 
 import httpx
@@ -18,6 +20,18 @@ from .us_rule_screeners import collect
 
 RESOURCE = "us-og-run-parameters"  # Receipts queued before the shared worker.
 UNITS = {"price": "USD", "amount": "USD", "%": "%", "number": "number", "ratio": "ratio", "shares": "shares"}
+log = logging.getLogger(__name__)
+# These inputs have verified sources in collect(). The remaining columns
+# cannot be inferred from a missing value or substituted from another date.
+OPTIONAL_SUPPORTED = {key for key, _, _ in US_INPUTS} - {
+    "industry pe", "historical pe 3years", "pledged percentage",
+}
+
+
+def missing_supported_inputs(row):
+    values = row.get("values", ())
+    return {key for i, (key, _, _) in enumerate(US_INPUTS)
+            if key in OPTIONAL_SUPPORTED and (i >= len(values) or values[i] is None)}
 
 
 def reference_rows(stocks, directory):
@@ -67,20 +81,42 @@ async def recover(owner, manifest, rows, cutoff):
             fields = {key: value for (key, _, _), value in zip(US_INPUTS, seed["values"], strict=True)}
             recovered[listing] = merge_row(recovered[listing], fields, close)
     pending = [stock for stock in manifest["stocks"] if missing_keys(recovered[stock["listing"]])]
+    required = bool(pending)
+    if not required:
+        # Do one bounded, best-effort enrichment pass even when minimum
+        # price/RSI/DMA coverage is already complete. Never delay publication
+        # or clear valid rows merely because optional filing/history is absent.
+        pending = [stock for stock in manifest["stocks"] if missing_supported_inputs(recovered[stock["listing"]])]
     if not pending:
         return recovered, {}
-    async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
-        directory = await us_directory(client, cache, cutoff.astimezone(NEW_YORK).date())
-    references = list(reference_rows(pending, directory))
+
+    async def read():
+        async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
+            directory = await us_directory(client, cache, cutoff.astimezone(NEW_YORK).date())
+        references = list(reference_rows(pending, directory))
+        market_close, observed = await collect(owner, references, cutoff, observed_at=datetime.now(timezone.utc)) if references else (None, {})
+        return references, market_close, observed
+
+    if required:
+        references, market_close, observed = await read()
+    else:
+        try:
+            async with asyncio.timeout(35):
+                references, market_close, observed = await read()
+        except Exception:
+            log.info("Optional US run-parameter enrichment unavailable", exc_info=True)
+            return recovered, {}
     identities = {ref["identity"]["instrument"] for ref in references}
-    market_close, observed = await collect(owner, references, cutoff, observed_at=datetime.now(timezone.utc)) if references else (None, {})
     if references and (not close or timestamp(market_close) != timestamp(close)):
+        if not required:
+            return recovered, {}
         raise ValueError("US Stage 3 recovery needs evidence for the frozen completed session.")
     reasons = {}
     for stock in pending:
         listing = stock["listing"]
         if listing not in identities:
-            reasons[listing] = "The US exchange and share class could not be verified."
+            if required:
+                reasons[listing] = "The US exchange and share class could not be verified."
             continue
         recovered[listing] = merge_row(recovered[listing], observed.get(listing, {}), market_close)
         if missing_keys(recovered[listing]):

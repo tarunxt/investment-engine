@@ -572,7 +572,10 @@ export function getActionablesStageTileRows(info: StageInfo): StageTileRow[] {
           ? `${tightBase.verified} chart-qualified · ${tightBase.csv_only} CSV-only${tightBase.unknown ? ` · ${tightBase.unknown} unknown` : ""}`
           : "Not recorded",
         detail:`Saved Tight Base output #${tightBaseOutput}. Chart qualification uses verified six-month evidence.`}] : []),
-      {label:"Eligibility",value:`${info.finalSummary.eligible} trade-eligible · ${info.finalSummary.holds} Hold · ${info.finalSummary.blocked} blocked`},
+      {label:"Scorecard eligibility",value:`${info.finalSummary.eligible} trade-eligible · ${info.finalSummary.holds} Hold · ${info.finalSummary.blocked} blocked`,
+        detail:"These are analytical sizing results before broker, cash, quote and anti-churning checks."},
+      {label:"Order readiness",value:info.finalSummary.pending_cards?.length ? "Provisional — not executable" : "Check Final Basket",
+        detail:"A saved score is not an approved order. The final basket applies current broker, price and risk safeguards."},
     ] : [{ label: "Rebalance inputs", value: info.rebalanceInputs?.toString() ?? "n/a" }]),
     ...(info.finalSummary?.action_signals == null ? [{ label: "Stocks recommended", value: info.recommendedStocks?.toString() ?? "n/a" }] : [
       { label: "Stocks with action signals", value: String(info.finalSummary.action_signals) },

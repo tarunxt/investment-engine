@@ -143,3 +143,21 @@ test('paired India and US readiness copy preserves each existing execution decis
     for (const html of [india,us]) assert.match(html,props.blockedReason ? /Execution blocked: Synthetic read failure/ : /Execution may proceed/);
   }
 });
+
+test('OG research prompt uses saved risk and horizon in both markets without overwriting the standalone settings', () => {
+  const { buildOgSwingTradePrompt, buildSwingTradePrompt } = load(read('../lib/swingTrade.ts'));
+  const settings = { stockCount: '20', investmentAmount: '5,00,000', horizon: '1–3 months' };
+  const profile = 'Very aggressive / 1 week–1 month';
+  const india = buildOgSwingTradePrompt('india', settings, profile);
+  const us = buildOgSwingTradePrompt('us', settings, profile, {rate: 100, label: 'test rate'});
+  for (const prompt of [india, us]) {
+    assert.match(prompt, /targeting maximum returns over the next 1 week–1 month/);
+    assert.match(prompt, /Respect the selected risk appetite: Very aggressive/);
+    assert.match(prompt, /Probability of reaching target in 1 week–1 month/);
+  }
+  assert.match(india, /INR 5,00,000/);
+  assert.match(us, /USD 5,000/);
+  assert.match(buildOgSwingTradePrompt('india', settings, 'Custom / Example'), /next 1–3 months/);
+  assert.match(buildSwingTradePrompt('india', settings.investmentAmount, settings), /next 1–3 months/);
+  assert.equal(settings.horizon, '1–3 months');
+});

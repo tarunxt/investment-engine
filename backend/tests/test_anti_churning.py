@@ -242,6 +242,32 @@ def test_risk_admission_read_preserves_declined_ceiling(monkeypatch):
     assert preflight.await_count == 2
 
 
+def test_risk_uses_only_quoted_owner_selected_fallback_within_cap(monkeypatch):
+    import asyncio
+    import pytest
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.domains.portfolio_trades import anti_churning_risk as risk
+    from app.domains.runs import spend_guard
+
+    chosen = AsyncMock(return_value={"threats": ["one::unquoted", "two::expensive", "three::verified"]})
+    monkeypatch.setattr(risk, "read_stage_models", chosen)
+    calls = []
+
+    def quote(provider, model):
+        calls.append((provider, model))
+        if model == "unquoted":
+            raise spend_guard.SpendLimitError("No verified all-in INR ceiling")
+        return (501 if model == "expensive" else 500, "fixture")
+
+    monkeypatch.setattr(spend_guard, "request_quote", quote)
+    assert asyncio.run(risk.quoted_model(None, 1, 500)) == ("three", "verified")
+    assert calls == [("one", "unquoted"), ("two", "expensive"), ("three", "verified")]
+    chosen.return_value = {"threats": ["one::unquoted", "two::expensive"]}
+    with pytest.raises(HTTPException, match="No verified all-in INR ceiling"):
+        asyncio.run(risk.quoted_model(None, 1, 500))
+
+
 def test_replay_thresholds_share_verified_cohort_and_exclude_incomplete_fills():
     from app.domains.portfolio_trades.anti_churning_replay import protection_replay
     calendar = [date(2026, 10, 1) + timedelta(days=i) for i in range(72)]

@@ -162,7 +162,7 @@ import {
   getRebalanceDefaultExportSheetName,
 } from "@/lib/rebalance";
 import {
-  buildSwingTradePrompt,
+  buildOgSwingTradePrompt,
   getSwingTradeDefaultExportSheetName,
   readSwingScanSettings,
   swingScanSettingsKey,
@@ -4027,6 +4027,11 @@ function ScopedZerodhaBasketPreviewDialog({
               </p>}
               {buyHistory.shown && <BuyHistoryTools market={tradingViewMarket} loading={buyHistory.loading}
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
+              {!savedSwingRun && <div role="status" className={`mb-3 rounded-lg border p-3 text-sm ${scoreRevision?.preview || loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "border-slate-300 bg-slate-50 text-slate-700" : selectableRows.length > 0 ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>
+                <strong>Order preview readiness:</strong>{" "}
+                {scoreRevision?.preview ? "Provisional scores — not executable" : loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "Checking saved inputs and safeguards…" : selectableRows.length > 0 ? `${selectableRows.length} selectable rows; final order checks still required` : "No selectable trades — review the evidence and order blockers below."}
+                <p>Completion of Stage 4 is not authorization or readiness to execute an order.</p>
+              </div>}
               {churnEnabled && <section aria-label="Anti-churning impact" className="mb-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950">
                 <strong>Anti-Churning Engine</strong> · {churn.loading ? "Checking verified evidence…" : churn.error ? "Review unavailable — orders blocked" : churn.data ? "Policy " + churn.data.policy : "Saved review unavailable"}
                 {churn.error && <p role="alert">{churn.error} <button type="button" className="underline" onClick={churn.retry}>Retry</button></p>}
@@ -5421,14 +5426,14 @@ export function RebalanceWorkflowSections({
   }));
   const { rate: usdInrRate, verifiedRate, label: costRateLabel } = useRebalanceCostQuote();
   const swingUsdInrQuote = useMemo(() => ({ rate: usdInrRate, label: costRateLabel }), [usdInrRate, costRateLabel]);
-  const swingPrompts = useMemo(() => ({
-    zerodha: buildSwingTradePrompt("india", swingSettings.india.investmentAmount, swingSettings.india),
-    indmoneyUs: buildSwingTradePrompt("us", swingSettings.us.investmentAmount, swingSettings.us, swingUsdInrQuote),
-  }), [swingSettings, swingUsdInrQuote]);
   const apiService = useMemo(() => workflowOwnedApi(workflowApiService, runtimeOwner), [runtimeOwner]);
   const {board:indiaBoard, issue:boardIssue, reload:reloadBoard,setBoard:setIndiaBoard} = useScorecardBoard(apiService);
   const {board:usBoard, issue:usBoardIssue, reload:reloadUsBoard, setBoard:setUsBoard} =
     useScorecardBoard(apiService, "indmoney_us", surface?.market !== "zerodha");
+  const swingPrompts = useMemo(() => ({
+    zerodha: buildOgSwingTradePrompt("india", swingSettings.india, indiaBoard?.investor_profile),
+    indmoneyUs: buildOgSwingTradePrompt("us", swingSettings.us, usBoard?.investor_profile, swingUsdInrQuote),
+  }), [swingSettings, swingUsdInrQuote, indiaBoard?.investor_profile, usBoard?.investor_profile]);
   const indiaScorecardRemoval = useScorecardRemoval({client: apiService, board: indiaBoard, market: "india", ownerId: runtimeOwner?.id, setBoard: setIndiaBoard, reload: reloadBoard});
   const usScorecardRemoval = useScorecardRemoval({client: apiService, board: usBoard, market: "indmoney_us", ownerId: runtimeOwner?.id, setBoard: setUsBoard, reload: reloadUsBoard});
   const indiaScreeners = useScreenerLibrary(runtimeOwner);
@@ -10241,6 +10246,7 @@ ${zerodhaExecutionMode === "direct_market"
           body={getStagePromptPreview(promptDialog.portfolio, promptDialog.stage, swingPrompts[promptDialog.portfolio])}
           swingSettings={promptDialog.stage === "swing" ? swingSettings[promptMarket] : undefined}
           swingMarket={promptMarket}
+          ogProfile={promptDialog.stage === "swing" ? (promptMarket === "us" ? usBoard?.investor_profile : indiaBoard?.investor_profile) : undefined}
           usdInrQuote={promptMarket === "us" ? swingUsdInrQuote : undefined}
           onSaveSwingSettings={settings => {
             const owner = requireWorkflowOwner(runtimeOwner);

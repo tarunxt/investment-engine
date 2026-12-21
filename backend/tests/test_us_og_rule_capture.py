@@ -533,6 +533,41 @@ async def test_us_price_gap_retries_only_the_missing_listing_on_the_same_close(a
         assert saved["price_history_checks"][0]["provider_stats"]["provider_outcomes"]["nasdaq_history"] == {"http_429": 1}
 
 
+def test_rule_retry_includes_real_fundamental_gaps_not_verified_history_ineligibility():
+    scans = {"trend-pullback": {"listing_coverage": [
+        {"listing": "NASDAQ:CAP", "missing_fields": ["market capitalization"]},
+        {"listing": "NASDAQ:FILING", "missing_fields": ["price to earning"]},
+        {"listing": "NASDAQ:BARS", "missing_fields": ["dma 200"]},
+        {"listing": "NASDAQ:IPO", "missing_fields": [], "history_wait": {"required": 200}},
+    ]}}
+    assert us_rule_recovery.pending_rule_inputs(scans) == {"NASDAQ:CAP", "NASDAQ:FILING", "NASDAQ:BARS"}
+
+
+def test_cap_repair_is_identity_and_cutoff_scoped():
+    def row(symbol, cap, day, security="same"):
+        return {"identity": {"instrument": "NASDAQ:"+symbol, "security_id": security},
+                "cap": cap, "as_of": day}
+    original = [row("A", 10, "2026-12-17"), row("B", 20, "2026-12-18"),
+                row("C", None, "2026-12-17"), row("D", None, "2026-12-17")]
+    fresh = [row("A", 11, "2026-12-18"), row("B", 30, "2026-12-18"),
+             row("C", 40, "2026-12-22"), row("D", 50, "2026-12-18", "different"),
+             row("E", 60, "2026-12-18")]
+    us_rule_recovery.refresh_cap_metadata(original, fresh, "2026-12-18T16:00:00-05:00",
+                                         datetime.fromisoformat("2026-12-21T09:00:00-05:00"))
+    assert [entry["cap"] for entry in original] == [11, 20, None, None]
+    assert len(original) == 4
+
+
+def test_weaker_price_retry_keeps_prices_and_repairs_fundamentals():
+    key = "NASDAQ:A"
+    data = {"values": {key: {"current price": 10, "market capitalization": None}},
+            "window_quality": {key: (252, 252)}}
+    evidence = {"bars": {key: {}}, "window_quality": {key: (20, 20)}}
+    fresh = {key: {"current price": 15, "market capitalization": 100, "price to earning": 20}}
+    result = us_rule_recovery.keep_verified_values(data, fresh, evidence)
+    assert result[key] == {"current price": 10, "market capitalization": 100, "price to earning": 20}
+
+
 @pytest.mark.anyio
 async def test_closing_archive_starts_once_after_data_delay(audit_db, monkeypatch):
     monkeypatch.setattr(us_rule_recovery.closing_edition, "publisher", AsyncMock(return_value=7))

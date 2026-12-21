@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from math import isfinite
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import JSON, cast, select, type_coerce
@@ -125,6 +126,51 @@ async def warm(_owner, data, cutoff, now):
     return {}, pending, evidence["provider_stats"]
 
 
+def pending_rule_inputs(scans):
+    """Retry each unresolved listing once per bounded attempt, not the whole roster.
+
+    History-ineligible rows have already been classified by capture() with no
+    missing fields; only actual unresolved inputs can trigger a retry.
+    """
+    return {item["listing"] for result in scans.values() for item in result["listing_coverage"]
+            if item.get("missing_fields")}
+
+
+def refresh_cap_metadata(universe, fresh, close, cutoff):
+    """Repair only absent/out-of-date capitalization on the frozen exact identity."""
+    session = datetime.fromisoformat(close).date().isoformat()
+    decision_day = cutoff.astimezone(rules.NEW_YORK).date().isoformat()
+    candidates = {listing_key(row): row for row in fresh}
+    for row in universe:
+        replacement = candidates.get(listing_key(row))
+        if not replacement or replacement["identity"] != row["identity"]:
+            continue
+        cap, date = replacement.get("cap"), replacement.get("as_of", "")
+        original, original_date = row.get("cap"), row.get("as_of", "")
+        if (type(original) in (float, int) and isfinite(original) and original > 0
+                and session <= original_date <= decision_day):
+            continue
+        if type(cap) in (float, int) and isfinite(cap) and cap > 0 and session <= date <= decision_day:
+            row.update(cap=cap, as_of=date)
+
+
+async def recover_cap_metadata(data, cutoff):
+    scans = (data.get("report") or {}).get("scans", {})
+    wanted = {item["listing"] for result in scans.values() for item in result["listing_coverage"]
+              if "market capitalization" in item.get("missing_fields", ())}
+    if not wanted:
+        return
+    # Keep the universe and original decision cutoff frozen. A directory read
+    # may repair metadata, but never add, substitute or re-rank listings.
+    try:
+        fresh, _ = await rules.read_universe(cutoff)
+    except Exception:
+        log.warning("US rule capitalization metadata retry unavailable", exc_info=True)
+        return
+    refresh_cap_metadata([row for row in data["universe"] if listing_key(row) in wanted],
+                         fresh, data["market_as_of"], cutoff)
+
+
 def keep_verified_values(data, fresh, evidence):
     values = data.get("values", {})
     quality = data.get("window_quality", {})
@@ -139,6 +185,15 @@ def keep_verified_values(data, fresh, evidence):
         current_prices = {field for field in prices & current.keys() if current[field] is not None}
         if tuple(window) < previous_window or (tuple(window) == previous_window and previous_prices - current_prices):
             evidence["bars"].pop(key, None)
+            # A weaker price read must not discard newly verified filing or
+            # capitalization fields. Fill missing values only; keep the
+            # original cap/P/E pair when the cap basis differs.
+            additions = {field: value for field, value in current.items()
+                         if field not in prices and value is not None and previous.get(field) is None}
+            if previous.get("market capitalization") is not None and (
+                    current.get("market capitalization") != previous["market capitalization"]):
+                additions.pop("price to earning", None)
+            values[key] = {**previous, **additions}
             continue
         filings = {field: value for field, value in previous.items() if field not in prices}
         values[key] = {**filings, **{field: value for field, value in current.items() if value is not None}}
@@ -152,6 +207,7 @@ async def capture(owner, data, cutoff, now):
     relaxed = data.get("us_relaxed_queries", {})
     channel = data.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
     setups = tuple(scan for scan in queries if scan in SETUP_FIELDS) if data.get("setup_policy") == SETUP_POLICY else ()
+    await recover_cap_metadata(data, cutoff)
     evidence = {}
     close, fresh = await rules.collect(owner, requested_listings(data), cutoff, queries, evidence=evidence,
                                        relaxed_queries=relaxed, channel=channel, setups=setups, observed_at=now)
@@ -165,8 +221,7 @@ async def capture(owner, data, cutoff, now):
         scans[scan] = rules.capture(query, data["universe"], values, close, now, data["unavailable_venues"], evidence,
                                     scan=scan, relaxed_query=relaxed.get(scan), channel=channel and scan == TIGHT_BASE,
                                     setup=scan if scan in setups else None, previous_coverage=coverage)
-    pending = {item["listing"] for result in scans.values() for item in result["listing_coverage"]
-               if any(field in rules.PRICE_LOOKBACKS for field in item["missing_fields"])}
+    pending = pending_rule_inputs(scans)
     return {"scans": scans}, sorted(pending), evidence["provider_stats"]
 
 

@@ -29,17 +29,25 @@ async def quoted_model(db, owner, cap_paise):
     choices = (await read_stage_models(db, owner)).get("threats", ["deepseek::deepseek-v4-flash"])
     if not choices:
         raise HTTPException(422, "Select a Threats model in your workflow preferences")
-    choice = choices[0]
-    if not isinstance(choice, str) or choice.count("::") != 1 or not all(choice.split("::")):
-        raise HTTPException(422, "The Threats model preference is invalid")
-    provider, model = choice.split("::")
-    try:
-        amount, _ = request_quote(provider, model)
-    except SpendLimitError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    if amount > cap_paise:
-        raise HTTPException(422, f"One verified model request requires ₹{amount / 100:.2f}; the Threats allowance is ₹{cap_paise / 100:.2f}.")
-    return provider, model
+    # Try only the owner's saved choices, in order. A fallback must have
+    # its own verified quote within the very same allowance; no additional
+    # request, implicit model choice or relaxation of the cap is authorized.
+    notices = []
+    for choice in choices:
+        if not isinstance(choice, str) or choice.count("::") != 1 or not all(choice.split("::")):
+            notices.append("The Threats model preference is invalid")
+            continue
+        provider, model = choice.split("::")
+        try:
+            amount, _ = request_quote(provider, model)
+        except SpendLimitError as exc:
+            notices.append(str(exc))
+            continue
+        if amount > cap_paise:
+            notices.append(f"One verified model request requires ₹{amount / 100:.2f}; the Threats allowance is ₹{cap_paise / 100:.2f}.")
+            continue
+        return provider, model
+    raise HTTPException(422, " · ".join(dict.fromkeys(notices)))
 
 
 async def risk_preflight(db, owner, portfolio, final):
