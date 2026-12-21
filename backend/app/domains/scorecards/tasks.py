@@ -187,7 +187,7 @@ def process_threat_work(attempt_id):
     return asyncio.run(run())
 
 
-async def _backfill_technical_outcomes():
+async def _backfill_technical_outcomes(kind="technical"):
     from redis.asyncio import Redis
     from app.core.config import settings
     from app.infrastructure.database.session import AsyncSessionLocal, async_engine
@@ -197,6 +197,14 @@ async def _backfill_technical_outcomes():
     try:
         # Bound public feed traffic across workers and service restarts. A crashed
         # worker leaves its reservation to expire before the next scheduled scan.
+        if kind == "strategy":
+            from .strategy_outcome_backfill import run_batch as strategy_batch
+            if not await cache.set("credx:strategy-outcomes:v1:scan", "1", nx=True, ex=840):
+                return
+            tick = await cache.incr("credx:strategy-outcomes:v1:cursor")
+            return await strategy_batch(AsyncSessionLocal, tick - 1)
+        if kind != "technical":
+            raise ValueError("Unknown outcome collection mode")
         if not await cache.set("credx:technical-outcomes:v1:scan", "1", nx=True, ex=270):
             return
         return await run_batch(AsyncSessionLocal)
@@ -208,10 +216,12 @@ async def _backfill_technical_outcomes():
 
 
 @celery.task(name=TECHNICAL_OUTCOMES_TASK, soft_time_limit=105, time_limit=120, acks_late=True, ignore_result=True)
-def backfill_technical_outcomes():
+def backfill_technical_outcomes(kind="technical"):
     """Collect one bounded batch of public, matured equity outcome evidence."""
-    result = asyncio.run(_backfill_technical_outcomes())
-    if result and result["claimed"]:
+    result = asyncio.run(_backfill_technical_outcomes(kind))
+    if kind == "strategy" and result:
+        logging.getLogger(__name__).info("Strategy outcome archive batch: %s", result)
+    elif result and result["claimed"]:
         logging.getLogger(__name__).info("Technical outcome batch checked, %s newly verified", result["verified"])
 
 @celery.task(name=ANTI_CHURN_RISK_TASK, soft_time_limit=45, time_limit=55, ignore_result=True)

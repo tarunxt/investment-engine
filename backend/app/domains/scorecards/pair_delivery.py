@@ -11,6 +11,7 @@ from app.domains.scorecards import pair_work, storage
 
 log = logging.getLogger(__name__)
 OUTCOME_SCAN_INTERVAL_SECONDS = 300
+STRATEGY_OUTCOME_SCAN_INTERVAL_SECONDS = 900
 
 
 def relay_portfolio_risk(app, now):
@@ -54,6 +55,7 @@ class PairwiseDelivery(bootsteps.StartStopStep):
 
         def relay():
             next_outcome_scan = time.monotonic()
+            next_strategy_scan = next_outcome_scan + 60
             while not self.stopped.wait(30):
                 try:
                     relay_portfolio_risk(consumer.app, datetime.now(UTC))
@@ -76,6 +78,12 @@ class PairwiseDelivery(bootsteps.StartStopStep):
                             consumer.app.send_task(ANTI_CHURN_RISK_TASK, expires=90, retry=False)
                     except Exception:
                         log.exception("Technical outcome scan deferred; the next scan can resume saved work")
+                if not self.stopped.is_set() and now >= next_strategy_scan:
+                    next_strategy_scan = now + STRATEGY_OUTCOME_SCAN_INTERVAL_SECONDS
+                    try:
+                        consumer.app.send_task(TECHNICAL_OUTCOMES_TASK, kwargs={"kind": "strategy"}, expires=90, retry=False)
+                    except Exception:
+                        log.exception("Strategy outcome archive scan deferred; next bounded batch can retry")
         self.thread = Thread(target=relay,name="pairwise-delivery",daemon=True)
         self.thread.start()
 

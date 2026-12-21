@@ -93,3 +93,85 @@ async def test_frozen_cohort_reads_complete_archive_without_research_packet(mark
             assert result["stages"][-1]["measured"] == 0
     finally:
         await engine.dispose()
+from app.domains.scorecards.strategy_outcome_backfill import collect_identities, page, complete_us_vintage
+
+
+def test_scope_excludes_mixed_identity_and_unrelated_strategies():
+    identity = "INE001A01013"
+    stocks = [
+        {"listing": "NSE:A", "isin": identity},
+        {"listing": "BSE:A", "isin": identity, "venue_listings": ["NSE:A", "BSE:A"]},
+        {"listing": "NSE:B", "isin": "INE002A01013"},
+        {"listing": "NSE:B", "isin": "INE003A01013"},
+        {"listing": "BSE:C", "isin": "INE004A01013"},
+        {"listing": "NSE:D"},
+    ]
+    exact, actions, conflicts = collect_identities([
+        {"strategy": "og", "stocks": stocks},
+        {"strategy": "bfs", "stocks": [{"listing": "NSE:E", "isin": "INE005A01013"}]},
+        {"strategy": "og", "stocks": None},
+    ], "india")
+    assert exact == {"NSE:A": identity, "BSE:A": identity, "BSE:C": "INE004A01013"}
+    assert actions == {identity}
+    assert conflicts == 1
+
+
+def test_batch_cursor_cycles_all_keys_without_skipping_final_short_page():
+    data = {str(i): i for i in range(7)}
+    assert list(page(data, 0, 3)) == ["0", "1", "2"]
+    assert list(page(data, 1, 3)) == ["3", "4", "5"]
+    assert list(page(data, 2, 3)) == ["6"]
+    assert page(data, 3, 3) == page(data, 0, 3)
+    assert page({}, 20, 3) == {}
+
+
+def test_only_coherent_complete_adjusted_us_capture_is_already_covered():
+    days = {"2026-12-17": "close", "2026-12-18": "close"}
+    row = {"received_at": "2026-12-21T12:01:00+00:00", "basis": "provider-split-adjusted",
+           "feed": "yahoo-venue-chart", "volume": 120}
+    good = dict.fromkeys(days, row)
+    assert complete_us_vintage(good, days)
+    assert not complete_us_vintage({"2026-12-17": row}, days)
+    assert not complete_us_vintage({**good, "2026-12-18": {**row, "received_at": "2026-12-21T12:02:00+00:00"}}, days)
+    assert not complete_us_vintage({**good, "2026-12-18": {**row, "volume": None}}, days)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("market", ["india", "us"])
+async def test_bounded_history_repair_persists_verified_bars_and_skips_complete_input(market, monkeypatch):
+    from app.domains.scorecards import strategy_outcome_backfill as backfill
+    from unittest.mock import AsyncMock
+    stock, identity, bench, bench_id = ((INDIA_STOCK, INDIA_ISIN, INDIA_BENCH, BENCH_ISIN)
+                                        if market == "india" else (US_STOCK, US_ID, US_BENCH, US_BENCH))
+    exact = {stock: identity, bench: bench_id}
+    history = {key: {day: make_bar(market, key, id_, day, 100 + i) for i, day in enumerate(DAYS)}
+               for key, id_ in exact.items()}
+    schedule = {day: history[stock][day]["as_of"] for day in DAYS}
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            for table in (MarketDailyBar, MarketActionWindow):
+                await conn.run_sync(table.__table__.create)
+        sessions = async_sessionmaker(engine)
+        if market == "india":
+            async def prices(client, venue, days, wanted):
+                assert venue == "NSE"
+                return {key: {day: history[key][day] for day in days} for key in wanted}
+            async def actions(client, start, end, identities):
+                return {id_: {"actions": [], "url": archive.nse_action_url(date.fromisoformat(start), date.fromisoformat(end)),
+                              "observed_at": KNOWN.isoformat()} for id_ in identities}
+            monkeypatch.setattr(backfill.evidence, "india_prices", prices)
+            monkeypatch.setattr(backfill.evidence, "india_actions", actions)
+            result = await backfill.india_batch(sessions, None, exact, set(exact.values()), "NSE", schedule, 0, KNOWN)
+            assert result["action_receipts"] == 2
+            again = await backfill.india_batch(sessions, None, exact, set(exact.values()), "NSE", schedule, 0, KNOWN)
+        else:
+            fetch = AsyncMock(return_value=history)
+            monkeypatch.setattr(backfill.evidence, "us_prices", fetch)
+            result = await backfill.us_batch(sessions, None, exact, schedule, 0, KNOWN)
+            again = await backfill.us_batch(sessions, None, exact, schedule, 0, KNOWN)
+            fetch.assert_awaited_once()
+        assert result["stored_bars"] == 4
+        assert again["requested_bars"] == again["stored_bars"] == 0
+    finally:
+        await engine.dispose()
