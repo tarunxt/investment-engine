@@ -49,6 +49,21 @@ class FailureEvidenceTest(unittest.TestCase):
         self.assertEqual(report["frontend_receipts"], [])
         self.assertNotIn("PRIVATE_REDACT_ME", json.dumps(report))
 
+    def test_systemd_unit_subcategories_exclude_raw_output(self):
+        for expected, stderr in (
+            ("frontend_handoff_unit_exists", "Failed to start transient service unit: Unit PRIVATE_REDACT_ME.service already exists."),
+            ("frontend_handoff_unit_property", "Unknown assignment: PRIVATE_REDACT_ME"),
+            ("frontend_handoff_unit_user", "Failed at step USER spawning PRIVATE_REDACT_ME"),
+            ("frontend_handoff_unit_exec", "Failed at step EXEC spawning PRIVATE_REDACT_ME"),
+            ("frontend_handoff_unit_bus", "Failed to connect to bus: PRIVATE_REDACT_ME"),
+            ("frontend_handoff_unit_denied", "Failed to start transient service unit: Access denied PRIVATE_REDACT_ME"),
+            ("frontend_handoff_unit_resources", "Failed to start transient service unit: Cannot allocate memory PRIVATE_REDACT_ME"),
+        ):
+            result = module.report({"DocumentName": "CredXDeployRelease", "Status": "Failed", "ResponseCode": 1,
+                                    "StandardErrorContent": stderr})
+            self.assertIn(expected, result["failure_categories"])
+            self.assertNotIn("PRIVATE_REDACT_ME", json.dumps(result))
+
     def test_fingerprint_mismatch_and_receipts_are_redacted(self):
         report = module.report({
             "DocumentName": "CredXDeployRelease", "Status": "Failed",
