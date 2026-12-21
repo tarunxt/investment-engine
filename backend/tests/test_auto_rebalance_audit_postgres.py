@@ -8,7 +8,7 @@ an integration-test target. Absence of an explicit target skips this suite.
 import asyncio
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -104,6 +104,74 @@ async def postgres_db(monkeypatch):
             async with engine.begin() as connection:
                 await connection.execute(DropSchema(schema, cascade=True))
         await engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_bottom_validation_archives_keep_labels_and_scope(postgres_db, portfolio, monkeypatch):
+    from app.domains.scorecards import bottom_validation as validation
+    from test_bottom_fishing_validation_roadmap import archive, observations
+
+    receipt = observations(portfolio)
+    end, packet = archive(portfolio, receipt)
+    requested = set(receipt["stocks"])
+    first = receipt["rows"][0]["listing"]
+    outside = first.partition(":")[0] + ":OUTSIDE"
+    first_benchmark = packet["technical"][first]["sources"]["benchmark"]
+    packet["listings"][outside] = packet["listings"][first]
+    packet["technical"] = {
+        outside: {"sources": {"benchmark": first_benchmark}},
+        **{key: {"sources": {**value["sources"], "benchmark": {"instrument": "wrong"}}}
+           for key, value in packet["technical"].items()},
+    }
+    workflow, stage = validation.storage.Workflow, validation.storage.Stage
+
+    def owner_scope(*columns):
+        return (select(*columns).select_from(stage).join(workflow)
+                .where(workflow.user_id == OWNER.id, workflow.portfolio == portfolio))
+
+    def saved_packet(workflow_id, name, stamp, research):
+        return stage(workflow_id=workflow_id, stage=f"sc1.p.{name}", status="completed",
+                     created_at=stamp.astimezone(timezone.utc).replace(tzinfo=None), summary_json={"research": research})
+
+    start_at = receipt["published"].astimezone(timezone.utc).replace(tzinfo=None)
+    end_at = end.astimezone(timezone.utc).replace(tzinfo=None)
+    other_market = "indmoney_us" if portfolio == "india" else "india"
+    async with postgres_db.sessions() as db:
+        owner_workflow = await db.get(workflow, 7001)
+        owner_workflow.portfolio = portfolio
+        db.add(User(id=8, email="validation-other@example.test", username="validation-other", password_hash="unused"))
+        await db.flush()
+        db.add_all([workflow(id=8001, user_id=8, portfolio=portfolio, sequence=51, label="Other owner"),
+                    workflow(id=7002, user_id=7, portfolio=other_market, sequence=52, label="Other market")])
+        await db.flush()
+        db.add_all([saved_packet(7001, "earlier", end - timedelta(seconds=1), {"version": 3}),
+                    saved_packet(7001, "target", end, packet),
+                    saved_packet(8001, "owner", end, {"version": 3}),
+                    saved_packet(7002, "market", end, {"version": 3})])
+        await db.commit()
+
+        archives, limited = await validation.read_archives(db, owner_scope, start_at, end_at, requested)
+        assert not limited
+        assert len(archives) == 1
+        stamp, projected = archives[0]
+        assert stamp == end
+        assert set(projected["listings"]) == requested
+        assert list(projected["technical"])[0] == outside
+        assert projected["calendars"] == packet["calendars"]
+        decision = validation.parse_receipt(receipt, portfolio)
+        options = {"report_at": end, "portfolio": portfolio, "top": 1, "cost_bps": 10}
+        broad = validation.statistics([decision], [(end, packet)], **options)
+        assert broad["holdout", 5, "active"]
+        assert validation.statistics([decision], archives, **options) == broad
+
+        later = end + timedelta(days=1)
+        db.add(saved_packet(7001, "later", later, {"version": 3}))
+        await db.commit()
+        monkeypatch.setattr(validation, "PACKET_LIMIT", 1)
+        metadata, limited = await validation.read_archives(db, owner_scope, start_at, end_at + timedelta(days=1), set())
+        assert metadata == [(stamp, {"version": 3})]
+        assert limited
 
 
 @pytest.mark.anyio
