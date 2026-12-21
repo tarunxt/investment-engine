@@ -1,12 +1,35 @@
 export const SESSION_REFRESH_CONFLICT = "AUTH_SESSION_REFRESH_CONFLICT";
 
+// Only bounded, read-only bootstrapping requests may wait through a brief
+// deployment overlap. Scope each route independently of unrelated slow reads.
+const DASHBOARD_BOOTSTRAP_READS = new Set([
+  "/auth/me",
+  "/auth/profile",
+  "/auth/profile/sidebar-visibility",
+  "/dashboard/preferences",
+  "/zerodha/connection",
+  "/indmoney-us/portfolio",
+]);
+export function dashboardBootstrapReadBudget(method: string, url: string) {
+  if (method !== "GET" && method !== "HEAD") return undefined;
+  let path: string;
+  try {
+    path = new URL(url, "http://localhost").pathname.replace(/^\/backend-api(?=\/)/, "");
+  } catch { return undefined; }
+  if (!DASHBOARD_BOOTSTRAP_READS.has(path)) return undefined;
+  return { circuitScope: "dashboard-bootstrap:" + path, attemptMs: 7_000, proxyMs: 12_000, browserMs: 15_000 };
+}
+
+
 /** A correlation receipt for dashboard failures, without query parameters,
  * request bodies, credential-bearing URLs or upstream error details. */
 export function apiFailureDiagnostic(method: string, url: string, status: number, headers: Headers, durationMs: number) {
   let resource = "other";
   try {
     const path = new URL(url, "http://localhost").pathname.replace(/^\/backend-api(?=\/)/, "");
-    if (/^\/(runs|zerodha|indmoney-us|dashboard)(?:\/[a-zA-Z0-9_.-]+)*\/?$/.test(path) && path.length <= 160) {
+    if (dashboardBootstrapReadBudget(method, url) && path.startsWith("/auth/")) {
+      resource = path;
+    } else if (/^\/(runs|zerodha|indmoney-us|dashboard)(?:\/[a-zA-Z0-9_.-]+)*\/?$/.test(path) && path.length <= 160) {
       resource = path.replace(/\/[0-9]+(?=\/|$)/g, "/:id");
     }
   } catch { /* Route text is not required for correlation. */ }

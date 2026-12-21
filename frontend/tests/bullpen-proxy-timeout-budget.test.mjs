@@ -150,7 +150,7 @@ test("Rebalance review and portfolio overview use separate bounded read circuits
   }
   assert.equal(scope("GET", "indmoney-us/portfolio"), "indmoney-us/portfolio-overview");
   assert.equal(scope("GET", "indmoney-us/portfolio/123"), undefined);
-  assert.match(source, /: getEquityReadCircuitScope\(request\.method, path\)\s*\?\? getCapturedPortfolioAnalysisReadScope/);
+  assert.match(source, /\?\? getEquityReadCircuitScope\(request\.method, path\)\s*\?\? getCapturedPortfolioAnalysisReadScope/);
 });
 
 test("only scorecard evidence recovery receives the longer BFF and edge deadline", () => {
@@ -213,14 +213,18 @@ test("only saved Pairwise validation reads get the longer proxy budget", () => {
   const listingBudget = Number(source.match(/INDMONEY_LISTINGS_PROXY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
   const quotesBudget = Number(source.match(/INDMONEY_QUOTES_PROXY_TIMEOUT_MS = ([0-9_]+)/)?.[1].replaceAll("_", ""));
   const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const budgets = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
+  const bootstrapSource = read("../lib/apiErrors.ts");
+  const bootstrapJs = ts.transpileModule(bootstrapSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const bootstrapExports = {};
+  new Function("exports", bootstrapJs)(bootstrapExports);
+  const budgets = new Function("dashboardBootstrapReadBudget", `const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
     const PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ${proxyBudget};
     const EQUITY_ARCHIVE_REVIEW_ATTEMPT_TIMEOUT_MS = 45000;
     const EQUITY_ARCHIVE_REVIEW_TOTAL_TIMEOUT_MS = 50000;
     const REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = ${recoveryBudget};
     const INDMONEY_LISTINGS_PROXY_TIMEOUT_MS = ${listingBudget};
     const INDMONEY_QUOTES_PROXY_TIMEOUT_MS = ${quotesBudget};
-    ${js}; return [getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs];`)();
+    ${js}; return [getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs];`)(bootstrapExports.dashboardBootstrapReadBudget);
 
   const [attempt, total] = budgets;
   for (const [path, limit] of [["indmoney-us/prices/listings", 22_000], ["indmoney-us/prices/display", 37_000]]) {

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
+import { dashboardBootstrapReadBudget, SESSION_REFRESH_CONFLICT } from "@/lib/apiErrors";
 
 import {
   ApiOriginCircuitBreaker,
@@ -393,6 +393,8 @@ function indmoneyPricingTimeoutMs(method: string, path: string) {
 }
 
 function getProxyAttemptTimeoutMs(method: string, path: string) {
+  const bootstrap = dashboardBootstrapReadBudget(method, `/${path}`);
+  if (bootstrap) return bootstrap.attemptMs;
   const pricingTimeout = indmoneyPricingTimeoutMs(method, path);
   if (pricingTimeout !== undefined) return pricingTimeout;
   if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
@@ -454,6 +456,8 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
 }
 
 function getProxyTotalTimeoutMs(method: string, path: string) {
+  const bootstrap = dashboardBootstrapReadBudget(method, `/${path}`);
+  if (bootstrap) return bootstrap.proxyMs;
   const pricingTimeout = indmoneyPricingTimeoutMs(method, path);
   if (pricingTimeout !== undefined) return pricingTimeout + 2_000;
   if (isScorecardEvidenceRecovery(method, path)) return REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS;
@@ -575,7 +579,8 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
       ? path
       : SAFE_FALLBACK_METHODS.has(request.method) && isZerodhaSyncRequest(request.method, path)
       ? "zerodha/sync"
-      : getEquityReadCircuitScope(request.method, path)
+      : dashboardBootstrapReadBudget(request.method, `/${path}`)?.circuitScope
+        ?? getEquityReadCircuitScope(request.method, path)
         ?? getCapturedPortfolioAnalysisReadScope(request.method, path)
         ?? getResearchHistoryReadScope(request.method, path);
   const resolvedCandidates = resolveBackendApiCandidates(request).map(

@@ -68,9 +68,11 @@ function loadBackendProxy(upstreamResponse) {
   new Function("exports", "module", transpileTypeScript("../lib/boundedApiTransport.ts", ts.ModuleKind.CommonJS))(transport.exports, transport);
   const loaded = { exports: {} };
   const calls = [];
+  const apiErrors = { exports: {} };
+  new Function("exports", "module", transpileTypeScript("../lib/apiErrors.ts", ts.ModuleKind.CommonJS))(apiErrors.exports, apiErrors);
   const imports = {
     "next/server": { NextRequest, NextResponse },
-    "@/lib/apiErrors": { SESSION_REFRESH_CONFLICT: "SESSION_REFRESH_CONFLICT" },
+    "@/lib/apiErrors": apiErrors.exports,
     "@/lib/boundedApiTransport": transport.exports,
     "@/app/api/bullpen-ai/_lib/serverBackendSession": {
       createBackendSessionContext: async () => ({ accessToken: "synthetic" }),
