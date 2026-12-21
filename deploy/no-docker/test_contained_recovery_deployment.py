@@ -3,6 +3,7 @@
 No SSH, systemd, git checkout, network, migration or credential access occurs.
 """
 import getpass
+import importlib.util
 import io
 import json
 import os
@@ -20,6 +21,62 @@ import yaml
 
 REPO=Path(__file__).resolve().parents[2]
 DRIVER=Path(__file__).with_name("deploy-recovery.sh")
+
+
+class RollbackCheckoutProofTests(unittest.TestCase):
+    def test_retry_accepts_only_the_recorded_restored_source(self):
+        spec = importlib.util.spec_from_file_location("rollback_artifact", DRIVER.with_name("backend-recovery-artifact.py"))
+        artifact = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(artifact)
+        with tempfile.TemporaryDirectory(prefix="credx-rollback-proof-") as name:
+            root = Path(name)
+            app = root / "app"
+            app.mkdir()
+            backend = app / "backend/app/main.py"
+            frontend = app / "frontend/example.ts"
+            migration = app / "backend/alembic/candidate.py"
+            for path in (backend, frontend, migration):
+                path.parent.mkdir(parents=True, exist_ok=True)
+
+            def git(*args):
+                return artifact.git(app, *args, check=True).stdout.decode().strip()
+
+            git("init", "-q")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "Rollback Fixture")
+            backend.write_text("previous backend\n")
+            frontend.write_text("previous frontend\n")
+            git("add", "--", "backend", "frontend")
+            git("commit", "-qm", "Previous release")
+            previous = git("rev-parse", "HEAD")
+            backup = root / "backup"
+            original_snapshot = artifact.snapshot(app, backup, previous)
+
+            backend.write_text("candidate backend\n")
+            frontend.write_text("candidate frontend\n")
+            migration.write_text("candidate migration\n")
+            git("add", "--", "backend", "frontend")
+            git("commit", "-qm", "Failed release")
+            candidate = git("rev-parse", "HEAD")
+            recorded = app / f".recovery-release-{candidate[:12]}-fixture"
+            backup.rename(recorded)
+            artifact.restore(app, recorded)
+
+            self.assertIn("backend/app/main.py", git("diff", "--name-only"))
+            self.assertEqual(artifact.verify_restored_checkout(app), previous)
+            self.assertEqual(git("rev-parse", "HEAD"), candidate)
+            recovered = artifact.snapshot(app, root / "verified", previous, restored=True)
+            self.assertEqual(recovered["files"], original_snapshot["files"])
+
+            unrelated = [(frontend, "unrelated local frontend edit\n"), (backend, "unrelated local backend edit\n")]
+            for file, edit in unrelated:
+                with self.subTest(file=file.name):
+                    original = file.read_text()
+                    file.write_text(edit)
+                    with self.assertRaisesRegex(ValueError, "do not match a verified production rollback"):
+                        artifact.verify_restored_checkout(app)
+                    file.write_text(original)
+            self.assertEqual(artifact.verify_restored_checkout(app), previous)
 
 
 class ContainedDeploymentTests(unittest.TestCase):

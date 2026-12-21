@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 DIRECTORIES=("backend/app","backend/scripts","backend/alembic","deploy/no-docker")
@@ -21,8 +22,13 @@ ROOT_SUFFIXES={".py",".ini",".txt",".toml",".json",".yaml",".yml"}
 MAX_BYTES=512*1024*1024
 
 
-def tracked_sources(app_root):
-    result=subprocess.run(["git","-C",str(app_root),"ls-files","-z","--","backend","deploy/no-docker"],check=True,capture_output=True,timeout=10)
+def git(app_root, *args, **kwargs):
+    return subprocess.run(["git", "-C", str(app_root), *args], capture_output=True, timeout=15, **kwargs)
+
+
+def tracked_sources(app_root, revision=None):
+    args = ["ls-tree", "-r", "--name-only", "-z", revision] if revision else ["ls-files", "-z"]
+    result = git(app_root, *args, "--", "backend", "deploy/no-docker", check=True)
     names={name.decode("utf-8") for name in result.stdout.split(b"\0") if name}
     if len(names)>20000 or any(PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts for name in names): raise ValueError("Invalid tracked source manifest")
     return names
@@ -55,12 +61,13 @@ def checked_files(app_root, tracked, *, require_complete=True):
     return paths
 
 
-def snapshot(app_root, destination, previous_sha):
+def snapshot(app_root, destination, previous_sha, *, restored=False):
     app_root=Path(app_root).resolve();destination=Path(destination).resolve()
     if len(previous_sha)!=40 or any(c not in "0123456789abcdef" for c in previous_sha): raise ValueError("Invalid previous SHA")
     backend=app_root/"backend"
     if backend.is_symlink() or destination.is_relative_to(backend) or any(destination.is_relative_to(app_root/name) for name in DIRECTORIES): raise ValueError("Unsafe artifact location")
-    paths=checked_files(app_root,tracked_sources(app_root))
+    tracked = tracked_sources(app_root, previous_sha) if restored else tracked_sources(app_root)
+    paths=checked_files(app_root,tracked)
     if not any(p.is_relative_to(backend/"app") for p in paths): raise ValueError("No complete backend app found")
     destination.mkdir(mode=0o700,parents=True,exist_ok=False)
     archive=destination/"backend-source.tar.gz"
@@ -83,6 +90,47 @@ def safe_member(name):
     covered=any(path.is_relative_to(PurePosixPath(directory)) and path!=PurePosixPath(directory) for directory in DIRECTORIES)
     root_file=len(path.parts)==2 and path.parts[0]=="backend" and path.suffix in ROOT_SUFFIXES and not path.name.startswith(".env")
     return not path.is_absolute() and ".." not in path.parts and not path.name.startswith(".env") and path.suffix not in {".pem",".key",".p12"} and (covered or root_file)
+
+
+def verify_restored_checkout(app_root):
+    """Recognize only a recorded rollback whose files match reviewed Git source."""
+    app_root = Path(app_root).resolve()
+    head = git(app_root, "rev-parse", "HEAD", check=True).stdout.decode().strip()
+    git(app_root, "diff", "--cached", "--quiet", check=True)
+    backups = sorted(app_root.glob(f".recovery-release-{head[:12]}-*"), reverse=True)
+    for directory in backups:
+        manifest_path = directory / "manifest.json"
+        if (directory.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file()
+                or not any(p.is_dir() and not p.is_symlink() for p in directory.glob("failed-candidate-*"))):
+            continue
+        manifest = json.loads(manifest_path.read_text())
+        previous = manifest.get("previous_sha", "")
+        if (manifest.get("schema") != 1 or manifest.get("app_root") != str(app_root)
+                or not isinstance(previous, str) or len(previous) != 40
+                or any(c not in "0123456789abcdef" for c in previous)
+                or git(app_root, "merge-base", "--is-ancestor", previous, head).returncode != 0):
+            continue
+        current_files = tracked_sources(app_root, head)
+        previous_files = tracked_sources(app_root, previous)
+        previous_members = {name for name in previous_files if safe_member(name)}
+        if manifest.get("files", {}).keys() != previous_members:
+            continue
+        checked_files(app_root, previous_files)
+        if any(os.path.lexists(app_root / name) for name in current_files - previous_files if safe_member(name)):
+            continue
+        # Build the expected mixed source view in a temporary index. Restored
+        # backend files must match the previous release. Every other tracked
+        # path must match the failed candidate. The live Git index is untouched.
+        paths = sorted(name for name in current_files | previous_files if safe_member(name))
+        with TemporaryDirectory(prefix="credx-rollback-index-") as temp:
+            env = {**os.environ, "GIT_INDEX_FILE": str(Path(temp) / "index")}
+            git(app_root, "read-tree", head, env=env, check=True)
+            git(app_root, "--literal-pathspecs", "restore", "--staged", f"--source={previous}",
+                "--pathspec-from-file=-", "--pathspec-file-nul", env=env, check=True,
+                input=b"\0".join(name.encode() for name in paths) + b"\0")
+            if git(app_root, "diff", "--quiet", "--no-ext-diff", env=env).returncode == 0:
+                return previous
+    raise ValueError("Tracked changes do not match a verified production rollback")
 
 
 def restore(app_root, destination):
@@ -125,8 +173,14 @@ def restore(app_root, destination):
 
 
 if __name__=="__main__":
-    parser=argparse.ArgumentParser();parser.add_argument("operation",choices=["snapshot","restore"])
-    parser.add_argument("app_root");parser.add_argument("destination");parser.add_argument("--previous-sha")
+    parser=argparse.ArgumentParser();parser.add_argument("operation",choices=["snapshot","restore","verify-restored"])
+    parser.add_argument("app_root");parser.add_argument("destination", nargs="?");parser.add_argument("--previous-sha")
+    parser.add_argument("--restored", action="store_true")
     args=parser.parse_args()
-    result=snapshot(args.app_root,args.destination,args.previous_sha or "") if args.operation=="snapshot" else restore(args.app_root,args.destination)
-    print(json.dumps({"operation":args.operation,"backend_artifact_sha":result["previous_sha"],"source_file_count":len(result["files"])}))
+    if args.operation == "verify-restored":
+        print(verify_restored_checkout(args.app_root))
+    else:
+        if args.destination is None:
+            parser.error("snapshot and restore require a destination")
+        result=snapshot(args.app_root,args.destination,args.previous_sha or "",restored=args.restored) if args.operation=="snapshot" else restore(args.app_root,args.destination)
+        print(json.dumps({"operation":args.operation,"backend_artifact_sha":result["previous_sha"],"source_file_count":len(result["files"])}))
