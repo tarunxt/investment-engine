@@ -531,3 +531,32 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   Do not claim zero downtime from local readiness or deployment smoke
   checks alone; verify public readiness, the actual saved workflows and
   a bounded post-release observation interval, and retain any new errors.
+
+### Anti-churning calibration and saved-run recovery acceptance
+
+* Reconcile every historical sale fill exclusively into fully verified or
+  uncertain. Unmatched quantities, ambiguous same-day side sequencing or an
+  unprovable calendar age exclude the whole fill from the diagnostic, not just
+  its unmatched remainder. Compare 5, 10, 15 and 20 completed-session holding
+  thresholds on exactly the same verified cohort. The current ten-session
+  policy is not calibrated or changed by these descriptive results. Do not
+  infer avoided losses, actual broker fees or alternative performance from
+  realized FIFO P&L; an independent point-in-time and forward-price evidence
+  set with verified execution costs and held-out validation is necessary.
+* India saved-run recovery may reuse validated owner-scoped private action
+  receipts for the exact requested calendar window. It may not borrow another
+  owner's receipt or change the original run's decision cutoff; a missing
+  source must remain a gap. Recheck required inputs, new revision lineage and
+  downstream score coverage without initiating new AI scans. On 21 Dec 2026,
+  run #340 recovered from revision #2834 to #2848, displaying 91/91 required
+  listings (previously 39/91). Optional source blanks are not zero values.
+* US manual paste: leave the session empty if the actual broker price session
+  cannot be verified. The exchange-date suggestion is not source verification;
+  show the analysis-only warning before saving. An empty session must keep
+  trade eligibility blocked. Do not rewrite an earlier capture from the paste
+  timestamp.
+* Retain both Audit 9 real-handler fixture suites in the frontend release gate
+  alongside the current Bullpen/session suites. Use actual shared error types
+  in the test harness; do not weaken the authentication assertions to mask
+  import changes. Verify the malformed, expired, chunked and valid cookie
+  cases, and the previously recorded synthetic security-policy evidence.
