@@ -53,7 +53,7 @@ def reconcile_trade_history(self, user_id: int, market: Market, manual: bool = F
                 status.snapshot_id = snapshot.id
                 status.snapshot_at = utc(snapshot.captured_at)
                 count, issues, repairs = reconcile_holdings(db, user_id, market, snapshot.holdings,
-                                                            status.snapshot_at, now, master)
+                                                            status.snapshot_at, now, master, status.delivery_netting)
                 status.holding_count = count
                 status.reconciled_count = count - len(issues)
                 status.repaired_executions = repairs
