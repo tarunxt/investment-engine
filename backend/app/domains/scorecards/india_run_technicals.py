@@ -158,7 +158,7 @@ async def recover(db, owner, manifest, rows, cutoff):
             log.info("India run instrument directory unavailable", exc_info=True)
 
     listings = _verified_listings(missing, master)
-    options = {"schedules": schedules, "required_sessions": SESSIONS}
+    options = {"schedules": schedules, "required_sessions": SESSIONS, "cached_owner": owner}
     gaps = {}
     known_at = datetime.now(timezone.utc)
     rows = await _recover_closes(db, rows, listings, schedules, known_at)
