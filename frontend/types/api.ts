@@ -1213,6 +1213,7 @@ export interface ZerodhaPortfolioSyncResponse {
 
 export interface IndMoneyUsPortfolioSnapshotCreateRequest {
   raw_text: string;
+  source_snapshot_id?: number;
   trade_history?: {csv: string} | {xlsx: string};
   captured_at?: string | null;
   market_session_date?: string | null;

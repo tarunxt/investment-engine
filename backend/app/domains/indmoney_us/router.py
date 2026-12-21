@@ -64,6 +64,25 @@ async def create_portfolio_snapshot(
     current_user: User = Depends(get_current_user),
 ):
     repo = IndMoneyUsPortfolioSnapshotRepository(db)
+    if request.source_snapshot_id is not None:
+        if request.market_session_date is None or request.trade_history is not None or request.captured_at is not None:
+            raise HTTPException(422, "Session confirmation requires an explicit source date and no new capture or trades")
+        try:
+            snapshot = await repo.confirm_session(current_user.id, request.source_snapshot_id,
+                                                  request.market_session_date, request.raw_text)
+        except ValueError as exc:
+            await db.rollback()
+            raise HTTPException(422, str(exc)) from exc
+        if snapshot is None:
+            raise HTTPException(404, "Source snapshot not found")
+        await db.commit()
+        # Reconciliation binds to the new snapshot ID even when holdings are unchanged.
+        background.add_task(enqueue_reconciliation, current_user.id, "us")
+        await asyncio.to_thread(publish_indmoney_snapshot, current_user.id, snapshot.id)
+        logger.info("INDmoney session attestation source %s revision %s for user %s",
+                    request.source_snapshot_id, snapshot.id, current_user.id)
+        return IndMoneyUsPortfolioSnapshotDetailResponse(**service.serialize_detail(snapshot))
+
     snapshot_data = service.parse_snapshot(
         request.raw_text,
         captured_at=request.captured_at,

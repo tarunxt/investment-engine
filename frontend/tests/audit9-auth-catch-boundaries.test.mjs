@@ -30,6 +30,7 @@ function harness() {
   class DeadlineError extends Error {}
   const transport = {
     ApiOriginCircuitBreaker: class {}, ApiTransportDeadlineError: DeadlineError,
+    ApiTransportCircuitOpenError: class extends Error {},
     executeBoundedApiRequest: async options => {
       calls.transport++;
       return {response: {body: '{"synthetic":true}', status: 200, headers: new Headers()}};
@@ -59,6 +60,7 @@ function harness() {
   });
   const bff = compile('../app/backend-api/[...path]/route.ts', {
     'next/server': {NextResponse}, '@/lib/boundedApiTransport': transport,
+    '@/lib/apiErrors': compile('../lib/apiErrors.ts'),
     '@/app/api/bullpen-ai/_lib/serverBackendSession': session,
     '@/app/api/bullpen-ai/_lib/backendBullpenRuntime': {BackendRuntimeHttpError: RuntimeError},
   }, {console: logger});

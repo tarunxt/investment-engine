@@ -20,8 +20,10 @@ export type ChurnRow = {
   rank: number | null; max_buy_amount: string; reference_price: string | null;
   five_session_mean: number | null; five_session_count: number; chart_source: string | null; chart_session: string | null; threat_output_id: number | null;
 };
+type ReplayThreshold = {protected_window_sell_fills?: number; early_sell_notional?: string; early_sale_gross_pnl?: string; illustrative_early_sale_fees?: Record<string,string>};
+type Replay = ReplayThreshold & {start?: string; end?: string; sell_fills?: number; verified_sell_fills?: number; unknown_sell_fills?: number; protection_sessions?: number; threshold_sensitivity?: Record<string, ReplayThreshold>; calibration_status?: string; basis?: string; error?: string};
 type Review = {
-  replay?: {start?: string; end?: string; sell_fills?: number; protected_window_sell_fills?: number; unknown_sell_fills?: number; early_sell_notional?: string; illustrative_early_sale_fees?: Record<string,string>; basis?: string; error?: string};
+  replay?: Replay;
   policy: string; final_id: number; snapshot_id: number | null; checked_at: string;
   rows: Record<string, ChurnRow>; available_cash: string | null; assets: string | null;
   holding_count: number; max_stocks: number; weekly_sold: string; weekly_sell_budget: string;
@@ -136,5 +138,32 @@ export function AntiChurningRiskControls({portfolio, finalId, owner, onReview}: 
       {value.notice && <span role="status">{value.notice}</span>}
     </> : <span>{error ? "Risk settings unavailable" : "Checking risk settings…"}</span>}
     {error && <span role="alert">{error}</span>}
+  </div>;
+}
+
+export function AntiChurningReplay({ replay, portfolio }: { replay: Replay; portfolio: "india" | "indmoney_us" }) {
+  const currency = portfolio === "india" ? "INR" : "USD";
+  const money = (value?: string) => value != null && value.trim() !== "" && Number.isFinite(Number(value))
+    ? new Intl.NumberFormat("en-US", { style: "currency", currency }).format(Number(value)) : "Unavailable";
+  if (replay.error) return <p className="text-xs" role="status">{replay.error}</p>;
+  return <div className="space-y-1 text-xs">
+    <p>Historical FIFO check ({replay.start ?? "Unavailable"}–{replay.end ?? "Unavailable"}): {replay.protected_window_sell_fills ?? "Unavailable"} early-sale fills / {replay.sell_fills ?? "Unavailable"} total{replay.verified_sell_fills != null && ` · ${replay.verified_sell_fills} verified`} · {replay.unknown_sell_fills ?? "Unavailable"} uncertain. Early sale notional {money(replay.early_sell_notional)}; illustrative 10/25 bps fees {money(replay.illustrative_early_sale_fees?.["10"])} / {money(replay.illustrative_early_sale_fees?.["25"])}. Not a return forecast.</p>
+    {replay.threshold_sensitivity && <details>
+      <summary className="cursor-pointer font-medium">Historical holding-period sensitivity (common verified cohort)</summary>
+      <div className="overflow-x-auto">
+        <table className="mt-1 text-xs">
+          <thead><tr><th className="p-1">Protection sessions</th><th className="p-1">Early sale fills</th><th className="p-1">Early notional</th><th className="p-1">Actual gross FIFO P&amp;L</th><th className="p-1">Illustrative 10/25 bps fees</th></tr></thead>
+          <tbody>{Object.entries(replay.threshold_sensitivity).sort(([a], [b]) => Number(a) - Number(b)).map(([n, stats]) => <tr key={n} className={Number(n) === replay.protection_sessions ? "bg-violet-100 font-semibold" : "even:bg-slate-50"}>
+            <td className="p-1">{n}{Number(n) === replay.protection_sessions ? " (current)" : ""}</td>
+            <td className="p-1 text-right">{stats.protected_window_sell_fills ?? "Unavailable"}</td>
+            <td className="p-1 text-right">{money(stats.early_sell_notional)}</td>
+            <td className="p-1 text-right">{money(stats.early_sale_gross_pnl)}</td>
+            <td className="p-1 text-right">{money(stats.illustrative_early_sale_fees?.["10"])} / {money(stats.illustrative_early_sale_fees?.["25"])}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <p>{replay.basis}</p>
+      {replay.calibration_status === "insufficient_counterfactual_evidence" && <p className="font-medium text-amber-800">Calibration not established: verified counterfactual price paths, actual trading costs and out-of-sample validation are required. The live policy is unchanged.</p>}
+    </details>}
   </div>;
 }
