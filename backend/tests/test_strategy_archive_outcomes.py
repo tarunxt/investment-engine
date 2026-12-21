@@ -41,6 +41,41 @@ def test_no_mixed_us_captures_or_missing_bars():
     assert outcomes.comparable_window("us", US_STOCK, US_ID, DAYS, {DAYS[0]: bars[DAYS[0]]}, schedule, (), KNOWN) is None
 
 
+@pytest.mark.asyncio
+async def test_us_archive_recovers_older_complete_capture_without_stitching():
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            for table in (MarketDailyBar, MarketActionWindow):
+                await conn.run_sync(table.__table__.create)
+        sessions = async_sessionmaker(engine)
+        older = datetime.fromisoformat("2026-12-15T23:00:00+00:00")
+        future = datetime.fromisoformat("2026-12-17T23:00:00+00:00")
+        exact = {US_STOCK: US_ID, US_BENCH: US_BENCH}
+        history = {key: {day: make_bar("us", key, identity, day, 100 + (10*i if key == US_STOCK else 0), older)
+                         for i, day in enumerate(DAYS)} for key, identity in exact.items()}
+        schedule = {day: history[US_STOCK][day]["as_of"] for day in DAYS}
+        async with sessions.begin() as db:
+            await archive.store_bars(db, "us", exact, history)
+            # Newer single-day refresh must not be combined with the first
+            # close from another adjusted-price vintage.
+            await archive.store_bars(db, "us", exact, {US_STOCK: {DAYS[-1]: make_bar("us", US_STOCK, US_ID, DAYS[-1], 200)}})
+            await archive.store_bars(db, "us", exact, {US_STOCK: {d: make_bar("us", US_STOCK, US_ID, d, 999, future) for d in DAYS}})
+        async with sessions() as db:
+            latest = await archive.read_bars(db, "us", exact, schedule, KNOWN)
+            assert outcomes.comparable_window("us", US_STOCK, US_ID, DAYS, latest[US_STOCK], schedule, (), KNOWN) is None
+            candidates = await archive.read_us_coherent_captures(db, exact, schedule, KNOWN, capture_limit=2)
+            assert all(b["received_at"] != future.isoformat() for capture in candidates[US_STOCK] for b in capture.values())
+            cohort = {"manifest": {"stocks": [{"listing": US_STOCK, "identity": US_ID}]}, "screen_day": FRIDAY, "final_day": FRIDAY}
+            diagnostics = {}
+            result, _, _ = await outcomes.load_outcomes(db, "indmoney_us", [cohort], US_BENCH,
+                datetime.fromisoformat("2026-12-16T00:00:00+00:00"), KNOWN, 2, diagnostics=diagnostics)
+            assert result[(US_STOCK, FRIDAY, US_ID)]["return"] == pytest.approx(10)
+            assert diagnostics["window_status_counts"] == {"complete": 1}
+    finally:
+        await engine.dispose()
+
+
 def test_india_split_requires_verified_action_coverage():
     bars = {day: make_bar("india", INDIA_STOCK, INDIA_ISIN, day, p) for day,p in zip(DAYS, (100, 55))}
     schedule = {k: v["as_of"] for k,v in bars.items()}
@@ -52,6 +87,29 @@ def test_india_split_requires_verified_action_coverage():
     assert result[DAYS[-1]]["close"] == 55
     receipt.observed_at = datetime.fromisoformat("2026-12-15T00:00:00+00:00")
     assert outcomes.comparable_window("india", INDIA_STOCK, INDIA_ISIN, DAYS, bars, schedule, [receipt], KNOWN) is None
+
+
+@pytest.mark.asyncio
+async def test_india_missing_benchmark_action_receipt_is_reported_not_assumed_empty():
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            for table in (MarketDailyBar, MarketActionWindow):
+                await conn.run_sync(table.__table__.create)
+        sessions = async_sessionmaker(engine)
+        exact = {INDIA_STOCK: INDIA_ISIN, INDIA_BENCH: BENCH_ISIN}
+        history = {key: {d: make_bar("india", key, identity, d, 100) for d in DAYS} for key, identity in exact.items()}
+        async with sessions.begin() as db:
+            await archive.store_bars(db, "india", exact, history)
+        async with sessions() as db:
+            diagnostic = {}
+            cohort = {"manifest": {"stocks": [{"listing": INDIA_STOCK, "isin": INDIA_ISIN}]}, "screen_day": FRIDAY}
+            loaded, _, _ = await outcomes.load_outcomes(db, "india", [cohort], INDIA_BENCH,
+                datetime.fromisoformat("2026-12-16T00:00:00+00:00"), KNOWN, 2, diagnostics=diagnostic)
+            assert loaded == {}
+            assert diagnostic["window_status_counts"] == {"benchmark_action_receipt_missing": 1}
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -125,6 +183,27 @@ def test_batch_cursor_cycles_all_keys_without_skipping_final_short_page():
     assert page({}, 20, 3) == {}
 
 
+def test_pinned_buy_priority_and_full_sweep_are_both_preserved():
+    from app.domains.scorecards.strategy_outcome_backfill import buy_priority, prioritized_us_page
+    other = 'us:["SEC:Other","XNAS","Common"]'
+    exact = {US_STOCK: US_ID, "NASDAQ:OTHER": other, US_BENCH: US_BENCH}
+    manifests = {1: {"strategy": "og", "stocks": [{"listing": US_STOCK, "identity": US_ID},
+              {"listing": "NASDAQ:OTHER", "identity": other}]},
+        2: {"strategy": "og", "stocks": [{"listing": US_STOCK, "identity": other}]}}
+    rows = [{"listing": US_STOCK, "status": "Complete", "action": "Buy New"},
+            {"listing": "NASDAQ:OTHER", "status": "Complete", "action": "Hold"}]
+    assert buy_priority([{"revision_id": 2, "rows": rows}], manifests, exact, "us") == set()
+    priority = buy_priority([{"revision_id": 1, "rows": rows}], manifests, exact, "us")
+    assert priority == {US_STOCK}
+    assert set(prioritized_us_page(exact, priority, 1)) == {US_STOCK}
+    assert set(prioritized_us_page(exact, priority, 0)) == {US_STOCK, "NASDAQ:OTHER"}
+    # At least one full sweep over larger universes, even if targeted work
+    # persists indefinitely.
+    broad = {f"NASDAQ:{i:02}": str(i) for i in range(21)}
+    observed = set().union(*(set(prioritized_us_page(broad, {"NASDAQ:20"}, i)) for i in range(9)))
+    assert observed == set(broad)
+
+
 def test_only_coherent_complete_adjusted_us_capture_is_already_covered():
     days = {"2026-12-17": "close", "2026-12-18": "close"}
     row = {"received_at": "2026-12-21T12:01:00+00:00", "basis": "provider-split-adjusted",
@@ -187,6 +266,23 @@ def test_recent_page_is_refreshed_without_starving_historical_pages():
     assert observed == set(schedule)
 
 
+def test_action_pages_cover_contiguous_calendar_dates_with_bounded_requests():
+    from datetime import timedelta
+    from app.domains.scorecards.strategy_outcome_backfill import india_action_page
+    start, end = date(2026, 9, 21), date(2026, 12, 21)
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    schedule = {day.isoformat(): day.isoformat() + "T15:30:00+05:30" for day in days if day.weekday() < 5}
+    pages = {india_action_page(schedule, i) for i in range(20)}
+    covered = set()
+    for first, last, close in sorted(pages):
+        a, b = map(date.fromisoformat, (first, last))
+        assert (b - a).days < 30
+        assert close[:10] <= last
+        assert covered.isdisjoint({a + timedelta(days=i) for i in range((b - a).days + 1)})
+        covered.update(a + timedelta(days=i) for i in range((b - a).days + 1))
+    assert covered == set(days)
+
+
 @pytest.mark.asyncio
 async def test_outcome_repair_uses_verified_bse_csv_when_zip_unavailable(monkeypatch):
     from app.domains.scorecards import technical_outcome_evidence as evidence
@@ -213,3 +309,4 @@ async def test_outcome_repair_uses_verified_bse_csv_when_zip_unavailable(monkeyp
     bar = result["BSE:500470"][day]
     assert bar["url"] == csv_url and bar["isin"] == wanted["BSE:500470"]
     assert archive.normalized_bar("india", "BSE:500470", wanted["BSE:500470"], day, bar)
+
