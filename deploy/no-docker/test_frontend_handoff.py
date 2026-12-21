@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import subprocess
 
 spec = importlib.util.spec_from_file_location("frontend_handoff", Path(__file__).with_name("frontend-handoff.py"))
 handoff = importlib.util.module_from_spec(spec)
@@ -11,6 +12,77 @@ CONFIG = "upstream investor_frontend {\n    server 127.0.0.1:3000;\n    keepaliv
 
 
 class FrontendHandoffTest(unittest.TestCase):
+    def test_failed_idle_transient_is_reset_and_collected_before_reuse(self):
+        stale = dict(LoadState="loaded", ActiveState="failed", Transient="yes",
+                     MainPID="0", ControlPID="0", Job="0")
+        with patch.object(handoff, "idle") as idle, patch.object(
+            handoff, "bridge_unit_state", side_effect=[stale, None]
+        ), patch.object(handoff, "run") as execute:
+            handoff.collect_stale_bridge()
+        execute.assert_called_once_with("systemctl", "reset-failed", handoff.UNIT)
+        self.assertEqual(idle.call_count, 2)
+
+    def test_no_prior_unit_does_not_mutate_systemd(self):
+        with patch.object(handoff, "idle"), patch.object(
+            handoff, "bridge_unit_state", return_value=None
+        ), patch.object(handoff, "run") as execute:
+            handoff.collect_stale_bridge()
+        execute.assert_not_called()
+
+    def test_collection_refuses_unknown_running_or_pending_units(self):
+        base = dict(LoadState="loaded", ActiveState="failed", Transient="yes",
+                    MainPID="0", ControlPID="0", Job="0")
+        for unsafe in (
+            {"LoadState": "error"}, {"Transient": "no"}, {"ActiveState": "active"},
+            {"ActiveState": "activating"}, {"MainPID": "42"}, {"ControlPID": "42"},
+            {"Job": "123"},
+        ):
+            with self.subTest(unsafe=unsafe), patch.object(handoff, "idle"), patch.object(
+                handoff, "bridge_unit_state", return_value={**base, **unsafe}
+            ), patch.object(handoff, "run") as execute:
+                with self.assertRaisesRegex(RuntimeError, "not verified idle"):
+                    handoff.collect_stale_bridge()
+                execute.assert_not_called()
+
+    def test_outstanding_receipt_or_listener_blocks_before_unit_reset(self):
+        with patch.object(handoff, "idle", side_effect=RuntimeError("bridge outstanding")), patch.object(
+            handoff, "bridge_unit_state"
+        ) as identity, patch.object(handoff, "run") as execute:
+            with self.assertRaisesRegex(RuntimeError, "bridge outstanding"):
+                handoff.collect_stale_bridge()
+            identity.assert_not_called()
+            execute.assert_not_called()
+
+    def test_inactive_transient_waits_without_reset_and_fails_closed(self):
+        stale = dict(LoadState="loaded", ActiveState="inactive", Transient="yes",
+                     MainPID="0", ControlPID="0", Job="")
+        with patch.object(handoff, "idle"), patch.object(
+            handoff, "bridge_unit_state", return_value=stale
+        ), patch.object(handoff, "run") as execute, patch.object(
+            handoff, "wait_until", side_effect=RuntimeError("not collected")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "not collected"):
+                handoff.collect_stale_bridge()
+            execute.assert_not_called()
+
+    def test_unit_state_parser_requires_complete_verified_properties(self):
+        for result, expected in (
+            (subprocess.CompletedProcess([], 1, "LoadState=not-found\n", ""), None),
+            (subprocess.CompletedProcess([], 0, "LoadState=loaded\nActiveState=failed\n", ""), RuntimeError),
+            (subprocess.CompletedProcess([], 1, "", "bus unavailable"), RuntimeError),
+        ):
+            with patch.object(handoff.subprocess, "run", return_value=result):
+                if expected is None:
+                    self.assertIsNone(handoff.bridge_unit_state())
+                else:
+                    with self.assertRaises(expected):
+                        handoff.bridge_unit_state()
+
+    def test_new_bridge_requests_systemd_gc(self):
+        script = Path(handoff.__file__).read_text()
+        self.assertIn('run("systemd-run", "--collect", "--unit", UNIT', script)
+        self.assertLess(script.index("    collect_stale_bridge()"), script.index("    STATE.mkdir"))
+
     def test_only_exact_frontend_upstream_is_changed(self):
         revised = handoff.replace_upstream(CONFIG, 3000, 3001)
         self.assertIn("127.0.0.1:8000", revised)

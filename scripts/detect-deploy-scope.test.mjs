@@ -183,10 +183,11 @@ test("production build and install use environment-scoped OIDC and Systems Manag
 });
 
 
-test("read-only failed-release diagnostics must not auto-promote runtime", () => {
+test("failed-release diagnostics and handoff orchestration must not auto-promote runtime", () => {
   const sha = "1".repeat(40), before = "2".repeat(40);
   const input = { sha, before, event: "push", ref: "refs/heads/main", repository: "fixture/repo" };
-  for (const filename of ["scripts/ssm-deploy-failure.py", "scripts/test_ssm_deploy_failure.py"]) {
+  for (const filename of ["scripts/ssm-deploy-failure.py", "scripts/test_ssm_deploy_failure.py",
+      "deploy/no-docker/frontend-handoff.py", "deploy/no-docker/test_frontend_handoff.py"]) {
     const io = {git: args => args[0] === "rev-parse" ? sha : filename + "\0",
                 api: () => {throw new Error("Must hold before API or runtime dispatch");}};
     assert.equal(resolveReleaseScope(input, io).scope, "held");

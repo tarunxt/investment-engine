@@ -135,6 +135,45 @@ def idle():
         raise RuntimeError("Frontend bridge port already in use")
 
 
+def bridge_unit_state():
+    """Inspect only the fixed, deployment-owned transient service."""
+    result = subprocess.run(
+        ["systemctl", "show", "--all", UNIT, "-p", "LoadState", "-p", "ActiveState",
+         "-p", "Transient", "-p", "MainPID", "-p", "ControlPID", "-p", "Job"],
+        capture_output=True, text=True)
+    fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if fields.get("LoadState") == "not-found":
+        return None
+    if result.returncode or fields.keys() != {
+        "LoadState", "ActiveState", "Transient", "MainPID", "ControlPID", "Job"
+    }:
+        raise RuntimeError("Cannot verify frontend bridge unit identity")
+    return fields
+
+
+def collect_stale_bridge():
+    # Only call after confirming canonical config/fingerprint/readiness, under
+    # the existing deployment lock. Never stop or reset an outstanding bridge.
+    idle()
+    fields = bridge_unit_state()
+    if fields is None:
+        return
+    if (fields["LoadState"] != "loaded" or fields["Transient"] != "yes"
+            or fields["ActiveState"] not in ("inactive", "failed")
+            or fields["MainPID"] != "0" or fields["ControlPID"] != "0"
+            or fields["Job"] not in ("", "0")):
+        raise RuntimeError("Frontend bridge unit is not verified idle and transient")
+    if fields["ActiveState"] == "failed":
+        # Failed transient units can remain pinned by systemd until reset.
+        # Reset only the deployment-owned, non-running service; never a
+        # canonical service or a live listener.
+        run("systemctl", "reset-failed", UNIT)
+    wait_until(lambda: bridge_unit_state() is None, 15,
+               "Previous frontend bridge unit was not collected")
+    idle()
+    print("CREDX_FRONTEND_HANDOFF stale_unit_collected", flush=True)
+
+
 def start(path, runtime, user, env_file):
     idle()
     path = path.resolve(strict=True)
@@ -150,12 +189,13 @@ def start(path, runtime, user, env_file):
     old_sha = fingerprint(CANONICAL)
     if not healthy(CANONICAL, old_sha):
         raise RuntimeError("Canonical frontend is not ready")
-    STATE.mkdir(mode=0o700)
-    (STATE / "receipt.json").write_text(json.dumps({"config": str(path), "sha": old_sha}))
+    collect_stale_bridge()
     node = shutil.which("node")
     if not node:
         raise RuntimeError("Node runtime missing")
-    run("systemd-run", "--unit", UNIT, "--uid", user, "--gid", user,
+    STATE.mkdir(mode=0o700)
+    (STATE / "receipt.json").write_text(json.dumps({"config": str(path), "sha": old_sha}))
+    run("systemd-run", "--collect", "--unit", UNIT, "--uid", user, "--gid", user,
         "--property", f"WorkingDirectory={runtime}", "--property", f"EnvironmentFile={env_file}",
         "--property", "MemoryMax=3072M", "--property", "Restart=on-failure",
         "--property", "RestartSec=2", "--property", "TimeoutStopSec=30",

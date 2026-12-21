@@ -13,6 +13,8 @@ export const REVIEWED_ORCHESTRATION_PATHS = new Set([
   'deploy/no-docker/test_contained_recovery_deployment.py',
   'deploy/no-docker/deploy-storage-safety.test.mjs',
   'deploy/no-docker/production-deploy.sh',
+  'deploy/no-docker/frontend-handoff.py',
+  'deploy/no-docker/test_frontend_handoff.py',
   'deploy/no-docker/credx-ssm-deploy.yml',
   'scripts/wait-for-ssm-command.sh',
   'scripts/ssm-deploy-failure.py',
