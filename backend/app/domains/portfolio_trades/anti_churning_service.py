@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from sqlalchemy import select
 
-from app.domains.scorecards import storage, threat_lineage
+from app.domains.scorecards import storage, threat_lineage, market_archive
 from app.domains.scorecards.og_advice_sources import archived_windows, manifest_identity
 from app.domains.scorecards.og_chart_advice import chart_summary
 from app.domains.scorecards.technical_sources import session_calendar
@@ -94,7 +94,52 @@ def saved_finals(db, owner, portfolio, predicate):
         .order_by(Stage.created_at, Stage.id)).all()
 
 
-def context(db, owner, portfolio, result, now, schedule):
+def india_execution_lineage(rows, holdings, manifest):
+    """Resolve a canonical score only against an explicit frozen venue alias + broker ISIN.
+
+    Never infer identities from equal ticker text. A split holding or conflicting
+    research row stays separately reviewable; cross-venue price and trade
+    eligibility are not inherited from the research listing.
+    """
+    records = defaultdict(list)
+    for stock in (manifest or {}).get("stocks", ()):
+        if isinstance(stock, dict) and market_archive.identity_matches("india", stock.get("listing"), stock.get("isin")):
+            records[stock["isin"]].append(stock)
+    exact = {stock["listing"]: isin for isin, stocks in records.items() if len(stocks) == 1 for stock in stocks}
+    aliases = (manifest or {}).get("listing_aliases") or {}
+    if not isinstance(aliases, dict):
+        aliases = {}
+    projected = {}
+    for hold in holdings:
+        if not hold.isin or hold.listing in rows or sum(h.isin == hold.isin for h in holdings) != 1:
+            continue
+        stocks = records.get(hold.isin, ())
+        if len(stocks) != 1:
+            continue
+        stock, = stocks
+        source = stock["listing"]
+        venues = stock.get("venue_listings") or ()
+        if (source not in rows or not isinstance(venues, list) or source not in venues or hold.listing not in venues
+                or aliases.get(hold.listing) != source
+                or any(key != source and key in rows for key in venues)
+                or rows[source].get("isin") not in (None, "", hold.isin)):
+            continue
+        projected[hold.listing] = source
+        exact[hold.listing] = hold.isin
+    return projected, exact
+
+
+def project_scores(rows, projected):
+    result = dict(rows)
+    for execution, source in projected.items():
+        if source in result:
+            # Preserve the immutable signal, but do not reuse its trade
+            # eligibility or price at another execution venue.
+            result[execution] = {**result.pop(source), "listing": execution, "trade_eligible": False}
+    return result
+
+
+def context(db, owner, portfolio, result, now, schedule, manifest=None):
     market = "india" if portfolio == "india" else "us"
     model = ZerodhaPortfolioSnapshot if market == "india" else IndMoneyUsPortfolioSnapshot
     snap = db.scalar(select(model).where(model.user_id == owner)
@@ -102,6 +147,8 @@ def context(db, owner, portfolio, result, now, schedule):
     rows = final_rows(result)
     # Include every holding even if an incomplete final omitted it.
     holdings = _holdings(snap.holdings, market) if snap else []
+    projected, exact_isins = india_execution_lineage(rows, holdings, manifest) if market == "india" else ({}, {})
+    rows = project_scores(rows, projected)
     by_key = defaultdict(list)
     symbol_listings = defaultdict(list)
     for key, row in rows.items():
@@ -124,7 +171,7 @@ def context(db, owner, portfolio, result, now, schedule):
     # not a new issuer or a fresh position. Never create duplicate exposure.
     isins = {h.isin for h in holdings if h.isin}
     ambiguous = {key for key, row in rows.items() if market == "india" and
-                 row.get("isin") in isins and key not in by_key}
+                 (exact_isins.get(key) or row.get("isin")) in isins and key not in by_key}
     listing_inputs = []
     for key, row in rows.items():
         venue, symbol = key.split(":", 1)
@@ -132,7 +179,11 @@ def context(db, owner, portfolio, result, now, schedule):
             continue
         held = by_key.get(key, [])
         # Only the exact listing or verified ISIN; don't pass user supplied aliases.
-        isin = held[0].isin if len(held) == 1 and market == "india" else None
+        isin = held[0].isin if len(held) == 1 and market == "india" else (
+            exact_isins.get(key) if not held and market == "india" else None)
+        if isin and exact_isins.get(key) not in (None, isin):
+            ambiguous.add(key)
+            isin = None
         if isin and sum(h.isin == isin for h in holdings) > 1:
             ambiguous.add(key)
             isin = None
@@ -157,7 +208,7 @@ def context(db, owner, portfolio, result, now, schedule):
     methods = method_fingerprints(db, owner, portfolio, [result, *(r[2] for r in old_finals), *daily.values()])
     previous = {r.id: with_methods(r[2], methods) for r in old_finals}
     current = with_methods(result, methods)
-    rows.update(current)
+    rows.update(project_scores(current, projected))
     daily = {day: with_methods(value, methods) for day, value in daily.items()}
     rec = last_reconciliation(db, owner, market)
     if not snap:
@@ -200,7 +251,7 @@ def context(db, owner, portfolio, result, now, schedule):
     return dict(weekly_sold=weekly_sold, rows=rows, snap=snap, holdings=holdings, by_key=by_key, fills=fills, daily=daily,
                 previous=previous, stale=bool(stale_reason), pending=bool(pending_reason),
                 stale_reason=stale_reason, pending_reason=pending_reason, issues=issues, ambiguous=ambiguous,
-                cash=cash, assets=assets)
+                cash=cash, assets=assets, projected=projected)
 
 
 def threat_status(row, final_result, now, schedule, assessment):
@@ -239,9 +290,13 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         raise ValueError("Anti-churning review requires a saved OG workflow")
     latest = await storage.latest_final(db, owner, portfolio)
     schedule = schedule_for(market, now)
-    data = await db.run_sync(context, owner, portfolio, result, now, schedule)
+    data = await db.run_sync(context, owner, portfolio, result, now, schedule, revision.manifest)
     identities = {stock["listing"]: manifest_identity(stock, market)
                   for stock in revision.manifest.get("stocks", [])}
+    # Chart evidence must use the execution venue; only the immutable score
+    # and explicitly bound threat lineage use the canonical research listing.
+    for execution, source_key in data["projected"].items():
+        identities[execution] = identities.get(source_key)
     schedules = ({venue: session_calendar(now, venue, [], sessions=180) for venue in ("NSE", "BSE")}
                  if market == "india" else {"us": us_sessions(now, 180)})
     windows = await archived_windows(db, market, identities, now, now, schedules=schedules)
@@ -254,10 +309,16 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         db, workflow_id=final.row.workflow_id, revision_id=revision.id)
     if latest_assessment and threat_lineage.final_source(latest_assessment, revision, final.row.workflow_id):
         assessment_doc = latest_assessment
+        # Decorate projected rows through their frozen canonical source, never
+        # through an invented BSE/NSE grade.
+        risk_rows = {key: ({**row, "listing": data["projected"][key]} if key in data["projected"] else row)
+                     for key, row in data["rows"].items()}
         result = {**result, "threats": threat_lineage.decorate(
-            list(data["rows"].values()), assessment=assessment_doc, assessment_revision=revision,
+            list(risk_rows.values()), assessment=assessment_doc, assessment_revision=revision,
             used=None, used_revision=None, revision_id=revision.id, as_of=revision.manifest.get("as_of"),
             assigned_weight=0, available_weight=0)}
+        for key in data["projected"]:
+            data["rows"][key]["threats"] = risk_rows[key]["threats"]
     grades = final_rows(assessment_doc.result_json) if assessment_doc and assessment_doc.data.get("card") == "threats" else {}
     rows = {}
     ranked = sorted((key for key, row in data["rows"].items() if row.get("status") == "Complete" and score(row.get("final")) is not None),
@@ -265,6 +326,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
     ranks = {key: i + 1 for i, key in enumerate(ranked)}
     sessions = sorted(schedule)
     for key, row in data["rows"].items():
+        score_key = data["projected"].get(key, key)
         held = data["by_key"].get(key, [])
         position = sum((h.quantity or ZERO for h in held), ZERO)
         issue = None
@@ -301,7 +363,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         # the actual FIFO purchase. Absence of archived history is not invalidation.
         if lots and len(bars) >= CHANNEL_HISTORY_SESSIONS + 2:
             first = lots[0][0]
-            prior_row = data["previous"].get(first.purchase_workflow_final_id, {}).get(key, {})
+            prior_row = data["previous"].get(first.purchase_workflow_final_id, {}).get(score_key, {})
             prior_tags = {value.partition(":")[0] for value in prior_row.get("screener_runs", ())}
             original = [bar for bar in bars if date.fromisoformat(bar[0]) < first.trade_date]
             supports = []
@@ -322,18 +384,27 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         if not sold and sessions:
             recent_sale = False
         decision = evaluate(row=row, holding=position, lots=lots, data_issue=issue, sessions=sessions,
-                            purchase_rows={i: r[key] for i, r in data["previous"].items() if key in r},
-                            daily_rows={day: r[key] for day, r in data["daily"].items() if key in r},
-                            threat=threat_status(row, result, now, schedule, grades.get(key)), chart=status,
+                            purchase_rows={i: r[score_key] for i, r in data["previous"].items() if score_key in r},
+                            daily_rows={day: r[score_key] for day, r in data["daily"].items() if score_key in r},
+                            threat=threat_status(row, result, now, schedule, grades.get(score_key)), chart=status,
                             rank=ranks.get(key), max_stocks=max_stocks, recent_sale=recent_sale, policy=policy)
+        if score_key != key:
+            decision["score_source_listing"] = score_key
+            if not issue:
+                decision["checks"]["data"] = f"Verified holdings and saved final · research {score_key}, execution {key}"
+            # Never let an execution alias inherit a trade-authorizing score.
+            if decision["decision"] in ("Trim", "Sell All", "Buy New", "Add more"):
+                decision["decision"] = "Manual Review"
+                decision["reason"] = "Cross-venue execution needs separate verified eligibility"
+                decision["max_sell_quantity"] = "0"
         decision["holding_quantity"] = str(position)
         decision["rank"] = ranks.get(key)
         decision["chart_source"] = chart_window.get("source") if chart_window else None
         decision["chart_session"] = chart_window.get("session") if chart_window else None
         decision["threat_output_id"] = assessment_doc.id if assessment_doc else None
-        observed = [data["daily"][day][key]["final"] for day in sessions[-5:] if key in data["daily"].get(day, {})
-                    and score_signature(row) is not None and score_signature(data["daily"][day][key]) == score_signature(row)
-                    and score(data["daily"][day][key].get("final")) is not None]
+        observed = [data["daily"][day][score_key]["final"] for day in sessions[-5:] if score_key in data["daily"].get(day, {})
+                    and score_signature(row) is not None and score_signature(data["daily"][day][score_key]) == score_signature(row)
+                    and score(data["daily"][day][score_key].get("final")) is not None]
         decision["five_session_mean"] = sum(observed) / len(observed) if observed else None
         decision["five_session_count"] = len(observed)
         decision["reference_price"] = str(bars[-1][1][3]) if bars else None
