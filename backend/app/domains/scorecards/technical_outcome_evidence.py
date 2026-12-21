@@ -254,17 +254,27 @@ async def india_calendar(client, archived):
 
 async def india_prices(client, venue, days, wanted):
     async def session(day, close):
-        try:
-            url = technical_sources.archive_url(venue, day)
-            data = await download(client, url, limit=6_000_000)
-            received = datetime.now(timezone.utc).isoformat()
-            parsed = await asyncio.to_thread(technical_sources.extract_archive, data, venue, day, close, wanted, url)
-            return {
-                listing: {**items[0], "received_at": received, "feed": "venue-archive"}
-                for listing, items in parsed.items() if len(items) == 1
-            }
-        except technical_sources.ERRORS:
+        if venue not in ("NSE", "BSE") or not wanted:
             return {}
+        # BSE publishes the same dated exchange file in ZIP and CSV forms.
+        # Do not mix results from two representations or fall back to a
+        # different venue/security. Keep the original source on every bar.
+        for url in market_archive.india_bar_sources(venue, day):
+            try:
+                data = await download(client, url, limit=6_000_000)
+                received = datetime.now(timezone.utc).isoformat()
+                parsed = await asyncio.to_thread(technical_sources.extract_archive, data, venue, day, close, wanted, url)
+                accepted = {
+                    listing: {**items[0], "received_at": received, "feed": "venue-archive"}
+                    for listing, items in parsed.items() if len(items) == 1
+                }
+                if accepted:
+                    return accepted
+                log.info("Outcome archive contained no exact bars venue=%s session=%s", venue, day)
+            except technical_sources.ERRORS as exc:
+                log.warning("Outcome archive unavailable venue=%s session=%s reason=%s",
+                            venue, day, technical_sources.action_failure_reason(exc))
+        return {}
     fresh = await asyncio.gather(*(session(day, close) for day, close in days.items()))
     bars = {key: {} for key in wanted}
     for day, records in zip(days, fresh, strict=True):
@@ -281,7 +291,9 @@ async def india_actions(client, start, end, identities):
     try:
         rows, url = await technical_sources.fetch_nse_action_window(client, url, first, last)
         actions = technical_sources.nse_actions(rows, set(identities))
-    except technical_sources.ERRORS:
+    except technical_sources.ERRORS as exc:
+        log.warning("Outcome corporate action window unavailable start=%s end=%s reason=%s",
+                    start, end, technical_sources.action_failure_reason(exc))
         return {}
     receipt = datetime.now(timezone.utc).isoformat()
     return {
@@ -303,3 +315,4 @@ async def us_prices(client, schedule, decisions):
     listings = {decision.source_listing: decision for decision in decisions}
     tasks = {listing: asyncio.create_task(load(decision)) for listing, decision in listings.items()}
     return await us_market.source_results(tasks, timeout=30)
+

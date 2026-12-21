@@ -175,3 +175,41 @@ async def test_bounded_history_repair_persists_verified_bars_and_skips_complete_
         assert again["requested_bars"] == again["stored_bars"] == 0
     finally:
         await engine.dispose()
+
+
+
+def test_recent_page_is_refreshed_without_starving_historical_pages():
+    from app.domains.scorecards.strategy_outcome_backfill import india_session_page
+    schedule = {f"2026-12-{day:02}": "close" for day in range(1, 13)}
+    assert list(india_session_page(schedule, 0)) == list(schedule)[-3:]
+    assert list(india_session_page(schedule, 3)) == list(schedule)[-3:]
+    observed = set().union(*(set(india_session_page(schedule, i)) for i in range(6)))
+    assert observed == set(schedule)
+
+
+@pytest.mark.asyncio
+async def test_outcome_repair_uses_verified_bse_csv_when_zip_unavailable(monkeypatch):
+    from app.domains.scorecards import technical_outcome_evidence as evidence
+    import httpx
+    day = "2026-12-17"
+    wanted = {"BSE:500470": "INE081A01020"}
+    close = day + "T15:30:00+05:30"
+    zip_url, csv_url = archive.india_bar_sources("BSE", day)
+    seen = []
+    async def download(client, url, **kwargs):
+        seen.append(url)
+        if url == zip_url:
+            raise httpx.ConnectError("unavailable")
+        return ("TradDt,TckrSymb,FinInstrmId,ISIN,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n"
+                f"{day},TATASTEEL,500470,INE081A01020,100,105,98,103,1200\n").encode()
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime.fromisoformat("2026-12-18T12:00:00+00:00").astimezone(tz)
+    monkeypatch.setattr(evidence, "datetime", Clock)
+    monkeypatch.setattr(evidence, "download", download)
+    result = await evidence.india_prices(None, "BSE", {day: close}, wanted)
+    assert seen == [zip_url, csv_url]
+    bar = result["BSE:500470"][day]
+    assert bar["url"] == csv_url and bar["isin"] == wanted["BSE:500470"]
+    assert archive.normalized_bar("india", "BSE:500470", wanted["BSE:500470"], day, bar)

@@ -73,6 +73,8 @@ NGINX_RELOAD_REQUIRED=false
 SYSTEMD_RELOAD_REQUIRED=false
 FRONTEND_PROMOTED=false
 FRONTEND_ROLLBACK_ATTEMPTED=false
+FRONTEND_HANDOFF_STARTED=false
+FRONTEND_NGINX_ACTIVE_TARGET=""
 DEPLOY_STARTED_AT="$(date +%s)"
 
 deployment_test_hook() {
@@ -895,6 +897,37 @@ prepare_frontend_candidate_build() {
   return 1
 }
 
+frontend_handoff_enabled() {
+  # Existing transaction fixtures use fake systemd and Nginx; the bridge has
+  # its own lifecycle regression tests. Never bypass production handoffs.
+  if [[ "${INVESTOR_DEPLOY_TEST_MODE:-false}" == "true" ]]; then
+    case "$APP_ROOT" in /tmp/*|/private/tmp/*) return 1 ;; esac
+  fi
+  return 0
+}
+
+frontend_handoff() {
+  sudo python3 "$APP_ROOT/deploy/no-docker/frontend-handoff.py" "$@"
+}
+
+start_frontend_handoff() {
+  local launch_target kind runtime slot
+  if ! frontend_handoff_enabled; then return 0; fi
+  [[ -n "$FRONTEND_NGINX_ACTIVE_TARGET" ]] || {
+    echo "No verified enabled frontend Nginx upstream; refusing restart." >&2
+    return 1
+  }
+  launch_target="$(resolve_frontend_launch_target_as_app_user)"
+  IFS=$'\t' read -r kind runtime slot <<<"$launch_target"
+  case "$kind" in
+    standalone-slot|standalone-root-recovery) ;;
+    *) echo "Frontend handoff requires an immutable standalone rollback slot." >&2; return 1 ;;
+  esac
+  # Arm cleanup before launch; readiness failure does not alter the pointer.
+  FRONTEND_HANDOFF_STARTED=true
+  frontend_handoff start "$FRONTEND_NGINX_ACTIVE_TARGET" "$runtime" "$APP_USER" "$FRONTEND_ENV_FILE"
+}
+
 promote_frontend_candidate_build() {
   local promoted_pointer
 
@@ -1244,7 +1277,7 @@ restart_services_after_restore() {
       fi
     done
   fi
-  if [[ "$DEPLOY_FRONTEND" == "true" ]]; then
+  if [[ "$DEPLOY_FRONTEND" == "true" && "$FRONTEND_ROLLBACK_ATTEMPTED" == "true" ]]; then
     if ! sudo systemctl restart "$FRONTEND_SERVICE_NAME"; then
       echo "Failed to restart the frontend after restoring configuration." >&2
       restart_failed=true
@@ -1551,6 +1584,7 @@ install_or_update_nginx_template() {
     frontend_target="$(sudo readlink -f "$frontend_enabled")"
     api_target="$(sudo readlink -f "$api_enabled")"
     if [[ -n "$frontend_target" && -n "$api_target" && "$frontend_target" != "$api_target" ]]; then
+      FRONTEND_NGINX_ACTIVE_TARGET="$frontend_target"
       frontend_template="$APP_ROOT/deploy/no-docker/nginx/frontend-site.conf"
       api_template="$APP_ROOT/deploy/no-docker/nginx/api-site.conf"
       if install_rendered_nginx_site \
@@ -1584,6 +1618,7 @@ install_or_update_nginx_template() {
   rm -f "$rendered"
 
   if [[ "$enabled_preexisting" == "true" ]]; then
+    FRONTEND_NGINX_ACTIVE_TARGET="$available"
     if [[ "$(sudo readlink -f "$enabled" 2>/dev/null || true)" != "$(sudo readlink -f "$available" 2>/dev/null || true)" ]]; then
       backup_target "$enabled"
       sudo ln -sfn "$available" "$enabled"
@@ -1714,12 +1749,17 @@ handle_deploy_exit() {
     echo "Deployment failed; applying scoped rollback protections." >&2
     if [[ "$FRONTEND_PROMOTED" == "true" ]]; then
       start_phase "frontend-rollback"
-      if ! restore_previous_frontend_build; then
+      if [[ "$FRONTEND_HANDOFF_STARTED" == "true" ]] && ! frontend_handoff revert; then
+        echo "Frontend rollback bridge not verified; retaining both runtimes." >&2
+        rollback_failed=true
+      elif ! restore_previous_frontend_build; then
         rollback_failed=true
       fi
       finish_phase "frontend-rollback"
     fi
-    if ! rollback_configuration; then
+    # A failed bridge/rollback must not restore proxy configuration to an
+    # unverified canonical process. Leave the verified serving slot intact.
+    if [[ "$rollback_failed" != "true" ]] && ! rollback_configuration; then
       rollback_failed=true
     fi
     if [[ "$FRONTEND_ROLLBACK_ATTEMPTED" == "true" ]]; then
@@ -1734,6 +1774,9 @@ handle_deploy_exit() {
       if ! select_frontend_build_slots || ! verify_restored_frontend_build; then
         rollback_failed=true
       fi
+    fi
+    if [[ "$rollback_failed" != "true" && "$FRONTEND_HANDOFF_STARTED" == "true" ]]; then
+      if ! frontend_handoff restore; then rollback_failed=true; fi
     fi
     if [[ "$rollback_failed" == "true" ]]; then
       echo "CRITICAL: deployment failed and its rollback protections could not be fully verified." >&2
@@ -1766,6 +1809,7 @@ if [[ "$DEPLOY_BACKEND" == "true" ]]; then
 fi
 if [[ "$DEPLOY_FRONTEND" == "true" ]]; then
   FRONTEND_SERVICE_NAME="$(resolve_role_service_name frontend)"
+  if frontend_handoff_enabled; then frontend_handoff idle; fi
 fi
 
 echo "==> Deploy scope: $SCOPE"
@@ -1887,6 +1931,7 @@ fi
 if [[ "$DEPLOY_FRONTEND" == "true" ]]; then
   start_phase "frontend-service-restart"
   echo "==> Promote frontend candidate and restart only the frontend service"
+  start_frontend_handoff
   promote_frontend_candidate_build
   sudo systemctl restart "$FRONTEND_SERVICE_NAME"
   deployment_test_hook "service-startup"
@@ -1929,6 +1974,9 @@ if [[ "$DEPLOY_FRONTEND" == "true" ]]; then
   deployment_test_hook "backend-proxy-verification"
   smoke_check "same-origin backend proxy" "http://127.0.0.1:3000/backend-api/health/live"
   finish_phase "frontend-smoke-tests"
+  if [[ "$FRONTEND_HANDOFF_STARTED" == "true" ]]; then
+    frontend_handoff canonical "$EXPECTED_FRONTEND_SHA"
+  fi
 fi
 
 echo "==> Service status"
@@ -1949,8 +1997,13 @@ if [[ "$DEPLOY_FRONTEND" == "true" ]]; then
     bash "$CREDX_CONTAINED_RELEASE_DRIVER" --post-frontend-check
   fi
   deployment_test_hook "contained-release-guard"
+  if [[ "$FRONTEND_HANDOFF_STARTED" == "true" ]]; then
+    frontend_handoff stop "$EXPECTED_FRONTEND_SHA"
+    FRONTEND_HANDOFF_STARTED=false
+  fi
   discard_previous_frontend_build
 fi
 
 CONFIG_ROLLBACK_ENABLED=false
 echo "==> Deploy complete"
+

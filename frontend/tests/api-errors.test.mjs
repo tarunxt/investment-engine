@@ -109,7 +109,7 @@ test("missing error details never render a literal null or undefined", async () 
 
 test("dashboard bootstrap read budgets are restricted, aligned and independently scoped", async () => {
   const { dashboardBootstrapReadBudget, apiFailureDiagnostic } = await loadApiErrorsModule();
-  const routes = ["/auth/me", "/auth/profile", "/auth/profile/sidebar-visibility", "/dashboard/preferences", "/zerodha/connection", "/indmoney-us/portfolio", "/swing-playbooks"];
+  const routes = ["/auth/me", "/auth/profile", "/auth/profile/sidebar-visibility", "/auth/profile/workflow-models", "/dashboard/preferences", "/dashboard/summary", "/dashboard/fx", "/zerodha/connection", "/indmoney-us/portfolio", "/swing-playbooks"];
   const scopes = new Set();
   for (const route of routes) {
     const get = dashboardBootstrapReadBudget("GET", "/backend-api" + route + "?ignored=1");
@@ -124,6 +124,7 @@ test("dashboard bootstrap read budgets are restricted, aligned and independently
     assert.equal(dashboardBootstrapReadBudget("GET", path), undefined);
   }
   assert.equal(JSON.parse(apiFailureDiagnostic("GET", "/backend-api/auth/profile?secret=private", 504, new Headers(), 4000)).resource, "/auth/profile");
+  assert.equal(JSON.parse(apiFailureDiagnostic("GET", "/backend-api/auth/profile/workflow-models?secret=x", 504, new Headers(), 4000)).resource, "/auth/profile/workflow-models");
   assert.equal(JSON.parse(apiFailureDiagnostic("POST", "/backend-api/auth/profile", 500, new Headers(), 100)).resource, "other");
   assert.equal(JSON.parse(apiFailureDiagnostic("GET", "/backend-api/swing-playbooks?private=1", 504, new Headers(), 5000)).resource, "/swing-playbooks");
   const routeSource = readFileSync(new URL("../app/backend-api/[...path]/route.ts", import.meta.url), "utf8");
@@ -135,3 +136,4 @@ test("dashboard bootstrap read budgets are restricted, aligned and independently
   assert.match(clientSource, /options\.timeoutMs \?\? bootstrap\?\.browserMs \?\? DEFAULT_API_READ_TOTAL_TIMEOUT_MS/);
   assert.match(clientSource, /primaryAttemptBudgetMs: bootstrap\?\.attemptMs \?\? DEFAULT_API_READ_PRIMARY_ATTEMPT_TIMEOUT_MS/);
 });
+
