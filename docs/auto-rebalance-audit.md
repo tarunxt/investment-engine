@@ -462,7 +462,9 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   snapshot. Reconciled quantities do not establish current valuation. Missing
   evidence must keep the same trade eligibility as before; no orders are placed
   during acceptance. On slow history/quote loading, raw proposals are pending,
-  not a confirmed zero.
+  not a confirmed zero. Reconcile engine review totals against allocation rows;
+  separately disclose each additional guarded listing, exact decision and reason
+  without creating an extra executable row.
 * Strategy Performance and anti-churning review are bounded, read-only archive
   reports with a 45s attempt and 50s total proxy budget inside their 60s browser
   deadlines. They each have separate per-market read circuits; neither opens
