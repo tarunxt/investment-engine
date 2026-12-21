@@ -447,3 +447,33 @@ The optional `max_cost_inr` on workflow reservation accepts a nonnegative INR am
 Each provider attempt or search in a capped workflow requires an unexpired all-inclusive contractual price ceiling for that exact operation. API and worker setting `ZERODHA_RUN_CHARGE_CEILINGS` is a JSON object keyed by `provider:model:operation` (use `-` for a search without a model). Each entry contains a nonnegative integer `max_paise`, an offset-aware ISO timestamp `valid_until`, and an opaque `contract_ref`. Supply only bounds verified for the actual provider account and configured adapter, including all billable input, output, cache/reasoning, exchange conversion, tax, and any hosted tool charges. A token estimate, previous invoice, or Pairwise planning budget is insufficient. The default object is empty and unpriced calls fail closed. No account price agreement or spend allowance is created by deployment.
 
 At the provider boundary the worker locks the root budget, verifies the remaining balance and inserts an attempt-specific receipt in the existing internal workflow-stage ledger. Both the balance change and receipt commit before transport. Concurrent stages, continuation workflows, format repairs, and retries all draw on that same balance. A dispatch with an ambiguous outcome retains its full reservation. Even a successful call retains its worst-case liability until verified billing reconciliation exists; displayed headroom is therefore conservative. The recorded liability is separate from estimated and invoiced spend.
+
+### Anti-churning and historical analytics — live acceptance (both markets)
+
+* An opted-in independent Threats review with no verified contractual request
+  ceiling shows **admission blocked** and its exact reason after a reload, not
+  an unexplained `not requested`. A status GET does not dispatch, reserve,
+  change a preference or create an attempt. Manual and scheduled admissions
+  perform the same preflight; a real attempt must still pass all transport and
+  whole-run spending guards. Do not supply guessed price ceilings or weaken the
+  ₹5 policy to make a live test pass.
+* The guarded basket distinguishes a missing session, older market session,
+  newer fills, absent reconciliation, and reconciliation for a different
+  snapshot. Reconciled quantities do not establish current valuation. Missing
+  evidence must keep the same trade eligibility as before; no orders are placed
+  during acceptance. On slow history/quote loading, raw proposals are pending,
+  not a confirmed zero.
+* Strategy Performance and anti-churning review are bounded, read-only archive
+  reports with a 45s attempt and 50s total proxy budget inside their 60s browser
+  deadlines. They each have separate per-market read circuits; neither opens
+  the normal scorecard polling circuit. Ordinary reads and mutations keep their
+  existing deadlines. Reproduce refresh failures and record exact route, status,
+  proxy budget, correlation ID and observed server outcome. Upstream 5xx must
+  appear in server failure logs, not as success. Never log query values or
+  credentials in the browser's correlation receipt.
+* Compare the 30-session FIFO diagnostic to broker fills and record uncertain
+  fragments rather than treating them as zero. Threshold calibration requires
+  point-in-time score/risk/price coverage, verified actual costs, missing-data
+  exclusions and an untouched out-of-sample period. Report gross FIFO and
+  illustrative cost sensitivity separately from counterfactual net performance;
+  do not claim an optimal threshold without sufficient measured evidence.

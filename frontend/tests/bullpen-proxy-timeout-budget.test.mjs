@@ -133,8 +133,11 @@ test("Rebalance review and portfolio overview use separate bounded read circuits
   const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
   const fn = parsed.statements.find(node =>
     ts.isFunctionDeclaration(node) && node.name?.text === "getEquityReadCircuitScope");
+  const archive = parsed.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "isEquityArchiveReviewRead");
   assert.ok(fn);
-  const js = ts.transpileModule(fn.getText(parsed), {
+  assert.ok(archive);
+  const js = ts.transpileModule(archive.getText(parsed) + "\n" + fn.getText(parsed), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const scope = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]); ${js}; return getEquityReadCircuitScope;`)();
@@ -199,7 +202,7 @@ test("clustering progress uses a bounded dedicated circuit across scan IDs", () 
 test("only saved Pairwise validation reads get the longer proxy budget", () => {
   const source = read("../app/backend-api/[...path]/route.ts");
   const parsed = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
-  const names = ["isPairwiseValidationRead", "isScorecardEvidenceRecovery", "indmoneyPricingTimeoutMs", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
+  const names = ["isPairwiseValidationRead", "isScorecardEvidenceRecovery", "isEquityArchiveReviewRead", "indmoneyPricingTimeoutMs", "getProxyAttemptTimeoutMs", "getProxyTotalTimeoutMs"];
   const functions = names.map(name => {
     const declaration = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration);
@@ -212,6 +215,8 @@ test("only saved Pairwise validation reads get the longer proxy budget", () => {
   const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const budgets = new Function(`const SAFE_FALLBACK_METHODS = new Set(["GET", "HEAD"]);
     const PAIRWISE_VALIDATION_PROXY_TIMEOUT_MS = ${proxyBudget};
+    const EQUITY_ARCHIVE_REVIEW_ATTEMPT_TIMEOUT_MS = 45000;
+    const EQUITY_ARCHIVE_REVIEW_TOTAL_TIMEOUT_MS = 50000;
     const REBALANCE_EVIDENCE_RECOVERY_TIMEOUT_MS = ${recoveryBudget};
     const INDMONEY_LISTINGS_PROXY_TIMEOUT_MS = ${listingBudget};
     const INDMONEY_QUOTES_PROXY_TIMEOUT_MS = ${quotesBudget};

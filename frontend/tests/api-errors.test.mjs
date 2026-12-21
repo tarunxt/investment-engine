@@ -21,6 +21,16 @@ async function loadApiErrorsModule() {
   );
 }
 
+test("dashboard HTTP failure diagnostics preserve status, budget and correlation without URL queries", async () => {
+  const { apiFailureDiagnostic } = await loadApiErrorsModule();
+  const headers = new Headers({"X-Correlation-ID": "4f1f107e-96af-4220-b867-fbc498151812", "X-Backend-Proxy-Budget-Ms": "4000"});
+  const diagnostic = JSON.parse(apiFailureDiagnostic("GET", "/backend-api/runs/scorecards/india/attempts/42?secret=private", 504, headers, 4001.3));
+  assert.deepEqual(diagnostic, {event:"api_http_failure",method:"GET",resource:"/runs/scorecards/india/attempts/:id",status:504,duration_ms:4001,correlation_id:"4f1f107e-96af-4220-b867-fbc498151812",proxy_budget_ms:4000});
+  const blocked = apiFailureDiagnostic("POST", "/backend-api/auth/reset-password/private-token", 500, new Headers({"X-Correlation-ID":"private-token"}), 100);
+  assert.equal(JSON.parse(blocked).resource, "other");
+  assert.doesNotMatch(blocked, /private-token/);
+});
+
 test("deriveApiErrorMessage handles nested and string payloads", async () => {
   const {
     deriveApiErrorMessage,

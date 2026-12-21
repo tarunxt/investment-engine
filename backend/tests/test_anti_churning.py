@@ -147,6 +147,7 @@ def test_context_reconciles_current_snapshot_and_deduplicates_session_finals():
         db.flush()
         data=context(db,1,"india",result,now,schedule_for("india",now))
         assert not data["stale"] and not data["pending"]
+        assert data["stale_reason"] is None and data["pending_reason"] is None
         assert len(data["daily"])==2 and data["daily"][date(2026,12,18)]["NSE:FIXTURE"]["final"]==57
         assert data["rows"]["NSE:FIXTURE"]["formula_version"] and data["assets"]==Decimal(600)
         assert data["weekly_sold"]==0
@@ -176,7 +177,15 @@ def test_us_context_preserves_unmapped_holdings_and_owner_boundary():
         data=context(db,1,"indmoney_us",{"rows":[]},now,schedule_for("us",now))
         assert data["assets"]==Decimal(150) and data["rows"].keys()=={"US:FIXTURE"}
         assert data["pending"] and not data["stale"]
+        assert data["pending_reason"] == "Broker trade reconciliation unavailable"
         assert data["by_key"]["US:FIXTURE"][0].quantity==Decimal("1.5")
+        # A weekend/manual capture with no verified trading session remains
+        # blocked; reconciled quantities must not imply a current valuation.
+        snap = db.get(IndMoneyUsPortfolioSnapshot, data["snap"].id)
+        snap.market_session_date = None
+        db.flush()
+        unknown = context(db,1,"indmoney_us",{"rows":[]},now,schedule_for("us",now))
+        assert unknown["stale"] and "no verified market session" in unknown["stale_reason"]
     engine.dispose()
 
 
@@ -199,3 +208,35 @@ def test_risk_only_endpoint_and_worker_are_analysis_scoped():
     from app.core.recovery import ANTI_CHURN_RISK_TASK, RECOVERY_TASKS
     from app.domains.portfolio_trades.anti_churning_risk import BUDGET
     assert ANTI_CHURN_RISK_TASK in RECOVERY_TASKS and BUDGET == 5
+
+
+def test_risk_admission_read_preserves_declined_ceiling(monkeypatch):
+    import asyncio
+    import pytest
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.domains.portfolio_trades import anti_churning_risk as risk
+    from app.domains.runs import spend_guard
+
+    monkeypatch.setattr(risk, "read_stage_models", AsyncMock(return_value={"threats": ["deepseek::deepseek-v4-flash"]}))
+    monkeypatch.setattr(spend_guard, "request_quote", lambda *args: (_ for _ in ()).throw(spend_guard.SpendLimitError("No verified all-in INR ceiling")))
+    with pytest.raises(HTTPException, match="No verified all-in INR ceiling"):
+        asyncio.run(risk.quoted_model(None, 1, 500))
+    monkeypatch.setattr(spend_guard, "request_quote", lambda *args: (501, "fixture"))
+    with pytest.raises(HTTPException, match="allowance"):
+        asyncio.run(risk.quoted_model(None, 1, 500))
+    monkeypatch.setattr(spend_guard, "request_quote", lambda *args: (500, "fixture"))
+    assert asyncio.run(risk.quoted_model(None, 1, 500)) == ("deepseek", "deepseek-v4-flash")
+
+    final = SimpleNamespace(id=88, data={"revision_id": 77}, row=SimpleNamespace(workflow_id=9))
+    monkeypatch.setattr(risk, "enabled_for", AsyncMock(return_value=True))
+    monkeypatch.setattr(risk.storage, "lookup", AsyncMock(return_value=final))
+    monkeypatch.setattr(risk.storage, "latest_final", AsyncMock(return_value=final))
+    preflight = AsyncMock(side_effect=HTTPException(422, "No verified all-in INR ceiling"))
+    monkeypatch.setattr(risk, "risk_preflight", preflight)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    for portfolio in ("india", "indmoney_us"):
+        result = asyncio.run(risk.settings(db, 1, portfolio, 88))
+        assert result["status"] == "admission_blocked" and result["attempt_id"] is None
+        assert result["notice"] == "No verified all-in INR ceiling"
+    assert preflight.await_count == 2
