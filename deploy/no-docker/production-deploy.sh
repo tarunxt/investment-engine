@@ -12,6 +12,8 @@ DEPLOY_LOCK_FILE="/run/investor-production-deploy.lock"
 remote_artifact=""
 contained_driver=""
 rollback_armed=false
+bridge_armed=false
+original_scope="$DEPLOY_SCOPE"
 export CREDX_RECOVERY_ROLLBACK_OWNER=workflow
 
 cleanup_remote_artifact() {
@@ -25,8 +27,23 @@ finish_deployment() {
   trap - EXIT
   if [[ "$rollback_armed" == true ]]; then
     echo 'Contained promotion failed; restoring the complete previous backend artifact.' >&2
+    if [[ "$bridge_armed" == true ]]; then
+      # Keep the already-ready prior API serving through restoration. If the
+      # handoff fails, still restore the canonical process; record the failure.
+      sudo python3 "$contained_driver/recovery-gateway.py" bridge || status=1
+    fi
     APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
       bash "$contained_driver/deploy-recovery.sh" --restore || { status=1; rollback_failed=true; }
+  fi
+  if [[ "$bridge_armed" == true && "$rollback_failed" == false ]]; then
+    if sudo python3 "$contained_driver/recovery-gateway.py" canonical &&
+      sudo python3 "$contained_driver/recovery-gateway.py" stop --root "$APP_ROOT"; then
+      bridge_armed=false
+    else
+      status=1
+      rollback_failed=true
+      echo 'GATEWAY_ROLLBACK_BLOCKED: ready bridge retained for recovery.' >&2
+    fi
   fi
   cleanup_remote_artifact
   if [[ "$rollback_failed" == true ]]; then
@@ -142,7 +159,7 @@ else
   # Driver and rollback handler survive checkout and source restoration.
   contained_driver=$(mktemp -d /tmp/investor-contained-driver.XXXXXX)
   chmod 0755 "$contained_driver"
-  for driver_file in deploy-recovery.sh backend-recovery-artifact.py; do
+  for driver_file in deploy-recovery.sh backend-recovery-artifact.py recovery-gateway.py; do
     sudo -u "$APP_USER" git -C "$APP_ROOT" show "$DEPLOY_COMMIT_SHA:deploy/no-docker/$driver_file" > "$contained_driver/$driver_file"
     chmod 0644 "$contained_driver/$driver_file"
   done
@@ -160,6 +177,21 @@ else
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     CREDX_RECOVERY_RESTORED_SHA="$restored_source_sha" \
     bash "$contained_driver/deploy-recovery.sh" --prepare
+  if sudo test -f /etc/nginx/conf.d/credx-recovery-gateway.conf &&
+    [[ -f "$APP_ROOT/backend/app/core/deployment_bridge.py" ]]; then
+    # The existing reviewed artifact is staged without touching live source.
+    # The driver validates capacity, the active gateway, auth and connection
+    # drain before this transaction is permitted to stop canonical services.
+    sudo python3 "$contained_driver/recovery-gateway.py" start \
+      --root "$APP_ROOT" --user "$APP_USER" --archive "$CREDX_RECOVERY_ROLLBACK_DIR/backend-source.tar.gz" \
+      --backend-env "$BACKEND_ENV_FILE"
+    bridge_armed=true
+  elif [[ "$original_scope" == full-stack ]]; then
+    echo 'Gateway bootstrap: one initial canonical restart is required.'
+  elif sudo test -f /etc/nginx/conf.d/credx-recovery-gateway.conf; then
+    echo 'Gateway bootstrap incomplete: full-stack recovery required.' >&2
+    exit 1
+  fi
   rollback_armed=true
   sudo systemctl stop investor-backend investor-recovery-analysis
 fi
@@ -183,6 +215,13 @@ RECOVERY_DEPLOY=true
 if [[ "$DEPLOY_SCOPE" != frontend-only ]]; then
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     bash "$contained_driver/deploy-recovery.sh"
+  if [[ "$bridge_armed" == true ]]; then
+    sudo python3 "$contained_driver/recovery-gateway.py" canonical
+  fi
+  if [[ "$original_scope" == full-stack ]]; then
+    sudo python3 "$contained_driver/recovery-gateway.py" bootstrap
+    export CREDX_RECOVERY_GATEWAY_REQUIRED=1
+  fi
 fi
 if [[ "$DEPLOY_SCOPE" == full-stack ]]; then DEPLOY_SCOPE=frontend-only; fi
 if [[ "$DEPLOY_SCOPE" == frontend-only ]]; then
@@ -199,6 +238,11 @@ fi
 if [[ "$DEPLOY_SCOPE" == backend-only ]]; then
   APP_ROOT="$APP_ROOT" APP_USER="$APP_USER" BACKEND_ENV_FILE="$BACKEND_ENV_FILE" \
     bash "$contained_driver/deploy-recovery.sh" --post-frontend-check
+fi
+if [[ "$bridge_armed" == true ]]; then
+  sudo python3 "$contained_driver/recovery-gateway.py" verify
+  sudo python3 "$contained_driver/recovery-gateway.py" stop --root "$APP_ROOT"
+  bridge_armed=false
 fi
 rollback_armed=false
 

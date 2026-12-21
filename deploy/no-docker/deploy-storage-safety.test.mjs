@@ -37,7 +37,7 @@ test('recovery deployment never starts the normal financial service path', () =>
   assert.ok(start > 0 && end > start);
   const selection = deploy.slice(start, end);
   for (const [mode, scope, status, calls] of [
-    ['1', 'full-stack', 0, ['recovery', 'redeploy:frontend-only']],
+    ['1', 'full-stack', 0, ['recovery', 'gateway:bootstrap', 'redeploy:frontend-only']],
     ['1', 'backend-only', 0, ['recovery']],
     ['1', 'frontend-only', 0, ['redeploy:frontend-only']],
     ['0', 'backend-only', 1, []],
@@ -45,7 +45,11 @@ test('recovery deployment never starts the normal financial service path', () =>
   ]) {
     const script = `set -euo pipefail
 APP_ROOT=/unused APP_USER=test BACKEND_ENV_FILE=/unused.env
-contained_driver=/unused
+contained_driver=/unused bridge_armed=false original_scope=${scope}
+sudo() {
+  [[ "$1" == python3 && "$2" == */recovery-gateway.py && "$3" == bootstrap ]] || return 1
+  echo gateway:$3
+}
 DEPLOY_SCOPE=${scope} remote_artifact=/unused EXPECTED_FRONTEND_SHA=test DEPLOY_COMMIT_SHA=test
 bash() {
   case "$1" in

@@ -354,7 +354,28 @@ jobs:
             --arg attempt "$GITHUB_RUN_ATTEMPT" --arg usernames "$UPSTOX_LTP_ALLOWED_USERNAMES" \
             --arg root "$APP_ROOT" --arg user "$APP_USER" \
             '{ReleaseSha:[$sha],Scope:[$scope],FrontendBaseSha:[$base],RunId:[$run],RunAttempt:[$attempt],UpstoxUsernames:[$usernames],AppRoot:[$root],AppUser:[$user]}')
+          # Public unauthenticated health sampling, including the promotion window.
+          # Never record bodies, auth, portfolio data or secrets.
+          (
+            set +e
+            while true; do
+              timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+              frontend=$(curl -s --max-time 4 -o /dev/null -w '%{http_code}' https://cred-x.in/backend-api/health/live)
+              api=$(curl -s --max-time 4 -o /dev/null -w '%{http_code}' https://api.cred-x.in/health/live)
+              printf '%s\t%s\t%s\n' "$timestamp" "${frontend:-000}" "${api:-000}"
+              sleep 2
+            done
+          ) >"$RUNNER_TEMP/deployment-health.tsv" &
+          sampler=$!
+          finish_probe() { kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true; }
+          trap finish_probe EXIT
           scripts/wait-for-ssm-command.sh CredXDeployRelease "$INSTANCE_ID" "$parameters" 3900
+          finish_probe
+          trap - EXIT
+          awk -F '\t' 'NF==3 {samples++; if ($2 != "200") frontend_bad++; if ($3 != "200") api_bad++}
+            END {printf "Public health samples: %d; frontend non-200: %d; API non-200: %d\n",samples,frontend_bad,api_bad}' \
+            "$RUNNER_TEMP/deployment-health.tsv"
+
 
       - name: Record remote deployment duration
         id: remote-timing
@@ -377,7 +398,7 @@ jobs:
           : > "${RUNNER_TEMP}/remote-deploy.log"
           python3 deploy/no-docker/host-capacity-report.py extract "$RUNNER_TEMP/ssm-output" "$RUNNER_TEMP/host-capacity.json"
           if [[ -f "$RUNNER_TEMP/ssm-output" ]]; then
-            awk '/^INVESTOR_DEPLOY_TIMING\t[a-zA-Z0-9_.-]+\t[0-9.]+$/ || /^==> EC2 deployment total: [0-9]+s$/' \
+            awk '/^INVESTOR_DEPLOY_TIMING\t[a-zA-Z0-9_.-]+\t[0-9.]+$/ || /^==> EC2 deployment total: [0-9]+s$/ || /^CREDX_RECOVERY_GATEWAY (bootstrap|verify|start|canonical|bridge|stop) ok$/' \
               "$RUNNER_TEMP/ssm-output" | tee "${RUNNER_TEMP}/remote-deploy.log"
           fi
           remote_phases="$(
@@ -427,6 +448,7 @@ jobs:
             ${{ runner.temp }}/deployment-timings.json
             ${{ runner.temp }}/remote-deploy.log
             ${{ runner.temp }}/host-capacity.json
+            ${{ runner.temp }}/deployment-health.tsv
           if-no-files-found: warn
           retention-days: 14
 

@@ -111,6 +111,15 @@ fi
         candidate=self.root/"candidate";candidate.mkdir()
         for name in ("deploy-recovery.sh","backend-recovery-artifact.py"): shutil.copyfile(DRIVER.parent/name,candidate/name)
         shutil.copyfile(REPO / "backend/app/core/jwt_configuration.py", candidate / "jwt_configuration.py")
+        (candidate / "recovery-gateway.py").write_text(
+            "import os,sys,pathlib\n"
+            "root=pathlib.Path(os.environ['FIXTURE_ROOT'])\n"
+            "op=sys.argv[1]\n"
+            "with (root/'commands').open('a') as log: log.write('gateway-'+op+'\\n')\n"
+            "if os.environ.get('FIXTURE_GATEWAY_FAIL') == op: raise SystemExit(1)\n"
+            "if op == 'bootstrap': (root/'gateway').touch()\n"
+        )
+
         # Bash's SECONDS advances during real sleeps. Model that in each fixture shell
         # so readiness deadlines can be exercised without waiting two minutes.
         virtual_time = self.root / "virtual-time.bash"
@@ -120,6 +129,7 @@ fi
         script=script.replace('APP_ROOT="${APP_ROOT:-/srv/investment-engine}"', f'APP_ROOT="{self.app}"')
         script=script.replace('APP_USER="${APP_USER:-investment-engine}"', f'APP_USER="{getpass.getuser()}"')
         script=script.replace('/etc/investor/backend.env',str(self.envfile)).replace('/run/investor-production-deploy.lock',str(self.root/"lock"))
+        script=script.replace('/etc/nginx/conf.d/credx-recovery-gateway.conf',str(self.root/"gateway"))
         self.script=self.root/"workflow.sh";self.script.write_text(script)
         artifacts=self.app/"artifacts";(artifacts/"frontend.tar.gz").write_text("fixture");(artifacts/"frontend.tar.gz.sha256").write_text("fixture")
         self.environment={**os.environ,"BASH_ENV":str(virtual_time),"PATH":str(self.bin)+os.pathsep+os.environ["PATH"],"FIXTURE_ROOT":str(self.root),"FIXTURE_APP":str(self.app),"FIXTURE_PYTHON":sys.executable,"FIXTURE_MODE":"1","DEPLOY_COMMIT_SHA":"b"*40,"DEPLOY_SCOPE":"backend-only","FRONTEND_BASE_SHA":"a"*40,"REMOTE_ARTIFACT_DIR":str(artifacts),"REMOTE_ARTIFACT_FILE":"frontend.tar.gz"}
@@ -226,6 +236,42 @@ else: print('401',end='')
         commands=(self.root/'commands').read_text()
         self.assertNotIn('daemon-reload',commands);self.assertNotIn('systemctl enable',commands)
         self.assertNotRegex(commands,r'systemctl (start|restart).*celery')
+
+    def prepare_bridge_fixture(self):
+        (self.root/"gateway").touch()
+        module=self.app/"backend/app/core/deployment_bridge.py"
+        module.parent.mkdir(parents=True,exist_ok=True)
+        module.write_text("fixture bridge isolation")
+        tracked=self.root/"tracked.json"
+        tracked.write_text(json.dumps(json.loads(tracked.read_text())+[module.relative_to(self.app).as_posix()]))
+
+    def test_bridge_ready_before_canonical_stop_and_drained_after_ready(self):
+        self.prepare_bridge_fixture()
+        result=self.run_workflow()
+        self.assertEqual(result.returncode,0,result.stderr)
+        commands=(self.root/'commands').read_text()
+        self.assertLess(commands.index('gateway-start'),commands.index('systemctl stop investor-backend'))
+        self.assertLess(commands.index('systemctl start investor-recovery-analysis investor-backend'),commands.index('gateway-canonical'))
+        self.assertLess(commands.index('gateway-canonical'),commands.index('gateway-stop'))
+
+    def test_failed_bridge_arm_never_stops_canonical(self):
+        self.prepare_bridge_fixture()
+        result=self.run_workflow(FIXTURE_GATEWAY_FAIL='start')
+        self.assertNotEqual(result.returncode,0)
+        commands=(self.root/'commands').read_text()
+        self.assertIn('gateway-start',commands)
+        self.assertNotIn('systemctl stop investor-backend',commands)
+        self.assertNotIn('reset --hard',commands)
+
+    def test_bridge_retained_through_failed_backend_rollback(self):
+        self.prepare_bridge_fixture()
+        result=self.run_workflow(FIXTURE_FAIL_HEALTH='1')
+        self.assertNotEqual(result.returncode,0)
+        commands=(self.root/'commands').read_text()
+        self.assertLess(commands.index('gateway-bridge'),commands.rindex('systemctl stop investor-backend'))
+        self.assertLess(commands.rindex('systemctl start investor-recovery-analysis investor-backend'),commands.index('gateway-canonical'))
+        self.assertIn('gateway-stop',commands)
+        self.assertEqual((self.app/'backend/app/main.py').read_text(),'previous')
 
     def test_normal_unknown_and_unreviewed_hook_block_before_checkout(self):
         for extra in ({'FIXTURE_MODE':'0'},{'FIXTURE_MODE':'unknown'},{'FIXTURE_HOOK':'1'}):
