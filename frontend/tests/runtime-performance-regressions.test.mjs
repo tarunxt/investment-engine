@@ -139,3 +139,22 @@ test("a sole transport remains available while a multi-transport probe is pendin
   assert.equal(circuit.snapshot(direct).phase, "half-open");
   assert.deepEqual(circuit.order([direct], 102), [direct]);
 });
+
+test("workflow start time is immediate, server-owned and scoped to market and sequence", () => {
+  const output = ts.transpileModule(read("../lib/workflowStartTimestamp.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = { exports: {} };
+  new Function("exports", "module", output)(mod.exports, mod);
+  const { workflowStartTimestamp } = mod.exports;
+  const timestamp = "2026-12-21T19:00:00Z";
+  const reservation = { auto_rebalance_sequence: 170, auto_rebalance_portfolio: "indmoney_us", reservationStartedAt: timestamp };
+  const old = { sequence: 169, portfolio: "indmoney_us", created_at: "2026-12-20T19:00:00Z" };
+  assert.equal(workflowStartTimestamp("indmoney_us", 170, old, reservation), timestamp);
+  assert.equal(workflowStartTimestamp("india", 170, old, reservation), null);
+  assert.equal(workflowStartTimestamp("indmoney_us", 171, old, reservation), null);
+  assert.equal(workflowStartTimestamp("indmoney_us", 170, { ...old, sequence: 170, portfolio: "india" }, reservation), timestamp);
+  assert.equal(workflowStartTimestamp("indmoney_us", 170, { ...old, sequence: 170, created_at: "2026-12-21T19:00:01Z" }, reservation), "2026-12-21T19:00:01Z");
+  assert.equal(workflowStartTimestamp("indmoney_us", 170, null, { ...reservation, reservationStartedAt: "invalid" }), null);
+  assert.equal(workflowStartTimestamp("india", null, null, reservation), null);
+});

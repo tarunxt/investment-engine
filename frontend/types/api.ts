@@ -804,6 +804,7 @@ export interface WorkflowSpendLimit {
 }
 
 export interface AutoRebalanceRunReservationResponse extends WorkflowSpendLimit {
+  created_at?: string | null;
   side_effect_policy?: RunSideEffectPolicy | null;
   portfolio: AutoRebalancePortfolioKey;
   sequence: number;

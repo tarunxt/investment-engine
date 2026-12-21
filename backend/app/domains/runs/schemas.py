@@ -133,6 +133,7 @@ class AutoRebalanceRunReservationRequest(BaseModel):
 
 
 class AutoRebalanceRunReservationResponse(BaseModel):
+    created_at: datetime | None = None
     side_effect_policy: RunSideEffectPolicy | None = None
     max_cost_inr: float | None = None
     headroom_inr: float | None = None

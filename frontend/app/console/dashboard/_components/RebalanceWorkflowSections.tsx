@@ -140,6 +140,7 @@ import {
   type StockConsensus,
 } from "@/app/console/_components/FinalActionablesConsole";
 import { PublishedStockFlow } from "@/components/scorecards/PublishedStockFlow";
+import { workflowStartTimestamp, validWorkflowTimestamp } from "@/lib/workflowStartTimestamp";
 import { claimIndiaCoordinator, claimIndmoneyCoordinator, clearIndiaCheckpoint, readIndiaCheckpoint, saveIndiaCheckpoint, type IndiaWorkflowCheckpoint } from "@/lib/indiaWorkflowCheckpoint";
 import { SavedWorkflowControls, activeExecution, workflowControlKey } from "@/components/scorecards/SavedWorkflowControls";
 import { Button } from "@/components/ui/button";
@@ -417,7 +418,7 @@ function initialWorkflowState(): WorkflowState {
   }, {} as WorkflowState);
 }
 
-type ActiveWorkflowMetadata = AutoRebalanceRunMetadata & { notificationSuppressionConfirmed?: boolean; confirmedBudget?: WorkflowSpendLimit };
+type ActiveWorkflowMetadata = AutoRebalanceRunMetadata & { reservationStartedAt?: string; notificationSuppressionConfirmed?: boolean; confirmedBudget?: WorkflowSpendLimit };
 
 type PersistedWorkflow = {
   states: Record<WorkflowPortfolio, WorkflowState>;
@@ -429,7 +430,7 @@ type PersistedWorkflow = {
     Partial<Record<InputSelectionStage, string[]>>
   >;
   activeAutoRebalanceMetadata?: Partial<
-    Record<WorkflowPortfolio, AutoRebalanceRunMetadata>
+    Record<WorkflowPortfolio, ActiveWorkflowMetadata>
   >;
   auditStates?: Partial<Record<WorkflowPortfolio, AutoRebalanceAuditState>>;
   savedAt: string;
@@ -1627,6 +1628,7 @@ async function reserveAutoRebalanceRunMetadata(
   maxCostInr?: number,
   budgetParentSequence?: number,
   onBudgetConfirmed?: (budget: WorkflowSpendLimit) => void,
+  onStartedAt?: (timestamp: string) => void,
 ): Promise<AutoRebalanceRunMetadata> {
   const reserved = await apiService.reserveAutoRebalanceRunLabel(
     getAutoRebalancePortfolioKey(portfolio),
@@ -1649,6 +1651,7 @@ async function reserveAutoRebalanceRunMetadata(
   if (reserved.max_cost_inr != null) {
     onBudgetConfirmed?.({ max_cost_inr: reserved.max_cost_inr, headroom_inr: reserved.headroom_inr });
   }
+  if (validWorkflowTimestamp(reserved.created_at)) onStartedAt?.(reserved.created_at);
   return {
     auto_rebalance_portfolio: reserved.portfolio,
     auto_rebalance_sequence: reserved.sequence,
@@ -8334,11 +8337,12 @@ ${zerodhaExecutionMode === "direct_market"
       const suppressRunOutputs = resume?.analysisOnly ?? recovery?.analysisOnly ?? analysisOnlyRuns[portfolio];
       let runMetadata: AutoRebalanceRunMetadata;
       let confirmedBudget: WorkflowSpendLimit | undefined = resume?.budget;
+      let reservationStartedAt = resume?.reservationStartedAt;
       let checkpoint = resume;
       let auditSession: AutoRebalanceAuditSession;
       try {
         runMetadata = resume?.metadata ?? await reserveAutoRebalanceRunMetadata(portfolio, suppressRunOutputs, maxCostInr, recovery?.sequence,
-          budget => { confirmedBudget = budget; });
+          budget => { confirmedBudget = budget; }, timestamp => { reservationStartedAt = timestamp; });
         assertAutoRebalanceRunMetadata(runMetadata, portfolio === "zerodha" ? "india" : "indmoney_us");
         setCustomStatuses(old => ({
           ...old, [portfolio]: {
@@ -8349,7 +8353,7 @@ ${zerodhaExecutionMode === "direct_market"
         }));
         if (portfolio === "zerodha" && board && runtimeOwner) {
           checkpoint ??= {
-            owner: runtimeOwner.id, metadata: runMetadata, boardVersion: board.version,
+            owner: runtimeOwner.id, metadata: runMetadata, reservationStartedAt, boardVersion: board.version,
             stages: STAGE_ORDER.filter(shouldRunCurrentStage), screens: assignedScreens, merge: mergeSelected, waitForParameters,
             custom: customToRun.map(item => item.id), selectedInputs: [...selectedInputs[portfolio].rebalance],
             revision: recovery?.revision ?? sourceSelections[portfolio], targets, modelErrors: cardModelErrors,
@@ -8397,7 +8401,7 @@ ${zerodhaExecutionMode === "direct_market"
         );
       setActiveAutoRebalanceMetadata((current) => ({
         ...current,
-        [portfolio]: { ...runMetadata, notificationSuppressionConfirmed: suppressRunOutputs, confirmedBudget },
+        [portfolio]: { ...runMetadata, reservationStartedAt, notificationSuppressionConfirmed: suppressRunOutputs, confirmedBudget },
       }));
       const finishedStages = new Set<WorkflowStageKey>();
       const stopIfRequested = async () => {
@@ -9391,9 +9395,7 @@ ${zerodhaExecutionMode === "direct_market"
       (runningPortfolio === section.portfolio ? activeAutoRebalanceMetadata[section.portfolio]?.auto_rebalance_sequence : null) ??
       (isUs ? latestWorkflow?.sequence : undefined) ??
       (savedWorkflowSequences.length ? Math.max(...savedWorkflowSequences) : null);
-    const workflowStartedAt = latestWorkflow?.sequence === displayedWorkflowSequence
-      ? latestWorkflow.created_at
-      : null;
+    const workflowStartedAt = workflowStartTimestamp(broker, displayedWorkflowSequence, latestWorkflow, activeAutoRebalanceMetadata[section.portfolio]);
     const recoverable = section.portfolio === "zerodha" && latestIndiaWorkflow?.sequence === displayedWorkflowSequence &&
       ["interrupted", "failed"].includes(latestIndiaWorkflow.status) &&
       latestIndiaWorkflow.stages.some(row => row.stage === "sync" && row.status === "completed") &&
