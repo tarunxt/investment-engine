@@ -172,11 +172,61 @@ async def load_outcomes(db, portfolio, cohorts, benchmark, cutoff, known, horizo
         if len(observed) != 1 or not archive.identity_matches(market, benchmark, observed[0]):
             return {}, None, "benchmark_identity_unavailable"
         exact[benchmark] = observed[0]
-    histories = {}
-    for venue, schedule in calendar.items():
-        selected = {key: identity for key, identity in exact.items()
-                    if market == "us" or key.partition(":")[0] == venue}
-        histories.update(await archive.read_bars(db, market, selected, schedule, known))
+    def mature_window(day):
+        first = bisect_right(days, day)
+        window = days[first:first + horizon] if horizon else days[first:]
+        # No shortened horizon, no gaps around the start of a calendar segment.
+        if not window or (horizon and len(window) != horizon) or (date.fromisoformat(window[0]) - date.fromisoformat(day)).days > 5:
+            return ()
+        return tuple(window)
+
+    histories, baseline, receipts = {}, {}, {}
+    if market == "india":
+        # A stock outcome cannot be used unless its exact benchmark window
+        # is mature and independently verified. Read that evidence first;
+        # avoid scanning archived stock captures/receipts for windows which
+        # will inevitably be excluded. Keep all benchmark sessions for the
+        # coverage diagnostic, even if every requested window is immature.
+        histories.update(await archive.read_bars(db, market, {benchmark: exact[benchmark]}, calendar[primary_venue], known))
+        windows = {mature_window(day) for key, day, _ in requests if key != benchmark} - {()}
+        start, end = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
+        if windows:
+            receipts = await action_receipts(db, {benchmark: exact[benchmark]}, start, end, known)
+            if receipts is None:
+                return {}, max(histories.get(benchmark, {}), default=None), "action_receipt_query_bound"
+        for window in sorted(windows):
+            reasons = []
+            base = comparable_window(market, benchmark, exact[benchmark], window,
+                histories.get(benchmark, {}), calendar[primary_venue], receipts.get(exact[benchmark], ()),
+                known, failures=reasons)
+            baseline[window] = (base, reasons[0] if reasons and not base else None)
+        needed = defaultdict(set)
+        for key, day, identity in requests:
+            window = mature_window(day)
+            if key != benchmark and window and baseline[window][0]:
+                needed[key].add(window)
+        for venue, schedule in calendar.items():
+            selected = {key: exact[key] for key in needed if key.partition(":")[0] == venue}
+            if selected:
+                histories.update(await archive.read_bars(db, market, selected, schedule, known))
+        # The bar checks precede corporate-action checks. If every candidate
+        # window lacks a bar, an action receipt cannot change its result.
+        receipt_keys = {key: exact[key] for key, windows in needed.items()
+            if exact[key] != exact[benchmark] and any(
+                all(histories.get(key, {}).get(day) for day in window) for window in windows)}
+        if receipt_keys:
+            stock_receipts = await action_receipts(db, receipt_keys, start, end, known)
+            if stock_receipts is None:
+                return {}, max(histories.get(benchmark, {}), default=None), "action_receipt_query_bound"
+            receipts.update(stock_receipts)
+        if diagnostics is not None:
+            diagnostics.update(mature_benchmark_windows=len(baseline),
+                               verified_benchmark_windows=sum(bool(value[0]) for value in baseline.values()),
+                               stock_archive_identities_read=len(needed), stock_action_identities_read=len(set(receipt_keys.values())))
+    else:
+        for venue, schedule in calendar.items():
+            selected = {key: identity for key, identity in exact.items()}
+            histories.update(await archive.read_bars(db, market, selected, schedule, known))
     coherent = {}
     if market == "us":
         # A coherent lookup is needed only for affected listings/windows. Do
@@ -194,10 +244,7 @@ async def load_outcomes(db, portfolio, cohorts, benchmark, cutoff, known, horizo
             coherent = await archive.read_us_coherent_captures(db, {key: exact[key] for key in missing},
                 calendar[primary_venue], known, capture_limit=2)
     latest_bar = max(histories.get(benchmark, {}), default=None)
-    receipts = await action_receipts(db, exact, date.fromisoformat(days[0]), date.fromisoformat(days[-1]), known) if market == "india" else {}
-    if receipts is None:
-        return {}, latest_bar, "action_receipt_query_bound"
-    results, baseline = {}, {}
+    results = {}
     counts = Counter()
     def evaluate(key, identity, window, venue):
         reasons = []
@@ -212,13 +259,11 @@ async def load_outcomes(db, portfolio, cohorts, benchmark, cutoff, known, horizo
         if key == benchmark:
             counts["benchmark_signal_excluded"] += 1
             continue
-        first = bisect_right(days, day)
-        window = days[first:first + horizon] if horizon else days[first:]
-        # No shortened horizon, no gaps around the start of a calendar segment.
-        if not window or (horizon and len(window) != horizon) or (date.fromisoformat(window[0]) - date.fromisoformat(day)).days > 5:
+        win = mature_window(day)
+        if not win:
             counts["immature_or_calendar"] += 1
             continue
-        win = tuple(window)
+        window = win
         if win not in baseline:
             baseline[win] = evaluate(benchmark, exact[benchmark], window, primary_venue)
         base, reason = baseline[win]
