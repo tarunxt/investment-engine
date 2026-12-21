@@ -17,6 +17,7 @@ on:
           - backend
           - full
           - verify
+          - diagnose-host
 
       expected_sha:
         description: Exact reviewed main SHA (required for frontend scope)
@@ -33,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.scope == 'verify' && 'production-deploy-verification' || 'production-deploy' }}
+  group: ${{ (inputs.scope == 'verify' || inputs.scope == 'diagnose-host') && 'production-deploy-verification' || 'production-deploy' }}
   cancel-in-progress: false
 
 env:
@@ -43,7 +44,7 @@ env:
 jobs:
   detect-changes:
     name: Detect deployment scope
-    if: inputs.scope != 'verify'
+    if: inputs.scope != 'verify' && inputs.scope != 'diagnose-host'
     runs-on: ubuntu-latest
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
@@ -530,4 +531,37 @@ jobs:
             '{Scope:["verify"],RunId:[$run],RunAttempt:[$attempt]}')
           scripts/wait-for-ssm-command.sh CredXDeployRelease "$INSTANCE_ID" "$params" 90
           grep -Fx 'CREDX_DEPLOY_TRANSPORT_OK' "$RUNNER_TEMP/ssm-output"
+
+  diagnose-host:
+    name: Read allowlisted EC2 recovery health without a release
+    needs: deploy-production
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.scope == 'diagnose-host') ||
+      (needs.deploy-production.result == 'failure' && vars.CREDX_HOST_DIAGNOSTICS_ENABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: credx-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Authenticate to AWS with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          aws-region: ap-south-1
+          role-to-assume: ${{ vars.CREDX_DEPLOY_ROLE_ARN }}
+          role-session-name: credx-${{ github.run_id }}-${{ github.run_attempt }}
+          mask-aws-account-id: true
+          role-duration-seconds: 900
+
+      - name: Inspect fixed service states, loopback health and redacted journal categories
+        env:
+          INSTANCE_ID: ${{ vars.CREDX_DEPLOY_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          scripts/wait-for-ssm-command.sh CredXReadHostDiagnostics "$INSTANCE_ID" '{}' 90
+          python3 scripts/ssm-host-diagnostics.py < "$RUNNER_TEMP/ssm-output"
 

@@ -19,6 +19,8 @@ export const REVIEWED_ORCHESTRATION_PATHS = new Set([
   'scripts/wait-for-ssm-command.sh',
   'scripts/ssm-deploy-failure.py',
   'scripts/test_ssm_deploy_failure.py',
+  'scripts/ssm-host-diagnostics.py',
+  'scripts/test_ssm_host_diagnostics.py',
 ]);
 const shaPattern = /^[0-9a-f]{40}$/;
 export function frontendProofPaths(paths) {

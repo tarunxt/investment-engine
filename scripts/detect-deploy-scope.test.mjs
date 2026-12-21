@@ -151,7 +151,7 @@ test("scope resolution is delegated to the executable fail-closed resolver", () 
 });
 
 test("deploy and recovery use independent queues plus one production host lock", async () => {
-  assert.match(deployWorkflow, /group:.*inputs\.scope == 'verify' && 'production-deploy-verification' \|\| 'production-deploy'/);
+  assert.match(deployWorkflow, /group:.*\(inputs\.scope == 'verify' \|\| inputs\.scope == 'diagnose-host'\) && 'production-deploy-verification' \|\| 'production-deploy'/);
   assert.match(recoveryWorkflow, /group: production-recovery/);
   const productionDriver = await readFile(new URL("../deploy/no-docker/production-deploy.sh", import.meta.url), "utf8");
   for (const driver of [productionDriver, recoveryWorkflow]) {
@@ -187,9 +187,23 @@ test("failed-release diagnostics and handoff orchestration must not auto-promote
   const sha = "1".repeat(40), before = "2".repeat(40);
   const input = { sha, before, event: "push", ref: "refs/heads/main", repository: "fixture/repo" };
   for (const filename of ["scripts/ssm-deploy-failure.py", "scripts/test_ssm_deploy_failure.py",
-      "deploy/no-docker/frontend-handoff.py", "deploy/no-docker/test_frontend_handoff.py"]) {
+      "deploy/no-docker/frontend-handoff.py", "deploy/no-docker/test_frontend_handoff.py",
+      "scripts/ssm-host-diagnostics.py", "scripts/test_ssm_host_diagnostics.py"]) {
     const io = {git: args => args[0] === "rev-parse" ? sha : filename + "\0",
                 api: () => {throw new Error("Must hold before API or runtime dispatch");}};
     assert.equal(resolveReleaseScope(input, io).scope, "held");
   }
+});
+
+test("dedicated host diagnostics cannot dispatch build or runtime promotion", () => {
+  assert.match(deployWorkflow, /if: inputs\.scope != 'verify' && inputs\.scope != 'diagnose-host'/);
+  const [, job] = deployWorkflow.split("  diagnose-host:");
+  assert.match(job, /!cancelled\(\) && github\.ref == 'refs\/heads\/main'/);
+  assert.match(job, /github\.event_name == 'workflow_dispatch' && inputs\.scope == 'diagnose-host'/);
+  assert.match(job, /needs\.deploy-production\.result == 'failure' && vars\.CREDX_HOST_DIAGNOSTICS_ENABLED == 'true'/);
+  assert.match(job, /wait-for-ssm-command\.sh CredXReadHostDiagnostics "\$INSTANCE_ID" '\{\}' 90/);
+  assert.match(job, /python3 scripts\/ssm-host-diagnostics\.py/);
+  assert.doesNotMatch(job, /CredXDeployRelease|s3 cp|ssh|systemctl|aws ssm send-command|CloudFormation/);
+  assert.throws(() => resolveReleaseScope({event:"workflow_dispatch", ref:"refs/heads/main", sha:"1".repeat(40),
+    requestedScope:"diagnose-host"}, {git:() => "1".repeat(40)}), /Unknown manual scope/);
 });
