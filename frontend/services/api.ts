@@ -276,6 +276,8 @@ type ApiRequestOptions = RequestInit & {
   skipAuth?: boolean;
   skipUnauthorizedRefresh?: boolean;
   logoutRequest?: boolean;
+  // Opt in only for endpoints whose documented success contract is HTTP 204.
+  expectNoContent?: boolean;
 } & ApiRequestControl;
 
 type RequestAbortContext = {
@@ -547,6 +549,7 @@ class apiServiceClass implements IApiService {
         logoutRequest: _logoutRequest,
         timeoutMs: _timeoutMs,
         validate: _validate,
+        expectNoContent: _expectNoContent,
         signal: callerSignal,
         ...requestInit
       } = options;
@@ -555,6 +558,7 @@ class apiServiceClass implements IApiService {
       void _logoutRequest;
       void _timeoutMs;
       void _validate;
+      void _expectNoContent;
       abortContext = createRequestAbortContext(callerSignal, timeoutMs);
 
       this.log("Config:", {
@@ -616,14 +620,21 @@ class apiServiceClass implements IApiService {
       }
 
       let data: unknown;
-      try {
-        data = await response.json();
-      } catch {
-        throw new InvalidAPIResponseError(
-          method,
-          url,
-          "Response body was not valid JSON.",
-        );
+      if (options.expectNoContent) {
+        if (response.status !== 204 || response.body !== null) {
+          throw new InvalidAPIResponseError(method, url, "Expected HTTP 204 with no response body.");
+        }
+        data = undefined;
+      } else {
+        try {
+          data = await response.json();
+        } catch {
+          throw new InvalidAPIResponseError(
+            method,
+            url,
+            "Response body was not valid JSON.",
+          );
+        }
       }
       if (options.validate && !options.validate(data)) {
         throw new InvalidAPIResponseError(
