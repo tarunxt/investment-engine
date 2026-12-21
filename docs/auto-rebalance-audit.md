@@ -493,3 +493,7 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   numbers, and PUT/DELETE remain blocked; existing policy is otherwise unchanged.
   In production, open both saved basket previews and verify new browser.basket
   receipts in their respective event ledgers, not merely absence of HTTP 503.
+  Test through the real browser-facing BFF as well: a successful upstream 204
+  must be returned as a null-body 204, not an empty ArrayBuffer converted to a
+  false 502. Also cover HEAD, 205, 304, ordinary JSON, and actual 422/503 errors;
+  the mutation must not be automatically replayed after a successful response.
