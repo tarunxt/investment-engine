@@ -114,3 +114,33 @@ async def test_session_attestation_route_rejects_mixed_capture_and_cross_owner(m
     assert exc.value.status_code == 404
     lookup.assert_awaited_once_with(11, 42, date(2026, 12, 18), "Synthetic")
     db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_session_attestation_enqueues_read_only_reconciliation_for_new_identity(monkeypatch):
+    from datetime import date
+    from unittest.mock import AsyncMock, MagicMock
+    from fastapi import BackgroundTasks
+    from app.domains.indmoney_us import router as routes
+    from app.domains.indmoney_us.schemas import IndMoneyUsPortfolioSnapshotCreateRequest
+
+    source = IndMoneyUsPortfolioService().parse_snapshot(
+        "My Portfolio\nWallet Balance\n$9.00\nCurrent Value\n$21.00",
+        captured_at=datetime(2026, 12, 21, 3, 11, 47, tzinfo=timezone.utc),
+        market_session_date=date(2026, 12, 18))
+    snap = SimpleNamespace(id=43, **source)
+    confirm = AsyncMock(return_value=snap)
+    monkeypatch.setattr(routes, "IndMoneyUsPortfolioSnapshotRepository", lambda db: SimpleNamespace(confirm_session=confirm))
+    publish = MagicMock()
+    monkeypatch.setattr(routes, "publish_indmoney_snapshot", publish)
+    db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+    background = BackgroundTasks()
+    response = await routes.create_portfolio_snapshot(background,
+        IndMoneyUsPortfolioSnapshotCreateRequest(raw_text="Synthetic", source_snapshot_id=42,
+            market_session_date=date(2026, 12, 18)), db, SimpleNamespace(id=11))
+    assert response.id == 43
+    db.commit.assert_awaited_once()
+    publish.assert_called_once_with(11, 43)
+    assert len(background.tasks) == 1
+    assert background.tasks[0].func is routes.enqueue_reconciliation
+    assert background.tasks[0].args == (11, "us")
