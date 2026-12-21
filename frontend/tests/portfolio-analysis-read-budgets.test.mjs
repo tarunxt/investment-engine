@@ -281,7 +281,7 @@ test('workflow score history reads have isolated budgets and a slow chart can lo
 
 test("observed dashboard bootstrap routes have isolated longer read deadlines but unchanged mutation deadlines", () => {
   const { getProxyAttemptTimeoutMs, getProxyTotalTimeoutMs } = loadProxyBudgets();
-  for (const path of ["zerodha/connection", "indmoney-us/portfolio", "dashboard/preferences", "auth/profile"]) {
+  for (const path of ["zerodha/connection", "indmoney-us/portfolio", "dashboard/preferences", "auth/profile", "swing-playbooks"]) {
     assert.equal(getProxyAttemptTimeoutMs("GET", path), 7_000);
     assert.equal(getProxyTotalTimeoutMs("GET", path), 12_000);
     assert.equal(getProxyTotalTimeoutMs("POST", path), 8_000);
