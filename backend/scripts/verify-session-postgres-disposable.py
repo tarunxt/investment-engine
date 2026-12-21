@@ -26,6 +26,8 @@ config=types.ModuleType('app.core.config')
 config.settings=types.SimpleNamespace(jwt_signing_key=SecretStr('synthetic-disposable-session-signing-material-'*3))
 sys.modules['app.core.config']=config
 import asyncio, unittest, json, time
+from datetime import datetime, timedelta
+from unittest.mock import patch
 from sqlalchemy import ForeignKey, Integer, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
@@ -82,6 +84,52 @@ class Proof(unittest.IsolatedAsyncioTestCase):
     async def claim(self,pair):
         async with self.sessions()as db:
             nonce=await RefreshIntents(SqlSessionFamilies(db)).claim(pair['refresh_token']);await db.commit();return nonce
+    async def browser_refresh(self, pair):
+        async with self.sessions() as db:
+            prepared = await RefreshIntents(SqlSessionFamilies(db)).prepare_browser_refresh(pair['refresh_token'])
+            await db.commit()
+            return prepared
+
+    async def test_browser_refresh_survives_lost_responses_and_legacy_reservations(self):
+        original = await self.issue()
+        # A release can interrupt a legacy request after it claims a nonce.
+        await self.claim(original)
+        first, retry = await asyncio.gather(self.browser_refresh(original), self.browser_refresh(original))
+        self.assertEqual(first['refresh_token'], retry['refresh_token'])
+        self.assertEqual(first['access_token'], retry['access_token'])
+        self.assertEqual((await self.active(first)).refresh_digest, digest(original['refresh_token']))
+
+        # The first request using the delivered cookie confirms it and prepares
+        # the next renewal. A lost response here can also be retried safely.
+        next_pair, next_retry = await asyncio.gather(self.browser_refresh(first), self.browser_refresh(first))
+        self.assertEqual(next_pair['refresh_token'], next_retry['refresh_token'])
+        self.assertEqual((await self.active(next_pair)).refresh_digest, digest(first['refresh_token']))
+        with self.assertRaises(HTTPException) as stale:
+            await self.browser_refresh(original)
+        self.assertEqual(stale.exception.status_code, 409)
+        await self.active(next_pair)
+
+        # Presenting the rotated credential to the legacy refresh endpoint
+        # still revokes the family. A prepared successor cannot restore it.
+        with self.assertRaises(HTTPException):
+            await self.rotate(original)
+        with self.assertRaises(HTTPException) as revoked:
+            await self.browser_refresh(next_pair)
+        self.assertEqual(revoked.exception.status_code, 401)
+
+    async def test_browser_refresh_never_extends_prepared_access_when_response_is_delayed(self):
+        original = await self.issue()
+        earlier = datetime.utcnow() - timedelta(minutes=16)
+        with patch('app.domains.auth.refresh_intent.datetime', wraps=datetime) as clock:
+            clock.utcnow.return_value = earlier
+            first = await self.browser_refresh(original)
+        expired = await self.browser_refresh(original)
+        self.assertEqual(expired['refresh_token'], first['refresh_token'])
+        self.assertEqual(expired['expires_in'], 0)
+        self.assertIsNone(JWTUtils.verify_access_token(expired['access_token']))
+        self.assertEqual((await self.active(original)).refresh_digest, digest(original['refresh_token']))
+        self.assertGreater((await self.browser_refresh(expired))['expires_in'], 0)
+
     async def test_current_logout_isolation(self):
         a,b,c=await self.issue(),await self.issue(),await self.issue(self.uid+1)
         async with self.sessions()as db:
@@ -152,17 +200,25 @@ class Proof(unittest.IsolatedAsyncioTestCase):
         from app.domains.auth.models import ActivityLog
         root=Path(__file__).resolve().parents[1]
         tree=ast.parse((root/'app/domains/auth/router.py').read_text())
-        nodes=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef)and n.name in {'refresh_token','claim_refresh_intent','logout_refresh'}]
+        paths = {
+            'refresh': 'refresh_token',
+            'refresh-intent': 'claim_refresh_intent',
+            'browser-refresh': 'browser_refresh',
+            'logout-refresh': 'logout_refresh',
+        }
+        nodes=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef)and n.name in paths.values()]
         for n in nodes:n.decorator_list=[]
         async def db_dependency():
             async with self.sessions()as db:yield db
         scope=dict(RefreshTokenRequest=RefreshTokenRequest,LoginResponse=LoginResponse,UserResponse=UserResponse,
             AsyncSession=AsyncSession,Depends=Depends,get_async_db=db_dependency,SessionLifecycle=SessionLifecycle,
-            SqlSessionFamilies=SqlSessionFamilies,JWTUtils=JWTUtils,HTTPException=HTTPException,ActivityLog=ActivityLog,
+            SqlSessionFamilies=SqlSessionFamilies,RefreshIntents=RefreshIntents,JWTUtils=JWTUtils,
+            HTTPException=HTTPException,ActivityLog=ActivityLog,
             subject=__import__('app.domains.auth.session_lifecycle',fromlist=['subject']).subject)
         exec(compile(ast.Module(body=nodes,type_ignores=[]),'actual-auth-http-paths','exec'),scope)
         app=FastAPI()
-        for path,name in [('refresh','refresh_token'),('refresh-intent','claim_refresh_intent'),('logout-refresh','logout_refresh')]:app.post('/auth/'+path)(scope[name])
+        for path, name in paths.items():
+            app.post('/auth/'+path)(scope[name])
         pair,other=await self.issue(),await self.issue()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://synthetic.invalid')as client:
             wrong=await client.post('/auth/refresh-intent',json={'refresh_token':pair['access_token']});self.assertEqual(wrong.status_code,401)
@@ -170,6 +226,9 @@ class Proof(unittest.IsolatedAsyncioTestCase):
             result=await client.post('/auth/refresh',json={'refresh_token':pair['refresh_token'],'intent_nonce':claim.json()['intent_nonce']});self.assertEqual(result.status_code,200)
             rotated=result.json()
             duplicate=await client.post('/auth/refresh-intent',json={'refresh_token':pair['refresh_token']});self.assertEqual(duplicate.status_code,409)
+            browser = await client.post('/auth/browser-refresh', json={'refresh_token': rotated['refresh_token']})
+            self.assertEqual(browser.status_code, 200)
+            self.assertGreater(browser.json()['expires_in'], 0)
             ack=await client.post('/auth/logout-refresh',json={'refresh_token':rotated['refresh_token']});self.assertEqual(ack.status_code,200)
             self.assertEqual(ack.json()['session_revocation'],'confirmed')
         with self.assertRaises(HTTPException):await self.active(rotated)

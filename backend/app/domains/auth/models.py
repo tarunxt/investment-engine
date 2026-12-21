@@ -62,6 +62,7 @@ class AuthRefreshIntent(Base):
     family_id = Column(String(64), ForeignKey("auth_session_families.id", ondelete="CASCADE"), nullable=False, index=True)
     nonce_digest = Column(String(64), nullable=False)
     started = Column(Boolean, nullable=False, default=False)
+    browser_prepared_at = Column(DateTime, nullable=True)
 
 
 class UserProfile(Base, TimestampMixin):

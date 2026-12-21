@@ -13,6 +13,7 @@ from app.core.logging import get_logger
 from app.core.recovery import recovery_mode
 from app.core.security import JWTUtils, PasswordUtils
 from app.domains.auth.dependencies import get_current_user, require_admin, security
+from app.domains.auth.refresh_intent import RefreshIntents
 from app.domains.auth.session_lifecycle import SessionLifecycle, subject
 from app.domains.auth.session_store import SqlSessionFamilies
 from app.domains.auth.models import ActivityLog, User, UserProfile, UserRole
@@ -23,6 +24,7 @@ from app.domains.auth.schemas import (
     RefreshTokenRequest,
     RegisterResponse,
     ResetPasswordRequest,
+    TokenResponse,
     UpdatePasswordRequest,
     UpdateProfileRequest,
     ProfilePreferencesResponse,
@@ -168,10 +170,16 @@ async def refresh_token(request: RefreshTokenRequest, db: AsyncSession = Depends
 
 @router.post("/refresh-intent")
 async def claim_refresh_intent(request: RefreshTokenRequest, db: AsyncSession = Depends(get_async_db)):
-    from app.domains.auth.refresh_intent import RefreshIntents
     nonce = await RefreshIntents(SqlSessionFamilies(db)).claim(request.refresh_token)
     await db.commit()
     return {"intent_nonce": nonce}
+
+
+@router.post("/browser-refresh", response_model=TokenResponse)
+async def browser_refresh(request: RefreshTokenRequest, db: AsyncSession = Depends(get_async_db)):
+    tokens = await RefreshIntents(SqlSessionFamilies(db)).prepare_browser_refresh(request.refresh_token)
+    await db.commit()
+    return tokens
 
 
 @router.post("/logout")

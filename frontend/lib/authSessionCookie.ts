@@ -1,6 +1,12 @@
 const SECURE_SESSION_COOKIE = "__Secure-authjs.session-token";
 const INSECURE_SESSION_COOKIE = "authjs.session-token";
 
+export function isAuthSessionCookie(name: string) {
+  return [SECURE_SESSION_COOKIE, INSECURE_SESSION_COOKIE].some(
+    (baseName) => name === baseName || name.startsWith(`${baseName}.`),
+  );
+}
+
 function containsCookieFamily(cookieNames: readonly string[], baseName: string) {
   return cookieNames.some(
     (name) => name === baseName || name.startsWith(`${baseName}.`),

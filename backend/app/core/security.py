@@ -68,7 +68,9 @@ class JWTUtils:
         email: str,
         role: str,
         expires_delta: Optional[timedelta] = None,
-        session_id: Optional[str] = None
+        session_id: Optional[str] = None,
+        *,
+        issued_at: datetime | None = None,
     ) -> str:
         """
         Create JWT access token.
@@ -82,17 +84,15 @@ class JWTUtils:
         Returns:
             Encoded JWT token
         """
-        if expires_delta:
-            expire = datetime.utcnow() + expires_delta
-        else:
-            expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        issued_at = issued_at or datetime.utcnow()
+        expire = issued_at + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
         
         token_data = {
             "sub": str(user_id),
             "email": email,
             "role": role,
             "exp": expire,
-            "iat": datetime.utcnow()
+            "iat": issued_at,
         }
         
         if session_id is not None:
@@ -102,7 +102,15 @@ class JWTUtils:
         return encoded_jwt
     
     @staticmethod
-    def create_refresh_token(user_id: int, email: str, session_id: Optional[str] = None, refresh_id: Optional[str] = None) -> str:
+    def create_refresh_token(
+        user_id: int,
+        email: str,
+        session_id: str | None = None,
+        refresh_id: str | None = None,
+        *,
+        issued_at: datetime | None = None,
+        browser_parent: str | None = None,
+    ) -> str:
         """
         Create JWT refresh token.
         
@@ -113,20 +121,23 @@ class JWTUtils:
         Returns:
             Encoded JWT refresh token
         """
-        expire = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+        issued_at = issued_at or datetime.utcnow()
+        expire = issued_at + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
         
         token_data = {
             "sub": str(user_id),
             "email": email,
             "type": "refresh",
             "exp": expire,
-            "iat": datetime.utcnow()
+            "iat": issued_at,
         }
         
         if session_id is not None:
             token_data["sid"] = session_id
         if refresh_id is not None:
             token_data["jti"] = refresh_id
+        if browser_parent is not None:
+            token_data["browser_parent"] = browser_parent
 
         encoded_jwt = jwt.encode(token_data, settings.jwt_signing_key.get_secret_value(), algorithm=ALGORITHM)
         return encoded_jwt
