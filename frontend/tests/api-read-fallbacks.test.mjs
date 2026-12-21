@@ -118,6 +118,60 @@ for (const [method, status, body] of [["GET", 304, null], ["POST", 205, null], [
   });
 }
 
+function loadObservationClient(upstreamResponse) {
+  const proxy = loadBackendProxy(upstreamResponse);
+  const warnings = [];
+  const logs = { ...console, warn: (...args) => warnings.push(args), error: () => {} };
+  function loadModule(path, imports = {}, fetchImpl = () => { throw new Error("No network"); }) {
+    const loaded = { exports: {} };
+    new Function("exports", "module", "require", "fetch", "process", "console", transpileTypeScript(path, ts.ModuleKind.CommonJS))(
+      loaded.exports, loaded, (name) => imports[name] ?? {}, fetchImpl, { env: { NODE_ENV: "test" } }, logs,
+    );
+    return loaded.exports;
+  }
+  const urls = { runs: { autoRebalanceHistoryDetail: (market, sequence) => `/backend-api/runs/auto-rebalance-history/${market}/${sequence}` } };
+  const api = loadModule("../services/api.ts", {
+    "@/lib/urls": { URLs: urls, BROWSER_API_PROXY_BASE: "/backend-api" },
+    "@/lib/apiErrors": loadModule("../lib/apiErrors.ts"),
+    "@/lib/apiReadCircuitBreaker": loadModule("../lib/apiReadCircuitBreaker.ts"),
+    "@/lib/privateRequestDeduplicator": loadModule("../lib/privateRequestDeduplicator.ts"),
+  }, async (url, options) => proxy.handlers[options.method](new NextRequest(`https://credx.invalid${url}`, options), { params: Promise.resolve({ path: url.replace("/backend-api/", "").split("/") }) }));
+  let posted;
+  const observer = loadModule("../lib/rebalanceWorkflowEvents.ts", {
+    "@/services/api": { apiService: { post: (...args) => (posted = api.apiService.post(...args)) } },
+    "@/lib/urls": { URLs: urls },
+    "@/lib/workflowOwnerLifetime": { isCurrentWorkflowOwner: (owner) => owner === "current" },
+  });
+  return { ...api, warnings, calls: proxy.calls, observe(market, owner = "current") { observer.recordWorkflowObservation(owner, market, 42, { kind: "basket", stage: "basket", status: "ready", listings: 35 }); return posted; } };
+}
+
+for (const market of ["india", "indmoney_us"]) {
+  test(`browser observation confirms actual no-content acknowledgement in ${market}`, async () => {
+    const fixture = loadObservationClient(() => new Response(null, { status: 204 }));
+    assert.equal(await fixture.observe(market), undefined);
+    assert.equal(fixture.calls.length, 1);
+    assert.deepEqual(fixture.warnings, []);
+  });
+}
+
+test("observation continues to warn on failed, malformed, or unexpected acknowledgements without replay", async () => {
+  for (const [status, body] of [[422, '{"detail":"invalid"}'], [503, '{"code":"RECOVERY_CONTAINMENT"}'], [200, '{"ok":true}'], [200, 'not JSON']]) {
+    const fixture = loadObservationClient(() => new Response(body, { status }));
+    await assert.rejects(fixture.observe("india"));
+    assert.equal(fixture.calls.length, 1);
+    assert.equal(fixture.warnings.length, 1);
+    assert.match(fixture.warnings[0][0], /Workflow observation was not confirmed/);
+  }
+});
+
+test("ordinary JSON callers still reject unexpected bodyless responses; obsolete owners do not post", async () => {
+  const fixture = loadObservationClient(() => new Response(null, { status: 204 }));
+  assert.equal(fixture.observe("india", "stale"), undefined);
+  assert.equal(fixture.calls.length, 0);
+  await assert.rejects(fixture.apiService.post("/backend-api/runs/synthetic", {}), fixture.InvalidAPIResponseError);
+  assert.equal(fixture.calls.length, 1);
+});
+
 test("authenticated browser API reads stay on the same-origin BFF", () => {
   const originalWindow = globalThis.window;
   globalThis.window = {

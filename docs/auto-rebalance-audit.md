@@ -497,3 +497,7 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   must be returned as a null-body 204, not an empty ArrayBuffer converted to a
   false 502. Also cover HEAD, 205, 304, ordinary JSON, and actual 422/503 errors;
   the mutation must not be automatically replayed after a successful response.
+  The actual browser observation reporter must explicitly expect HTTP 204, not
+  parse its empty body as JSON. Verify a 204 produces no false unconfirmed
+  warning, 422/503 and unexpected 200 responses still warn, stale owners do not
+  post, and ordinary JSON callers still reject an unexpected bodyless response.
