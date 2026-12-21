@@ -10,9 +10,10 @@ import json
 from math import isfinite
 import re
 from statistics import mean
+from time import perf_counter
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import JSON, case, cast, column, func, literal, select, true
 
 from app.domains.auth.models import ActivityLog
 from app.domains.bottom_fishing.strategy import WEIGHTS
@@ -302,6 +303,16 @@ def aggregate(window, horizon, variant, runs):
             "mean_selection_coverage_pct": percent("coverage")}
 
 
+def paired_rows(decision):
+    """Use one representative per verified security, as in the frozen ranking."""
+    eligible = (row for row in decision["rows"].values()
+                if row["identity"] and row["active"] is not None and row["shadow"] is not None)
+    distinct = {}
+    for row in sorted(eligible, key=lambda row: row["listing"]):
+        distinct.setdefault(row["identity"], row)
+    return list(distinct.values())
+
+
 def statistics(decisions, archives, *, report_at, portfolio, top, cost_bps, readiness=None):
     archives = [archive for archive in archives if archive[0] <= report_at]
     results = defaultdict(list)
@@ -316,15 +327,7 @@ def statistics(decisions, archives, *, report_at, portfolio, top, cost_bps, read
         if entry:
             seen_entries.add(entry)
         decision = {**decision, "entry": entry}
-        paired = [r for r in decision["rows"].values() if r["identity"] and
-                  r["active"] is not None and r["shadow"] is not None]
-        if len(paired) < top:
-            continue
-        # Keep one representative for verified aliases of the same security.
-        distinct = {}
-        for row in sorted(paired, key=lambda r: r["listing"]):
-            distinct.setdefault(row["identity"], row)
-        paired = list(distinct.values())
+        paired = paired_rows(decision)
         if len(paired) < top:
             continue
         common = []
@@ -514,7 +517,59 @@ def packets_for_labels(records):
     return packets
 
 
-async def evaluate(db, owner, portfolio, as_of, *, scope="og", start=None, top=5, cost_bps=10):
+def retained_packet_ids(select_owner, start_at, end_at):
+    stage = storage.Stage
+    version = stage.summary_json["research", "version"]
+    rank = func.row_number().over(
+        partition_by=func.date(stage.created_at), order_by=(stage.created_at.desc(), stage.id.desc()),
+    ).label("daily_rank")
+    dated = select_owner(stage.id, stage.created_at, version.label("version"), rank).where(
+        storage.of_kind("packet"), version.as_integer() == 3,
+        stage.created_at >= start_at - timedelta(days=15), stage.created_at <= end_at,
+    ).subquery()
+    return (select(dated.c.id, dated.c.created_at, dated.c.version).where(dated.c.daily_rank == 1)
+            .order_by(dated.c.created_at).limit(PACKET_LIMIT + 1)).cte("retained_packets")
+
+
+def projected_packets(days, listings):
+    stage = storage.Stage
+    sections = func.json_to_record(stage.summary_json["research"]).table_valued(
+        column("calendars", JSON), column("benchmark", JSON), column("technical", JSON), column("listings", JSON),
+    ).render_derived(with_types=True).lateral()
+    is_object = func.json_typeof(sections.c.listings) == "object"
+    prices = func.json_each(case((is_object, sections.c.listings), else_=cast(literal("{}"), JSON))).table_valued("key", "value")
+    selected = (select(func.json_object_agg(prices.c.key, prices.c.value, type_=JSON))
+                .where(prices.c.key.in_(sorted(listings))).correlate(sections).scalar_subquery())
+    # Preserve the original technical JSON order: its first verified benchmark
+    # source can belong to a listing outside the evaluated cohort.
+    return (select(days.c.created_at, days.c.version, sections.c.calendars, sections.c.benchmark,
+                   sections.c.technical, case((is_object, selected), else_=sections.c.listings))
+            .select_from(days.join(stage, stage.id == days.c.id).join(sections, true()))
+            .order_by(days.c.created_at, days.c.id))
+
+
+async def read_archives(db, select_owner, start_at, end_at, listings):
+    stage = storage.Stage
+    days = retained_packet_ids(select_owner, start_at, end_at)
+    if not listings:
+        # The count and completeness gate still describe all eligible packets.
+        # With no qualifying decision cohort none of their price bars can be used.
+        rows = (await db.execute(select(days.c.created_at, days.c.version)
+                                 .order_by(days.c.created_at, days.c.id))).all()
+        records = [(stamp, {"version": version}) for stamp, version in rows]
+    elif db.get_bind().dialect.name == "postgresql":
+        rows = (await db.execute(projected_packets(days, listings))).all()
+        records = [(stamp, {"version": version, "calendars": calendars, "benchmark": benchmark,
+                            "technical": technical, "listings": prices})
+                   for stamp, version, calendars, benchmark, technical, prices in rows]
+    else:
+        records = (await db.execute(select(days.c.created_at, stage.summary_json["research"])
+                                    .join_from(days, stage, stage.id == days.c.id)
+                                    .order_by(days.c.created_at, days.c.id))).all()
+    return packets_for_labels(records[:PACKET_LIMIT]), len(records) > PACKET_LIMIT
+
+
+async def evaluate(db, owner, portfolio, as_of, *, scope="og", start=None, top=5, cost_bps=10, timings=None):
     """Read a bounded history for the authenticated owner and requested market."""
     if portfolio not in BENCHMARK or scope not in {"og", "paper"}:
         raise ValueError("Unsupported Bottom Fishing validation scope")
@@ -531,6 +586,7 @@ async def evaluate(db, owner, portfolio, as_of, *, scope="og", start=None, top=5
             workflow.user_id == owner, workflow.portfolio == portfolio,
         )
 
+    receipt_start = perf_counter()
     if scope == "og":
         receipts, limited = await og_receipts(db, select_owner, start_at, end_at, portfolio)
     else:
@@ -543,23 +599,13 @@ async def evaluate(db, owner, portfolio, as_of, *, scope="og", start=None, top=5
             counts["paired_scores"] += row["active"] is not None and row["shadow"] is not None
             counts["verified_identities"] += bool(row["identity"])
     archives = []
+    archive_start = perf_counter()
     if top <= counts["paired_scores"]:
-        packet = stage.summary_json["research"]
-        # One retained packet already contains an entire rolling market window.
-        # Read only this owner's exact-market Technical packets after/before the
-        # cohort, with a hard bound and no cross-market fallback.
-        rank = func.row_number().over(
-            partition_by=func.date(stage.created_at), order_by=(stage.created_at.desc(), stage.id.desc()),
-        ).label("daily_rank")
-        dated = select_owner(stage.id.label("id"), stage.created_at.label("created_at"), rank).where(
-            storage.of_kind("packet"), packet["version"].as_integer() == 3,
-            stage.created_at >= start_at - timedelta(days=15), stage.created_at <= end_at,
-        ).subquery()
-        days = select(dated.c.id).where(dated.c.daily_rank == 1).order_by(dated.c.created_at).limit(PACKET_LIMIT + 1)
-        records = (await db.execute(select(stage.created_at, packet).where(stage.id.in_(days))
-                                    .order_by(stage.created_at, stage.id))).all()
-        archives = packets_for_labels(records[:PACKET_LIMIT])
-        limited = limited or len(records) > PACKET_LIMIT
+        pairs_by_decision = (paired_rows(decision) for decision in decisions)
+        listings = {row["listing"] for pairs in pairs_by_decision if len(pairs) >= top for row in pairs}
+        archives, archive_limited = await read_archives(db, select_owner, start_at, end_at, listings)
+        limited = limited or archive_limited
+    label_start = perf_counter()
     readiness = {h: Counter(paired_score_dates=0, maturity_unconfirmed_dates=0,
                             labeled_dates=0, missing_labels_dates=0) for h in HORIZONS}
     results = await asyncio.to_thread(
@@ -568,6 +614,9 @@ async def evaluate(db, owner, portfolio, as_of, *, scope="og", start=None, top=5
     )
     gate = review_gate(results, decisions, top=top, cost_bps=cost_bps,
                        start=from_day, limited=limited, portfolio=portfolio)
+    if timings is not None:
+        timings.update(receipts=(archive_start - receipt_start) * 1000, archive=(label_start - archive_start) * 1000,
+                       labels=(perf_counter() - label_start) * 1000)
     return {"version": 1, "portfolio": portfolio, "status": gate["status"], "benchmark": BENCHMARK[portfolio],
             "as_of": end.isoformat(), "start": from_day.isoformat(), "top_n": top, "one_way_cost_bps": cost_bps,
             "horizons": list(HORIZONS),

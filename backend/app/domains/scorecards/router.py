@@ -374,7 +374,7 @@ async def pairwise_trials(portfolio:Portfolio,db:AsyncSession=Depends(get_async_
 
 @router.get("/{portfolio}/bottom-validation")
 async def bottom_validation_report(
-    portfolio: Portfolio, as_of: date | None = None, start: date | None = None,
+    portfolio: Portfolio, response: Response, as_of: date | None = None, start: date | None = None,
     top: int = Query(5, ge=1, le=30), cost_bps: float = Query(10, ge=0, le=100),
     scope: Literal["og", "paper"] = "og",
     db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
@@ -386,7 +386,12 @@ async def bottom_validation_report(
     cutoff = as_of or today
     if cutoff > today or start is not None and start > cutoff:
         raise HTTPException(422, "Choose a historical date window ending on or before today.")
-    return await evaluate(db, user.id, portfolio, cutoff, start=start, top=top, cost_bps=cost_bps, scope=scope)
+    timings = {}
+    report = await evaluate(db, user.id, portfolio, cutoff, start=start, top=top, cost_bps=cost_bps, scope=scope,
+                            timings=timings)
+    response.headers["Server-Timing"] = ", ".join(f"validation-{phase};dur={milliseconds:.1f}"
+                                                   for phase, milliseconds in timings.items())
+    return report
 
 
 @router.get("/{portfolio}/bottom-performance")
