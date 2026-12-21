@@ -58,8 +58,11 @@ def open_lots(fills):
     lots = []
     days = {}
     for fill in sorted(fills, key=lambda f: (f.trade_date, f.executed_at.isoformat() if f.executed_at else "", f.id)):
-        units = Decimal(str(fill.quantity))
-        if units <= ZERO:
+        delivery = getattr(fill, "delivery_quantity", None)
+        units = Decimal(str(fill.quantity if delivery is None else delivery))
+        if delivery is not None and units == ZERO:
+            continue
+        if units <= ZERO or units > Decimal(str(fill.quantity)):
             return [], "Invalid fill quantity"
         day = days.setdefault(fill.trade_date, {"BUY": set(), "SELL": set()})
         day[fill.side].add(fill.executed_at)
