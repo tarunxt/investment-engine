@@ -28,7 +28,8 @@ while (( SECONDS < deadline )); do
     case "$status" in
       Pending|InProgress|Delayed|Cancelling) ;;
       Success)
-        jq -er .StandardOutputContent <<< "$invocation" > "$output"
+        # Preserve exact command stdout; jq -r would append an extra newline.
+        jq -erj .StandardOutputContent <<< "$invocation" > "$output"
         exit 0
         ;;
       *)
