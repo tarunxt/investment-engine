@@ -2413,3 +2413,22 @@ test("anti-churning shield and decision remain visible under legacy hidden raw-t
     assert.equal(find(rendered, node => node.props?.children === 'Expanded row').props.colSpan, group.labels.length + 3);
   }
 });
+
+
+test("broker-corroborated India delivery offsets retain raw executions and open purchase dates", () => {
+ const fills = [
+  ["10", "BUY", 42, 491.75, null], ["11", "SELL", 8, 492, null],
+  ["15", "SELL", 8, 492, null], ["16", "BUY", 1, 496.70, 0],
+  ["16", "SELL", 26, 495.10, 25], ["17", "BUY", 17, 489.80, null]
+ ].map(([day, side, quantity, price, delivery_quantity], i) => ({
+  id: String(i), symbol:"HEXT", exchange:"NSE", trade_date:"2026-12-"+day,
+  executed_at:"2026-12-"+day+"T05:0"+i+":00Z", side, quantity, price, delivery_quantity
+ }));
+ const holding={listing:{symbol:"HEXT",exchange:"BSE"}, quantity:18, averagePrice:489.91,lastPrice:500,dayChange:0};
+ const net=buyHistoryMath.basketBuyHistory(holding,null,fills);
+ assert.equal(net.reconciled,true);
+ assert.equal(net.deliveryNetted,true);
+ assert.deepEqual(net.transactions.map(t=>[t.lots[0].fill.trade_date,t.metrics.quantity]),[["2026-12-17",17],["2026-12-10",1]]);
+ assert.equal(buyHistoryMath.basketBuyHistory(holding,null,fills.map(f=>({...f,delivery_quantity:null}))).reconciled,false);
+ assert.equal(buyHistoryMath.basketBuyHistory({...holding,listing:{symbol:"HEXT",exchange:"NYSE"}},null,fills).deliveryNetted,false);
+});
