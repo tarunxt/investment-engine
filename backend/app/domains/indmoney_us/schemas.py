@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app.domains.portfolio_trades.schemas import TradeImport
 
@@ -12,6 +12,7 @@ class IndMoneyUsPortfolioSnapshotCreateRequest(BaseModel):
     captured_at: datetime | None = None
     market_session_date: date | None = None
     trade_history: TradeImport | None = None
+    source_snapshot_id: int | None = Field(default=None, gt=0)
 
     @field_validator("raw_text")
     @classmethod
