@@ -2389,3 +2389,27 @@ test("buy history coverage separates missing executions, reconciliation and unav
  const coverage=buyHistoryMath.buyHistoryCoverage(holdings,{'NYSE:A':[buy('A',10,60)],'NYSE:B':[],'NYSE:C':[buy('C',20,70)],'NYSE:D':[buy('D',10,null)]});
  assert.deepEqual(coverage,{total:4,reconciled:2,scored:1,missing:['NYSE:B'],unreconciled:['NYSE:C']});
 });
+
+
+test("anti-churning shield and decision remain visible under legacy hidden raw-trade preferences", () => {
+  const { BasketColumnTable } = load('../components/BasketColumnPicker.tsx', {
+    Children: React.Children, Fragment: React.Fragment, cloneElement: React.cloneElement,
+    isValidElement: React.isValidElement, Menu: () => null,
+  });
+  const { churnColumns } = load('../components/BasketAntiChurning.tsx', {});
+  for (const expanded of [false, true]) {
+    const group = churnColumns(expanded);
+    const labels = ['Stock', 'Action New', ...group.labels, 'Units'];
+    const tr = (...children) => React.createElement('tr', null, ...children);
+    const tree = React.createElement('table', null,
+      React.createElement('thead', null, tr(...labels.map(label => React.createElement('th', {key:label}, label)))),
+      React.createElement('tbody', null, tr(...labels.map(label => React.createElement('td', {key:label}, label))),
+        tr(React.createElement('td', {colSpan:30}, 'Expanded row'))));
+    const rendered = BasketColumnTable({children:tree, hidden:['Action New'], onOpen(){},
+      order:['Stock','Action New','Units'], attached:[group]});
+    const header = find(rendered, node => node.type === 'thead').props.children[0].props.children;
+    assert.deepEqual(header.filter(cell => !cell.props.hidden).map(cell => cell.props['data-basket-column']),
+      ['Stock', ...group.labels, 'Units', undefined]);
+    assert.equal(find(rendered, node => node.props?.children === 'Expanded row').props.colSpan, group.labels.length + 3);
+  }
+});

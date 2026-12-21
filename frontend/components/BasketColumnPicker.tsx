@@ -7,7 +7,7 @@ import { BasketModalLayer } from "./BasketMetricPopup";
 let displayInDepthDetails = false;
 
 type Element = ReactElement<{ children?: ReactNode; colSpan?: number; [key: string]: unknown }>;
-type ColumnAttachment = ({ before: string } | { after: string }) & { labels: string[] };
+type ColumnAttachment = ({ before: string } | { after: string }) & { labels: string[]; independent?: boolean };
 function flatten(nodes: ReactNode): ReactNode[] {
   return Children.toArray(nodes).flatMap(node => isValidElement(node) && node.type === Fragment ? flatten((node as Element).props.children) : [node]);
 }
@@ -31,7 +31,7 @@ export function BasketColumnTable({ children, hidden, onOpen, order = [], names 
   const attachedLabels = new Set(attached.flatMap(group => group.labels));
   const hiddenColumns = new Set([
     ...hidden.filter(label => !attachedLabels.has(label)),
-    ...attached.flatMap(group => "after" in group && hidden.includes(group.after) ? group.labels : []),
+    ...attached.flatMap(group => "after" in group && !group.independent && hidden.includes(group.after) ? group.labels : []),
   ]);
   const labels = allLabels.filter(label => !attachedLabels.has(label));
   const orderWithAttached = orderedBasketColumns(labels, order).flatMap(label => [
