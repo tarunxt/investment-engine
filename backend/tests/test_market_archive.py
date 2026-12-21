@@ -823,3 +823,25 @@ async def test_india_technical_warm_replay_needs_no_exchange_file_or_actions_dow
     assert fallback["market_archive"]["public_archive_http_requests"] == 0
     assert fallback["market_archive"]["public_action_http_requests"] == 0
     assert set(fallback["technical"]) == {INDIA, bse}
+
+
+@pytest.mark.asyncio
+async def test_saved_india_recovery_reuses_only_its_own_verified_action_cache(monkeypatch):
+    from app.domains.bottom_fishing import archive_readiness
+    from app.domains.scorecards import india_run_technicals as technicals, og_advice_sources, india_run_fundamentals
+    from app.domains.scorecards.screener_parameters import receipt
+
+    cutoff = STAMP("2026-12-15T16:00:00+05:30")
+    rows = {INDIA: receipt(2, cutoff.isoformat(), INDIA, [(None, None)] * 33)}
+    directory = SimpleNamespace(payload={"instruments": {INDIA: {"isin": ISIN, "series": "EQ"}}})
+    monkeypatch.setattr(archive_readiness, "archive_scope", AsyncMock(return_value=({"NSE": {}}, directory, None, None)))
+    monkeypatch.setattr(technicals, "_verified_listings", lambda *args: {INDIA: (INDIA, ISIN)})
+    monkeypatch.setattr(technicals, "_recover_closes", AsyncMock(return_value=rows))
+    monkeypatch.setattr(technicals, "_fill", lambda row, *args: row)
+    monkeypatch.setattr(india_run_fundamentals, "recover_fundamentals", AsyncMock(return_value=rows))
+    read = AsyncMock(return_value={INDIA: {"verified": True}})
+    monkeypatch.setattr(og_advice_sources, "archived_windows", read)
+    await technicals.recover(None, 42, {"stocks": [{"listing": INDIA}]}, rows, cutoff)
+    assert read.await_count == 1
+    assert read.await_args.kwargs["cached_owner"] == 42
+    assert read.await_args.args[3] == cutoff
