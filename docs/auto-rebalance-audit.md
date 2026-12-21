@@ -483,3 +483,13 @@ At the provider boundary the worker locks the root budget, verifies the remainin
   real PostgreSQL timestamp-without-timezone column. Bind naive UTC only at
   the database boundary; preserve the original aware final/capture cutoff for
   market logic. The US path does not perform this India calendar lookup.
+* Analysis-only recovery permits exactly POST
+  `/runs/auto-rebalance-history/{india|indmoney_us}/{positive sequence}/events`
+  for authenticated, owner-scoped browser observations. Verify missing auth
+  returns 401, another owner's or unknown run returns 404, invalid payloads
+  return 422, and a valid observation returns 204. Retrying an observation UUID
+  must leave the first receipt unchanged; no workflow state, provider dispatch,
+  or broker operation may change. Adjacent POST paths, noncanonical sequence
+  numbers, and PUT/DELETE remain blocked; existing policy is otherwise unchanged.
+  In production, open both saved basket previews and verify new browser.basket
+  receipts in their respective event ledgers, not merely absence of HTTP 503.

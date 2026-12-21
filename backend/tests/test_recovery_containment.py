@@ -155,6 +155,70 @@ async def test_recovery_kill_stops_only_the_owners_workflow_and_screeners(recove
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_recovery_workflow_observations_are_authenticated_owned_and_append_only(recovery, audit_db, monkeypatch, portfolio):
+    from uuid import uuid4
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+    from app.domains.auth import dependencies as auth
+    from app.domains.runs import router as runs
+    from app.domains.runs.models import AutoRebalanceWorkflow, AutoRebalanceWorkflowEvent
+    from app.infrastructure.database.session import get_async_db
+
+    app = FastAPI()
+    app.include_router(runs.router)
+    app.add_middleware(RecoveryMiddleware)
+
+    async def session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = session
+    monkeypatch.setattr(auth, "is_auth_disabled", lambda: False)
+    async with audit_db.sessions() as db:
+        if portfolio == "indmoney_us":
+            db.add(AutoRebalanceWorkflow(id=7002, user_id=7, portfolio=portfolio, sequence=42, label="US Run #42"))
+            await db.commit()
+        workflow_id = 7001 if portfolio == "india" else 7002
+        workflow = await db.get(AutoRebalanceWorkflow, workflow_id)
+        original_status = workflow.status, workflow.current_stage, workflow.updated_at
+
+    path = f"/runs/auto-rebalance-history/{portfolio}/42/events"
+    body = {"observation_id": str(uuid4()), "kind": "basket", "stage": "basket", "status": "ready", "listings": 25, "drafts": 0}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(path, json=body)).status_code == 401
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=8)
+        assert (await client.post(path, json=body)).status_code == 404
+        app.dependency_overrides[auth.get_current_user] = lambda: SimpleNamespace(id=7)
+        assert (await client.post(path.replace("/42/", "/43/"), json=body)).status_code == 404
+        assert (await client.post(path, json={**body, "user_id": 8})).status_code == 422
+        assert (await client.post(path, json={**body, "drafts": -1})).status_code == 422
+        assert (await client.post(path, json=body)).status_code == 204
+        # A retry, even with altered facts, must not rewrite existing evidence.
+        assert (await client.post(path, json={**body, "drafts": 12})).status_code == 204
+        receipt = (await client.get(path)).json()
+        assert len(receipt["items"]) == 1
+        assert receipt["items"][0]["type"] == "browser.basket"
+        assert receipt["items"][0]["details"]["drafts"] == 0
+        for bad in (path + "/execute", path + "/orders", path.replace("/42/", "/0/"),
+                    path.replace("/42/", "/-42/"), path.replace("/42/", "/042/"),
+                    path.replace(f"/{portfolio}/", "/us/")):
+            assert (await client.post(bad, json=body)).json()["code"] == "RECOVERY_CONTAINMENT"
+        for method in ("PUT", "DELETE"):
+            assert (await client.request(method, path, json=body)).status_code == 503
+
+    async with audit_db.sessions() as db:
+        events = (await db.scalars(select(AutoRebalanceWorkflowEvent))).all()
+        assert len(events) == 1 and events[0].workflow_id == workflow_id
+        assert events[0].observation_id == body["observation_id"]
+        workflow = await db.get(AutoRebalanceWorkflow, workflow_id)
+        assert (workflow.status, workflow.current_stage, workflow.updated_at) == original_status
+    audit_db.dispatch.assert_not_called()
+
+
+@pytest.mark.anyio
 async def test_recovery_persists_owner_display_columns(recovery, audit_db, monkeypatch):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -638,6 +702,16 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("POST", "/runs/scorecards/india/basket-selection-pilot/318/6447/override", True),
     ("POST", "/runs/scorecards/india/basket-selection-pilot/318/6447/place-orders", False),
     ("POST", "/runs/scorecards/indmoney_us/board/refresh-orders", False),
+    ("POST", "/runs/auto-rebalance-history/india/42/events", True),
+    ("POST", "/runs/auto-rebalance-history/indmoney_us/42/events", True),
+    ("POST", "/runs/auto-rebalance-history/other/42/events", False),
+    ("POST", "/runs/auto-rebalance-history/india/0/events", False),
+    ("POST", "/runs/auto-rebalance-history/india/042/events", False),
+    ("POST", "/runs/auto-rebalance-history/indmoney_us/42/events/", False),
+    ("POST", "/runs/auto-rebalance-history/india/42/events/delete", False),
+    ("POST", "/runs/auto-rebalance-history/indmoney_us/42/events/place-orders", False),
+    ("DELETE", "/runs/auto-rebalance-history/india/42/events", False),
+    ("PUT", "/runs/auto-rebalance-history/indmoney_us/42/events", False),
     ("POST", "/unrecognized/new-financial-route", False),
 ])
 def test_http_boundary_prevents_handler_execution(recovery, method, path, allowed):
