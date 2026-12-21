@@ -279,6 +279,10 @@ def recovery_http_allowed(method, path):
         if re.fullmatch(r"/runs/auto-rebalance-history/(?:india|indmoney_us)/[1-9][0-9]*/cancel", path):
             # Stop the authenticated owner's analysis workflow and its jobs.
             return True
+        if re.fullmatch(r"/runs/auto-rebalance-history/(?:india|indmoney_us)/[1-9][0-9]*/events", path):
+            # Authenticated, owner-scoped, typed, append-only browser observations.
+            # No workflow state changes, worker dispatch, or broker operations.
+            return True
         # Recalculate a preview from the owner's saved scorecards without persisting it.
         if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/finals/[1-9][0-9]*/profile-preview", path):
             return True
