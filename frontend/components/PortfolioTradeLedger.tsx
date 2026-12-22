@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import {useContext, useEffect, useState} from "react";
-import {BuyHistoryTools, tradeHistoryEndpoint} from "@/components/BasketBuyHistory";
+import {BuyHistoryTools} from "@/components/BasketBuyHistory";
+import {tradeHistoryEndpoint} from "@/components/BuyHistoryDetails";
 import {AuthContext} from "@/hooks/useAuth";
 import type {BuyHistoryFill, BuyHistoryMarket} from "@/lib/basketBuyHistory";
 import {apiService} from "@/services/api";

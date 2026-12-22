@@ -8,9 +8,10 @@ import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
 import { BenchmarkComparison } from "./BenchmarkComparison";
 import { CumulativePnl } from "./CumulativePnl";
+import { MoverBuyHistory } from "./MoverBuyHistory";
 import { useLivePerformance } from "./useLivePerformance";
 import { usePnlHistory } from "./usePnlHistory";
-import { formatCapture, isPnlPeriod, markets, mergeLivePerformance, percentChange, type Market, type MarketState, type Performance } from "./model";
+import { formatCapture, isPnlPeriod, markets, mergeLivePerformance, percentChange, type LivePerformance, type Market, type MarketState, type Performance } from "./model";
 
 const directions = {
   gainers: {
@@ -31,10 +32,13 @@ const directions = {
 
 const BENCHMARK_REFRESH_MS = 120_000;
 
-function Movers({ market, state, visible, live }: { market: Market; state?: MarketState; visible: boolean; live?: import("./model").LivePerformance }) {
+function Movers({ market, state, visible, live, revision }: {
+  market: Market; state?: MarketState; visible: boolean; live?: LivePerformance; revision: string | number | null;
+}) {
   const id = `portfolio-movers-${market}`;
   const config = markets[market];
   const movers = state?.data?.movers;
+  const liveHoldings = movers === live?.portfolio?.movers ? live?.portfolio?.holdings : null;
   return (
     <section className="min-w-0" aria-labelledby={id}>
       <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -69,15 +73,15 @@ function Movers({ market, state, visible, live }: { market: Market; state?: Mark
                   {rows.map(row => (
                     <tr key={row.exchange + ":" + row.symbol}>
                       <th className="min-w-0 text-left font-medium leading-tight [overflow-wrap:anywhere]" scope="row">
-                        <TradingViewSymbolLink
-                          symbol={row.symbol}
-                          exchange={row.exchange}
-                          market={market}
-                          className="block px-3 py-2.5 focus-visible:-outline-offset-2"
-                        >
-                          {row.name}
-                          {row.name !== row.symbol && <span className="mt-0.5 block text-xs font-normal text-slate-600">{row.symbol}</span>}
-                        </TradingViewSymbolLink>
+                        <div className="flex items-end gap-1 px-2 py-1.5">
+                          <MoverBuyHistory market={market} row={row} visible={visible} revision={revision}
+                            liveHolding={liveHoldings?.find(holding => holding.symbol === row.symbol && holding.exchange === row.exchange)} />
+                          <TradingViewSymbolLink symbol={row.symbol} exchange={row.exchange} market={market}
+                            className="min-w-0 py-1 focus-visible:-outline-offset-2">
+                            {row.name}
+                            {row.name !== row.symbol && <span className="mt-0.5 block text-xs font-normal text-slate-600">{row.symbol}</span>}
+                          </TradingViewSymbolLink>
+                        </div>
                       </th>
                       <td className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${configDirection.value}`}>
                         {visible ? percentChange(row.change_pct) : "••••"}
@@ -200,7 +204,8 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
         <h2 className="text-lg font-semibold tracking-tight">Portfolio movers</h2>
         <p className="mb-3 text-sm text-slate-600">Largest regular-session price moves in your holdings, up to five per table.</p>
         <div className={`grid gap-4 ${enabled.length === 2 ? "lg:grid-cols-2" : ""}`}>
-          {enabled.map(market => <Movers key={market} market={market} state={state[market]} visible={visible} live={live[market]} />)}
+          {enabled.map(market => <Movers key={market} market={market} state={state[market]} visible={visible}
+            live={live[market]} revision={market === "india" ? kiteSnapshotAt : indmoneyRevision} />)}
         </div>
       </div>
       <div>
