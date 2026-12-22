@@ -369,10 +369,13 @@ def us_live_holdings(positions, rows, marks):
         quantity = positions[key]
         cost = row["cost"]
         mark = marks.get(key)
+        exchange = key.partition(":")[0]
+        if exchange == "US" and mark and mark.listing_exchange:
+            exchange = mark.listing_exchange
         value = finite(quantity * mark.price) if mark else None
         delta = finite(quantity * (mark.price - mark.previous_close)) if mark and mark.previous_close else None
         holdings.append(DashboardLiveHolding(
-            symbol=row["symbol"], exchange=key.partition(":")[0], quantity=quantity,
+            symbol=row["symbol"], exchange=exchange, quantity=quantity,
             average=finite(cost / quantity) if cost is not None and quantity > 0 else None,
             cost=cost, price=mark.price if mark else None, value=value,
             pnl=finite(value - cost) if cost is not None and value is not None else None,
@@ -382,20 +385,23 @@ def us_live_holdings(positions, rows, marks):
     return holdings
 
 
+def us_mover_rows(rows, holdings):
+    return [
+        dict(symbol=row["symbol"], company_name=row["name"], quantity=holding.quantity,
+             exchange=holding.exchange, market_change_percent=holding.day_pct)
+        for row, holding in zip(rows, holdings, strict=True)
+    ]
+
+
 async def partial_us_portfolio(snapshot, positions, rows, marks):
     if not marks:
         return None
     holdings = us_live_holdings(positions, rows, marks)
     observed = min(mark.as_of for mark in marks.values())
-    moves = [
-        dict(symbol=row["symbol"], company_name=row["name"], quantity=holding.quantity,
-             exchange=holding.exchange, market_change_percent=holding.day_pct)
-        for row, holding in zip(rows, holdings, strict=True)
-    ]
     return DashboardLivePortfolio(
         as_of=observed, sources=sorted({mark.source for mark in marks.values()}),
         holdings_as_of=iso_stamp(snapshot.captured_at.isoformat(), UTC),
-        movers=await holding_movers(moves, "us", observed, partial=True), holdings=holdings,
+        movers=await holding_movers(us_mover_rows(rows, holdings), "us", observed, partial=True), holdings=holdings,
     )
 
 
@@ -409,17 +415,12 @@ async def us_portfolio(snapshot, positions, rows, marks):
     day_pnl = None
     if all(mark.previous_close is not None for mark in held):
         day_pnl = finite(sum(positions[key] * (marks[key].price - marks[key].previous_close) for key in positions))
-    moves = [
-        dict(symbol=row["symbol"], company_name=row["name"], quantity=positions[row["listing"]],
-             exchange=row["listing"].partition(":")[0],
-             market_change_percent=100 * (mark.price / mark.previous_close - 1) if mark.previous_close else None)
-        for row in rows if (mark := marks[row["listing"]])
-    ]
+    holdings = us_live_holdings(positions, rows, marks)
     return DashboardLivePortfolio(
         as_of=observed, sources=sorted({mark.source for mark in held}),
         holdings_as_of=snapshot.captured_at if snapshot.captured_at.tzinfo else snapshot.captured_at.replace(tzinfo=UTC),
-        movers=await holding_movers(moves, "us", observed),
-        holdings=us_live_holdings(positions, rows, marks),
+        movers=await holding_movers(us_mover_rows(rows, holdings), "us", observed),
+        holdings=holdings,
         **portfolio_values(value, day_pnl, cost),
     )
 
