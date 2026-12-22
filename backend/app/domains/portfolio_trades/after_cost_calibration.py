@@ -15,6 +15,7 @@ from app.domains.scorecards.us_market import sessions as us_sessions
 from app.domains.zerodha.audit import ZerodhaAuditLog
 
 from .anti_churning import Policy
+from .anti_churning_settings import PolicyValues
 from .anti_churning_service import CALIBRATION_THRESHOLDS
 from .basket_receipts import APPROVAL, _events, _linked_fills, _lock_owner, _market
 from .broker_charges import charge_orders
@@ -156,6 +157,11 @@ def _cohorts(entries, schedules):
     sessions = sorted(date.fromisoformat(day) for day in schedules)
     for item in entries:
         case = item.details
+        # Custom-policy baskets remain available as audit receipts but must not
+        # alter the pre-registered default-policy development/holdout study.
+        if case.get("policy_settings") and PolicyValues.model_validate(case["policy_settings"]) != PolicyValues():
+            exclusions["custom_policy"] += 1
+            continue
         if case["snapshot_issue"]:
             exclusions["snapshot_or_reconciliation"] += 1
             continue

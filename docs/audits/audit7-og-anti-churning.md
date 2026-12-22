@@ -49,3 +49,10 @@ Initial local implementation does not establish that recurring threat generation
 - The India historical outcome collector must use the dated calendar for both venues and obtain each corporate-action partition through the existing official NSE host fallback. A timeout, empty market-wide response or malformed ledger must leave the requested evidence unavailable.
 - Check the NSE corporate-action request from the analysis worker through the same-date official redirect. For bhavcopies, confirm the official archive mirror and retain the host that actually supplied the exact venue, date, and ISIN. Test a failed mirror against the existing alternate host.
 - Live #346 HEXT regression: raw Add More with Stage 4 Hold may have sale-protected FIFO lots, but the always-visible primary reason must be the entry gate (not FIFO); urgent manual review retains its verified risk reason. Test raw sell, raw add, recent-sale cooldown and collapsed evidence group.
+
+
+### Owner policy settings and blocker review
+- Both OG baskets expose a Blockers & Settings dialog. Directional counts use the server's entry/exit blocker codes, distinguish unknown/not applicable from passed, and allow inspecting a specific listing, lot expiry, purchase score evidence and final sizing reason.
+- Default policy settings remain identical. Editable thresholds are persisted per authenticated owner and market with bounded validation, append-only revisions, and a stale-write check. Settings changes clear draft selections and trigger a fresh review; they neither request AI spend nor submit a broker order.
+- The same settings are used for the live server review, guarded approval validation, cash/weight sizing, and historical FIFO diagnostics. Evidence requirements cannot be disabled from the dialog.
+- Freeze the effective settings and revision in paired baskets and approvals. Keep non-default policy receipts for audit, but exclude them from the pre-registered default-policy after-cost calibration cohort. No policy edit is a calibrated investment recommendation or changes the existing ₹5 risk-only assessment ceiling.

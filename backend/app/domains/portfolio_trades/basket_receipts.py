@@ -149,6 +149,7 @@ def approve_basket(db: Session, user_id: int, portfolio: Portfolio, body: Approv
                               details={"version": 1, "portfolio": portfolio, **payload,
                                        **({"anti_churning": {
                                            "policy": guarded_review["policy"], "checked_at": guarded_review["checked_at"],
+                                           "policy_revision": guarded_review.get("policy_revision"), "policy_settings": guarded_review.get("policy_settings"),
                                            "snapshot_id": guarded_review["snapshot_id"],
                                            "weekly_sell_budget": guarded_review["weekly_sell_budget"],
                                            "rows": {row.listing: guarded_review["rows"][row.listing] for row in body.rows},

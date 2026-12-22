@@ -28,7 +28,12 @@ export type ChurnRow = {
 };
 type ReplayThreshold = {protected_window_sell_fills?: number; early_sell_notional?: string; early_sale_gross_pnl?: string; illustrative_early_sale_fees?: Record<string,string>};
 type Replay = ReplayThreshold & {start?: string; end?: string; sell_fills?: number; verified_sell_fills?: number; unknown_sell_fills?: number; protection_sessions?: number; threshold_sensitivity?: Record<string, ReplayThreshold>; calibration_status?: string; basis?: string; error?: string};
-type Review = {
+export type ChurnPolicyValues = {
+  protection_sessions: number; reentry_sessions: number; decline_points: number; confirmation_sessions: number;
+  retention_buffer: number; replacement_points: number; weight_tolerance: number; weekly_sell_fraction: number; cash_reserve_fraction: number;
+};
+export type Review = {
+  policy_revision?: number; policy_settings?: ChurnPolicyValues;
   replay?: Replay;
   policy: string; final_id: number; snapshot_id: number | null; snapshot_at?: string | null; checked_at: string;
   rows: Record<string, ChurnRow>; available_cash: string | null; assets: string | null;
