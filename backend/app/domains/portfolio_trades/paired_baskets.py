@@ -31,7 +31,9 @@ class BasketLine(BaseModel):
     weight_difference: Decimal | None = Field(ge=-2, le=2, max_digits=18, decimal_places=12)
     price: PositiveDecimal | None
     price_at: AwareDatetime | None
-    price_source: str | None = Field(max_length=160)
+    # The verified quote adapters include venue, freshness and receipt time
+    # in this label even when trading is closed.
+    price_source: str | None = Field(max_length=512)
 
     @model_validator(mode="after")
     def price_evidence(self):
