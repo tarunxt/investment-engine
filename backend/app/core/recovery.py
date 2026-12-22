@@ -264,7 +264,7 @@ def recovery_http_allowed(method, path):
             return True
         if re.fullmatch(
             r"/runs/scorecards/(?:india|indmoney_us)/buy-history/"
-            r"(?:read|import|reconciliation|approvals(?:/[1-9][0-9]*/link)?)", path,
+            r"(?:read|import|charges|reconciliation|approvals(?:/[1-9][0-9]*/link)?)", path,
         ):
             # Owner-scoped trade evidence and approved-basket receipts. The
             # isolated worker can reconcile evidence or read today's trades.
@@ -275,6 +275,9 @@ def recovery_http_allowed(method, path):
             path,
         ):
             # Account-owned imports, saved parameter revisions and screener membership.
+            return True
+        if re.fullmatch(r"/runs/scorecards/(?:india|indmoney_us)/anti-churning/(?:paired-basket|calibration)", path):
+            # Append owner-scoped analytical evidence without broker or provider operations.
             return True
         if re.fullmatch(r"/runs/auto-rebalance-history/(?:india|indmoney_us)/[1-9][0-9]*/cancel", path):
             # Stop the authenticated owner's analysis workflow and its jobs.

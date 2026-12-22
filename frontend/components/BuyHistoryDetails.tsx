@@ -21,7 +21,7 @@ const formatPercent = (value: number | null) => value === null ? "—"
   : new Intl.NumberFormat("en", {style: "percent", signDisplay: "exceptZero", minimumFractionDigits: 2,
     maximumFractionDigits: 2}).format(value / 100);
 
-export function tradeHistoryEndpoint(market: BuyHistoryMarket, action: "read" | "import" | "executions") {
+export function tradeHistoryEndpoint(market: BuyHistoryMarket, action: "read" | "import" | "executions" | "charges") {
   const portfolio = market === "india" ? "india" : "indmoney_us";
   return `${URLs.runs.create()}/scorecards/${portfolio}/buy-history/${action}`;
 }

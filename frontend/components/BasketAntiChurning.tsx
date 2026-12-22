@@ -30,7 +30,7 @@ type ReplayThreshold = {protected_window_sell_fills?: number; early_sell_notiona
 type Replay = ReplayThreshold & {start?: string; end?: string; sell_fills?: number; verified_sell_fills?: number; unknown_sell_fills?: number; protection_sessions?: number; threshold_sensitivity?: Record<string, ReplayThreshold>; calibration_status?: string; basis?: string; error?: string};
 type Review = {
   replay?: Replay;
-  policy: string; final_id: number; snapshot_id: number | null; checked_at: string;
+  policy: string; final_id: number; snapshot_id: number | null; snapshot_at?: string | null; checked_at: string;
   rows: Record<string, ChurnRow>; available_cash: string | null; assets: string | null;
   holding_count: number; max_stocks: number; weekly_sold: string; weekly_sell_budget: string;
 };

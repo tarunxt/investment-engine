@@ -5,6 +5,7 @@ The published final and actual ledger are the sources of truth. The chart
 archive is refreshed by its existing ingestion workflow, not by opening a basket.
 """
 from collections import defaultdict
+from dataclasses import replace
 import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -31,6 +32,7 @@ from .service import read_history
 
 ZERO = Decimal(0)
 Stage, Workflow = storage.Stage, storage.Workflow
+CALIBRATION_THRESHOLDS = (5, 10, 15, 20)
 
 
 def schedule_for(market, now, calendar_events=(), venue="NSE", sessions=80):
@@ -306,7 +308,7 @@ def threat_status(row, final_result, now, schedule, assessment):
             else "Inconclusive — incomplete threat categories")
 
 
-async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), max_stocks=25):
+async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), max_stocks=25, calibration=False):
     now = now or datetime.now(timezone.utc)
     market = "india" if portfolio == "india" else "us"
     final = await storage.lookup(db, owner, portfolio, "final", final_id)
@@ -350,6 +352,8 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
             data["rows"][key]["threats"] = risk_rows[key]["threats"]
     grades = final_rows(assessment_doc.result_json) if assessment_doc and assessment_doc.data.get("card") == "threats" else {}
     rows = {}
+    shadows = {n: {} for n in CALIBRATION_THRESHOLDS if n != policy.protection_sessions} if calibration else {}
+    shadow_policies = {n: replace(policy, protection_sessions=n) for n in shadows}
     ranked = sorted((key for key, row in data["rows"].items() if row.get("status") == "Complete" and score(row.get("final")) is not None),
                     key=lambda key: (-data["rows"][key]["final"], key))
     ranks = {key: i + 1 for i, key in enumerate(ranked)}
@@ -425,11 +429,12 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         recent_sale = (None if age is None else age < policy.reentry_sessions) if sold else None
         if not sold and row_sessions:
             recent_sale = False
-        decision = evaluate(row=row, holding=position, lots=lots, data_issue=issue, sessions=row_sessions,
+        inputs = dict(row=row, holding=position, lots=lots, data_issue=issue, sessions=row_sessions,
                             purchase_rows={i: r[score_key] for i, r in data["previous"].items() if score_key in r},
                             daily_rows={day: r[score_key] for day, r in data["daily"].items() if score_key in r},
                             threat=threat_status(row, result, now, row_schedule, grades.get(score_key)), chart=status,
-                            rank=ranks.get(key), max_stocks=max_stocks, recent_sale=recent_sale, policy=policy)
+                            rank=ranks.get(key), max_stocks=max_stocks, recent_sale=recent_sale)
+        decision = evaluate(**inputs, policy=policy)
         for lot in decision["fifo_lots"]:
             purchase_day = date.fromisoformat(lot["purchase_date"])
             # Today's still-open acquisition session must not count toward its own protection.
@@ -483,10 +488,40 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
                 decision["decision"] = "Watchlist"
                 decision["reason"] = portfolio_blockers[0]["reason"]
         rows[key] = decision
-    # Turnover is based on actual broker fills, not drafts. Allocate a
-    # conservative aggregate sale budget, with no unverified risk override.
-    remaining = max(ZERO, (data["assets"] or ZERO) * policy.weekly_sell_fraction - data["weekly_sold"])
-    starting_budget = remaining
+        for n, shadow in shadows.items():
+            # A holding-period change only affects disposals; entries and the
+            # re-entry cooldown retain the current policy. Run the same exit
+            # evaluator and the same account-level turnover allocation.
+            alternative = evaluate(**inputs, policy=shadow_policies[n]) if position and score_key == key else decision
+            shadow[key] = {
+                **alternative, "rank": decision["rank"], "reference_price": decision["reference_price"],
+                "holding_quantity": decision["holding_quantity"], "checks": dict(alternative["checks"]),
+                "exit_blockers": list(alternative["exit_blockers"]),
+            }
+    budget = max(ZERO, (data["assets"] or ZERO) * policy.weekly_sell_fraction - data["weekly_sold"])
+    apply_sale_budget(rows, market, budget, data["weekly_sold"], data["assets"])
+    for shadow in shadows.values():
+        apply_sale_budget(shadow, market, budget, data["weekly_sold"], data["assets"])
+    replay = None
+    if not calibration:
+        from .anti_churning_replay import read_replay
+        replay = await db.run_sync(read_replay, owner, market, sessions)
+    return {"policy": POLICY_VERSION, "final_id": final_id, "replay": replay, "weekly_sold": str(data["weekly_sold"]),
+            "weekly_sell_budget": str(budget),
+            "snapshot_id": data["snap"].id if data["snap"] else None,
+            "snapshot_at": utc(data["snap"].captured_at).isoformat() if data["snap"] else None,
+            "checked_at": now.isoformat(), "rows": rows,
+            "available_cash": str(data["cash"]) if data["cash"] is not None else None,
+            "assets": str(data["assets"]) if data["assets"] is not None else None,
+            "holding_count": len(data["holdings"]), "max_stocks": max_stocks,
+            **({"shadow_rows": shadows, "snapshot_issue": data["stale_reason"] or data["pending_reason"] or data["issues"].get(None)}
+               if calibration else {})}
+
+
+def apply_sale_budget(rows, market, starting_budget, weekly_sold, assets):
+    # Allocate from verified actual weekly turnover, with identical priority
+    # and conservative pricing for every policy.
+    remaining = starting_budget
     if not starting_budget:
         for decision in rows.values():
             if Decimal(decision["holding_quantity"]) > ZERO:
@@ -497,7 +532,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
             continue
         price = Decimal(decision["reference_price"] or "0")
         max_qty = Decimal(decision["max_sell_quantity"])
-        if price <= ZERO or data["assets"] is None:
+        if price <= ZERO or assets is None:
             max_qty = ZERO
         else:
             max_qty = min(max_qty, remaining / (price * Decimal("1.01")))
@@ -512,16 +547,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
             remaining -= max_qty * price * Decimal("1.01")
         else:
             remaining -= max_qty * price * Decimal("1.01")
-        decision["checks"]["restrictions"] = f"Executed weekly sales: {data['weekly_sold']:.2f}; allocated quantity: {max_qty}"
-    from .anti_churning_replay import read_replay
-    replay = await db.run_sync(read_replay, owner, market, sessions)
-    return {"policy": POLICY_VERSION, "final_id": final_id, "replay": replay, "weekly_sold": str(data["weekly_sold"]),
-            "weekly_sell_budget": str(starting_budget),
-            "snapshot_id": data["snap"].id if data["snap"] else None,
-            "checked_at": now.isoformat(), "rows": rows,
-            "available_cash": str(data["cash"]) if data["cash"] is not None else None,
-            "assets": str(data["assets"]) if data["assets"] is not None else None,
-            "holding_count": len(data["holdings"]), "max_stocks": max_stocks}
+        decision["checks"]["restrictions"] = f"Executed weekly sales: {weekly_sold:.2f}; allocated quantity: {max_qty}"
 
 
 def validate_plan(review_result, orders):
