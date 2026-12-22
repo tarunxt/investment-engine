@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.domains.scorecards import storage, threat_lineage, market_archive
 from app.domains.scorecards.og_advice_sources import archived_windows, manifest_identity
 from app.domains.scorecards.og_chart_advice import chart_summary
-from app.domains.scorecards.technical_sources import session_calendar
+from app.domains.scorecards.technical_sources import session_calendar, read_verified_calendar_events
 from app.domains.scorecards.us_market_sessions import session_schedule
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
@@ -33,13 +33,41 @@ ZERO = Decimal(0)
 Stage, Workflow = storage.Stage, storage.Workflow
 
 
-def schedule_for(market, now):
+def schedule_for(market, now, calendar_events=(), venue="NSE", sessions=80):
     if market == "india":
         # This function intentionally declines a year with no verified calendar.
         return {date.fromisoformat(d): datetime.fromisoformat(t)
-                for d, t in session_calendar(now, "NSE", [], sessions=80).items()}
+                for d, t in session_calendar(now, venue, list(calendar_events), sessions=sessions).items()}
     local = now.astimezone(MARKET_TIME[market])
     return dict((day, close) for day, close in session_schedule(local.date(), 120) if close <= local)
+
+
+async def verified_schedule_for(market, now):
+    """Shared admission/read path; India uses the stored published year events."""
+    events = await read_verified_calendar_events(now) if market == "india" else []
+    return schedule_for(market, now, events)
+
+
+def forward_sessions(market, now, events, venue="NSE"):
+    """Future recheck dates are projections only, limited to covered years."""
+    local = now.astimezone(MARKET_TIME[market])
+    horizon = local.date() + timedelta(days=40)
+    if market == "india":
+        # Stop before the first year for which there is no saved publication.
+        years = {date.fromisoformat(event["date"]).year for event in events} | {2026}
+        if local.year not in years:
+            return []
+        if horizon.year not in years:
+            horizon = date(local.year, 12, 31)
+        end = datetime.combine(horizon, datetime.max.time(), MARKET_TIME[market])
+        projected = schedule_for(market, end, events, venue, sessions=60)
+        return [day for day, close in projected.items() if close > local]
+    return [day for day, close in session_schedule(horizon, 40) if close > local]
+
+
+def projected_expiry(remaining, future):
+    """After-close expiry, not permission to place a trade."""
+    return future[remaining - 1].isoformat() if remaining and 0 < remaining <= len(future) else None
 
 
 def final_rows(result, methods=None):
@@ -289,7 +317,8 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
     if revision is None or revision.manifest.get("strategy") != "og":
         raise ValueError("Anti-churning review requires a saved OG workflow")
     latest = await storage.latest_final(db, owner, portfolio)
-    schedule = schedule_for(market, now)
+    calendar_events = await read_verified_calendar_events(now) if market == "india" else []
+    schedule = schedule_for(market, now, calendar_events)
     data = await db.run_sync(context, owner, portfolio, result, now, schedule, revision.manifest)
     identities = {stock["listing"]: manifest_identity(stock, market)
                   for stock in revision.manifest.get("stocks", [])}
@@ -297,7 +326,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
     # and explicitly bound threat lineage use the canonical research listing.
     for execution, source_key in data["projected"].items():
         identities[execution] = identities.get(source_key)
-    schedules = ({venue: session_calendar(now, venue, [], sessions=180) for venue in ("NSE", "BSE")}
+    schedules = ({venue: session_calendar(now, venue, calendar_events, sessions=180) for venue in ("NSE", "BSE")}
                  if market == "india" else {"us": us_sessions(now, 180)})
     windows = await archived_windows(db, market, identities, now, now, schedules=schedules)
     source = result.get("threats") or {}
@@ -325,7 +354,14 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
                     key=lambda key: (-data["rows"][key]["final"], key))
     ranks = {key: i + 1 for i, key in enumerate(ranked)}
     sessions = sorted(schedule)
+    venue_schedules = ({venue: schedule_for(market, now, calendar_events, venue) for venue in ("NSE", "BSE")}
+                       if market == "india" else {"us": schedule})
+    future_by_venue = {venue: forward_sessions(market, now, calendar_events, venue) for venue in venue_schedules}
     for key, row in data["rows"].items():
+        venue = key.partition(":")[0] if market == "india" else "us"
+        row_schedule = venue_schedules.get(venue, {})
+        row_sessions = sorted(row_schedule)
+        future = future_by_venue.get(venue, [])
         score_key = data["projected"].get(key, key)
         held = data["by_key"].get(key, [])
         position = sum((h.quantity or ZERO for h in held), ZERO)
@@ -354,7 +390,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         if abs(sum((q for _, q in lots), ZERO) - position) > (ZERO if market == "india" else Decimal("0.00000001")):
             issue = issue or "Open purchase lots disagree with holdings"
         chart_window = windows.get(key)
-        if chart_window and (not sessions or chart_window.get("session") != sessions[-1].isoformat()):
+        if chart_window and (not row_sessions or chart_window.get("session") != row_sessions[-1].isoformat()):
             chart_window = None
         chart = chart_summary(chart_window["bars"]) if chart_window else {}
         status = chart.get("exit_status", "Unverified")
@@ -384,15 +420,23 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
             if supports and all(bar[1][3] < min(supports) * .99 for bar in bars[-2:]):
                 status = "Original thesis invalidated"
         sold = [f.trade_date for f in fills if f.side == "SELL"]
-        age = completed_after(max(sold), sessions) if sold else None
+        age = completed_after(max(sold), row_sessions) if sold else None
         recent_sale = (None if age is None else age < policy.reentry_sessions) if sold else None
-        if not sold and sessions:
+        if not sold and row_sessions:
             recent_sale = False
-        decision = evaluate(row=row, holding=position, lots=lots, data_issue=issue, sessions=sessions,
+        decision = evaluate(row=row, holding=position, lots=lots, data_issue=issue, sessions=row_sessions,
                             purchase_rows={i: r[score_key] for i, r in data["previous"].items() if score_key in r},
                             daily_rows={day: r[score_key] for day, r in data["daily"].items() if score_key in r},
-                            threat=threat_status(row, result, now, schedule, grades.get(score_key)), chart=status,
+                            threat=threat_status(row, result, now, row_schedule, grades.get(score_key)), chart=status,
                             rank=ranks.get(key), max_stocks=max_stocks, recent_sale=recent_sale, policy=policy)
+        for lot in decision["fifo_lots"]:
+            purchase_day = date.fromisoformat(lot["purchase_date"])
+            # Today's still-open acquisition session must not count toward its own protection.
+            lot["projected_expiry"] = projected_expiry(lot["remaining_sessions"], [d for d in future if d > purchase_day])
+        decision["reentry_remaining_sessions"] = max(0, policy.reentry_sessions - age) if sold and age is not None else None
+        decision["reentry_projected_expiry"] = projected_expiry(decision["reentry_remaining_sessions"],
+            [d for d in future if not sold or d > max(sold)])
+        decision["calendar_session"] = row_sessions[-1].isoformat() if row_sessions else None
         if score_key != key:
             decision["score_source_listing"] = score_key
             if not issue:
@@ -402,6 +446,8 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
                 decision["decision"] = "Manual Review"
                 decision["reason"] = "Cross-venue execution needs separate verified eligibility"
                 decision["max_sell_quantity"] = "0"
+            for side in ("entry_blockers", "exit_blockers"):
+                decision[side].append({"code": "cross_venue", "reason": "Cross-venue execution needs separate verified eligibility"})
         if delivery_netted and not issue:
             decision["checks"]["data"] += " · Broker-corroborated delivery netting"
         decision["holding_quantity"] = str(position)
@@ -409,7 +455,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         decision["chart_source"] = chart_window.get("source") if chart_window else None
         decision["chart_session"] = chart_window.get("session") if chart_window else None
         decision["threat_output_id"] = assessment_doc.id if assessment_doc else None
-        observed = [data["daily"][day][score_key]["final"] for day in sessions[-5:] if score_key in data["daily"].get(day, {})
+        observed = [data["daily"][day][score_key]["final"] for day in row_sessions[-5:] if score_key in data["daily"].get(day, {})
                     and score_signature(row) is not None and score_signature(data["daily"][day][score_key]) == score_signature(row)
                     and score(data["daily"][day][score_key].get("final")) is not None]
         decision["five_session_mean"] = sum(observed) / len(observed) if observed else None
@@ -426,18 +472,28 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
 
         # No buy based on hypothetical sale proceeds. The existing basket also
         # applies live quote and broker funding checks.
-        if decision["decision"] in ("Buy New", "Add more"):
-            if (decision["decision"] == "Buy New" and len(data["holdings"]) >= max_stocks) or (
-                data["cash"] is None or not data["assets"] or data["cash"] <= data["assets"] * policy.cash_reserve_fraction
-                or Decimal(decision["max_buy_amount"]) < data["assets"] * policy.weight_tolerance):
+        portfolio_blockers = []
+        if not position and len(data["holdings"]) >= max_stocks:
+            portfolio_blockers.append({"code": "capacity", "reason": "No new stock slot available"})
+        if data["cash"] is None or not data["assets"] or data["cash"] <= data["assets"] * policy.cash_reserve_fraction:
+            portfolio_blockers.append({"code": "cash", "reason": "Available cash does not exceed required reserve"})
+        if not price or not data["assets"] or Decimal(decision["max_buy_amount"]) < data["assets"] * policy.weight_tolerance:
+            portfolio_blockers.append({"code": "weight", "reason": "Verified price or meaningful position capacity unavailable"})
+        decision["entry_blockers"].extend(portfolio_blockers)
+        if portfolio_blockers:
+            decision["checks"]["restrictions"] = " · ".join(item["reason"] for item in portfolio_blockers)
+            if decision["decision"] in ("Buy New", "Add more"):
                 decision["decision"] = "Watchlist"
-                decision["reason"] = "Insufficient current cash or position capacity"
-                decision["checks"]["restrictions"] = decision["reason"]
+                decision["reason"] = portfolio_blockers[0]["reason"]
         rows[key] = decision
     # Turnover is based on actual broker fills, not drafts. Allocate a
     # conservative aggregate sale budget, with no unverified risk override.
     remaining = max(ZERO, (data["assets"] or ZERO) * policy.weekly_sell_fraction - data["weekly_sold"])
     starting_budget = remaining
+    if not starting_budget:
+        for decision in rows.values():
+            if Decimal(decision["holding_quantity"]) > ZERO:
+                decision["exit_blockers"].append({"code": "turnover", "reason": "Weekly executed-sale budget exhausted"})
     for key in sorted(rows, key=lambda k: (rows[k]["rank"] or 100000, k), reverse=True):
         decision = rows[key]
         if decision["decision"] not in ("Trim", "Sell All"):
@@ -453,6 +509,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         if not max_qty:
             decision["decision"] = "Hold"
             decision["reason"] = "Weekly turnover budget exhausted or verified price unavailable"
+            decision["exit_blockers"].append({"code": "turnover", "reason": decision["reason"]})
         elif max_qty < Decimal(decision["holding_quantity"]):
             decision["decision"] = "Trim"
             remaining -= max_qty * price * Decimal("1.01")

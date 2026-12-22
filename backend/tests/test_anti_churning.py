@@ -335,3 +335,63 @@ def test_india_score_projects_only_frozen_isin_and_explicit_execution_alias():
     assert not india_execution_lineage(rows, [holding, both], manifest)[0]
     assert not india_execution_lineage({**rows, "BSE:EXAMPLE": row(60)}, [holding], manifest)[0]
     assert not india_execution_lineage(rows, [holding], {**manifest, "stocks": [stock, {"listing": "BSE:OTHER", "isin": isin}]})[0]
+
+
+def test_add_is_not_subject_to_disposal_fifo_or_purchase_score_gate():
+    args = dict(row=row(83, "Add more", True), chart="Verified buy setup", rank=8, purchase_rows={})
+    decision = review(**args)
+    assert decision["decision"] == "Add more"
+    assert decision["max_sell_quantity"] == "0"
+    assert decision["mature_fifo_quantity"] == "0"
+    assert decision["protected_fifo_quantity"] == "5"
+    assert not decision["entry_blockers"]
+    assert "fifo" in {b["code"] for b in decision["exit_blockers"]}
+    # A recent trim is not followed by an automatic buy-back.
+    blocked = review(**(args | {"recent_sale": True}))
+    assert blocked["decision"] not in ("Buy New", "Add more")
+    assert "reentry" in {b["code"] for b in blocked["entry_blockers"]}
+    for extra in ({"threat": "Inconclusive"}, {"chart": "Unverified"},
+                  {"data_issue": "FIFO mismatch"}, {"recent_sale": None}, {"sessions": []}):
+        assert review(**(args | extra))["decision"] not in ("Buy New", "Add more")
+
+
+def test_mature_invalidated_thesis_requires_review_even_without_score_decline():
+    lots = [(fill(days[0], 5), Decimal(5))]
+    decision = review(lots=lots, row=row(78), chart="Original thesis invalidated", rank=5)
+    assert decision["decision"] == "Manual Review"
+    assert decision["max_sell_quantity"] == "0"
+    assert decision["mature_fifo_quantity"] == "5"
+
+
+def test_india_rollover_reads_verified_annual_source_and_fails_closed(monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+    from app.domains.scorecards import technical_sources as source
+    from app.domains.portfolio_trades.anti_churning_service import schedule_for, forward_sessions, projected_expiry
+
+    # Synthetic dated annual-calendar fixture, not a claim about an actual
+    # 2027 holiday. A venue closure must not leak across the exchange.
+    year_events = [{"date": "2027-01-04", "closed_exchanges": ["NSE"], "open_exchanges": []},
+                   {"date": "2027-01-26", "closed_exchanges": ["NSE", "BSE"], "open_exchanges": []}]
+    async def cache_get(key):
+        return json.dumps(year_events) if key.endswith(":2027") else None
+    redis = SimpleNamespace(get=AsyncMock(side_effect=cache_get))
+    monkeypatch.setattr(source, "redis_client", lambda: redis)
+    now = datetime(2027, 1, 4, 12, tzinfo=timezone.utc)
+    events = asyncio.run(source.read_verified_calendar_events(now))
+    assert len(events) == 2
+    assert not schedule_for("india", now)
+    assert max(schedule_for("india", now, events, "NSE")) == date(2027, 1, 1)
+    assert max(schedule_for("india", now, events, "BSE")) == date(2027, 1, 4)
+    assert date(2026, 12, 31) in schedule_for("india", now, events)
+    before = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+    assert forward_sessions("india", before, [], "NSE") == []
+    future = forward_sessions("india", before, events, "NSE")
+    assert future[0] == date(2027, 1, 1)
+    assert date(2027, 1, 4) not in future
+    assert projected_expiry(1, future) == "2027-01-01"
+    assert projected_expiry(100, future) is None
+    # Malformed or unavailable annual receipt cannot confer coverage.
+    redis.get = AsyncMock(return_value='not json')
+    assert asyncio.run(source.read_verified_calendar_events(now)) == []
