@@ -230,6 +230,34 @@ async def test_saved_indmoney_moves_are_never_published_as_regular_session_chang
     assert not movers.gainers and not movers.losers
 
 
+@pytest.mark.asyncio
+async def test_bare_indmoney_ticker_keeps_its_verified_exchange_in_both_mover_projections():
+    now = datetime(2026, 12, 19, 11, tzinfo=UTC)
+    window = latest_window("us", now)
+    payload = {
+        "meta": {"symbol": "TEST", "exchangeName": "NYQ", "currency": "USD", "instrumentType": "EQUITY"},
+        "timestamp": [int(datetime(2026, 12, day, 15, tzinfo=UTC).timestamp()) for day in (17, 18)],
+        "indicators": {"quote": [{"close": [100, 110]}]},
+    }
+    mark = yahoo_mark(payload, "US:TEST", window, now, final_close=True)
+    assert mark is not None and mark.listing_exchange == "NYSE"
+    assert yahoo_mark(payload, "NASDAQ:TEST", window, now, final_close=True) is None
+
+    snapshot = SimpleNamespace(captured_at=window.close)
+    positions = {"US:TEST": 0.75}
+    rows = [dict(listing="US:TEST", symbol="TEST", name="Test Company", cost=75)]
+    marks = {"US:TEST": mark}
+    complete = await us_portfolio(snapshot, positions, rows, marks)
+    partial = await live_performance.partial_us_portfolio(snapshot, positions, rows, marks)
+    for result in (complete, partial):
+        assert result is not None
+        assert result.holdings[0].exchange == "NYSE"
+        assert result.movers.gainers[0].exchange == "NYSE"
+
+    payload["meta"]["exchangeName"] = "OTC"
+    assert yahoo_mark(payload, "US:TEST", window, now, final_close=True) is None
+
+
 def test_ambiguous_us_snapshot_returns_are_excluded_from_closing_history():
     from app.domains.dashboard.pnl_history import broker_days, broker_market_values
     assert broker_days("us", [None], {}) == {}

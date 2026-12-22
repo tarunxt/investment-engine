@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 import logging
+from typing import Literal
 from urllib.parse import quote
 
 import httpx
@@ -11,13 +12,16 @@ from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, ValidationErr
 from app.domains.zerodha.upstox_quote_guard import retry_after_seconds
 
 from .benchmarks import INDEX_ERRORS, Index, observations
-from .distribution_prices import chart_prices
+from .distribution_prices import VENUES, chart_prices
 from .distributions import finite
 from .schemas import DashboardLiveIndex, DashboardLiveSource
 
 log = logging.getLogger(__name__)
 KITE_INDICES = {"nifty": "NSE:NIFTY 50", "sensex": "BSE:SENSEX"}
 PUBLIC_COOLDOWN = "dashboard:public-live:v1:cooldown"
+US_LISTING_BY_YAHOO_EXCHANGE = {
+    code: venue for venue in ("NASDAQ", "NYSE", "NYSEARCA", "NYSEAMERICAN") for code in VENUES[venue]
+}
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,7 @@ class SessionQuote(BaseModel):
     previous_close: FiniteFloat | None = Field(default=None, gt=0)
     as_of: AwareDatetime
     source: DashboardLiveSource
+    listing_exchange: Literal["NASDAQ", "NYSE", "NYSEARCA", "NYSEAMERICAN"] | None = None
 
     def benchmark(self):
         change = finite(100 * (self.price / self.previous_close - 1)) if self.previous_close else None
@@ -97,11 +102,14 @@ FINAL_CLOSE_DELAY = timedelta(minutes=15)
 
 def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now, *, final_close=False):
     meta = payload["meta"]
+    listing_exchange = None
     if isinstance(spec, Index):
         prices = {stamp.date().isoformat(): value for stamp, value in observations(payload, spec)}
     else:
-        venue, _, symbol = spec.partition(":")
+        venue = spec.partition(":")[0]
         prices = chart_prices(payload, yahoo_listing_symbol(spec), venue, now, window.day if final_close else window.previous)
+        if prices and venue == "US":
+            listing_exchange = US_LISTING_BY_YAHOO_EXCHANGE.get(meta.get("exchangeName"))
     if not prices:
         return None
     if final_close:
@@ -111,13 +119,15 @@ def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now, *, final_
         previous = positive(prices.get(window.previous.isoformat()))
         if closing is None or previous is None:
             return None
-        return source_mark(closing, previous, window.close, "yahoo_finance", window, now)
-    epoch = meta.get("regularMarketTime")
-    stamp = datetime.fromtimestamp(epoch, UTC) if type(epoch) is int else None
-    return source_mark(
-        meta.get("regularMarketPrice"), prices.get(window.previous.isoformat()),
-        stamp, "yahoo_finance", window, now,
-    )
+        mark = source_mark(closing, previous, window.close, "yahoo_finance", window, now)
+    else:
+        epoch = meta.get("regularMarketTime")
+        stamp = datetime.fromtimestamp(epoch, UTC) if type(epoch) is int else None
+        mark = source_mark(meta.get("regularMarketPrice"), prices.get(window.previous.isoformat()),
+                           stamp, "yahoo_finance", window, now)
+    if mark and listing_exchange:
+        mark.listing_exchange = listing_exchange
+    return mark
 
 
 async def public_quote(cache, client, spec: Index | str, window: SessionWindow, *, close_only=False, final_close=False):
@@ -125,6 +135,8 @@ async def public_quote(cache, client, spec: Index | str, window: SessionWindow, 
     symbol = spec.symbol if is_index else yahoo_listing_symbol(spec)
     identity = symbol if is_index else spec
     key = f"dashboard:public-live:v2:{identity}:{window.day}:{'close' if final_close else 'live'}"
+    # Refresh bare US quotes once under the listing-aware lease, retaining the previous price as a fallback.
+    checked_key = key + (":listing-checked" if identity.startswith("US:") else ":checked")
     raw, cooldown = await cache.mget(key, PUBLIC_COOLDOWN)
     try:
         previous = SessionQuote.model_validate_json(raw) if raw else None
@@ -132,7 +144,7 @@ async def public_quote(cache, client, spec: Index | str, window: SessionWindow, 
         previous = None
     if close_only and previous and previous.previous_close is not None:
         return previous
-    if cooldown or not await cache.set(key + ":checked", "1", nx=True, ex=900 if final_close else 30 if is_index else 60):
+    if cooldown or not await cache.set(checked_key, "1", nx=True, ex=900 if final_close else 30 if is_index else 60):
         return previous
     for host in ("query1", "query2"):
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}"
