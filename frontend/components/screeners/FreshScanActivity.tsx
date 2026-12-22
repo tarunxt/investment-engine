@@ -29,7 +29,8 @@ export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[stri
 
 
 export function captureTileStatus(status: StageInfo, workflow?: WorkflowScreens[string], requireCompleteCoverage = false): StageInfo {
-  if (workflow?.waiting_for_fresh_scan) return { state: "running" };
+  const retryingDailyData = workflow?.status === "queued" && Boolean(workflow.price_recovery?.next_retry_at);
+  if (workflow?.waiting_for_fresh_scan || retryingDailyData) return { state: "running" };
   if (!requireCompleteCoverage && workflow?.status === "partial" && workflow.portfolio_upload_id &&
       !workflow.chart_coverage_missing && (workflow.count ?? 0) > 0) {
     return { state: "completed" };
