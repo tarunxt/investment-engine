@@ -40,8 +40,13 @@ test('rule based screener status and elapsed time stay aligned for India and US'
     createRoot(document.querySelector('main')).render(<Fixture/>);
   ` }, jsx: 'automatic', bundle: true, write: false, define: { 'process.env': '{}' }, plugins: [{
     name: 'no-service-writes', setup(b) {
-      b.onResolve({ filter: /^next\/link$/ }, args => ({ path: args.path, namespace: 'fixture' }));
-      b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'tsx', resolveDir: frontend, contents: 'export default function Link(props){return <a {...props}/>;}' }));
+      const mocks = {
+        'next/link': 'export default function Link({prefetch,onNavigate,...props}){return <a {...props}/>;}',
+        'next/navigation': 'export const useRouter=()=>({push:path=>location.assign(path)});',
+        '@/services/api': 'export const apiService={get:async()=>{throw Error("Unexpected API read")}};',
+      };
+      b.onResolve({ filter: /^(next\/|@\/services\/api$)/ }, args => args.path in mocks ? { path: args.path, namespace: 'fixture' } : undefined);
+      b.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'tsx', resolveDir: frontend, contents: mocks[args.path] }));
     },
   }] });
   const server = createServer((req, res) => {
@@ -56,6 +61,8 @@ test('rule based screener status and elapsed time stay aligned for India and US'
     const origin = 'http://127.0.0.1:'+server.address().port;
     for (const market of ['us','india']) {
       const page = await browser.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
       await page.clock.install({ time: new Date('2026-12-22T16:27:59Z') });
       await page.clock.pauseAt(new Date('2026-12-22T16:28:00Z'));
       await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
@@ -69,7 +76,8 @@ test('rule based screener status and elapsed time stay aligned for India and US'
       };
       const choose = async mode => { await page.getByLabel('Fixture').selectOption(mode); await page.locator('main').getByText('Duration',{exact:true}).first().waitFor(); };
       await page.goto(origin+'/?market='+market);
-      await tiles.first().waitFor();
+      try { await tiles.first().waitFor({timeout:5000}); }
+      catch (error) { throw new Error(`Fixture did not mount (${market}): ${errors.join('; ') || await page.locator('body').innerText()}`,{cause:error}); }
       await verify('00:02:00');
       await page.clock.runFor(1000);
       await verify('00:02:01');
@@ -92,6 +100,7 @@ test('rule based screener status and elapsed time stay aligned for India and US'
       await choose('queued'); await verify('—');
       await choose('missing-start'); await verify('Awaiting start time');
       await choose('invalid-start'); await verify('Awaiting start time');
+      assert.deepEqual(errors,[]);
       await page.close();
     }
   } finally { await browser?.close(); await new Promise(resolve=>server.close(resolve)); }
