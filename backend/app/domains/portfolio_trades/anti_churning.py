@@ -53,6 +53,27 @@ def score_signature(row):
     return (row["formula_version"], row.get("investor_profile"), weights)
 
 
+def replacement_review(incumbent, challengers, policy=Policy()):
+    incumbent_score = score(incumbent.get("final"))
+    signature = score_signature(incumbent)
+    if incumbent_score is None or signature is None:
+        return "The holding has no comparable score for replacement review"
+    comparable = []
+    for listing, challenger in challengers.items():
+        challenger_score = score(challenger.get("final"))
+        if challenger_score is not None and score_signature(challenger) == signature:
+            comparable.append((challenger_score, listing))
+    if not comparable:
+        return "No top-ranked challenger has a comparable score"
+    candidate_score, listing = max(comparable)
+    advantage = Decimal(str(candidate_score)) - Decimal(str(incumbent_score))
+    minimum = Decimal(str(policy.replacement_points)).normalize()
+    comparison = f"{listing} ({advantage.normalize():+f} pts)"
+    if advantage < minimum:
+        return f"{comparison} is below the {minimum:f}-point replacement threshold"
+    return f"{comparison} meets the {minimum:f}-point review threshold. Verified net benefit is unavailable"
+
+
 def open_lots(fills):
     """Return remaining FIFO lots, or uncertainty rather than guessed ordering."""
     lots = []

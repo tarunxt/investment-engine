@@ -18,7 +18,7 @@ from app.domains.scorecards.us_market_sessions import session_schedule
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 
-from .anti_churning import POLICY_VERSION, Policy, completed_after, evaluate, open_lots, score, score_signature
+from .anti_churning import POLICY_VERSION, Policy, completed_after, evaluate, open_lots, replacement_review, score, score_signature
 from .imports import MARKET_TIME
 from .models import PortfolioTrade
 from app.domains.scorecards.og_setup_gate import chart_gate, SCANS
@@ -353,6 +353,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
     ranked = sorted((key for key, row in data["rows"].items() if row.get("status") == "Complete" and score(row.get("final")) is not None),
                     key=lambda key: (-data["rows"][key]["final"], key))
     ranks = {key: i + 1 for i, key in enumerate(ranked)}
+    challengers = {key: data["rows"][key] for key in ranked[:max_stocks] if not data["by_key"].get(key)}
     sessions = sorted(schedule)
     venue_schedules = ({venue: schedule_for(market, now, calendar_events, venue) for venue in ("NSE", "BSE")}
                        if market == "india" else {"us": schedule})
@@ -463,12 +464,8 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
         decision["reference_price"] = str(bars[-1][1][3]) if bars else None
         price = Decimal(decision["reference_price"] or "0")
         decision["max_buy_amount"] = str(max(ZERO, (data["assets"] or ZERO) * Decimal(".10") - price * position)) if price else "0"
-        if ranks.get(key) is not None and position:
-            challengers = [(data["rows"][k]["final"], k) for k in ranked[:max_stocks] if not data["by_key"].get(k)]
-            if challengers:
-                best, candidate = max(challengers)
-                delta = best - row["final"]
-                decision["checks"]["replacement"] = f"{candidate}: {delta:+.2f} pts; verified net benefit unavailable, rank alone cannot trigger exit"
+        if key in ranks and position and challengers:
+            decision["checks"]["replacement"] = replacement_review(row, challengers, policy)
 
         # No buy based on hypothetical sale proceeds. The existing basket also
         # applies live quote and broker funding checks.

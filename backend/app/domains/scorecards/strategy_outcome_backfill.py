@@ -15,7 +15,7 @@ from . import market_archive as archive, storage, technical_outcome_evidence as 
 from .evaluation import INDIA_BENCHMARK
 from .market_archive_models import MarketDailyBar, MarketInstrumentIdentity
 from .og_advice_sources import manifest_identity
-from .technical_sources import session_calendar
+from .technical_sources import read_verified_calendar_events, session_calendar
 from .us_market import sessions as us_sessions
 
 DAYS = 90
@@ -255,9 +255,17 @@ async def run_batch(sessions, tick):
     benchmark = archive.US_BENCHMARK if market == "us" else INDIA_BENCHMARK
     if benchmark not in exact:
         reason += "; benchmark_identity_unavailable"
-    earliest = (now - timedelta(days=DAYS + 1)).date().isoformat()
-    schedule = (us_sessions(now, 80) if market == "us" else session_calendar(now, venue, [], sessions=80))
-    schedule = {day: close for day, close in schedule.items() if day >= earliest}
+    earliest = (now - timedelta(days=DAYS + 1)).date()
+    if market == "us":
+        schedule = us_sessions(now, 80)
+    else:
+        async with sessions() as db:
+            events = await read_verified_calendar_events(
+                now, db=db, first_day=earliest, future_days=0, use_cache=False
+            )
+        schedule = session_calendar(now, venue, events, sessions=80)
+    first_day = earliest.isoformat()
+    schedule = {day: close for day, close in schedule.items() if day >= first_day}
     async with asyncio.timeout(75), httpx.AsyncClient(
         timeout=5, headers={"User-Agent": evidence.us_market.AGENT}, follow_redirects=False,
     ) as client:

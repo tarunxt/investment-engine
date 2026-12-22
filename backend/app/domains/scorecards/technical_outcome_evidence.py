@@ -287,9 +287,8 @@ async def india_actions(client, start, end, identities):
     if not identities:
         return {}
     first, last = date.fromisoformat(start), date.fromisoformat(end)
-    url = market_archive.nse_action_url(first, last)
     try:
-        rows, url = await technical_sources.fetch_nse_action_window(client, url, first, last)
+        rows, url = await technical_sources.verified_nse_action_ledger(client, first, last)
         actions = technical_sources.nse_actions(rows, set(identities))
     except technical_sources.ERRORS as exc:
         log.warning("Outcome corporate action window unavailable start=%s end=%s reason=%s",

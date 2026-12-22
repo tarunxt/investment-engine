@@ -31,6 +31,7 @@ from app.domains.zerodha.upstox_quotes import (
 
 log = logging.getLogger(__name__)
 HOLIDAYS = "https://api.upstox.com/v2/market/holidays"
+NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
 MASTER = market_archive.INDIA_MASTER
 ERRORS = (httpx.HTTPError, ValueError, OSError, KeyError, TypeError, EOFError, RuntimeError, RedisError, zipfile.BadZipFile)
 # Published 2026 Indian cash-equity calendar, including the Budget and Muhurat sessions.
@@ -320,6 +321,29 @@ async def fetch_nse_action_window(client, url, start, end, **options):
         url = target
         response = await download(client, url, follow_redirects=False, **options)
     return json.loads(response), url
+
+
+async def verified_nse_action_ledger(client, start, end):
+    """Read a dated corporate-action ledger from either official NSE host."""
+    mirror = market_archive.nse_action_url(start, end)
+    primary = mirror.replace("www.nseindia.in", "www.nseindia.com")
+    headers = {"Accept": "application/json"}
+    try:
+        async with asyncio.timeout(6):
+            rows, source = await fetch_nse_action_window(client, primary, start, end, headers=headers, timeout=5)
+            nse_actions(rows, ())
+    except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError):
+        try:
+            async with asyncio.timeout(3):
+                await download(client, NSE_ACTION_PAGE, timeout=3)
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            # A healthy mirror can answer even if its public viewer fails.
+            pass
+        rows, source = await fetch_nse_action_window(
+            client, mirror, start, end, headers={**headers, "Referer": NSE_ACTION_PAGE}, timeout=6
+        )
+        nse_actions(rows, ())
+    return rows, source
 
 
 def action_failure_reason(exc):

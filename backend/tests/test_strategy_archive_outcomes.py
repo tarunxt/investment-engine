@@ -366,6 +366,33 @@ async def test_outcome_repair_uses_verified_bse_csv_when_zip_unavailable(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_india_outcome_backfill_uses_the_verified_nse_ledger():
+    import httpx
+    from app.domains.scorecards import technical_outcome_evidence as evidence
+
+    start, end = date(2026, 12, 11), date(2026, 12, 15)
+    mirror = archive.nse_action_url(start, end)
+    primary = mirror.replace("www.nseindia.in", "www.nseindia.com")
+    attempts = []
+
+    def respond(request):
+        attempts.append(str(request.url))
+        if str(request.url) == primary:
+            return httpx.Response(200, json=[{
+                "isin": INDIA_ISIN, "exDate": "14-Dec-2026", "subject": "Bonus 1:1",
+            }])
+        raise httpx.ReadTimeout("mirror timed out", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        receipts = await evidence.india_actions(client, start.isoformat(), end.isoformat(), {INDIA_ISIN, BENCH_ISIN})
+    assert attempts == [primary]
+    assert receipts[INDIA_ISIN]["actions"] == [{"date": "2026-12-14", "kind": "Bonus 1:1", "multiplier": 2}]
+    assert receipts[BENCH_ISIN]["actions"] == []
+    assert receipts[BENCH_ISIN]["url"] == primary
+    assert (receipts[BENCH_ISIN]["from"], receipts[BENCH_ISIN]["to"]) == (start.isoformat(), end.isoformat())
+
+
+@pytest.mark.asyncio
 async def test_india_archive_does_not_read_stock_evidence_when_benchmark_is_unusable(monkeypatch):
     from unittest.mock import AsyncMock
     engine = create_async_engine("sqlite+aiosqlite://")
@@ -411,7 +438,10 @@ async def test_india_archive_does_not_read_stock_evidence_when_benchmark_is_unus
 
 @pytest.mark.asyncio
 async def test_india_durable_calendar_rollover_uses_observation_cutoff_after_cache_eviction(monkeypatch):
+    from unittest.mock import AsyncMock
+
     from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
+    from app.domains.scorecards import strategy_outcome_backfill as backfill
     from app.domains.scorecards import technical_sources as source
 
     engine = create_async_engine("sqlite+aiosqlite://")
@@ -446,5 +476,21 @@ async def test_india_durable_calendar_rollover_uses_observation_cutoff_after_cac
                       "screen_day":"2026-12-31"}
             result, latest, status = await outcomes.load_outcomes(db, "india", [cohort], INDIA_BENCH, known, known, 1)
             assert (result, latest, status) == ({}, None, "benchmark_identity_unavailable")
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return known.astimezone(tz)
+
+        collect = AsyncMock(return_value={"stored_bars": 0})
+        monkeypatch.setattr(backfill, "datetime", Clock)
+        monkeypatch.setattr(backfill, "wanted", AsyncMock(return_value=(
+            {INDIA_BENCH: BENCH_ISIN}, {BENCH_ISIN}, "fixture", set()
+        )))
+        monkeypatch.setattr(backfill, "india_batch", collect)
+        for tick, name, last_session in [(0, "NSE", "2027-01-01"), (1, "BSE", "2027-01-04")]:
+            result = await backfill.run_batch(sessions, tick)
+            assert result["venue"] == name
+            assert max(collect.await_args.args[5], default=None) == last_session
     finally:
         await engine.dispose()

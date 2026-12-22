@@ -238,7 +238,7 @@ async def test_action_archive_uses_the_official_mirror_even_if_the_viewer_fails(
     def respond(request):
         attempts.append(str(request.url))
         if str(request.url) == source:
-            assert request.headers["Referer"] == india_tight_base_archive.NSE_ACTION_PAGE
+            assert request.headers["Referer"] == technical_sources.NSE_ACTION_PAGE
             return httpx.Response(200, json=[{"isin": ISIN, "exDate": "12-Nov-2026", "subject": "Bonus 1:1"}])
         return httpx.Response(503)
 
@@ -251,7 +251,7 @@ async def test_action_archive_uses_the_official_mirror_even_if_the_viewer_fails(
         assert url == source
         assert await india_tight_base_archive.action_receipt(client, cache, first, last) == receipt
         assert attempts == [source.replace("www.nseindia.in", "www.nseindia.com"),
-                            india_tight_base_archive.NSE_ACTION_PAGE, source]
+                            technical_sources.NSE_ACTION_PAGE, source]
 
 
 @pytest.mark.asyncio
