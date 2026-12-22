@@ -6,7 +6,7 @@ import pytest
 
 from app.domains.portfolio_trades.after_cost_calibration import _cohorts, aggregate, case_values, fee_range
 from app.domains.portfolio_trades.broker_charges import ChargeReceipt, save_charges
-from app.domains.portfolio_trades.paired_baskets import BasketCapture, freeze_lines
+from app.domains.portfolio_trades.paired_baskets import BasketCapture, BasketLine, freeze_lines, quote_available
 from app.domains.portfolio_trades.repository import save_fills
 from app.domains.portfolio_trades.schemas import Fill
 from app.domains.portfolio_trades.service import read_executions
@@ -109,3 +109,18 @@ def test_same_next_market_session_counts_once_and_immature_case_waits():
     cohorts, excluded = _cohorts(entries, sessions)
     assert [case["receipt_id"] for case in cohorts] == [1, 3]
     assert excluded == {"same_entry_session": 1, "forward_window_pending": 1}
+
+
+@pytest.mark.parametrize(("market", "listing", "source"), [
+    ("india", "NSE:FIXTURE", "Upstox /market-quote/quotes last_price · exact venue · exchange last trade time · "
+     "older last trade; market may be closed or instrument illiquid · trade age 2722s · "
+     "retrieved 2026-12-16T19:24:15.000000+00:00 · display only; not an execution quote"),
+    ("us", "NASDAQ:FIXTURE", "US vendor Alpaca · IEX only · not consolidated US LTP · source last-trade time · "
+     "display estimate · received 2026-12-16T19:24:15.000000+00:00 · older IEX last trade; market may be closed"),
+])
+def test_live_quote_provenance_is_preserved(market, listing, source):
+    line = BasketLine(listing=listing, raw_action="Trim", raw_units="2", guarded_units="0",
+                      weight_difference="-0.02", price="100", price_at=NOW, price_source=source)
+    assert len(source) > 160
+    assert quote_available(line, market, NOW)
+    assert line.model_dump(mode="json")["price_source"] == source
