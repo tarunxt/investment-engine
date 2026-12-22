@@ -3,7 +3,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from app.domains.portfolio_trades.anti_churning import (
-    Policy, completed_after, confirmed_decline, evaluate, open_lots, score_signature,
+    Policy, completed_after, confirmed_decline, evaluate, open_lots, replacement_review, score_signature,
 )
 
 
@@ -82,6 +82,20 @@ def test_rank_buffer_and_calendar():
     assert completed_after(days[0], days) == len(days) - 1
     assert completed_after(days[0], []) is None
     assert review(lots=[(fill(days[0], 5), Decimal(5))], rank=30)["decision"] == "Hold"
+
+
+def test_replacement_review_requires_comparable_scores_and_exact_threshold():
+    incumbent = row(60.29)
+    incompatible = {"NSE:OTHER": row(95) | {"scores": {"another-card": 95}}}
+    below = {"NSE:NEAR": row(68.28), **incompatible}
+    meets = {"NSE:EXACT": row(68.29), **below}
+    assert replacement_review(incumbent, incompatible) == "No top-ranked challenger has a comparable score"
+    assert replacement_review(incumbent, below) == "NSE:NEAR (+7.99 pts) is below the 8-point replacement threshold"
+    assert replacement_review(incumbent, meets) == (
+        "NSE:EXACT (+8 pts) meets the 8-point review threshold. Verified net benefit is unavailable"
+    )
+    lots = [(fill(days[0], 5), Decimal(5))]
+    assert review(lots=lots)["decision"] == "Manual Review"
 
 
 def test_original_thesis_invalidation_respects_fifo_lots():
