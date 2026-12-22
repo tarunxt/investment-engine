@@ -22,7 +22,7 @@ export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[stri
       {relay_retried ? "Capture delayed. Scheduler retry queued. " : "Capture delayed. "}
       <Link href={portfolioCsvHref("india")} className="font-medium underline">Review pending requests</Link>
     </p>}
-    <TileMetrics rows={[["Duration", <RuleTileDuration startedAt={started_at} live/>]]}/>
+    <TileMetrics rows={[["Duration", <RuleTileDuration key="duration" startedAt={started_at} live/>]]}/>
   </>;
 }
 
