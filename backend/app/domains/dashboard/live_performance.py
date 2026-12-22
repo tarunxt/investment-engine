@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 import logging
+from time import monotonic
 from uuid import uuid4
 
 import httpx
@@ -38,7 +39,7 @@ from .us_portfolio_estimate import us_positions
 
 log = logging.getLogger(__name__)
 kite_service = ZerodhaService()
-REFRESH_SECONDS = {"india": 15, "us": 45}
+REFRESH_SECONDS = {"india": 15, "us": 15}
 RETENTION_SECONDS = 7 * 86400
 RECENT_QUOTE = timedelta(minutes=2)
 
@@ -68,6 +69,7 @@ def cached_data(raw):
 
 async def read_live_performance(owner: int, username: str | None, market: Market, indices=None):
     from .tasks import collect_live_performance
+    from .market_data_queue import register_market, worker_available
 
     now = datetime.now(UTC)
     window = None
@@ -80,14 +82,20 @@ async def read_live_performance(owner: int, username: str | None, market: Market
                 key = live_key(owner, market, window.day, final_close=closed)
                 data = cached_data(await cache.get(key))
                 if indices is not None:
-                    await cache.set(key + ":indices", ",".join(indices), ex=3600)
+                    await cache.set(key + ":indices", ",".join(indices), ex=RETENTION_SECONDS)
+                await register_market(cache, owner, market, now, request_close=closed and (
+                    data.portfolio is None or data.portfolio.day_pct is None or
+                    any(name not in data.indices or data.indices[name].change_pct is None
+                        for name in (indices or [spec.key for spec in INDICES[market]]))))
                 due = not closed or now >= window.close + FINAL_CLOSE_DELAY
-                if (due and not await cache.exists(key + ":working")
+                # Compatibility fallback during worker startup or rollback; the
+                # dedicated read-only lane normally owns collection.
+                if (due and not await worker_available(cache) and not await cache.exists(key + ":working")
                         and await cache.set(key + ":queued", "1", nx=True, ex=180 if closed else REFRESH_SECONDS[market])):
                     try:
                         await asyncio.wait_for(asyncio.to_thread(
                             collect_live_performance.apply_async,
-                            args=(owner, username, market, window.day.isoformat()), expires=8, retry=False,
+                            args=(owner, username, market, window.day.isoformat()), expires=30, retry=False,
                         ), timeout=1.2)
                     except TimeoutError:
                         # The publisher may still finish. Leave its short queue lease in place.
@@ -192,11 +200,11 @@ async def add_india_index_closes(cache, client, marks, window, now):
     await asyncio.gather(*(add_close(spec) for spec in missing))
 
 
-async def india_public_portfolio(cache, client, owner, window, *, final_close=False):
+async def india_public_portfolio(cache, client, owner, window, *, final_close=False, session_factory=None):
     # If Kite is unavailable, price only the authenticated user's latest saved
     # holdings. The capture time remains distinct from the quote timestamps.
     model = ZerodhaPortfolioSnapshot
-    async with AsyncSessionLocal() as db:
+    async with (session_factory or AsyncSessionLocal)() as db:
         snapshot = await db.scalar(select(model).where(model.user_id == owner, model.captured_at <= datetime.now(UTC))
                                    .order_by(model.captured_at.desc(), model.id.desc()).limit(1))
     if snapshot is None or not isinstance(snapshot.holdings, list) or len(snapshot.holdings) != snapshot.holdings_count:
@@ -254,16 +262,41 @@ async def india_public_portfolio(cache, client, owner, window, *, final_close=Fa
     )
 
 
-async def collect_india(cache, client, owner, username, window, selected=(), *, final_close=False):
+async def independent_parts(portfolio_read, index_read, default_portfolio):
+    # Persistent worker loops do not automatically cancel orphaned sibling
+    # coroutines like asyncio.run does at task exit. Settle each branch and
+    # preserve valid independent evidence even if the other branch fails.
+    portfolio, marks = await asyncio.gather(portfolio_read, index_read, return_exceptions=True)
+    if isinstance(portfolio, asyncio.CancelledError) or isinstance(marks, asyncio.CancelledError):
+        raise asyncio.CancelledError
+    if isinstance(portfolio, Exception):
+        log.error("Dashboard portfolio price collection failed", exc_info=(type(portfolio), portfolio, portfolio.__traceback__))
+        portfolio = default_portfolio
+    if isinstance(marks, Exception):
+        log.error("Dashboard benchmark price collection failed", exc_info=(type(marks), marks, marks.__traceback__))
+        marks = {}
+    return portfolio, marks
+
+
+async def collect_india(cache, client, owner, username, window, selected=(), *, final_close=False,
+                        session_factory=None, on_indices=None):
+    async def publish(marks):
+        if on_indices is not None:
+            await on_indices(marks)
+        return marks
+
+    async def final_indices():
+        return await publish(await public_indices(cache, client, "india", window, {}, selected, final_close=True))
+
     if final_close:
-        portfolio, marks = await asyncio.gather(
-            india_public_portfolio(cache, client, owner, window, final_close=True),
-            public_indices(cache, client, "india", window, {}, selected, final_close=True),
+        portfolio, marks = await independent_parts(
+            india_public_portfolio(cache, client, owner, window, final_close=True, session_factory=session_factory),
+            final_indices(), None,
         )
         return make_data(marks, portfolio, "ready" if portfolio else "waiting")
     token = None
     try:
-        async with AsyncSessionLocal() as db:
+        async with (session_factory or AsyncSessionLocal)() as db:
             cred = await ZerodhaCredentialRepository(db).get_by_user(owner)
             if cred and cred.expires_at > datetime.now(UTC):
                 token = token_for_credential(cred)
@@ -278,7 +311,7 @@ async def collect_india(cache, client, owner, username, window, selected=(), *, 
         if portfolio is not None:
             return portfolio, "ready"
         status = "reconnect_kite" if not service or raw == "reconnect_kite" else "waiting"
-        return await india_public_portfolio(cache, client, owner, window), status
+        return await india_public_portfolio(cache, client, owner, window, session_factory=session_factory), status
 
     async def indices():
         marks = {}
@@ -297,9 +330,9 @@ async def collect_india(cache, client, owner, username, window, selected=(), *, 
                 log.info("Dashboard Upstox index read timed out")
         marks.update(await public_indices(cache, client, "india", window, marks, selected))
         await add_india_index_closes(cache, client, marks, window, datetime.now(UTC))
-        return marks
+        return await publish(marks)
 
-    (portfolio, status), marks = await asyncio.gather(holdings(), indices())
+    (portfolio, status), marks = await independent_parts(holdings(), indices(), (None, "waiting"))
     return make_data(marks, portfolio, status)
 
 
@@ -335,18 +368,26 @@ async def us_prices(cache, client, owner, positions, rows, window, *, final_clos
             if mark := await public_quote(cache, client, key, window, close_only=close_only, final_close=final_close):
                 public[key] = mark
 
-    if not final_close:
+    async def load_iex():
+        nonlocal iex
+        if not final_close:
+            try:
+                async with asyncio.timeout(8):
+                    iex = await us_iex_quotes(owner, positions, window)
+            except TimeoutError:
+                log.info("Dashboard IEX quotes timed out")
+
+    async def load_yahoo():
+        cutoff = datetime.now(UTC) - RECENT_QUOTE
         try:
-            async with asyncio.timeout(8):
-                iex = await us_iex_quotes(owner, positions, window)
+            async with asyncio.timeout(15):
+                await asyncio.gather(*(load_public(key, cutoff) for key in positions))
         except TimeoutError:
-            log.info("Dashboard IEX quotes timed out")
-    cutoff = datetime.now(UTC) - RECENT_QUOTE
-    try:
-        async with asyncio.timeout(15):
-            await asyncio.gather(*(load_public(key, cutoff) for key in positions))
-    except TimeoutError:
-        log.info("Dashboard US live prices reached their refresh budget")
+            log.info("Dashboard US live prices reached their refresh budget")
+
+    # Do not make public quotes wait for an unavailable/slow IEX request.
+    # Yahoo's per-symbol leases and provider Retry-After remain authoritative.
+    await asyncio.gather(load_iex(), load_yahoo())
     if final_close:
         return public
     saved = await read_us_prices(cache, owner, rows, window.day.isoformat())
@@ -425,9 +466,10 @@ async def us_portfolio(snapshot, positions, rows, marks):
     )
 
 
-async def collect_us(cache, client, owner, window, selected=(), *, final_close=False):
+async def collect_us(cache, client, owner, window, selected=(), *, final_close=False,
+                     session_factory=None, on_indices=None):
     async def holdings():
-        async with AsyncSessionLocal() as db:
+        async with (session_factory or AsyncSessionLocal)() as db:
             snapshot = await IndMoneyUsPortfolioSnapshotRepository(db).get_latest_by_user(owner)
         now = datetime.now(UTC)
         existing = us_positions(owner, snapshot) if snapshot and iso_stamp(snapshot.captured_at.isoformat(), UTC) <= now else None
@@ -438,7 +480,13 @@ async def collect_us(cache, client, owner, window, selected=(), *, final_close=F
         portfolio = await us_portfolio(snapshot, positions, rows, marks)
         return (portfolio, "ready") if portfolio else (await partial_us_portfolio(snapshot, positions, rows, marks), "waiting")
 
-    (portfolio, status), marks = await asyncio.gather(holdings(), public_indices(cache, client, "us", window, {}, selected, final_close=final_close))
+    async def indices():
+        marks = await public_indices(cache, client, "us", window, {}, selected, final_close=final_close)
+        if on_indices is not None:
+            await on_indices(marks)
+        return marks
+
+    (portfolio, status), marks = await independent_parts(holdings(), indices(), (None, "waiting"))
     return make_data(marks, portfolio, status)
 
 
@@ -457,16 +505,18 @@ def keep_newest(existing: DashboardLiveData, data: DashboardLiveData):
     old, new = existing.portfolio, data.portfolio
     if old and (
         (new is None and data.portfolio_status == "waiting")
-        or (new is not None and old.holdings_as_of == new.holdings_as_of and (old.as_of > new.as_of
-            or (old.as_of == new.as_of and old.day_pct is not None and new.day_pct is None)))
+        or (new is not None and old.holdings_as_of == new.holdings_as_of and (
+            (old.day_pct is not None and new.day_pct is None)
+            or (old.as_of > new.as_of and not (old.day_pct is None and new.day_pct is not None))))
     ):
         data.portfolio = old
     return data
 
 
-async def refresh_live_performance(owner, username, market, day):
+async def refresh_live_performance(owner, username, market, day, *, session_factory=None):
     now = datetime.now(UTC)
     lease = uuid4().hex
+    started = monotonic()
     try:
         async with redis_client() as cache:
             window = latest_window(market, now, await current_holidays(cache, market, now))
@@ -479,16 +529,38 @@ async def refresh_live_performance(owner, username, market, day):
             if not await cache.set(key + ":working", lease, nx=True, ex=37):
                 return
             try:
+                async def publish_indices(marks):
+                    if not marks:
+                        return
+                    previous = cached_data(await cache.get(key))
+                    # A benchmark-only checkpoint never changes the portfolio or
+                    # misrepresents its completeness. Source timestamps remain intact.
+                    for name, mark in marks.items():
+                        new = mark.benchmark()
+                        old = previous.indices.get(name)
+                        if old is None or new.as_of >= old.as_of:
+                            previous.indices[name] = new
+                    previous.refreshed_at = datetime.now(UTC)
+                    previous.refresh_lane = "dedicated" if session_factory is not None else "fallback"
+                    await cache.set(key, previous.model_dump_json(), ex=RETENTION_SECONDS)
+
                 async with httpx.AsyncClient(
                     timeout=3, headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio research (https://cred-x.in)"},
                 ) as client:
                     raw_indices = await cache.get(key + ":indices")
                     selected = (raw_indices or "").split(",")
-                    data = await (collect_india(cache, client, owner, username, window, selected, final_close=final_close) if market == "india"
-                                  else collect_us(cache, client, owner, window, selected, final_close=final_close))
+                    data = await (collect_india(cache, client, owner, username, window, selected, final_close=final_close, session_factory=session_factory, on_indices=publish_indices) if market == "india"
+                                  else collect_us(cache, client, owner, window, selected, final_close=final_close, session_factory=session_factory, on_indices=publish_indices))
                 data = keep_newest(cached_data(await cache.get(key)), data)
+                data.refreshed_at = datetime.now(UTC)
+                data.refresh_lane = "dedicated" if session_factory is not None else "fallback"
                 await cache.set(key, data.model_dump_json(), ex=RETENTION_SECONDS)
+                holdings = data.portfolio.holdings if data.portfolio else None
+                log.info("Dashboard %s quote refresh: %.1fs, %d benchmarks, %d/%d holdings priced, status=%s",
+                         market, monotonic() - started, len(data.indices),
+                         sum(row.price is not None for row in holdings or []), len(holdings or []), data.portfolio_status)
             finally:
                 await cache.eval(RELEASE, 1, key + ":working", lease)
     finally:
-        await async_engine.dispose()
+        if session_factory is None:
+            await async_engine.dispose()

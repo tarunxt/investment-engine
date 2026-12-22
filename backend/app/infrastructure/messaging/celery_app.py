@@ -16,6 +16,7 @@ from app.domains.polymarket_auto_live.run_lifecycle import AUTO_LIVE_QUEUE
 logger = logging.getLogger(__name__)
 
 from app.domains.scorecards.pair_delivery import PairwiseDelivery
+from app.domains.dashboard.market_data_queue import MarketDataRelay
 
 # The position snapshot wrapper was originally installed only by FastAPI for UI
 # reads. Auto-Live Stage 1 runs in a Celery worker, so install the same wrapper
@@ -30,6 +31,7 @@ _backend = settings.celery_result_backend or settings.redis_url
 celery = RecoveryCelery("worker", broker=_broker, backend=_backend, task_cls=RecoveryTask)
 
 celery.steps["consumer"].add(PairwiseDelivery)
+celery.steps["consumer"].add(MarketDataRelay)
 celery.conf.imports = (
     "app.domains.scorecards.pair_task",
     "app.domains.scorecards.tasks",

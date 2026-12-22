@@ -223,6 +223,9 @@ class DashboardLivePortfolio(BaseModel):
 
 
 class DashboardLiveData(BaseModel):
+    # Collection timestamp is distinct from each provider's observation time.
+    refreshed_at: AwareDatetime | None = None
+    refresh_lane: Literal["dedicated", "fallback"] | None = None
     indices: dict[Benchmark, DashboardLiveIndex] = Field(default_factory=dict)
     portfolio: DashboardLivePortfolio | None = None
     portfolio_status: Literal["waiting", "ready", "reconnect_kite", "import_holdings"] = "waiting"

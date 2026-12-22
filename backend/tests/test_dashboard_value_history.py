@@ -21,7 +21,7 @@ def test_value_history_uses_held_quantity_and_provenance():
     assert total == 50 and percent == pytest.approx(10) and count == 1
 
 
-def test_actual_closing_value_without_daily_pnl_is_retained():
+def test_us_after_hours_broker_snapshot_is_not_a_verified_regular_closing_value():
     day = date(2026, 12, 11)
     close = datetime(2026, 12, 11, 21, tzinfo=UTC)
     snapshot = SimpleNamespace(
@@ -29,8 +29,9 @@ def test_actual_closing_value_without_daily_pnl_is_retained():
         market_session_date=day, parse_status="parsed",
         reported_holdings_count=2, holdings_count=2, current_value=250.0,
     )
-    assert broker_market_values("us", [snapshot], {day: close}) == {day: 250.0}
-    points, *_ = pnl_days([day], {}, {}, {}, {day: (250.0, "broker")})
+    # An after-hours INDmoney snapshot does not establish the regular close.
+    assert broker_market_values("us", [snapshot], {day: close}) == {}
+    points, *_ = pnl_days([day], {}, {}, {}, {day: (250.0, "reconstructed")})
     assert points[0].market_value == 250
     assert points[0].pnl is None
     snapshot.captured_at = datetime(2026, 12, 11, 20, tzinfo=UTC)

@@ -151,7 +151,9 @@ async def public_quote(cache, client, spec: Index | str, window: SessionWindow, 
         try:
             response = await client.get(url, params={"range": "5d", "interval": "1d", "includePrePost": "false"})
             if response.status_code == 429:
-                await cache.set(PUBLIC_COOLDOWN, "1", ex=retry_after_seconds(response.headers.get("Retry-After")))
+                delay = retry_after_seconds(response.headers.get("Retry-After"))
+                await cache.set(PUBLIC_COOLDOWN, "1", ex=delay)
+                log.warning("Dashboard Yahoo Finance rate limited; honoring %ss shared cooldown", delay)
                 break
             response.raise_for_status()
             payload = response.json()["chart"]["result"][0]

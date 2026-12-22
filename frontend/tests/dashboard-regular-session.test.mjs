@@ -22,3 +22,18 @@ for (const market of ["us", "india"]) {
     assert.equal(merged.sessions[0].benchmarks[key], 1.46);
   });
 }
+
+for (const market of ["us", "india"]) {
+  test(market + " benchmark level renders even without holding quotes or previous close", () => {
+    const day = "2026-12-22", stamp = day + "T15:00:00Z";
+    const key = market === "us" ? "sp500" : "sensex";
+    const live = { day, market_open: true, checked_at: stamp, portfolio: null,
+      portfolio_status: "waiting", indices: { [key]: { level: 100, change_pct: null, as_of: stamp, source: "yahoo_finance" } } };
+    const saved = { data: { market, movers: null, benchmark_status: "pending",
+      sessions: [{ day, basis: "intraday", portfolio_pct: null, portfolio_captured_at: null, benchmarks: { [key]: 0.39 } }] }};
+    const merged = mergeLivePerformance(market, saved, live).data.sessions[0];
+    assert.equal(merged.live_indices[key].level, 100);
+    assert.equal(merged.benchmarks[key], undefined);
+    assert.equal(merged.portfolio_pct, null);
+  });
+}
