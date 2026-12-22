@@ -256,12 +256,17 @@ async def india_prices(client, venue, days, wanted):
     async def session(day, close):
         if venue not in ("NSE", "BSE") or not wanted:
             return {}
-        # BSE publishes the same dated exchange file in ZIP and CSV forms.
-        # Do not mix results from two representations or fall back to a
-        # different venue/security. Keep the original source on every bar.
+        # Each source serves the same dated venue file. Preserve the actual
+        # source and the exact listing and ISIN carried by the exchange.
+        options = {}
+        if venue == "NSE":
+            options = {
+                "headers": {"User-Agent": "Cred-X/1.0", "Accept": "application/zip, application/octet-stream"},
+                "timeout": 8,
+            }
         for url in market_archive.india_bar_sources(venue, day):
             try:
-                data = await download(client, url, limit=6_000_000)
+                data = await download(client, url, limit=6_000_000, **options)
                 received = datetime.now(timezone.utc).isoformat()
                 parsed = await asyncio.to_thread(technical_sources.extract_archive, data, venue, day, close, wanted, url)
                 accepted = {

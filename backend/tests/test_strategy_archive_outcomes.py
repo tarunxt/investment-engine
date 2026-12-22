@@ -366,6 +366,45 @@ async def test_outcome_repair_uses_verified_bse_csv_when_zip_unavailable(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mirror_available", [True, False])
+async def test_india_outcome_backfill_preserves_the_verified_nse_bhavcopy_source(mirror_available):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    import httpx
+    from app.domains.scorecards import technical_outcome_evidence as evidence
+
+    day = "2026-12-21"
+    close = f"{day}T15:30:00+05:30"
+    original = archive.india_bar_url("NSE", day)
+    official = original.replace("nsearchives.", "archives.")
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as zipped:
+        zipped.writestr("prices.csv", (
+            "TradDt,SctySrs,TckrSymb,ISIN,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n"
+            f"{day},EQ,FIXTURE,{INDIA_ISIN},100,105,98,103,1200\n"
+            f"{day},EQ,FIXTURE,{BENCH_ISIN},10,15,8,13,1200\n"
+        ))
+    seen = []
+
+    def respond(request):
+        assert request.headers["User-Agent"] == "Cred-X/1.0"
+        url = str(request.url)
+        seen.append(url)
+        if url == official and not mirror_available:
+            raise httpx.ReadTimeout("fixture unavailable", request=request)
+        return httpx.Response(200, content=buffer.getvalue())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        bars = await evidence.india_prices(client, "NSE", {day: close}, {INDIA_STOCK: INDIA_ISIN})
+    assert seen == ([official] if mirror_available else [official, original])
+    bar = bars[INDIA_STOCK][day]
+    assert bar["url"] == seen[-1] and bar["close"] == 103
+    assert archive.normalized_bar("india", INDIA_STOCK, INDIA_ISIN, day, bar)
+    assert not archive.normalized_bar("india", INDIA_STOCK, INDIA_ISIN, day, {**bar, "url": bar["url"] + "?other=1"})
+
+
+@pytest.mark.asyncio
 async def test_india_outcome_backfill_uses_the_verified_nse_ledger():
     import httpx
     from app.domains.scorecards import technical_outcome_evidence as evidence
@@ -377,18 +416,21 @@ async def test_india_outcome_backfill_uses_the_verified_nse_ledger():
 
     def respond(request):
         attempts.append(str(request.url))
+        assert request.headers["User-Agent"] == "Mozilla/5.0"
         if str(request.url) == primary:
+            return httpx.Response(301, headers={"Location": mirror})
+        if str(request.url) == mirror:
             return httpx.Response(200, json=[{
                 "isin": INDIA_ISIN, "exDate": "14-Dec-2026", "subject": "Bonus 1:1",
             }])
-        raise httpx.ReadTimeout("mirror timed out", request=request)
+        pytest.fail("An unexpected NSE endpoint was requested")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         receipts = await evidence.india_actions(client, start.isoformat(), end.isoformat(), {INDIA_ISIN, BENCH_ISIN})
-    assert attempts == [primary]
+    assert attempts == [primary, mirror]
     assert receipts[INDIA_ISIN]["actions"] == [{"date": "2026-12-14", "kind": "Bonus 1:1", "multiplier": 2}]
     assert receipts[BENCH_ISIN]["actions"] == []
-    assert receipts[BENCH_ISIN]["url"] == primary
+    assert receipts[BENCH_ISIN]["url"] == mirror
     assert (receipts[BENCH_ISIN]["from"], receipts[BENCH_ISIN]["to"]) == (start.isoformat(), end.isoformat())
 
 
