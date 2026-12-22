@@ -19,7 +19,8 @@ from app.domains.scorecards.us_market_sessions import session_schedule
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 
-from .anti_churning import POLICY_VERSION, Policy, completed_after, evaluate, open_lots, replacement_review, score, score_signature
+from .anti_churning import POLICY_VERSION, completed_after, evaluate, open_lots, replacement_review, score, score_signature
+from .anti_churning_settings import PolicyValues, read_settings
 from .imports import MARKET_TIME
 from .models import PortfolioTrade
 from app.domains.scorecards.og_setup_gate import chart_gate, SCANS
@@ -308,8 +309,14 @@ def threat_status(row, final_result, now, schedule, assessment):
             else "Inconclusive — incomplete threat categories")
 
 
-async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), max_stocks=25, calibration=False):
+async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_stocks=25, calibration=False):
     now = now or datetime.now(timezone.utc)
+    policy_revision = None
+    if policy is None:
+        saved = await read_settings(db, owner, portfolio)
+        policy_revision = saved["revision"]
+        policy = PolicyValues.model_validate(saved["values"]).to_policy()
+    policy_settings = PolicyValues.from_policy(policy).model_dump()
     market = "india" if portfolio == "india" else "us"
     final = await storage.lookup(db, owner, portfolio, "final", final_id)
     if final is None or final.row.status != "completed" or not isinstance(final.result_json, dict):
@@ -505,8 +512,9 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
     replay = None
     if not calibration:
         from .anti_churning_replay import read_replay
-        replay = await db.run_sync(read_replay, owner, market, sessions)
-    return {"policy": POLICY_VERSION, "final_id": final_id, "replay": replay, "weekly_sold": str(data["weekly_sold"]),
+        replay = await db.run_sync(read_replay, owner, market, sessions, policy.protection_sessions)
+    return {"policy": POLICY_VERSION, "policy_revision": policy_revision, "policy_settings": policy_settings,
+            "final_id": final_id, "replay": replay, "weekly_sold": str(data["weekly_sold"]),
             "weekly_sell_budget": str(budget),
             "snapshot_id": data["snap"].id if data["snap"] else None,
             "snapshot_at": utc(data["snap"].captured_at).isoformat() if data["snap"] else None,
@@ -561,7 +569,8 @@ def validate_plan(review_result, orders):
     assets = Decimal(review_result["assets"] or "0")
     cash = Decimal(review_result["available_cash"] or "0")
     budget = Decimal(review_result["weekly_sell_budget"])
-    reserve = assets * Policy().cash_reserve_fraction
+    policy = PolicyValues.model_validate(review_result.get("policy_settings") or {}).to_policy()
+    reserve = assets * policy.cash_reserve_fraction
     remaining = max(ZERO, cash - reserve)
     capacity = max(0, review_result["max_stocks"] - review_result["holding_count"])
     seen = set()
@@ -593,7 +602,7 @@ def validate_plan(review_result, orders):
                 raise ValueError(f"{key}: anti-churning buy blocked — {item['reason']}")
             cost = max(value, qty * price) * Decimal("1.01")
             if (not ZERO < cost <= remaining or cost > Decimal(item["max_buy_amount"])
-                    or cost < assets * Policy().weight_tolerance):
+                    or cost < assets * policy.weight_tolerance):
                 raise ValueError(f"{key}: cash reserve, minimum meaningful adjustment or issuer-weight cap would be violated")
             remaining -= cost
             if item["decision"] == "Buy New":
@@ -616,6 +625,9 @@ async def guard_saved_final(db, owner, portfolio, final_id, orders):
     revision = await storage.lookup(db, owner, portfolio, "revision", final.result_json["revision_id"])
     if not revision or revision.manifest.get("strategy") != "og":
         return None
+    # Serialize against owner policy edits until the guarded approval commits.
+    from .basket_receipts import _lock_owner
+    await db.run_sync(_lock_owner, owner)
     reviewed = await review(db, owner, portfolio, final_id)
     validate_plan(reviewed, orders)
     return reviewed

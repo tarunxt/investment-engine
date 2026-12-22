@@ -9,6 +9,7 @@ from app.domains.scorecards import storage
 from app.domains.zerodha.audit import ZerodhaAuditLog
 
 from .anti_churning import POLICY_VERSION, Policy
+from .anti_churning_settings import PolicyValues
 from .anti_churning_service import CALIBRATION_THRESHOLDS, review
 from .basket_receipts import _events, _lock_owner, _market, _utc
 from .imports import MARKET_TIME, VENUES
@@ -55,6 +56,7 @@ class BasketCapture(BaseModel):
     assets: PositiveDecimal
     cash: Decimal = Field(ge=0, max_digits=24, decimal_places=8)
     maximum_stocks: int = Field(ge=1, le=100)
+    policy_revision: int | None = Field(default=None, ge=0)
     score_days: int = Field(ge=1, le=365)
     reserve_pct: Decimal = Field(ge=0, le=100)
     max_weight_pct: Decimal = Field(gt=0, le=100)
@@ -84,10 +86,10 @@ def existing_pair(db, owner, portfolio, final_id):
         ZerodhaAuditLog.details["final_id"].as_integer() == final_id).order_by(ZerodhaAuditLog.id).limit(1))
 
 
-def shadow_quantity(item, checked, market):
+def shadow_quantity(item, checked, market, tolerance=Policy().weight_tolerance):
     if not checked or not item.price or not item.raw_units or item.weight_difference is None:
         return ZERO
-    if abs(item.weight_difference) < Policy().weight_tolerance or side(item.raw_action) != "SELL":
+    if abs(item.weight_difference) < tolerance or side(item.raw_action) != "SELL":
         return ZERO
     if checked["decision"] not in {"Trim", "Sell All"}:
         return ZERO
@@ -96,6 +98,7 @@ def shadow_quantity(item, checked, market):
 
 
 def freeze_lines(body, checked, market, now):
+    policy = PolicyValues.model_validate(checked.get("policy_settings") or {}).to_policy()
     outcomes = []
     for item in body.rows:
         if item.listing.partition(":")[0] not in VENUES[market]:
@@ -112,9 +115,9 @@ def freeze_lines(body, checked, market, now):
                 direction == "SELL" and item.guarded_units > Decimal(active["max_sell_quantity"]) or
                 direction == "BUY" and item.price is not None and item.guarded_units * item.price > Decimal(active["max_buy_amount"])):
             raise ValueError("The basket changed during capture. Refresh the guard and retry")
-        guarded = {str(Policy().protection_sessions): str(item.guarded_units)}
+        guarded = {str(policy.protection_sessions): str(item.guarded_units)}
         for n, shadow in checked["shadow_rows"].items():
-            units = (shadow_quantity(item, shadow.get(item.listing), market) if direction == "SELL" and quote
+            units = (shadow_quantity(item, shadow.get(item.listing), market, policy.weight_tolerance) if direction == "SELL" and quote
                      else item.guarded_units)
             guarded[str(n)] = str(units)
         outcomes.append({**item.model_dump(mode="json"), "side": direction, "guarded": guarded, "price_verified": quote,
@@ -141,6 +144,8 @@ async def capture_pair(db, owner, portfolio, body):
     if len(keys) != len(body.rows):
         raise ValueError("Each basket listing may appear only once")
     result = await review(db, owner, portfolio, body.final_id, now=body.checked_at, max_stocks=body.maximum_stocks, calibration=True)
+    if (body.policy_revision or 0) != (result.get("policy_revision") or 0):
+        raise ValueError("Anti-churning settings changed. Refresh the basket before capture")
     if result["snapshot_id"] != body.snapshot_id:
         raise ValueError("Raw and guarded baskets require the same current broker snapshot")
     market = _market(portfolio)
@@ -156,7 +161,9 @@ async def capture_pair(db, owner, portfolio, body):
         return previous
     entry = ZerodhaAuditLog(user_id=owner, action=PAIR, created_at=now, details={
         **body.model_dump(mode="json", exclude={"rows"}), "version": 1, "portfolio": portfolio,
-        "policy": POLICY_VERSION, "thresholds": CALIBRATION_THRESHOLDS,
+        "policy": POLICY_VERSION, "policy_settings": result["policy_settings"],
+        "policy_revision": result["policy_revision"],
+        "thresholds": sorted(set(CALIBRATION_THRESHOLDS) | {result["policy_settings"]["protection_sessions"]}),
         "decision_day": now.astimezone(MARKET_TIME[market]).date().isoformat(),
         "snapshot_at": result["snapshot_at"], "snapshot_issue": result["snapshot_issue"],
         "rows": outcomes,

@@ -12,6 +12,7 @@ export type PairedBasketCapture = {
   cash: string;
   score_days: number;
   maximum_stocks: number;
+  policy_revision?: number;
   reserve_pct: number;
   max_weight_pct: number;
   rows: Array<{

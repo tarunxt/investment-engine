@@ -124,3 +124,52 @@ def test_live_quote_provenance_is_preserved(market, listing, source):
     assert len(source) > 160
     assert quote_available(line, market, NOW)
     assert line.model_dump(mode="json")["price_source"] == source
+
+
+def test_custom_policy_pairs_remain_frozen_but_not_in_default_holdout():
+    from types import SimpleNamespace
+    from app.domains.portfolio_trades.after_cost_calibration import _cohorts
+    from app.domains.portfolio_trades.anti_churning_settings import PolicyValues
+
+    custom = SimpleNamespace(id=1, details={"policy_settings": PolicyValues(protection_sessions=5).model_dump()})
+    cases, exclusions = _cohorts([custom], {})
+    assert not cases and exclusions["custom_policy"] == 1
+
+
+def test_policy_settings_owner_market_isolation_and_stale_write(db):
+    import asyncio
+    from app.domains.auth.models import ActivityLog
+    from app.domains.portfolio_trades.anti_churning_settings import (
+        PolicyValues, PolicyUpdate, PolicyConflict, read_settings, save_settings,
+    )
+    ActivityLog.__table__.create(db.bind, checkfirst=True)
+
+    class AsyncFacade:
+        async def scalar(self, query):
+            return db.scalar(query)
+
+        async def run_sync(self, func, *args):
+            return func(db, *args)
+
+        def add(self, row):
+            db.add(row)
+
+        async def flush(self):
+            db.flush()
+
+    async def exercise():
+        session = AsyncFacade()
+        default = await read_settings(session, 1, "india")
+        assert default["revision"] == 0
+        values = PolicyValues(protection_sessions=5, decline_points=5)
+        changed = await save_settings(session, 1, "india", PolicyUpdate(revision=0, values=values))
+        assert changed["values"]["protection_sessions"] == 5
+        assert changed["revision"] > 0
+        assert (await read_settings(session, 1, "indmoney_us"))["values"]["protection_sessions"] == 10
+        assert (await read_settings(session, 2, "india"))["values"]["protection_sessions"] == 10
+        with pytest.raises(PolicyConflict):
+            await save_settings(session, 1, "india", PolicyUpdate(revision=0, values=values))
+        reset = await save_settings(session, 1, "india", PolicyUpdate(revision=changed["revision"], values=PolicyValues()))
+        assert reset["revision"] > changed["revision"] and reset["values"] == default["values"]
+
+    asyncio.run(exercise())

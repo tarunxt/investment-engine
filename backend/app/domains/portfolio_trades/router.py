@@ -9,6 +9,7 @@ from app.domains.auth.models import User
 from app.infrastructure.database.session import get_async_db
 
 from .basket_receipts import ApprovalRequest, LinkRequest, approve_basket, approval_list, approval_view, link_basket_fills
+from .anti_churning_settings import PolicyUpdate, PolicyConflict, read_settings, save_settings
 from .broker_charges import ChargeImport, save_charges
 from .paired_baskets import BasketCapture, capture_pair, pair_summary
 from .reconciliation import last_reconciliation
@@ -133,6 +134,27 @@ async def strategy_performance(
     zone = INDIA if portfolio == "india" else NEW_YORK
     end = datetime.now(zone).date()
     return await evaluate_strategy(db, user.id, portfolio, end - timedelta(days=days - 1), end, horizon, zone)
+
+
+@router.get("/{portfolio}/anti-churning/settings")
+async def anti_churning_settings(
+    portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    return await read_settings(db, user.id, portfolio)
+
+
+@router.put("/{portfolio}/anti-churning/settings")
+async def update_anti_churning_settings(
+    portfolio: Portfolio, body: PolicyUpdate, db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(get_current_user),
+):
+    try:
+        saved = await save_settings(db, user.id, portfolio, body)
+        await db.commit()
+        return saved
+    except PolicyConflict as exc:
+        await db.rollback()
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/{portfolio}/anti-churning/review")

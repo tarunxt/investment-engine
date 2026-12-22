@@ -409,3 +409,54 @@ def test_india_rollover_reads_verified_annual_source_and_fails_closed(monkeypatc
     # Malformed or unavailable annual receipt cannot confer coverage.
     redis.get = AsyncMock(return_value='not json')
     assert asyncio.run(source.read_verified_calendar_events(now)) == []
+
+
+def test_configurable_policy_defaults_and_validation():
+    import pytest
+    from pydantic import ValidationError
+    from app.domains.portfolio_trades.anti_churning_settings import PolicyValues, PolicyUpdate
+
+    assert PolicyValues().to_policy() == Policy()
+    changed = PolicyValues(protection_sessions=5, decline_points=5, reentry_sessions=7,
+                           confirmation_sessions=1, cash_reserve_fraction=0.08)
+    assert changed.to_policy().cash_reserve_fraction == Decimal("0.08")
+    assert PolicyValues.from_policy(changed.to_policy()) == changed
+    for invalid in ({"protection_sessions": 0}, {"reentry_sessions": -1},
+                    {"confirmation_sessions": 0}, {"decline_points": float("nan")},
+                    {"cash_reserve_fraction": 1.01}, {"weight_tolerance": 0},
+                    {"require_threat": False}):
+        with pytest.raises(ValidationError):
+            PolicyValues.model_validate(invalid)
+    with pytest.raises(ValidationError):
+        PolicyUpdate(revision=-1, values=changed)
+
+
+def test_modified_fifo_and_deterioration_thresholds_do_not_override_evidence():
+    from app.domains.portfolio_trades.anti_churning_settings import PolicyValues
+
+    args = dict(lots=[(fill(days[-7], 5), Decimal(5))], row=row(69, "Sell All", True),
+                daily_rows={days[-2]: row(69), days[-1]: row(69)}, chart="Original thesis invalidated")
+    assert review(**args)["decision"] != "Sell All"
+    policy = PolicyValues(protection_sessions=5, decline_points=5).to_policy()
+    result = review(**args, policy=policy)
+    assert result["decision"] == "Sell All"
+    assert result["fifo_lots"][0]["remaining_sessions"] == 0
+    assert review(**args, policy=policy, threat="Inconclusive")["decision"] != "Sell All"
+
+
+def test_server_validation_uses_saved_cash_reserve_and_weight_settings():
+    import pytest
+    from app.domains.portfolio_trades.anti_churning_service import validate_plan
+    from app.domains.portfolio_trades.anti_churning_settings import PolicyValues
+
+    candidate = dict(decision="Buy New", reference_price="10", max_buy_amount="100",
+                     max_sell_quantity="0", reason="Verified setup")
+    plan = dict(assets="1000", available_cash="200", weekly_sell_budget="100",
+                holding_count=24, max_stocks=25, rows={"A":candidate})
+    validate_plan(plan, [("A", "BUY", 3, None)])
+    plan["policy_settings"] = PolicyValues(cash_reserve_fraction=0.18).model_dump()
+    with pytest.raises(ValueError, match="cash reserve"):
+        validate_plan(plan, [("A", "BUY", 3, None)])
+    plan["policy_settings"] = PolicyValues(weight_tolerance=0.02).model_dump()
+    with pytest.raises(ValueError, match="meaningful"):
+        validate_plan(plan, [("A", "BUY", 1, None)])

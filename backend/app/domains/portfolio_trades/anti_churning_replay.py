@@ -87,13 +87,13 @@ def protection_replay(fills, sessions, protection=10):
             "basis": "Fully verified actual FIFO sell fills only, last 30 completed sessions. Uncertain fills excluded in full. Same cohort across thresholds. Illustrative fees only; not actual charges or counterfactual returns."}
 
 
-def read_replay(db, owner, market, sessions):
+def read_replay(db, owner, market, sessions, protection=10):
     if not sessions:
-        return protection_replay([], sessions)
+        return protection_replay([], sessions, protection)
     fills = db.scalars(select(PortfolioTrade).where(
         PortfolioTrade.user_id == owner, PortfolioTrade.market == market,
         PortfolioTrade.trade_date <= sessions[-1],
     ).order_by(PortfolioTrade.trade_date).limit(20001)).all()
     if len(fills) > 20000:
         return {"error": "Trade history exceeds replay coverage bound"}
-    return protection_replay(fills, sessions)
+    return protection_replay(fills, sessions, protection)

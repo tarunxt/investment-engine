@@ -81,6 +81,7 @@ import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
 import { useAntiChurningReview, churnColumns, churnHeaders, churnCells, directionalBlockerReason, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
+import { BasketChurnSettings } from "@/components/BasketChurnSettings";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
 import { basketBuyHistory, basketBuyHoldings, buyHistoryCoverage } from "@/lib/basketBuyHistory";
@@ -3296,13 +3297,15 @@ function ScopedZerodhaBasketPreviewDialog({
   const churn = useAntiChurningReview(readingBasket && churnEnabled, basketMarket, widthOwner, scoreRevision?.finalId,
     detailsData.portfolioSnapshot?.captured_at, displayCalculations.parameters.maximumStocks);
   const churnRows = churn.data?.rows ?? {};
+  const churnWeightTolerance = churn.data?.policy_settings?.weight_tolerance ?? .01;
+  const churnCashReservePct = (churn.data?.policy_settings?.cash_reserve_fraction ?? .05) * 100;
   const rawGroupById = new Map<string, string>();
   // Allocate only existing free cash, never a rejected exit's hypothetical proceeds.
   const churnAllowed = new Set<string>();
   const churnSizing = new Map<string, {action: string; units: number}>();
   const churnSizingReasons = new Map<string, string>();
   if (churnEnabled && churn.data && portfolioAssets.totalAssets != null && availableMargin != null) {
-    let cash = Math.max(0, Math.min(availableMargin, Number(churn.data.available_cash ?? 0)) - Math.max(portfolioAssets.totalAssets, Number(churn.data.assets ?? 0)) * Math.max(5, displayCalculations.parameters.cash) / 100);
+    let cash = Math.max(0, Math.min(availableMargin, Number(churn.data.available_cash ?? 0)) - Math.max(portfolioAssets.totalAssets, Number(churn.data.assets ?? 0)) * Math.max(churnCashReservePct, displayCalculations.parameters.cash) / 100);
     let slots = Math.max(0, displayCalculations.parameters.maximumStocks - churn.data.holding_count);
     const prioritized = [...calculationStocks, ...finalOnlyStocks].sort((a,b) =>
       (churnRows[stockIdentity(a.symbol,a.exchange)]?.rank ?? Infinity) - (churnRows[stockIdentity(b.symbol,b.exchange)]?.rank ?? Infinity));
@@ -3317,7 +3320,7 @@ function ScopedZerodhaBasketPreviewDialog({
         if (reason) churnSizingReasons.set(key, reason);
         continue;
       }
-      if (raw.comparison.difference == null || Math.abs(raw.comparison.difference) < .01 ||
+      if (raw.comparison.difference == null || Math.abs(raw.comparison.difference) < churnWeightTolerance ||
           !raw.actionSizing.price || !raw.actionSizing.stocks) {
         churnSizingReasons.set(key, "Guard permits review, but raw allocation, meaningful weight difference or verified sizing is unavailable.");
         continue;
@@ -3348,7 +3351,7 @@ function ScopedZerodhaBasketPreviewDialog({
       }
       const units = round(Math.min(Math.abs(raw.actionSizing.stocks), Number(checked.max_buy_amount) / raw.actionSizing.price,
         cash / (raw.actionSizing.price * 1.01)));
-      if (!Number.isFinite(units) || units <= 0 || units * raw.actionSizing.price < .01 * portfolioAssets.totalAssets) {
+      if (!Number.isFinite(units) || units <= 0 || units * raw.actionSizing.price < churnWeightTolerance * portfolioAssets.totalAssets) {
         churnSizingReasons.set(key, "No meaningful executable buy after existing cash reserve, weight limit and broker rounding.");
         continue;
       }
@@ -3394,7 +3397,7 @@ function ScopedZerodhaBasketPreviewDialog({
       pairedCapture = {sequence: scoreRevision.sequence, final_id: scoreRevision.finalId, revision_id: scoreRevision.inputRevision,
         snapshot_id: captureReview.snapshot_id, checked_at: captureReview.checked_at,
         assets: portfolioAssets.totalAssets.toFixed(8), cash: availableMargin.toFixed(8),
-        score_days: parameters.days, maximum_stocks: parameters.maximumStocks, reserve_pct: parameters.cash,
+        score_days: parameters.days, maximum_stocks: parameters.maximumStocks, policy_revision: captureReview.policy_revision, reserve_pct: parameters.cash,
         max_weight_pct: parameters.normalised, rows: [...raw.values()]};
     }
   }
@@ -4111,6 +4114,11 @@ function ScopedZerodhaBasketPreviewDialog({
               </div>}
               {churnEnabled && <section aria-label="Anti-churning impact" className="mb-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950">
                 <strong>Anti-Churning Engine</strong> · {churn.loading ? "Checking verified evidence…" : churn.error ? "Review unavailable — orders blocked" : churn.data ? "Policy " + churn.data.policy : "Saved review unavailable"}
+                <BasketChurnSettings key={String(widthOwner)+":"+basketMarket} portfolio={basketMarket} review={churn.data}
+                  loading={churn.loading} reviewError={churn.error} disabled={!widthOwner || Boolean(submission) || placing || usOrderReview} onRefresh={churn.retry}
+                  onSaved={() => {selectionEdited.current = true; onDefaultSelection?.(new Set<string>()); setManualDraftUnits({}); setPriceReviews(new Set()); setUsOrderReview(false); churn.retry();}}
+                  sizingReasons={churnSizingReasons} sized={churnSizing} cashTarget={displayCalculations.parameters.cash}
+                  maximumStocks={displayCalculations.parameters.maximumStocks} maxWeight={displayCalculations.parameters.normalised} selectableCount={selectableRows.length}/>
                 {churn.error && <p role="alert">{churn.error} <button type="button" className="underline" onClick={churn.retry}>Retry</button></p>}
                 <p>Raw model sell/trim proposals: {displayCalculations.loading || quoteRead.loading || loading ? "Checking…" : displayCalculations.error || !displayCalculations.historyReady || displayCalculations.indiaBasis === "scores" ? "Unavailable" : [...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · Final selectable trades: {selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
                 {churn.data && <p>Evidence checked {new Date(churn.data.checked_at).toLocaleString()} · weekly executed sales {Number(churn.data.weekly_sold).toFixed(2)} · remaining weekly sell budget {Number(churn.data.weekly_sell_budget).toFixed(2)} · {Object.values(churnRows).filter(r => r.decision === "Manual Review").length} manual reviews · {Object.values(churnRows).filter(r => r.decision === "Watchlist").length} watchlist candidates.</p>}
