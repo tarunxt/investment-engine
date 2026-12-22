@@ -28,6 +28,7 @@ test('model valuation bridge discloses the snapshot-basis difference without alt
   assert.equal(math.allocationValuationBridge(100, -1), null);
 });
 const buyHistoryMath = load('../lib/basketBuyHistory.ts', math);
+const buyHistoryDetails = load('../components/BuyHistoryDetails.tsx', math);
 Object.assign(sharedColumnBindings, load('../components/BasketAllocationTable.tsx', math), load('../components/AllocationScoreContext.tsx', math), load('../components/BasketAllocationBreakdown.tsx'), load('../components/WorkflowScoreHistory.tsx', {useEffect:React.useEffect,useMemo:React.useMemo,useState:React.useState}));
 const dateMath=load('../lib/datetime.ts');
 const { usCompanyNameForDisplay } = load('../lib/usSecurityIdentity.ts');
@@ -504,7 +505,7 @@ test('actual broker preview renders US copy and labels without India routing con
    return {comparison:{action:delta>0?'Buy New':delta<0?'Trim':null},actionSizing:{stocks:delta??null,price:432},sourceStock:{holdingQuantity:stock.exchange==='NASDAQ'?1:null}};
  } : undefined,units:(stock,label,qty)=>React.createElement('button',{'aria-label':stock.symbol+' '+label+' calculation'},qty??'Unavailable'),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:(_stock,entryCell)=>Array.from({length:9},(_,i)=>React.createElement("td",{key:i},"derived")).toSpliced(1,0,entryCell),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},...historyState});},portfolioParameterMargin:snapshot=>snapshot?.available_margin ?? null,portfolioParameterAssets:()=>({portfolioValue:100,availableMargin:0,totalAssets:100}),verifiedDisplayQuote:()=>null,displayScoreAccepted:()=>true,isWholeShareOrderSelectable:()=>true,getZerodhaAvailableMarginToneClass:()=>'',getIndiaMarketStatus:()=>({open:false,label:'NSE/BSE closed → Zerodha AMO'}),ZERODHA_BASKET_SECTION_ORDER:['Buy New'],ZERODHA_BASKET_SECTION_LABELS:{'Buy New':'Buy New'},getZerodhaBasketActionForPercent:order=>order.action,compareZerodhaBasketOrdersByScore:()=>0,parseTimestampMs:Date.parse,formatTimestamp:v=>v,formatCompactQuoteTime:dateMath.formatCompactQuoteTime,formatCompactStageTime:dateMath.formatCompactStageTime,formatBasketCurrency:(value,currency)=>`${currency} ${value}`,formatZerodhaLtpRefreshTime:()=>'',formatBasketQuantity:String,formatBasketPercent:String,getZerodhaBasketUnitLimit:()=>null,ZERODHA_ORDER_KINDS:['Market'],Fragment:React.Fragment,Button,cn:(...v)=>v.filter(Boolean).join(' '),Info:stub,X:stub,Loader2:stub,TradingViewUrlListButton:stub,TradingViewSymbolLink,PortfolioParametersTile:tileComponent,ScoreMatrixModal:stub,StockDetailsButton:stub,ScoreMatrixButton:stub,ConsensusBreakupButton:stub,WholeShareTrimChoice:stub};
  Object.assign(bindings, buyHistoryMath, load('../components/BasketBuyHistory.tsx', {
-   Fragment: React.Fragment, Image: () => null,
+   ...buyHistoryDetails, Fragment: React.Fragment, Image: () => null,
  }), {
    useBasketBuyHistory: () => ({shown:false, bodyId:'fixture-trades', rows:{}}),
  });
@@ -992,7 +993,7 @@ test('column picker hides complete columns, preserves controls, and keeps its ha
 
 test('buy history hides squared-off trades and pins the surviving purchase beside Screener', () => {
  const {basketBuyHistory, basketBuyHoldings} = buyHistoryMath;
- const component = load('../components/BasketBuyHistory.tsx', {...math, Fragment:React.Fragment, Image:()=>null});
+ const component = load('../components/BasketBuyHistory.tsx', {...buyHistoryDetails, Fragment:React.Fragment, Image:()=>null});
  const picker = load('../components/BasketColumnPicker.tsx',{
    Children:React.Children, Fragment:React.Fragment, cloneElement:React.cloneElement,
    isValidElement:React.isValidElement, Menu:()=>null,
@@ -1087,7 +1088,7 @@ test('FIFO groups remaining units by date and shows two-decimal weighted prices'
  assert.deepEqual(partial.transactions[0].metrics, {quantity:12,price:1630/12,buyAmount:1630,
    currentValue:1920,profit:290,netChange:100*290/1630,dayChange:1});
  assert.equal(partial.reconciled, true);
- const component = load('../components/BasketBuyHistory.tsx', {...math, Fragment:React.Fragment, Image:()=>null});
+ const component = load('../components/BasketBuyHistory.tsx', {...buyHistoryDetails, Fragment:React.Fragment, Image:()=>null});
  const [day] = component.buyHistoryTransactionRows(partial,'INR',[]);
  const cell = label => find(day, node => node.props?.['data-column-label'] === label);
  assert.equal(cell('Buy Price').props.children, '₹135.83');

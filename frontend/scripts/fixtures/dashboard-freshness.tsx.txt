@@ -10,6 +10,18 @@ const older = new Date(now - 3 * 86400000).toISOString();
 const india = { captured_at: stamp, holdings_market_value: 60000, kite_holdings: { market_value: 120000 }, available_margin: 8000, holdings: [] };
 // The live-performance replay uses a fixed historical quote clock, so the saved holdings must refer to the same capture.
 const us = { id: 1, captured_at: scenario === "live-performance" ? "2026-12-01T21:00:00Z" : stamp, current_value: 1000, wallet_balance: scenario === "mixed" ? null : 50, holdings: [] };
+if (scenario === "buy-history") {
+  india.holdings.push(
+    { tradingsymbol: "IN0", exchange: "NSE", isin: "INE002A01018", quantity: 1, t1_quantity: 2, average_price: 100, last_price: 120 },
+    { tradingsymbol: "IN9", exchange: "BSE", quantity: 1, t1_quantity: 0, average_price: 50, last_price: 40 },
+  );
+  india.holdings_count = india.holdings.length;
+  us.holdings.push(
+    { symbol: "US0", quantity: 0.75, average_price: 10, market_price: 12 },
+    { symbol: "US9", quantity: 0.5, average_price: 20, market_price: 18 },
+  );
+  Object.assign(us, { parse_status: "parsed", holdings_count: 2, reported_holdings_count: 2 });
+}
 const fx = { value: 84, source: "Test", as_of: new Date(now).toISOString(), stale_after_seconds: 3600, status: "valid" };
 const ids = ["india-portfolio", "us-portfolio"];
 if (scenario === "enabled") ids.push("bullpen-ai-review");
@@ -75,6 +87,25 @@ window.fetch = async input => {
   return Response.json({positionsSource:"redis-cache",fetchedAt:stamp,summary:{walletValue:120,cashBalance:20}});
 };
 window.savedPrefs={};
+window.buyHistoryReads = [];
+window.readBuyHistory = async (url, query) => {
+  window.buyHistoryReads.push({ url, query });
+  if (window.failBuyHistoryOnce) {
+    window.failBuyHistoryOnce = false;
+    throw new Error("Fixture trade report offline");
+  }
+  const { symbol, exchange } = query.listings[0];
+  const buy = { id: "current", symbol, exchange, trade_date: "2026-12-01", executed_at: null, side: "BUY",
+    quantity: { IN0: 3, US0: 0.75, US9: 0.5 }[symbol], price: { IN0: 100, US0: 10, US9: 20 }[symbol],
+    buy_screeners: ["Tight Base"], purchase_score: 0.87654, purchase_score_count: 5,
+    purchase_score_window_days: 5, purchase_final_score: 87, purchase_workflow_sequence: 32 };
+  const fills = symbol === "IN9" ? [] : [buy];
+  if (symbol === "US9") fills.push(
+    { ...buy, id: "old", trade_date: "2026-11-20", quantity: 1, price: 2 },
+    { ...buy, id: "sold", trade_date: "2026-11-25", quantity: 1, price: 3, side: "SELL" },
+  );
+  return { [`${exchange}:${symbol}`]: fills };
+};
 window.backfillRequests = [];
 window.requestBackfill = async (url, batch) => { window.backfillRequests.push({url,batch}); return {status:"partial"}; };
 window.saveUsPriceBatch = async (url, batch) => {
@@ -86,6 +117,8 @@ window.saveUsPriceBatch = async (url, batch) => {
 };
 window.readDashboard=async url=>{
   const {pathname, searchParams} = new URL(url, location.origin);
+  if (pathname.endsWith("/zerodha/portfolio")) return window.readSource("zerodha");
+  if (pathname.endsWith("/indmoney-us/portfolio")) return window.readSource("indmoney");
   if (pathname.endsWith("/dashboard/portfolio-revisions")) {
     window.reads.push("portfolio-revisions");
     if (window.fail) throw new Error("Fixture source offline");
@@ -122,6 +155,19 @@ window.readDashboard=async url=>{
     };
   }
   if (/\/dashboard\/performance\/(india|us)\/live$/.test(pathname)) {
+    if (scenario === "buy-history" && pathname.endsWith("/us/live")) {
+      const saved = await window.readDashboard("/dashboard/performance/us");
+      const observed = new Date(Date.parse(us.captured_at) + 60_000).toISOString();
+      return { day: "2026-12-02", market_open: false, regular_close: true, checked_at: observed,
+        indices: {}, portfolio_status: "ready", portfolio: {
+          as_of: observed, holdings_as_of: us.captured_at, sources: ["yahoo_finance"],
+          movers: { ...saved.movers, captured_at: observed },
+          holdings: [
+            { symbol: "US0", exchange: "NASDAQ", quantity: 0.75, price: 14 },
+            { symbol: "US9", exchange: "NYSE", quantity: 0.5, price: 18 },
+          ],
+        } };
+    }
     if (scenario !== "live-performance") return {day:null, market_open:false, indices:{}, portfolio:null, portfolio_status:"waiting"};
     const market = pathname.split("/").at(-2);
     const domestic = market === "india";
@@ -164,7 +210,7 @@ window.readDashboard=async url=>{
       stocks[9].exchange = "BSE";
       if (kiteRevision) stocks[0].name = `Kite capture ${kiteRevision}`;
     } else {
-      stocks[0].exchange = "";
+      if (scenario !== "buy-history") stocks[0].exchange = "";
       stocks[9].exchange = "NYSE";
       if (us.id > 1) stocks[0].name = `INDmoney import ${us.id}`;
     }

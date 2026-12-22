@@ -30,7 +30,8 @@ const mocks = {
     }
     export const apiService = {
       get: url => window.readDashboard(url),
-      post: (url, batch) => url.endsWith("/backfill") ? window.requestBackfill(url, batch) : window.saveUsPriceBatch(url, batch),
+      post: (url, batch) => url.endsWith("/buy-history/read") ? window.readBuyHistory(url, batch)
+        : url.endsWith("/backfill") ? window.requestBackfill(url, batch) : window.saveUsPriceBatch(url, batch),
       put: async (url, preference) => {
         window.savedPrefs[preference.field] = preference.value;
         return {saved:true};
@@ -280,6 +281,74 @@ try {
     results.push({state,passed:true});
     await page.close();
   }
+
+  const moversPage = await newDashboardPage();
+  await moversPage.goto(`${origin}/?state=buy-history`);
+  const moverTables = [
+    ["India top gainers", "IN0", { symbol: "IN0", exchange: "NSE", isin: "INE002A01018", aliases: [] }, "₹100.00"],
+    ["India top losers", "IN9", { symbol: "IN9", exchange: "BSE" }, null],
+    ["US top gainers", "US0", { symbol: "US0", exchange: "NASDAQ" }, "$10.00"],
+    ["US top losers", "US9", { symbol: "US9", exchange: "NYSE" }, "$20.00"],
+  ];
+  assert.deepEqual(await moversPage.evaluate(() => window.buyHistoryReads), []);
+  for (const [table, symbol, listing, price] of moverTables) {
+    const moverTable = moversPage.getByRole("table", { name: table, exact: true });
+    const trigger = moverTable.getByRole("button", { name: `Buy history for ${symbol}`, exact: true });
+    await trigger.waitFor();
+    assert.equal(await moverTable.getByRole("button", { name: /^Buy history for / }).count(), 5);
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+    const panel = moversPage.getByRole("dialog", { name: `${symbol} buy history`, exact: true });
+    if (symbol === "IN0") {
+      await moversPage.evaluate(() => { window.failBuyHistoryOnce = true; });
+      await trigger.press("Enter");
+      await panel.getByRole("alert").getByText("Couldn’t load buy history.", { exact: false }).waitFor();
+      await panel.getByRole("button", { name: "Retry", exact: true }).click();
+    } else await trigger.click();
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    if (price) {
+      await panel.getByRole("cell", { name: price, exact: true }).last().waitFor();
+      await panel.getByRole("cell", { name: "1 Dec 2026", exact: true }).waitFor();
+      await panel.getByText("Tight Base", { exact: true }).waitFor();
+      await panel.getByText("Run #32 · broker order", { exact: true }).waitFor();
+      await panel.getByRole("cell", { name: "0.87654", exact: true }).waitFor();
+      if (symbol === "US0") {
+        await panel.getByRole("cell", { name: "0.75", exact: true }).waitFor();
+        await panel.getByRole("cell", { name: "$10.50", exact: true }).waitFor();
+      }
+      if (symbol === "US9") assert.equal(await panel.getByText("20 Nov 2026", { exact: true }).count(), 0);
+    } else await panel.getByRole("rowheader", { name: "Buy details unavailable", exact: true }).waitFor();
+    const lastRead = await moversPage.evaluate(() => window.buyHistoryReads.at(-1));
+    assert.deepEqual(lastRead.query.listings, [listing]);
+    assert.equal(lastRead.url.includes(`/scorecards/${table.startsWith("India") ? "india" : "indmoney_us"}/`), true);
+    assert.ok(Number.isFinite(Date.parse(lastRead.query.as_of)));
+    if (symbol === "IN0") {
+      await moversPage.keyboard.press("Escape");
+      assert.equal(await trigger.evaluate(button => button === document.activeElement), true);
+    } else await trigger.click();
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  }
+  await moversPage.setViewportSize({ width: 375, height: 812 });
+  const mobileTrigger = moversPage.getByRole("button", { name: "Buy history for IN0", exact: true });
+  await mobileTrigger.click();
+  const mobilePopup = moversPage.getByRole("dialog", { name: "IN0 buy history" });
+  const purchaseDetails = mobilePopup.getByRole("region", { name: "Purchase details" });
+  await purchaseDetails.waitFor();
+  assert.ok(await mobilePopup.evaluate(panel => {
+    const { left, right } = panel.getBoundingClientRect();
+    return left >= 0 && right <= window.innerWidth;
+  }));
+  assert.ok(await purchaseDetails.evaluate(table => table.scrollWidth > table.clientWidth));
+  await mobilePopup.getByRole("button", { name: "Close buy history" }).click();
+  await mobilePopup.waitFor({ state: "hidden" });
+  await moversPage.getByRole("button", { name: "Hide investment numbers" }).click();
+  const readsBeforeHidden = await moversPage.evaluate(() => window.buyHistoryReads.length);
+  await mobileTrigger.click();
+  await mobilePopup.getByText("Show investment numbers to view buy history.").waitFor();
+  assert.equal(await mobilePopup.getByRole("table").count(), 0);
+  assert.equal(await moversPage.evaluate(() => window.buyHistoryReads.length), readsBeforeHidden);
+  results.push({ state: "portfolio-movers-buy-history", passed: true });
+  await moversPage.close();
 
   const livePage = await newDashboardPage();
   const pageErrors = [];
