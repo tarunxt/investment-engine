@@ -460,3 +460,115 @@ def test_server_validation_uses_saved_cash_reserve_and_weight_settings():
     plan["policy_settings"] = PolicyValues(weight_tolerance=0.02).model_dump()
     with pytest.raises(ValueError, match="meaningful"):
         validate_plan(plan, [("A", "BUY", 1, None)])
+
+
+def test_recovery_allows_only_owner_policy_save_and_hypothetical_preview():
+    from app.core.recovery import recovery_http_allowed
+
+    for portfolio in ("india", "indmoney_us"):
+        base = f"/runs/scorecards/{portfolio}/anti-churning"
+        assert recovery_http_allowed("GET", base + "/settings")
+        assert recovery_http_allowed("PUT", base + "/settings")
+        assert recovery_http_allowed("POST", base + "/preview")
+        assert not recovery_http_allowed("POST", base + "/settings")
+        assert not recovery_http_allowed("PUT", base + "/preview")
+        assert not recovery_http_allowed("PUT", base + "/settings/unexpected")
+    assert not recovery_http_allowed("PUT", "/runs/scorecards/other/anti-churning/settings")
+    assert not recovery_http_allowed("POST", "/runs/scorecards/other/anti-churning/preview")
+    assert not recovery_http_allowed("POST", "/zerodha/orders")
+
+
+def test_policy_write_persists_across_sessions_and_retries():
+    import asyncio
+    import pytest
+    from importlib import import_module
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    import_module("app.models")  # register all relationship targets
+    from app.domains.auth.models import User, ActivityLog
+    from app.domains.portfolio_trades.anti_churning_settings import (
+        PolicyValues, PolicyUpdate, PolicyConflict, read_settings, save_settings,
+    )
+
+    engine = create_engine("sqlite://")
+    User.__table__.create(engine)
+    ActivityLog.__table__.create(engine)
+
+    class AsyncAdapter:
+        def __init__(self, session):
+            self.session = session
+        async def scalar(self, query):
+            return self.session.scalar(query)
+        async def run_sync(self, fn, *args):
+            return fn(self.session, *args)
+        def add(self, instance):
+            self.session.add(instance)
+        async def flush(self):
+            self.session.flush()
+
+    async def exercise():
+        proposed = PolicyUpdate(revision=0, values=PolicyValues(protection_sessions=5, decline_points=5))
+        with Session(engine) as session:
+            saved = await save_settings(AsyncAdapter(session), 11, "india", proposed)
+            session.commit()
+        with Session(engine) as session:
+            db = AsyncAdapter(session)
+            assert await read_settings(db, 11, "india") == saved
+            assert saved["revision"] > 0
+            assert saved["values"]["protection_sessions"] == 5
+            assert (await read_settings(db, 11, "indmoney_us"))["values"]["protection_sessions"] == 10
+            assert (await read_settings(db, 12, "india"))["revision"] == 0
+            assert await save_settings(db, 11, "india", proposed) == saved
+            with pytest.raises(PolicyConflict):
+                await save_settings(db, 11, "india", PolicyUpdate(revision=0, values=PolicyValues(protection_sessions=3)))
+            us = await save_settings(db, 11, "indmoney_us", PolicyUpdate(revision=0, values=PolicyValues(protection_sessions=7)))
+            session.commit()
+        with Session(engine) as session:
+            db = AsyncAdapter(session)
+            assert await read_settings(db, 11, "india") == saved
+            assert await read_settings(db, 11, "indmoney_us") == us
+            assert us["values"]["protection_sessions"] == 7
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        engine.dispose()
+
+
+def test_preview_route_uses_draft_without_writing_or_overriding_evidence(monkeypatch):
+    import asyncio
+    import pytest
+    from fastapi import HTTPException, Response
+    from app.domains.portfolio_trades import router as routes, anti_churning_service as service
+    from app.domains.portfolio_trades.anti_churning_settings import PolicyPreview, PolicyValues
+
+    saved = PolicyValues()
+    async def read(db, owner, portfolio):
+        assert owner == 11 and portfolio in ("india", "indmoney_us")
+        return {"revision": 3, "values": saved.model_dump(), "defaults": saved.model_dump()}
+
+    def args():
+        return dict(lots=[(fill(days[-7], 5), Decimal(5))], row=row(69, "Sell All", True),
+                    daily_rows={days[-2]: row(69), days[-1]: row(69)}, chart="Original thesis invalidated")
+    async def eval_draft(db, owner, portfolio, final_id, *, max_stocks, policy, include_replay):
+        assert owner == 11 and final_id == 42 and max_stocks == 25 and not include_replay
+        return {"policy_settings":PolicyValues.from_policy(policy).model_dump(), "policy_revision":None,
+                "rows":{"clear":review(**args(), policy=policy), "blocked":review(**args(), policy=policy, threat="Inconclusive")}}
+
+    monkeypatch.setattr(routes, "read_settings", read)
+    monkeypatch.setattr(service, "review", eval_draft)
+    # A plain object has no DB mutation, flush or commit methods.
+    db = object()
+    user = SimpleNamespace(id=11)
+    for portfolio in ("india", "indmoney_us"):
+        response = Response()
+        request = PolicyPreview(revision=3, final_id=42, values=PolicyValues(protection_sessions=5, decline_points=5))
+        result = asyncio.run(routes.preview_anti_churning_settings(portfolio, request, response, db, user))
+        assert result["preview"] and result["base_policy_revision"] == 3 and result["policy_revision"] is None
+        assert result["rows"]["clear"]["decision"] == "Sell All"
+        assert result["rows"]["blocked"]["decision"] != "Sell All"
+        assert saved.protection_sessions == 10
+        assert "no-store" in response.headers["Cache-Control"]
+        with pytest.raises(HTTPException) as stale:
+            asyncio.run(routes.preview_anti_churning_settings(portfolio, request.model_copy(update={"revision":2}), Response(), db, user))
+        assert stale.value.status_code == 409

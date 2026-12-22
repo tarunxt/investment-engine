@@ -80,7 +80,7 @@ import { resolveTechnicalPriceEvidence } from "@/lib/technicalPriceEvidence";
 import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
-import { useAntiChurningReview, churnColumns, churnHeaders, churnCells, directionalBlockerReason, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
+import { type ChurnPolicyDraft, useAntiChurningReview, churnColumns, churnHeaders, churnCells, directionalBlockerReason, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
 import { BasketChurnSettings } from "@/components/BasketChurnSettings";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
@@ -3096,12 +3096,14 @@ function ScopedZerodhaBasketPreviewDialog({
   const [swingParametersOpen, setSwingParametersOpen] = useState(false);
   const [priceReviews, setPriceReviews] = useState<Set<string>>(new Set());
   const [manualDraftUnits, setManualDraftUnits] = useState<Record<string, number>>({});
+  const [churnDraft, setChurnDraft] = useState<ChurnPolicyDraft | null>(null);
+  const [churnSettingsOpen, setChurnSettingsOpen] = useState(false);
   useEffect(() => {
     if (loading || !open) {
       setManualDraftUnits({});
       setPriceReviews(new Set());
     }
-    if (!open) setUsOrderReview(false);
+    if (!open) {setUsOrderReview(false); setChurnDraft(null); setChurnSettingsOpen(false);}
   }, [loading, open]);
   const changeStrategyAllocation = (id: StrategySetup, value: string) => {
     const draft = { ...strategyDraft, [id]: value };
@@ -3295,7 +3297,7 @@ function ScopedZerodhaBasketPreviewDialog({
   });
   const visibleScore = (_score: number | null) => true;
   const churn = useAntiChurningReview(readingBasket && churnEnabled, basketMarket, widthOwner, scoreRevision?.finalId,
-    detailsData.portfolioSnapshot?.captured_at, displayCalculations.parameters.maximumStocks);
+    detailsData.portfolioSnapshot?.captured_at, displayCalculations.parameters.maximumStocks, churnDraft);
   const churnRows = churn.data?.rows ?? {};
   const churnWeightTolerance = churn.data?.policy_settings?.weight_tolerance ?? .01;
   const churnCashReservePct = (churn.data?.policy_settings?.cash_reserve_fraction ?? .05) * 100;
@@ -3362,9 +3364,9 @@ function ScopedZerodhaBasketPreviewDialog({
     }
   }
   let pairedCapture: PairedBasketCapture | null = null;
-  const captureReview = churn.data;
+  const captureReview = churn.savedData;
   const snapshotAt = detailsData.portfolioSnapshot?.captured_at;
-  if (readingBasket && churnEnabled && !loading && !scoreRevision?.preview && scoreRevision?.finalId && scoreRevision.inputRevision &&
+  if (readingBasket && churnEnabled && !churn.previewActive && !churnSettingsOpen && !loading && !scoreRevision?.preview && scoreRevision?.finalId && scoreRevision.inputRevision &&
       captureReview?.snapshot_id && captureReview.snapshot_at && snapshotAt &&
       Date.parse(captureReview.snapshot_at) === Date.parse(snapshotAt) && !quoteRead.loading &&
       displayCalculations.historyReady && !displayCalculations.loading && displayCalculations.parameters.valid &&
@@ -3430,7 +3432,7 @@ function ScopedZerodhaBasketPreviewDialog({
     draftGroups.set(id, historyGroup ?? (protectedTrade ? (metrics?.comparison.current ? "Hold" : "No Action") : basketActionGroup(action, metrics?.comparison.current, metrics?.target)));
     const price = indiaEstimateOnly ? null : metrics?.actionSizing.price ?? null;
     const snapshotAmount = protectedTrade ? null : usBasket && price === null ? sizing?.amount : null;
-    const units = protectedTrade ? 0 : !indiaEstimateOnly && snapshotAmount == null && Object.hasOwn(manualDraftUnits, id)
+    const units = protectedTrade ? 0 : !churn.previewActive && !indiaEstimateOnly && snapshotAmount == null && Object.hasOwn(manualDraftUnits, id)
       ? (churnEnabled ? Math.min(manualDraftUnits[id], suggested ?? 0) : manualDraftUnits[id]) : suggested;
     const amount = protectedTrade ? 0 : snapshotAmount == null ? editableDraftAmount(units, price) : Math.abs(snapshotAmount);
     const holding = tradingViewMarket === "india" ? kiteHoldingQuantity(detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null, stock.symbol, stock.exchange)
@@ -3502,7 +3504,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const priceReviewKey = (order: ZerodhaBasketPreviewOrder) => JSON.stringify([order.exchange, order.symbol, order.price, order.draftContext?.asOf, indiaSource(order)?.modelPrices]);
   const divergent = (order: ZerodhaBasketPreviewOrder) => indiaSource(order)?.modelPrices.some(model => model.price && order.price && Math.abs(order.price / model.price - 1) >= 0.10);
   const kiteNetPositions = isZerodhaPreview ? (detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null)?.positions?.net : undefined;
-  const selectableRows = savedSwingRun ? basketRows : isZerodhaPreview ? basketRows.filter(order => {
+  const candidateRows = savedSwingRun ? basketRows : isZerodhaPreview ? basketRows.filter(order => {
     if (churnEnabled && !churnAllowed.has(stockIdentity(order.symbol, order.exchange))) return false;
     if (indiaEstimateOnly || selectionLocked || historyGroup || unsettledDeliveryBuy(order, kiteNetPositions)) return false;
     const final = scoreRevision?.finalRows?.get(stockIdentity(order.symbol,order.exchange));
@@ -3524,6 +3526,9 @@ function ScopedZerodhaBasketPreviewDialog({
       && !order.draftContext?.directionConflict && !order.stock.identityIssue
       && order.currentUnits === saved.settled && order.currentUnits != null && hasEstimate;
   });
+  // Hypothetical basket rows may be displayed and sized, but never selected,
+  // frozen for approval, sent to a broker, or captured for calibration.
+  const selectableRows = churn.previewActive ? [] : candidateRows;
   const calculateEntry = (symbol: string, exchange: string, side: "BUY" | "SELL" | null, order?: ZerodhaBasketPreviewOrder, now = entryCheckedAt) => {
     const listing = stockIdentity(symbol, exchange);
     const saved = scoreRevision?.finalRows?.get(listing);
@@ -3550,7 +3555,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const selectableIds = selectableRows.map(order => order.id);
   const availableSelection = JSON.stringify(selectableIds);
   const pilot = useBasketSelectionPilot({
-    owner: widthOwner, market: basketMarket, open: open && entryEnabled && !selectionLocked && !scoreRevision?.preview,
+    owner: widthOwner, market: basketMarket, open: open && entryEnabled && !selectionLocked && !scoreRevision?.preview && !churn.previewActive && !churnSettingsOpen,
     sequence: scoreRevision?.sequence, finalId: scoreRevision?.finalId,
     readyToInitialize: !loading && !displayCalculations.loading && !quoteRead.loading && !entryEvidence.loading,
     rows: selectableRows.map(order => {
@@ -3579,10 +3584,10 @@ function ScopedZerodhaBasketPreviewDialog({
   const staleIds = [...selectedIds].some(id=>!selectableIds.includes(id));
   useEffect(() => {
     if (!open || loading) { selectionEdited.current = false; return; }
-    if (!onDefaultSelection || submission || pilot.pending) return;
+    if (!onDefaultSelection || submission || pilot.pending || churn.previewActive || churnSettingsOpen) return;
     if (!selectionEdited.current) onDefaultSelection(new Set<string>(JSON.parse(defaultIds)));
     else if (staleIds) onDefaultSelection(new Set((JSON.parse(availableSelection) as string[]).filter(id=>selectedIds.has(id))));
-  }, [open, loading, defaultIds, availableSelection, onDefaultSelection, submission, pilot.pending, staleIds, staleIds ? selectedIds : null]);
+  }, [open, loading, defaultIds, availableSelection, onDefaultSelection, submission, pilot.pending, staleIds, staleIds ? selectedIds : null, churn.previewActive, churnSettingsOpen]);
   if (!open) return null;
 
   const savedReview = reviewRows.map(row => {
@@ -3620,11 +3625,11 @@ function ScopedZerodhaBasketPreviewDialog({
       screeners: [...new Set([...(assigned ? [assigned] : []), ...labels])],
     }];
   });
-  const receiptDisabled = Boolean(savedSwingRun || scoreRevision?.preview || placing || !displayCalculations.historyReady ||
+  const receiptDisabled = Boolean(churn.previewActive || churnSettingsOpen || savedSwingRun || scoreRevision?.preview || placing || !displayCalculations.historyReady ||
     receiptRows.length !== selectedOrders.length || !receiptRows.length);
   const freezeApproved = <FreezeBasketButton market={tradingViewMarket} finalId={scoreRevision?.finalId}
     sequence={scoreRevision?.sequence} rows={receiptRows} disabled={receiptDisabled} />;
-  const selectedEstimates = selectedOrders;
+  const selectedEstimates = churn.previewActive ? candidateRows : selectedOrders;
   const usEstimatesOnly = usBasket && selectedOrders.some(order => usQuote(order.symbol, order.exchange)?.stale !== false);
   const kiteHoldings = editStrategySetups && currentWeights.portfolioValue != null
     ? (detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null)?.holdings ?? [] : [];
@@ -3764,7 +3769,7 @@ function ScopedZerodhaBasketPreviewDialog({
     && !quoteRead.upstoxQuotes?.length;
   const selectionIsOnlyBlocker = isZerodhaPreview && orderBlockers.length === 1 && !selectedCount
     && orderBlockers[0] === "Select at least one stock.";
-  const reviewBlockers = usBasket ? usSelectionBlockers : orderBlockers;
+  const reviewBlockers = churn.previewActive || churnSettingsOpen ? ["Close the blocker preview and save settings before reviewing orders."] : usBasket ? usSelectionBlockers : orderBlockers;
   const usReviewTitle = usEstimatesOnly ? "Review Basket Estimates" : "Review Final Order";
   const buttonText = isZerodhaPreview ? "Place Order" : usEstimatesOnly ? usReviewTitle : (primaryButtonLabel ?? "Place Order");
   const busyText = executionMode === "direct_market" ? "Placing…" : "Opening…";
@@ -3850,7 +3855,7 @@ function ScopedZerodhaBasketPreviewDialog({
     <Button
       type="button"
       onClick={() => {
-        if (savedSwingRun) return;
+        if (savedSwingRun || churn.previewActive || churnSettingsOpen) return;
         refreshEntryClock(version => version + 1);
         if (!usBasket) return onPlaceOrder(selectableRows);
         const needsQuoteCheck = usSession === "open" && selectedOrders.some(order => {
@@ -3877,7 +3882,7 @@ function ScopedZerodhaBasketPreviewDialog({
 
   return (
     <>
-    <div inert={scoreRow || displayCalculations.popupOpen || unitsDetailOrder || columnMenu || renameColumn || marketNoticeOpen || usOrderReview || swingParametersOpen ? true : undefined} className="basket-review-backdrop" onClick={onClose}>
+    <div inert={churnSettingsOpen || scoreRow || displayCalculations.popupOpen || unitsDetailOrder || columnMenu || renameColumn || marketNoticeOpen || usOrderReview || swingParametersOpen ? true : undefined} className="basket-review-backdrop" onClick={onClose}>
       <div {...reviewDialog} role="dialog" aria-modal="true" aria-label={basketTitle} className="basket-review-panel" onClick={(event) => event.stopPropagation()}>
         <BasketResizeHandles panelRef={reviewDialog.ref} owner={widthOwner} />
         <div className="basket-review-layout">
@@ -4051,7 +4056,7 @@ function ScopedZerodhaBasketPreviewDialog({
 
                 <div className="mb-5 grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3">
                   <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-4">
-                    <div className="text-xs font-bold uppercase tracking-wide text-emerald-700">Buy Basket{stockCount(selectedOrders.filter(o=>o.side==="BUY").length)}</div>
+                    <div className="text-xs font-bold uppercase tracking-wide text-emerald-700">{churn.previewActive ? "Preview Buy Basket" : "Buy Basket"}{stockCount(selectedEstimates.filter(o=>o.side==="BUY").length)}</div>
                     <div className="mt-2 text-2xl font-black text-emerald-950">{formatBasketCurrency(selectedBuyAmount, basketCurrency)}</div>
                     <div className={cn("mt-3 text-xs font-bold uppercase tracking-wide", availableMarginToneClass)}>
                       Available Margin
@@ -4063,7 +4068,7 @@ function ScopedZerodhaBasketPreviewDialog({
                     {useIndiaDraftPrice && safetyBufferAmount > 0 && <p className="text-xs text-slate-600">{formatBasketCurrency(safetyBufferAmount, basketCurrency)} held back as a safety buffer</p>}
                   </div>
                   <div className="rounded-2xl border border-red-100 bg-red-50 p-4">
-                    <div className="text-xs font-bold uppercase tracking-wide text-red-700">Sell Basket{stockCount(selectedOrders.filter(o=>o.side==="SELL").length)}</div>
+                    <div className="text-xs font-bold uppercase tracking-wide text-red-700">{churn.previewActive ? "Preview Sell Basket" : "Sell Basket"}{stockCount(selectedEstimates.filter(o=>o.side==="SELL").length)}</div>
                     <div className="mt-2 text-2xl font-black text-red-950">{formatBasketCurrency(selectedSellAmount, basketCurrency)}</div>
                   </div>
                   {savedSwingRun ? <section className="min-w-0 rounded-2xl border border-violet-200 bg-violet-50 p-4">
@@ -4109,23 +4114,26 @@ function ScopedZerodhaBasketPreviewDialog({
                 hasTrades={Object.values(buyHistory.rows).some(rows => rows.length > 0)} error={buyHistory.error} onReload={buyHistory.retry} />}
               {!savedSwingRun && <div role="status" className={`mb-3 rounded-lg border p-3 text-sm ${scoreRevision?.preview || loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "border-slate-300 bg-slate-50 text-slate-700" : selectableRows.length > 0 ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>
                 <strong>Order preview readiness:</strong>{" "}
-                {scoreRevision?.preview ? "Provisional scores — not executable" : loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "Checking saved inputs and safeguards…" : selectableRows.length > 0 ? `${selectableRows.length} selectable rows; final order checks still required` : "No selectable trades — review the evidence and order blockers below."}
+                {churn.previewActive ? (churn.loading ? "Recalculating unsaved policy preview… Orders disabled." : "Unsaved policy preview — not executable") : scoreRevision?.preview ? "Provisional scores — not executable" : loading || displayCalculations.loading || quoteRead.loading || (churnEnabled && churn.loading) ? "Checking saved inputs and safeguards…" : selectableRows.length > 0 ? `${selectableRows.length} selectable rows; final order checks still required` : "No selectable trades — review the evidence and order blockers below."}
                 <p>Completion of Stage 4 is not authorization or readiness to execute an order.</p>
               </div>}
               {churnEnabled && <section aria-label="Anti-churning impact" className="mb-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-sm text-violet-950">
                 <strong>Anti-Churning Engine</strong> · {churn.loading ? "Checking verified evidence…" : churn.error ? "Review unavailable — orders blocked" : churn.data ? "Policy " + churn.data.policy : "Saved review unavailable"}
-                <BasketChurnSettings key={String(widthOwner)+":"+basketMarket} portfolio={basketMarket} review={churn.data}
+                <BasketChurnSettings key={String(widthOwner)+":"+basketMarket} portfolio={basketMarket} review={churn.data} savedReview={churn.savedData}
+                  previewActive={churn.previewActive} onPreview={setChurnDraft} onOpenChange={setChurnSettingsOpen}
+                  candidateRows={candidateRows.map(row=>({listing:stockIdentity(row.symbol,row.exchange),side:row.side,action:row.draftContext?.action??row.action,units:row.units,amount:row.amount}))}
+                  currency={basketCurrency}
                   loading={churn.loading} reviewError={churn.error} disabled={!widthOwner || Boolean(submission) || placing || usOrderReview} onRefresh={churn.retry}
-                  onSaved={() => {selectionEdited.current = true; onDefaultSelection?.(new Set<string>()); setManualDraftUnits({}); setPriceReviews(new Set()); setUsOrderReview(false); churn.retry();}}
+                  onSaved={() => {setChurnDraft(null); selectionEdited.current = true; onDefaultSelection?.(new Set<string>()); setManualDraftUnits({}); setPriceReviews(new Set()); setUsOrderReview(false); churn.retry();}}
                   sizingReasons={churnSizingReasons} sized={churnSizing} cashTarget={displayCalculations.parameters.cash}
-                  maximumStocks={displayCalculations.parameters.maximumStocks} maxWeight={displayCalculations.parameters.normalised} selectableCount={selectableRows.length}/>
+                  maximumStocks={displayCalculations.parameters.maximumStocks} maxWeight={displayCalculations.parameters.normalised} selectableCount={candidateRows.length}/>
                 {churn.error && <p role="alert">{churn.error} <button type="button" className="underline" onClick={churn.retry}>Retry</button></p>}
-                <p>Raw model sell/trim proposals: {displayCalculations.loading || quoteRead.loading || loading ? "Checking…" : displayCalculations.error || !displayCalculations.historyReady || displayCalculations.indiaBasis === "scores" ? "Unavailable" : [...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · Final selectable trades: {selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
+                <p>Raw model sell/trim proposals: {displayCalculations.loading || quoteRead.loading || loading ? "Checking…" : displayCalculations.error || !displayCalculations.historyReady || displayCalculations.indiaBasis === "scores" ? "Unavailable" : [...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · {churn.previewActive ? "Preview candidates" : "Final selectable trades"}: {churn.previewActive ? candidateRows.length : selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>
                 {churn.data && <p>Evidence checked {new Date(churn.data.checked_at).toLocaleString()} · weekly executed sales {Number(churn.data.weekly_sold).toFixed(2)} · remaining weekly sell budget {Number(churn.data.weekly_sell_budget).toFixed(2)} · {Object.values(churnRows).filter(r => r.decision === "Manual Review").length} manual reviews · {Object.values(churnRows).filter(r => r.decision === "Watchlist").length} watchlist candidates.</p>}
                 {additionalChurnReviews.length > 0 && <details className="mt-2 text-xs"><summary className="cursor-pointer font-medium">{additionalChurnReviews.length} additional guarded listing{additionalChurnReviews.length === 1 ? "" : "s"} outside the displayed allocation rows — no order available</summary><ul className="list-disc pl-5">{additionalChurnReviews.map(([listing, checked]) => <li key={listing}>{listing}: {checked.decision} · {checked.reason}</li>)}</ul></details>}
                 {pairReceipt.receipt && <p>Basket pair #{pairReceipt.receipt.id} saved for calibration · {pairReceipt.receipt.raw_trades} raw / {pairReceipt.receipt.guarded_trades} guarded trades{pairReceipt.receipt.snapshot_issue && ` · ${pairReceipt.receipt.snapshot_issue}`}.</p>}
                 {pairReceipt.error && <p role="status">Basket pair pending · {pairReceipt.error} <button type="button" className="underline" onClick={() => {churn.retry(); pairReceipt.retry();}}>Retry capture</button></p>}
-                {churn.data?.replay && <AntiChurningReplay replay={churn.data.replay} portfolio={basketMarket} /> }
+                {!churn.previewActive && churn.data?.replay && <AntiChurningReplay replay={churn.data.replay} portfolio={basketMarket} /> }
                 {scoreRevision?.finalId && <AntiChurningRiskControls key={String(widthOwner) + ":" + basketMarket + ":" + scoreRevision.finalId} portfolio={basketMarket} finalId={scoreRevision.finalId} owner={widthOwner} onReview={churn.retry} />}
               </section>}
               <div className="basket-preview-scroll mb-5 w-max min-w-full rounded-2xl border border-slate-200">
@@ -4420,7 +4428,7 @@ function ScopedZerodhaBasketPreviewDialog({
           {!isZerodhaPreview ? <div className="min-w-0 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
             Review selected US stock quantities and USD amounts before confirming the final basket.
           </div> : null}
-          <span role="status" className="shrink-0 text-sm font-semibold">{selectedCount} selected</span>
+          <span role="status" className="shrink-0 text-sm font-semibold">{selectedCount} {churn.previewActive?"preview candidates":"selected"}</span>
           {cashShortfall > 0 && onDefaultSelection && <button type="button" className="shrink-0 text-sm font-semibold text-indigo-700 underline" disabled={placing} onClick={() => {
             selectionEdited.current = true;
             onDefaultSelection(new Set(fundSelection(selectedOrders)));
@@ -10458,4 +10466,3 @@ ${zerodhaExecutionMode === "direct_market"
   if (surface === null) return null;
   return surface ? createPortal(content, surface.target) : content;
 }
-

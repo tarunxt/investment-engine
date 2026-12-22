@@ -45,6 +45,11 @@ class PolicyUpdate(BaseModel):
     values: PolicyValues
 
 
+class PolicyPreview(PolicyUpdate):
+    final_id: int = Field(gt=0)
+    max_stocks: int = Field(default=25, ge=1, le=100)
+
+
 class PolicyConflict(ValueError):
     pass
 
@@ -68,10 +73,12 @@ async def save_settings(db, owner, portfolio, body):
 
     await db.run_sync(_lock_owner, owner)
     current = await read_settings(db, owner, portfolio)
-    if body.revision != current["revision"]:
-        raise PolicyConflict("Settings changed in another session. Reload before saving.")
+    # A retry of an already committed identical write is harmless (e.g. the
+    # connection dropped after commit). Never accept a different stale write.
     if body.values.model_dump() == current["values"]:
         return current
+    if body.revision != current["revision"]:
+        raise PolicyConflict("Settings changed in another session. Reload before saving.")
     event = ActivityLog(user_id=owner, action=ACTION, resource_type=portfolio,
                         details=body.values.model_dump_json())
     db.add(event)

@@ -32,7 +32,12 @@ export type ChurnPolicyValues = {
   protection_sessions: number; reentry_sessions: number; decline_points: number; confirmation_sessions: number;
   retention_buffer: number; replacement_points: number; weight_tolerance: number; weekly_sell_fraction: number; cash_reserve_fraction: number;
 };
+export type ChurnPolicyDraft = {revision: number; values: ChurnPolicyValues | null; requestId: string};
+export const sameChurnPolicy = (a?: ChurnPolicyValues, b?: ChurnPolicyValues | null) =>
+  Boolean(a && b && Object.keys(b).length === 9 &&
+    (Object.keys(b) as (keyof ChurnPolicyValues)[]).every(key => a[key] === b[key]));
 export type Review = {
+  preview?: boolean; base_policy_revision?: number;
   policy_revision?: number; policy_settings?: ChurnPolicyValues;
   replay?: Replay;
   policy: string; final_id: number; snapshot_id: number | null; snapshot_at?: string | null; checked_at: string;
@@ -42,9 +47,11 @@ export type Review = {
 
 export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmoney_us",
   owner: string | number | null | undefined, finalId: number | undefined, snapshotAt: string | undefined,
-  maxStocks: number) {
+  maxStocks: number, draft: ChurnPolicyDraft | null = null) {
   const key = JSON.stringify([portfolio, owner, finalId, snapshotAt, maxStocks]);
   const [state, setState] = useState<{key: string; data?: Review; error?: string}>();
+  const draftKey = draft ? JSON.stringify([key, draft]) : null;
+  const [previewState, setPreviewState] = useState<{key: string; data?: Review; error?: string}>();
   const [expanded, setExpanded] = useState(false);
   const [version, setVersion] = useState(0);
   useEffect(() => {
@@ -52,10 +59,10 @@ export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmo
     const controller = new AbortController();
     const params = new URLSearchParams({final_id: String(finalId), max_stocks: String(maxStocks)});
     apiService.get<Review>(`${URLs.runs.create()}/scorecards/${portfolio}/anti-churning/review?${params}`, {
-      signal: controller.signal, timeoutMs: 60_000,
+      signal: controller.signal, timeoutMs: 60_000, cache: "no-store",
     }).then(data => {
       if (controller.signal.aborted) return;
-      if (data.final_id !== finalId || data.max_stocks !== maxStocks || !["anti-churning-v1", "anti-churning-v2"].includes(data.policy) || !data.rows) {
+      if (data.preview || data.final_id !== finalId || data.max_stocks !== maxStocks || !["anti-churning-v1", "anti-churning-v2"].includes(data.policy) || !data.rows) {
         throw new Error("Anti-churning review response did not match the saved final.");
       }
       setState({key, data});
@@ -64,6 +71,29 @@ export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmo
     });
     return () => controller.abort();
   }, [open, portfolio, owner, finalId, key, maxStocks, version]);
+  useEffect(() => {
+    if (!open || !finalId || !owner || !draftKey || !Number.isInteger(maxStocks) || maxStocks < 1 || maxStocks > 100) return;
+    // The serialized key includes the full market/account/final/portfolio/draft.
+    // Every change invalidates the old result immediately; rapid edits coalesce.
+    const [, requested] = JSON.parse(draftKey) as [string, ChurnPolicyDraft];
+    if (!requested.values) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      apiService.post<Review>(`${URLs.runs.create()}/scorecards/${portfolio}/anti-churning/preview`, {
+        final_id: finalId, max_stocks: maxStocks, revision: requested.revision, values: requested.values,
+      }, {signal: controller.signal, timeoutMs: 60_000, cache: "no-store"}).then(data => {
+        if (controller.signal.aborted) return;
+        if (!data.preview || data.base_policy_revision !== requested.revision || data.final_id !== finalId ||
+            data.max_stocks !== maxStocks || !data.rows || !sameChurnPolicy(data.policy_settings, requested.values)) {
+          throw new Error("Preview did not match the current draft.");
+        }
+        setPreviewState({key: draftKey, data});
+      }).catch(error => {
+        if (!controller.signal.aborted) setPreviewState({key: draftKey, error: error instanceof Error ? error.message : "Preview unavailable"});
+      });
+    }, 300);
+    return () => {window.clearTimeout(timer); controller.abort();};
+  }, [open, portfolio, owner, finalId, maxStocks, draftKey, version]);
   useEffect(() => {
     try { setExpanded(window.localStorage.getItem("credx:anti-churning-columns:" + owner + ":" + portfolio) === "true"); }
     catch { setExpanded(false); }
@@ -74,8 +104,13 @@ export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmo
     catch { /* Preference only; review is always fetched. */ }
   };
   const matching = state?.key === key ? state : undefined;
-  return { data: matching?.data, error: matching?.error, loading: Boolean(open && finalId && !matching),
-    expanded, toggleExpanded, retry: () => {setState(undefined); setVersion(v => v + 1);} };
+  const preview = draftKey && previewState?.key === draftKey ? previewState : undefined;
+  const previewActive = draft !== null;
+  return { data: previewActive ? preview?.data : matching?.data,
+    savedData: matching?.data, previewActive,
+    error: previewActive ? (draft.values ? preview?.error : "Enter valid thresholds to preview.") : matching?.error,
+    loading: Boolean(open && finalId && (previewActive ? draft.values && !preview : !matching)),
+    expanded, toggleExpanded, retry: () => {setState(undefined); setPreviewState(undefined); setVersion(v => v + 1);} };
 }
 export function churnColumns(expanded: boolean) {
   return { after: "Action New", independent: true, labels: [toggle, ...(expanded ? checks.map(([, label]) => label) : []), ...decisionLabels] };

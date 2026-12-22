@@ -1,7 +1,7 @@
 import asyncio
 from datetime import date
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.auth.dependencies import get_current_user
@@ -9,7 +9,7 @@ from app.domains.auth.models import User
 from app.infrastructure.database.session import get_async_db
 
 from .basket_receipts import ApprovalRequest, LinkRequest, approve_basket, approval_list, approval_view, link_basket_fills
-from .anti_churning_settings import PolicyUpdate, PolicyConflict, read_settings, save_settings
+from .anti_churning_settings import PolicyUpdate, PolicyPreview, PolicyConflict, read_settings, save_settings
 from .broker_charges import ChargeImport, save_charges
 from .paired_baskets import BasketCapture, capture_pair, pair_summary
 from .reconciliation import last_reconciliation
@@ -138,32 +138,60 @@ async def strategy_performance(
 
 @router.get("/{portfolio}/anti-churning/settings")
 async def anti_churning_settings(
-    portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+    portfolio: Portfolio, response: Response, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
 ):
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
     return await read_settings(db, user.id, portfolio)
 
 
 @router.put("/{portfolio}/anti-churning/settings")
 async def update_anti_churning_settings(
-    portfolio: Portfolio, body: PolicyUpdate, db: AsyncSession = Depends(get_async_db),
+    portfolio: Portfolio, body: PolicyUpdate, response: Response, db: AsyncSession = Depends(get_async_db),
     user: User = Depends(get_current_user),
 ):
     try:
         saved = await save_settings(db, user.id, portfolio, body)
         await db.commit()
-        return saved
+        # Independently read the committed revision, not the pending ORM event.
+        persisted = await read_settings(db, user.id, portfolio)
+        if persisted["revision"] != saved["revision"] or persisted["values"] != saved["values"]:
+            raise PolicyConflict("Settings changed before confirmation. Reload the saved policy.")
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
+        return persisted
     except PolicyConflict as exc:
         await db.rollback()
         raise HTTPException(409, str(exc)) from exc
 
 
+@router.post("/{portfolio}/anti-churning/preview")
+async def preview_anti_churning_settings(
+    portfolio: Portfolio, body: PolicyPreview, response: Response,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .anti_churning_service import review
+    saved = await read_settings(db, user.id, portfolio)
+    if saved["revision"] != body.revision:
+        raise HTTPException(409, "Saved settings changed. Reload before previewing.")
+    try:
+        result = await review(db, user.id, portfolio, body.final_id,
+                              max_stocks=body.max_stocks, policy=body.values.to_policy(),
+                              include_replay=False)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    # This hypothetical result is not a production policy revision or receipt.
+    # No save, approval, broker operation, calibration or AI request occurs.
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    return {**result, "preview": True, "base_policy_revision": saved["revision"]}
+
+
 @router.get("/{portfolio}/anti-churning/review")
 async def anti_churning_review(
-    portfolio: Portfolio, final_id: int = Query(gt=0), max_stocks: int = Query(25, ge=1, le=100),
+    portfolio: Portfolio, response: Response, final_id: int = Query(gt=0), max_stocks: int = Query(25, ge=1, le=100),
     db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
 ):
     from .anti_churning_service import review
     try:
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
         return await review(db, user.id, portfolio, final_id, max_stocks=max_stocks)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

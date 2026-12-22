@@ -218,6 +218,14 @@ def recovery_http_allowed(method, path):
         return True
     if path == "/dashboard/preferences" and method in {"GET", "HEAD", "PUT"}:
         return True
+    if (method == "PUT" and re.fullmatch(
+        r"/runs/scorecards/(?:india|indmoney_us)/anti-churning/settings", path,
+    )) or (method == "POST" and re.fullmatch(
+        r"/runs/scorecards/(?:india|indmoney_us)/anti-churning/preview", path,
+    )):
+        # Owner-scoped analytical policy preferences and read-only hypothetical
+        # review; no provider calls, broker operations or order authorizations.
+        return True
     if method == "PUT" and re.fullmatch(
         r"/runs/scorecards/(?:india|indmoney_us)/anti-churning/risk", path,
     ):
@@ -385,3 +393,4 @@ class RecoveryMiddleware:
             await send({"type": "websocket.close", "code": 1008})
             return
         await self.app(scope, receive, send)
+
