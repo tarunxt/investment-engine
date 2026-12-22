@@ -71,24 +71,29 @@ def verified_calendar_events(events):
 
 
 
-async def read_verified_calendar_events(cutoff, *, sessions=180, future_days=40):
-    """Read only the annual calendars saved by the existing Technical ingestion.
+async def read_verified_calendar_events(cutoff, *, sessions=180, future_days=40, db=None,
+                                        known_at=None, first_day=None, use_cache=True):
+    """Read the published annual calendars without fetching a provider.
 
-    No HTTP call or guessed future weekdays on order-preview/risk preflight.
-    Annual cache keys are populated from the published provider calendar;
-    discard out-of-year data rather than turning a malformed receipt into
-    permission to trade. Missing coverage must remain visible and fail closed.
+    The existing closing archive has reviewed and timestamped calendar
+    receipts. Live review can also use the Tech3 annual cache; historical
+    replay cannot borrow a cache publication without an observation timestamp.
+    Missing coverage remains a visible, fail-closed condition.
     """
     local = cutoff.astimezone(INDIA)
-    first = local.date() - timedelta(days=max(105, sessions * 2))
+    first = first_day or local.date() - timedelta(days=max(105, sessions * 2))
     last = local.date() + timedelta(days=future_days)
-    try:
-        redis = redis_client()
-    except RuntimeError:
-        log.warning("Verified India calendar cache client unavailable")
-        return []
-    if redis is None:
-        return []
+    years = set(range(first.year, last.year + 1))
+    reviewed = {}
+    if db is not None:
+        from app.domains.bottom_fishing import archive_calendar
+        reviewed.update(archive_calendar.reviewed_events())
+    redis = None
+    if use_cache:
+        try:
+            redis = redis_client()
+        except RuntimeError:
+            log.warning("Verified India calendar cache client unavailable")
 
     async def year_events(year):
         try:
@@ -96,11 +101,22 @@ async def read_verified_calendar_events(cutoff, *, sessions=180, future_days=40)
             values = verified_calendar_events(json.loads(raw)) if raw else {}
         except (RedisError, ValueError, TypeError, OSError, TimeoutError):
             log.warning("Verified India calendar cache read unavailable for %s", year)
-            return []
-        return [event for day, event in values.items() if day.startswith(f"{year}-")]
+            return {}
+        return {day: event for day, event in values.items() if day.startswith(f"{year}-")}
 
-    results = await asyncio.gather(*(year_events(year) for year in range(first.year, last.year + 1)))
-    return [event for annual in results for event in annual]
+    cached = {}
+    if redis is not None:
+        for annual in await asyncio.gather(*(year_events(year) for year in sorted(years))):
+            cached.update(annual)
+    covered = {date.fromisoformat(day).year for day in reviewed.keys() | cached.keys()} | {2026}
+    durable = {}
+    if db is not None and years - covered:
+        # Retain the archive's same exact observed-at boundary. Unlike a
+        # mutable Redis key this is usable in a retrospective outcome read.
+        as_of = known_at or cutoff
+        durable = await archive_calendar.observed_events(db, local.date(), as_of, first)
+    merged = {**reviewed, **durable, **cached}
+    return [event for day, event in sorted(merged.items()) if date.fromisoformat(day).year in years]
 
 
 def session_calendar(cutoff, venue, holidays, sessions=60):

@@ -58,7 +58,7 @@ async def risk_preflight(db, owner, portfolio, final):
     if not revision or revision.manifest.get("strategy") != "og":
         raise HTTPException(422, "An OG revision is required")
     now = datetime.now(timezone.utc)
-    schedule = await verified_schedule_for("india" if portfolio == "india" else "us", now)
+    schedule = await verified_schedule_for("india" if portfolio == "india" else "us", now, db=db)
     stamp = cutoff(revision.manifest.get("as_of"))
     if not schedule or not stamp or not max(schedule.values()) <= stamp <= now:
         raise HTTPException(409, "A fresh completed-session OG scan is required for a risk assessment")

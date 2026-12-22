@@ -407,3 +407,44 @@ async def test_india_archive_does_not_read_stock_evidence_when_benchmark_is_unus
             receipts.assert_not_awaited()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_india_durable_calendar_rollover_uses_observation_cutoff_after_cache_eviction(monkeypatch):
+    from app.domains.bottom_fishing.evidence_models import BottomFishingSessionInput
+    from app.domains.scorecards import technical_sources as source
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as conn:
+            for table in (BottomFishingSessionInput, MarketDailyBar, MarketActionWindow):
+                await conn.run_sync(table.__table__.create)
+        sessions = async_sessionmaker(engine)
+        # Synthetic calendar receipts; no claim about the real 2027 calendar.
+        old = {"date": "2027-01-04", "closed_exchanges": ["NSE"], "open_exchanges": []}
+        revised = {"date": "2027-01-04", "closed_exchanges": ["NSE", "BSE"], "open_exchanges": []}
+        known = datetime.fromisoformat("2027-01-04T12:00:00+00:00")
+        async with sessions.begin() as db:
+            db.add_all([
+                BottomFishingSessionInput(session=date(2026,12,31), kind="calendar", revision="old",
+                    observed_at=datetime.fromisoformat("2026-12-31T12:00:00+00:00"), payload={"events":[old]}),
+                BottomFishingSessionInput(session=date(2026,12,31), kind="calendar", revision="future",
+                    observed_at=datetime.fromisoformat("2027-01-05T12:00:00+00:00"), payload={"events":[revised]}),
+            ])
+        monkeypatch.setattr(source, "redis_client", lambda: None)
+        async with sessions() as db:
+            events = await source.read_verified_calendar_events(known, db=db, future_days=0)
+            assert source.verified_calendar_events(events)["2027-01-04"] == old
+            assert max(source.session_calendar(known,"NSE",events)) == "2027-01-01"
+            assert max(source.session_calendar(known,"BSE",events)) == "2027-01-04"
+            later = await source.read_verified_calendar_events(known, db=db,
+                known_at=datetime.fromisoformat("2027-01-06T12:00:00+00:00"), future_days=0, use_cache=False)
+            assert source.verified_calendar_events(later)["2027-01-04"] == revised
+            # The retrospective read has calendar coverage, but must still
+            # report missing benchmark identity rather than a fabricated return.
+            cohort = {"manifest":{"stocks":[{"listing": INDIA_STOCK, "isin": INDIA_ISIN}]},
+                      "screen_day":"2026-12-31"}
+            result, latest, status = await outcomes.load_outcomes(db, "india", [cohort], INDIA_BENCH, known, known, 1)
+            assert (result, latest, status) == ({}, None, "benchmark_identity_unavailable")
+    finally:
+        await engine.dispose()

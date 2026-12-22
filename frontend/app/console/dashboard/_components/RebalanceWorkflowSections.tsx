@@ -81,7 +81,7 @@ import { resolveTechnicalPriceEvidence } from "@/lib/technicalPriceEvidence";
 import { auditResponseHashes } from "@/services/recommendationAudit";
 import { WholeShareTrimChoice } from "@/components/WholeShareTrimChoice";
 import { BasketUnitsPopup } from "@/components/BasketUnitsPopup";
-import { useAntiChurningReview, churnColumns, churnHeaders, churnCells, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
+import { useAntiChurningReview, churnColumns, churnHeaders, churnCells, directionalBlockerReason, AntiChurningRiskControls, AntiChurningReplay } from "@/components/BasketAntiChurning";
 import { BasketColumnTable, BasketColumnPicker, BasketColumnRename } from "@/components/BasketColumnPicker";
 import { BuyHistoryTools, buyHistoryCells, buyHistoryColumns, buyHistoryHeaders, buyHistoryTransactionRows, useBasketBuyHistory } from "@/components/BasketBuyHistory";
 import { basketBuyHistory, basketBuyHoldings, buyHistoryCoverage } from "@/lib/basketBuyHistory";
@@ -3308,7 +3308,11 @@ function ScopedZerodhaBasketPreviewDialog({
       if (!checked || churnSizing.has(key)) continue;
       const rawAction = raw.comparison.action;
       const eligible = ["Trim", "Sell All", "Buy New", "Add more"].includes(checked.decision);
-      if (!eligible) continue;
+      if (!eligible) {
+        const reason = directionalBlockerReason(checked, rawAction);
+        if (reason) churnSizingReasons.set(key, reason);
+        continue;
+      }
       if (raw.comparison.difference == null || Math.abs(raw.comparison.difference) < .01 ||
           !raw.actionSizing.price || !raw.actionSizing.stocks) {
         churnSizingReasons.set(key, "Guard permits review, but raw allocation, meaningful weight difference or verified sizing is unavailable.");
@@ -4201,7 +4205,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   {!churnEnabled && !swingRow && savedRow?.action && <span className="mt-1 block text-xs text-slate-600">Stage 4 signal: {savedRow.action}</span>}
                                 </td>
                                 {swingRow ? swingCells(swingRow) : displayCalculations.cells({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) },
-                                  entryReview ? entryCell(order.id, entryReview) : undefined, churnEnabled ? churnCells(churn.expanded, churnRows[stockIdentity(order.symbol, order.exchange)] && {...churnRows[stockIdentity(order.symbol, order.exchange)], decision: churnSizing.get(stockIdentity(order.symbol, order.exchange))?.action ?? (churnRows[stockIdentity(order.symbol, order.exchange)].decision === "Manual Review" ? "Manual Review" : churnRows[stockIdentity(order.symbol, order.exchange)].decision === "Watchlist" ? "Watchlist" : "Hold")}, churn.loading, guardedWeight(order.symbol, order.exchange, order.amount, draftDirection(order.draftContext?.action)), churnSizingReasons.get(stockIdentity(order.symbol, order.exchange))) : undefined,
+                                  entryReview ? entryCell(order.id, entryReview) : undefined, churnEnabled ? churnCells(churn.expanded, churnRows[stockIdentity(order.symbol, order.exchange)] && {...churnRows[stockIdentity(order.symbol, order.exchange)], decision: churnSizing.get(stockIdentity(order.symbol, order.exchange))?.action ?? (churnRows[stockIdentity(order.symbol, order.exchange)].decision === "Manual Review" ? "Manual Review" : churnRows[stockIdentity(order.symbol, order.exchange)].decision === "Watchlist" ? "Watchlist" : "Hold")}, churn.loading, guardedWeight(order.symbol, order.exchange, order.amount, draftDirection(order.draftContext?.action)), churnSizingReasons.get(stockIdentity(order.symbol, order.exchange)) ?? (churnRows[stockIdentity(order.symbol, order.exchange)] ? directionalBlockerReason(churnRows[stockIdentity(order.symbol, order.exchange)], rawGroupById.get(order.id)) : undefined)) : undefined,
                                   churnEnabled ? { units: order.units ?? 0, amount: order.amount ?? 0, side: draftDirection(order.draftContext?.action) } : undefined)}
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700" data-sort-value={usBasket ? order.units : undefined}>
                                   {swingRow ? formatBasketQuantity(order.units) : <BasketDraftUnits fractional={usBasket} symbol={order.symbol} action={order.draftContext?.action ?? null} units={order.units} onChange={churnEnabled && !churnAllowed.has(stockIdentity(order.symbol, order.exchange)) || indiaEstimateOnly || usBasket && order.price === null ? undefined : units => setManualDraftUnits(current => ({ ...current, [order.id]: units }))}>{displayCalculations.units?.({ symbol: order.symbol, exchange: order.exchange, score: order.detail.calculatedScore, ...displayQuote(order.symbol, order.exchange) }, "Units action", order.units)}</BasketDraftUnits>}
@@ -4313,7 +4317,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                 {swingRow ? <td className="whitespace-nowrap px-4 py-3">{swingRow.evidenceStatus ?? "—"}</td> : <td>—</td>}
                                 {!entryEnabled && <td>{swingRow?.action ?? "—"}</td>}<td>{churnEnabled ? "—" : draftDirection(action) ?? "—"}</td>
                                 {swingRow ? swingCells({...swingRow, draft: null}) : displayCalculations.cells(stock, entryReview ? entryCell(id, entryReview) : undefined,
-                                  churnEnabled ? churnCells(churn.expanded, churnRows[row.listing] && {...churnRows[row.listing], decision: ["Manual Review", "Watchlist"].includes(churnRows[row.listing].decision) ? churnRows[row.listing].decision : "Hold"}, churn.loading, guardedWeight(row.symbol, row.exchange, 0, null), churnSizingReasons.get(row.listing) ?? (["Buy New", "Add more", "Sell All", "Trim"].includes(churnRows[row.listing]?.decision ?? "") ? "No executable draft for this listing." : undefined)) : undefined,
+                                  churnEnabled ? churnCells(churn.expanded, churnRows[row.listing] && {...churnRows[row.listing], decision: ["Manual Review", "Watchlist"].includes(churnRows[row.listing].decision) ? churnRows[row.listing].decision : "Hold"}, churn.loading, guardedWeight(row.symbol, row.exchange, 0, null), churnSizingReasons.get(row.listing) ?? (churnRows[row.listing] ? directionalBlockerReason(churnRows[row.listing], displayCalculations.metrics(stock).comparison.action) : undefined) ?? (["Buy New", "Add more", "Sell All", "Trim"].includes(churnRows[row.listing]?.decision ?? "") ? "No executable draft for this listing." : undefined)) : undefined,
                                   churnEnabled ? { units: 0, amount: 0, side: null } : undefined)}
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700">
                                   {isZerodhaPreview && !swingRow ? (

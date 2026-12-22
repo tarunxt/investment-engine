@@ -88,6 +88,15 @@ export function churnHeaders(expanded: boolean, bodyId: string, onToggle: () => 
     {decisionLabels.map(label => <th key={label} data-column-label={label} className="px-3 py-2 font-semibold text-violet-900">{label}</th>)}
   </Fragment>;
 }
+// The engine evaluates both directions, independently of the raw allocation.
+// For a non-executable raw entry, a sell-only FIFO reason must never be
+// promoted to the primary reason. Keep urgent manual-review findings intact.
+export function directionalBlockerReason(row: ChurnRow, rawAction: string | null | undefined) {
+  if (row.decision === "Manual Review" || !["buy new", "add more"].includes(rawAction?.toLowerCase() ?? "")) return undefined;
+  const blockers = row.entry_blockers;
+  if (!blockers?.length) return undefined;
+  return (blockers.find(item => item.reason === row.reason) ?? blockers[0]).reason;
+}
 function checkValue(key: string, row: ChurnRow | undefined, loading: boolean) {
   if (!row) return loading ? "Checking…" : "Unavailable";
   if (key === "sessionMean") return row.five_session_mean == null ? "Unavailable" : `${row.five_session_mean.toFixed(2)} / 100 · ${row.five_session_count}/5 sessions`;
