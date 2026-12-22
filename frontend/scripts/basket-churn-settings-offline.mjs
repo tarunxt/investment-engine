@@ -53,14 +53,14 @@ try {
   await writeFile(path.join(temp,"loader.cjs"),`const ts=require(${JSON.stringify(require.resolve("typescript"))});module.exports=function(s){return ts.transpileModule(s,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2020},fileName:this.resourcePath}).outputText;};`);
   await writeFile(path.join(temp,"css-loader.cjs"),"module.exports=function(){return 'module.exports={};';};");
   const w=require("next/dist/compiled/webpack/webpack");
-  await new Promise((resolve,reject)=>w.webpack({mode:"development",devtool:false,entry:path.join(temp,"entry.tsx"),output:{path:temp,filename:"bundle.js"},resolve:{extensions:[".tsx",".ts",".js"],modules:[path.join(root,"node_modules"),"node_modules"],alias:{"@/services/api$":path.join(temp,"api.ts"),"@":root}},module:{rules:[{test:/\.tsx?$/,use:path.join(temp,"loader.cjs")},{test:/\.css$/,use:path.join(temp,"css-loader.cjs")}]},plugins:[new w.webpack.DefinePlugin({"process.env.NODE_ENV":JSON.stringify("development")})]},(e,s)=>e?reject(e):s.hasErrors()?reject(new Error(s.toString({all:false,errors:true}))):resolve()));
+  await new Promise((resolve,reject)=>w.webpack({mode:"development",devtool:false,entry:path.join(temp,"entry.tsx"),output:{path:temp,filename:"bundle.js"},resolve:{extensions:[".tsx",".ts",".js"],modules:[path.join(root,"node_modules"),"node_modules"],alias:{"@/services/api$":path.join(temp,"api.ts"),"@":root}},module:{rules:[{test:/\.tsx?$/,use:path.join(temp,"loader.cjs")},{test:/\.css$/,use:path.join(temp,"css-loader.cjs")}]},plugins:[new w.webpack.DefinePlugin({"process.env.NODE_ENV":JSON.stringify("development"),"process.env.NEXT_PUBLIC_DISABLE_AUTH":JSON.stringify("false"),"process.env.NEXT_PUBLIC_DISABLE_API_PROXY":JSON.stringify("false"),"process.env.NEXT_PUBLIC_API_URL":JSON.stringify(""),"process.env.NEXT_PUBLIC_FRONTEND_URL":JSON.stringify(""),"process.env.NEXTAUTH_URL":JSON.stringify(""),"process.env.BACKEND_API_URL":JSON.stringify(""),"process.env.API_URL":JSON.stringify("")})]},(e,s)=>e?reject(e):s.hasErrors()?reject(new Error(s.toString({all:false,errors:true}))):resolve()));
   const bundle=await readFile(path.join(temp,"bundle.js"));
   server=createServer((req,res)=>{if(req.url==="/bundle.js"){res.setHeader("Content-Type","text/javascript");return res.end(bundle);}res.setHeader("Content-Type","text/html");res.end("<!doctype html><meta charset=utf-8><div id=root></div><script src=/bundle.js></script>");});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const origin="http://127.0.0.1:"+server.address().port;
   browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}:{})});
   const page=await browser.newPage({viewport:{width:1600,height:1000}}),errors=[],denied=[];
-  page.on("pageerror",e=>errors.push(e.message));
+  page.on("pageerror",e=>{errors.push(e.message);console.error("Fixture page error:",e.message);});
   await page.route("**/*",route=>{if(new URL(route.request().url()).origin!==origin){denied.push(route.request().url());return route.abort();}return route.continue();});
   await page.goto(origin);
   const open=()=>page.getByRole("button",{name:"Blockers & Settings"}).click();
@@ -70,8 +70,7 @@ try {
   const decline=dialog.getByRole("spinbutton",{name:/Score deterioration threshold/});
   const save=dialog.getByRole("button",{name:"Save policy"});
   await fifo.waitFor();assert.equal(await fifo.inputValue(),"10");
-  assert.equal(await dialog.getByRole("columnheader",{name:"Edit threshold"}).count(),1);
-  assert.equal(await dialog.getByRole("columnheader",{name:"Blocked by this check"}).count(),1);
+  assert.deepEqual(await dialog.locator("thead th").allTextContents(),["Check","Edit threshold","Clear this check","Blocked by this check","Unverified / N/A"]);
   // Rapid edits and a delayed old reply must not replace the more recent draft.
   await fifo.fill("6");await page.waitForFunction(()=>window.fixture.previews===1);
   await fifo.fill("5");await decline.fill("5");
