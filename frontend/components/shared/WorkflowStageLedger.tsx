@@ -11,7 +11,7 @@ import { WorkflowTileGroup } from "./WorkflowTileGroup";
 import { WorkflowTileHeader, stageMenuActions, type StageDestination, type TileAction, type TileRemoval } from "./WorkflowTileMenu";
 import { compactAiTileRows } from "./aiTileMetrics";
 import { StageErrorDetails } from "./StageErrorDetails";
-import { StageStatusIcon, stageTileBorder, formatDuration, parseTimestampMs, getStageClasses, getStageLedgerTone, getIdleStageRows, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
+import { StageStatusIcon, stageTileBorder, formatDuration, parseTimestampMs, getStageClasses, getStageLedgerTone, getIdleStageRows, getStageOutcome, getStageTileLabel, STAGE_METADATA, type WorkflowStageTile } from "./WorkflowStageTile";
 
 import { ScreenerLane } from "@/components/screeners/ScreenerLane";
 import { screenerParametersHref } from "@/components/screeners/csvScreener";
@@ -213,6 +213,9 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
     const mergeInfo = active && workflowSequence != null && parameterStage?.info.workflowSequence === workflowSequence
       ? parameterStage.info : swing?.info;
     const merged = mergeInfo?.sourceRevision != null;
+    const mergeBlocked = !active && !merged && mergeInfo && workflowSequence != null &&
+      mergeInfo.workflowSequence === workflowSequence && getStageOutcome(mergeInfo) === "failed";
+    const mergeState = merged ? "completed" : mergeBlocked ? "failed" : "idle";
     const parametersLink = market
       ? { href: screenerParametersHref(market === "zerodha" ? "india" : "us", workflowSequence) } : undefined;
     const lanes = [
@@ -297,11 +300,11 @@ export function WorkflowStageLedger({ workflowSequence, children, enabled, view 
               active={active || swing.info.state === "running"}
               waitingState={stages.some(stage => stage.stage === "sync" && stage.info.state === "running")
                 ? swing.info.state === "queued" ? "queued" : "idle" : undefined}/>}
-            <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${merged ? getStageClasses("completed") : "border-indigo-300 bg-indigo-50"}`}>
-              <p className={`mb-1 text-xs font-semibold ${merged ? "text-emerald-800" : "text-indigo-700"}`}>Stage 2 output</p>
-              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: merged ? "completed" : "idle" }, onManageSource ? { onSelect: onManageSource } : undefined)}
+            <div className={`mt-4 rounded-lg border-t-2 p-3 text-sm ${mergeState === "idle" ? "border-indigo-300 bg-indigo-50" : getStageClasses(mergeState)}`}>
+              <p className={`mb-1 text-xs font-semibold ${merged ? "text-emerald-800" : mergeBlocked ? "text-red-800" : "text-indigo-700"}`}>Stage 2 output</p>
+              {tileHeader("merge", "Merge contenders", [...(onManageSource ? [{label:"Manage Stage 2 inputs",onSelect:onManageSource}] : []), ...(parametersLink ? [{label:"Get Technical and Fundamental parameters", ...parametersLink}] : []), { label: "Stock Flow", onSelect: onStockFlowClick }, { label: "History", href: historyHref }], { state: mergeState }, onManageSource ? { onSelect: onManageSource } : undefined)}
               <div id={`${detailId}-merge`}>
-                <p>{mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
+                <p>{mergeBlocked ? "Merge blocked by Swing Scan" : mergeSummary(mergeInfo, true, Boolean(expandedTiles.merge))}</p>
                 {expandedTiles.merge && <p className="text-xs">Swing listings · {mergeInfo.recommendedStocks ?? "Not available"}</p>}
               </div>
             </div>

@@ -322,6 +322,13 @@ def _stage_response(
         if not any(_status_value(job.status) in {"pending", "processing", "scheduled"} for job in jobs):
             status = "partial"
             summary["run_status"] = "partial"
+    completed_at = event.completed_at if event else None
+    if stage == "swing" and status == "failed" and event and event.run_id is not None:
+        # The workflow can record the failed receipt after parallel screeners settle.
+        # Keep the linked Swing attempt's finish distinct from that workflow stop.
+        linked = next((run for run in runs if run.id == event.run_id), None)
+        if linked is not None and _status_value(linked.status) == "failed":
+            completed_at = _earliest_timestamp([completed_at, linked.updated_at])
     return AutoRebalanceStageResponse(
         stage=stage,
         status=status,
@@ -340,9 +347,7 @@ def _stage_response(
             else _earliest_timestamp([*(run.created_at for run in runs), *(job.created_at for job in standalone_jobs)])
         ),
         completed_at=(
-            event.completed_at
-            if event and event.completed_at
-            else _latest_timestamp(
+            completed_at or _latest_timestamp(
                 [
                     *(run.updated_at for run in runs if _is_terminal_auto_rebalance_status(_status_value(run.status))),
                     *(job.updated_at for job in standalone_jobs if _is_terminal_auto_rebalance_status(_status_value(job.status))),
