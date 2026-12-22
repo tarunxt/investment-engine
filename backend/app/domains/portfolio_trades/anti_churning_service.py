@@ -309,7 +309,7 @@ def threat_status(row, final_result, now, schedule, assessment):
             else "Inconclusive — incomplete threat categories")
 
 
-async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_stocks=25, calibration=False):
+async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_stocks=25, calibration=False, include_replay=True):
     now = now or datetime.now(timezone.utc)
     policy_revision = None
     if policy is None:
@@ -510,7 +510,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
     for shadow in shadows.values():
         apply_sale_budget(shadow, market, budget, data["weekly_sold"], data["assets"])
     replay = None
-    if not calibration:
+    if not calibration and include_replay:
         from .anti_churning_replay import read_replay
         replay = await db.run_sync(read_replay, owner, market, sessions, policy.protection_sessions)
     return {"policy": POLICY_VERSION, "policy_revision": policy_revision, "policy_settings": policy_settings,
