@@ -492,7 +492,7 @@ test('actual broker preview renders US copy and labels without India routing con
  const reviewDeltas = new Map();
  const usAllocations = new Map();
  let sizingAssets;let providerQuotes=[];let historyState={};const tileComponent=()=>null;
- const bindings={useAntiChurningReview:()=>({loading:false,expanded:false}),churnColumns:()=>({after:"Action New",labels:[]}),churnHeaders:()=>null,churnCells:()=>null,usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,FreezeBasketButton:stub,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false,retry:()=>{}}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
+ const bindings={useAntiChurningReview:()=>({loading:false,expanded:false}),churnColumns:()=>({after:"Action New",labels:[]}),churnHeaders:()=>null,churnCells:()=>null,directionalBlockerReason:load('../components/BasketAntiChurning.tsx',{}).directionalBlockerReason,usEquitySession:()=>"open",...scorecardBasket,...cashMath,SortableDataTable:"table",...load("../components/scorecards/SavedBasketScore.tsx",{useState:React.useState}),...math,...load("../lib/actionColorScheme.ts"),...submissionSafety,...reviewDialogHooks,FreezeBasketButton:stub,BasketResizeHandles:stub,BasketMarketClosedNotice:({closed})=>closed?React.createElement("button",{"aria-haspopup":"dialog"},"Markets closed"):null,basketActionGroup:math.basketActionGroup,...draftMath,BasketDraftUnits:load('../components/BasketDraftUnits.tsx',draftMath).BasketDraftUnits,BasketColumnTable:props=>props.children,kiteWeightContext:math.kiteWeightContext,kiteHoldingQuantity:math.kiteHoldingQuantity,stockIdentity:math.stockIdentity,validDisplayPrice:math.validDisplayPrice,useRef:initial=>({current:initial}),useId:()=>"fixture-order-blockers",useBasketDisplayQuotes:(_open,market,instruments)=>({quotes:market==="us"?providerQuotes.filter(row=>instruments.includes(row.instrument)):[],vendorQuotes:market==="us"?providerQuotes:[],upstoxQuotes:providerQuotes,loading:false,retry:()=>{}}),verifiedFetchedDisplayQuote:math.verifiedFetchedDisplayQuote,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect:()=>{},useBasketDisplayCalculations:(_open,_market,_stocks,assets)=>{sizingAssets=assets;return({parameters:math.defaultDisplayParameters(),metrics:reviewDeltas.size ? stock=>{
    const us = usAllocations.get(stock.symbol);
    if (us) {
      const comparison = math.weightComparison(us.value, assets, us.target);
@@ -2464,4 +2464,18 @@ test("expanded anti-churning fields distinguish entry blockers, FIFO expiry and 
   assert.match(JSON.stringify(value("Protection Expiry \/ Recheck")), /7 sessions left · date unverified/);
   assert.match(JSON.stringify(value("Protection Expiry \/ Recheck")), /projected after close 2026-12-24/);
   assert.equal(value("Anti-Churning Reason"), "Raw allocation does not agree");
+});
+
+test("raw add blocked by Stage 4 never displays a sell-only FIFO protection reason", () => {
+  const { directionalBlockerReason } = load('../components/BasketAntiChurning.tsx', {});
+  const row = {decision:"Hold", reason:"FIFO purchase lot protected",
+     entry_blockers:[{code:"stage4_entry",reason:"No eligible Stage 4 Add more signal"},
+                     {code:"threat",reason:"Fresh complete threat verification required"}]};
+  assert.equal(directionalBlockerReason(row, "Add more"), "No eligible Stage 4 Add more signal");
+  assert.equal(directionalBlockerReason(row, "Add More"), "No eligible Stage 4 Add more signal");
+  assert.equal(directionalBlockerReason(row, "Sell All"), undefined);
+  assert.equal(directionalBlockerReason({...row,decision:"Manual Review"}, "Add more"), undefined);
+  const cooldown = {...row,decision:"Watchlist",reason:"Recent sale — re-entry protection",
+     entry_blockers:[...row.entry_blockers,{code:"reentry",reason:"Recent sale — re-entry protection"}]};
+  assert.equal(directionalBlockerReason(cooldown, "Buy New"), cooldown.reason);
 });
