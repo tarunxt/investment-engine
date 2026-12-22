@@ -28,7 +28,6 @@ RETRY_DELAY = 300
 ACTION_ARCHIVE = "tight-actions:"
 CLOSING_ACTION_ARCHIVE = "close-actions:"
 ACTION_BATCH_DAYS = 14
-NSE_ACTION_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
 NSE_LISTS = (
     ("https://archives.nseindia.com/content/equities/EQUITY_L.csv", "tech3:nse-equity-list:v1"),
     ("https://archives.nseindia.com/emerge/corporates/content/SME_EQUITY_L.csv", "tech3:nse-sme-list:v1"),
@@ -108,23 +107,7 @@ async def action_receipt(client, cache, first, last):
             pass
     if not await cache.set(key + ":fetch", "1", nx=True, ex=RETRY_DELAY):
         return None
-    url = market_archive.nse_action_url(start, end)
-    primary = url.replace("www.nseindia.in", "www.nseindia.com")
-    try:
-        async with asyncio.timeout(6):
-            rows, source = await technical_sources.fetch_nse_action_window(
-                client, primary, start, end, headers={"Accept": "application/json"}, timeout=5)
-            technical_sources.nse_actions(rows, ())
-    except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError):
-        # The other official host may require its public action viewer's session.
-        try:
-            async with asyncio.timeout(3):
-                await download(client, NSE_ACTION_PAGE, timeout=3)
-        except (httpx.HTTPError, TimeoutError, ValueError):
-            pass
-        rows, source = await technical_sources.fetch_nse_action_window(
-            client, url, start, end, headers={"Referer": NSE_ACTION_PAGE, "Accept": "application/json"}, timeout=6)
-        technical_sources.nse_actions(rows, ())
+    rows, source = await technical_sources.verified_nse_action_ledger(client, start, end)
     observed = datetime.now(timezone.utc)
     await cache.set(key, json.dumps({"rows": rows, "url": source, "observed_at": observed.isoformat()}), ex=3600)
     return rows, source, observed
