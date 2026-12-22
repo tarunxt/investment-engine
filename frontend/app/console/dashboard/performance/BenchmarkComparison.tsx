@@ -25,6 +25,10 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
   const livePortfolio = session?.live_portfolio;
   const usesLivePnl = Boolean(livePortfolio && session?.portfolio_captured_at === livePortfolio.as_of);
   const marketOpen = liveSession?.market_open;
+  const holdings = livePortfolio?.holdings;
+  const priced = holdings?.filter(row => row.price != null).length ?? 0;
+  const changes = holdings?.filter(row => row.day_pct != null).length ?? 0;
+  const partial = !!holdings?.length && changes < holdings.length;
   const delayed = (stamp: string) => liveSession && marketOpen &&
     Date.parse(liveSession.checked_at) - Date.parse(stamp) > 120_000;
   const estimate = session?.us_estimate;
@@ -156,7 +160,10 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
                 {livePortfolio.holdings_as_of && <p>{market === "india" ? "Kite quantities from" : "INDmoney quantities from"}{" "}
                   <time dateTime={livePortfolio.holdings_as_of}>{formatCapture(livePortfolio.holdings_as_of)}</time>
                 </p>}
-                {marketOpen && livePortfolio.day_pct == null && <p>Daily P&amp;L awaits previous closing prices.</p>}
+                {marketOpen && partial && <p role="status">
+                  Regular-session prices: {priced} of {holdings!.length} holdings · Daily changes: {changes} of {holdings!.length}.
+                </p>}
+                {marketOpen && livePortfolio.day_pct == null && <p>Daily P&amp;L awaits {priced < (holdings?.length ?? 0) ? "remaining verified holding prices" : "previous closing prices"}.</p>}
               </>
             )}
             {visible && estimate && marketValue != null && (
@@ -175,9 +182,9 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
             )}
             {visible && estimate && session && marketValue == null && (
               <>
-                <p>Saved US prices cover {estimate.priced_count} of {estimate.holdings_count} holdings for{" "}
+                {!holdings?.length && <p>Saved US prices cover {estimate.priced_count} of {estimate.holdings_count} holdings for{" "}
                   <time dateTime={session.day}>{formatSession(session.day)}</time>.
-                </p>
+                </p>}
                 {onPricesSaved && estimate.snapshot_id > 0 && (
                   <UsPricePaste key={estimate.snapshot_id} snapshotId={estimate.snapshot_id} onSaved={onPricesSaved} />
                 )}
@@ -192,6 +199,10 @@ export function BenchmarkComparison({ market, state, visible, onPricesSaved, sel
             {visible && marketOpen && liveSession?.portfolio_status === "reconnect_kite" && <p>Reconnect Kite to refresh your portfolio.</p>}
             {visible && marketOpen && liveSession?.portfolio_status === "import_holdings" && <p>Import your latest INDmoney holdings to refresh your portfolio estimate.</p>}
             {visible && marketOpen && liveSession?.portfolio_status === "waiting" && <p>Waiting for updated portfolio prices.</p>}
+            {marketOpen && liveSession?.refreshed_at && <p>
+              Server refresh: <time dateTime={liveSession.refreshed_at}>{formatQuoteTime(liveSession.refreshed_at)}</time>
+              {liveSession.refresh_lane === "dedicated" ? " · Automatic background refresh" : liveSession.refresh_lane === "fallback" ? " · Fallback refresh" : ""}
+            </p>}
             {state?.failed ? <p>Saved comparison could not be refreshed.</p>
               : missingBenchmarks && (marketOpen ? <p>{waitingForClose ? "Waiting for the previous closing price." : "Waiting for current benchmark quotes."}</p>
                 : data.benchmark_status === "pending" ? <p>Refreshing benchmarks…</p>

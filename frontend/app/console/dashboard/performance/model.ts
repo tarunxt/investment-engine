@@ -49,6 +49,8 @@ export type LivePerformance = {
   market_open: boolean;
   regular_close?: boolean;
   checked_at: string;
+  refreshed_at?: string | null;
+  refresh_lane?: "dedicated" | "fallback" | null;
   indices: Partial<Record<Benchmark, LiveIndex>>;
   portfolio: LivePortfolio | null;
   portfolio_status: "waiting" | "ready" | "reconnect_kite" | "import_holdings";
@@ -104,8 +106,9 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
   const values = { ...session.benchmarks };
   for (const key of Object.keys(live.indices)) {
     const mark = live.indices[key];
-    if (mark && mark.change_pct != null) {
+    if (mark) {
       liveIndices[key] = mark;
+      // Show the verified level even when the previous close is not yet known.
       values[key] = mark.change_pct ?? undefined;
     }
   }
