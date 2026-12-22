@@ -70,6 +70,39 @@ def verified_calendar_events(events):
     return result
 
 
+
+async def read_verified_calendar_events(cutoff, *, sessions=180, future_days=40):
+    """Read only the annual calendars saved by the existing Technical ingestion.
+
+    No HTTP call or guessed future weekdays on order-preview/risk preflight.
+    Annual cache keys are populated from the published provider calendar;
+    discard out-of-year data rather than turning a malformed receipt into
+    permission to trade. Missing coverage must remain visible and fail closed.
+    """
+    local = cutoff.astimezone(INDIA)
+    first = local.date() - timedelta(days=max(105, sessions * 2))
+    last = local.date() + timedelta(days=future_days)
+    try:
+        redis = redis_client()
+    except RuntimeError:
+        log.warning("Verified India calendar cache client unavailable")
+        return []
+    if redis is None:
+        return []
+
+    async def year_events(year):
+        try:
+            raw = await asyncio.wait_for(redis.get(f"tech3:calendar-year:v1:{year}"), timeout=2)
+            values = verified_calendar_events(json.loads(raw)) if raw else {}
+        except (RedisError, ValueError, TypeError, OSError, TimeoutError):
+            log.warning("Verified India calendar cache read unavailable for %s", year)
+            return []
+        return [event for day, event in values.items() if day.startswith(f"{year}-")]
+
+    results = await asyncio.gather(*(year_events(year) for year in range(first.year, last.year + 1)))
+    return [event for annual in results for event in annual]
+
+
 def session_calendar(cutoff, venue, holidays, sessions=60):
     local=cutoff.astimezone(INDIA)
     by_date = verified_calendar_events(holidays)

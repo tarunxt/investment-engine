@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from math import isfinite
 
-POLICY_VERSION = "anti-churning-v1"
+POLICY_VERSION = "anti-churning-v2"
 ZERO = Decimal(0)
 
 
@@ -123,9 +123,54 @@ def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
         "replacement": "Not evaluated; allocation rank alone cannot justify exit",
         "restrictions": "Pending portfolio checks",
     }
+    entry_blockers, exit_blockers = [], []
+    def block(target, code, reason):
+        target.append({"code": code, "reason": reason})
+    entry_signal = "Add more" if holding else "Buy New"
+    if data_issue:
+        for target in (entry_blockers, exit_blockers):
+            block(target, "data", data_issue)
+    if not sessions:
+        for target in (entry_blockers, exit_blockers):
+            block(target, "calendar", "Verified trading calendar unavailable")
+    if not row.get("trade_eligible") or row.get("action") != entry_signal or score(row.get("final")) is None:
+        block(entry_blockers, "stage4_entry", f"No eligible Stage 4 {entry_signal} signal")
+    if recent_sale is None:
+        block(entry_blockers, "reentry_unknown", "Trading-session or recent-sale evidence unavailable")
+    elif recent_sale:
+        block(entry_blockers, "reentry", "Recent sale — re-entry protection")
+    if not holding and (rank is None or rank > max_stocks):
+        block(entry_blockers, "rank", "Outside entry ranking")
+    if threat != "No verified material threat":
+        block(entry_blockers, "threat", "Fresh complete threat verification required")
+        block(exit_blockers, "threat", "Fresh complete threat verification required")
+    if chart != "Verified buy setup":
+        block(entry_blockers, "setup", "Verified buy setup required")
+    if holding and (not row.get("trade_eligible") or row.get("action") not in ("Trim", "Sell All")):
+        block(exit_blockers, "stage4_exit", "No eligible Stage 4 exit signal")
+    if holding and chart != "Original thesis invalidated":
+        block(exit_blockers, "thesis", "Original thesis invalidation not verified")
+    ages = [completed_after(fill.trade_date, sessions) for fill, _ in lots] if holding else []
+    mature = ZERO
+    for (_, units), age in zip(lots, ages):
+        if age is None or age < policy.protection_sessions:
+            break
+        mature += units
+    if holding and not lots:
+        for target in (entry_blockers, exit_blockers):
+            block(target, "lots", "Open purchase lots unavailable")
+    if holding and not mature:
+        block(exit_blockers, "fifo", "No mature FIFO prefix; purchase lots protected or age unavailable")
     def result(action, reason, quantity=ZERO):
         return {"decision": action, "reason": reason, "max_sell_quantity": str(quantity),
-                "checks": checks, "stage4_signal": row.get("action")}
+                "checks": checks, "stage4_signal": row.get("action"),
+                "entry_blockers": entry_blockers, "exit_blockers": exit_blockers,
+                "mature_fifo_quantity": str(mature) if not data_issue and lots and all(a is not None for a in ages) else None,
+                "protected_fifo_quantity": str(max(ZERO, holding - mature)) if not data_issue and lots and all(a is not None for a in ages) else None,
+                "fifo_lots": [{"purchase_date": fill.trade_date.isoformat(), "quantity": str(units),
+                               "completed_sessions": age,
+                               "remaining_sessions": max(0, policy.protection_sessions - age) if age is not None else None}
+                              for (fill, units), age in zip(lots, ages)]}
     if threat == "Verified major threat":
         return result("Manual Review", "Verified adverse evidence — urgent exit review")
     if data_issue:
@@ -133,7 +178,7 @@ def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
     if chart == "Chart exit supported":
         return result("Manual Review", "Verified support break — urgent exit review")
     if not holding:
-        if recent_sale is None:
+        if recent_sale is None or not sessions:
             return result("Watchlist", "Trading-session or recent-sale evidence unavailable")
         if recent_sale:
             return result("Watchlist", "Recent sale — re-entry protection")
@@ -147,7 +192,6 @@ def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
     if not lots:
         return result("Manual Review", "Open purchase lots unavailable")
     # Only a FIFO prefix may be sold. A recent top-up never resets older lots.
-    ages = [completed_after(fill.trade_date, sessions) for fill, _ in lots]
     checks["holding"] = ", ".join(f"{qty} shares: {age if age is not None else '?'} completed sessions"
                                  for (_, qty), age in zip(lots, ages))
     signature = score_signature(row)
@@ -170,23 +214,38 @@ def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
             permitted += quantity
     checks["decline"] = ", ".join(f"{delta:+.2f} pts" if delta is not None else "Not comparable" for delta, _ in comparisons)
     checks["persistence"] = ", ".join(f"{count}/{policy.confirmation_sessions} sessions" for _, count in comparisons)
+    if comparisons[0][0] is None:
+        block(exit_blockers, "comparable", "Purchase and current scores not comparable")
+    elif comparisons[0][0] > -policy.decline_points:
+        block(exit_blockers, "decline", "Material score deterioration not established")
+    if comparisons[0][1] < policy.confirmation_sessions:
+        block(exit_blockers, "persistence", "Deterioration not confirmed across completed sessions")
     if any(age is None for age in ages):
         return result("Manual Review", "Trading calendar coverage unavailable")
+    # A buy is not a disposal of an open lot. Never apply sale-age or
+    # purchase-score deterioration requirements to a verified addition.
+    if row.get("action") == "Add more" and not entry_blockers:
+        checks["replacement"] = "N/A — addition to a held position"
+        return result("Add more", "Eligible add setup; subject to cash and weight")
+    if chart == "Original thesis invalidated" and permitted == ZERO:
+        return result("Manual Review", "Verified original thesis invalidation — urgent review")
     if permitted == ZERO:
+        if row.get("action") == "Add more" and row.get("trade_eligible") and entry_blockers:
+            return result("Hold", entry_blockers[0]["reason"])
         if ages[0] < policy.protection_sessions:
-            return result("Manual Review" if chart == "Original thesis invalidated" else "Hold",
-                          "Original thesis invalidation during protection — urgent review" if chart == "Original thesis invalidated" else "FIFO purchase lot protected")
+            return result("Hold", "FIFO purchase lot protected")
         if comparisons[0][0] is None:
             return result("Manual Review", "Purchase and current scores not comparable")
-        # A verified strong add can pass without using an exit signal.
-        if row.get("trade_eligible") and row.get("action") == "Add more" and threat == "No verified material threat" and chart == "Verified buy setup":
-            return result("Add more", "Eligible add setup; subject to cash and weight")
+        if row.get("action") == "Add more" and row.get("trade_eligible"):
+            return result("Hold", entry_blockers[0]["reason"] if entry_blockers else "Addition not authorised")
         return result("Hold", "No persistent material deterioration")
     if threat != "No verified material threat" or chart in ("Unverified", "Confirm downside"):
         return result("Manual Review", "Persistent deterioration; threat or chart evidence incomplete")
     if chart == "Original thesis invalidated" and row.get("trade_eligible") and row.get("action") in ("Trim", "Sell All"):
         quantity = min(permitted, lots[0][1], holding / 2 if row["action"] == "Trim" else holding)
         return result("Sell All" if quantity == holding else "Trim", "Confirmed invalidation of original setup and persistent material deterioration", quantity)
+    if chart == "Original thesis invalidated":
+        return result("Manual Review", "Verified original thesis invalidation — urgent review")
     if rank is not None and rank <= max_stocks + policy.retention_buffer and row.get("action") not in ("Trim", "Sell All"):
         return result("Hold", "Retained within ranking buffer")
     # A comparison alone is not a thesis break. Explicit risk or thesis review is

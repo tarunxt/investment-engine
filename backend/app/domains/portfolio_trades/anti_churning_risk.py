@@ -10,7 +10,7 @@ from app.domains.auth.workflow_models import read_stage_models
 from app.domains.scorecards import storage, threat_workflow, threat_spend
 from app.domains.scorecards.threat_lineage import cutoff
 
-from .anti_churning_service import schedule_for
+from .anti_churning_service import verified_schedule_for
 
 log = logging.getLogger(__name__)
 ACTION = "anti_churning.risk_opt_in"
@@ -58,7 +58,7 @@ async def risk_preflight(db, owner, portfolio, final):
     if not revision or revision.manifest.get("strategy") != "og":
         raise HTTPException(422, "An OG revision is required")
     now = datetime.now(timezone.utc)
-    schedule = schedule_for("india" if portfolio == "india" else "us", now)
+    schedule = await verified_schedule_for("india" if portfolio == "india" else "us", now)
     stamp = cutoff(revision.manifest.get("as_of"))
     if not schedule or not stamp or not max(schedule.values()) <= stamp <= now:
         raise HTTPException(409, "A fresh completed-session OG scan is required for a risk assessment")

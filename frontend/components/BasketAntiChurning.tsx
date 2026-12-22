@@ -9,14 +9,20 @@ const checks = [
   ["data", "Data Validation"], ["threat", "Threat Assessment"],
   ["holding", "Holding Period & Protection"], ["decline", "Score Deterioration"],
   ["persistence", "Signal Persistence"], ["sessionMean", "5 Completed Session Mean"], ["thesis", "Thesis Validation"],
+  ["entryBlockers", "Entry Blockers"], ["exitBlockers", "Exit Blockers"], ["fifoQuantity", "Mature / Protected FIFO"], ["expiry", "Protection Expiry / Recheck"],
   ["replacement", "Replacement Advantage"], ["restrictions", "Trade Restrictions"],
 ] as const;
 const toggle = "Anti-Churning";
 const decisionLabels = ["Stage 4 Signal", "Anti-Churning Decision", "Anti-Churning Reason", "Guarded Target Weight"];
 
+type Blocker = {code: string; reason: string};
+type FifoLot = {purchase_date: string; quantity: string; completed_sessions: number | null; remaining_sessions: number | null; projected_expiry?: string | null};
 export type ChurnRow = {
   decision: string; reason: string; checks: Record<string, string>;
   max_sell_quantity: string; holding_quantity: string; stage4_signal: string | null;
+  entry_blockers?: Blocker[]; exit_blockers?: Blocker[];
+  mature_fifo_quantity?: string | null; protected_fifo_quantity?: string | null;
+  fifo_lots?: FifoLot[]; reentry_remaining_sessions?: number | null; reentry_projected_expiry?: string | null; calendar_session?: string | null;
   rank: number | null; max_buy_amount: string; reference_price: string | null;
   five_session_mean: number | null; five_session_count: number; chart_source: string | null; chart_session: string | null; threat_output_id: number | null;
 };
@@ -44,7 +50,7 @@ export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmo
       signal: controller.signal, timeoutMs: 60_000,
     }).then(data => {
       if (controller.signal.aborted) return;
-      if (data.final_id !== finalId || data.max_stocks !== maxStocks || data.policy !== "anti-churning-v1" || !data.rows) {
+      if (data.final_id !== finalId || data.max_stocks !== maxStocks || !["anti-churning-v1", "anti-churning-v2"].includes(data.policy) || !data.rows) {
         throw new Error("Anti-churning review response did not match the saved final.");
       }
       setState({key, data});
@@ -82,12 +88,33 @@ export function churnHeaders(expanded: boolean, bodyId: string, onToggle: () => 
     {decisionLabels.map(label => <th key={label} data-column-label={label} className="px-3 py-2 font-semibold text-violet-900">{label}</th>)}
   </Fragment>;
 }
-export function churnCells(expanded: boolean, row: ChurnRow | undefined, loading: boolean, weight?: number | null) {
+function checkValue(key: string, row: ChurnRow | undefined, loading: boolean) {
+  if (!row) return loading ? "Checking…" : "Unavailable";
+  if (key === "sessionMean") return row.five_session_mean == null ? "Unavailable" : `${row.five_session_mean.toFixed(2)} / 100 · ${row.five_session_count}/5 sessions`;
+  if (key === "entryBlockers" || key === "exitBlockers") {
+    if (key === "exitBlockers" && Number(row.holding_quantity) === 0) return "N/A — not held";
+    const blockers = key === "entryBlockers" ? row.entry_blockers : row.exit_blockers;
+    return blockers == null ? "Unavailable" : blockers.length ? blockers.map(item => item.reason).join(" · ") : "No blocker in this stage; sizing still applies";
+  }
+  if (key === "fifoQuantity") return Number(row.holding_quantity) === 0 ? "N/A — not held" :
+    `${row.mature_fifo_quantity ?? "Unavailable"} mature / ${row.protected_fifo_quantity ?? "Unavailable"} protected shares`;
+  if (key === "expiry") {
+    const expiry = (remaining: number | null | undefined, projected: string | null | undefined) =>
+      remaining == null ? "Unavailable" : remaining === 0 ? "Protection elapsed" :
+        `${remaining} sessions left${projected ? " · projected after close " + projected : " · date unverified"}`;
+    const lots = row.fifo_lots;
+    const lotText = lots?.map(lot => `${lot.purchase_date} (${lot.quantity}): ${expiry(lot.remaining_sessions, lot.projected_expiry)}`).join(" · ");
+    const reentry = row.reentry_remaining_sessions == null ? "" : " · Re-entry: " + expiry(row.reentry_remaining_sessions, row.reentry_projected_expiry);
+    return (lotText || (lots == null ? "Unavailable" : "No open lots")) + reentry + (row.calendar_session ? " · calendar through " + row.calendar_session : "");
+  }
+  return row.checks[key] ?? "Unavailable";
+}
+export function churnCells(expanded: boolean, row: ChurnRow | undefined, loading: boolean, weight?: number | null, draftReason?: string) {
   const decision = row?.decision ?? (loading ? "Checking…" : "Manual Review");
   return <Fragment>
     <td data-column-label={toggle} className="px-2" />
     {expanded && checks.map(([key, label]) => <td key={key} data-column-label={label} className="min-w-44 max-w-64 px-3 py-2 text-xs text-slate-700">
-      {key === "sessionMean" ? (row?.five_session_mean == null ? "Unavailable" : `${row.five_session_mean.toFixed(2)} / 100 · ${row.five_session_count}/5 sessions`) : row?.checks[key] ?? (loading ? "Checking…" : "Unavailable")}
+      {checkValue(key, row, loading)}
       {key === "thesis" && row?.chart_source && /^https?:\/\//i.test(row.chart_source) && <a href={row.chart_source} target="_blank" rel="noopener noreferrer" className="block underline">Chart source · {row.chart_session}</a>}
       {key === "threat" && row?.threat_output_id && <small className="block">Assessment #{row.threat_output_id}</small>}
     </td>)}
@@ -96,7 +123,7 @@ export function churnCells(expanded: boolean, row: ChurnRow | undefined, loading
       <span className={`rounded-full px-2 py-1 text-xs font-semibold ${decision === "Hold" ? "bg-blue-100 text-blue-800" :
         decision === "Manual Review" || decision === "Watchlist" ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-800"}`}>{decision}</span>
     </td>
-    <td data-column-label={decisionLabels[2]} className="min-w-48 max-w-72 px-3 py-2 text-xs text-slate-700">{row?.reason ?? "Review evidence pending"}</td>
+    <td data-column-label={decisionLabels[2]} className="min-w-48 max-w-72 px-3 py-2 text-xs text-slate-700">{draftReason ?? row?.reason ?? "Review evidence pending"}</td>
     <td data-column-label={decisionLabels[3]} className="whitespace-nowrap px-3 py-2">{weight == null || !Number.isFinite(weight) ? "Unavailable" : (Math.max(0,weight)*100).toFixed(2)+"%"}</td>
   </Fragment>;
 }

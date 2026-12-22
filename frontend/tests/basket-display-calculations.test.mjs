@@ -2441,3 +2441,27 @@ test("broker-corroborated India delivery offsets retain raw executions and open 
  assert.equal(buyHistoryMath.basketBuyHistory(holding,null,fills.map(f=>({...f,delivery_quantity:null}))).reconciled,false);
  assert.equal(buyHistoryMath.basketBuyHistory({...holding,listing:{symbol:"HEXT",exchange:"NYSE"}},null,fills).deliveryNetted,false);
 });
+
+
+test("expanded anti-churning fields distinguish entry blockers, FIFO expiry and final sizing reason", () => {
+  const { churnColumns, churnCells } = load('../components/BasketAntiChurning.tsx', {
+    Fragment: React.Fragment,
+  });
+  const row = {decision:"Hold", reason:"Guard decision permitted", checks:{},
+    stage4_signal:"Add more", holding_quantity:"5", mature_fifo_quantity:"0", protected_fifo_quantity:"5",
+    entry_blockers:[{code:"cash",reason:"Cash reserve"}], exit_blockers:[{code:"fifo",reason:"FIFO protected"}],
+    fifo_lots:[{purchase_date:"2026-12-17",quantity:"5",completed_sessions:3,remaining_sessions:7,projected_expiry:null}],
+    reentry_remaining_sessions:2, reentry_projected_expiry:"2026-12-24"};
+  assert(!churnColumns(false).labels.includes("Entry Blockers"));
+  for (const label of ["Entry Blockers","Exit Blockers","Mature / Protected FIFO","Protection Expiry / Recheck"]) {
+    assert(churnColumns(true).labels.includes(label));
+  }
+  const cells = churnCells(true, row, false, .03, "Raw allocation does not agree");
+  const value = label => find(cells, node => node.props?.["data-column-label"] === label)?.props.children;
+  assert.match(JSON.stringify(value("Entry Blockers")), /Cash reserve/);
+  assert.match(JSON.stringify(value("Exit Blockers")), /FIFO protected/);
+  assert.match(JSON.stringify(value("Mature \/ Protected FIFO")), /0 mature \/ 5 protected shares/);
+  assert.match(JSON.stringify(value("Protection Expiry \/ Recheck")), /7 sessions left · date unverified/);
+  assert.match(JSON.stringify(value("Protection Expiry \/ Recheck")), /projected after close 2026-12-24/);
+  assert.equal(value("Anti-Churning Reason"), "Raw allocation does not agree");
+});
