@@ -721,6 +721,7 @@ jobs:
         working-directory: frontend
         run: |
           PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(node --input-type=module -e 'import {chromium} from "playwright"; process.stdout.write(chromium.executablePath())')" node --test tests/rebalance-input-counts.test.mjs
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(node --input-type=module -e 'import {chromium} from "playwright"; process.stdout.write(chromium.executablePath())')" node --test tests/rule-screener-duration-browser.test.mjs
           node --test tests/zerodha-unknown-inputs-browser.test.mjs
           node scripts/rebalance-funds-offline-playwright.mjs
           node scripts/rebalance-policy-offline-playwright.mjs

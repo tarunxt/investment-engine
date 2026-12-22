@@ -30,7 +30,7 @@ export function RuleTileDuration({ seconds, startedAt, finishedAt, live = false 
   }, [live, startedAt, finishedAt]);
   const start = parseTimestampMs(startedAt);
   if (start && finishedAt) return elapsed(seconds) ?? formatDuration(startedAt, finishedAt) ?? "—";
-  if (live && start) return formatDuration(startedAt, null, Math.max(now, start));
+  if (live) return !start ? "Awaiting start time" : formatDuration(startedAt, null, Math.max(now, start));
   return elapsed(seconds) ?? "—";
 }
 

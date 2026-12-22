@@ -21,8 +21,32 @@ const workflowDuration = new Function(stripTypeScriptTypes(tileHelpers + workflo
   const activeExecution = status => status === 'processing';
   return getWorkflowRunDuration;
 `)();
+const captureSource = read('../components/screeners/FreshScanActivity.tsx');
+const captureHelpers = captureSource.slice(captureSource.indexOf('export function captureTileStatus'),
+  captureSource.indexOf('export function UnmatchedScanRows')).replaceAll('export function','function');
+const {captureTileStatus, captureTileTiming} = new Function(stripTypeScriptTypes(captureHelpers) +
+  '\nreturn {captureTileStatus,captureTileTiming};')();
 const info = {state:'completed',startedAt:'2026-01-01T00:00:00Z',endedAt:'2026-01-01T00:03:00Z'};
 const job = (id, start, end) => ({job:{id,status:'completed',provider:'Synthetic',model:'Fixture',created_at:start,updated_at:end}});
+
+test('rule screener timing follows effective status and current receipt across retries', () => {
+  const start='2026-12-22T16:26:00Z', finish='2026-12-22T16:29:00Z';
+  const running={state:'running'}, queued={state:'queued'}, completed={state:'completed'};
+  const row={status:'running',started_at:start};
+  assert.deepEqual(captureTileTiming(running,row,99),{live:true,startedAt:start});
+  const retry={...row,status:'queued',price_recovery:{next_retry_at:finish}};
+  assert.deepEqual(captureTileTiming(captureTileStatus(queued,retry),retry,99),{live:true,startedAt:start});
+  assert.deepEqual(captureTileTiming(queued,{...row,status:'queued'},99),{live:false});
+  assert.deepEqual(captureTileTiming(running,{status:'running'},99),{live:true,startedAt:undefined});
+  assert.deepEqual(captureTileTiming(running,{...row,status:'completed',finished_at:finish},99),{live:true,startedAt:undefined});
+  for (const state of [completed,{state:'failed'}]) {
+    assert.deepEqual(captureTileTiming(state,{...row,status:state.state,finished_at:finish},99),
+      {live:false,startedAt:start,finishedAt:finish,seconds:undefined});
+  }
+  for (const tile of ['PlaybookScanTile','CsvScreenerTile']) {
+    assert.match(read('../components/screeners/'+tile+'.tsx'),/\.\.\.captureTileTiming\(tileStatus, workflow/);
+  }
+});
 
 test('naive UTC and offset-aware instants agree in every viewer timezone', () => {
   for (const zone of ['UTC','Asia/Kolkata','America/New_York']) {

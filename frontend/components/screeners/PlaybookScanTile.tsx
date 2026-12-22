@@ -8,7 +8,7 @@ import type { TileRemoval } from "@/components/shared/WorkflowTileMenu";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import { playbookScans, screenerHref, usRuleCaptureHref, type PlaybookScan, type WorkflowScreens } from "@/lib/screenerLibrary";
 import { csvDate, portfolioCsvApi, portfolioCsvChanged, portfolioCsvHref, scanCsvPath, type CsvClient, type PortfolioCsvUpload } from "./csvScreener";
-import { captureTileStatus, FreshScanActivity, UnmatchedScanRows } from "./FreshScanActivity";
+import { captureTileStatus, captureTileTiming, FreshScanActivity, UnmatchedScanRows } from "./FreshScanActivity";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 
 export function PlaybookScanTile({ scan, market = "india", client, workflow, info, remove, captureSource }: {
@@ -53,8 +53,7 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
       <RuleTileMetrics kind="screener" at={at} llms={market === "us" ? "0" : "GPT Scheduler"} stocks={workflow ? workflow.count : latest?.valid}
         stocksLabel={recovery ? "Stocks used at merge" : undefined}
         parameters={workflow?.parameters ?? latest?.parameters}
-        startedAt={workflow?.started_at} finishedAt={workflow?.finished_at}
-        seconds={workflow?.started_at ? undefined : workflow?.duration_seconds ?? latest?.duration_seconds}/>
+        {...captureTileTiming(tileStatus, workflow, workflow ? undefined : latest?.duration_seconds)}/>
       <UnmatchedScanRows count={workflow?.unmatched}/>
       {recovery && <p className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs text-slate-700">
         <span>Latest chart recheck</span>
