@@ -77,6 +77,8 @@ def bse_bar_csv_url(day):
 
 def india_bar_sources(venue, day):
     archive = india_bar_url(venue, day)
+    if venue == "NSE":
+        return archive.replace("nsearchives.nseindia.com", "archives.nseindia.com"), archive
     return (archive, bse_bar_csv_url(day)) if venue == "BSE" else (archive,)
 
 

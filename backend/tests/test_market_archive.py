@@ -801,7 +801,8 @@ async def test_india_technical_warm_replay_needs_no_exchange_file_or_actions_dow
     cold = await technical_sources.collect(manifest, "test", sessions=2, durable=True)
     assert len(files) == 4
     assert actions.await_count == 1
-    assert actions.call_args.args[1] == market_archive.nse_action_url(date(2026, 8, 10), date(2026, 11, 23))
+    expected = market_archive.nse_action_url(date(2026, 8, 10), date(2026, 11, 23))
+    assert actions.call_args.args[1] == expected.replace("www.nseindia.in", "www.nseindia.com")
     assert cold["market_archive"]["bars_written"] == 6
     assert cold["market_archive"]["action_windows_written"] == 2
     assert cold["market_archive"]["identities_written"] == 3

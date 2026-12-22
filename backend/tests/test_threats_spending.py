@@ -87,20 +87,26 @@ async def test_threat_limits_quotes_and_reserves_an_uncertain_request(audit_db, 
     async with audit_db.sessions() as db:
         workflow = await db.get(Workflow, 7001)
         workflow.portfolio = portfolio
-        first, second = await _jobs(db, workflow, 2, budget=1.00)
+        first, second = await _jobs(db, workflow, 2, budget=5.00)
         source_run = await db.scalar(select(RunJob.run_id).where(RunJob.job_id == first))
         replay = await storage.append(db, workflow.id, "attempt", "replay", {"card": "threats", "settings": {}})
         replay.row.run_id = source_run
         await db.commit()
         with pytest.raises(spend_guard.SpendLimitError, match="original Threats"):
-            await threat_spend.authorize(db, workflow, 2.00, evidence_only=False)
+            await threat_spend.authorize(db, workflow, 5.01, evidence_only=False)
     monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {})
     with pytest.raises(spend_guard.SpendLimitError, match="No verified"):
         _call(ledger, first, _denied)
-    monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {"fixture:bounded:request": {
-        "max_paise": 100, "contract_ref": "offline-fixture",
+    quote = {
+        "max_paise": 501, "contract_ref": "offline-fixture",
         "valid_until": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
-    }})
+    }
+    monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {"fixture:bounded:request": quote})
+    with pytest.raises(spend_guard.SpendLimitError, match="workflow spending limit"):
+        _call(ledger, first, _denied)
+    monkeypatch.setattr(settings, "zerodha_run_charge_ceilings", {
+        "fixture:bounded:request": {**quote, "max_paise": 500},
+    })
     with pytest.raises(spend_guard.SpendLimitError, match="one assigned model"):
         _call(ledger, first, _denied, phase="format_repair")
 
@@ -117,7 +123,7 @@ async def test_threat_limits_quotes_and_reserves_an_uncertain_request(audit_db, 
         jobs = (await db.scalars(select(Job))).all()
         info = await threat_spend.usage(db, jobs)
         assert info["requests_reserved"] == info["requests_observed"] == info["requests_finished"] == 1
-        assert info["reserved_paise"] == 100 and info["unknown_cost_requests"] == 1
+        assert info["reserved_paise"] == 500 and info["unknown_cost_requests"] == 1
 
 
 @pytest.mark.anyio

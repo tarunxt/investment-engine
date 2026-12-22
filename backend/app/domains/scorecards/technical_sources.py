@@ -327,15 +327,15 @@ async def verified_nse_action_ledger(client, start, end):
     """Read a dated corporate-action ledger from either official NSE host."""
     mirror = market_archive.nse_action_url(start, end)
     primary = mirror.replace("www.nseindia.in", "www.nseindia.com")
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
     try:
-        async with asyncio.timeout(6):
-            rows, source = await fetch_nse_action_window(client, primary, start, end, headers=headers, timeout=5)
+        async with asyncio.timeout(9):
+            rows, source = await fetch_nse_action_window(client, primary, start, end, headers=headers, timeout=7)
             nse_actions(rows, ())
     except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError):
         try:
             async with asyncio.timeout(3):
-                await download(client, NSE_ACTION_PAGE, timeout=3)
+                await download(client, NSE_ACTION_PAGE, headers={"User-Agent": headers["User-Agent"]}, timeout=3)
         except (httpx.HTTPError, TimeoutError, ValueError):
             # A healthy mirror can answer even if its public viewer fails.
             pass
@@ -729,7 +729,7 @@ async def collect(manifest, username, previous=None, requested=None, *, sessions
                         new_actions = {}
                 if not new_actions:
                     archive_stats["public_action_http_requests"] += 1
-                    bulk, exchange_actions = await fetch_nse_action_window(client, exchange_actions, start_day, end_day)
+                    bulk, exchange_actions = await verified_nse_action_ledger(client, start_day, end_day)
                     new_actions = nse_actions(bulk, wanted_actions)
                     actions_observed = datetime.now(timezone.utc)
                     await cache(action_cache_key, {"rows": bulk, "url": exchange_actions,
