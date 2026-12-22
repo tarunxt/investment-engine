@@ -26,6 +26,26 @@ def reviewed_for_year(year):
     return events if has_year(events, year) else None
 
 
+async def observed_events(db, through, as_of, since):
+    """Latest durable published calendar receipts known at the decision cutoff.
+
+    A prior-year receipt may contain the next year's dated publication. Read
+    one revision per receipt year; the caller filters by actual event year.
+    """
+    row = BottomFishingSessionInput
+    ranked = select(row.payload, func.row_number().over(
+        partition_by=extract("year", row.session), order_by=(row.observed_at.desc(), row.revision),
+    ).label("position")).where(
+        row.kind == "calendar", row.session >= since - timedelta(days=366),
+        row.session <= through, row.observed_at <= as_of,
+    ).subquery()
+    calendar = {}
+    for payload in await db.scalars(select(ranked.c.payload).where(ranked.c.position == 1)):
+        if isinstance(payload, dict):
+            calendar.update(verified_calendar_events(payload.get("events")))
+    return calendar
+
+
 async def events(sessions, through, current):
     calendar = dict(reviewed_events())
     if through.year >= 2027:

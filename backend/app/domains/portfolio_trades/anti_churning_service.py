@@ -42,9 +42,9 @@ def schedule_for(market, now, calendar_events=(), venue="NSE", sessions=80):
     return dict((day, close) for day, close in session_schedule(local.date(), 120) if close <= local)
 
 
-async def verified_schedule_for(market, now):
+async def verified_schedule_for(market, now, db=None):
     """Shared admission/read path; India uses the stored published year events."""
-    events = await read_verified_calendar_events(now) if market == "india" else []
+    events = await read_verified_calendar_events(now, db=db) if market == "india" else []
     return schedule_for(market, now, events)
 
 
@@ -317,7 +317,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=Policy(), m
     if revision is None or revision.manifest.get("strategy") != "og":
         raise ValueError("Anti-churning review requires a saved OG workflow")
     latest = await storage.latest_final(db, owner, portfolio)
-    calendar_events = await read_verified_calendar_events(now) if market == "india" else []
+    calendar_events = await read_verified_calendar_events(now, db=db) if market == "india" else []
     schedule = schedule_for(market, now, calendar_events)
     data = await db.run_sync(context, owner, portfolio, result, now, schedule, revision.manifest)
     identities = {stock["listing"]: manifest_identity(stock, market)

@@ -49,6 +49,11 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
         return {}
+    if market == "india" and schedules is None and calendar_events is None:
+        from .technical_sources import read_verified_calendar_events
+
+        calendar_events = await read_verified_calendar_events(decision, db=db, known_at=observed,
+            sessions=80, future_days=0, use_cache=False)
     groups = defaultdict(dict)
     for listing, identity in identities.items():
         if market_archive.identity_matches(market, listing, identity):

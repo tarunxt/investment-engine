@@ -14,7 +14,7 @@ from . import market_archive as archive, technical_v3
 from .market_archive_models import MarketActionWindow, MarketDailyBar
 from .og_advice_sources import manifest_identity
 from .strategy_performance_metrics import _outcome_for_sessions
-from .technical_sources import session_calendar
+from .technical_sources import session_calendar, read_verified_calendar_events
 from .us_market import sessions as us_sessions
 
 MAX_IDENTITIES = 1200
@@ -151,8 +151,10 @@ async def load_outcomes(db, portfolio, cohorts, benchmark, cutoff, known, horizo
     if len(exact) > MAX_IDENTITIES or len(requests) > MAX_SIGNALS:
         return {}, None, "archive_query_bound"
     start_day = min(day for _, day, _ in requests)
+    events = (await read_verified_calendar_events(cutoff, db=db, known_at=known,
+                first_day=date.fromisoformat(start_day), future_days=0, use_cache=False) if market == "india" else [])
     calendar = ({"us": us_sessions(cutoff, 400)} if market == "us" else
-                {venue: session_calendar(cutoff, venue, [], sessions=400) for venue in ("NSE", "BSE")})
+                {venue: session_calendar(cutoff, venue, events, sessions=400) for venue in ("NSE", "BSE")})
     calendar = {venue: {day: close for day, close in schedule.items() if day > start_day}
                 for venue, schedule in calendar.items()}
     primary_venue = "us" if market == "us" else "NSE"
