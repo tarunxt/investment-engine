@@ -178,7 +178,7 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
   const setters = ["UsRevision","UsScanAt","IndmoneyAllocationUniverse","IndmoneyBasketHistoryRuns",
     "SelectedIndmoneyBasketIds","IndmoneyBasketDetailsData","IndmoneyBasketOpen","IndmoneyBasketLoading","IndmoneyBasketError"];
   const prepare = callback("openIndmoneyBasketPreview", {
-    recordWorkflowObservation: () => {}, runtimeOwner: null,
+    recordWorkflowObservation: () => {}, runtimeOwner: null, setBasketEvidenceMarket: () => {},
     useCallback: fn=>fn, indmoneyPreparation:{current:0}, activeUsBasketSequence:{current:0}, scoreMatrixFormulaConfig:{},
     usBoard:null, latestUsWorkflow:{sequence:43,status:"failed"}, activeExecution:status=>status === "processing",
     scorecardApi:()=>({usBasket:seq=>new Promise(resolve=>pending.set(seq,resolve))}),
@@ -212,6 +212,13 @@ test("IndMoney loads a pinned US final and ignores a response from a superseded 
   await failed;
   assert.match(state.IndmoneyBasketError, /Workflow #43 ended \(failed\) without an eligible saved basket/);
   assert.deepEqual(state.IndmoneyAllocationUniverse, []);
+  state.IndmoneyBasketOpen = false;
+  const background = prepare(44, false, true);
+  pending.get(44)({...final, id: 52, sequence: 44});
+  await background;
+  assert.equal(state.UsRevision.sequence, 44);
+  assert.equal(state.IndmoneyBasketOpen, false);
+
 });
 
 test("US workflow history and fractional sizing use saved scores and shares held", () => {
@@ -521,6 +528,7 @@ test('actual broker preview renders US copy and labels without India routing con
    ...load('../lib/ogBasketEntry.ts', math),
    ...load('../components/BasketEntryReview.tsx', {...math, ...load('../lib/ogBasketEntry.ts', math)}),
    useBasketChartReview: () => ({ loading: false, rows: {} }),
+   usePairedBasketCapture: () => ({}),
    captureWorkflowOwner: () => null,
    useBasketSelectionPilot: () => ({ active: false, pending: false, isParked: () => false, restrictDefaults: ids => ids }),
    ScreenerProvenanceDetails: stub,

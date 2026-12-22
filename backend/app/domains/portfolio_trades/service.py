@@ -5,11 +5,12 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .basket_receipts import approved_buy_evidence
+from .broker_charges import execution_charges
 from .imports import MARKET_TIME, VENUES
 from .models import PortfolioTrade
 from .provenance import linked_buy_contexts, purchase_cutoff, purchase_fields, purchase_observations, utc
 from .reconciliation import delivery_fingerprint, last_reconciliation
-from .schemas import ExecutionFill, ExecutionPage, HistoryFill, HoldingListing, Portfolio
+from .schemas import ExecutionPage, HistoryFill, HoldingListing, LedgerFill, Portfolio
 
 
 def _execution_fields(fill: PortfolioTrade) -> dict:
@@ -26,7 +27,9 @@ def read_executions(db: Session, user_id: int, portfolio: Portfolio, offset: int
         query = query.where(PortfolioTrade.trade_date >= since)
     rows = db.scalars(query.order_by(PortfolioTrade.trade_date.desc(), PortfolioTrade.executed_at.desc().nulls_last(),
                                    PortfolioTrade.trade_key).offset(offset).limit(limit + 1)).all()
-    return ExecutionPage(rows=[ExecutionFill(**_execution_fields(fill)) for fill in rows[:limit]], has_more=len(rows) > limit)
+    charges = execution_charges(db, user_id, portfolio, [fill.trade_key for fill in rows[:limit]])
+    return ExecutionPage(rows=[LedgerFill(**_execution_fields(fill), charge=charges.get(fill.trade_key))
+                               for fill in rows[:limit]], has_more=len(rows) > limit)
 
 
 def _same_holding(trade: PortfolioTrade, holding: HoldingListing, market: str, unique_us_symbol: bool) -> bool:

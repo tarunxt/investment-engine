@@ -9,6 +9,8 @@ from app.domains.auth.models import User
 from app.infrastructure.database.session import get_async_db
 
 from .basket_receipts import ApprovalRequest, LinkRequest, approve_basket, approval_list, approval_view, link_basket_fills
+from .broker_charges import ChargeImport, save_charges
+from .paired_baskets import BasketCapture, capture_pair, pair_summary
 from .reconciliation import last_reconciliation
 from .sync import import_verified_trades
 from .schemas import ExecutionPage, HistoryFill, HistoryQuery, ImportResult, Portfolio, ReconciliationStatus, TradeImport
@@ -160,3 +162,50 @@ async def anti_churning_risk_configure(
 ):
     from .anti_churning_risk import configure
     return await configure(db, user, portfolio, final_id, enabled)
+
+
+@router.post("/{portfolio}/buy-history/charges")
+async def save_broker_charges(
+    portfolio: Portfolio, body: ChargeImport, db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(get_current_user),
+):
+    try:
+        orders = await db.run_sync(save_charges, user.id, portfolio, body.receipts)
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(422, str(exc)) from exc
+    await db.commit()
+    return {"orders": orders}
+
+
+@router.post("/{portfolio}/anti-churning/paired-basket")
+async def observe_paired_basket(
+    portfolio: Portfolio, body: BasketCapture, db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(get_current_user),
+):
+    try:
+        entry = await capture_pair(db, user.id, portfolio, body)
+        saved = pair_summary(entry)
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+    await db.commit()
+    return saved
+
+
+@router.get("/{portfolio}/anti-churning/calibration")
+async def calibration_status(
+    portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .after_cost_calibration import status
+    return await db.run_sync(status, user.id, portfolio)
+
+
+@router.post("/{portfolio}/anti-churning/calibration")
+async def evaluate_after_cost(
+    portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .after_cost_calibration import calibrate
+    result = await calibrate(db, user.id, portfolio)
+    await db.commit()
+    return result

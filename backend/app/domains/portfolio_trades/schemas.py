@@ -73,8 +73,20 @@ class HistoryFill(ExecutionFill, PurchaseEvidence):
     delivery_quantity: float | None = None
 
 
+class ExecutionCharge(BaseModel):
+    receipt_id: int
+    source: str
+    charge_currency: Literal["INR", "USD"]
+    order_charges: Decimal
+    order_fill_count: int
+
+
+class LedgerFill(ExecutionFill):
+    charge: ExecutionCharge | None = None
+
+
 class ExecutionPage(BaseModel):
-    rows: list[ExecutionFill]
+    rows: list[LedgerFill]
     has_more: bool
 
 
