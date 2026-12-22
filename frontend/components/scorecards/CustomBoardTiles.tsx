@@ -78,7 +78,11 @@ export function CustomBoardTiles({board,issue,reload,client,status,finalSummary,
           : scorecardDetailHref(stageHref, "output", last?.id, last ? undefined : sequence ?? undefined),
       }}/>
       {ruleBased ? <RuleTileMetrics kind="scorecard" at={last?.finished_at ?? last?.started_at} llms={last ? "0" : null}
-        stocks={last?.scored ?? (bottom ? null : last?.assessed)} quality={last?.quality} seconds={last?.duration_seconds}/>
+        stocks={last?.scored ?? (bottom ? null : last?.assessed)} quality={last?.quality}
+        seconds={info.state === "running" || info.state === "queued" ? undefined : last?.duration_seconds}
+        startedAt={info.state !== "running" || ["running", "processing"].includes(last?.status ?? "") ? last?.started_at : undefined}
+        finishedAt={info.state === "running" || info.state === "queued" ? undefined : last?.finished_at}
+        live={info.state === "running"}/>
         : <TileMetrics rows={compactAiTileRows(getLlmStageTileRows(info, 0), info, true)
           .map(row => [row.label, row.value])}/>}
       <div id={controls} hidden={!expanded}>

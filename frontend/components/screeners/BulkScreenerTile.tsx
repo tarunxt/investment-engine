@@ -32,8 +32,9 @@ export function BulkScreenerTile({ market, strategy, client, assigned, sequence,
     summary={<>
       {activity && <p role="status" className="mt-2 text-xs text-slate-700">Evaluating bulk screener rules…</p>}
       <RuleTileMetrics kind="screener" at={metrics.runAt} llms={result || workflow ? "0" : null} stocks={metrics.count}
-        parameters={workflow?.parameters} seconds={workflow?.duration_seconds ?? result?.duration_seconds}
-        startedAt={workflow?.started_at ?? result?.started_at} finishedAt={workflow?.finished_at ?? result?.finished_at}
+        parameters={workflow?.parameters} seconds={workflow ? workflow.duration_seconds : result?.duration_seconds}
+        startedAt={workflow ? workflow.started_at : result?.started_at}
+        finishedAt={activity ? undefined : workflow ? workflow.finished_at : result?.finished_at}
         live={!!activity}/>
     </>}
     details={<>

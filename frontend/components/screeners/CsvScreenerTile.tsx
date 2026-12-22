@@ -10,7 +10,7 @@ import { csvScreenerId, usRuleCaptureHref, type WorkflowScreens } from "@/lib/sc
 import { csvApi, csvDate, csvHref, encodeCsv, portfolioCsvChanged, portfolioCsvHref, type CsvClient, type CsvScope, type CsvState } from "./csvScreener";
 
 export const csvButton = "inline-flex items-center rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50";
-import { captureTileStatus, FreshScanActivity, UnmatchedScanRows } from "./FreshScanActivity";
+import { captureTileStatus, captureTileTiming, FreshScanActivity, UnmatchedScanRows } from "./FreshScanActivity";
 import { ScreenerQueryEditor } from "./ScreenerQueryEditor";
 
 const eventName = "csv-screener-changed";
@@ -161,8 +161,7 @@ export function CsvScreenerTile({ scope, client, workflow, info, remove, capture
       : <>
         <RuleTileMetrics kind="screener" at={at} llms={fromPortfolio ? "GPT Scheduler" : saved || workflow ? "0" : null}
           stocks={workflow ? workflow.count : source?.valid} parameters={workflow?.parameters ?? source?.parameters}
-          startedAt={workflow?.started_at} finishedAt={workflow?.finished_at}
-          seconds={workflow?.started_at ? undefined : workflow?.duration_seconds ?? source?.duration_seconds ?? matchingPortfolio?.duration_seconds}/>
+          {...captureTileTiming(tileStatus, workflow, source?.duration_seconds ?? matchingPortfolio?.duration_seconds)}/>
         <UnmatchedScanRows count={workflow?.unmatched}/>
         {captured && <p className="mt-1 flex justify-between gap-2 text-xs text-slate-700">
           <span>Data as of</span><time dateTime={captured}>{csvDate(captured, timezone)}</time>

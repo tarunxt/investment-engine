@@ -162,8 +162,8 @@ function AssignedTiles({ owner, strategy, extraStatus, sequence, active: workflo
         </p>}
         <RuleTileMetrics kind="screener" at={output?.last_run_at ?? local?.at}
           llms={output || local ? "0" : null} stocks={output?.count ?? local?.count} parameters={output?.parameters}
-          seconds={output?.duration_seconds} startedAt={output?.started_at ?? local?.info?.startedAt}
-          finishedAt={output?.finished_at ?? local?.info?.completedAt} live={activeRule}/>
+          seconds={activeRule ? undefined : output?.duration_seconds} startedAt={output?.started_at ?? local?.info?.startedAt}
+          finishedAt={activeRule ? undefined : output?.finished_at ?? local?.info?.completedAt} live={running}/>
       </>}
       details={<>
         {output && <dl className="mt-2 text-xs"><ScreenMetrics marketAt={output.market_as_of} runAt={output.last_run_at} count={output.count}/></dl>}

@@ -22,8 +22,7 @@ export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[stri
       {relay_retried ? "Capture delayed. Scheduler retry queued. " : "Capture delayed. "}
       <Link href={portfolioCsvHref("india")} className="font-medium underline">Review pending requests</Link>
     </p>}
-    <TileMetrics rows={[["Duration", <RuleTileDuration startedAt={started_at}
-      finishedAt={checkingCharts ? undefined : capture_received_at} live/>]]}/>
+    <TileMetrics rows={[["Duration", <RuleTileDuration startedAt={started_at} live/>]]}/>
   </>;
 }
 
@@ -36,6 +35,19 @@ export function captureTileStatus(status: StageInfo, workflow?: WorkflowScreens[
     return { state: "completed" };
   }
   return status;
+}
+
+// The timer and the status icon must describe the same attempt. A queued retry
+// with price recovery is presented as running by captureTileStatus, so it keeps
+// counting from the persisted start, including time spent waiting for retries.
+export function captureTileTiming(status: StageInfo, workflow?: WorkflowScreens[string], fallbackSeconds?: number | null) {
+  if (status.state === "running") {
+    const activeReceipt = workflow && ["running", "queued"].includes(workflow.status);
+    return { live: true, startedAt: (activeReceipt ? workflow.started_at : undefined) ?? status.startedAt };
+  }
+  if (status.state === "queued") return { live: false };
+  return { live: false, startedAt: workflow?.started_at, finishedAt: workflow?.finished_at,
+    seconds: workflow?.started_at ? undefined : workflow?.duration_seconds ?? fallbackSeconds };
 }
 
 export function UnmatchedScanRows({ count }: { count?: number }) {
