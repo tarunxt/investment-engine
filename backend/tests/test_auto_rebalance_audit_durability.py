@@ -243,6 +243,32 @@ async def test_history_uses_durable_parent_and_keeps_completed_outputs(audit_db)
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("portfolio", ["india", "indmoney_us"])
+async def test_failed_swing_history_keeps_worker_finish_distinct_from_workflow_stop(audit_db, portfolio):
+    async with audit_db.sessions() as db:
+        workflow = await db.get(AutoRebalanceWorkflow, 7001)
+        workflow.portfolio = portfolio
+        workflow.current_stage = "swing"
+        workflow.status = "failed"
+        workflow.completed_at = LATE
+        linked = Run(id=9001, user_id=7, prompt="Swing", prompt_preview="Swing", status=JobStatus.FAILED,
+                     auto_rebalance_portfolio=portfolio, auto_rebalance_sequence=42,
+                     created_at=START, updated_at=FINISH)
+        other = Run(id=9002, user_id=7, prompt="Swing", prompt_preview="Swing", status=JobStatus.FAILED,
+                    auto_rebalance_portfolio=portfolio, auto_rebalance_sequence=42,
+                    created_at=START, updated_at=LATE)
+        db.add_all([linked, other])
+        await db.flush()
+        db.add(AutoRebalanceWorkflowStage(workflow=workflow, stage="swing", status="failed", run_id=linked.id,
+                                          started_at=START, completed_at=LATE))
+        await db.commit()
+        result = await routes.get_auto_rebalance_history_detail(portfolio, 42, db, OWNER)
+        assert result.completed_at.replace(tzinfo=timezone.utc) == LATE
+        swing = next(stage for stage in result.stages if stage.stage == "swing")
+        assert (swing.run_id, response_facts(swing)["completed_at"]) == (linked.id, FINISH)
+
+
+@pytest.mark.anyio
 async def test_history_still_derives_legacy_run_without_parent(audit_db):
     async with audit_db.sessions() as db:
         run = Run(id=9002, user_id=7, prompt="legacy", prompt_preview="legacy", status=JobStatus.COMPLETED,
