@@ -121,8 +121,7 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
   const savedAt = session.portfolio_captured_at ?? session.us_estimate?.first_price_at;
   const portfolio = live.portfolio ?? undefined;
   const currentHoldings = !portfolio?.holdings_as_of || !data.movers || Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at);
-  const savedBrokerClose = !live.market_open && session.basis === "close" && session.portfolio_pct != null && !session.us_estimate;
-  const useLiveDay = portfolio?.day_pct != null && currentHoldings && !savedBrokerClose &&
+  const useLiveDay = portfolio?.day_pct != null && currentHoldings &&
     (!intraday || !savedAt || Date.parse(portfolio.as_of) >= Date.parse(savedAt));
   const next: Session = {
     ...session, benchmarks: values, live_indices: liveIndices, live_portfolio: currentHoldings ? portfolio : undefined,
