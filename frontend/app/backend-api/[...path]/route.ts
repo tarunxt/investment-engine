@@ -30,6 +30,7 @@ const FORWARDED_HEADER_BLOCKLIST = new Set([
   "x-forwarded-proto",
 ]);
 const RESPONSE_HEADER_BLOCKLIST = new Set(["content-encoding", "content-length"]);
+const ZERODHA_SESSION_EXPIRED = "ZERODHA_SESSION_EXPIRED";
 // Account-scoped broker reads can wait on the database and the quote providers.
 const ZERODHA_SYNC_PROXY_ATTEMPT_TIMEOUT_MS = 16_000;
 const ZERODHA_SYNC_PROXY_TOTAL_TIMEOUT_MS = 18_000;
@@ -637,6 +638,9 @@ async function proxyBackendRequest(request: NextRequest, context: RouteContext) 
       refreshAuthentication: backendSession && !revokeWithRefresh
         ? (signal) => rotateBackendTokens(backendSession, signal)
         : undefined,
+      shouldRefreshAuthentication: ({ headers }) =>
+        !(request.method === "POST" && path === "zerodha/portfolio/sync" &&
+          headers.get("X-CredX-Error") === ZERODHA_SESSION_EXPIRED),
       fetchCandidate: async (candidate, signal) => {
         const targetUrl = buildTargetUrl(candidate.baseUrl, upstreamPath, request);
         const headers = buildForwardHeaders(request, correlationId,
