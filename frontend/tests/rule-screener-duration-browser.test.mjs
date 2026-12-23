@@ -28,6 +28,8 @@ test('rule based screener status and elapsed time stay aligned for India and US'
       const workflow={id:42,status:state,error:null,count:terminal?25:0,parameters:33,
         started_at:mode==='missing-start'?undefined:mode==='invalid-start'?'invalid':start,
         finished_at:terminal?finish:undefined,
+        ...(terminal?{selection:{target:25,minimum_target:10,strict_matches:7,relaxed_matches:18,shortfall:0,
+          minimum_shortfall:0,relaxed_query:null,watchlist_count:3,watchlist:['TEST:WATCH']}}:{}),
         ...(retry?{price_recovery:{pending:31,resolved:453,universe:484,next_retry_at:'2026-12-22T16:30:00Z'}}:{}),
         ...(fresh?{waiting_for_fresh_scan:true,captures_total:1,captures_received:mode==='fresh-wait'?0:1,
           capture_received_at:mode==='fresh-wait'?undefined:'2026-12-22T16:27:00Z',checking_setup_charts:mode==='fresh-charts'}:{})};
@@ -96,6 +98,9 @@ test('rule based screener status and elapsed time stay aligned for India and US'
         await verify('00:02:0'+(4+['fresh-wait','fresh-captured','fresh-charts'].indexOf(mode)));
       }
       await choose('completed'); await verify('00:03:00');
+      assert.equal(await page.getByText('7 strict · 18 relaxed',{exact:true}).count(),3);
+      assert.equal(await page.getByText('Minimum 10 met · preferred 25',{exact:true}).count(),3);
+      assert.equal(await page.getByText('3 review-only chart matches (not merged)',{exact:true}).count(),3);
       await page.clock.runFor(1000); await verify('00:03:00');
       await choose('failed'); await verify('00:03:00');
       await choose('queued'); await verify('—');

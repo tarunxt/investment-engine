@@ -1,5 +1,5 @@
 import { URLs } from "@/lib/urls";
-import { csvScreenerId, screenerHref, type ScreenerInScan, type Strategy } from "@/lib/screenerLibrary";
+import { csvScreenerId, screenerHref, type ScreenerInScan, type Strategy, type CandidateSelection } from "@/lib/screenerLibrary";
 import type { apiService } from "@/services/api";
 
 export type CsvScope = { market: "india" | "us"; strategy: Strategy };
@@ -12,7 +12,7 @@ export type TightBaseCoverage = {
   candidates: number; qualified: number; unverified: number; excluded?: number; history_ineligible?: number;
   verified_short_window_rejections?: number;
   chart_qualified?: number; query_unverified?: number; rejected_reasons?: Record<string, number>;
-  selection?: { target: number; strict_matches: number; relaxed_matches: number; shortfall: number; relaxed_query: string };
+  selection?: CandidateSelection;
   gaps?: Partial<Record<TightBaseGapReason, number>>;
   unverified_listings?: { listing: string; reason: TightBaseGapReason; provider_issue?: string }[];
   recovery_batch?: { size: number; batches: number; remaining_in_sweep: number };

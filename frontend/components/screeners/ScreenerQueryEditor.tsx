@@ -6,7 +6,7 @@ import { screenerApi, type ScreenerInScan } from "@/lib/screenerLibrary";
 import { scorecardButton } from "@/components/scorecards/ScorecardPresentation";
 import type { CsvClient } from "./csvScreener";
 
-type Query = { query: string; version: number; name: string; required_query?: string };
+type Query = { query: string; version: number; name: string; required_query?: string; relaxed_query?: string | null };
 
 export function ScreenerQueryEditor({ scan, market = "india", client, open, onOpenChange }: {
   scan: ScreenerInScan; market?: "india" | "us"; client: CsvClient; open: boolean; onOpenChange: (open: boolean) => void;
@@ -14,6 +14,7 @@ export function ScreenerQueryEditor({ scan, market = "india", client, open, onOp
   const path = screenerApi(market) + "/query/" + scan;
   const [saved, setSaved] = useState<Query>();
   const [draft, setDraft] = useState("");
+  const [relaxed, setRelaxed] = useState("");
   const [issue, setIssue] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -25,7 +26,7 @@ export function ScreenerQueryEditor({ scan, market = "india", client, open, onOp
     setIssue("");
     setNotice("");
     client.get<Query>(path).then(query => {
-      if (active) { setSaved(query); setDraft(query.query); }
+      if (active) { setSaved(query); setDraft(query.query); setRelaxed(query.relaxed_query ?? ""); }
     }).catch(error => { if (active) setIssue(String(error)); });
     return () => { active = false; };
   }, [open, client, path, reload]);
@@ -37,9 +38,11 @@ export function ScreenerQueryEditor({ scan, market = "india", client, open, onOp
     setIssue("");
     setNotice("");
     try {
-      const result = await client.post<Query>(path, { version: saved.version, query: draft.trim() });
+      const result = await client.post<Query>(path, { version: saved.version, query: draft.trim(),
+        ...(saved.required_query ? { relaxed_query: relaxed.trim() || null } : {}) });
       setSaved(result);
       setDraft(result.query);
+      setRelaxed(result.relaxed_query ?? "");
       setNotice("Query saved for the next run.");
     } catch (error) {
       setIssue(String(error));
@@ -59,7 +62,7 @@ export function ScreenerQueryEditor({ scan, market = "india", client, open, onOp
         {!saved && !issue && <p role="status" className="text-sm">Loading query…</p>}
         {saved?.required_query && <div className="rounded-md bg-slate-50 p-3 text-sm">
           <p className="font-medium">Required chart filter</p>
-          <p className="text-slate-600">Price must be in the bottom quarter of the prior six months of trading, with verified price and volume contraction.
+          <p className="text-slate-600">Mandatory verified setup conditions apply to strict and relaxed candidates.
             {market === "india" && " Cred-X applies this filter to the Screener.in results."}</p>
           <pre className="mt-1 whitespace-pre-wrap break-words">{saved.required_query}</pre>
         </div>}
@@ -69,7 +72,14 @@ export function ScreenerQueryEditor({ scan, market = "india", client, open, onOp
             <textarea className="mt-1 block w-full rounded-md border border-slate-300 p-3 font-mono text-sm"
               rows={11} value={draft} required maxLength={4000} autoFocus disabled={busy} onChange={event => setDraft(event.target.value)}/>
           </label>
-          <button className={scorecardButton} type="submit" disabled={busy || !draft.trim() || draft.trim() === saved.query}>Save Query</button>
+          {saved.required_query && <label className="block text-sm font-medium">
+            Explicit relaxed query (optional)
+            <textarea className="mt-1 block w-full rounded-md border border-slate-300 p-3 font-mono text-sm"
+              rows={6} value={relaxed} maxLength={4000} disabled={busy} onChange={event => setRelaxed(event.target.value)}/>
+            <span className="block mt-1 text-xs font-normal text-slate-600">Blank uses the existing built-in fallback only for the default query. A custom fallback is constrained by the built-in broader playbook and verified chart gates; validate it before saving. It applies only to new runs.</span>
+          </label>}
+          <button className={scorecardButton} type="submit" disabled={busy || !draft.trim() ||
+            (draft.trim() === saved.query && relaxed.trim() === (saved.relaxed_query ?? ""))}>Save Query</button>
         </form>}
         {issue && <p role="alert" className="text-sm text-rose-800">{issue}{" "}
           <button type="button" onClick={() => setReload(value => value + 1)} className="underline">Reload query</button></p>}

@@ -257,8 +257,10 @@ async def serve(sessions):
     await us_bottom_edition.serve(sessions)
 
 
-async def current_universe(client, cache, today, *, earliest=None, limit=UNIVERSE_LIMIT):
-    directory, issuers = await asyncio.gather(us_directory(client, cache, today), sec_directory(client, cache, today))
+async def current_universe(client, cache, today, *, earliest=None, limit=UNIVERSE_LIMIT, refresh_venues=()):
+    directory_read = (us_directory(client, cache, today, refresh_venues=refresh_venues)
+                      if refresh_venues else us_directory(client, cache, today))
+    directory, issuers = await asyncio.gather(directory_read, sec_directory(client, cache, today))
     if not directory or not issuers:
         raise ValueError("The Nasdaq or SEC US listing directory is unavailable.")
     candidates = eligible_listings(directory, issuers, today, earliest=earliest, limit=limit)

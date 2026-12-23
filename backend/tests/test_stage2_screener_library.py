@@ -1352,13 +1352,15 @@ def test_india_v2_selection_respects_chart_pass_and_frozen_query():
     def row(code, rsi):
         return [code, code, "", "2026-12-15T22:00:00+05:30",
                 *(str(rsi if field == "rsi" else fields.get(field, "")) for field, _, _ in INPUTS)]
-    rows = [(2, row("PASS", 55)), (3, row("RELAX", 44)), (4, row("REJECT", 55))]
-    resolutions = [({"exchange": "NSE", "symbol": code}, None, None) for code in ("PASS", "RELAX", "REJECT")]
-    charts = {f"NSE:{code}": {"setup_chart": {"policy": POLICY, "status": "Fits"}} for code in ("PASS", "RELAX")}
-    qualified, coverage = select(scan, charts, {"candidates": 3, "qualified": 2, "unverified": 0},
+    rows = [(2, row("PASS", 55)), (3, row("RELAX", 44)), (4, row("REJECT", 55)), (5, row("WATCH", 33))]
+    resolutions = [({"exchange": "NSE", "symbol": code}, None, None) for code in ("PASS", "RELAX", "REJECT", "WATCH")]
+    charts = {f"NSE:{code}": {"setup_chart": {"policy": POLICY, "status": "Fits"}} for code in ("PASS", "RELAX", "WATCH")}
+    qualified, coverage = select(scan, charts, {"candidates": 4, "qualified": 3, "unverified": 0},
                                  CSV_HEADERS, rows, resolutions, request)
     assert {key: chart["match_tier"] for key, chart in qualified.items()} == {"NSE:PASS": "strict", "NSE:RELAX": "relaxed"}
     assert coverage["selection"]["shortfall"] == 23
+    assert coverage["selection"]["minimum_shortfall"] == 8
+    assert coverage["selection"]["watchlist"] == ["NSE:WATCH"]
     priorities = recovery_priority(scan, CSV_HEADERS, rows, resolutions, request)
-    assert set(priorities) == {"NSE:PASS", "NSE:RELAX", "NSE:REJECT"}
+    assert set(priorities) == {"NSE:PASS", "NSE:RELAX", "NSE:REJECT", "NSE:WATCH"}
     assert priorities["NSE:PASS"] < priorities["NSE:RELAX"]

@@ -278,6 +278,9 @@ async def test_pending_parameters_follow_the_exact_active_run(audit_db, market, 
                 "revision_id": enriched["revision_id"], "base_revision_id": new_base.id,
                 "holdings_as_of": enriched["holdings_as_of"], "uploaded": True,
                 "requested_at": replacement_request["requested_at"], "uploaded_at": enriched["upload"]["uploaded_at"],
+                "listing_breakdown": {"total": 1, "groups": [
+                    {"sources": ["holdings"], "label": "Active Stocks", "count": 1},
+                ]},
             }
 
 

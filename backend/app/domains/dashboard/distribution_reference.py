@@ -216,7 +216,7 @@ async def india_issuer(client, cache, symbol, today):
     return facts
 
 
-async def us_directory(client, cache, today):
+async def us_directory(client, cache, today, *, refresh_venues=()):
     legacy = {}
     for day in (today, today - timedelta(days=1)):
         previous = await cache.get(f"distribution:nasdaq:1:{day}")
@@ -229,9 +229,9 @@ async def us_directory(client, cache, today):
     async def exchange_records(venue):
         key = f"distribution:nasdaq:2:{venue}"
         saved = json.loads(await cache.get(key) or "{}")
-        if saved.get("as_of") == today.isoformat():
-            return saved["rows"]
         exchange = "NYSEAMERICAN" if venue == "amex" else venue.upper()
+        if saved.get("as_of") == today.isoformat() and exchange not in refresh_venues:
+            return saved["rows"]
         url = f"https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=0&exchange={venue}&download=true"
         try:
             payload = json.loads(await download(client, url, 12_000_000, headers=NASDAQ_HEADERS, timeout=16))["data"]

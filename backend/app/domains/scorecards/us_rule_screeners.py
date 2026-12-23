@@ -28,7 +28,8 @@ RESOURCE = "us-og-rule-capture"
 SOURCE = "US daily market data and SEC EDGAR"
 SESSION_COUNT = 252
 UNIVERSE_LIMIT = 500
-CANDIDATE_TARGET = 25
+UNIVERSE_STEPS = (UNIVERSE_LIMIT, 1000, 2000)
+CANDIDATE_TARGET = screener_queries.PREFERRED_CANDIDATES
 
 
 def query_values(raw):
@@ -181,6 +182,12 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
     if use_relaxed:
         compiled = screener_queries.compile_us_run_query(f"({query}) OR ({relaxed_query})", channel, setup)
     rows, counts, coverage = [], Counter(), []
+    # Review-only: verified liquid charts that fail both numerical branches.
+    # They are never included in rows/CSV or the Stage 2 merge.
+    watchlist = []
+    watch_floor = (screener_queries.compile_us_query(
+        screener_queries.guarded_relaxed_query(scan, "Current price > 0", "us"))
+        if setup else None)
     undecided = history_ineligible = 0
     metrics = schema.US_INPUTS
     columns = metric_columns("us")
@@ -188,6 +195,10 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
         raw = values[key]
         matched = rule_match(compiled, raw) if use_relaxed else strict_results[key]
         fields = rule_missing_inputs(compiled, raw) if matched is None else []
+        if (watch_floor is not None and matched is False and raw.get(SETUP_FIELDS[setup]) == 1
+                and (not channel or eligible_tight_base_channel(raw.get("tight_base_chart")))
+                and rule_match(watch_floor, raw) is True):
+            watchlist.append(key)
         item = (previous_coverage or {}).get(key)
         if evidence is not None and (item is None or key in evidence.get("bars", {})):
             item = listing_coverage(key, raw, compiled, fields, evidence)
@@ -236,23 +247,24 @@ def capture(query, listings, values, close, now, missing_venues, evidence=None, 
                                              f"Unavailable venues: {venues}" if venues else "") if part)
         if undecided and not counts:
             error = " · ".join(filter(None, (error, f"Rule could not be evaluated for {undecided} listings.")))
-    selection = {"target": CANDIDATE_TARGET, "strict_matches": len(strict), "relaxed_matches": len(relaxed),
-                 "shortfall": max(0, CANDIDATE_TARGET - len(rows)),
-                 "relaxed_query": screener_queries.applied_us_query(relaxed_query, channel, setup) if relaxed_query else None}
+    selection = screener_queries.selection_summary(len(strict), len(relaxed),
+                 screener_queries.applied_us_query(relaxed_query, channel, setup) if relaxed_query else None,
+                 watchlist)
     return {"status": status, "query": screener_queries.applied_us_query(query, channel, setup),
             "error": error, "rows": rows, "total": len(rows),
             "universe_size": len(listings), "missing_counts": dict(counts), "market_as_of": close,
             "unassessed_listings": undecided, "history_ineligible_listings": history_ineligible, "listing_coverage": coverage,
-            **({"selection": selection} if relaxed_query is not None else {}),
+            **({"selection": selection} if relaxed_query is not None or setup else {}),
             **({"tight_base_policy": TIGHT_BASE_CHANNEL_POLICY} if channel else {}),
             **({"setup_policy": SETUP_POLICY, "setup_coverage": dict(Counter(
                 raw.get(f"{setup}_chart", {}).get("status", "Unverified") for raw in values.values()))} if setup else {}),
             "csv": {"source": SOURCE, "columns": columns, "data_as_of": close, "uploaded_at": now.isoformat()}}
 
 
-async def read_universe(now):
+async def read_universe(now, *, limit=UNIVERSE_LIMIT, refresh_venues=()):
     async with redis_client() as cache, httpx.AsyncClient(timeout=7, headers=REQUEST_HEADERS) as client:
-        return await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=UNIVERSE_LIMIT)
+        kwargs = {"refresh_venues": refresh_venues} if refresh_venues else {}
+        return await current_universe(client, cache, now.astimezone(NEW_YORK).date(), limit=limit, **kwargs)
 
 
 async def execute(owner, queries, *, relaxed_queries=None, tight_base_policy=None, setup_policy=None):
@@ -280,6 +292,8 @@ def stage_output(row, data, captured):
                 started_at=data.get("started_at") or utc(row.created_at).isoformat(),
                 finished_at=data.get("finished_at"), last_run_at=data.get("finished_at"),
                 parameters=len(schema.US_INPUTS), native_capture=bool(captured) and not active,
+                **({key: captured[key] for key in ("selection", "unassessed_listings", "universe_size")
+                    if key in captured} if not active else {}),
                 **({"price_recovery": data["recovery"]} if data.get("recovery") else {}))
 
 
@@ -310,15 +324,18 @@ async def queue_refresh(request: Request, db=Depends(get_async_db), user=Depends
     if previous and previous.action != FINISHED:
         return refresh_status(previous)
     _, library = await read_us_library(db, user.id)
-    queries = {}
+    queries, relaxed = {}, {}
     for scan in screener_queries.NAMES:
         if scan in library["assigned"]["og"]:
-            queries[scan] = (await screener_queries.configuration(db, user.id, scan, "us"))["query"]
+            config = await screener_queries.configuration(db, user.id, scan, "us")
+            queries[scan] = config["query"]
+            if config.get("relaxed_query"):
+                relaxed[scan] = config["relaxed_query"]
     if not queries:
         raise HTTPException(409, "Add a US rule screener to OG Strategy before refreshing.")
     row = ActivityLog(user_id=user.id, action=PENDING, resource_type=RESOURCE,
                       details=json.dumps({"market": "us", "status": "queued", "decision_at": datetime.now(timezone.utc).isoformat(),
-                                          **screener_queries.us_run_queries(queries)}))
+                                          **screener_queries.us_run_queries(queries, relaxed)}))
     db.add(row)
     await db.flush()
     result = refresh_status(row)
