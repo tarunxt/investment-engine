@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from redis.exceptions import RedisError
 
 from app.domains.bottom_fishing.archive_calendar import reviewed_events
+from app.domains.bottom_fishing.query_evidence import exchange_close
 from app.domains.indmoney_us.alpaca_quotes import MIC, configured_for, read_alpaca_quotes
 from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
 from app.domains.scorecards.technical_sources import verified_calendar_events
@@ -20,7 +21,7 @@ from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_tot
 from app.domains.zerodha.repository import ZerodhaCredentialRepository, token_for_credential
 from app.domains.zerodha.service import KiteError, ZerodhaService, service_for_user
 from app.domains.zerodha.upstox_quote_guard import RELEASE, redis_client, retry_after_seconds
-from app.domains.zerodha.upstox_quotes import read_upstox_indices
+from app.domains.zerodha.upstox_quotes import read_upstox_indices, read_upstox_quotes
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
 from app.shared.portfolio_summary import daily_return_percent
 
@@ -28,7 +29,7 @@ from .benchmarks import INDICES, session_closes
 from .distribution_cache import read_us_prices
 from .distributions import finite
 from .live_quotes import (
-    FINAL_CLOSE_DELAY, KITE_INDICES, SessionWindow, broker_indices, iso_stamp, positive,
+    FINAL_CLOSE_DELAY, KITE_INDICES, SessionWindow, add_cached_equity_closes, broker_indices, iso_stamp, positive,
     public_quote, source_mark, upstox_indices,
 )
 from .market_sessions import session_open
@@ -74,6 +75,7 @@ async def read_live_performance(owner: int, username: str | None, market: Market
     now = datetime.now(UTC)
     window = None
     data = DashboardLiveData()
+    portfolio_intraday = False
     try:
         async with redis_client() as cache:
             window = latest_window(market, now, await current_holidays(cache, market, now))
@@ -102,21 +104,46 @@ async def read_live_performance(owner: int, username: str | None, market: Market
                         log.warning("Dashboard live refresh publication timed out for %s", market)
                     except Exception:
                         log.exception("Dashboard live refresh could not be queued for %s", market)
+                if closed and data.portfolio is None:
+                    intraday = cached_data(await cache.get(live_key(owner, market, window.day)))
+                    if intraday.portfolio:
+                        portfolio_intraday = True
+                        data.portfolio = intraday.portfolio
+                        data.indices = {**intraday.indices, **data.indices}
     except (RedisError, RuntimeError, OSError):
         log.warning("Dashboard live data coordination unavailable")
         window = window or latest_window(market, now)
     return DashboardLivePerformance(
         **data.model_dump(), day=window.day if window else None,
         market_open=bool(window and now < window.close),
-        regular_close=bool(window and now >= window.close + FINAL_CLOSE_DELAY), checked_at=now,
+        regular_close=bool(window and now >= window.close + FINAL_CLOSE_DELAY),
+        portfolio_intraday=portfolio_intraday, checked_at=now,
     )
 
 
 def portfolio_values(value, day_pnl, cost):
     total = finite(value - cost) if value is not None and cost is not None else None
     return dict(
+        market_value=value,
         day_pnl=day_pnl, day_pct=daily_return_percent(value, day_pnl),
         total_pnl=total, total_pct=daily_return_percent(value, total),
+    )
+
+
+def estimated_portfolio_values(holdings):
+    def total(rows, field):
+        values = [getattr(row, field) for row in rows]
+        return finite(sum(values)) if values and all(value is not None for value in values) else None
+
+    active = [row for row in holdings if row.quantity != 0]
+    covered = [row for row in active if row.value is not None and row.day_pnl is not None]
+    value, cost = total(active, "value"), total(active, "cost")
+    if len(covered) == len(active):
+        return portfolio_values(value, total(covered, "day_pnl"), cost)
+    partial_pnl = total(covered, "day_pnl")
+    return dict(
+        **portfolio_values(value, None, cost), partial_day_pnl=partial_pnl,
+        partial_day_pct=daily_return_percent(total(covered, "value"), partial_pnl),
     )
 
 
@@ -200,7 +227,27 @@ async def add_india_index_closes(cache, client, marks, window, now):
     await asyncio.gather(*(add_close(spec) for spec in missing))
 
 
-async def india_public_portfolio(cache, client, owner, window, *, final_close=False, session_factory=None):
+async def add_india_equity_closes(cache, client, rows, marks, previous):
+    pending = {}
+    for row in rows:
+        venue, isin = row.get("exchange"), row.get("isin")
+        mark = marks.get(f"{venue}:{row.get('tradingsymbol')}")
+        if mark and mark.previous_close is None and venue in {"NSE", "BSE"} and isin:
+            pending.setdefault(venue, []).append((isin, mark))
+
+    async def load(venue, holdings):
+        quotes = await exchange_close(client, cache, venue, previous.isoformat())
+        for isin, mark in holdings:
+            mark.previous_close = positive(quotes.get(f"{venue}_EQ|{isin}", {}).get("price"))
+
+    try:
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(load(venue, holdings) for venue, holdings in pending.items()))
+    except TimeoutError:
+        log.info("Dashboard India previous equity closes reached their refresh budget")
+
+
+async def india_public_portfolio(cache, client, owner, window, *, username=None, final_close=False, session_factory=None):
     # If Kite is unavailable, price only the authenticated user's latest saved
     # holdings. The capture time remains distinct from the quote timestamps.
     model = ZerodhaPortfolioSnapshot
@@ -212,9 +259,9 @@ async def india_public_portfolio(cache, client, owner, window, *, final_close=Fa
     rows = snapshot.holdings
     if not rows or any(not isinstance(row, dict) for row in rows):
         return None
-    keys = {f"{row['exchange']}:{row['tradingsymbol']}" for row in rows
-            if row.get("exchange") in {"NSE", "BSE"} and row.get("tradingsymbol")
-            and (kite_holding_values(row)["quantity"] or 0) > 0}
+    listings = {f"{row['exchange']}:{row['tradingsymbol']}": row.get("isin") for row in rows
+                if row.get("exchange") in {"NSE", "BSE"} and row.get("tradingsymbol")
+                and (kite_holding_values(row)["quantity"] or 0) > 0}
     marks = {}
     gate = asyncio.Semaphore(8)
 
@@ -223,13 +270,38 @@ async def india_public_portfolio(cache, client, owner, window, *, final_close=Fa
             if mark := await public_quote(cache, client, key, window, final_close=final_close):
                 marks[key] = mark
 
-    try:
-        async with asyncio.timeout(14):
-            await asyncio.gather(*(read(key) for key in keys))
-    except TimeoutError:
-        log.info("Dashboard India public quote fallback reached its refresh budget")
+    async def yahoo_prices():
+        try:
+            async with asyncio.timeout(14):
+                await asyncio.gather(*(read(key) for key in listings))
+        except TimeoutError:
+            log.info("Dashboard India public quote fallback reached its refresh budget")
+
+    async def upstox_prices():
+        if final_close:
+            return []
+        try:
+            async with asyncio.timeout(5):
+                return await read_upstox_quotes(owner, sorted(listings), username=username)
+        except TimeoutError:
+            log.info("Dashboard Upstox holdings quote read timed out")
+            return []
+
+    _, upstox = await asyncio.gather(yahoo_prices(), upstox_prices())
+    now = datetime.now(UTC)
+    for row in upstox:
+        key = row["instrument"]
+        if key not in listings or (listings[key] and listings[key] != row["isin"]):
+            continue
+        yahoo = marks.get(key)
+        mark = source_mark(row["price"], yahoo.previous_close if yahoo else None,
+                           iso_stamp(row["as_of"]), "upstox", window, now)
+        if mark and (yahoo is None or mark.as_of > yahoo.as_of):
+            marks[key] = mark
     if not marks:
         return None
+    await add_cached_equity_closes(cache, marks, window.previous)
+    await add_india_equity_closes(cache, client, rows, marks, window.previous)
 
     holdings, moves = [], []
     for row in rows:
@@ -246,19 +318,16 @@ async def india_public_portfolio(cache, client, owner, window, *, final_close=Fa
             symbol=row.get("tradingsymbol") or "", exchange=row.get("exchange") or "", quantity=quantity,
             pending_quantity=row.get("t1_quantity"), average=row.get("average_price"), price=price,
             cost=cost, value=value, pnl=finite(value-cost) if value is not None and cost is not None else None,
-            day_pnl=delta, day_pct=change, as_of=mark.as_of if mark else None, source="yahoo_finance" if mark else None,
+            day_pnl=delta, day_pct=change, as_of=mark.as_of if mark else None, source=mark.source if mark else None,
         ))
         moves.append({**row, "day_change_percentage": change, "last_price": price, "close_price": previous})
 
-    def total(field):
-        values = [getattr(row, field) for row in holdings]
-        return finite(sum(values)) if all(value is not None for value in values) else None
-
     observed = min(mark.as_of for mark in marks.values())
     return DashboardLivePortfolio(
-        as_of=observed, sources=["yahoo_finance"], holdings_as_of=iso_stamp(snapshot.captured_at.isoformat(), UTC),
-        holdings=holdings, movers=await holding_movers(moves, "india", observed, partial=not keys <= marks.keys()),
-        **portfolio_values(total("value"), total("day_pnl"), total("cost")),
+        as_of=observed, sources=sorted({mark.source for mark in marks.values()}),
+        holdings_as_of=iso_stamp(snapshot.captured_at.isoformat(), UTC),
+        holdings=holdings, movers=await holding_movers(moves, "india", observed, partial=not listings.keys() <= marks.keys()),
+        **estimated_portfolio_values(holdings),
     )
 
 
@@ -311,7 +380,7 @@ async def collect_india(cache, client, owner, username, window, selected=(), *, 
         if portfolio is not None:
             return portfolio, "ready"
         status = "reconnect_kite" if not service or raw == "reconnect_kite" else "waiting"
-        return await india_public_portfolio(cache, client, owner, window, session_factory=session_factory), status
+        return await india_public_portfolio(cache, client, owner, window, username=username, session_factory=session_factory), status
 
     async def indices():
         marks = {}
@@ -389,6 +458,7 @@ async def us_prices(cache, client, owner, positions, rows, window, *, final_clos
     # Yahoo's per-symbol leases and provider Retry-After remain authoritative.
     await asyncio.gather(load_iex(), load_yahoo())
     if final_close:
+        await add_cached_equity_closes(cache, public, window.previous)
         return public
     saved = await read_us_prices(cache, owner, rows, window.day.isoformat())
     marks = public.copy()
@@ -400,6 +470,7 @@ async def us_prices(cache, client, owner, positions, rows, window, *, final_clos
         close = positive(cached.get("previous_close")) if cached.get("previous_session") == window.previous.isoformat() else None
         current.previous_close = (yahoo.previous_close if yahoo else None) or close
         marks[key] = current
+    await add_cached_equity_closes(cache, marks, window.previous)
     return marks
 
 
@@ -443,6 +514,7 @@ async def partial_us_portfolio(snapshot, positions, rows, marks):
         as_of=observed, sources=sorted({mark.source for mark in marks.values()}),
         holdings_as_of=iso_stamp(snapshot.captured_at.isoformat(), UTC),
         movers=await holding_movers(us_mover_rows(rows, holdings), "us", observed, partial=True), holdings=holdings,
+        **estimated_portfolio_values(holdings),
     )
 
 
@@ -451,18 +523,13 @@ async def us_portfolio(snapshot, positions, rows, marks):
         return None
     held = [marks[key] for key in positions]
     observed = min(mark.as_of for mark in held)
-    value = finite(sum(positions[key] * marks[key].price for key in positions))
-    cost = finite(sum(row["cost"] for row in rows)) if all(row["cost"] is not None for row in rows) else None
-    day_pnl = None
-    if all(mark.previous_close is not None for mark in held):
-        day_pnl = finite(sum(positions[key] * (marks[key].price - marks[key].previous_close) for key in positions))
     holdings = us_live_holdings(positions, rows, marks)
     return DashboardLivePortfolio(
         as_of=observed, sources=sorted({mark.source for mark in held}),
         holdings_as_of=snapshot.captured_at if snapshot.captured_at.tzinfo else snapshot.captured_at.replace(tzinfo=UTC),
         movers=await holding_movers(us_mover_rows(rows, holdings), "us", observed),
         holdings=holdings,
-        **portfolio_values(value, day_pnl, cost),
+        **estimated_portfolio_values(holdings),
     )
 
 

@@ -485,7 +485,8 @@ try {
   await latestSession.goto(`${origin}/?state=awaiting-broker`);
   const usChart = latestSession.getByRole("region", { name: "US performance" });
   const usSession = usChart.getByLabel("US trading session");
-  await usChart.getByText("Awaiting broker data for 2 Dec 2026.").waitFor();
+  await usChart.getByText("Closing history for 2 Dec 2026.").waitFor();
+  await usChart.getByText("-$7.00 (-0.35%)", {exact: true}).waitFor();
   assert.equal(await usSession.locator("option:checked").innerText(), "2 Dec 2026 · Auto");
   await usSession.selectOption("2026-12-01");
   await usChart.getByText("-$42.34 (-0.97%)", { exact: true }).waitFor();
@@ -556,6 +557,31 @@ try {
   await liveUs.getByText("22,002.00", {exact: true}).waitFor();
   await liveComparisonPage.close();
   results.push({state: "live-performance", passed: true});
+
+  const savedQuantityPage = await newDashboardPage();
+  await savedQuantityPage.goto(`${origin}/?state=saved-quantity-estimates`);
+  const estimatedIndia = savedQuantityPage.getByRole("region", {name: "India performance"});
+  const estimatedUs = savedQuantityPage.getByRole("region", {name: "US performance"});
+  const indiaSeries = savedQuantityPage.getByRole("region", {name: "India cumulative P&L"});
+  const usSeries = savedQuantityPage.getByRole("region", {name: "US cumulative P&L"});
+  await estimatedIndia.getByText("India portfolio estimate (partial)", {exact: true}).waitFor();
+  await estimatedIndia.getByText("₹10.00 (+10.00%)", {exact: true}).waitFor();
+  await estimatedIndia.getByText("Daily estimate covers 1 of 2 holdings with both prices.").waitFor();
+  await estimatedIndia.getByText("Estimated holdings value ₹220.00").waitFor();
+  await indiaSeries.getByText("+2.47%", {exact: true}).waitFor();
+  await indiaSeries.getByRole("radio", {name: "Portfolio Value"}).check();
+  await indiaSeries.getByText("Portfolio ₹220.00 · estimated", {exact: true}).waitFor();
+  await estimatedUs.getByText("$100.00 (+10.00%)", {exact: true}).waitFor();
+  await usSeries.getByText("Portfolio +11.21% · estimated", {exact: true}).waitFor();
+  await savedQuantityPage.evaluate(() => { window.liveTick = 1; });
+  await estimatedIndia.getByText("₹20.00 (+10.00%)", {exact: true}).waitFor({timeout: 9000});
+  await indiaSeries.getByRole("radio", {name: "Cumulative returns (%)"}).check();
+  await indiaSeries.getByText("Portfolio +12.72% · estimated", {exact: true}).waitFor();
+  await savedQuantityPage.getByRole("button", {name: "Hide investment numbers"}).click();
+  assert.equal(await estimatedIndia.getByText("₹220.00", {exact: true}).count(), 0);
+  assert.equal(await usSeries.getByText("Portfolio +11.21% · estimated", {exact: true}).count(), 0);
+  await savedQuantityPage.close();
+  results.push({state: "saved-quantity-estimates", passed: true});
 
   await writeFile(
     path.join(out, "results.json"),

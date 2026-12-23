@@ -10,7 +10,9 @@ from app.core.recovery import recovery_http_allowed
 from app.domains.dashboard import live_performance, tasks
 from app.domains.dashboard.benchmarks import INDICES
 from app.domains.dashboard.live_performance import india_portfolio, keep_newest, latest_window, live_key, us_portfolio
-from app.domains.dashboard.live_quotes import broker_indices, source_mark, upstox_indices, yahoo_mark, yahoo_listing_symbol
+from app.domains.dashboard.live_quotes import (
+    add_cached_equity_closes, broker_indices, public_quote_key, source_mark, upstox_indices, yahoo_mark, yahoo_listing_symbol,
+)
 from app.domains.dashboard.pnl_benchmarks import PRICE_MAP, index_key
 from app.domains.dashboard.schemas import DashboardLiveData, DashboardLiveIndex, DashboardLivePortfolio
 from app.domains.zerodha.upstox_quotes import INDEX_KEYS, normalize_indices
@@ -91,6 +93,7 @@ async def test_kite_day_and_total_pnl_count_unsettled_shares():
     model = await india_portfolio(raw, latest_window("india", INDIA_NOW), INDIA_NOW)
     assert model.day_pnl == 50
     assert model.day_pct == 10
+    assert model.market_value == 550
     assert model.total_pnl == 150
     assert model.total_pct == 37.5
     assert model.movers.gainers[0].symbol == "TEST"
@@ -115,6 +118,7 @@ async def test_us_daily_and_total_estimates_require_complete_quotes():
     model = await us_portfolio(snapshot, positions, rows, {"NYSE:TEST": first, "NASDAQ:OTHER": other})
     assert model.day_pnl == 30
     assert model.total_pnl == 45
+    assert model.market_value == 325
     assert model.as_of == window.opening
     assert model.sources == ["alpaca_iex", "yahoo_finance"]
     assert len(model.movers.gainers) == 2
@@ -122,8 +126,97 @@ async def test_us_daily_and_total_estimates_require_complete_quotes():
     assert model.holdings[0].day_pct == pytest.approx(10)
     partial = await live_performance.partial_us_portfolio(snapshot, positions, rows, {"NYSE:TEST": first})
     assert partial.day_pct is None
+    assert partial.partial_day_pnl == 25
+    assert partial.partial_day_pct == 10
+    assert partial.market_value is None
     assert partial.movers.missing_changes == 1
     assert partial.holdings[1].price is None
+
+
+@pytest.mark.asyncio
+async def test_saved_kite_units_are_repriced_with_exact_venue_closes(monkeypatch):
+    from app.infrastructure.database import all_models  # noqa: F401
+
+    window = latest_window("india", INDIA_NOW)
+    captured = datetime(2026, 12, 10, 16, tzinfo=UTC)
+    rows = [
+        dict(tradingsymbol="FIRST", exchange="NSE", isin="INE000000001", quantity=2, t1_quantity=1, average_price=50),
+        dict(tradingsymbol="SECOND", exchange="BSE", isin="INE000000002", quantity=2, t1_quantity=0, average_price=40),
+    ]
+    snapshot = SimpleNamespace(holdings=rows, holdings_count=2, captured_at=captured)
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def scalar(self, query):
+            assert 42 in query.compile().params.values()
+            return snapshot
+
+    async def quote(cache, client, listing, window, **kwargs):
+        price = 110 if listing == "NSE:FIRST" else 48
+        return source_mark(price, None, INDIA_NOW, "yahoo_finance", window, INDIA_NOW)
+
+    async def official_close(client, cache, venue, day):
+        assert venue == "BSE" and day == "2026-12-10"
+        return {"NSE_EQ|INE000000002": {"price": 80}, "BSE_EQ|INE000000002": {"price": 50}}
+
+    async def upstox(owner, listings, username=None):
+        assert owner == 42 and listings == ["BSE:SECOND", "NSE:FIRST"]
+        traded_at = INDIA_NOW.replace(second=20).isoformat()
+        return [
+            dict(instrument="NSE:FIRST", isin="INE000000001", price=112, as_of=traded_at),
+            dict(instrument="BSE:SECOND", isin="INE000000003", price=500, as_of=traded_at),
+        ]
+
+    async def names(isins):
+        return {}
+
+    monkeypatch.setattr(live_performance, "public_quote", quote)
+    monkeypatch.setattr(live_performance, "exchange_close", official_close)
+    monkeypatch.setattr(live_performance, "read_upstox_quotes", upstox)
+    monkeypatch.setattr("app.domains.dashboard.portfolio_performance.read_india_company_names", names)
+    async with FakeRedis(decode_responses=True) as cache:
+        prior = latest_window("india", captured)
+        first_close = source_mark(100, 98, prior.close, "yahoo_finance", prior, captured)
+        await cache.set(public_quote_key("NSE:FIRST", window.previous, True), first_close.model_dump_json())
+        result = await live_performance.india_public_portfolio(cache, None, 42, window, session_factory=Session)
+
+        async def unavailable_close(*args):
+            return {}
+
+        monkeypatch.setattr(live_performance, "exchange_close", unavailable_close)
+        partial = await live_performance.india_public_portfolio(cache, None, 42, window, session_factory=Session)
+
+    assert result.holdings_as_of == captured
+    assert result.market_value == 432
+    assert result.total_pnl == 202
+    assert result.day_pnl == 32
+    assert result.day_pct == pytest.approx(8)
+    assert [row.source for row in result.holdings] == ["upstox", "yahoo_finance"]
+    assert result.partial_day_pct is None
+    assert partial.market_value == 432
+    assert partial.day_pct is None
+    assert partial.partial_day_pnl == 36 and partial.partial_day_pct == 12
+
+
+@pytest.mark.asyncio
+async def test_previous_close_cache_keeps_sessions_and_listings_separate():
+    window = latest_window("us", US_NOW)
+    prior = latest_window("us", window.opening.replace(day=10))
+    mark = source_mark(105, None, US_NOW, "alpaca_iex", window, US_NOW)
+    close = source_mark(100, None, prior.close, "yahoo_finance", prior, prior.close)
+    async with FakeRedis(decode_responses=True) as cache:
+        await cache.set(public_quote_key("NYSE:TEST", prior.day, False), close.model_dump_json())
+        await cache.set(public_quote_key("NASDAQ:TEST", prior.day, True), close.model_dump_json())
+        await add_cached_equity_closes(cache, {"NYSE:TEST": mark}, prior.day)
+        assert mark.previous_close is None
+        await cache.set(public_quote_key("NYSE:TEST", prior.day, True), close.model_dump_json())
+        await add_cached_equity_closes(cache, {"NYSE:TEST": mark}, prior.day)
+        assert mark.previous_close == 100
 
 
 def test_lagging_feed_cannot_replace_fresher_us_pnl_for_the_same_holdings():
@@ -165,8 +258,12 @@ async def test_live_reads_coalesce_and_finalize_after_close_delay(monkeypatch):
     assert first.indices == repeated.indices and not different_owner.indices
     assert not us_closed.market_open and us_closed.day == date(2026, 12, 10)
     Clock.current = datetime(2026, 12, 11, 10, 1, tzinfo=UTC)
+    async with live_performance.redis_client() as cache:
+        data.portfolio = DashboardLivePortfolio(as_of=INDIA_NOW, sources=["yahoo_finance"], market_value=100)
+        await cache.set(live_key(13, "india", "2026-12-11"), data.model_dump_json())
     closed = await live_performance.read_live_performance(13, None, "india")
     assert not closed.market_open and publish.call_count == 3
+    assert closed.portfolio_intraday and not closed.regular_close and closed.portfolio.market_value == 100
     Clock.current = datetime(2026, 12, 11, 10, 16, tzinfo=UTC)
     await live_performance.read_live_performance(13, None, "india")
     await live_performance.read_live_performance(13, None, "india")
