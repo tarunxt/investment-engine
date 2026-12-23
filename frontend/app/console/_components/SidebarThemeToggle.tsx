@@ -15,6 +15,7 @@ import {
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { apiService } from "@/services/api";
+import { useThemeProfileWritable } from "@/providers/ThemeProfileContext";
 
 function getThemeErrorMessage(error: unknown) {
   if (error instanceof Error && error.message.trim()) {
@@ -25,9 +26,11 @@ function getThemeErrorMessage(error: unknown) {
 }
 
 export function SidebarThemeToggle() {
+  const profileWritable = useThemeProfileWritable();
   const [themePreference, setThemePreference] = useState<ThemePreference>(
     () => getStoredThemePreference() ?? "light",
   );
+  const [systemTheme, setSystemTheme] = useState(() => resolveThemePreference("system"));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,10 +61,7 @@ export function SidebarThemeToggle() {
 
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const handleSystemThemeChanged = () => {
-      const storedTheme = getStoredThemePreference();
-      if (storedTheme === "system") {
-        setThemePreference("system");
-      }
+      setSystemTheme(resolveThemePreference("system"));
     };
 
     window.addEventListener(THEME_CHANGED_EVENT, handleThemeChanged);
@@ -77,7 +77,7 @@ export function SidebarThemeToggle() {
 
   const resolvedTheme =
     themePreference === "system"
-      ? resolveThemePreference(themePreference)
+      ? systemTheme
       : themePreference;
 
   async function handleThemeSelect(nextTheme: "light" | "dark") {
@@ -86,15 +86,17 @@ export function SidebarThemeToggle() {
     }
 
     setError(null);
-    setSaving(true);
     setThemePreference(nextTheme);
     persistThemePreference(nextTheme);
     applyThemePreference(nextTheme);
 
+    if (profileWritable === false) return;
+    setSaving(true);
+
     try {
       await apiService.updateProfile({ theme_preference: nextTheme });
     } catch (nextError) {
-      setError(getThemeErrorMessage(nextError));
+      setError(`Theme saved on this browser. Account sync failed: ${getThemeErrorMessage(nextError)}`);
     } finally {
       setSaving(false);
     }
@@ -156,7 +158,9 @@ export function SidebarThemeToggle() {
       </div>
 
       <p className="mt-2 text-xs leading-5 text-muted-foreground">
-        {themePreference === "system"
+        {profileWritable === false
+          ? "Theme saved on this browser. Account syncing is unavailable in read-only recovery mode."
+          : themePreference === "system"
           ? `System mode was active. Current system theme: ${resolvedTheme}.`
           : "Updates the console theme immediately and saves it to your profile."}
       </p>
