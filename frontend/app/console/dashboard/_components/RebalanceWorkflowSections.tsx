@@ -8863,7 +8863,10 @@ ${zerodhaExecutionMode === "direct_market"
             generatedSwingRun = swing.value;
             if (!shouldRunCurrentStage("swing")) completeSkippedStage(portfolio,"swing","Swing not selected");
             if (screens.status === "rejected") {
-              throw new RecordedWorkflowStageFailure("Merge contenders blocked. " + normalizeError(screens.reason), screens.reason);
+              // Record a terminal workflow failure before throwing the marker.
+              // Swing can already be terminal (completed or skipped); retain
+              // that receipt and mark Actionables blocked by Stage 2 instead.
+              continueAfterStageFailure("actionables", new Error("Merge contenders blocked. " + normalizeError(screens.reason)));
             }
           } catch (error) {
             if (error instanceof RecordedWorkflowStageFailure) throw error;
