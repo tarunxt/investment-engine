@@ -36,8 +36,11 @@ export type LiveHolding = {
 export type LivePortfolio = {
   as_of: string;
   sources: LiveSource[];
+  market_value?: number | null;
   day_pnl: number | null;
   day_pct: number | null;
+  partial_day_pnl?: number | null;
+  partial_day_pct?: number | null;
   total_pnl: number | null;
   total_pct: number | null;
   holdings_as_of: string | null;
@@ -48,6 +51,7 @@ export type LivePerformance = {
   day: string | null;
   market_open: boolean;
   regular_close?: boolean;
+  portfolio_intraday?: boolean;
   checked_at: string;
   refreshed_at?: string | null;
   refresh_lane?: "dedicated" | "fallback" | null;
@@ -77,6 +81,7 @@ export type Session = {
   us_estimate?: UsPortfolioEstimate | null;
   live_indices?: LivePerformance["indices"];
   live_portfolio?: LivePortfolio;
+  uses_live_return?: boolean;
 };
 
 export type Performance = {
@@ -94,13 +99,14 @@ export type MarketState = {
 export function mergeLivePerformance(market: Market, state: MarketState, live?: LivePerformance): MarketState {
   if (!live?.day || (!state.data && !live.market_open && !live.portfolio && !Object.keys(live.indices).length)) return state;
   // Older responses can contain an intraday cache even after the exchange closes.
-  if (!live.market_open && !live.regular_close) return state;
+  if (!live.market_open && !live.regular_close && !live.portfolio_intraday) return state;
   const data: Performance = state.data ?? { market, movers: null, sessions: [], benchmark_status: "pending" };
   const day = live.day;
   const saved = data.sessions.find(item => item.day === day);
   if (data.sessions.some(item => item.day > day)) return state;
+  const intraday = live.market_open || live.portfolio_intraday;
   const session: Session = saved ?? {
-    day, basis: "intraday", portfolio_pct: null, portfolio_captured_at: null, benchmarks: {},
+    day, basis: intraday ? "intraday" : "close", portfolio_pct: null, portfolio_captured_at: null, benchmarks: {},
   };
   const liveIndices: LivePerformance["indices"] = {};
   const values = { ...session.benchmarks };
@@ -115,11 +121,13 @@ export function mergeLivePerformance(market: Market, state: MarketState, live?: 
   const savedAt = session.portfolio_captured_at ?? session.us_estimate?.first_price_at;
   const portfolio = live.portfolio ?? undefined;
   const currentHoldings = !portfolio?.holdings_as_of || !data.movers || Date.parse(portfolio.holdings_as_of) >= Date.parse(data.movers.captured_at);
-  const useLiveDay = portfolio?.day_pct != null && currentHoldings && (!live.market_open || !savedAt || Date.parse(portfolio.as_of) >= Date.parse(savedAt));
+  const useLiveDay = portfolio?.day_pct != null && currentHoldings &&
+    (!intraday || !savedAt || Date.parse(portfolio.as_of) >= Date.parse(savedAt));
   const next: Session = {
     ...session, benchmarks: values, live_indices: liveIndices, live_portfolio: currentHoldings ? portfolio : undefined,
+    uses_live_return: useLiveDay,
     ...(useLiveDay ? {
-      basis: live.market_open ? "intraday" : "close", portfolio_pct: portfolio.day_pct, portfolio_day_pnl: portfolio.day_pnl,
+      basis: intraday ? "intraday" : "close", portfolio_pct: portfolio.day_pct, portfolio_day_pnl: portfolio.day_pnl,
       portfolio_captured_at: portfolio.as_of, us_estimate: null,
     } : {}),
   };
@@ -182,13 +190,56 @@ export type PnlHistory = {
 
 export type PnlState = { data?: PnlHistory; failed?: boolean };
 
+export function extendPnlHistory(history: PnlHistory, session?: Session): PnlHistory {
+  const portfolio = session?.live_portfolio;
+  const savedEstimate = session?.us_estimate;
+  if (!session || (!portfolio && !savedEstimate) || session.day < history.end) return history;
+
+  const { day } = session;
+  const existing = history.days.at(-1)?.day === day ? history.days.at(-1) : undefined;
+  const returnPct = (session.uses_live_return || savedEstimate) && existing?.return_pct == null ? session.portfolio_pct : null;
+  const marketValue = existing?.market_value ?? portfolio?.market_value ?? savedEstimate?.market_value;
+  if (returnPct == null && (marketValue == null || existing?.market_value != null)) return history;
+
+  const pnl = returnPct != null ? session.portfolio_day_pnl ?? null : null;
+  const growth = returnPct == null ? null : (1 + (history.total_return_pct ?? 0) / 100) * (1 + returnPct / 100);
+  const compounded = growth != null && growth >= 0 && Number.isFinite(growth) ? 100 * (growth - 1) : null;
+  const total = pnl == null || existing?.pnl != null ? history.total : (history.total ?? 0) + pnl;
+  const source = portfolio?.holdings_as_of || savedEstimate ? "estimate" : "broker";
+  const days = existing ? history.days.slice(0, -1) : history.days;
+  const previous = days.at(-1);
+  return {
+    ...history,
+    end: day,
+    total,
+    total_return_pct: compounded ?? history.total_return_pct,
+    return_sessions: (history.return_sessions ?? 0) + Number(compounded != null),
+    broker_sessions: history.broker_sessions + Number(returnPct != null && source === "broker" && existing?.source !== "broker"),
+    estimated_sessions: history.estimated_sessions + Number(returnPct != null && source === "estimate" && existing?.source !== "estimate"),
+    days: [...days, {
+      day, pnl: existing?.pnl ?? pnl, cumulative: existing?.cumulative ?? (pnl == null ? null : total),
+      source: existing?.source ?? (returnPct != null ? source : null),
+      return_pct: existing?.return_pct ?? returnPct, cumulative_pct: existing?.cumulative_pct ?? compounded,
+      market_value: marketValue ?? null, value_source: existing?.value_source ?? (marketValue != null ? source : null),
+    }],
+    benchmarks: history.benchmarks.map(benchmark => {
+      const change = session.benchmarks[benchmark.key];
+      const baseline = previous ? benchmark.points[previous.day] : 0;
+      if (benchmark.points[day] != null || change == null || baseline == null) return benchmark;
+      return { ...benchmark, status: "ready", points: { ...benchmark.points, [day]: (1 + baseline / 100) * (100 + change) - 100 } };
+    }),
+  };
+}
+
 export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHistory {
   const { day } = session;
   const index = history.days.findIndex(row => row.day === day);
   const close = history.days[index];
   const previous = history.days[index - 1];
-  const pnl = close?.pnl ?? session.portfolio_day_pnl ?? null;
-  const dailyReturn = close?.return_pct ?? session.portfolio_pct;
+  const fullReturn = close?.return_pct ?? session.portfolio_pct;
+  const dailyReturn = fullReturn ?? session.live_portfolio?.partial_day_pct ?? null;
+  const pnl = fullReturn == null && dailyReturn != null ? session.live_portfolio?.partial_day_pnl ?? null
+    : close?.pnl ?? session.portfolio_day_pnl ?? null;
   const source = pnl == null ? null : close?.source ?? (session.us_estimate || session.live_portfolio?.holdings_as_of ? "estimate" : "broker");
 
   return {
@@ -202,7 +253,8 @@ export function pnlForTradingDay(history: PnlHistory, session: Session): PnlHist
     broker_sessions: source === "broker" ? 1 : 0,
     estimated_sessions: source === "estimate" ? 1 : 0,
     days: [{ day, pnl, cumulative: pnl, source, return_pct: dailyReturn, cumulative_pct: dailyReturn,
-      market_value: close?.market_value ?? null, value_source: close?.value_source ?? null }],
+      market_value: close?.market_value ?? session.live_portfolio?.market_value ?? session.us_estimate?.market_value ?? null,
+      value_source: close?.value_source ?? (session.live_portfolio ? session.live_portfolio.holdings_as_of ? "estimate" : "broker" : session.us_estimate ? "estimate" : null) }],
     benchmarks: history.benchmarks.map(benchmark => {
       const end = benchmark.points[day];
       const start = previous ? benchmark.points[previous.day] : 0;

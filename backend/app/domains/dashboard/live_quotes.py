@@ -117,7 +117,7 @@ def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now, *, final_
             return None
         closing = positive(prices.get(window.day.isoformat()))
         previous = positive(prices.get(window.previous.isoformat()))
-        if closing is None or previous is None:
+        if closing is None or (isinstance(spec, Index) and previous is None):
             return None
         mark = source_mark(closing, previous, window.close, "yahoo_finance", window, now)
     else:
@@ -130,11 +130,29 @@ def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now, *, final_
     return mark
 
 
+def public_quote_key(identity, day, final_close):
+    return f"dashboard:public-live:v2:{identity}:{day}:{'close' if final_close else 'live'}"
+
+
+async def add_cached_equity_closes(cache, marks, previous_day):
+    # A cached final bar is tied to the exact exchange, ticker and session.
+    keys = [key for key, mark in marks.items() if mark.previous_close is None]
+    if not keys:
+        return
+    cached = await cache.mget(*(public_quote_key(key, previous_day, True) for key in keys))
+    for key, raw in zip(keys, cached, strict=True):
+        if raw:
+            try:
+                marks[key].previous_close = SessionQuote.model_validate_json(raw).price
+            except ValidationError:
+                log.warning("Invalid cached dashboard equity close for %s", key)
+
+
 async def public_quote(cache, client, spec: Index | str, window: SessionWindow, *, close_only=False, final_close=False):
     is_index = isinstance(spec, Index)
     symbol = spec.symbol if is_index else yahoo_listing_symbol(spec)
     identity = symbol if is_index else spec
-    key = f"dashboard:public-live:v2:{identity}:{window.day}:{'close' if final_close else 'live'}"
+    key = public_quote_key(identity, window.day, final_close)
     # Refresh bare US quotes once under the listing-aware lease, retaining the previous price as a fallback.
     checked_key = key + (":listing-checked" if identity.startswith("US:") else ":checked")
     raw, cooldown = await cache.mget(key, PUBLIC_COOLDOWN)

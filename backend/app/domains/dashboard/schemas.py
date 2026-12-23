@@ -213,8 +213,11 @@ class DashboardLiveHolding(BaseModel):
 class DashboardLivePortfolio(BaseModel):
     as_of: AwareDatetime
     sources: list[DashboardLiveSource]
+    market_value: FiniteFloat | None = None
     day_pnl: FiniteFloat | None = None
     day_pct: FiniteFloat | None = None
+    partial_day_pnl: FiniteFloat | None = None
+    partial_day_pct: FiniteFloat | None = None
     total_pnl: FiniteFloat | None = None
     total_pct: FiniteFloat | None = None
     holdings_as_of: AwareDatetime | None = None
@@ -235,4 +238,5 @@ class DashboardLivePerformance(DashboardLiveData):
     day: date | None = None
     market_open: bool = False
     regular_close: bool = False
+    portfolio_intraday: bool = False
     checked_at: AwareDatetime

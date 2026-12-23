@@ -1,6 +1,6 @@
 import { useState, type PointerEvent } from "react";
 import { X } from "lucide-react";
-import { benchmarks, formatDayPnl, formatSession, markets, percentChange, pnlForTradingDay, rebasedIndexValue, type Market, type PnlPeriod, type PnlState, type Session } from "./model";
+import { benchmarks, extendPnlHistory, formatDayPnl, formatSession, markets, percentChange, pnlForTradingDay, rebasedIndexValue, type Market, type PnlPeriod, type PnlState, type Session } from "./model";
 import { PerformanceRangeOptions } from "./PerformanceRangeOptions";
 
 const WIDTH = 600;
@@ -40,7 +40,9 @@ export function CumulativePnl({ market, state, period, sessions, selectedRange, 
   const [focusedDay, setFocusedDay] = useState<string | null>(null);
   const config = markets[market];
   const session = sessions.find(row => row.day === selectedRange);
-  const data = state.data && session ? pnlForTradingDay(state.data, session) : state.data;
+  const data = state.data && (session ? pnlForTradingDay(state.data, session) : extendPnlHistory(state.data, sessions[0]));
+  const partial = !!session && session.portfolio_pct == null && session.live_portfolio?.partial_day_pct != null
+    && !state.data?.days.some(row => row.day === session.day && row.return_pct != null);
   const intraday = session?.basis === "intraday" && !state.data?.days.some(row => row.day === session.day);
   const selected = indices ?? data?.benchmarks.map(benchmark => benchmark.key) ?? [];
   const options = data?.options ?? [];
@@ -140,6 +142,7 @@ export function CumulativePnl({ market, state, period, sessions, selectedRange, 
               {!!reconstructedCount && ` · ${reconstructedCount} reconstructed`}
               {!!estimatedCount && ` · ${estimatedCount} estimated`}</span>}
           </p>}
+          {visible && partial && !valueMode && <p className="mt-1 text-xs text-slate-600">Partial daily estimate based on holdings with both prices.</p>}
           <ul className="mt-3 flex flex-wrap items-center gap-1.5" aria-label={`${config.name} chart series`}>
             {chartPortfolio && <li className="flex items-center gap-1.5 px-1 text-xs font-medium"><span aria-hidden="true" className="size-2.5 rounded-full" style={{ backgroundColor: config.color }} />{valueMode ? "Portfolio Value" : "Portfolio P&L"}</li>}
             {chartIndices.map(({ key, name, color, benchmark }) => (

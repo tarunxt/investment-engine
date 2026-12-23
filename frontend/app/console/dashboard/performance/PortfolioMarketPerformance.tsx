@@ -229,8 +229,7 @@ export default function PortfolioMarketPerformance({ india, us, visible, refresh
           ))}
         </div>
         <p className="mt-2 text-xs text-slate-600">
-          {us && "US estimates use your latest saved INDmoney quantities. "}
-          The dashboard refreshes during regular trading hours. Quote sources and times appear with the values.
+          Estimates use quantities from the last broker sync and regular-session prices. Quote sources and times appear with the values.
         </p>
       </div>
     </section>
