@@ -29,11 +29,11 @@ from .benchmarks import INDICES, session_closes
 from .distribution_cache import read_us_prices
 from .distributions import finite
 from .live_quotes import (
-    FINAL_CLOSE_DELAY, KITE_INDICES, SessionWindow, add_cached_equity_closes, broker_indices, iso_stamp, positive,
+    FINAL_CLOSE_DELAY, KITE_INDICES, PUBLIC_COOLDOWN, SessionWindow, add_cached_equity_closes, broker_indices, iso_stamp, positive,
     public_quote, source_mark, upstox_indices,
 )
 from .market_sessions import session_open
-from .pnl_benchmarks import CATALOG, closing_prices, current_holidays, history_closes
+from .pnl_benchmarks import CATALOG, cached_prices, closing_prices, current_holidays, history_closes, index_key
 from .portfolio_performance import holding_movers
 from .schemas import DashboardLiveData, DashboardLiveHolding, DashboardLivePerformance, DashboardLivePortfolio, Market
 from .us_portfolio_estimate import us_positions
@@ -218,24 +218,60 @@ async def public_indices(cache, client, market, window, present, selected=(), *,
             if mark and (spec.key not in present or mark.as_of > present[spec.key].as_of)}
 
 
-async def add_india_index_closes(cache, client, marks, window, now):
-    # The full Upstox index quote can report the current level in OHLC close.
-    missing = [spec for spec in INDICES["india"] if spec.key in marks and marks[spec.key].previous_close is None]
+async def add_index_closes(cache, client, market, marks, window, now, selected=(), *, final_close=False):
+    # A live quote and its prior closing level can arrive independently.
+    # Use only the identity-validated, completed daily bar for the exact
+    # previous exchange session; never substitute today's partial bar or an
+    # older available day. This applies to broker and Yahoo indices alike.
+    candidates = {spec.key: spec for spec in INDICES[market]}
+    candidates.update({key: CATALOG[market][key][1] for key in selected if key in CATALOG[market]})
+    candidates.update({key: CATALOG[market][key][1] for key in marks if key in CATALOG[market]})
+    final_close = final_close and now >= window.close + FINAL_CLOSE_DELAY
+    missing = [spec for key, spec in candidates.items()
+               if (key in marks and marks[key].previous_close is None) or (key not in marks and final_close)]
     if not missing:
         return
-    holidays = await current_holidays(cache, "india", now)
 
     async def add_close(spec):
-        venue = "BSE" if spec.key == "sensex" else "NSE"
-        closes = {
-            day: end for day, end in history_closes("india", now, holidays, venue=venue).items()
-            if day < window.day
-        }
-        if closes:
-            prices = await closing_prices(cache, client, "india", spec, closes)
-            marks[spec.key].previous_close = positive(prices.get(max(closes)))
+        mark = marks.get(spec.key)
+        prices = cached_prices(await cache.get(index_key(market, spec.key)))
+        close = positive(prices.get(window.previous))
+        current = positive(prices.get(window.day)) if final_close and mark is None else None
+        required = window.day if final_close and mark is None and current is None else window.previous
+        if (close is None or (mark is None and current is None)) and not await cache.get(PUBLIC_COOLDOWN):
+            # Independent historical retrieval uses the existing per-index
+            # lease, historical cache, and provider retry interval.
+            holidays = await current_holidays(cache, market, now)
+            venue = "BSE" if spec.key == "sensex" else "NSE"
+            closes = history_closes(market, now, holidays, venue=venue, delayed=True)
+            if required in closes:
+                prices = await closing_prices(cache, client, market, spec, closes, required_day=required)
+                close = close or positive(prices.get(window.previous))
+                if final_close and mark is None:
+                    current = current or positive(prices.get(window.day))
+        if mark is None and final_close and current is not None:
+            # Historical cache contains verified completed bars only; apply
+            # the same session-close timestamp as the direct Yahoo path.
+            mark = source_mark(current, close, window.close, "yahoo_finance", window, now)
+            if mark is not None:
+                marks[spec.key] = mark
+        if mark is not None and close is not None:
+            mark.previous_close = close
+        else:
+            log.info("Dashboard %s benchmark %s missing closing evidence for %s (previous %s)",
+                     market, spec.key, window.day, window.previous)
 
-    await asyncio.gather(*(add_close(spec) for spec in missing))
+    try:
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(add_close(spec) for spec in missing))
+    except TimeoutError:
+        log.info("Dashboard %s benchmark previous closes reached their refresh budget", market)
+    except (RedisError, OSError, RuntimeError):
+        log.warning("Dashboard %s benchmark previous-close recovery unavailable", market)
+
+
+async def add_india_index_closes(cache, client, marks, window, now):
+    await add_index_closes(cache, client, "india", marks, window, now)
 
 
 async def add_india_equity_closes(cache, client, rows, marks, previous):
@@ -366,7 +402,9 @@ async def collect_india(cache, client, owner, username, window, selected=(), *, 
         return marks
 
     async def final_indices():
-        return await publish(await public_indices(cache, client, "india", window, {}, selected, final_close=True))
+        marks = await public_indices(cache, client, "india", window, {}, selected, final_close=True)
+        await add_index_closes(cache, client, "india", marks, window, datetime.now(UTC), selected, final_close=True)
+        return await publish(marks)
 
     if final_close:
         portfolio, marks = await independent_parts(
@@ -560,6 +598,7 @@ async def collect_us(cache, client, owner, window, selected=(), *, final_close=F
 
     async def indices():
         marks = await public_indices(cache, client, "us", window, {}, selected, final_close=final_close)
+        await add_index_closes(cache, client, "us", marks, window, datetime.now(UTC), selected, final_close=final_close)
         if on_indices is not None:
             await on_indices(marks)
         return marks
