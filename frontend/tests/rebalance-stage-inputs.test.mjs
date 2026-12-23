@@ -254,6 +254,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const consensusInputs = [];
   const screenerRequests = [];
   const ruleCheckpointEvents = [];
+  const stageAuditWrites = [];
   const parameterReads = [];
   const parameterRequests = [];
   const parameterPlans = [];
@@ -274,7 +275,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const apiService = {
     post: async (path, body) => {
       screenerRequests.push({path, body});
-      if (resumePlan) return Object.fromEntries(body.screen_ids.map(id => [id, {status:"partial"}]));
+      if (resumePlan) return Object.fromEntries(body.screen_ids.map(id => [id, {status:screenStatus || "partial", error:screenStatus === "failed" ? "DBAPIError" : undefined}]));
       return {bottom: {status: screenStatus}};
     },
     indmoneyVerifiedListings: async () => ({listings:[]}),
@@ -378,7 +379,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
       if (stage === "swing" && info.parameterCsv) parameterProgress.push(info.parameterCsv);
     },
     markRunning: noop, markCompleted: (_portfolio, stage) => { completed.push(stage); },
-    completeSkippedStage: noop, onDashboardRefresh: async () => {}, recordAutoRebalanceStage: async () => {},
+    completeSkippedStage: noop, onDashboardRefresh: async () => {}, recordAutoRebalanceStage: async (_portfolio, stage, status, info) => { stageAuditWrites.push({stage,status,error:info?.error}); },
     reserveAutoRebalanceRunMetadata: async () => { reservations++; return { auto_rebalance_portfolio: 'indmoney_us', auto_rebalance_sequence: 100, auto_rebalance_label: 'IndMoney US Run #100' }; },
     retryWorkflowRead: async (read) => read(), sleep: async () => {},
     waitForThreatCompletion: async () => threat(99, 'generated').analysis,
@@ -397,7 +398,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
   await execute('indmoneyUs', undefined, undefined, undefined, resumePlan);
-  return { ruleCheckpointEvents, publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
+  return { stageAuditWrites, ruleCheckpointEvents, publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
 }
 
 test("US rule-only resume reuses reserved capture and never starts paid or downstream stages", async () => {
@@ -413,6 +414,21 @@ test("US rule-only resume reuses reserved capture and never starts paid or downs
   assert.deepEqual(result.results, []);
   assert.deepEqual(result.screenerRequests,[{path:"/screeners/us/workflow/100",body:{screen_ids:plan.screens,us_rule_capture:true}}]);
   assert.deepEqual(result.ruleCheckpointEvents,[["saved",100],["cleared",100]]);
+});
+
+test("failed OG rule batch durably stops Actionables instead of leaving the workflow processing", async () => {
+  const plan = {owner:7,metadata:{auto_rebalance_portfolio:"indmoney_us",auto_rebalance_sequence:100,
+    auto_rebalance_label:"IndMoney US Run #100"},boardVersion:0,stages:[],screens:["trend-pullback","tight-base","base-reclaim"],
+    custom:[],merge:false,waitForParameters:false,selectedInputs:[],targets:{},modelErrors:{},analysisOnly:true,swingPrompt:""};
+  const result = await executeWorkflow({resumePlan:plan, screenStatus:"failed"});
+  assert.deepEqual(result.created, []);
+  assert.deepEqual(result.publications, []);
+  assert.deepEqual(result.results, []);
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.errors[0].stage, "actionables");
+  assert.match(result.errors[0].error, /Merge contenders blocked.*DBAPIError/s);
+  const failures = result.stageAuditWrites.filter(write => write.status === "failed");
+  assert.deepEqual(failures, [{stage:"actionables",status:"failed",error:result.errors[0].error}]);
 });
 
 test("selected parameters gate Stage 3 until the enriched revision for the same run is ready", async () => {
