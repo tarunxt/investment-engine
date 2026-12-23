@@ -3,13 +3,34 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from app.domains.zerodha import snapshot_updates, tasks
 from app.domains.zerodha.portfolio import build_portfolio_snapshot, kite_holdings_totals
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", [None, SimpleNamespace(expires_at=datetime(2000, 1, 1, tzinfo=timezone.utc))])
+async def test_portfolio_sync_marks_missing_or_expired_kite_session(monkeypatch, credential):
+    from starlette.requests import Request
+
+    from app.domains.zerodha import router
+
+    credentials = Mock(return_value=SimpleNamespace(get_by_user=AsyncMock(return_value=credential)))
+    enqueue = Mock()
+    monkeypatch.setattr(router, "ZerodhaCredentialRepository", credentials)
+    monkeypatch.setattr(router.sync_portfolio_snapshot_task, "delay", enqueue)
+
+    request = Request({"type": "http", "headers": []})
+    with pytest.raises(HTTPException) as rejected:
+        await router.queue_portfolio_sync(request, MagicMock(), SimpleNamespace(id=7))
+
+    assert rejected.value.status_code == 401
+    assert rejected.value.headers == {"X-CredX-Error": "ZERODHA_SESSION_EXPIRED"}
+    enqueue.assert_not_called()
 
 
 def test_late_kite_sync_retains_newest_capture_and_its_holdings():
