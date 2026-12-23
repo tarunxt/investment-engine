@@ -39,11 +39,13 @@ from app.domains.auth.websocket_tickets import (
 )
 from app.domains.auth.workflow_models import StageModelSelection, read_stage_models, save_stage_models
 from app.domains.auth.sidebar_visibility import OWNER_EMAIL
+from app.domains.auth.strategy_preferences import router as strategy_preferences_router
 from app.domains.auth.tasks import send_reset_password_email_task
 from app.infrastructure.database.session import get_async_db
 from app.shared.exceptions import NotFoundException, ValidationException
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+router.include_router(strategy_preferences_router)
 logger = get_logger(__name__)
 
 
