@@ -1,7 +1,7 @@
 .review {
-  color: #193341;
-  background: #f3f8f7;
-  border: 1px solid #d5e3df;
+  color: light-dark(#193341, var(--foreground));
+  background: light-dark(#f3f8f7, var(--background));
+  border: 1px solid light-dark(#d5e3df, var(--border));
   border-radius: 1rem;
   padding: clamp(0.8rem, 2vw, 1.6rem);
   display: grid;
@@ -20,16 +20,16 @@
 .review small,
 .meta {
   font-size: 0.82rem;
-  color: #536875;
+  color: light-dark(#536875, var(--muted-foreground));
 }
 .review button,
 .review input,
 .review select {
-  border: 1px solid #bacfc9;
+  border: 1px solid light-dark(#bacfc9, var(--dark-control-border));
   border-radius: 0.45rem;
-  background: white;
+  background: light-dark(white, var(--card));
   padding: 0.4rem 0.7rem;
-  color: #245950;
+  color: light-dark(#245950, var(--dark-positive-foreground));
 }
 .review button {
   cursor: pointer;
@@ -57,7 +57,7 @@
 .refs a,
 .review li a {
   text-decoration: underline;
-  color: #08665e;
+  color: light-dark(#08665e, var(--dark-positive-foreground));
 }
 .nav {
   gap: 0.55rem 1rem;
@@ -102,10 +102,10 @@
 .panel,
 .trio article,
 .grid details {
-  border: 1px solid #cfdfda;
+  border: 1px solid light-dark(#cfdfda, var(--border));
   border-radius: 0.7rem;
   padding: 0.9rem;
-  background: white;
+  background: light-dark(white, var(--card));
   min-width: 0;
   scroll-margin-top: 5rem;
 }
@@ -126,14 +126,14 @@
 .review td {
   padding: 0.65rem;
   vertical-align: top;
-  border-bottom: 1px solid #dce6e2;
+  border-bottom: 1px solid light-dark(#dce6e2, var(--border));
 }
 .review thead {
-  background: #e6f1ee;
-  color: #16574f;
+  background: light-dark(#e6f1ee, var(--muted));
+  color: light-dark(#16574f, var(--dark-positive-foreground));
 }
 .review tbody tr:nth-child(even) {
-  background: #f5f9f8;
+  background: light-dark(#f5f9f8, var(--dark-surface-subtle));
 }
 .refs a {
   margin-right: 0.25rem;
@@ -150,20 +150,20 @@
   white-space: nowrap;
 }
 .neutral {
-  background: #e7edf1;
-  color: #384e5e;
+  background: light-dark(#e7edf1, var(--muted));
+  color: light-dark(#384e5e, var(--foreground));
 }
 .positive {
-  background: #d9f3e8;
-  color: #175d4a;
+  background: light-dark(#d9f3e8, var(--dark-positive-surface));
+  color: light-dark(#175d4a, var(--dark-positive-foreground));
 }
 .negative {
-  background: #fae0df;
-  color: #953d43;
+  background: light-dark(#fae0df, var(--dark-danger-surface));
+  color: light-dark(#953d43, var(--dark-danger-foreground));
 }
 .caution {
-  background: #ffedcf;
-  color: #7d4c07;
+  background: light-dark(#ffedcf, var(--dark-warning-surface));
+  color: light-dark(#7d4c07, var(--dark-warning-foreground));
 }
 .grid {
   margin-top: 0.65rem;
@@ -196,7 +196,7 @@
   background: linear-gradient(
     to right,
     transparent 49.6%,
-    #9cb0ac 49.6% 50.4%,
+    light-dark(#9cb0ac, var(--dark-control-border)) 49.6% 50.4%,
     transparent 50.4%
   );
 }

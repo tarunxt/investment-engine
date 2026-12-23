@@ -430,7 +430,7 @@ function Board({
 
   return (
     <section
-      className="rounded-3xl border border-teal-100 bg-[#f3f8f7] p-4 text-slate-950 shadow-sm sm:p-5"
+      className="rounded-3xl border border-teal-100 bg-[#f3f8f7] p-4 text-slate-950 shadow-sm dark:border-border dark:bg-card dark:text-card-foreground sm:p-5"
       data-performance-usable="dashboard-summary"
     >
       {balanceDetail && <DashboardDetailDialog title={labels[balanceDetail.source]+" balance details"}
@@ -477,7 +477,7 @@ function Board({
             <TabsTrigger
               key={id}
               value={id}
-              className="rounded-lg bg-[#deebe8] px-3 py-2 text-xs normal-case tracking-normal text-slate-700 data-active:bg-[#193e48] hover:bg-[#c8dcd8] hover:text-slate-700 data-active:text-white data-active:hover:bg-[#295563] data-active:hover:text-white dark:data-active:hover:text-white"
+              className="rounded-lg bg-[#deebe8] px-3 py-2 text-xs normal-case tracking-normal text-slate-700 data-active:bg-[#193e48] hover:bg-[#c8dcd8] hover:text-slate-700 data-active:text-white data-active:hover:bg-[#295563] data-active:hover:text-white dark:bg-muted dark:text-muted-foreground dark:hover:bg-accent dark:hover:text-accent-foreground dark:data-active:bg-[#193e48] dark:data-active:text-white dark:data-active:hover:bg-[#295563] dark:data-active:hover:text-white"
             >
               {label}
               {id === "market-review" && (

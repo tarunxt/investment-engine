@@ -104,8 +104,8 @@
   min-height: 36px;
   border-radius: 6px;
   padding: 7px 12px;
-  background: #e7e9fa;
-  color: #34374b;
+  background: light-dark(#e7e9fa, var(--dark-accent-surface));
+  color: light-dark(#34374b, var(--dark-accent-foreground));
 }
 .tabs button[data-state="active"] {
   background: #6234ba;
@@ -136,7 +136,7 @@
   color: #d2e6e4;
 }
 .hero > article {
-  color: #192e3f;
+  color: var(--text);
 }
 .composition,
 .card {
@@ -225,8 +225,8 @@
 }
 .notice {
   border-left: 3px solid #cfad56;
-  background: #fff6df;
-  color: #523f16 !important;
+  background: light-dark(#fff6df, var(--dark-warning-surface));
+  color: light-dark(#523f16, var(--dark-warning-foreground)) !important;
   text-align: left;
   padding: 9px 12px;
 }
@@ -358,6 +358,6 @@
   vertical-align: top;
 }
 .riskTable a {
-  color: #4b2a99;
+  color: light-dark(#4b2a99, var(--dark-accent-foreground));
   text-decoration: underline;
 }

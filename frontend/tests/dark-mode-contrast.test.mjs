@@ -20,8 +20,15 @@ test("dark mode replaces legacy light console surfaces", () => {
 
   assert.match(
     globalStyles,
-    /background-color: color-mix\(in oklch,[\s\S]+var\(--card\)\) !important;/,
+    /--dark-positive-surface: color-mix\(in oklch,[^;]+var\(--card\)\);/,
   );
+});
+
+test("dark compatibility is cascade-safe and covers interaction states", () => {
+  assert.match(globalStyles, /@layer utilities \{[\s\S]+:where\(\.dark\)/);
+  assert.doesNotMatch(globalStyles, /!important;/);
+  assert.match(globalStyles, /even:bg-slate-50\/60"\]:nth-child\(even\)/);
+  assert.match(globalStyles, /basket-review-panel[^\n]+bg-card text-card-foreground/);
 });
 
 test("dark mode defines high-contrast semantic foregrounds", () => {

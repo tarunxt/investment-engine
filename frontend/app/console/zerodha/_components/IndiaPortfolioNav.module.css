@@ -28,3 +28,6 @@
   background: #7c3aed;
   color: #fff;
 }
+
+:global(.dark) .navigation a[data-slot="button"]:hover { background: #3b197f; }
+:global(.dark) .navigation a[data-slot="button"][class~="bg-gray-950"]:hover { background: #6d28d9; }

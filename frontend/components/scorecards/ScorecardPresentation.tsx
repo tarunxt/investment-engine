@@ -55,7 +55,7 @@ export function Table({
           <tbody key={index} className="divide-y divide-slate-100">
             {group.map(row => {
               const identity = stockIdentityForColumns(columns, row.cells);
-              return <tr key={row.key} className="even:bg-slate-50/60">
+              return <tr key={row.key} className="even:bg-slate-50/60 dark:even:bg-muted/65">
                 {row.cells.map((cell, i) => (
                   <td key={i} className="px-4 py-3 align-top">
                     {typeof cell === "string" ? stockTableCell(columns[i], cell, identity) : cell}
