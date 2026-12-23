@@ -542,6 +542,8 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(node -p 'require("playwright").chromium.executablePath()')"
           export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$CHROMIUM_PATH"
+          node --test tests/dark-mode-contrast.test.mjs
+          node scripts/dark-theme-offline-playwright.mjs
           node scripts/disclosure-states-offline-playwright.mjs
           node scripts/audit8-shared-input-offline-playwright.mjs
           node scripts/report-refresh-offline-playwright.mjs
