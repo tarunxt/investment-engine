@@ -183,7 +183,9 @@ async def reuse_saved_cap_metadata(db, owner, universe, close, cutoff):
         ActivityLog.user_id == owner,
         ActivityLog.resource_type.in_((ARCHIVE_RESOURCE, rules.RESOURCE)),
         ActivityLog.action == FINISHED,
-        ActivityLog.created_at <= cutoff,
+        # ActivityLog stores UTC without a time zone (PostgreSQL TIMESTAMP).
+        # Keep the aware cutoff for receipt/source comparisons below.
+        ActivityLog.created_at <= cutoff.astimezone(timezone.utc).replace(tzinfo=None),
         payload["market_as_of"].as_string() == close,
     ).order_by(ActivityLog.id.desc()).limit(8))).all()
     for row in rows:
