@@ -71,8 +71,11 @@ export type Snapshot = {
   reported_cost?: number | null;
   reported_value?: number | null;
   enriched_at?: string | null;
-  bfs_state?: "ready" | "unavailable";
-  action_state?: "ready" | "unavailable";
+  bfs_state?: "ready" | "unavailable" | "pending";
+  action_state?: "ready" | "unavailable" | "pending";
+  details_state?: "ready" | "unavailable" | "pending";
+  details_updated_at?: string | null;
+  history_state?: "ready" | "unavailable" | "pending";
   evidence_state?: "pending" | "ready" | "unavailable";
   history?: History[];
   fx_history?: Record<string, number>;

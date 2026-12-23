@@ -298,3 +298,162 @@ def test_action_query_reuses_asyncpg_parameters_for_distinct_ordering():
     distinct, ordering = sql.split(" ORDER BY ")
     pattern = r"\(items\.value ->> (\$\d+::TEXT)\) IS NOT NULL"
     assert re.search(pattern, distinct)[1] == re.search(pattern, ordering)[1]
+
+
+def test_fast_distribution_reads_never_expand_historical_rows_and_coalesce(monkeypatch):
+    import asyncio
+    import json
+    from datetime import UTC, datetime
+    from contextlib import asynccontextmanager
+    from fakeredis.aioredis import FakeRedis
+    from fastapi import BackgroundTasks
+    from app.domains.dashboard import distributions as mod
+    from app.domains.dashboard.distribution_details import details_key
+
+    now = datetime.now(UTC)
+    india = SimpleNamespace(id=17, captured_at=now, snapshot_date=now.date(),
+        holdings_count=1, available_margin=100, holdings=[
+            dict(tradingsymbol="ABC", exchange="NSE", quantity=2, t1_quantity=1,
+                 average_price=10, last_price=20, market_value=40)])
+    us = SimpleNamespace(id=17, captured_at=now, snapshot_date=now.date(),
+        holdings_count=1, reported_holdings_count=1, parse_status="parsed",
+        wallet_balance=10, current_value=100, invested_value=80,
+        holdings=[dict(symbol="NASDAQ:XYZ", quantity=2, average_price=40, current_value=100)])
+    class FastDB:
+        def __init__(self, snapshot):
+            self.snapshot = snapshot
+            self.calls = 0
+        async def scalar(self, query):
+            self.calls += 1
+            return self.snapshot
+        async def execute(self, query):
+            raise AssertionError("fast read attempted historical/JSON query")
+
+    async def obsolete(*args):
+        raise AssertionError("heavy query in GET")
+    monkeypatch.setattr(mod, "market_history", obsolete)
+    monkeypatch.setattr(mod, "published_actions", obsolete)
+    monkeypatch.setattr(mod, "bottom_fishing_actions", obsolete)
+
+    async def exercise():
+        async with FakeRedis(decode_responses=True) as redis:
+            @asynccontextmanager
+            async def cache():
+                yield redis
+            monkeypatch.setattr(mod, "redis_client", cache)
+            for market, snap, expected_cost, expected_value in (("india", india, 30, 60), ("us", us, 80, 100)):
+                db = FastDB(snap)
+                background = BackgroundTasks()
+                first = await mod.load_distribution(db, 42, market, background=background)
+                assert first["complete"] and first["rows"][0]["cost"] == expected_cost
+                assert first["rows"][0]["value"] == expected_value and first["details_state"] == "pending"
+                assert first["history"] == [] and first["action_state"] == "pending"
+                assert db.calls == 1 and len(background.tasks) == 1
+                # A second tab and a saved-only poll cannot enqueue a second task.
+                duplicate = BackgroundTasks()
+                await mod.load_distribution(db, 42, market, background=duplicate)
+                await mod.load_distribution(db, 42, market, saved_only=True, background=duplicate)
+                assert not duplicate.tasks
+                key = mod.cache_key(42, market, snap.id, now.isoformat())
+                listing = first["rows"][0]["listing"]
+                await redis.set(key, json.dumps(dict(facts={listing: {"cap": "Large cap"}}, state="ready",
+                                                     updated_at=now.isoformat())))
+                await redis.set(details_key(key), json.dumps(dict(
+                    updated_at=now.isoformat(), history_state="ready", action_state="ready", bfs_state="ready",
+                    history=[dict(day=now.date().isoformat(), cost=expected_cost, value=expected_value)],
+                    fx_history={}, actions={listing: {"action": "Hold"}}, bfs={})))
+                warm = await mod.load_distribution(db, 42, market, background=duplicate)
+                assert warm["details_state"] == "ready" and warm["evidence_state"] == "ready"
+                assert warm["rows"][0]["facts"]["cap"] == "Large cap"
+                assert warm["rows"][0]["signal"]["action"] == "Hold"
+                assert warm["history"][0]["value"] == expected_value and not duplicate.tasks
+                # Same snapshot ID for another owner cannot read the cached facts or actions.
+                other = await mod.load_distribution(db, 43, market, saved_only=True)
+                assert other["rows"][0]["facts"] == {} and other["rows"][0]["signal"] is None
+                assert other["details_state"] == "unavailable"
+                # A changed capture under the same India daily row ID / US correction is isolated.
+                snap.captured_at = now + timedelta(seconds=1)
+                changed = await mod.load_distribution(db, 42, market, saved_only=True)
+                assert changed["rows"][0]["signal"] is None and changed["history"] == []
+    asyncio.run(exercise())
+
+
+def test_materialization_keeps_previous_section_on_failure(monkeypatch):
+    import asyncio
+    import json
+    from datetime import UTC, datetime
+    from contextlib import asynccontextmanager
+    from fakeredis.aioredis import FakeRedis
+    from app.domains.dashboard import distributions as mod
+    from app.domains.dashboard.distribution_details import materialize_details, details_key, details_fresh
+    from app.infrastructure.database import session
+
+    @asynccontextmanager
+    async def db():
+        yield object()
+    async def history(*args):
+        return [{"day": "2026-12-22", "value": 100}]
+    async def fx(*args):
+        return {}
+    async def actions(*args):
+        raise TimeoutError("historical query timeout")
+    async def bfs(*args):
+        return {}
+    monkeypatch.setattr(session, "AsyncSessionLocal", db)
+    monkeypatch.setattr(mod, "market_history", history)
+    monkeypatch.setattr(mod, "fx_history_for", fx)
+    monkeypatch.setattr(mod, "published_actions", actions)
+    monkeypatch.setattr(mod, "bottom_fishing_actions", bfs)
+    async def exercise():
+        async with FakeRedis(decode_responses=True) as redis:
+            now = datetime.now(UTC)
+            key = "test:details:42:india"
+            previous = {"actions": {"NSE:ABC": {"action": "Hold"}}, "action_updated_at": "2026-12-20T00:00:00Z"}
+            await redis.set(details_key(key), json.dumps(previous))
+            result = await materialize_details(redis, key, 42, "india", SimpleNamespace(snapshot_date=now.date()),
+                                               [{"listing":"NSE:ABC"}], {})
+            assert result["history_state"] == "ready"
+            assert result["action_state"] == "unavailable" and not details_fresh(result)
+            assert result["actions"] == previous["actions"]
+            assert result["action_updated_at"] == previous["action_updated_at"]
+            assert result["history"][0]["value"] == 100
+    asyncio.run(exercise())
+
+
+def test_cap_and_industry_reuse_respects_source_age_and_preserves_provenance():
+    from app.domains.dashboard.distribution_cache import merge_recent
+    today = date(2026, 12, 23)
+    previous = dict(cap="Large cap", cap_asof="2026-06-30", cap_source="AMFI half-year classification",
+                    industry="Banks", industry_asof="2026-12-21", industry_source="Screener")
+    assert merge_recent(previous, {}, today) == previous
+    assert merge_recent({**previous, "cap_source": "Nasdaq USD market cap"}, {}, today) == {
+        "industry": "Banks", "industry_asof": "2026-12-21", "industry_source": "Screener"}
+    assert not merge_recent(previous, {}, date(2027, 3, 1))
+
+
+def test_warm_saved_distribution_is_registered_coalesced_and_provider_free(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from fakeredis.aioredis import FakeRedis
+    from app.domains.dashboard import distributions as mod
+    from app.domains.dashboard.distribution_details import registration_key
+
+    async def exercise():
+        async with FakeRedis(decode_responses=True) as redis:
+            @asynccontextmanager
+            async def cache():
+                yield redis
+            monkeypatch.setattr(mod, "redis_client", cache)
+            dispatch = AsyncMock()
+            monkeypatch.setattr(mod, "dispatch_distribution", dispatch)
+            for market in ("india", "us"):
+                await mod.warm_saved_distribution(42, market, 17, "2026-12-23T12:00:00+00:00")
+                dispatch.assert_not_awaited()
+                await redis.set(registration_key(42, market), "1")
+                await mod.warm_saved_distribution(42, market, 17, "2026-12-23T12:00:00+00:00")
+                await mod.warm_saved_distribution(42, market, 17, "2026-12-23T12:00:00+00:00")
+                dispatch.assert_awaited_once()
+                assert dispatch.await_args.kwargs == {"details_only": True}
+                dispatch.reset_mock()
+    asyncio.run(exercise())

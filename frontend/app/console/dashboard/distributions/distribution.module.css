@@ -333,3 +333,10 @@
 .legendNote {
   margin-bottom: 10px !important;
 }
+
+/* Offscreen groups retain their semantics while the browser defers layout/paint.
+ * The action-basket requests are independently lazy-mounted in the panel. */
+.group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}

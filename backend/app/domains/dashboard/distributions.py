@@ -5,12 +5,14 @@ import json
 import logging
 import math
 from datetime import timedelta, timezone, datetime
+from time import monotonic
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from redis.exceptions import RedisError
 from sqlalchemy import column, func, select, true
 from sqlalchemy.dialects.postgresql import JSON
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import load_only
 
 from app.domains.auth.models import ActivityLog
 from app.domains.dashboard.models import DashboardPortfolioDailySnapshot
@@ -22,8 +24,9 @@ from app.domains.runs.final_us_positions import resolve_listing
 from app.domains.scorecards import storage
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
 from app.domains.zerodha.portfolio import kite_holding_values, kite_holdings_totals
-from app.domains.zerodha.upstox_quote_guard import redis_client
+from app.domains.zerodha.upstox_quote_guard import RELEASE, redis_client
 from .distribution_cache import remembered
+from .distribution_details import decode, details_due, details_fresh, details_key, registration_key
 from .schemas import Market
 
 MODELS = {"india": ZerodhaPortfolioSnapshot, "us": IndMoneyUsPortfolioSnapshot}
@@ -255,95 +258,157 @@ async def evidence(owner, market, snapshot_id, captured_at, rows, *, saved_only=
         return {}, "unavailable", None
 
 
-async def load_distribution(db, owner, market, *, saved_only: bool = False):
+async def fx_history_for(db, owner, snapshot_date, market):
+    if market == "india":
+        return {}
+    fx = DashboardPortfolioDailySnapshot
+    query = (
+        select(fx.snapshot_date, fx.usd_inr_rate)
+        .where(fx.user_id == owner, fx.snapshot_date >= snapshot_date - timedelta(days=180))
+        .order_by(fx.snapshot_date.desc()).limit(180)
+    )
+    return {day.isoformat(): rate for day, rate in (await db.execute(query)).all() if rate and rate > 0}
+
+
+async def dispatch_distribution(owner, market, snapshot_id, captured_at, token, *, details_only=False):
+    """Queue after response; failure releases only this admission's lease."""
+    from .tasks import collect_distribution_evidence
+    key = cache_key(owner, market, snapshot_id, captured_at) + ":queued"
+    try:
+        await asyncio.to_thread(
+            collect_distribution_evidence.apply_async,
+            args=(owner, market, snapshot_id, captured_at),
+            kwargs={"token": token, "details_only": details_only},
+            queue="ai", expires=210, retry=False,
+        )
+    except Exception:
+        log.exception("Dashboard distribution could not dispatch %s refresh", market)
+        try:
+            async with redis_client() as cache:
+                await cache.eval(RELEASE, 1, key, token)
+        except (RedisError, OSError, RuntimeError):
+            log.warning("Dashboard distribution admission release failed")
+
+
+async def read_distribution_cache(owner, market, snapshot_id, captured_at, rows, *,
+                                  saved_only=False, background=None):
+    """One snapshot-bound cached read, coalesced across tabs and requests."""
+    key = cache_key(owner, market, snapshot_id, captured_at)
+    facts, details, updated_at, state = {}, {}, None, "unavailable"
+    token = None
+    try:
+        async with redis_client() as cache:
+            raw, materialized = await cache.mget([key, details_key(key)])
+            evidence_data = decode(raw)
+            details = decode(materialized)
+            if evidence_data:
+                facts = evidence_data.get("facts", {})
+                updated_at = evidence_data.get("updated_at")
+                state = evidence_data.get("state", "unavailable")
+            elif rows:
+                zone = ZoneInfo("Asia/Kolkata" if market == "india" else "America/New_York")
+                facts = await remembered(cache, owner, market, rows, datetime.now(zone).date())
+            else:
+                state = "ready"
+            need_evidence = bool(rows) and not evidence_data
+            need_details = not details_fresh(details)
+            queued = bool(await cache.exists(key + ":queued")) if need_evidence or need_details else False
+            if not saved_only:
+                # Only accounts which actually use allocations get save-time warming.
+                await cache.set(registration_key(owner, market), "1", ex=86400)
+                if (need_evidence or details_due(details)) and not queued and background is not None:
+                    candidate = uuid4().hex
+                    if await cache.set(key + ":queued", candidate, ex=240, nx=True):
+                        token = candidate
+                        queued = True
+                    else:
+                        queued = True
+            if need_evidence:
+                state = "pending" if queued else "unavailable"
+            details_state = "ready" if not need_details else "pending" if queued else "unavailable"
+    except (RedisError, OSError, ValueError, TypeError, RuntimeError):
+        log.warning("Dashboard %s distribution cache unavailable", market, exc_info=True)
+        details_state = "unavailable"
+    if token is not None:
+        background.add_task(dispatch_distribution, owner, market, snapshot_id, captured_at, token)
+    return facts, state, updated_at, details, details_state
+
+
+async def load_distribution(db, owner, market, *, saved_only: bool = False, background=None):
+    started = monotonic()
     model = MODELS[market]
+    india = market == "india"
+    fields = [model.id, model.captured_at, model.snapshot_date, model.holdings, model.holdings_count]
+    fields.extend([model.available_margin] if india else
+                  [model.wallet_balance, model.reported_holdings_count, model.parse_status,
+                   model.invested_value, model.current_value])
     snap = await db.scalar(
-        select(model)
+        select(model).options(load_only(*fields))
         .where(model.user_id == owner)
-        .order_by(model.captured_at.desc(), model.id.desc())
-        .limit(1)
+        .order_by(model.captured_at.desc(), model.id.desc()).limit(1)
     )
     if snap is None:
         return {"market": market, "snapshot": None}
-    india = market == "india"
     rows = holdings(snap, market, owner)
-    history = await market_history(db, model, owner, india)
-    cash_row = next((r for r in history if r["cash"] is not None), None)
     cash = snap.available_margin if india else snap.wallet_balance
     cash_at = snap.captured_at.isoformat() if cash is not None else None
-    if cash is None and cash_row:
-        cash, cash_at = cash_row["cash"], cash_row["at"]
-    fx = DashboardPortfolioDailySnapshot
-    fx_query = (
-        select(fx.snapshot_date, fx.usd_inr_rate)
-        .where(
-            fx.user_id == owner,
-            fx.snapshot_date >= snap.snapshot_date - timedelta(days=180),
-        )
-        .order_by(fx.snapshot_date.desc())
-        .limit(180)
-    )
-    fx_history = (
-        {
-            d.isoformat(): rate
-            for d, rate in (await db.execute(fx_query)).all()
-            if rate and rate > 0
-        }
-        if not india
-        else {}
-    )
+    if cash is None:
+        # Preserve the newest reported cash receipt without reading all 90 days
+        # of holdings JSON. Cash is never inferred from an absent observation.
+        cash_column = model.available_margin if india else model.wallet_balance
+        latest_per_day = (select(model.snapshot_date, cash_column.label("cash"), model.captured_at.label("at"))
+                          .where(model.user_id == owner).distinct(model.snapshot_date)
+                          .order_by(model.snapshot_date.desc(), model.captured_at.desc(), model.id.desc()).limit(90).subquery())
+        fallback = (await db.execute(select(latest_per_day.c.cash, latest_per_day.c.at)
+                    .where(latest_per_day.c.cash.is_not(None))
+                    .order_by(latest_per_day.c.snapshot_date.desc()).limit(1))).first()
+        if fallback:
+            cash, cash_at = fallback[0], fallback[1].isoformat()
     complete = len(rows) == snap.holdings_count and (
-        india
-        or snap.reported_holdings_count in (None, len(rows))
-        and snap.parse_status == "parsed"
+        india or snap.reported_holdings_count in (None, len(rows)) and snap.parse_status == "parsed"
     )
-    facts, state, updated_at = (
-        await evidence(owner, market, snap.id, snap.captured_at.isoformat(), rows, saved_only=saved_only)
-        if rows
-        else ({}, "ready", None)
-    )
-
-    def action_key(row):
-        return facts.get(row["listing"], {}).get("listing") or row["listing"]
-
-    actions = {}
-    action_state = "ready"
-    if rows:
-        try:
-            async with db.begin_nested():
-                actions = await published_actions(db, owner, market, [action_key(r) for r in rows])
-        except SQLAlchemyError:
-            log.exception("Dashboard action history unavailable")
-            action_state = "unavailable"
-    bfs = {}
-    bfs_state = "ready"
-    if rows and india:
-        try:
-            async with db.begin_nested():
-                bfs = await bottom_fishing_actions(db, owner)
-        except SQLAlchemyError:
-            log.exception("Dashboard BFS basket unavailable")
-            bfs_state = "unavailable"
+    try:
+        async with asyncio.timeout(1):
+            facts, state, updated_at, details, details_state = await read_distribution_cache(
+                owner, market, snap.id, snap.captured_at.isoformat(), rows, saved_only=saved_only, background=background)
+    except TimeoutError:
+        log.warning("Dashboard %s cache read exceeded its 1s budget", market)
+        facts, state, updated_at, details, details_state = {}, "unavailable", None, {}, "unavailable"
+    actions, bfs = details.get("actions", {}), details.get("bfs", {})
     for row in rows:
         if india:
             row["bfs_signal"] = bfs.get(row["listing"])
         row["facts"] = facts.get(row["listing"], {})
-        row["signal"] = actions.get(action_key(row))
+        row["signal"] = actions.get(row["facts"].get("listing") or row["listing"])
     kite = kite_holdings_totals(snap.holdings, snap.holdings_count) if india else None
+    log.info("Dashboard distribution %s fast read in %.0fms: evidence=%s details=%s", market,
+             (monotonic() - started) * 1000, state, details_state)
     return dict(
-        market=market,
-        snapshot=snap.id,
-        at=snap.captured_at.isoformat(),
-        rows=rows,
-        cash=cash,
-        cash_at=cash_at,
-        complete=complete,
-        evidence_state=state,
-        action_state=action_state,
-        bfs_state=bfs_state,
-        enriched_at=updated_at,
-        history=history,
-        fx_history=fx_history,
+        market=market, snapshot=snap.id, at=snap.captured_at.isoformat(),
+        rows=rows, cash=cash, cash_at=cash_at, complete=complete,
+        evidence_state=state, action_state=details.get("action_state", details_state),
+        bfs_state=details.get("bfs_state", details_state),
+        details_state=details_state, details_updated_at=details.get("updated_at"),
+        history_state=details.get("history_state", details_state),
+        enriched_at=updated_at, history=details.get("history", []), fx_history=details.get("fx_history", {}),
         reported_cost=kite["invested_value"] if kite is not None else snap.invested_value,
         reported_value=kite["market_value"] if kite is not None else snap.current_value,
     )
+
+
+async def warm_saved_distribution(owner, market, snapshot_id, captured_at):
+    """Post-commit precomputation for recent dashboard users; no provider calls."""
+    key = cache_key(owner, market, snapshot_id, captured_at)
+    try:
+        async with asyncio.timeout(1):
+            async with redis_client() as cache:
+                if not await cache.exists(registration_key(owner, market)):
+                    return
+                if not details_due(decode(await cache.get(details_key(key)))):
+                    return
+                token = uuid4().hex
+                if not await cache.set(key + ":queued", token, ex=240, nx=True):
+                    return
+        await dispatch_distribution(owner, market, snapshot_id, captured_at, token, details_only=True)
+    except (RedisError, OSError, RuntimeError, TimeoutError):
+        log.warning("Dashboard %s post-commit cache warming unavailable", market, exc_info=True)

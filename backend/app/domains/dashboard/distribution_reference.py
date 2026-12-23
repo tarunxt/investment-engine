@@ -149,6 +149,12 @@ async def amfi(client, cache, today):
 
 
 async def india_issuer(client, cache, symbol, today):
+    # Public, verified issuer facts (not holdings or account data) can be reused
+    # across snapshots and owners on the same source date.
+    issuer_key = f"distribution:issuer:1:{today}:{symbol}"
+    cached = await cache.get(issuer_key)
+    if cached:
+        return json.loads(cached)
     url = "https://www.screener.in/company/" + quote(symbol, safe="") + "/consolidated/"
     root = html.fromstring(await download(client, url))
     ref = screen_ratios.source(root)
@@ -206,6 +212,7 @@ async def india_issuer(client, cache, symbol, today):
             valuation_source="Screener industry peers",
             valuation_asof=today.isoformat(),
         )
+        await cache.set(issuer_key, json.dumps(facts, allow_nan=False), ex=86400)
     return facts
 
 

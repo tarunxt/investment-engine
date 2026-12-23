@@ -1,12 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
-import { apiService } from "@/services/api";
-import { URLs } from "@/lib/urls";
+import { useState } from "react";
+import { usePortfolioDistribution } from "../../dashboard/distributions/usePortfolioDistribution";
 import { AllocationChart } from "../../dashboard/distributions/AllocationChart";
 import {
   breakdown,
-  evidencePollInterval,
-  evidenceRefreshInterval,
   families,
   industries,
   ist,
@@ -32,36 +29,9 @@ export function BrokerDistributions({
   const [basis, setBasis] = useState<Basis>("value"),
     [cash, setCash] = useState(false),
     [style, setStyle] = useState<Style>("Doughnuts");
-  const [result, setResult] = useState<Snapshot | null>(null),
-    [failed, setFailed] = useState(false),
-    [retry, setRetry] = useState(0);
+  const [retry, setRetry] = useState(0);
   const { market, at, latest, key } = p;
-  useEffect(() => {
-    if (!latest) return;
-    let stopped = false,
-      timer: ReturnType<typeof setTimeout>;
-    async function read() {
-      try {
-        const next = await apiService.get<Snapshot>(
-          URLs.dashboard.distributions(market),
-          { cache: "no-store" },
-        );
-        if (stopped) return;
-        setResult(next);
-        setFailed(false);
-        if (next.snapshot) {
-          timer = setTimeout(read, next.evidence_state === "pending" ? evidencePollInterval : evidenceRefreshInterval);
-        }
-      } catch {
-        if (!stopped) setFailed(true);
-      }
-    }
-    void read();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [market, at, key, latest, retry]);
+  const { data: result, failed } = usePortfolioDistribution(market, latest, retry, market === "india" ? at : Number(key));
   const local: Snapshot = {
     market,
     snapshot: 1,
@@ -198,7 +168,9 @@ export function BrokerDistributions({
         <>
           <p>
             Classifications last run {ist(match.enriched_at)} ·{" "}
-            {match.evidence_state ?? "unavailable"}
+            {match.evidence_state ?? "unavailable"}{failed ? " · refresh failed; last saved data" : ""}
+            {match.details_state === "pending" ? " · loading saved action history" : ""}
+            {match.details_state === "unavailable" ? " · saved history refresh unavailable" : ""}
           </p>
           <div className={s.grid}>
             {families.map((f) => {
@@ -206,7 +178,7 @@ export function BrokerDistributions({
                 classified.error ||
                 (f === "action" && match.action_state === "unavailable"
                   ? "Action history temporarily unavailable."
-                  : null);
+                  : f === "action" && match.action_state === "pending" ? "Loading saved action history…" : null);
               const groups = breakdown(
                 f,
                 classified.items,

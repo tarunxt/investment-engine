@@ -24,7 +24,7 @@ export function DistributionHistory({
     "allocationHistory",
     false,
   );
-  const days = [
+  const days = !expanded ? [] : [
     ...new Set(
       Object.values(data).flatMap((d) => (d.history ?? []).map((p) => p.day)),
     ),
@@ -105,7 +105,11 @@ export function DistributionHistory({
               )}
             </div>
           ))}
-          {!values.length && <p>No dated broker history available.</p>}
+          {!values.length && <p>{Object.values(data).some(d => d.history_state === "pending" || d.details_state === "pending")
+            ? "Loading saved allocation history…"
+            : Object.values(data).some(d => d.history_state === "unavailable")
+              ? "Saved allocation history temporarily unavailable."
+              : "No dated broker history available."}</p>}
         </>
       )}
     </details>

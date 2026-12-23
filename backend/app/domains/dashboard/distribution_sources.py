@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.domains.auth.models import User
 from app.domains.indmoney_us import alpaca_quotes
 from app.domains.scorecards.research import INDIA, NEW_YORK
-from app.domains.zerodha.upstox_quote_guard import redis_client
+from app.domains.zerodha.upstox_quote_guard import RELEASE, redis_client
 from app.infrastructure.database.session import AsyncSessionLocal, async_engine
 from .distribution_cache import TTL, holding_key, merge_recent, recent_facts, remembered, save_us_prices
 from .distribution_india import indian_technicals
@@ -21,6 +21,7 @@ from .distribution_prices import public_chart, setup
 from .distribution_reference import ERRORS, amfi, fmp_valuation, india_issuer, us_classification, us_directory, us_ticker
 from .distribution_us import SecPeers
 from .distributions import MODELS, cache_key, holdings
+from .distribution_details import decode, materialize_details
 from .pnl_estimates import save_closing_estimates
 
 log = logging.getLogger(__name__)
@@ -206,33 +207,46 @@ async def gather(owner, username, market, rows, cache, client, snapshot):
     return facts
 
 
-async def collect(owner, market, snapshot_id, captured_at):
+async def collect(owner, market, snapshot_id, captured_at, *, token=None, details_only=False):
+    key = cache_key(owner, market, snapshot_id, captured_at)
     try:
-        async with AsyncSessionLocal() as db:
-            model = MODELS[market]
-            snap = await db.scalar(
-                select(model).where(model.user_id == owner, model.id == snapshot_id)
-            )
-            if snap is None or snap.captured_at.isoformat() != captured_at:
-                return
-            rows = holdings(snap, market, owner)
-            username = await db.scalar(select(User.username).where(User.id == owner))
-        key = cache_key(owner, market, snapshot_id, captured_at)
-        today = datetime.now(INDIA if market == "india" else NEW_YORK).date()
-        async with redis_client() as cache, httpx.AsyncClient(
-            timeout=8,
-            follow_redirects=False,
-            headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio research (https://cred-x.in)"},
-        ) as client:
-            await cache.expire(key + ":queued", 200)
-            last_known = await remembered(cache, owner, market, rows, today)
+        async with redis_client() as cache:
             try:
-                fresh = await gather(owner, username, market, rows, cache, client, snap)
-                facts = {
-                    listing: merge_recent(last_known.get(listing, {}), values, today)
-                    for listing, values in fresh.items()
-                }
-                needs_retry = any(not values.get("technical") or not values.get("valuation") for values in fresh.values())
+                if token is not None and await cache.get(key + ":queued") != token:
+                    return
+                # A legacy task may still be in flight during rollout. Keep its
+                # original receipt semantics but don't clear another task's lease.
+                if token is None:
+                    legacy = await cache.get(key + ":queued")
+                    if legacy not in ("1", None):
+                        return
+                    token = legacy
+                await cache.expire(key + ":queued", 240)
+                async with AsyncSessionLocal() as db:
+                    model = MODELS[market]
+                    snap = await db.scalar(select(model).where(model.user_id == owner, model.id == snapshot_id))
+                    if snap is None or snap.captured_at.isoformat() != captured_at:
+                        return
+                    username = await db.scalar(select(User.username).where(User.id == owner, User.is_active.is_(True)))
+                    if username is None:
+                        return
+                    rows = holdings(snap, market, owner)
+                today = datetime.now(INDIA if market == "india" else NEW_YORK).date()
+                saved = decode(await cache.get(key))
+                last_known = await remembered(cache, owner, market, rows, today)
+                existing_facts = saved.get("facts", last_known)
+                # Materialization happens before any provider requests. Subsequent
+                # GETs never parse historical stages even on a cold snapshot.
+                await materialize_details(cache, key, owner, market, snap, rows, existing_facts)
+                if details_only or saved or not rows:
+                    return
+                async with httpx.AsyncClient(timeout=8, follow_redirects=False,
+                        headers={"User-Agent": "Mozilla/5.0 Cred-X portfolio research (https://cred-x.in)"}) as client:
+                    fresh = await gather(owner, username, market, rows, cache, client, snap)
+                facts = {listing: merge_recent(last_known.get(listing, {}), values, today)
+                         for listing, values in fresh.items()}
+                needs_retry = any(not values.get("technical") or not values.get("valuation") or
+                                  not values.get("cap") or not values.get("industry") for values in fresh.values())
                 async with cache.pipeline(transaction=True) as pipe:
                     for row in rows:
                         portable = recent_facts(facts[row["listing"]], today)
@@ -241,10 +255,16 @@ async def collect(owner, market, snapshot_id, captured_at):
                     pipe.set(key, json.dumps(dict(facts=facts, state="ready", updated_at=datetime.now(timezone.utc).isoformat()),
                                              allow_nan=False), ex=600 if needs_retry else 14400)
                     await pipe.execute()
+                # US directory resolution can change the exact listing used to
+                # retrieve action tags; refresh details only when this occurs.
+                if any(facts.get(row["listing"], {}).get("listing") !=
+                       existing_facts.get(row["listing"], {}).get("listing") for row in rows):
+                    await materialize_details(cache, key, owner, market, snap, rows, facts, force=True)
                 log.info("Dashboard %s evidence refreshed: %d/%d valuations, %d/%d technical setups", market,
                          sum(bool(row.get("valuation")) for row in facts.values()), len(rows),
                          sum(bool(row.get("technical")) for row in facts.values()), len(rows))
             finally:
-                await cache.delete(key + ":queued")
+                if token is not None:
+                    await cache.eval(RELEASE, 1, key + ":queued", token)
     finally:
         await async_engine.dispose()

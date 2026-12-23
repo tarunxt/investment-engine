@@ -79,7 +79,7 @@ window.readSource = async source => {
   if (window.fail) throw new Error("Fixture source offline");
   if (scenario === "empty") return {latest:null,history:[]};
   if (source === "zerodha") return {latest:india,history:[]};
-  if (source === "indmoney") return {latest:us,history:scenario === "mixed" ? [{...us,captured_at:older,wallet_balance:0}] : []};
+  if (source === "indmoney" || source === "indmoney-basket-snapshot") return {latest:us,history:scenario === "mixed" ? [{...us,captured_at:older,wallet_balance:0}] : []};
   return fx;
 };
 window.fetch = async input => {

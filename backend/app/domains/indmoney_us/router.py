@@ -24,6 +24,7 @@ from app.domains.indmoney_us.schemas import (
 from app.domains.indmoney_us.service import IndMoneyUsPortfolioService
 from app.domains.indmoney_us.snapshot_validation import validate_holdings_snapshot
 from app.domains.zerodha.snapshot_updates import publish_indmoney_snapshot
+from app.domains.dashboard.distributions import warm_saved_distribution
 from app.domains.portfolio_trades.sync import import_verified_trades, us_snapshot_trade_coverage
 from app.domains.portfolio_trades.tasks import enqueue_reconciliation
 from app.infrastructure.database.session import get_async_db
@@ -79,6 +80,7 @@ async def create_portfolio_snapshot(
         # Reconciliation binds to the new snapshot ID even when holdings are unchanged.
         background.add_task(enqueue_reconciliation, current_user.id, "us")
         await asyncio.to_thread(publish_indmoney_snapshot, current_user.id, snapshot.id)
+        background.add_task(warm_saved_distribution, current_user.id, "us", snapshot.id, snapshot.captured_at.isoformat())
         logger.info("INDmoney session attestation source %s revision %s for user %s",
                     request.source_snapshot_id, snapshot.id, current_user.id)
         return IndMoneyUsPortfolioSnapshotDetailResponse(**service.serialize_detail(snapshot))
@@ -112,6 +114,7 @@ async def create_portfolio_snapshot(
     await db.commit()
     background.add_task(enqueue_reconciliation, current_user.id, "us")
     await asyncio.to_thread(publish_indmoney_snapshot, current_user.id, snapshot.id)
+    background.add_task(warm_saved_distribution, current_user.id, "us", snapshot.id, snapshot.captured_at.isoformat())
     logger.info(
         "Saved INDmoney US snapshot %s for user %s with status %s",
         snapshot.id,

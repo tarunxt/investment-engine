@@ -1,17 +1,15 @@
 "use client";
 import { useDashboardPreference } from "../preferences";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { LazyMount } from "@/components/shared/LazyMount";
+import { usePortfolioDistribution } from "./usePortfolioDistribution";
 import dynamic from "next/dynamic";
 import type { AllocationResult } from "./ActionAllocation";
 import { portfolioStrategies, portfolioStrategyNames, type PortfolioStrategy } from "@/lib/portfolioStrategies";
-import { URLs } from "@/lib/urls";
-import { apiService, APIError } from "@/services/api";
 import { AllocationChart } from "./AllocationChart";
 import { DistributionHistory } from "./DistributionHistory";
 import {
   breakdown,
-  evidencePollInterval,
-  evidenceRefreshInterval,
   families,
   industries,
   ist,
@@ -32,73 +30,6 @@ import {
 import s from "./distribution.module.css";
 
 const ActionAllocation = dynamic(() => import("./ActionAllocation"));
-
-type DistributionState = {
-  data?: Snapshot;
-  failed: boolean;
-  orderBasis?: { at: string | null; refresh: number };
-};
-
-function usePortfolioDistribution(market: Market, enabled: boolean, refresh: number, revision: string | number | null) {
-  const [state, setState] = useState<DistributionState>({ failed: false });
-  const nextEvidenceRefresh = useRef({ refresh: -1, dueAt: 0 });
-  useEffect(() => {
-    if (!enabled) return;
-
-    const controller = new AbortController();
-    const minimumCapture = typeof revision === "string" ? Date.parse(revision) : -Infinity;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    function schedule(delay: number, attempt = 0) {
-      timer = setTimeout(() => void read(attempt), delay);
-    }
-    async function read(attempt = 0, snapshotUpdate = false) {
-      try {
-        const due = nextEvidenceRefresh.current;
-        const savedOnly = due.refresh === refresh && (snapshotUpdate || Date.now() < due.dueAt);
-        if (!savedOnly) nextEvidenceRefresh.current = { refresh, dueAt: Date.now() + evidenceRefreshInterval };
-        const data = await apiService.get<Snapshot>(URLs.dashboard.distributions(market, savedOnly), {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        if (minimumCapture !== -Infinity && !(Date.parse(data.at ?? "") >= minimumCapture)) {
-          schedule(evidencePollInterval);
-          return;
-        }
-        if (!savedOnly && !data.snapshot) nextEvidenceRefresh.current = { refresh, dueAt: Infinity };
-        setState(previous => ({
-          data,
-          failed: false,
-          // Each visible load or manual refresh can price the order basket once.
-          // Saved portfolio updates keep the existing basket's quote subscription.
-          orderBasis: savedOnly && previous.orderBasis?.refresh === refresh
-            ? previous.orderBasis
-            : { at: data.at ?? null, refresh },
-        }));
-        if (data.snapshot) {
-          const dueAt = nextEvidenceRefresh.current.dueAt;
-          if (data.evidence_state === "pending") schedule(evidencePollInterval);
-          else if (Number.isFinite(dueAt)) schedule(Math.max(0, dueAt - Date.now()));
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const transient = !(error instanceof APIError) || error.status >= 500 || error.status === 429;
-        if (transient && attempt < 3) {
-          schedule(3_000 * 2 ** attempt, attempt + 1);
-          return;
-        }
-        setState(previous => ({ ...previous, failed: true }));
-        if (transient) schedule(evidenceRefreshInterval);
-      }
-    }
-    void read(0, true);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [enabled, market, refresh, revision]);
-  return state;
-}
 
 type Props = {
   india: boolean;
@@ -158,21 +89,24 @@ export default function PortfolioDistributions({
     ...(us ? ["us" as const] : []),
   ];
   const scopes: Scope[] = ["combined", ...markets];
-  const perMarket = {
-    india: pieces(data.india, basis, cash, fx),
-    us: pieces(data.us, basis, cash, fx),
-  };
+  const perMarket = useMemo(() => ({
+    india: pieces(indiaDistribution.data, basis, cash, fx),
+    us: pieces(usDistribution.data, basis, cash, fx),
+  }), [indiaDistribution.data, usDistribution.data, basis, cash, fx]);
   const error = (m: Market) =>
-    failed[m]
-      ? "Snapshot unavailable. Use Refresh board to retry."
+    failed[m] && !data[m]?.snapshot
+      ? "Snapshot unavailable. Retrying…"
       : !data[m]
         ? "Loading saved snapshot…"
         : perMarket[m].error;
   const issues = markets
     .map((m) => (error(m) ? marketNames[m] + " · " + error(m) : null))
     .filter(Boolean);
-  const all = markets.flatMap((m) => perMarket[m].items);
-  const top = industries(all);
+  const all = useMemo(() => [
+    ...(india ? perMarket.india.items : []),
+    ...(us ? perMarket.us.items : []),
+  ], [india, us, perMarket]);
+  const top = useMemo(() => industries(all), [all]);
   const selected = (scope: Scope) =>
     scope === "combined" ? all : perMarket[scope].items;
   const bottomFishingRows = perMarket.india.items.map(p => p.holding
@@ -250,12 +184,6 @@ export default function PortfolioDistributions({
   const latestBasket = (scope: Scope) => scopedBaskets(scope).map(basket => basket.asOf ?? basket.at).sort().at(-1);
   return (
     <section className={s.panel} aria-label="Portfolio distributions">
-      {markets.map(m => {
-        const basis = orderBasis[m];
-        return basis?.at && (
-          <ActionAllocation key={m + ":" + basis.at + ":" + basis.refresh} market={m} snapshotAt={basis.at} onChange={acceptAllocation} />
-        );
-      })}
       <div className={s.head}>
         <div>
           <h2>Portfolio distributions</h2>
@@ -383,8 +311,17 @@ export default function PortfolioDistributions({
           </p>
         );
       })}
+      {markets.filter(m => failed[m] && data[m]?.snapshot).map(m => (
+        <p role="status" key={m}>{marketNames[m]} refresh failed · showing last saved snapshot {ist(data[m]?.at, false)}.</p>
+      ))}
+      {markets.some(m => data[m]?.details_state === "pending") && (
+        <p role="status">Refreshing saved action history and allocation history in the background…</p>
+      )}
+      {markets.some(m => data[m]?.details_state === "unavailable") && (
+        <p role="status">Some saved history could not refresh. Any displayed history keeps its original timestamps.</p>
+      )}
       {markets.some((m) => data[m]?.evidence_state === "pending") && (
-        <p role="status">Refreshing classifications from market sources…</p>
+        <p role="status">Refreshing classifications from market sources… Unmapped amounts are not necessarily funds.</p>
       )}
       {markets.some((m) => data[m]?.evidence_state === "unavailable") && (
         <p role="status">
@@ -435,6 +372,17 @@ export default function PortfolioDistributions({
             </p>
           )}
           {f === "action" && (
+            <LazyMount rootMargin="600px">
+              {markets.map(m => {
+                const basis = orderBasis[m];
+                return basis?.at && (
+                  <ActionAllocation key={m + ":" + basis.at + ":" + basis.refresh} market={m}
+                    snapshotAt={basis.at} onChange={acceptAllocation} />
+                );
+              })}
+            </LazyMount>
+          )}
+          {f === "action" && (
             <p className={s.legendNote}>
               OG Strategy shows stock counts and suggested trade amounts from the default Place Order Basket. The combined chart uses OG Strategy for both markets. Bottom Fishing Strategy shows holdings by its latest saved Final Basket decisions.
             </p>
@@ -448,7 +396,8 @@ export default function PortfolioDistributions({
               const missingBaskets = basket ? basketIssues(scope) : "";
               const chartIssue = basket ? orders.length ? null : missingBaskets
                 : problem(scope) || (f === "action" && data.india?.bfs_state === "unavailable"
-                  ? "Bottom Fishing Strategy basket unavailable." : null);
+                  ? "Bottom Fishing Strategy basket unavailable." : f === "action" && data.india?.bfs_state === "pending"
+                  ? "Loading saved Bottom Fishing Strategy basket…" : null);
               return (
                 <div
                   key={scope}
