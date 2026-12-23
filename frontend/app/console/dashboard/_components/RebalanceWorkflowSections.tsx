@@ -4199,6 +4199,7 @@ function ScopedZerodhaBasketPreviewDialog({
                               const isSubmitted = submittedOrderIds.has(order.id);
                               const isSkipped = skippedOrderIds.has(order.id);
                               const isPlaced = placedOrderIds.has(order.id) || (submission?.executionMode === "publisher_limit" && isSubmitted);
+                              const hasDraftQuantity = order.units !== null && order.units > 0;
                               const executionPrice = executionPricesByOrderId[order.id] ?? null;
                               const usPrice = usBasket ? usQuote(order.symbol, order.exchange) : undefined;
                               const estimatePrice = displayCalculations.indiaBasis === "reference" ? indiaSource(order)?.referencePrice : undefined;
@@ -4291,7 +4292,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                       if (base != null && percent >= 0 && percent <= 100) {
                                         setManualDraftUnits(current => ({ ...current, [order.id]: base * percent / 100 }));
                                       }
-                                    }} /> : <span>{usBasket && order.units === null ? "—" : formatBasketPercent(order.percent)}</span>}
+                                    }} /> : <span>{hasDraftQuantity ? formatBasketPercent(order.percent) : "—"}</span>}
                                 </td>
                                 {providerPriceCell(order.symbol, order.exchange)}
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700"
@@ -4299,10 +4300,12 @@ function ScopedZerodhaBasketPreviewDialog({
                                   {formatBasketCurrency(useIndiaDraftPrice ? order.price ?? estimatePrice?.price ?? null : displayQuote(order.symbol, order.exchange).ltp, basketCurrency)}
                                   {estimatePrice && <time dateTime={estimatePrice.asOf} className="block text-xs text-slate-600">{estimatePrice.source} · {formatCompactQuoteTime(estimatePrice.asOf)}</time>}
                                 </td>
-                                <td className="whitespace-nowrap px-4 py-3 text-slate-700" title={swingRow ? "Market draft. The saved price is a sizing reference." : `Market orders have no limit price; estimated value uses ${isZerodhaPreview ? "Upstox" : "US vendor"} LTP.`}>—</td>
+                                <td className="whitespace-nowrap px-4 py-3 text-slate-700" title={hasDraftQuantity
+                                  ? swingRow ? "Market draft. The saved price is a sizing reference." : `Market orders have no limit price; estimated value uses ${isZerodhaPreview ? "Upstox" : "US vendor"} LTP.`
+                                  : undefined}>—</td>
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700">{formatBasketCurrency(estimatePrice ? editableDraftAmount(order.units, estimatePrice.price) : order.amount, basketCurrency)}</td>
                                 <td className="px-4 py-3">
-                                  <span>Market</span>
+                                  {hasDraftQuantity ? "Market" : "—"}
                                 </td>
                                 <td className="whitespace-nowrap px-4 py-3 text-xs font-semibold text-slate-600">
                                   {isSkipped ? (
@@ -4393,7 +4396,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                 <td>—</td>{providerPriceCell(row.symbol, row.exchange)}
                                 <td className="whitespace-nowrap px-4 py-3">{useIndiaDraftPrice ? formatBasketCurrency(estimatePrice, basketCurrency) : "—"}</td><td>—</td>
                                 <td className="whitespace-nowrap px-4 py-3">{isZerodhaPreview && !swingRow ? formatBasketCurrency(amount, basketCurrency) : "—"}</td>
-                                <td className="px-4 py-3">{isZerodhaPreview && !swingRow ? "Market" : "—"}</td>
+                                <td className="px-4 py-3">—</td>
                                 <td className="px-4 text-xs">{row.sizing_reason === "Hold" ? "Review only" : row.sizing_reason ?? "Review only"}</td>
                               </tr>
                               {entryReview && entryDetailsRow(id, entryReview)}
@@ -6411,7 +6414,7 @@ export function RebalanceWorkflowSections({
       setUsRevision({
         ...bound.revision,
         sourceNotice: final.pending_cards?.length ? `Results from this run. Waiting for ${final.pending_cards.map(card => usBoard ? cardLabel(usBoard, card) : card).join(", ")}.` : final.id == null
-          ? `Basket from saved scorecards for workflow #${final.sequence} · Stage 2 revision #${final.revision_id}. Final Actionables publication is pending.`
+          ? `Basket from saved scorecards for workflow #${final.sequence} · Scoring input revision #${final.revision_id}. Final Actionables publication is pending.`
           : undefined,
       });
       setUsScanAt(final.updated_at ?? null);
