@@ -28,6 +28,7 @@ modules['@/lib/autoRebalanceAudit'] = load(read('../lib/autoRebalanceAudit.ts'))
 modules['@/lib/outputSourceJobs'] = load(read('../lib/outputSourceJobs.ts'), { crypto: webcrypto });
 modules['./urls'] = {};
 modules['./independentScorecards'] = {};
+const { isUsRuleOnlyPlan } = load(read('../lib/indiaWorkflowCheckpoint.ts'));
 const { isCsvScorecard } = load(read('../lib/scorecardBoard.ts'));
 const auditAst = ts.createSourceFile('audit.ts', read('../services/recommendationAudit.ts'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const auditHasher = load(auditAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'auditResponseHashes').getText(auditAst), { crypto: webcrypto }).auditResponseHashes;
@@ -240,7 +241,7 @@ const helpers = load(`${declarations.get('buildRunPayload').getText(ast)}\n${dec
 async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalance', 'technical', 'pairwise', 'actionables'], selected = {}, revision=0, onPublish, failCard, runOverrides = {}, threatOverrides = {}, snapshot = portfolioSnapshot, swingResult,
   sourceHasher = modules['@/lib/outputSourceJobs'].buildOutputSourceJobs, cancelRequestedRef = { current: false },
   rebalanceStatus = "completed", bottom = false, skipBottom = false, screenStatus, waitForCard, onStage4,
-  waitForParameters = false, ruleCard } = {}) {
+  waitForParameters = false, ruleCard, resumePlan } = {}) {
   const created = [];
   const bottomStarts = [];
   const alerts = [];
@@ -252,6 +253,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const runReads = [];
   const consensusInputs = [];
   const screenerRequests = [];
+  const ruleCheckpointEvents = [];
   const parameterReads = [];
   const parameterRequests = [];
   const parameterPlans = [];
@@ -272,6 +274,7 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
   const apiService = {
     post: async (path, body) => {
       screenerRequests.push({path, body});
+      if (resumePlan) return Object.fromEntries(body.screen_ids.map(id => [id, {status:"partial"}]));
       return {bottom: {status: screenStatus}};
     },
     indmoneyVerifiedListings: async () => ({listings:[]}),
@@ -323,6 +326,9 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     },
   };
   const bindings = {
+    isUsRuleOnlyPlan,
+    saveUsRuleCheckpoint:plan=>ruleCheckpointEvents.push(["saved",plan.metadata.auto_rebalance_sequence]),
+    clearUsRuleCheckpoint:plan=>ruleCheckpointEvents.push(["cleared",plan.metadata.auto_rebalance_sequence]),
     recordWorkflowObservation: noop,
     indiaBoard:null,boardIssue:"",reloadBoard:noop,setCustomStatuses:noop,
     usBoard:{version:bottom ? 8 : 0,enabled:[...cards,...(bottom ? ["bottom"] : []),...(ruleCard ? [ruleCard] : [])],custom:[],catalog:[],
@@ -390,9 +396,24 @@ async function executeWorkflow({ stages = ['sync', 'swing', 'threats', 'rebalanc
     WORKFLOW_COMPLETION_RESET_DELAY_MS: 0, normalizeError: (error) => error.message,
   };
   const { execute } = load(`export const execute = ${callbackSource};`, bindings);
-  await execute('indmoneyUs');
-  return { publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
+  await execute('indmoneyUs', undefined, undefined, undefined, resumePlan);
+  return { ruleCheckpointEvents, publications, results,stage4Updates,created, bottomStarts, completed, errors, preflightErrors, alerts, reservations, threatReads, runReads, consensusInputs, targets, screenerRequests, parameterReads, parameterRequests, parameterPlans, parameterProgress };
 }
+
+test("US rule-only resume reuses reserved capture and never starts paid or downstream stages", async () => {
+  const plan = {owner:7,metadata:{auto_rebalance_portfolio:"indmoney_us",auto_rebalance_sequence:100,
+    auto_rebalance_label:"IndMoney US Run #100"},boardVersion:0,stages:[],screens:["trend-pullback","tight-base","base-reclaim"],
+    custom:[],merge:false,waitForParameters:false,selectedInputs:[],targets:{},modelErrors:{},analysisOnly:true,swingPrompt:""};
+  const result = await executeWorkflow({resumePlan:plan});
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.preflightErrors, []);
+  assert.equal(result.reservations, 0);
+  assert.deepEqual(result.created, []);
+  assert.deepEqual(result.publications, []);
+  assert.deepEqual(result.results, []);
+  assert.deepEqual(result.screenerRequests,[{path:"/screeners/us/workflow/100",body:{screen_ids:plan.screens,us_rule_capture:true}}]);
+  assert.deepEqual(result.ruleCheckpointEvents,[["saved",100],["cleared",100]]);
+});
 
 test("selected parameters gate Stage 3 until the enriched revision for the same run is ready", async () => {
   const result = await executeWorkflow({waitForParameters:true, bottom:true});

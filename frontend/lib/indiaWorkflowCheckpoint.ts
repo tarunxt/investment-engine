@@ -49,6 +49,41 @@ export function clearIndiaCheckpoint(plan: IndiaWorkflowCheckpoint) {
     sessionStorage.removeItem(key(plan.owner));
 }
 
+// US only persists native rule-only workflows. Resuming a plan that could
+// invoke brokerage sync, paid LLMs, merge, scorecards or actionables is forbidden.
+const usKey = (owner: number) => "credx:indmoney-us:rule-coordinator:v1:" + owner;
+const nativeUsRuleScans = new Set(["trend-pullback", "tight-base", "base-reclaim"]);
+
+export function isUsRuleOnlyPlan(stages: readonly WorkflowStageKey[], screens: readonly string[],
+                               custom: readonly string[], merge: boolean, waitForParameters?: boolean) {
+  return stages.length === 0 && custom.length === 0 && !merge && !waitForParameters &&
+    screens.length > 0 && screens.every(id => nativeUsRuleScans.has(id));
+}
+
+export function readUsRuleCheckpoint(owner: number): IndiaWorkflowCheckpoint | null {
+  if (typeof sessionStorage === "undefined") return null;
+  const value = sessionStorage.getItem(usKey(owner));
+  if (!value) return null;
+  try {
+    const plan = JSON.parse(value) as IndiaWorkflowCheckpoint;
+    return plan.owner === owner && plan.metadata?.auto_rebalance_portfolio === "indmoney_us" &&
+      Number.isSafeInteger(plan.metadata.auto_rebalance_sequence) && plan.metadata.auto_rebalance_sequence > 0 &&
+      isUsRuleOnlyPlan(plan.stages, plan.screens, plan.custom, plan.merge, plan.waitForParameters) ? plan : null;
+  } catch {
+    return null;
+  }
+}
+export function saveUsRuleCheckpoint(plan: IndiaWorkflowCheckpoint) {
+  if (plan.metadata.auto_rebalance_portfolio !== "indmoney_us" ||
+      !isUsRuleOnlyPlan(plan.stages, plan.screens, plan.custom, plan.merge, plan.waitForParameters))
+    throw new Error("Only rule-only INDmoney workflows are resumable.");
+  sessionStorage.setItem(usKey(plan.owner), JSON.stringify(plan));
+}
+export function clearUsRuleCheckpoint(plan: IndiaWorkflowCheckpoint) {
+  if (readUsRuleCheckpoint(plan.owner)?.metadata.auto_rebalance_sequence === plan.metadata.auto_rebalance_sequence)
+    sessionStorage.removeItem(usKey(plan.owner));
+}
+
 // The browser releases the lock when its document exits, including on refresh.
 function claimCoordinator(name: string): Promise<(() => void) | null> {
   return new Promise<(() => void) | null>(resolve => {
