@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { WorkflowStageTabs, StageEvidence, StageRun } from "@/components/shared/WorkflowStageNavigation";
 import { StageCsvExport } from "@/components/shared/StageCsvExport";
 import { readStageSection } from "@/lib/workflowStageNavigation";
-import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type PriceHistoryCheck, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
+import { csvScreenerId, playbookScans, screenerApi, screenerHref, usRuleCaptureHref, usRuleCaptureRefreshPath, type CandidateSelection, type PriceHistoryCheck, type ScreenerInScan, type UsRuleCaptureRefresh } from "@/lib/screenerLibrary";
 import { PortfolioCsvTable } from "./PortfolioCsvTable";
 import { ChartFitPanel, chartFitScan } from "./ChartFitPanel";
 import { CaptureSourceDisclosure } from "./CaptureSourceDisclosure";
@@ -29,7 +29,7 @@ type Capture = PortfolioCsvDataset & {
   history_ineligible_listings?: number | null;
   listing_coverage?: ListingCoverage[] | null;
   price_history_checks?: PriceHistoryCheck[];
-  selection?: { target: number; strict_matches: number; relaxed_matches: number; shortfall: number; relaxed_query: string };
+  selection?: CandidateSelection;
   started_at?: string;
   finished_at: string;
   history: { id: number; market_as_of: string; count: number; status: string }[];
@@ -205,7 +205,7 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     {tab === "rules" && <StageEvidence title="Rules & Filters">
       {selection && <h3 className="font-medium">Strict query</h3>}
       {capture?.query && <pre className="whitespace-pre-wrap break-words text-sm">{capture.query}</pre>}
-      {selection && <>
+      {selection?.relaxed_query && <>
         <h3 className="font-medium">Relaxed query</h3>
         <p className="text-sm">Applies below {selection.target} strict matches. Candidates are ranked by the scorecard’s technical factors.</p>
         <pre className="whitespace-pre-wrap break-words text-sm">{selection.relaxed_query}</pre>
@@ -215,7 +215,8 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
     </StageEvidence>}
     {tab === "flow" && <StageEvidence title="Stock Flow" rows={[
       ["Verified universe", capture?.universe_size], ["Passed the query", capture?.records],
-      ["Candidate target", selection?.target], ["Strict matches", selection?.strict_matches],
+      ["Preferred candidate target", selection?.target], ["Minimum candidate target", selection?.minimum_target],
+      ["Minimum shortfall", selection?.minimum_shortfall], ["Strict matches", selection?.strict_matches],
       ["Relaxed matches added", selection?.relaxed_matches],
       ...Object.entries(capture?.setup_coverage ?? {}).map(([status, count]) => [`Chart: ${status}`, count] as [string, number]),
     ]}/>}
@@ -252,6 +253,10 @@ export function UsRuleScanStage({ client, scan, record, view, assignment }: {
       <StageCsvExport name={capture.filename.replace(/\.csv$/, "")} rows={capture.rows.map(row => Object.fromEntries(
         capture.columns.map((column, index) => [column, index >= 4 && row.cells[index] !== "" ? Number(row.cells[index]) : row.cells[index]]),
       ))}/>
+      {!!selection?.watchlist_count && <StageEvidence title="Review-only chart watchlist" rows={[
+        ["Total review-only", selection.watchlist_count],
+        ["First listings (not merged)", selection.watchlist?.join(", ")],
+      ]}><p className="text-sm">Verified chart and liquidity conditions, but the saved numerical query did not pass. Not recommendations.</p></StageEvidence>}
       <PortfolioCsvTable data={capture} market="us" showMatchTier empty={capture.unassessed_listings
         ? "No verified matches. Some listings lack required screener inputs."
         : "No listings passed the saved screener rules."}/>

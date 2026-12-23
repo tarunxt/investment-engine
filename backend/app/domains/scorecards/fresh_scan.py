@@ -89,8 +89,9 @@ async def resolve(db, user, workflow_id, chosen):
         requested_at = now.isoformat()
         for scan, config in configurations.items():
             key = str(workflow_id) if scan == CSV_SCREENER else f"{workflow_id}:{scan}"
+            query_args = [config["relaxed_query"]] if config.get("relaxed_query") else []
             requests[scan] = await storage.append(db, workflow_id, KIND, key, {
-                "scan": scan, **screener_queries.india_run_query(scan, config["query"]), "query_version": config["version"],
+                "scan": scan, **screener_queries.india_run_query(scan, config["query"], *query_args), "query_version": config["version"],
                 "requested_at": requested_at, "selected": chosen,
             })
         if inbox and relay_enabled:

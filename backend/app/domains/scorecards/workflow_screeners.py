@@ -185,16 +185,18 @@ async def start_workflow_runs(sequence, request, db, user, body, portfolio):
                 batch["csv_import"] = (await freeze_portfolio_csv(db, user.id, market, "og")
                                        or await current(db, user.id, market, "og", preview=True))
         if market == "us":
-            queries = {}
+            queries, relaxed = {}, {}
             for screen in chosen:
                 if screen in screener_queries.PLAYBOOKS or (native_us and screen == CSV_SCREENER):
                     configuration = await screener_queries.configuration(db, user.id, screen, "us")
                     queries[screen] = configuration["query"]
+                    if configuration.get("relaxed_query"):
+                        relaxed[screen] = configuration["relaxed_query"]
             if queries:
                 db.add(ActivityLog(user_id=user.id, resource_id=key, resource_type=us_rule_screeners.RESOURCE,
                     action=PENDING, details=json.dumps(dict(status="queued", workflow_id=key, market="us",
                                                             decision_at=datetime.now(timezone.utc).isoformat(),
-                                                            **screener_queries.us_run_queries(queries)))))
+                                                            **screener_queries.us_run_queries(queries, relaxed)))))
         for screen in chosen:
             if screen in screener_queries.NAMES:
                 continue

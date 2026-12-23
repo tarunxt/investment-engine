@@ -149,11 +149,16 @@ export function PlaybookScanResults({ client, scan, record, chartRevision, showR
     {setupCoverage && <StageEvidence title="Verified setup selection" rows={[
       ["Source candidates", setupCoverage.candidates], ["Chart-qualified", setupCoverage.chart_qualified ?? setupCoverage.qualified],
       ["Recommended", setupCoverage.qualified], ["Strict", setupCoverage.selection?.strict_matches],
-      ["Relaxed", setupCoverage.selection?.relaxed_matches], ["Shortfall", setupCoverage.selection?.shortfall],
+      ["Relaxed", setupCoverage.selection?.relaxed_matches], ["Preferred shortfall", setupCoverage.selection?.shortfall],
+      ["Minimum target", setupCoverage.selection?.minimum_target], ["Minimum shortfall", setupCoverage.selection?.minimum_shortfall],
       ["Unverified charts", setupCoverage.unverified], ["Unverified query inputs", setupCoverage.query_unverified],
       ["Unlinked", setupCoverage.excluded], ["Insufficient history", setupCoverage.history_ineligible],
       ...Object.entries(setupCoverage.rejected_reasons ?? {}),
     ]}/>}
+    {!!setupCoverage?.selection?.watchlist_count && <StageEvidence title="Review-only chart watchlist" rows={[
+      ["Total review-only", setupCoverage.selection.watchlist_count],
+      ["First listings (not merged)", setupCoverage.selection.watchlist?.join(", ")],
+    ]}><p className="text-sm">Verified charts that failed the numerical query. Not recommendations.</p></StageEvidence>}
     {chartCoverage && <ChartCoverage key={result.id} client={client} scan={scan} capture={result.id} coverage={chartCoverage}
       verifiedAt={result.data.capture?.chart_checked_at} revision={result.data.capture?.chart_revision}
       recoveredRevision={result.data.capture?.recovered_chart_revision} progress={result.data.capture?.chart_recovery}/>}

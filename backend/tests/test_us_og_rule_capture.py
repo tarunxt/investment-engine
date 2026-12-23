@@ -256,8 +256,9 @@ def test_rule_capture_keeps_strict_matches_and_ranks_the_relaxed_top_up(scan, we
                                         scan=scan, relaxed_query=fallback)
 
     result = capture(raw)
-    assert result["selection"] == {"target": 25, "strict_matches": 1, "relaxed_matches": 24,
-                                   "shortfall": 0, "relaxed_query": fallback}
+    assert result["selection"] == {"target": 25, "minimum_target": 10, "strict_matches": 1, "relaxed_matches": 24,
+                                   "shortfall": 0, "minimum_shortfall": 0, "relaxed_query": fallback,
+                                   "watchlist_count": 0, "watchlist": []}
     expected = ["STRICT", *(f"R{i:02}" for i in range(24))] if scan == "tight-base" else ["STRICT", "R99", *(f"R{i:02}" for i in range(23))]
     assert [row["symbol"] for row in result["rows"]] == expected
     assert [row["match_tier"] for row in result["rows"]] == ["strict"] + ["relaxed"] * 24
@@ -948,3 +949,108 @@ def test_v2_setup_gates_apply_to_custom_strict_and_relaxed_queries():
     assert result["setup_policy"] == POLICY
     assert all(row["setup_chart"]["status"] == "Fits" for row in result["rows"])
     assert result["unassessed_listings"] == 1
+
+
+def test_explicit_relaxation_is_guarded_and_only_used_if_configured():
+    scan = "trend-pullback"
+    strict, relaxed = "RSI > 55", "RSI > 45"
+    plan = screener_queries.us_run_queries({scan: strict}, {scan: relaxed})
+    query = plan["us_relaxed_queries"][scan]
+    assert "Current price >= 5" in query and "DMA 50 > DMA 200" in query
+    assert screener_queries.us_run_queries({scan: strict})["us_relaxed_queries"] == {}
+    india = screener_queries.india_run_query(scan, strict, relaxed)
+    assert india["strict_query"] == strict and " OR " in india["query"]
+    assert "Current price >= 5" not in india["relaxed_query"]
+    assert "Market Capitalization > 300" in india["relaxed_query"]
+    with pytest.raises(ValueError):
+        screener_queries.explicit_relaxation("csv", strict, relaxed, "us")
+
+
+@pytest.mark.anyio
+async def test_explicit_fallback_persists_independently_by_market_and_owner(audit_db):
+    from fastapi import APIRouter
+    owner = SimpleNamespace(id=7)
+    app = FastAPI()
+    india_router, us_router = APIRouter(prefix="/india"), APIRouter(prefix="/us")
+    screener_queries.register(india_router)
+    screener_queries.register(us_router, "us")
+    app.include_router(india_router)
+    app.include_router(us_router)
+    app.dependency_overrides[get_current_user] = lambda: owner
+
+    async def session():
+        async with audit_db.sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_async_db] = session
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        path = "/us/query/trend-pullback"
+        original = (await client.get(path)).json()
+        saved = (await client.post(path, json={"version": original["version"], "query": "RSI > 55",
+                                                 "relaxed_query": "RSI > 45"})).json()
+        assert saved["relaxed_query"] == "RSI > 45"
+        assert (await client.get(path)).json() == saved
+        assert (await client.get("/india/query/trend-pullback")).json()["relaxed_query"] is None
+        assert (await client.post(path, json={"version": original["version"], "query": "RSI > 55"})).status_code == 409
+        assert (await client.post(path, json={"version": saved["version"], "query": "RSI > 55",
+                                              "relaxed_query": "nonsense"})).status_code == 422
+        assert (await client.post(path, json={"version": saved["version"], "query": saved["query"]})).json() == saved
+        cleared = (await client.post(path, json={"version": saved["version"], "query": saved["query"],
+                                                   "relaxed_query": None})).json()
+        assert cleared["relaxed_query"] is None
+        owner.id = 8
+        assert (await client.get(path)).json()["version"] == 0
+
+
+def test_verified_watchlist_never_enters_recommendations():
+    scan = "trend-pullback"
+    field = screener_queries.SETUP_FIELDS[scan]
+    now = datetime.fromisoformat("2026-12-15T14:00:00+00:00")
+    close = next(reversed(us_market.sessions(now, 1).values()))
+    base = {"current price": 10, "market capitalization": 5_000_000_000, "volume 1month average": 100000,
+            "dma 50": 10, "dma 200": 9, field: 1, f"{scan}_chart": {"status": "Fits"}}
+    raw = {"NASDAQ:PASS": {**base, "rsi": 60}, "NASDAQ:WATCH": {**base, "rsi": 35},
+           "NASDAQ:UNKNOWN": base, "NASDAQ:BAD": {**base, "rsi": 35, field: 0}}
+    listings = [{"venue": "NASDAQ", "symbol": key.split(":")[1], "name": key,
+                 "identity": {"instrument": key}} for key in raw]
+    result = us_rule_screeners.capture("RSI > 55", listings, raw, close, now, set(), scan=scan,
+                                      relaxed_query="RSI > 45", setup=scan)
+    assert [row["symbol"] for row in result["rows"]] == ["PASS"]
+    assert result["selection"]["watchlist"] == ["NASDAQ:WATCH"]
+    assert result["selection"]["minimum_shortfall"] == 9
+    output = us_rule_screeners.stage_output(SimpleNamespace(id=1, created_at=now), {"status":"completed"}, result)
+    assert output["selection"] == result["selection"]
+
+
+@pytest.mark.anyio
+async def test_cap_recovery_uses_complete_directory_and_does_not_relabel_future_day(monkeypatch):
+    day = datetime.fromisoformat("2026-12-21T15:00:00-05:00")
+    listing = {"venue": "NASDAQ", "identity": {"instrument":"NASDAQ:A"}, "cap": 500, "as_of":"2026-12-17"}
+    fresh = {**listing, "cap": 600, "as_of":"2026-12-21"}
+    reader = AsyncMock(return_value=([fresh], set()))
+    monkeypatch.setattr(us_rule_screeners, "read_universe", reader)
+    data = {"universe":[listing], "market_as_of":"2026-12-18T16:00:00-05:00",
+            "report":{"scans":{"trend-pullback":{"listing_coverage":[{"listing":"NASDAQ:A","missing_fields":["market capitalization"]}]}}}}
+    await us_rule_recovery.recover_cap_metadata(data, day, day + timedelta(days=1))
+    reader.assert_not_awaited()
+    await us_rule_recovery.recover_cap_metadata(data, day, day)
+    assert reader.await_args.kwargs == {"limit":None, "refresh_venues":["NASDAQ"]}
+    assert listing["cap"] == 600
+    await us_rule_recovery.recover_cap_metadata(data, day, day)
+    assert reader.await_args.kwargs["refresh_venues"] == ()
+
+
+def test_validated_expansion_is_bounded_and_only_on_clean_shortfall():
+    rows = [{"identity":{"instrument":f"NASDAQ:S{i}"}} for i in range(2001)]
+    data = {"universe":rows[:500], "expansion_reserve":rows[500:2000], "unavailable_venues":[]}
+    scans = {"trend-pullback":{"total": 9}}
+    expand = us_rule_recovery.expand_if_needed
+    assert expand(data, scans, ["pending"], {}, None, 1) == ["pending"]
+    assert expand(data, scans, [], {"provider_outcomes":{"nasdaq":{"http_429":1}}}, None, 1) == []
+    assert len(data["universe"]) == 500
+    assert len(expand(data, scans, [], {}, None, 1)) == 500
+    assert len(data["universe"]) == 1000
+    assert len(expand(data, scans, [], {}, None, 2)) == 1000
+    assert len(data["universe"]) == 2000
+    assert expand(data, scans, [], {}, None, 3) == []
+    assert expand({"universe":rows[:500]}, scans, [], {}, None, 1) == []

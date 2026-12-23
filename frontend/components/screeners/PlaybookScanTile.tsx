@@ -57,6 +57,15 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
         stocksLabel={recovery ? "Stocks used at merge" : undefined}
         parameters={workflow?.parameters ?? latest?.parameters}
         {...captureTileTiming(tileStatus, workflow, workflow ? undefined : latest?.duration_seconds)}/>
+      {workflow?.selection && <div className="mt-2 text-xs text-slate-700">
+        <p>{workflow.selection.strict_matches} strict · {workflow.selection.relaxed_matches} relaxed{recovery ? " at merge" : ""}</p>
+        {workflow.selection.minimum_target != null && <p>
+          {workflow.selection.minimum_shortfall ? `Short of minimum by ${workflow.selection.minimum_shortfall} · target ${workflow.selection.minimum_target}` :
+            `Minimum ${workflow.selection.minimum_target} met`} · preferred {workflow.selection.target}
+        </p>}
+        {workflow.unassessed_listings != null && <p>{workflow.unassessed_listings} unresolved listings · universe {workflow.universe_size}</p>}
+        {!!workflow.selection.watchlist_count && <p>{workflow.selection.watchlist_count} review-only chart matches (not merged)</p>}
+      </div>}
       <UnmatchedScanRows count={workflow?.unmatched}/>
       {recovery && <p className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs text-slate-700">
         <span>Latest chart recheck</span>

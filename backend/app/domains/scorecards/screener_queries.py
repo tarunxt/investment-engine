@@ -73,6 +73,7 @@ class QueryUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     version: int = Field(ge=0)
     query: str = Field(min_length=1, max_length=4000)
+    relaxed_query: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 US_FIELDS = {key: key.replace(" ", "_") for key, _, _ in US_INPUTS}
@@ -124,24 +125,68 @@ def applied_us_query(query, channel, setup=None):
     return " AND\n".join([f"({query})", *(f"({gate})" for gate in gates)]) if gates else query
 
 
-def us_run_queries(queries):
-    # A custom strict query may impose different limits. Relax only a built-in playbook.
+MINIMUM_CANDIDATES = 10
+PREFERRED_CANDIDATES = 25
+
+
+def selection_summary(strict, relaxed, relaxed_query, watchlist=()):
+    total = strict + relaxed
+    return dict(target=PREFERRED_CANDIDATES, minimum_target=MINIMUM_CANDIDATES,
+                strict_matches=strict, relaxed_matches=relaxed,
+                shortfall=max(0, PREFERRED_CANDIDATES - total),
+                minimum_shortfall=max(0, MINIMUM_CANDIDATES - total),
+                relaxed_query=relaxed_query, watchlist_count=len(watchlist),
+                watchlist=sorted(watchlist)[:PREFERRED_CANDIDATES])
+
+
+def guarded_relaxed_query(scan, query, market):
+    """Explicit fallback preserves the built-in liquidity/trend floor."""
+    floor = US_LIQUIDITY_FILTERS.rstrip().removesuffix(" AND")
+    if market == "india":
+        floor = floor.replace("Current price >= 5 AND\n", "")
+    if scan == "trend-pullback":
+        floor += " AND DMA 50 > DMA 200"
+    return f"({floor}) AND ({query})"
+
+
+def explicit_relaxation(scan, strict, relaxed, market):
+    if scan not in SETUP_FIELDS:
+        raise ValueError("Only chart-verified playbook scans support a relaxed query.")
+    # A custom fallback may refine the already-approved wider playbook, but
+    # may not expand beyond its bounded numerical range.
+    envelope = US_RELAXED[scan] if market == "us" else US_RELAXED[scan].replace("Current price >= 5 AND\n", "")
+    guarded = f"({envelope}) AND ({relaxed})"
+    compile_us_query(strict)
+    compile_us_query(guarded)
+    # The combined envelope is compiled on US captures and exported to Screener.in.
+    compile_us_query(f"({strict}) OR ({guarded})")
+    return guarded
+
+
+def us_run_queries(queries, explicit=None):
+    # Never silently widen a customized query: only an explicit saved fallback
+    # or the existing built-in fallback may be used.
+    explicit = explicit or {}
     return {
         "us_rule_queries": queries,
         "setup_policy": SETUP_POLICY,
         "us_relaxed_queries": {
-            scan: US_RELAXED[scan] for scan, query in queries.items()
-            if scan in US_RELAXED and dump(compile_us_query(query)) == dump(compile_us_query(US_DEFAULTS[scan]))
+            scan: (explicit_relaxation(scan, query, explicit[scan], "us") if scan in explicit else US_RELAXED[scan])
+            for scan, query in queries.items() if scan in US_RELAXED and
+            (scan in explicit or dump(compile_us_query(query)) == dump(compile_us_query(US_DEFAULTS[scan])))
         },
         **({"tight_base_policy": TIGHT_BASE_CHANNEL_POLICY} if TIGHT_BASE in queries else {}),
     }
 
 
-def india_run_query(scan, query):
+def india_run_query(scan, query, relaxed_query=None):
     if scan not in SETUP_FIELDS:
         return {"query": query}
     details = {"query": query, "setup_policy": SETUP_POLICY}
-    if query == DEFAULTS[scan]:
+    if relaxed_query:
+        relaxed = explicit_relaxation(scan, query, relaxed_query, "india")
+        details.update(query=f"({query}) OR ({relaxed})", strict_query=query, relaxed_query=relaxed)
+    elif query == DEFAULTS[scan]:
         relaxed = US_RELAXED[scan].replace("Current price >= 5 AND\n", "")
         details.update(query=relaxed, strict_query=query, relaxed_query=relaxed)
     return details
@@ -157,7 +202,8 @@ async def configuration(db, owner, scan, market="india"):
     legacy = LEGACY_US_DEFAULTS if market == "us" else LEGACY_DEFAULTS
     query = defaults[scan] if data["query"] == legacy[scan] else data["query"]
     return {"version": version, "query": query, "name": NAMES[scan],
-            **({"required_query": REQUIREMENTS[scan]} if scan in REQUIREMENTS else {})}
+            **({"required_query": REQUIREMENTS[scan],
+                "relaxed_query": data.get("relaxed_query")} if scan in REQUIREMENTS else {})}
 
 
 def register(router, market="india"):
@@ -171,15 +217,25 @@ def register(router, market="india"):
         current = await configuration(db, user.id, scan, market)
         if current["version"] != body.version:
             raise HTTPException(409, "The query changed. Reload it before saving.")
-        if current["query"] == body.query:
+        relaxed = body.relaxed_query
+        # A legacy client saving an unchanged strict query must not reset a
+        # saved fallback; changing strict without sending fallback clears it.
+        if "relaxed_query" not in body.model_fields_set and current["query"] == body.query:
+            relaxed = current.get("relaxed_query")
+        if current["query"] == body.query and current.get("relaxed_query") == relaxed:
             return current
-        if market == "us":
-            try:
+        try:
+            if market == "us":
                 compile_us_query(body.query)
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from exc
-        entry = store.append(db, user.id, action(scan, market), {"query": body.query})
+            if relaxed is not None:
+                explicit_relaxation(scan, body.query, relaxed, market)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        entry = store.append(db, user.id, action(scan, market),
+                             {"query": body.query, **({"relaxed_query": relaxed} if relaxed else {})})
         await db.flush()
         updated = {**current, "query": body.query, "version": entry.id}
+        if scan in REQUIREMENTS:
+            updated["relaxed_query"] = relaxed
         await db.commit()
         return updated

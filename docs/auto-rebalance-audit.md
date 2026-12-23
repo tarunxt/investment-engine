@@ -701,3 +701,38 @@ interruption safeguards. Verify the completed capture and terminal parent
 history after refresh, not just the saved tiles. Regression coverage:
 `frontend/tests/india-workflow-checkpoint.test.mjs` and
 `frontend/tests/rebalance-stage-inputs.test.mjs`.
+
+### Stage 2 rule screener candidate coverage (India and US)
+
+Acceptance contract: each chart-verified playbook reports a desired minimum of
+10 and a preferred target of 25, but a genuine shortfall must remain visible.
+Strict matches take precedence; relaxed matches must pass the same versioned
+setup gates and the applicable built-in broader query envelope. Explicit fallback queries belong
+to the account and market and are frozen with the strict query at dispatch.
+Legacy custom queries must never be silently widened. Review-only chart matches
+are separate evidence, not merge rows, scorecard admissions, or trade signals.
+Older captures retain their original selection and counts.
+
+* US capitalization recovery must match the frozen instrument and SEC identity
+  and retain the original decision-date bounds, even if the symbol leaves the
+  current top-500 ranking. Refresh an affected venue's directory at most once per
+  run; never label a live directory with a historical decision date.
+* The optional US expansion policy progresses 500 -> 1,000 -> 2,000 with frozen
+  reserve membership, after clean recovery and only for a minimum-target
+  shortfall. It remains disabled unless
+  `CREDX_US_RULE_EXPANSION_VALIDATED=1` is set by an authorized operator after
+  point-in-time out-of-sample, after-cost comparisons and provider/spend capacity
+  checks. No retries on provider throttling solely to fill a quota.
+* India keeps its existing Screener.in discovery and chart-recovery pipeline.
+  A customized explicit relaxed query freezes a union source envelope and
+  evaluates strict and relaxed separately before merge. No missing datum may
+  qualify by default.
+* Audit each of the six scans for strict/relaxed counts, minimum and preferred
+  shortfalls, unresolved listings, session age, evidence and review-only
+  exclusions. Cross-check merge provenance, scorecard thresholds, final
+  preview (no order placement), and persistence after refresh. Report actual
+  after-cost outcomes and coverage, not merely a larger candidate count.
+* Regression suite: `test_us_og_rule_capture.py`,
+  `test_stage2_screener_library.py`, `test_og_setup_gate.py`,
+  `test_dashboard_distributions.py`; check the shared UI types and tile/detail
+  tests. A green release alone does not establish live acceptance.

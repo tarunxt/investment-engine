@@ -100,6 +100,12 @@ export type PriceHistoryCheck = {
   };
 };
 
+export type CandidateSelection = {
+  target: number; strict_matches: number; relaxed_matches: number; shortfall: number;
+  relaxed_query: string | null; minimum_target?: number; minimum_shortfall?: number;
+  watchlist_count?: number; watchlist?: string[];
+};
+
 export type WorkflowScreens = Record<string, ClosingStatus & {
   id: number; status: string; market_as_of?: string; last_run_at?: string; count: number | null; error: string | null;
   parameters?: number; portfolio_upload_id?: number; duration_seconds?: number; unmatched?: number;
@@ -111,6 +117,7 @@ export type WorkflowScreens = Record<string, ClosingStatus & {
   setup_coverage?: { unverified: number }; tight_base_coverage?: { unverified: number };
   chart_recovery?: { checked_at: string; qualified: number; unverified: number; query_unverified: number; revision: number | null };
   native_capture?: boolean; price_recovery?: PriceHistoryCheck;
+  selection?: CandidateSelection; unassessed_listings?: number; universe_size?: number;
 }>;
 
 export type UsRuleCaptureRefresh = {

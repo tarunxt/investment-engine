@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 from math import isfinite
 from datetime import datetime, timedelta, timezone
 
@@ -92,7 +93,16 @@ async def freeze(sessions, record_id, owner, data, close):
                 prepared = json.loads(saved.details)
     # Use the prepared roster for this close. A first run can freeze its own
     # directory before the scheduled job has finished downloading bars.
-    if prepared and prepared.get("universe") and not prepared.get("unavailable_venues"):
+    # Expansion is deliberately inactive pending independent after-cost holdout,
+    # provider-limit and approved budget evidence. Freeze the chosen policy once.
+    expansion = (not data.get("closing_archive")
+                 and os.environ.get("CREDX_US_RULE_EXPANSION_VALIDATED") == "1")
+    if expansion:
+        listings, venues = await rules.read_universe(datetime.fromisoformat(data["decision_at"]),
+                                                     limit=rules.UNIVERSE_STEPS[-1])
+        data["expansion_reserve"] = listings[rules.UNIVERSE_LIMIT:]
+        listings = listings[:rules.UNIVERSE_LIMIT]
+    elif prepared and prepared.get("universe") and not prepared.get("unavailable_venues"):
         listings, venues = prepared["universe"], []
     else:
         listings, venues = await rules.read_universe(datetime.fromisoformat(data["decision_at"]))
@@ -157,7 +167,7 @@ def refresh_cap_metadata(universe, fresh, close, cutoff):
             row.update(cap=cap, as_of=date)
 
 
-async def recover_cap_metadata(data, cutoff):
+async def recover_cap_metadata(data, cutoff, observed_at):
     scans = (data.get("report") or {}).get("scans", {})
     wanted = {item["listing"] for result in scans.values() for item in result["listing_coverage"]
               if "market capitalization" in item.get("missing_fields", ())}
@@ -165,8 +175,17 @@ async def recover_cap_metadata(data, cutoff):
         return
     # Keep the universe and original decision cutoff frozen. A directory read
     # may repair metadata, but never add, substitute or re-rank listings.
+    if observed_at.astimezone(rules.NEW_YORK).date() != cutoff.astimezone(rules.NEW_YORK).date():
+        # The live directory cannot be re-labelled as a past decision day.
+        return
+    # Look up the entire directory, not the top 500 after current ranking.
+    # A frozen member may have fallen outside that ranking. Bypass same-day
+    # cache at most once per run, solely for venues with unresolved cap.
+    venues = sorted({row["venue"] for row in data["universe"] if listing_key(row) in wanted})
+    force = venues if not data.get("cap_directory_refreshed") else ()
+    data["cap_directory_refreshed"] = True
     try:
-        fresh, _ = await rules.read_universe(cutoff)
+        fresh, _ = await rules.read_universe(cutoff, limit=None, refresh_venues=force)
     except Exception:
         log.warning("US rule capitalization metadata retry unavailable", exc_info=True)
         return
@@ -210,7 +229,7 @@ async def capture(owner, data, cutoff, now):
     relaxed = data.get("us_relaxed_queries", {})
     channel = data.get("tight_base_policy") == TIGHT_BASE_CHANNEL_POLICY
     setups = tuple(scan for scan in queries if scan in SETUP_FIELDS) if data.get("setup_policy") == SETUP_POLICY else ()
-    await recover_cap_metadata(data, cutoff)
+    await recover_cap_metadata(data, cutoff, now)
     evidence = {}
     close, fresh = await rules.collect(owner, requested_listings(data), cutoff, queries, evidence=evidence,
                                        relaxed_queries=relaxed, channel=channel, setups=setups, observed_at=now)
@@ -226,6 +245,26 @@ async def capture(owner, data, cutoff, now):
                                     setup=scan if scan in setups else None, previous_coverage=coverage)
     pending = pending_rule_inputs(scans)
     return {"scans": scans}, sorted(pending), evidence["provider_stats"]
+
+
+def expand_if_needed(data, scans, pending, stats, error, attempt):
+    """Extend only a frozen, validated roster; never replace earlier listings."""
+    reserve = data.get("expansion_reserve", [])
+    if (not reserve or pending or error or attempt > len(RETRY_DELAYS)
+            or data.get("unavailable_venues") or stats.get("history_deadline_exceeded")
+            or any(outcome in ("http_429", "http_403", "timeout", "request_failed") and count
+                   for provider in stats.get("provider_outcomes", {}).values()
+                   for outcome, count in provider.items())):
+        return pending
+    if not any(scan in SETUP_FIELDS and result.get("total", 0) < rules.screener_queries.MINIMUM_CANDIDATES
+               for scan, result in scans.items()):
+        return pending
+    current = len(data["universe"])
+    target = next((size for size in rules.UNIVERSE_STEPS if size > current), current)
+    next_rows = reserve[:target - current]
+    data["universe"].extend(next_rows)
+    data["expansion_reserve"] = reserve[len(next_rows):]
+    return sorted(listing_key(row) for row in next_rows)
 
 
 def retry_delay(attempt, previous_pending, pending, stats, error):
@@ -270,6 +309,7 @@ async def execute_job(sessions, record_id, owner, data):
         error = f"US price-history verification failed ({type(exc).__name__})."
         log.exception("US rule price recovery %s failed", record_id)
 
+    pending = expand_if_needed(data, report.get("scans", {}), pending, stats, error, attempt)
     finished = datetime.now(timezone.utc)
     due = None
     if pending or error:
@@ -300,6 +340,7 @@ async def execute_job(sessions, record_id, owner, data):
         data.update(finished_at=finished.isoformat(), pending_listings=pending)
         data.pop("values", None)
         data.pop("window_quality", None)
+        data.pop("expansion_reserve", None)
     async with sessions.begin() as db:
         row = await db.get(ActivityLog, record_id, with_for_update=True)
         if not row or row.action != RUNNING or json.loads(row.details).get("token") != data["token"]:

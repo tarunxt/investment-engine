@@ -5,7 +5,7 @@ from .og_advice_sources import india_listing
 from .og_chart_advice import TIGHT_BASE
 from app.domains.bottom_fishing.query import evaluate
 
-TARGET = 25
+TARGET = screener_queries.PREFERRED_CANDIDATES
 
 
 def query_inputs(cells, columns):
@@ -45,7 +45,8 @@ def select(scan, charts, coverage, headers, rows, resolutions, request):
     # Custom source queries remain authoritative. They are never widened.
     strict_query, relaxed_query = request.get("strict_query"), request.get("relaxed_query")
     if not (strict_query and relaxed_query):
-        return {key: {**chart, "match_tier": "strict"} for key, chart in charts.items()}, coverage
+        return {key: {**chart, "match_tier": "strict"} for key, chart in charts.items()}, {
+            **coverage, "selection": screener_queries.selection_summary(len(charts), 0, None)}
     strict_rule = screener_queries.compile_us_query(strict_query)
     relaxed_rule = screener_queries.compile_us_query(relaxed_query)
     columns = columns_for(headers, "india", {})
@@ -54,6 +55,9 @@ def select(scan, charts, coverage, headers, rows, resolutions, request):
     theme = csv_scorecard.THEMES[card]
     weights = csv_scorecard.factors_for(card)[:len(theme.technical_labels)]
     ranks = {}
+    watchlist = set()
+    watch_floor = screener_queries.compile_us_query(
+        screener_queries.guarded_relaxed_query(scan, "Current price > 0", "india"))
     for (_, cells), (security, _, _) in zip(rows, resolutions, strict=True):
         key = india_listing(security)
         if key not in charts or key in strict or key in relaxed:
@@ -68,12 +72,13 @@ def select(scan, charts, coverage, headers, rows, resolutions, request):
             ranks[key] = technical_rank(card, weights, values)
         elif evaluate(relaxed_rule, raw) is None:
             uncertain.add(key)
+        elif evaluate(strict_rule, raw) is False and evaluate(watch_floor, raw) is True:
+            watchlist.add(key)
     selected = dict(strict)
     for key in sorted(relaxed, key=lambda key: (ranks[key], key))[:max(0, TARGET - len(strict))]:
         selected[key] = relaxed[key]
     coverage = {**coverage, "qualified": len(selected), "chart_qualified": len(charts),
                 "query_unverified": len(uncertain - selected.keys()),
-                "selection": dict(target=TARGET, strict_matches=len(strict),
-                                  relaxed_matches=len(selected) - len(strict),
-                                  shortfall=max(0, TARGET - len(selected)), relaxed_query=relaxed_query)}
+                "selection": screener_queries.selection_summary(len(strict),
+                    len(selected) - len(strict), relaxed_query, watchlist - selected.keys())}
     return selected, coverage
