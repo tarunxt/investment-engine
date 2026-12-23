@@ -27,7 +27,7 @@ export function PublishedStockFlow({ client, sequence, finalId, portfolio="india
   const cards = Object.keys(final.attempts) as (keyof CardFinal["attempts"])[];
   const score = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString("en-IN", {maximumFractionDigits: 3});
   return <section className="space-y-3">
-    <h3 className="font-semibold">Workflow #{sequence} · Stage 2 revision #{final.revision_id} · Final #{final.id}</h3>
+    <h3 className="font-semibold">Workflow #{sequence} · Scoring input revision #{final.revision_id} · Final #{final.id}</h3>
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <caption className="text-left">{final.rows.length} saved listings</caption>
