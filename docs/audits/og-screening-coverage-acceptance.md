@@ -24,3 +24,13 @@ parsed current value USD -1.34, invested value USD -0.02, returns USD -1.32.
    final preview, reload persistence, served SHA, and health. No broker orders.
    No deployment while run 181 is active. Keep audit open until app evidence
    proves each criterion, including cost and holdout.
+
+**Run 181 completion addendum:** failed at Actionables with "Incomplete
+holdings snapshot"; 25/25 captured positions and zero recommendations from
+each rule scan. Distinguish complete positions from incomplete valuation:
+only an explicit monetary-reconciliation-only warning with independently
+validated full count, unique symbols and finite quantities permits research.
+Pin the warning to the immutable revision, suppress unreconciled exposure and
+cash, and prohibit all trade recommendations/sizing in every final mode until
+a new reconciled snapshot is available. Missing counts/quantities and unknown
+warnings remain hard failures. This does not write over snapshot 144.

@@ -162,10 +162,13 @@ def apply_sizing(manifest, rows, tables):
         for row in rows:
             row.update(suggested_units=None, trade_eligible=False, sizing_reason="Unknown market sizing policy")
         return
+    research_only = market == "us" and manifest.get("holdings_reconciliation") == "valuation_only_partial"
     currency, funding_source, increment = MARKETS[market]
     cutoff = aware_timestamp(manifest.get("as_of"))
     cash, cash_as_of = native_cash(manifest, currency, funding_source, cutoff)
     exposure = frozen_exposure(manifest, currency, cutoff)
+    if research_only:
+        cash, cash_as_of, exposure = None, None, None
     nav = sum(exposure.values(), cash) if exposure is not None and cash is not None else None
     reserve = money(nav * CASH_RESERVE, ROUND_CEILING) if nav is not None else None
     cap = money(nav * ISSUER_CAP) if nav is not None else None
@@ -184,6 +187,12 @@ def apply_sizing(manifest, rows, tables):
                               "cash_basis": manifest["spendable_cash"].get("basis") if cash is not None else None,
                               "reserve": amount_json(reserve), "issuer_cap": amount_json(cap),
                               "share_increment": amount_json(increment), "budget_remaining": None}
+        if research_only:
+            from app.domains.indmoney_us.snapshot_validation import RESEARCH_ONLY_REASON
+
+            row["action"] = None
+            _set_result(row, RESEARCH_ONLY_REASON)
+            continue
         _set_result(row, reason, Decimal(0) if reason == "Hold" else None)
         if reason != ORDER_CHECKS:
             continue

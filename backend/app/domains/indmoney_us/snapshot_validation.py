@@ -25,3 +25,35 @@ def validate_holdings_snapshot(snapshot: Mapping) -> None:
                 or not isfinite(quantity) or quantity < 0):
             raise ValidationException(f"INDmoney holdings have missing quantities or ambiguous symbols. {instruction}")
         symbols.add(symbol)
+
+
+# Only these parser diagnostics establish a valuation-only discrepancy.
+# An unfamiliar or absent warning cannot establish that holdings are complete.
+VALUATION_WARNINGS = frozenset(
+    f"The pasted {label} does not fully reconcile with parsed holdings totals."
+    for label in ("current value", "invested value", "total returns")
+)
+WALLET_WARNING = "Wallet balance is unavailable or conflicting in this capture; any earlier balance is stale."
+RESEARCH_ONLY_REASON = "Portfolio totals do not reconcile; refresh the complete INDmoney snapshot before trade sizing."
+
+
+def valuation_only_partial(snapshot) -> bool:
+    """Permit research on exact positions, never sizing, from a valuation-only partial capture."""
+    holdings = snapshot.holdings
+    warnings = snapshot.parse_warnings
+    if (snapshot.parse_status != "partial" or not isinstance(holdings, list)
+            or not holdings or snapshot.reported_holdings_count != len(holdings)
+            or snapshot.holdings_count != len(holdings) or not isinstance(warnings, list)
+            or any(not isinstance(w, str) for w in warnings)):
+        return False
+    warning_set = set(warnings)
+    if not (warning_set & VALUATION_WARNINGS) or warning_set - VALUATION_WARNINGS - {WALLET_WARNING}:
+        return False
+    try:
+        if any(not isinstance(row, Mapping) for row in holdings):
+            return False
+        validate_holdings_snapshot({"holdings": holdings, "reported_holdings_count": snapshot.reported_holdings_count,
+                                    "parse_status": snapshot.parse_status})
+    except ValidationException:
+        return False
+    return True

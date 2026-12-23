@@ -770,7 +770,8 @@ async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audi
 
 
 @pytest.mark.anyio
-async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monkeypatch, partial):
     owner = 7
     now = datetime.now(timezone.utc)
 
@@ -795,7 +796,10 @@ async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monk
         holdings = [{"symbol": symbol, "quantity": 0.5, "market_price": 40, "current_value": 20}
                     for symbol in ("KNOWN", "HELD", "AMBIG", "NASDAQ:OTHER")]
         snapshot = IndMoneyUsPortfolioSnapshot(user_id=owner, captured_at=now, snapshot_date=now.date(),
-            raw_text="Test", holdings_count=len(holdings), holdings=holdings)
+            raw_text="Test", holdings_count=len(holdings), holdings=holdings,
+            **({"parse_status": "partial", "reported_holdings_count": len(holdings),
+                "parse_warnings": ["The pasted current value does not fully reconcile with parsed holdings totals."]}
+               if partial else {}))
         db.add_all([workflow, snapshot])
         await db.flush()
         body = router.Publication(sequence=43, request_key="holding-directory", captured_at=now,
@@ -813,6 +817,13 @@ async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monk
         ("US", "AMBIG", "holding"), ("NASDAQ", "OTHER", "holding"),
     }
     assert "spendable_cash" not in manifest
+    if partial:
+        assert manifest["holdings_reconciliation"] == "valuation_only_partial"
+        assert manifest["funds"]["value"] is None
+        assert all(row["value"] is None and row["weight"] is None for row in stocks.values())
+    else:
+        assert "holdings_reconciliation" not in manifest
+        assert stocks["NYSE:HELD"]["value"] == 20
 
 
 @pytest.mark.anyio

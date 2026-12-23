@@ -1,7 +1,8 @@
 import pytest
+from types import SimpleNamespace
 
 from app.domains.indmoney_us.service import IndMoneyUsPortfolioService
-from app.domains.indmoney_us.snapshot_validation import validate_holdings_snapshot
+from app.domains.indmoney_us.snapshot_validation import validate_holdings_snapshot, valuation_only_partial, VALUATION_WARNINGS
 from app.shared.exceptions import ValidationException
 from test_indmoney_us_parser import RAW_SNAPSHOT
 
@@ -33,3 +34,20 @@ def test_real_fractional_holdings_are_accepted_without_rewriting():
 def test_incomplete_holdings_fail_closed(holdings, reported):
     with pytest.raises(ValidationException):
         validate_holdings_snapshot({"holdings": holdings, "reported_holdings_count": reported})
+
+def test_only_explicit_valuation_discrepancies_can_permit_research():
+    actual = dict(parse_status="partial", holdings=[{"symbol":"ABC","quantity":0.5}],
+                  holdings_count=1, reported_holdings_count=1,
+                  parse_warnings=sorted(VALUATION_WARNINGS))
+    assert valuation_only_partial(SimpleNamespace(**actual))
+    for change in (
+        {"reported_holdings_count": None}, {"reported_holdings_count": 2},
+        {"holdings_count": 2}, {"parse_warnings": []},
+        {"parse_warnings": ["Unknown discrepancy", *VALUATION_WARNINGS]},
+        {"holdings": [{"symbol":"ABC","quantity":None}]},
+        {"holdings": [{"symbol":"ABC","quantity":float("nan")}]},
+        {"holdings": [{"symbol":"ABC","quantity":True}]},
+        {"holdings": [{"symbol":"ABC","quantity":1},{"symbol":"abc","quantity":1}],
+         "reported_holdings_count":2,"holdings_count":2},
+    ):
+        assert not valuation_only_partial(SimpleNamespace(**{**actual, **change}))

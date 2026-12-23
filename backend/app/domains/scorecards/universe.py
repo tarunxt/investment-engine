@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.domains.indmoney_us.alpaca_quotes import read_verified_listings
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.indmoney_us.repository import IndMoneyUsPortfolioSnapshotRepository
+from app.domains.indmoney_us.snapshot_validation import valuation_only_partial
 from app.domains.jobs.models import Job
 from app.domains.jobs.output_contracts.normalize import normalize_output
 from app.domains.runs.final_us_positions import resolve_listing
@@ -107,7 +108,8 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
     market = "india" if india else "us"
     latest = uses_latest_snapshot(body, workflow.portfolio)
     snap = await publication_snapshot(db, owner, workflow, body, latest=latest)
-    if not isinstance(snap.holdings, list) or len(snap.holdings) != snap.holdings_count or (not india and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings)))):
+    research_only = not india and valuation_only_partial(snap)
+    if not isinstance(snap.holdings, list) or len(snap.holdings) != snap.holdings_count or (not india and not research_only and (snap.parse_status != "parsed" or snap.reported_holdings_count not in (None, len(snap.holdings)))):
         raise HTTPException(422, "Incomplete holdings snapshot")
     selected = sorted(set(body.swing_job_ids))
     jobs = (await db.execute(select(Run, Job).join(RunJob, RunJob.run_id == Run.id).join(Job, Job.id == RunJob.job_id)
@@ -186,8 +188,8 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
         units = None if settled is None or t1 is None else settled + t1
         price = finite(holding.get("last_price" if india else "market_price"))
         value = units * price if india and units is not None and price is not None else finite(holding.get("current_value"))
-        row.update(origin="holding", units=units, settled=settled, price=price, value=value, sector=holding.get("sector"),
-                   average_cost=finite(holding.get("average_price")), weight=holding.get("portfolio_weight_percent"))
+        row.update(origin="holding", units=units, settled=settled, price=price, value=None if research_only else value, sector=holding.get("sector"),
+                   average_cost=finite(holding.get("average_price")), weight=None if research_only else holding.get("portfolio_weight_percent"))
     total = sum(row["value"] or 0 for row in listings.values())
     if india:
         for row in listings.values():
@@ -238,7 +240,7 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
         row.update(currency="INR" if india else "USD", position_status="unknown" if row["units"] is None else "held" if row["units"] else "absent")
     captured = utc(snap.captured_at)
     cash = None
-    if not any(row["origin"] == "holding" for row in unresolved):
+    if not research_only and not any(row["origin"] == "holding" for row in unresolved):
         if india:
             from app.domains.zerodha.cash_evidence import read_equity_delivery_receipt
 
@@ -251,7 +253,8 @@ async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify
             "currency": "INR" if india else "USD", "as_of": datetime.now(timezone.utc).isoformat(),
             "verified_listings":corrections, "snapshot_id": snap.id, "snapshot_at": captured.isoformat(), "swing_job_ids": selected,
             **({"snapshot_selection": "latest"} if latest else {}),
-            "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else snap.wallet_balance,"captured_at":captured.isoformat()},
+            **({"holdings_reconciliation": "valuation_only_partial", "holdings_warnings": list(snap.parse_warnings)} if research_only else {}),
+            "funds": {"type": "available_margin" if india else "wallet_balance", "value": snap.available_margin if india else None if research_only else snap.wallet_balance,"captured_at":captured.isoformat()},
             **({"spendable_cash": cash} if cash else {}),
             "stocks": sorted(listings.values(), key=lambda row: row["listing"]), "evidence": evidence, "unresolved": unresolved}
 

@@ -757,3 +757,11 @@ At freeze, a bounded lookup of earlier completed same-owner receipts for the
 same completed close may recover dated cap for the exact listing; future,
 ambiguous or differently dated evidence never qualifies.
 Expansion remains conditional on after-cost holdout and provider capacity.
+
+For valuation-only partial INDmoney snapshots, verify full reported and parsed
+counts and distinct, finite-quantity holdings before allowing research. Pin
+the warning on the revision, withhold unreconciled cash and position exposure,
+and require a reconciled snapshot for any sizing or action signal. Exercise
+both legacy and deterministic final modes, malformed/duplicate quantities,
+unknown warnings, and parsed-snapshot behavior. Run 181 is the regression
+case: 25 positions, zero on all three rules, downstream merge failure.
