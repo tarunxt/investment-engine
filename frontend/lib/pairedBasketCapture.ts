@@ -38,8 +38,8 @@ export function usePairedBasketCapture(owner: number | string | null | undefined
   market: "india" | "indmoney_us", body: PairedBasketCapture | null) {
   const [state, setState] = useState<{key: string; receipt?: Receipt; error?: string}>();
   const [attempt, setAttempt] = useState(0);
-  const identity = owner && body ? JSON.stringify([owner, market, body.final_id, body.snapshot_id, body.checked_at]) : null;
-  const done = owner && body ? JSON.stringify([owner, market, body.final_id]) : null;
+  const identity = owner && body ? JSON.stringify([owner, market, body.final_id, body.policy_revision ?? 0, body.snapshot_id, body.checked_at]) : null;
+  const done = owner && body ? JSON.stringify([owner, market, body.final_id, body.policy_revision ?? 0]) : null;
   const payload = useRef(body);
   useEffect(() => { payload.current = body; }, [body]);
 

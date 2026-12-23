@@ -27,7 +27,7 @@ def archive_schedule(market, venue, cutoff, calendar_events=None):
     return session_calendar(cutoff, venue, calendar_events, sessions=80)
 
 
-def _contiguous_same_feed(history, schedule):
+def _contiguous_same_feed(history, schedule, coherent_adjusted=False):
     """Only a continuous ending window from one venue and basis can compare prices or volume."""
     rows = []
     expected = None
@@ -35,6 +35,8 @@ def _contiguous_same_feed(history, schedule):
         if not (current := history.get(day)):
             break
         feed = current.get("basis"), current.get("feed")
+        if coherent_adjusted and feed[0] == "provider-split-adjusted":
+            feed += (current.get("received_at"),)
         if expected is not None and feed != expected:
             break
         expected = feed
@@ -44,7 +46,7 @@ def _contiguous_same_feed(history, schedule):
 
 async def archived_windows(db, market, identities, decision_cutoff, known_at, *, calendar_events=None, schedules=None,
                            gaps=None, private=None, cached_owner=None, cached_report=None, allow_short=False, allowed_feeds=None,
-                           required_sessions=CHANNEL_HISTORY_SESSIONS):
+                           required_sessions=CHANNEL_HISTORY_SESSIONS, decision_window=False):
     decision = market_archive.timestamp(decision_cutoff)
     observed = market_archive.timestamp(known_at)
     if not decision or not observed or observed < decision:
@@ -74,7 +76,7 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             archive = await india_tight_base_identity.read_bars(db, exact, schedule, observed, splits)
         else:
             archive = await market_archive.read_bars(db, market, exact, schedule, observed)
-        windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule) for listing in exact}
+        windows = {listing: _contiguous_same_feed(archive.get(listing, {}), schedule, decision_window) for listing in exact}
         if market == "india":
             if private:
                 dates = dict.fromkeys(exact, (next(iter(schedule)), next(reversed(schedule))))
@@ -82,7 +84,9 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
                 dates = {listing: (rows[0][0], rows[-1][0]) for listing, rows in windows.items()
                          if rows and (gaps is None or len(rows) >= (
                              TIGHT_BASE_WIDTH_SESSIONS if allow_short else required_sessions))}
-            action_windows = await market_archive.read_action_windows(db, exact, dates, observed, combine=gaps is not None)
+            action_windows = await market_archive.read_action_windows(
+                db, exact, dates, observed, combine=gaps is not None or decision_window,
+            )
             if cached_owner is not None:
                 from .india_tight_base_upstox import cached_action_windows
 
@@ -98,6 +102,16 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             if allow_short:
                 # A recent, verified window can rule out a base even when an older action interval is missing.
                 for size in (TIGHT_BASE_SESSIONS, TIGHT_BASE_WIDTH_SESSIONS):
+                    recent = {key: (rows[-size][0], rows[-1][0]) for key, rows in windows.items()
+                              if key not in action_windows and len(rows) >= size}
+                    recovered = await market_archive.read_action_windows(db, exact, recent, observed, combine=True)
+                    for key in recovered:
+                        windows[key] = windows[key][-size:]
+                    action_windows.update(recovered)
+            if decision_window:
+                # A short verified close window can still be used for chart
+                # review and pricing when older action evidence is missing.
+                for size in (22, 1):
                     recent = {key: (rows[-size][0], rows[-1][0]) for key, rows in windows.items()
                               if key not in action_windows and len(rows) >= size}
                     recovered = await market_archive.read_action_windows(db, exact, recent, observed, combine=True)
@@ -137,6 +151,8 @@ async def archived_windows(db, market, identities, decision_cutoff, known_at, *,
             result[listing] = {"bars": adjusted[::-1], "source": last["url"], "session": session,
                                "decision_at": last["as_of"], "known_at": observed.isoformat(),
                                "received_at": last["received_at"]}
+            if decision_window:
+                result[listing].update(basis=last["basis"], feed=last.get("feed"), session_times=schedule)
             if market == "india" and gaps is not None:
                 result[listing]["action_sources"] = actions["sources"]
                 if sources := sorted({bar["url"] for bar in raw if bar.get("provider_verified")}):

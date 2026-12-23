@@ -173,6 +173,7 @@ def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
         block(exit_blockers, "thesis", "Original thesis invalidation not verified")
     ages = [completed_after(fill.trade_date, sessions) for fill, _ in lots] if holding else []
     mature = ZERO
+    permitted = ZERO
     for (_, units), age in zip(lots, ages):
         if age is None or age < policy.protection_sessions:
             break
@@ -186,6 +187,7 @@ def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
         return {"decision": action, "reason": reason, "max_sell_quantity": str(quantity),
                 "checks": checks, "stage4_signal": row.get("action"),
                 "entry_blockers": entry_blockers, "exit_blockers": exit_blockers,
+                "deteriorating_fifo_quantity": str(permitted),
                 "mature_fifo_quantity": str(mature) if not data_issue and lots and all(a is not None for a in ages) else None,
                 "protected_fifo_quantity": str(max(ZERO, holding - mature)) if not data_issue and lots and all(a is not None for a in ages) else None,
                 "fifo_lots": [{"purchase_date": fill.trade_date.isoformat(), "quantity": str(units),
@@ -217,7 +219,6 @@ def evaluate(*, row, holding, lots, data_issue, sessions, purchase_rows,
                                  for (_, qty), age in zip(lots, ages))
     signature = score_signature(row)
     comparisons = []
-    permitted = ZERO
     prefix_eligible = True
     for (fill, quantity), age in zip(lots, ages):
         old = purchase_rows.get(fill.purchase_workflow_final_id)

@@ -302,5 +302,7 @@ def approved_buy_evidence(db: Session, user_id: int, portfolio: Portfolio, trade
             "purchase_approval_id": receipt.id, "purchase_workflow_final_id": receipt.details["final_id"],
             "purchase_workflow_sequence": receipt.details["sequence"],
             "purchase_score_window_days": row["mean_days"],
+            "purchase_setup": ((receipt.details.get("anti_churning") or {}).get("rows") or {})
+                .get(listing, {}).get("entry_setup"),
         }
     return result

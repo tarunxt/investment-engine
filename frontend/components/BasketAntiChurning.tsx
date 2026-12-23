@@ -17,6 +17,9 @@ const decisionLabels = ["Stage 4 Signal", "Anti-Churning Decision", "Anti-Churni
 
 type Blocker = {code: string; reason: string};
 type FifoLot = {purchase_date: string; quantity: string; completed_sessions: number | null; remaining_sessions: number | null; projected_expiry?: string | null};
+type CloseObservation = {session: string; status: string; purchase_score: number | null; score: number | null; final_id: number | null};
+type ExitDecision = {decision: string; reason: string; max_sell_quantity: string; current_sell_quantity?: string; exit_path?: string | null; exit_caution?: string | null};
+export type ExitRefinement = {version: string; enabled: boolean; qualified: boolean; preview: Record<string, ExitDecision>};
 export type ChurnRow = {
   decision: string; reason: string; checks: Record<string, string>;
   max_sell_quantity: string; holding_quantity: string; stage4_signal: string | null;
@@ -25,6 +28,9 @@ export type ChurnRow = {
   fifo_lots?: FifoLot[]; reentry_remaining_sessions?: number | null; reentry_projected_expiry?: string | null; calendar_session?: string | null;
   rank: number | null; max_buy_amount: string; reference_price: string | null;
   five_session_mean: number | null; five_session_count: number; chart_source: string | null; chart_session: string | null; threat_output_id: number | null;
+  thesis_evidence?: {status: string; reason: string; support: number | null; closes?: Array<{session: string; close: number}>} | null;
+  persistence_evidence?: CloseObservation[];
+  exit_path?: string | null; exit_caution?: string | null;
 };
 type ReplayThreshold = {protected_window_sell_fills?: number; early_sell_notional?: string; early_sale_gross_pnl?: string; illustrative_early_sale_fees?: Record<string,string>};
 type Replay = ReplayThreshold & {start?: string; end?: string; sell_fills?: number; verified_sell_fills?: number; unknown_sell_fills?: number; protection_sessions?: number; threshold_sensitivity?: Record<string, ReplayThreshold>; calibration_status?: string; basis?: string; error?: string};
@@ -40,6 +46,7 @@ export type Review = {
   preview?: boolean; base_policy_revision?: number;
   policy_revision?: number; policy_settings?: ChurnPolicyValues;
   replay?: Replay;
+  refinement?: ExitRefinement;
   policy: string; final_id: number; snapshot_id: number | null; snapshot_at?: string | null; checked_at: string;
   rows: Record<string, ChurnRow>; available_cash: string | null; assets: string | null;
   holding_count: number; max_stocks: number; weekly_sold: string; weekly_sell_budget: string;
@@ -62,7 +69,8 @@ export function useAntiChurningReview(open: boolean, portfolio: "india" | "indmo
       signal: controller.signal, timeoutMs: 60_000, cache: "no-store",
     }).then(data => {
       if (controller.signal.aborted) return;
-      if (data.preview || data.final_id !== finalId || data.max_stocks !== maxStocks || !["anti-churning-v1", "anti-churning-v2"].includes(data.policy) || !data.rows) {
+      if (data.preview || data.final_id !== finalId || data.max_stocks !== maxStocks ||
+          !["anti-churning-v1", "anti-churning-v2", "anti-churning-exits-v3"].includes(data.policy) || !data.rows) {
         throw new Error("Anti-churning review response did not match the saved final.");
       }
       setState({key, data});
@@ -160,6 +168,7 @@ function checkValue(key: string, row: ChurnRow | undefined, loading: boolean) {
 }
 export function churnCells(expanded: boolean, row: ChurnRow | undefined, loading: boolean, weight?: number | null, draftReason?: string) {
   const decision = row?.decision ?? (loading ? "Checking…" : "Manual Review");
+  const reason = draftReason ?? row?.reason ?? "Review evidence pending";
   return <Fragment>
     <td data-column-label={toggle} className="px-2" />
     {expanded && checks.map(([key, label]) => <td key={key} data-column-label={label} className="min-w-44 max-w-64 px-3 py-2 text-xs text-slate-700">
@@ -172,7 +181,9 @@ export function churnCells(expanded: boolean, row: ChurnRow | undefined, loading
       <span className={`rounded-full px-2 py-1 text-xs font-semibold ${decision === "Hold" ? "bg-blue-100 text-blue-800" :
         decision === "Manual Review" || decision === "Watchlist" ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-800"}`}>{decision}</span>
     </td>
-    <td data-column-label={decisionLabels[2]} className="min-w-48 max-w-72 px-3 py-2 text-xs text-slate-700">{draftReason ?? row?.reason ?? "Review evidence pending"}</td>
+    <td data-column-label={decisionLabels[2]} className="min-w-48 max-w-72 px-3 py-2 text-xs text-slate-700">
+      {row?.exit_caution ? <>{reason}<p className="mt-1 text-amber-800">{row.exit_caution}</p></> : reason}
+    </td>
     <td data-column-label={decisionLabels[3]} className="whitespace-nowrap px-3 py-2">{weight == null || !Number.isFinite(weight) ? "Unavailable" : (Math.max(0,weight)*100).toFixed(2)+"%"}</td>
   </Fragment>;
 }

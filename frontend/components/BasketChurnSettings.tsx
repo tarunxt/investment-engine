@@ -5,6 +5,7 @@ import { Settings2 } from "lucide-react";
 import { apiService } from "@/services/api";
 import { URLs } from "@/lib/urls";
 import { CredxPopup } from "./BasketMetricPopup";
+import { BasketExitReplay } from "./BasketExitReplay";
 import { sameChurnPolicy, type ChurnPolicyDraft, type ChurnPolicyValues, type ChurnRow, type Review } from "./BasketAntiChurning";
 
 type Market = "india" | "indmoney_us";
@@ -28,7 +29,8 @@ const notHeld = (r: ChurnRow) => !held(r);
 const common: Gate[] = [
   {label:"Data validation and reconciliation",codes:["data","cross_venue"]},
   {label:"Verified exchange calendar",codes:["calendar"],unknown:r=>!r.calendar_session},
-  {label:"Fresh threat assessment",codes:["threat"],unknown:r=>!r.checks.threat},
+  {label:"Fresh threat assessment",codes:["threat"],unknown:r=>!r.checks.threat ||
+    (r.checks.threat.startsWith("Inconclusive") && !r.checks.threat.includes("verified adverse evidence"))},
 ];
 const gates: Record<Side, Gate[]> = {
   entry: [...common,
@@ -43,12 +45,13 @@ const gates: Record<Side, Gate[]> = {
   ],
   exit: [...common,
     {label:"Eligible Stage 4 Trim / Sell All signal",codes:["stage4_exit"]},
-    {label:"Original thesis invalidation",codes:["thesis"]},
+    {label:"Original thesis invalidation",codes:["thesis"],unknown:r=>r.thesis_evidence?.status==="unverified" || r.checks.thesis==="Unverified"},
     {label:"Open purchase lots",codes:["lots"]},
     {label:"FIFO minimum holding period",codes:["fifo"],field:"protection_sessions",unknown:r=>r.mature_fifo_quantity == null},
-    {label:"Comparable purchase and current scores",codes:["comparable"],unknown:r=>!r.checks.decline || r.checks.decline==="Unavailable"},
+    {label:"Comparable purchase and current scores",codes:["comparable"],unknown:r=>!r.checks.decline || r.checks.decline==="Unavailable" || r.checks.decline.startsWith("Not comparable")},
     {label:"Score deterioration",codes:["decline"],field:"decline_points",unknown:r=>!r.checks.decline || r.checks.decline==="Unavailable" || r.checks.decline.startsWith("Not comparable")},
-    {label:"Signal persistence",codes:["persistence"],field:"confirmation_sessions",unknown:r=>!r.checks.persistence || r.checks.persistence==="Unavailable"},
+    {label:"Signal persistence",codes:["persistence"],field:"confirmation_sessions",unknown:r=>!r.checks.persistence ||
+      r.checks.persistence==="Unavailable" || Boolean(r.persistence_evidence?.some(item=>["missing","incomparable","purchase_score_unverified"].includes(item.status)))},
     {label:"Weekly sell budget",codes:["turnover"],field:"weekly_sell_fraction"},
   ],
 };
@@ -83,6 +86,7 @@ export function BasketChurnSettings(props: {
   onRefresh: () => void; onSaved: () => void;
   sizingReasons: ReadonlyMap<string,string>; sized: ReadonlyMap<string,{action:string;units:number}>;
   cashTarget: number; maximumStocks: number; maxWeight: number; selectableCount: number;
+  rawSellListings?: ReadonlySet<string>;
   disabled?: boolean;
 }) {
   const [open,setOpen] = useState(false);
@@ -93,7 +97,7 @@ export function BasketChurnSettings(props: {
     {open && <PolicyPopup {...props} onClose={()=>{props.onPreview(null);setOpen(false);props.onOpenChange(false);}}/>}
   </>;
 }
-function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewActive,onPreview,candidateRows,currency,onRefresh,onSaved,onClose,sizingReasons,sized,cashTarget,maximumStocks,maxWeight,selectableCount}: Parameters<typeof BasketChurnSettings>[0]&{onClose:()=>void}) {
+function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewActive,onPreview,candidateRows,currency,onRefresh,onSaved,onClose,sizingReasons,sized,cashTarget,maximumStocks,maxWeight,selectableCount,rawSellListings}: Parameters<typeof BasketChurnSettings>[0]&{onClose:()=>void}) {
   const [saved,setSaved] = useState<SettingsRecord>();
   const [draft,setDraft] = useState<Record<keyof ChurnPolicyValues,string>>();
   const [error,setError] = useState<string>();
@@ -101,6 +105,7 @@ function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewAc
   const [reload,setReload] = useState(0);
   const [side,setSide] = useState<Side>("exit");
   const [listing,setListing] = useState("");
+  const [rawOnly,setRawOnly] = useState(false);
   const [notice,setNotice] = useState("");
   const path = URLs.runs.create()+"/scorecards/"+portfolio+"/anti-churning/settings";
   useEffect(()=>{
@@ -117,14 +122,18 @@ function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewAc
     : !review.preview && (review.policy_revision ?? 0) === saved.revision && sameChurnPolicy(review.policy_settings, saved.values)));
   // Retain the listing selector while a different preview is being calculated.
   // Never show old counts as a result for new thresholds.
-  const rows = Object.entries(review?.rows ?? savedReview?.rows ?? {}).filter(([,r])=>side==="entry" || held(r)).sort(([a],[b])=>a.localeCompare(b));
+  const rows = Object.entries(review?.rows ?? savedReview?.rows ?? {}).filter(([key,r])=>side==="entry" ||
+    (held(r) && (!rawOnly || Boolean(rawSellListings?.has(key))))).sort(([a],[b])=>a.localeCompare(b));
   const selected = listing && rows.find(([key])=>key===listing);
   const subset = selected ? [selected] : rows;
   const details = selected ? selected[1] : undefined;
-  const knownCodes = new Set(gates[side].flatMap(g=>g.codes));
+  const currentGates = review?.refinement?.enabled && side==="exit"
+    ? gates.exit.filter(g=>!g.codes.some(code=>["threat","stage4_exit","thesis","persistence","comparable","decline"].includes(code)))
+    : gates[side];
+  const knownCodes = new Set(currentGates.flatMap(g=>g.codes));
   const extraCodes = [...new Set(subset.flatMap(([,row])=>(side==="entry"?row.entry_blockers:row.exit_blockers)?.map(b=>b.code)??[]))].filter(code=>!knownCodes.has(code));
-  const otherFields = fields.filter(f => !gates[side].some(g => g.field===f.key));
-  const allGates: Gate[] = [...gates[side], ...extraCodes.map(code=>({label:code.replaceAll("_"," "),codes:[code]})),
+  const otherFields = fields.filter(f => !currentGates.some(g => g.field===f.key));
+  const allGates: Gate[] = [...currentGates, ...extraCodes.map(code=>({label:code.replaceAll("_"," "),codes:[code]})),
     ...otherFields.map(f=>({label:f.title + (f.key==="retention_buffer" || f.key==="replacement_points" ? " (review only)" : " (other direction / sizing)"),codes:[],field:f.key,informational:true}))];
   function edit(next: Record<keyof ChurnPolicyValues,string>) {
     if (!saved) return;
@@ -201,6 +210,10 @@ function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewAc
         <div className="mt-3 flex flex-wrap gap-2">
           <label>Direction <select className="ml-1 rounded border px-2 py-1" value={side} onChange={e=>{setSide(e.target.value as Side);setListing("");}}><option value="entry">Buy / Add more</option><option value="exit">Sell / Trim</option></select></label>
           <label>Listing <select className="ml-1 rounded border px-2 py-1" value={listing} onChange={e=>setListing(e.target.value)}><option value="">All ({rows.length})</option>{rows.map(([key])=><option key={key}>{key}</option>)}</select></label>
+          {side==="exit" && rawSellListings && <label className="flex items-center gap-2">
+            <input type="checkbox" checked={rawOnly} onChange={e=>{setRawOnly(e.target.checked);setListing("");}}/>
+            Raw Sell / Trim proposals ({rawSellListings.size})
+          </label>}
         </div>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
@@ -222,11 +235,20 @@ function PolicyPopup({portfolio,review,savedReview,loading,reviewError,previewAc
           {details.fifo_lots?.map(lot=><p key={lot.purchase_date+":"+lot.quantity}>Purchase {lot.purchase_date} · {lot.quantity} shares · {lot.completed_sessions??"Unknown"} sessions completed · {lot.remaining_sessions??"Unknown"} remaining{lot.projected_expiry?" · after close "+lot.projected_expiry:""}</p>)}
           {details.reentry_remaining_sessions!=null&&<p>Re-entry: {details.reentry_remaining_sessions} sessions remaining{details.reentry_projected_expiry?" · after close "+details.reentry_projected_expiry:""}</p>}
           <p>Score change: {details.checks.decline} · Persistence: {details.checks.persistence}</p>
+          {details.persistence_evidence?.map(item=><p key={item.session}>
+            {item.session} · {item.status.replaceAll("_"," ")}{item.score!=null&&` · ${item.score.toFixed(2)} / 100`}
+            {item.final_id!=null&&` · Final #${item.final_id}`}
+          </p>)}
+          {details.thesis_evidence&&<p>Original setup · {details.thesis_evidence.status} · {details.thesis_evidence.reason}
+            {details.thesis_evidence.support!=null&&` · support ${details.thesis_evidence.support.toFixed(2)}`}</p>}
+          {details.exit_caution&&<p className="text-amber-800">{details.exit_caution}</p>}
           <p>Replacement review: {details.checks.replacement}</p>
           <p>Final sizing: {sized.has(selected[0])?`${sized.get(selected[0])?.action} · ${sized.get(selected[0])?.units} units`:sizingReasons.get(selected[0])??"No executable quantity"}</p>
         </div>}
         <p className="mt-2 text-xs text-slate-600">Counts are listings in the selected direction. Clear = this individual condition is satisfied; blocked = this condition prevents that direction; unverified = necessary evidence is missing and cannot authorize a trade; N/A = not applicable or review-only threshold. Some lots can pass FIFO while others remain protected.</p>
       </section>
+      {savedReview?.refinement && <BasketExitReplay key={String(savedReview.policy_revision ?? 0)}
+        portfolio={portfolio} refinement={savedReview.refinement} revision={savedReview.policy_revision ?? 0} onActivated={onSaved}/>}
       <section className="rounded-lg border border-violet-200 p-3 text-xs">
         <h3 className="font-bold text-slate-900">Portfolio limits & policy scope</h3>
         <p className="mt-1">Maximum {maximumStocks} stocks · {maxWeight}% maximum target weight · {cashTarget}% allocation cash target. The stricter cash target and guard reserve applies.</p>

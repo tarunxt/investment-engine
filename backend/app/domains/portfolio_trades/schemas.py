@@ -54,6 +54,7 @@ class PurchaseEvidence(BaseModel):
     purchase_workflow_final_id: int | None = None
     purchase_workflow_sequence: int | None = None
     purchase_score_window_days: int | None = None
+    purchase_setup: dict | None = None
 
 
 class ExecutionFill(BaseModel):
