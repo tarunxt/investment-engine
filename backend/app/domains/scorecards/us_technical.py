@@ -20,6 +20,8 @@ from .us_market_sessions import session_schedule
 WINDOW = 5
 ALPACA_BARS = "https://data.alpaca.markets/v2/stocks/bars"
 LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, OSError, OverflowError)
+RULE_BATCH_TIMEOUT = 20
+RULE_PAGE_LIMIT = 10_000
 
 
 async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex", identities=None,
@@ -28,18 +30,26 @@ async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex",
         return {}
     first, last = min(closes), max(closes)
     end = (last + timedelta(days=1)).isoformat()
-    manifest = alpaca_quotes.read_verified_listings(owner)["listings"]
     if feed == "sip":
-        from app.domains.runs.final_us_positions import resolve_listing
-
         # SIP publication can lag the close. A recovery can check later while
         # the original close and candle schedule continue to bound the prices.
         delayed = (data_available_at or cutoff) - timedelta(minutes=16)
         if delayed < closes[last]:
             return {}
         end = min(delayed, datetime.combine(last + timedelta(days=1), time.min, NEW_YORK)).isoformat()
-        if discover_verified:
-            manifest = list((await alpaca_quotes.resolve_display_listings(owner, listings)).values())
+    manifest = alpaca_quotes.read_verified_listings(owner)["listings"]
+    if discover_verified:
+        try:
+            async with asyncio.timeout(5):
+                manifest = list((await alpaca_quotes.resolve_display_listings(owner, listings)).values())
+        except (TimeoutError, *LOOKUP_ERRORS) as exc:
+            if telemetry is not None:
+                from .us_market import source_failure
+
+                source_failure(telemetry, "alpaca_listing_directory", exc)
+    if feed == "sip" or discover_verified:
+        from app.domains.runs.final_us_positions import resolve_listing
+
         manifest = [
             row for row in manifest
             if resolve_listing(tuple(row["instrument"].split(":", 1)), [row])[1]
@@ -55,12 +65,14 @@ async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex",
     if not symbols:
         return {}
     headers = {"APCA-API-KEY-ID": os.environ["ALPACA_DATA_KEY_ID"], "APCA-API-SECRET-KEY": os.environ["ALPACA_DATA_SECRET_KEY"]}
+    page_limit = RULE_PAGE_LIMIT if discover_verified else 1000
+    results = {}
 
     async def batch(vendors):
         params = {
             "symbols": ",".join(vendors), "timeframe": "1Day", "feed": feed, "currency": "USD",
             "adjustment": "split", "asof": last.isoformat(), "start": first.isoformat(),
-            "end": end, "limit": 1000,
+            "end": end, "limit": page_limit,
         }
         observed, duplicates, tokens = {}, set(), set()
         try:
@@ -102,10 +114,13 @@ async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex",
                 from .us_market import source_failure
 
                 source_failure(telemetry, f"alpaca_{feed}", exc)
-        return {symbols[vendor]: dates for vendor, dates in observed.items() if vendor not in duplicates}
+        finally:
+            # Retain verified pages even if the overall batch deadline cancels
+            # a request while its next page is in flight.
+            results.update({symbols[vendor]: dates for vendor, dates in observed.items() if vendor not in duplicates})
 
     vendors = sorted(symbols)
-    size = min(40, max(1, 1000 // len(closes)))
+    size = min(40, max(1, page_limit // len(closes)))
     groups = [vendors[i:i+size] for i in range(0, len(vendors), size)]
     if discover_verified:
         from .us_market import source_results
@@ -117,10 +132,10 @@ async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex",
                 return await batch(group)
 
         tasks = {i: asyncio.create_task(read(group)) for i, group in enumerate(groups)}
-        results = (await source_results(tasks, timeout=8)).values()
+        await source_results(tasks, timeout=RULE_BATCH_TIMEOUT)
     else:
-        results = await asyncio.gather(*(batch(group) for group in groups))
-    return {key: bars for result in results for key, bars in result.items()}
+        await asyncio.gather(*(batch(group) for group in groups))
+    return results
 
 
 def available_window(rows, sessions, cutoff):

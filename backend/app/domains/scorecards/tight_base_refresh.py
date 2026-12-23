@@ -26,6 +26,7 @@ EVENT = "chart-revision"
 PINNED_PARTIAL = "chart-revision-at-merge"
 PROGRESS = "chart-recovery"
 REPAIR_GRACE = timedelta(seconds=90)
+FIRST_RECHECK_GRACE = timedelta(seconds=150)
 RECENT_CAPTURE_AGE = timedelta(days=4)
 
 
@@ -46,7 +47,10 @@ def repairable(upload):
 
 
 def wait_for_charts(upload, now):
-    return repairable(upload) and now < datetime.fromisoformat(upload["uploaded_at"]) + REPAIR_GRACE
+    if not repairable(upload):
+        return False
+    grace = FIRST_RECHECK_GRACE if upload.get("chart_recovery_pending") else REPAIR_GRACE
+    return now < datetime.fromisoformat(upload["uploaded_at"]) + grace
 
 
 async def revision(db, owner, upload_id, revision_id=None, *, scan=TIGHT_BASE):
@@ -93,9 +97,21 @@ async def progress_summary(db, owner, scope, upload_id):
 
 
 async def with_latest_evidence(db, owner, upload):
+    if not repairable(upload):
+        return upload
     scan = scoped_scan(upload)
-    if repairable(upload) and (saved := await revision(db, owner, upload["id"], scan=scan)):
+    if saved := await revision(db, owner, upload["id"], scan=scan):
         return apply_evidence(upload, saved["coverage"], saved["checked_at"], saved["id"])
+    if upload.get("chart_recovery_pending"):
+        from .gpt_csv_output import scan_scope
+
+        checked_at = json_payload(db, ActivityLog.details)["outcome"]["checked_at"].as_string()
+        recovered = await db.scalar(select(ActivityLog.id).where(
+            ActivityLog.user_id == owner, ActivityLog.resource_id == upload["id"],
+            ActivityLog.action == kind("india", scan_scope(scan), PROGRESS), checked_at > upload["chart_checked_at"],
+        ).limit(1))
+        if recovered:
+            return {**upload, "chart_recovery_pending": False}
     return upload
 
 
@@ -267,7 +283,7 @@ async def retry_recent_capture(sessions):
         captures = await recent_captures(db, datetime.now(timezone.utc))
     pending = [(owner, upload) for owner, upload in captures if repairable(upload)]
     if not pending:
-        return
+        return False
     async with redis_client() as cache:
         for owner, upload in pending:
             if not await cache.set(f"tight-base:refresh:v1:{upload['id']}", "1", nx=True, ex=75):
@@ -282,14 +298,18 @@ async def retry_recent_capture(sessions):
                 await cache.set(key, str(remaining), ex=86400)
                 if previous == str(remaining) and not outcome["coverage"].get("recovery_batch", {}).get("remaining_in_sweep"):
                     await cache.expire(f"tight-base:refresh:v1:{upload['id']}", 300)
-            return
+            return True
+    return False
 
 
 async def serve(sessions):
     while True:
         try:
             async with asyncio.timeout(40):
-                await retry_recent_capture(sessions)
+                processed = await retry_recent_capture(sessions)
         except Exception:
             log.exception("Could not refresh saved India playbook chart coverage")
-        await asyncio.sleep(30)
+            processed = False
+        # Drain distinct captures without waiting between successful sweeps.
+        # Each upload still has its own guarded retry interval and network budget.
+        await asyncio.sleep(1 if processed else 30)

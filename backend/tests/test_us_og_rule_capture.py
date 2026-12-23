@@ -429,6 +429,101 @@ async def test_sip_only_requests_eligible_exact_historical_listings(monkeypatch)
 
 
 @pytest.mark.anyio
+async def test_wide_capture_uses_batch_prices_before_public_symbol_requests(monkeypatch):
+    close = datetime.fromisoformat("2026-12-22T16:00:00-05:00")
+    now = close + timedelta(minutes=20)
+    schedule = us_market.sessions(now, 2)
+    listings = [f"NASDAQ:STOCK{number:03}" for number in range(500)]
+    identities = {key: f'us:["SEC:{index}","XNAS","{key}"]' for index, key in enumerate(listings)}
+    archive, gap = listings[:2]
+    prices = {day: {"as_of": stamp, "basis": "provider-split-adjusted", "feed": "yahoo-venue-chart", "close": 10}
+              for day, stamp in schedule.items()}
+    monkeypatch.setattr(us_market.market_archive, "read_cached", AsyncMock(return_value={archive: prices}))
+    monkeypatch.setattr(us_market.market_archive, "write_cached", AsyncMock(return_value=1))
+    public = AsyncMock(return_value=prices)
+    monkeypatch.setattr(us_market, "history", public)
+    payload = {datetime.fromisoformat(stamp).date(): {"as_of": stamp, "close": 11} for stamp in schedule.values()}
+    batch = AsyncMock(return_value={key: payload for key in listings[2:]})
+    monkeypatch.setattr(us_technical, "alpaca_history", batch)
+
+    stats = {}
+    _, bars = await us_market.histories(listings, now, 2, owner=7, identities=identities, archive_stats=stats,
+                                       rule_inputs=True, observed_at=now)
+    assert all(tuple(observations) == tuple(schedule) for observations in bars.values())
+    batch.assert_awaited_once()
+    assert batch.await_args.args[2] == set(listings) - {archive}
+    assert batch.await_args.kwargs["discover_verified"] is True
+    public.assert_awaited_once()
+    assert public.await_args.args[1] == gap
+    assert bars[archive] == prices
+    assert {row["feed"] for row in bars[listings[-1]].values()} == {"alpaca-sip"}
+    assert stats["supplemental_history_requests"] == 1
+
+
+@pytest.mark.anyio
+async def test_wide_alpaca_batch_retains_pages_when_overall_deadline_expires(monkeypatch):
+    close = datetime.fromisoformat("2026-12-22T16:00:00-05:00")
+    now = close + timedelta(minutes=20)
+    listings = {}
+    identities = {}
+    for i in range(500):
+        symbol = f"TEST{i:03}"
+        key = f"NASDAQ:{symbol}"
+        security = f"SEC:{i}:{symbol}"
+        listings[key] = dict(instrument=key, symbol=symbol, security_id=security, listing_mic="XNAS",
+                             share_class=symbol, vendor_symbol=symbol)
+        identities[key] = f'us:["{security}","XNAS","{symbol}"]'
+    monkeypatch.setattr(us_technical.alpaca_quotes, "configured_for", lambda owner: owner == 7)
+    monkeypatch.setattr(us_technical.alpaca_quotes, "read_verified_listings", lambda _: {"listings": []})
+    monkeypatch.setattr(us_technical.alpaca_quotes, "resolve_display_listings", AsyncMock(return_value=listings))
+    monkeypatch.setattr(us_technical, "RULE_BATCH_TIMEOUT", .25)
+    monkeypatch.setenv("ALPACA_DATA_KEY_ID", "test-key")
+    monkeypatch.setenv("ALPACA_DATA_SECRET_KEY", "test-secret")
+    schedule = us_market.sessions(now, 252)
+    closes = {datetime.fromisoformat(stamp).date(): datetime.fromisoformat(stamp) for stamp in schedule.values()}
+    requests = []
+
+    async def transport(request):
+        params = request.url.params
+        requests.append(params)
+        if params.get("page_token"):
+            await asyncio.Event().wait()
+        symbols = params["symbols"].split(",")
+        candle = dict(t="2026-12-22T05:00:00Z", o=10, h=11, l=9, c=10, v=1000)
+        return httpx.Response(200, json={"bars": {symbol: [candle] for symbol in symbols},
+                                         "next_page_token": "slow" if "TEST000" in symbols else None})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        bars = await us_technical.alpaca_history(client, 7, listings, close, closes, feed="sip",
+                                                 identities=identities, discover_verified=True, data_available_at=now)
+    assert bars.keys() == listings.keys()
+    assert all(list(rows) == [close.date()] for rows in bars.values())
+    assert len(requests) == 14
+    assert all(params["limit"] == "10000" for params in requests)
+    assert all(params["asof"] == close.date().isoformat() for params in requests)
+
+
+@pytest.mark.anyio
+async def test_wide_public_capture_skips_rate_limited_sources_until_next_attempt():
+    now = datetime.fromisoformat("2026-12-22T17:00:00-05:00")
+    schedule = us_market.sessions(now, 2)
+    requests = []
+
+    def transport(request):
+        requests.append(request.url.host)
+        return httpx.Response(429)
+
+    limited = set()
+    telemetry = {"public_archive_http_requests": 0}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        for listing in ("NASDAQ:FIRST", "NASDAQ:SECOND"):
+            assert await us_market.history(client, listing, now, schedule, rule_inputs=True, telemetry=telemetry,
+                                           limited_sources=limited) == {}
+    assert requests == ["query2.finance.yahoo.com", "api.nasdaq.com"]
+    assert telemetry["provider_outcomes"] == {"yahoo_chart": {"http_429": 1}, "nasdaq_history": {"http_429": 1}}
+
+
+@pytest.mark.anyio
 async def test_standalone_refresh_reuses_worker_without_a_workflow_revision(audit_db, monkeypatch):
     owner = SimpleNamespace(id=7)
     close = next(reversed(us_market.sessions(datetime.now(timezone.utc), 1).values()))

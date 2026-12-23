@@ -308,19 +308,17 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
             setup = scan if request.get("setup_policy") == SETUP_POLICY and scan in REQUIREMENTS else None
             if scan == TIGHT_BASE or setup:
                 from .india_chart_recovery import ChartRecovery
-                from .india_setup_selection import recovery_priority, select as select_setup
+                from .india_setup_selection import select as select_setup
                 from .og_advice_sources import india_tight_base_assessment
                 from .screener_queries import TIGHT_BASE_GATE
 
-                # Keep the per-owner lock off the public downloads. Recheck the frozen request before publishing.
+                # Let the relay capture the remaining queries while the recovery
+                # worker fetches missing charts for this saved CSV.
                 await db.commit()
                 chart_recovery = ChartRecovery()
-                chart_args = {"recovery": chart_recovery}
-                if setup:
-                    chart_args.update(setup=setup, priority=await asyncio.to_thread(
-                        recovery_priority, scan, headers, rows, resolutions, request))
                 qualified, coverage = await india_tight_base_assessment(
-                    db, resolutions, as_of, recover=True, directory_unavailable=bool(directory_warnings), owner=owner, **chart_args)
+                    db, resolutions, as_of, recover=True, allow_network=False,
+                    directory_unavailable=bool(directory_warnings), owner=owner, setup=setup, recovery=chart_recovery)
                 if setup:
                     qualified, coverage = select_setup(scan, qualified, coverage, headers, rows, resolutions, request)
                     summary.update(setup_policy=SETUP_POLICY, setup_coverage=coverage, required_query=REQUIREMENTS[scan],
@@ -350,6 +348,9 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
         if latest and latest.get("data_as_of") and datetime.fromisoformat(latest["data_as_of"]) > as_of:
             raise HTTPException(409, "A newer 33-input snapshot is already published.")
         summary.update(data_as_of=as_of.isoformat(), parameters=len(csv_scorecard_schema.INPUTS), content_sha256=digest)
+    pending_charts = chart_recovery is not None and tight_base_refresh.repairable(summary)
+    if pending_charts:
+        summary["chart_recovery_pending"] = True
     record = add(db, owner, market, scope, "upload", summary, request_id)
     await db.flush()
     add(db, owner, market, scope, "raw", {
@@ -358,7 +359,7 @@ async def publish(portfolio: Portfolio, body: PublishedCsv, response: Response,
         **({"tight_base_charts": tight_base_charts} if tight_base_charts is not None else {}),
         **({"setup_charts": setup_charts} if setup_charts is not None else {}),
     }, record.id)
-    if chart_recovery is not None and tight_base_refresh.repairable(summary):
+    if pending_charts:
         outcome = tight_base_refresh.result(qualified, coverage, summary["chart_checked_at"])
         tight_base_refresh.save_progress(db, owner, scope, record.id, chart_recovery, outcome, qualified)
     result = {**summary, "id": record.id}
