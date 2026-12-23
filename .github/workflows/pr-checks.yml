@@ -134,6 +134,8 @@ jobs:
           backend/tests/test_frozen_final_validation_gap.py
           backend/tests/test_run_completion_email.py
           backend/tests/test_dashboard_summary.py
+          backend/tests/test_dashboard_live_performance.py
+          backend/tests/test_dashboard_market_data_queue.py
           backend/tests/test_dashboard_distributions.py
           backend/tests/test_market_reviews.py
           backend/tests/test_indmoney_us_parser.py

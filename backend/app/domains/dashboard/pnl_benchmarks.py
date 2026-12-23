@@ -14,7 +14,7 @@ from app.domains.scorecards.technical_sources import session_calendar, verified_
 from app.domains.scorecards.us_market_sessions import session_schedule
 from app.domains.zerodha.upstox_quote_guard import redis_client
 
-from .benchmarks import INDIA, INDICES, NEW_YORK, Index, daily_prices
+from .benchmarks import INDIA, INDICES, NEW_YORK, PUBLIC_COOLDOWN, Index, daily_prices
 from .pnl_schemas import IndexOption, PnlBenchmark
 from .schemas import Market
 
@@ -101,15 +101,25 @@ def cached_prices(raw):
         return {}
 
 
-async def closing_prices(cache, client, market, index, closes):
+async def closing_prices(cache, client, market, index, closes, *, required_day=None):
     if not closes:
         return {}
     key = index_key(market, index.key)
     raw, checked = await cache.mget(key, key + ":checked")
     prices = cached_prices(raw)
-    if checked or not await cache.set(key + ":fetch", "1", ex=60, nx=True):
+    if await cache.get(PUBLIC_COOLDOWN):
         return prices
-    prices = {day: price for day, price in (prices | await daily_prices(client, index, closes)).items() if day in closes}
+    if checked:
+        if required_day is None or prices.get(required_day, 0) > 0:
+            return prices
+        # An older successful history must not postpone recovery of a newly
+        # required close for 15–60 minutes. Bound targeted retries across
+        # owners and retain the ordinary fetch lease.
+        if not await cache.set(key + f":required:{required_day}", "1", ex=300, nx=True):
+            return prices
+    if not await cache.set(key + ":fetch", "1", ex=60, nx=True):
+        return prices
+    prices = {day: price for day, price in (prices | await daily_prices(client, index, closes, cache=cache, required_day=required_day)).items() if day in closes}
     async with cache.pipeline(transaction=True) as update:
         if prices:
             update.set(key, PRICE_MAP.dump_json(prices), ex=30 * 86400)

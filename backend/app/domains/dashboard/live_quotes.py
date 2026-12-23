@@ -11,14 +11,13 @@ from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, ValidationErr
 
 from app.domains.zerodha.upstox_quote_guard import retry_after_seconds
 
-from .benchmarks import INDEX_ERRORS, Index, observations
+from .benchmarks import INDEX_ERRORS, PUBLIC_COOLDOWN, Index, observations
 from .distribution_prices import VENUES, chart_prices
 from .distributions import finite
 from .schemas import DashboardLiveIndex, DashboardLiveSource
 
 log = logging.getLogger(__name__)
 KITE_INDICES = {"nifty": "NSE:NIFTY 50", "sensex": "BSE:SENSEX"}
-PUBLIC_COOLDOWN = "dashboard:public-live:v1:cooldown"
 US_LISTING_BY_YAHOO_EXCHANGE = {
     code: venue for venue in ("NASDAQ", "NYSE", "NYSEARCA", "NYSEAMERICAN") for code in VENUES[venue]
 }
@@ -117,7 +116,7 @@ def yahoo_mark(payload, spec: Index | str, window: SessionWindow, now, *, final_
             return None
         closing = positive(prices.get(window.day.isoformat()))
         previous = positive(prices.get(window.previous.isoformat()))
-        if closing is None or (isinstance(spec, Index) and previous is None):
+        if closing is None:
             return None
         mark = source_mark(closing, previous, window.close, "yahoo_finance", window, now)
     else:

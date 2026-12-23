@@ -193,21 +193,31 @@ export type PnlState = { data?: PnlHistory; failed?: boolean };
 export function extendPnlHistory(history: PnlHistory, session?: Session): PnlHistory {
   const portfolio = session?.live_portfolio;
   const savedEstimate = session?.us_estimate;
-  if (!session || (!portfolio && !savedEstimate) || session.day < history.end) return history;
+  if (!session || session.day < history.end) return history;
 
   const { day } = session;
   const existing = history.days.at(-1)?.day === day ? history.days.at(-1) : undefined;
   const returnPct = (session.uses_live_return || savedEstimate) && existing?.return_pct == null ? session.portfolio_pct : null;
   const marketValue = existing?.market_value ?? portfolio?.market_value ?? savedEstimate?.market_value;
-  if (returnPct == null && (marketValue == null || existing?.market_value != null)) return history;
+  const days = existing ? history.days.slice(0, -1) : history.days;
+  const previous = days.at(-1);
+  // Benchmark evidence is independent of the portfolio. A prior dated point
+  // is required to compound the current return, even if holdings are missing.
+  const benchmarkPoints = history.benchmarks.map(benchmark => {
+    const change = session.benchmarks[benchmark.key];
+    const baseline = previous ? benchmark.points[previous.day] : history.start === day ? 0 : undefined;
+    if (benchmark.points[day] != null || change == null || baseline == null || baseline <= -100) return benchmark;
+    const value = (1 + baseline / 100) * (100 + change) - 100;
+    return Number.isFinite(value) ? { ...benchmark, status: "ready" as const, points: { ...benchmark.points, [day]: value } } : benchmark;
+  });
+  if (returnPct == null && (marketValue == null || existing?.market_value != null)
+      && benchmarkPoints.every((benchmark, index) => benchmark === history.benchmarks[index])) return history;
 
   const pnl = returnPct != null ? session.portfolio_day_pnl ?? null : null;
   const growth = returnPct == null ? null : (1 + (history.total_return_pct ?? 0) / 100) * (1 + returnPct / 100);
   const compounded = growth != null && growth >= 0 && Number.isFinite(growth) ? 100 * (growth - 1) : null;
   const total = pnl == null || existing?.pnl != null ? history.total : (history.total ?? 0) + pnl;
   const source = portfolio?.holdings_as_of || savedEstimate ? "estimate" : "broker";
-  const days = existing ? history.days.slice(0, -1) : history.days;
-  const previous = days.at(-1);
   return {
     ...history,
     end: day,
@@ -222,12 +232,7 @@ export function extendPnlHistory(history: PnlHistory, session?: Session): PnlHis
       return_pct: existing?.return_pct ?? returnPct, cumulative_pct: existing?.cumulative_pct ?? compounded,
       market_value: marketValue ?? null, value_source: existing?.value_source ?? (marketValue != null ? source : null),
     }],
-    benchmarks: history.benchmarks.map(benchmark => {
-      const change = session.benchmarks[benchmark.key];
-      const baseline = previous ? benchmark.points[previous.day] : 0;
-      if (benchmark.points[day] != null || change == null || baseline == null) return benchmark;
-      return { ...benchmark, status: "ready", points: { ...benchmark.points, [day]: (1 + baseline / 100) * (100 + change) - 100 } };
-    }),
+    benchmarks: benchmarkPoints,
   };
 }
 

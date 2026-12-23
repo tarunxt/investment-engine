@@ -15,7 +15,7 @@ from redis.exceptions import RedisError
 from app.domains.bottom_fishing.market import calendar
 from app.domains.scorecards.technical_sources import session_calendar
 from app.domains.scorecards.us_market_sessions import session_schedule
-from app.domains.zerodha.upstox_quote_guard import redis_client
+from app.domains.zerodha.upstox_quote_guard import redis_client, retry_after_seconds
 
 from .company_names import refresh_india_company_names
 from .schemas import Benchmark, Market
@@ -26,6 +26,7 @@ NEW_YORK = ZoneInfo("America/New_York")
 MARKET_ZONES = {"india": INDIA, "us": NEW_YORK}
 SESSION_LIMIT = 30
 INTRADAY_BAR = timedelta(minutes=15)
+PUBLIC_COOLDOWN = "dashboard:public-live:v1:cooldown"
 INDEX_ERRORS = (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, OSError, OverflowError)
 
 
@@ -104,18 +105,32 @@ async def chart(client, host, index, **params):
     return observations(response.json()["chart"]["result"][0], index)
 
 
-async def daily_prices(client, index, closes):
+async def daily_prices(client, index, closes, *, cache=None, required_day=None):
     if not closes:
         return {}
     best = {}
     for host in ("query1", "query2"):
+        if cache is not None and await cache.get(PUBLIC_COOLDOWN):
+            break
         try:
             daily = await chart(client, host, index, interval="1d", range="2y", includePrePost="false")
             points = {stamp.date(): value for stamp, value in daily if stamp.date() in closes}
-            if points and max(points) == max(closes):
+            # Keep independently validated exact-day observations from either
+            # host when one history is missing the specifically requested day.
+            if required_day is not None:
+                best = points | best
+                if required_day in best and max(closes) in best:
+                    return best
+            elif points and max(points) == max(closes):
                 return points
-            if len(points) > len(best):
+            elif len(points) > len(best):
                 best = points
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429 and cache is not None:
+                delay = retry_after_seconds(exc.response.headers.get("Retry-After"))
+                await cache.set(PUBLIC_COOLDOWN, "1", ex=delay)
+                log.warning("Dashboard index history rate limited; honoring %ss shared cooldown", delay)
+                break
         except INDEX_ERRORS:
             continue
     log.info("Dashboard index %s is missing its latest verified close", index.symbol)

@@ -65,3 +65,21 @@ remain isolated and expire, no DB schema or trade state changes.
   a combined allocation. Explain each unavailable input in history and check
   historic rate and broker capture provenance separately. Do not reactivate
   blocked recovery-mode schedules simply to backfill historical gaps.
+
+### Benchmark previous-close and cumulative endpoint acceptance
+- A7: For every default and selectable India/US benchmark, recover the exact
+  previous trading session close from independently identity-validated historical
+  observations when the regular-session quote lacks it. A verified cached close
+  remains usable during provider cooldown; never substitute today's partial
+  bar, a different index, or an earlier session. Verify the level, quoted
+  timestamp and percentage against the dated close. Test the stale-cache
+  retry lease and shared Retry-After during provider failure.
+- A8: Benchmark cumulative endpoints update independently of holding-price
+  completeness. Preserve finalized historical points, refuse to compound across
+  a missing preceding benchmark point, leave portfolio gaps/counts unchanged,
+  and ensure reloads and repeat processing do not double-compound an index.
+- Production: check Nasdaq Composite, S&P 500, Dow, Nifty 50 and Sensex daily
+  percentages and cumulative chart endpoints in an authenticated dashboard.
+  Check both current and previous completed sessions, source timestamps and
+  delayed quotes; inspect previous-close miss logs and provider cooldown.
+  A missing date must display unavailable rather than a fabricated percentage.
