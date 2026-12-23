@@ -1115,7 +1115,7 @@ async def test_cap_reuses_only_exact_same_owner_session_and_prior_completed_rece
             (7, close, earlier, {**exact, "identity": {**key, "security_id": "SEC:2:ABC"}, "cap": 6}),
         ):
             db.add(ActivityLog(user_id=owner, action=FINISHED, resource_type=us_rule_screeners.RESOURCE,
-                               created_at=earlier,
+                               created_at=receipt_at.astimezone(timezone.utc).replace(tzinfo=None),
                                details=json.dumps({"market_as_of": market, "finished_at": receipt_at.isoformat(),
                                                    "universe": [record]})))
     async with audit_db.sessions() as db:
