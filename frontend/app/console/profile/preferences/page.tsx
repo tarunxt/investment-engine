@@ -13,6 +13,9 @@ import {
   getStoredThemePreference,
   isThemePreference,
   persistThemePreference,
+  resolveLoadedThemePreference,
+  THEME_CHANGED_EVENT,
+  THEME_STORAGE_KEY,
   type ThemePreference,
 } from "@/lib/theme";
 
@@ -38,6 +41,7 @@ function timezoneExample(timezone: string): string {
 
 export default function PreferencesPage() {
   const [loading, setLoading] = useState(false);
+  const [profileWritable, setProfileWritable] = useState<boolean | undefined>(undefined);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   
@@ -48,12 +52,30 @@ export default function PreferencesPage() {
   });
 
   useEffect(() => {
+    const storedAtRequest = getStoredThemePreference();
+    let cancelled = false;
+
+    const syncTheme = () => {
+      const preference = getStoredThemePreference();
+      if (preference) setFormData(prev => ({ ...prev, theme_preference: preference }));
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === THEME_STORAGE_KEY) syncTheme();
+    };
+    window.addEventListener(THEME_CHANGED_EVENT, syncTheme);
+    window.addEventListener("storage", handleStorage);
+
     async function loadPreferences() {
       try {
         const profile = await apiService.getProfile();
-        const themePreference = isThemePreference(profile.theme_preference)
-          ? profile.theme_preference
-          : "light";
+        if (cancelled) return;
+        setProfileWritable(profile.preferences_writable);
+        const themePreference = resolveLoadedThemePreference(
+          profile.theme_preference,
+          profile.preferences_writable,
+          storedAtRequest,
+          getStoredThemePreference(),
+        ) ?? "light";
 
         setFormData({
           timezone: profile.timezone || "UTC",
@@ -66,7 +88,12 @@ export default function PreferencesPage() {
         console.error("Failed to load preferences:", err);
       }
     }
-    loadPreferences();
+    void loadPreferences();
+    return () => {
+      cancelled = true;
+      window.removeEventListener(THEME_CHANGED_EVENT, syncTheme);
+      window.removeEventListener("storage", handleStorage);
+    };
   }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -87,6 +114,7 @@ export default function PreferencesPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (profileWritable === false) return;
     setLoading(true);
     setError(null);
     setSuccess(false);
@@ -150,7 +178,9 @@ export default function PreferencesPage() {
             <option value="system">System</option>
           </select>
           <p id="theme-help" className="text-xs text-muted-foreground">
-            Select the theme for the dashboard.
+            {profileWritable === false
+              ? "Theme changes are saved on this browser. Account preferences cannot be updated in read-only recovery mode."
+              : "Select the theme for the dashboard."}
           </p>
         </div>
 
@@ -159,6 +189,7 @@ export default function PreferencesPage() {
           <select
             id="timezone"
             name="timezone"
+            disabled={profileWritable === false}
             aria-describedby="timezone-help"
             value={formData.timezone}
             onChange={handleChange}
@@ -184,6 +215,7 @@ export default function PreferencesPage() {
           <select
             id="notification_preferences"
             name="notification_preferences"
+            disabled={profileWritable === false}
             aria-describedby="notifications-help"
             value={formData.notification_preferences}
             onChange={handleChange}
@@ -206,7 +238,7 @@ export default function PreferencesPage() {
         </div>
 
         <div className="flex items-center border-t border-border pt-4">
-          <Button type="submit" disabled={loading} className="bg-indigo-600 hover:bg-indigo-700 text-white">
+          <Button type="submit" disabled={loading || profileWritable === false} className="bg-indigo-600 hover:bg-indigo-700 text-white">
             {loading ? "Saving..." : "Update preferences"}
           </Button>
         </div>
