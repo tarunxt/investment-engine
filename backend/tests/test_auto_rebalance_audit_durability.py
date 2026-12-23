@@ -1011,3 +1011,49 @@ async def test_kill_cancels_only_active_workers_in_sequence(audit_db, monkeypatc
         assert run.status == linked.status == pending.status == JobStatus.FAILED
         assert finished.status == JobStatus.PARTIAL and other.status == JobStatus.PENDING
         assert [call.args[0] for call in revoke.await_args_list] == [8100, 8101]
+
+
+@pytest.mark.anyio
+async def test_indmoney_partial_sync_reads_only_exact_owned_snapshot_and_persists_notice(audit_db):
+    from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
+    from app.domains.runs.indmoney_sync_diagnostics import read_diagnostics, enrich
+
+    async with audit_db.engine.begin() as connection:
+        await connection.run_sync(IndMoneyUsPortfolioSnapshot.__table__.create, checkfirst=True)
+    warn = "The pasted current value does not fully reconcile with parsed holdings totals."
+    receipt = {"portfolio_snapshot_at": START.isoformat(), "run_status": "partial",
+               "portfolio_stock_count": 25}
+    async with audit_db.sessions() as db:
+        db.add(AutoRebalanceWorkflow(id=7002, user_id=7, portfolio="indmoney_us",
+                                     sequence=42, label="IndMoney US Run #42"))
+        for owner, at, warnings in ((7, START, [warn]), (7, LATE, ["later capture"]),
+                                    (8, START, ["other account"])):
+            db.add(IndMoneyUsPortfolioSnapshot(user_id=owner, captured_at=at, snapshot_date=at.date(),
+                                               raw_text="synthetic offline fixture", parse_status="partial",
+                                               parse_warnings=warnings, holdings_count=25,
+                                               reported_holdings_count=25))
+        await db.commit()
+        response = await routes.update_auto_rebalance_stage(
+            "indmoney_us", 42, "sync", AutoRebalanceStageUpdateRequest(
+                status="partial", summary=receipt), db, OWNER)
+        assert response.status == "partial"
+        assert response.summary["partial_notice"] == warn
+        assert response.summary["sync_diagnostic_source"] == "saved_indmoney_snapshot"
+        saved = await db.scalar(select(AutoRebalanceWorkflowStage).where(
+            AutoRebalanceWorkflowStage.workflow_id == 7002,
+            AutoRebalanceWorkflowStage.stage == "sync"))
+        assert saved.summary_json["partial_notice"] == warn
+        # A legacy receipt has no notice but can be explained from the exact saved capture.
+        saved.summary_json = receipt
+        await db.commit()
+        history = await routes._build_auto_rebalance_history(db, user_id=7, portfolio="indmoney_us", sequences={42})
+        sync = next(stage for stage in history[0][0].stages if stage.stage == "sync")
+        assert sync.summary["partial_notice"] == warn and sync.status == "partial"
+        await db.refresh(saved)
+        assert "partial_notice" not in saved.summary_json
+        # Ambiguous immutable timestamp must not borrow one candidate's warning.
+        db.add(IndMoneyUsPortfolioSnapshot(user_id=7, captured_at=START, snapshot_date=START.date(),
+                                           raw_text="duplicate", parse_status="partial",
+                                           parse_warnings=["ambiguous"], holdings_count=25))
+        await db.commit()
+        assert enrich(receipt, await read_diagnostics(db, 7, [receipt])) == receipt

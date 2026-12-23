@@ -407,6 +407,14 @@ async def _build_auto_rebalance_history(
     runs = list((await db.execute(run_query)).scalars().all())
     jobs = list((await db.execute(job_query)).scalars().all())
 
+    sync_diagnostics = {}
+    if portfolio == "indmoney_us":
+        from .indmoney_sync_diagnostics import read_diagnostics
+        sync_diagnostics = await read_diagnostics(db, user_id, [
+            stage.summary_json for workflow in workflows for stage in workflow.stages
+            if stage.stage == "sync" and stage.status == "partial"
+            and not (stage.summary_json or {}).get("partial_notice")
+        ])
     budgets = await spend_guard.history_budgets(db, workflows)
     verified_attempts = await evidence_only_final_attempts(db, [workflow for workflow in workflows
         if portfolio == "india" and workflow.status in AUTO_REBALANCE_ACTIVE_STATUSES
@@ -468,6 +476,11 @@ async def _build_auto_rebalance_history(
             for stage in AUTO_REBALANCE_STAGE_ORDER
             if stage in events or stage in runs_by_stage or stage in jobs_by_stage
         ]
+        if sync_diagnostics:
+            from .indmoney_sync_diagnostics import enrich
+            for stage in stage_responses:
+                if stage.stage == "sync" and stage.status == "partial":
+                    stage.summary = enrich(stage.summary, sync_diagnostics)
         recovered_audit = False
         if workflow and (saved_attempts := verified_attempts.get(workflow.id)):
             for stage in stage_responses:
@@ -1035,6 +1048,10 @@ async def update_auto_rebalance_stage(
         {**body.summary, **(stage_record.summary_json or {})}
         if was_terminal else {**(stage_record.summary_json or {}), **body.summary}
     )
+    if portfolio == "indmoney_us" and stage == "sync" and status == "partial" and not was_terminal:
+        from .indmoney_sync_diagnostics import capture_at, read_diagnostics
+        synced = await read_diagnostics(db, current_user.id, [stage_record.summary_json])
+        stage_record.summary_json = {**stage_record.summary_json, **synced.get(capture_at(stage_record.summary_json), {})}
     if not was_terminal and body.error_message is not None:
         stage_record.error_message = body.error_message
     recorded_at = datetime.now(timezone.utc)
