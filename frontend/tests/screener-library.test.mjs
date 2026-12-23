@@ -15,7 +15,17 @@ const mocks = {
   "./WorkflowSurfaceSlots": 'export const PortfolioWorkflowSlot=()=> <h2>OG Strategy</h2>;',
   "@/components/scorecards/swingPlaybooks/SwingPlaybooksBoard": 'export const SwingPlaybooksBoard=()=> <h2>Swing Playbooks Strategy</h2>;',
   "@/components/scorecards/BottomFishingBoard": 'export const BottomFishingBoard=()=> <h2>Bottom Fishing Strategy</h2>;',
-  "@/services/api": `export class APIError extends Error {}
+  "@/services/api": `export class APIError extends Error { constructor(status) { super(String(status)); this.status = status; } }
+    function strategyPreferences(path, body) {
+      const owner = new URLSearchParams(location.search).get("owner") || "7";
+      const url = new URL(path, location.origin);
+      return fetch("/test-strategy-preferences" + url.search, body ? {
+        method:"PUT", headers:{"X-Fixture-Owner":owner}, body:JSON.stringify(body),
+      } : {headers:{"X-Fixture-Owner":owner}}).then(response => {
+        if (!response.ok) throw new APIError(response.status);
+        return response.json();
+      });
+    }
     const key="custom-"+"a".repeat(32);
     const bulkCard={id:"bottom-bulk",name:"Bottom Fishing Screener 2",summary:"Verified bulk closing data"};
     const upstoxCard={id:"bottom-upstox",name:"Bottom Fishing (Upstox)",summary:"Upstox data"};
@@ -144,7 +154,9 @@ const mocks = {
         ? {id: 747, status:"running", waiting_for_fresh_scan:true, captures_received:0, captures_total:1}
         : {id: 73, status:"completed", count:37, portfolio_upload_id:72}};
     }
-    export const apiService={get:async path=>path.endsWith("/board") && location.pathname.endsWith("/test-strategies")?
+    export const apiService={get:async path=>path.includes("/profile/strategy-preferences?")?strategyPreferences(path):
+      path.endsWith("/buy-history/reconciliation")?null:
+      path.endsWith("/board") && location.pathname.endsWith("/test-strategies")?
       {catalog:[{id:"csv-scorecard",name:"CSV Scorecard"}],custom:[]}:
       path.includes("/screener-parameters")?readParameters(path):path.endsWith("/workflow-selection")?
       JSON.parse(localStorage[path] || '{"excluded":[]}') : path.endsWith("/gpt-output-2/holdings")?
@@ -207,6 +219,7 @@ const mocks = {
         } else board.assigned[body.strategy].push(body.existing||key);
         board.version++;sessionStorage[market(path)+"board"]=JSON.stringify(board);return board;
       }, put:async(path,body)=>{
+        if(path.includes("/profile/strategy-preferences?")) return strategyPreferences(path,body);
         if(!path.includes("/bottom-bulk/watchlist")||!sessionStorage[market(path)+"privateBulk"])throw Error("Unavailable watchlist");
         sessionStorage[market(path)+"privateSymbols"]=JSON.stringify(body.symbols);
         return bulkResult(path);
@@ -291,8 +304,22 @@ const bundle = await build({absWorkingDir:frontend, stdin:{contents:`
     b.onResolve({filter:/^(next\/|@\/|\.\/WorkflowSurfaceSlots$)/}, args=>args.path in mocks ? {path:args.path,namespace:"fixture"} : undefined);
     b.onLoad({filter:/.*/,namespace:"fixture"}, args=>({contents:mocks[args.path],loader:"tsx",resolveDir:frontend}));
   }}]});
-const server = createServer((req,res) => {
+const savedStrategies = new Map();
+const server = createServer(async (req,res) => {
   if(req.url === "/bundle.js") { res.setHeader("content-type","application/javascript"); res.end(bundle.outputFiles[0].contents); }
+  else if (req.url.startsWith("/test-strategy-preferences?")) {
+    const key = `${req.headers["x-fixture-owner"]}:${new URL(req.url,"http://localhost").searchParams.get("market")}`;
+    let saved = savedStrategies.get(key) ?? {revision:0,hidden:[],templates:[]};
+    if (req.method === "PUT") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const next = JSON.parse(body);
+      if (next.revision !== saved.revision) { res.writeHead(409).end(); return; }
+      saved = {...next,revision:saved.revision+1};
+      savedStrategies.set(key,saved);
+    }
+    res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(saved));
+  }
   else res.end('<!doctype html><main></main><script src="/bundle.js"></script>');
 });
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
@@ -361,6 +388,9 @@ try {
   await page.getByText("Select a strategy from the Strategies menu to show it here.").waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("link", { name:"My Zerodha Portfolio" }).click();
+  await strategies.waitFor({state:"detached"});
+  assert.equal(await page.getByRole("button", { name:"Add strategy", exact:true }).count(), 0);
+  await page.getByRole("link", { name:"Rebalance", exact:true }).click();
   await page.getByRole("button", { name:"Add strategy", exact:true }).click();
   const template = page.getByRole("region", { name:"New Strategy", exact:true });
   await template.getByRole("heading", { name:"1 · Sync portfolio" }).waitFor();
@@ -371,7 +401,9 @@ try {
   for (const [label, choice] of [["Add Screeners", "Swing Scan"], ["Add Scorecards", "CSV Scorecard"]]) {
     await template.getByRole("button", { name:label }).click();
     const dialog = page.getByRole("dialog", { name:label });
-    await dialog.getByRole("checkbox", { name:choice }).check();
+    const option = dialog.getByRole("checkbox", { name:choice });
+    await option.click();
+    await option.and(page.locator(":checked")).waitFor();
     await dialog.getByRole("button", { name:"Close" }).click();
     await template.getByRole("heading", { name:choice, exact:true }).waitFor();
   }
@@ -384,10 +416,19 @@ try {
   assert.equal(await visibility("OG Strategy").getAttribute("aria-checked"), "false");
   await visibility("OG Strategy").click();
   await page.getByRole("heading", { name:"OG Strategy", exact:true }).waitFor();
+  const secondBrowser = await browser.newPage();
+  try {
+    await secondBrowser.goto(strategiesUrl + "#india-workflow");
+    await secondBrowser.getByRole("region", { name:"New Strategy", exact:true }).getByRole("heading", { name:"CSV Scorecard", exact:true }).waitFor();
+    await secondBrowser.getByRole("button", { name:"Strategies", exact:true }).click();
+    assert.equal(await secondBrowser.getByRole("menuitemcheckbox", { name:"Swing Playbooks Strategy" }).getAttribute("aria-checked"), "false");
+  } finally {
+    await secondBrowser.close();
+  }
   await page.goto(strategiesUrl + "?owner=8#india-workflow");
   await page.getByRole("heading", { name:"Swing Playbooks Strategy", exact:true }).waitFor();
   assert.equal(await template.count(), 0);
-  await page.goto(originForSelection + "/console/indmoney-us/test-strategies");
+  await page.goto(originForSelection + "/console/indmoney-us/test-strategies#us-workflow");
   await page.getByRole("link", { name:"My IndMoney Portfolio" }).waitFor();
   await strategies.click();
   assert.equal(await visibility("OG Strategy").getAttribute("aria-checked"), "true");
@@ -398,7 +439,9 @@ try {
   await template.getByRole("button", { name:"Sync IndMoney Portfolio actions", exact:true }).waitFor();
   await template.getByRole("button", { name:"Add Screeners" }).click();
   const usChoices = page.getByRole("dialog", { name:"Add Screeners" });
-  await usChoices.getByRole("checkbox", { name:"Swing Scan", exact:true }).check();
+  const usSwing = usChoices.getByRole("checkbox", { name:"Swing Scan", exact:true });
+  await usSwing.click();
+  await usSwing.and(page.locator(":checked")).waitFor();
   assert.equal(await usChoices.getByRole("checkbox", { name:"Bottom Fishing Screener", exact:true }).count(), 0);
   await usChoices.getByRole("button", { name:"Close" }).click();
   await template.getByRole("heading", { name:"Swing Scan", exact:true }).waitFor();
