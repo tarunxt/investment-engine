@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import math
-from datetime import timedelta, timezone, datetime
+from datetime import timedelta, timezone, datetime, time
 from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -16,6 +16,8 @@ from sqlalchemy.orm import load_only
 
 from app.domains.auth.models import ActivityLog
 from app.domains.dashboard.models import DashboardPortfolioDailySnapshot
+from app.domains.fx_rates.models import FxRate
+from app.domains.fx_rates.service import USD_INR_BASE_CURRENCY, USD_INR_QUOTE_CURRENCY
 from app.domains.indmoney_us.alpaca_quotes import read_verified_listings
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.jobs.rebalance_actions import normalize_action
@@ -262,12 +264,35 @@ async def fx_history_for(db, owner, snapshot_date, market):
     if market == "india":
         return {}
     fx = DashboardPortfolioDailySnapshot
+    zone = ZoneInfo("Asia/Kolkata")
+    first = snapshot_date - timedelta(days=180)
+    last = datetime.now(zone).date()
     query = (
         select(fx.snapshot_date, fx.usd_inr_rate)
-        .where(fx.user_id == owner, fx.snapshot_date >= snapshot_date - timedelta(days=180))
+        .where(fx.user_id == owner, fx.snapshot_date >= first, fx.snapshot_date <= last)
         .order_by(fx.snapshot_date.desc()).limit(180)
     )
-    return {day.isoformat(): rate for day, rate in (await db.execute(query)).all() if rate and rate > 0}
+    rates = {day.isoformat(): rate for day, rate in (await db.execute(query)).all()
+             if finite(rate) is not None and rate > 0}
+    # The daily portfolio job can be paused in recovery mode. Public verified
+    # FX records are independent; use a same-calendar-day observation only.
+    # Never use today's rate or carry a quote across missing historical dates.
+    observations = (
+        select(FxRate.source_as_of, FxRate.rate)
+        .where(FxRate.base_currency == USD_INR_BASE_CURRENCY,
+               FxRate.quote_currency == USD_INR_QUOTE_CURRENCY,
+               FxRate.verified.is_(True),
+               FxRate.source_as_of >= datetime.combine(first, time.min, zone),
+               FxRate.source_as_of < datetime.combine(last + timedelta(days=1), time.min, zone),
+               FxRate.source_as_of <= datetime.now(timezone.utc))
+        .order_by(FxRate.source_as_of.desc(), FxRate.id.desc())
+    )
+    for at, rate in (await db.execute(observations)).all():
+        day = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(zone).date()
+        value = float(rate)
+        if first <= day <= last and math.isfinite(value) and value > 0:
+            rates.setdefault(day.isoformat(), value)
+    return rates
 
 
 async def dispatch_distribution(owner, market, snapshot_id, captured_at, token, *, details_only=False):

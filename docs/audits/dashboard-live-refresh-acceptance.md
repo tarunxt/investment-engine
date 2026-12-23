@@ -53,3 +53,15 @@ times; verify repeated tabs do not dispatch duplicate worker work. Measure cold
 and warm reads, inspect worker materialization timing and no 504s. Targets
 are not claims until measured in production. Rollback reverts code; cache keys
 remain isolated and expire, no DB schema or trade state changes.
+
+### Distribution follow-up regression acceptance
+- D7: Broker-specific INDmoney charts use native USD for all amounts, detail
+  rows and tooltips in every display style. Zerodha and INR-converted dashboard
+  charts remain in lakhs; US-only order estimates remain USD. Test native
+  currency with non-zero inputs and amount masking.
+- D8: Historical FX gaps may use existing verified exact-date public USD/INR
+  observations where a daily portfolio rate is absent. No new provider call,
+  cross-date FX carry or inferred cash. Require both markets before displaying
+  a combined allocation. Explain each unavailable input in history and check
+  historic rate and broker capture provenance separately. Do not reactivate
+  blocked recovery-mode schedules simply to backfill historical gaps.

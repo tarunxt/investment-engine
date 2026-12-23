@@ -12,6 +12,7 @@ import {
   sum,
   type Basis,
   type Family,
+  type Market,
   type Scope,
   type Slice,
   type Style,
@@ -42,6 +43,7 @@ type Props = {
   onHolding?: (symbol: string) => void;
   controls?: React.ReactNode;
   basket?: boolean;
+  currency?: Market;
   notice?: string;
 };
 export function AllocationChart({
@@ -60,6 +62,7 @@ export function AllocationChart({
   onHolding,
   controls,
   basket = false,
+  currency,
   notice,
 }: Props) {
   const [hover, setHover] = useState<string | null>(null),
@@ -71,7 +74,8 @@ export function AllocationChart({
         (dashboardMoney(v.amount, true) !== dashboardMoney(0, true) || percent(v.amount, total) !== percent(0, total))))
     : slices;
   const limited = dashboardBreakdown && legend.length > 8;
-  const inDollars = basket && scope === "us";
+  // Dashboard holdings are already INR-converted; broker holdings and US basket amounts are native USD.
+  const inDollars = currency === "us" || (basket && scope === "us");
   const money = (n: number) => inDollars && visible ? usdMoney.format(n) : dashboardMoney(n, visible);
   const chosen = slices.find((v) => v.label === detail?.label),
     active = slices.find((v) => v.label === hover);

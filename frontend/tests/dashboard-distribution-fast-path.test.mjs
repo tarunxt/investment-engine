@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createRequire } from "node:module";
 
 const source = readFileSync(new URL("../app/console/dashboard/distributions/usePortfolioDistribution.ts", import.meta.url), "utf8");
 const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
@@ -97,4 +100,63 @@ test("automatic capture revision reads saved data first; explicit refresh admits
   await flush();
   assert.deepEqual(h.calls.map(x=>x.saved), [false,true,false]);
   h.stop();
+});
+
+
+// Render the real components and real calculation helpers (no browser network).
+function distributionModule(filename, overrides = {}) {
+  const actualRequire = createRequire(import.meta.url);
+  const source = readFileSync(new URL(`../app/console/dashboard/distributions/${filename}`, import.meta.url), "utf8");
+  const output = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, target: ts.ScriptTarget.ES2022,
+  }}).outputText;
+  const loaded = { exports: {} };
+  new Function("exports", "module", "require", output)(loaded.exports, loaded, name => {
+    if (Object.hasOwn(overrides, name)) return overrides[name];
+    if (name.endsWith(".css")) return {};
+    return actualRequire(name);
+  });
+  return loaded.exports;
+}
+const model = distributionModule("model.ts");
+const { AllocationChart } = distributionModule("AllocationChart.tsx", {
+  "./model": model, "next/dynamic": () => () => null,
+  "@/components/shared/TradingViewSymbolLink": { TradingViewSymbolLink: () => null },
+});
+const { DistributionHistory } = distributionModule("DistributionHistory.tsx", {
+  "./model": model, "../preferences": { useDashboardPreference: () => [true, () => {}] },
+});
+
+for (const style of ["Doughnuts", "100% bars", "Tables"]) {
+  test(`${style}: broker USD and INR, dashboard INR, USD action basket, and masking`, () => {
+    const common = {title:"Portfolio concentration", scope:"us", family:"positions", style,
+      visible:true, basis:"value", cash:false, dates:"Saved capture",
+      slices:[{label:"ABC", amount:6658.85, color:"#000", items:[]}]};
+    const render = props => renderToStaticMarkup(React.createElement(AllocationChart, {...common, ...props}));
+    const usd = render({currency:"us"});
+    assert.match(usd, /\$6,658\.85/);
+    assert.match(usd, />USD</);
+    assert.doesNotMatch(usd, /₹/);
+    for (const props of [{scope:"india", currency:"india"}, {scope:"us"}, {scope:"combined"}]) {
+      assert.match(render(props), /₹0\.07L/);
+      assert.match(render(props), /₹ Lacs/);
+      assert.doesNotMatch(render(props), /\$6,658/);
+    }
+    assert.match(render({basket:true}), /\$6,658\.85/);
+    const masked = render({currency:"us", visible:false});
+    assert.doesNotMatch(masked, /6,658|₹0\.07/);
+  });
+}
+
+test("allocation history never presents partial combined values or invents FX or cash", () => {
+  const day = "2026-12-22", at = `${day}T12:00:00Z`;
+  const india = {market:"india", history:[{day, at, cost:30000, value:40000, cash:1000}]};
+  const us = {market:"us", history:[{day, at, cost:300, value:600, cash:10}], fx_history:{[day]:90}};
+  const render = (data, cash = true) => renderToStaticMarkup(React.createElement(DistributionHistory, {data, basis:"value", cash, visible:true}));
+  assert.match(render({india, us}), /₹0\.96L/); // (40000+1000)+(600+10)*90
+  assert.match(render({india, us:{...us, fx_history:{}}}), /Verified USD\/INR rate missing/);
+  assert.match(render({india}), /US saved holdings missing/);
+  assert.doesNotMatch(render({india}), /India 100\.00%/);
+  assert.match(render({india, us:{...us, history:[{...us.history[0], cash:null}]} }), /US saved cash missing/);
+  assert.match(render({india, us:{...us, history:[{...us.history[0], cash:null}]} }, false), /₹0\.94L/);
 });
