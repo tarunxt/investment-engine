@@ -1,5 +1,7 @@
 """Match a private, uploaded research CSV to the broker's recorded holdings."""
 
+from app.domains.indmoney_us.snapshot_validation import valuation_only_partial
+
 from . import csv_scorecard_schema
 from .csv_import_format import columns_for, normalize
 from .universe import finite, latest_broker_snapshot
@@ -9,7 +11,7 @@ async def latest_snapshot(db, owner, market):
     snapshot = await latest_broker_snapshot(db, owner, market)
     if not snapshot or not isinstance(snapshot.holdings, list) or len(snapshot.holdings) != snapshot.holdings_count:
         return None
-    if market == "us" and (snapshot.parse_status != "parsed"
+    if market == "us" and not valuation_only_partial(snapshot) and (snapshot.parse_status != "parsed"
                            or snapshot.reported_holdings_count not in (None, snapshot.holdings_count)):
         return None
     return snapshot

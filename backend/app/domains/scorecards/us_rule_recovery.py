@@ -106,6 +106,13 @@ async def freeze(sessions, record_id, owner, data, close):
         listings, venues = prepared["universe"], []
     else:
         listings, venues = await rules.read_universe(datetime.fromisoformat(data["decision_at"]))
+    if not data.get("closing_archive"):
+        cutoff = datetime.fromisoformat(data["decision_at"])
+        # Reuse only same-session, earlier completed capture evidence for the
+        # exact frozen identity. This is particularly useful when the current
+        # per-venue directory returns an older cached response after an outage.
+        async with sessions() as db:
+            await reuse_saved_cap_metadata(db, owner, [*listings, *data.get("expansion_reserve", ())], close, cutoff)
     data.update(universe=listings, unavailable_venues=sorted(venues), market_as_of=close)
     async with sessions.begin() as db:
         row = await db.get(ActivityLog, record_id, with_for_update=True)
@@ -167,6 +174,29 @@ def refresh_cap_metadata(universe, fresh, close, cutoff):
             row.update(cap=cap, as_of=date)
 
 
+async def reuse_saved_cap_metadata(db, owner, universe, close, cutoff):
+    """No-cost recovery from already completed, same-owner, same-session runs."""
+    from .screener_runs import FINISHED
+
+    payload = payload_column(db)
+    rows = (await db.scalars(select(ActivityLog).where(
+        ActivityLog.user_id == owner,
+        ActivityLog.resource_type.in_((ARCHIVE_RESOURCE, rules.RESOURCE)),
+        ActivityLog.action == FINISHED,
+        ActivityLog.created_at <= cutoff,
+        payload["market_as_of"].as_string() == close,
+    ).order_by(ActivityLog.id.desc()).limit(8))).all()
+    for row in rows:
+        saved = json.loads(row.details)
+        try:
+            finished = datetime.fromisoformat(saved["finished_at"])
+            if finished.tzinfo is None or finished > cutoff:
+                continue
+        except (TypeError, ValueError, KeyError):
+            continue
+        refresh_cap_metadata(universe, saved.get("universe", ()), close, cutoff)
+
+
 async def recover_cap_metadata(data, cutoff, observed_at):
     scans = (data.get("report") or {}).get("scans", {})
     wanted = {item["listing"] for result in scans.values() for item in result["listing_coverage"]
@@ -189,8 +219,17 @@ async def recover_cap_metadata(data, cutoff, observed_at):
     except Exception:
         log.warning("US rule capitalization metadata retry unavailable", exc_info=True)
         return
-    refresh_cap_metadata([row for row in data["universe"] if listing_key(row) in wanted],
-                         fresh, data["market_as_of"], cutoff)
+    affected = [row for row in data["universe"] if listing_key(row) in wanted]
+    refresh_cap_metadata(affected, fresh, data["market_as_of"], cutoff)
+    session = datetime.fromisoformat(data["market_as_of"]).date().isoformat()
+    decision_day = cutoff.astimezone(rules.NEW_YORK).date().isoformat()
+    remaining = [row for row in affected if not (
+        type(row.get("cap")) in (float, int) and isfinite(row["cap"]) and row["cap"] > 0
+        and session <= row.get("as_of", "") <= decision_day)]
+    if remaining:
+        log.warning("US rule capitalization still unavailable: %s/%s exact listings; "
+                    "venue/source dates=%s", len(remaining), len(affected),
+                    sorted({(row["venue"], row.get("as_of", "")) for row in remaining}))
 
 
 def keep_verified_values(data, fresh, evidence):

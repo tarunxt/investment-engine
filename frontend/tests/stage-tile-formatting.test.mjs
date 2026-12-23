@@ -309,6 +309,7 @@ test('cause borders distinguish saved coverage, handoff, terminal failure and re
     [{state:'failed',error:'No verified all-in INR ceiling; dispatch declined'},'failure','Spend limit blocked dispatch'],
     [{state:'running',runStatus:'confirming execution'},'recovery','Confirming execution'],
     [{runStatus:'cancelled'},'neutral','Cancelled'],
+    [{runStatus:'partial',partialNotice:'The pasted current value does not fully reconcile with parsed holdings totals.'},'validation','Portfolio totals differ'],
     [{runStatus:'partial'},'neutral','Partial output · saved run has no diagnostic'],
   ]) {
     const cause=diagnose({state:'completed',...info});

@@ -231,6 +231,11 @@ def calculate_final(manifest, attempts, config, *, pairwise_replay=None):
         if input_issue:
             action = units = None
             eligibility = "Missing Stage 3 inputs: " + ", ".join(input_issue["missing"])
+        if manifest.get("market") == "us" and manifest.get("holdings_reconciliation") == "valuation_only_partial":
+            from app.domains.indmoney_us.snapshot_validation import RESEARCH_ONLY_REASON
+
+            action = units = None
+            eligibility = RESEARCH_ONLY_REASON
         rows.append({**stock, **scored,"trade_eligible":eligibility==rebalance_sizing.ORDER_CHECKS,
                      **({"technical_method":attempts["technical"].get("stage4_method","legacy"),"technical_range":tech["technical_v3"].get("range")} if tech.get("technical_v3") else {}),
                      "signed":signed,"action":action,"suggested_units":units,"sizing_reason":eligibility,"status":"Complete" if complete else "Provisional" if final is not None else "Unassessed"})

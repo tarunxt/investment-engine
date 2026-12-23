@@ -736,3 +736,32 @@ Older captures retain their original selection and counts.
   `test_stage2_screener_library.py`, `test_og_setup_gate.py`,
   `test_dashboard_distributions.py`; check the shared UI types and tile/detail
   tests. A green release alone does not establish live acceptance.
+
+### Portfolio sync diagnostic and consolidated-volume recovery (2026-12-23)
+
+See [frozen acceptance list](audits/og-screening-coverage-acceptance.md).
+For an INDmoney partial sync, both new receipts and read-time legacy recovery
+must identify the exact account-owned capture timestamp; never use the latest
+snapshot to explain older workflow evidence or disambiguate duplicate timestamps
+without evidence. Show the source's actual reconciliation reasons; keep partial
+status for a true discrepancy even if all holdings were parsed. India retains
+its existing completed-snapshot rules. The partial warning must persist after
+reload and must not silently certify amounts from an inconsistent paste.
+
+Rule-input recovery must prefer consolidated volume on equally complete close
+windows. IEX-only or missing-volume windows still need a bounded full-market
+attempt even when every close exists. Do not splice bars across price/volume
+bases or promote IEX volume into chart or liquidity tests. Keep provider and
+dated capitalization failures visible, preserving the last verified observation.
+At freeze, a bounded lookup of earlier completed same-owner receipts for the
+same completed close may recover dated cap for the exact listing; future,
+ambiguous or differently dated evidence never qualifies.
+Expansion remains conditional on after-cost holdout and provider capacity.
+
+For valuation-only partial INDmoney snapshots, verify full reported and parsed
+counts and distinct, finite-quantity holdings before allowing research. Pin
+the warning on the revision, withhold unreconciled cash and position exposure,
+and require a reconciled snapshot for any sizing or action signal. Exercise
+both legacy and deterministic final modes, malformed/duplicate quantities,
+unknown warnings, and parsed-snapshot behavior. Run 181 is the regression
+case: 25 positions, zero on all three rules, downstream merge failure.

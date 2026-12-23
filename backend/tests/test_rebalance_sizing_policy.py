@@ -172,3 +172,16 @@ def test_coverage_adjusted_stage_four_does_not_shrink_rubric_twice():
     assert row["scores"]["rebalance"] == row["final"] == 60
     assert row["score_details"]["rebalance"]["evidence"] == 3 / 13
     assert row["status"] == "Provisional" and not row["trade_eligible"]
+
+
+@pytest.mark.parametrize("deterministic", [False, True])
+def test_valuation_only_partial_blocks_both_buy_and_sell_sizing(deterministic):
+    manifest, outputs, config = scenario("us", units=10, settled=10)
+    outputs["rebalance"]["rows"][-1]["score"] = 10
+    manifest["holdings_reconciliation"] = "valuation_only_partial"
+    if deterministic:
+        config = pin_rebalance_policy(config, outputs)
+    rows = calculate_final(manifest, outputs, config)
+    assert any(row["final"] is not None for row in rows)
+    assert all(row["action"] is None and row["suggested_units"] is None and not row["trade_eligible"]
+               and "Portfolio totals do not reconcile" in row["sizing_reason"] for row in rows)

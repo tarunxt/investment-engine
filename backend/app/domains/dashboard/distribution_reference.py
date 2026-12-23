@@ -4,6 +4,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -19,6 +20,7 @@ from app.domains.bottom_fishing import screen_ratios
 from app.domains.scorecards.research import download
 
 ERRORS = (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError, etree.LxmlError)
+log = logging.getLogger(__name__)
 NASDAQ_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Referer": "https://www.nasdaq.com/market-activity/stocks/screener",
@@ -250,7 +252,12 @@ async def us_directory(client, cache, today, *, refresh_venues=()):
                 }
                 for row in rows if row.get("symbol")
             ]
-        except ERRORS:
+        except ERRORS as exc:
+            # A stale cached directory may identify listings but cannot supply
+            # capitalization for a newer decision. Preserve the provider failure
+            # instead of presenting this as a successful metadata refresh.
+            log.warning("Nasdaq directory refresh failed exchange=%s requested=%s cached=%s error=%s",
+                        exchange, today, saved.get("as_of"), type(exc).__name__)
             earlier = legacy.get(exchange, [])
             if earlier and earlier[0]["as_of"] > saved.get("as_of", ""):
                 return earlier

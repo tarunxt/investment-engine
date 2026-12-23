@@ -1,5 +1,6 @@
 """Point-in-time US market observations for the common equity scorecards."""
 import asyncio
+import math
 from datetime import datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
@@ -134,8 +135,31 @@ def nasdaq_records(payload, listing, cutoff, schedule, url):
     return {key: tail[key] for key in reversed(tail)}
 
 
+RULE_VOLUME_FEEDS = {"yahoo-venue-chart", "nasdaq-history", "alpaca-sip"}
+
+
+def comparable_volume(row):
+    if not row or row.get("feed") not in RULE_VOLUME_FEEDS:
+        return False
+    value = row.get("volume")
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
 def recent_window_quality(rows, schedule):
-    return sum(1 for _ in takewhile(rows.__contains__, reversed(schedule))), len(rows)
+    # Price coverage remains primary; for equally complete windows prefer
+    # the coherent series with verified market-wide volume. In particular an
+    # IEX window containing every close must not beat an equally complete SIP window.
+    consecutive = sum(1 for _ in takewhile(rows.__contains__, reversed(schedule)))
+    volume_tail = sum(1 for _ in takewhile(
+        lambda day: comparable_volume(rows.get(day)), reversed(schedule)))
+    return consecutive, len(rows), volume_tail
+
+
+def rule_volume_incomplete(rows, schedule, first_trade=""):
+    # All chart gates need 127 completed sessions, not an IEX volume proxy.
+    # Do not expect pre-IPO bars and do not request extra data for price-only paths.
+    days = list(schedule)[-127:]
+    return any(not comparable_volume(rows.get(day)) for day in days if day >= first_trade)
 
 
 def source_outcome(telemetry, source, outcome):
@@ -171,7 +195,8 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
 
     def complete(rows):
         first_day = (first_trades or {}).get(listing, "")
-        return all(day in rows for day in schedule if day >= first_day)
+        return all(day in rows for day in schedule if day >= first_day) and (
+            not rule_inputs or not rule_volume_incomplete(rows, schedule, first_day))
 
     best = {}
 
@@ -498,7 +523,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
         batched = await supplemental_history(batch_first, "sip") if batch_first else {}
 
         async def load(key):
-            if key in cached and not basis_check_at:
+            if key in cached and not basis_check_at and (not rule_inputs or not
+                    rule_volume_incomplete(cached[key], schedule, (first_trades or {}).get(key, ""))):
                 return cached[key]
             identity = identities.get(key)
             saved = archived.get(key, {})
@@ -512,14 +538,21 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             recheck_basis = bool(
                 basis_check_at and complete and public and (not last_receipt or last_receipt < basis_check_at)
             )
-            if complete and not recheck_basis:
+            volume_gap = rule_inputs and rule_volume_incomplete(
+                saved, schedule, (first_trades or {}).get(key, ""))
+            if complete and not recheck_basis and not volume_gap:
                 return saved
-            if len(batch := batched.get(key, {})) == len(schedule):
+            if len(batch := batched.get(key, {})) == len(schedule) and (
+                    not rule_inputs or not rule_volume_incomplete(batch, schedule, (first_trades or {}).get(key, ""))):
                 return batch
             query = schedule
             incremental = (durable and public and saved and
                            all((row.get("basis"), row.get("feed")) in market_archive.US_FEEDS for row in saved.values()))
-            if recheck_basis:
+            if volume_gap and complete:
+                # A volume-source upgrade requires the full coherent series.
+                # Never splice different adjustment or exchange-volume bases.
+                query = schedule
+            elif recheck_basis:
                 # A split can take effect during the current session before a daily candle is available.
                 archive_stats["basis_refreshes"] += 1
                 query = {last: schedule[last]}
@@ -591,7 +624,9 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                     key for key, rows in observed.items()
                     if (feed == "sip" or not rule_inputs or last not in rows)
                     and (feed != "sip" or key not in batch_first)
-                    and any(day not in rows for day in schedule if day >= (first_trades or {}).get(key, ""))
+                    and (any(day not in rows for day in schedule if day >= (first_trades or {}).get(key, ""))
+                         or (feed == "sip" and rule_inputs and rule_volume_incomplete(
+                             rows, schedule, (first_trades or {}).get(key, ""))))
                 }
                 if not pending:
                     continue

@@ -438,13 +438,13 @@ async def test_wide_capture_uses_batch_prices_before_public_symbol_requests(monk
     listings = [f"NASDAQ:STOCK{number:03}" for number in range(500)]
     identities = {key: f'us:["SEC:{index}","XNAS","{key}"]' for index, key in enumerate(listings)}
     archive, gap = listings[:2]
-    prices = {day: {"as_of": stamp, "basis": "provider-split-adjusted", "feed": "yahoo-venue-chart", "close": 10}
+    prices = {day: {"as_of": stamp, "basis": "provider-split-adjusted", "feed": "yahoo-venue-chart", "close": 10, "volume": 200_000}
               for day, stamp in schedule.items()}
     monkeypatch.setattr(us_market.market_archive, "read_cached", AsyncMock(return_value={archive: prices}))
     monkeypatch.setattr(us_market.market_archive, "write_cached", AsyncMock(return_value=1))
     public = AsyncMock(return_value=prices)
     monkeypatch.setattr(us_market, "history", public)
-    payload = {datetime.fromisoformat(stamp).date(): {"as_of": stamp, "close": 11} for stamp in schedule.values()}
+    payload = {datetime.fromisoformat(stamp).date(): {"as_of": stamp, "close": 11, "volume": 200_000} for stamp in schedule.values()}
     batch = AsyncMock(return_value={key: payload for key in listings[2:]})
     monkeypatch.setattr(us_technical, "alpaca_history", batch)
 
@@ -770,7 +770,8 @@ async def test_completed_rule_recheck_publishes_a_child_with_frozen_weights(audi
 
 
 @pytest.mark.anyio
-async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monkeypatch, partial):
     owner = 7
     now = datetime.now(timezone.utc)
 
@@ -795,7 +796,10 @@ async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monk
         holdings = [{"symbol": symbol, "quantity": 0.5, "market_price": 40, "current_value": 20}
                     for symbol in ("KNOWN", "HELD", "AMBIG", "NASDAQ:OTHER")]
         snapshot = IndMoneyUsPortfolioSnapshot(user_id=owner, captured_at=now, snapshot_date=now.date(),
-            raw_text="Test", holdings_count=len(holdings), holdings=holdings)
+            raw_text="Test", holdings_count=len(holdings), holdings=holdings,
+            **({"parse_status": "partial", "reported_holdings_count": len(holdings),
+                "parse_warnings": ["The pasted current value does not fully reconcile with parsed holdings totals."]}
+               if partial else {}))
         db.add_all([workflow, snapshot])
         await db.flush()
         body = router.Publication(sequence=43, request_key="holding-directory", captured_at=now,
@@ -813,6 +817,13 @@ async def test_us_og_merge_checks_holdings_outside_selected_scans(audit_db, monk
         ("US", "AMBIG", "holding"), ("NASDAQ", "OTHER", "holding"),
     }
     assert "spendable_cash" not in manifest
+    if partial:
+        assert manifest["holdings_reconciliation"] == "valuation_only_partial"
+        assert manifest["funds"]["value"] is None
+        assert all(row["value"] is None and row["weight"] is None for row in stocks.values())
+    else:
+        assert "holdings_reconciliation" not in manifest
+        assert stocks["NYSE:HELD"]["value"] == 20
 
 
 @pytest.mark.anyio
@@ -1054,3 +1065,59 @@ def test_validated_expansion_is_bounded_and_only_on_clean_shortfall():
     assert len(data["universe"]) == 2000
     assert expand(data, scans, [], {}, None, 3) == []
     assert expand({"universe":rows[:500]}, scans, [], {}, None, 1) == []
+
+
+@pytest.mark.anyio
+async def test_full_iex_close_window_is_retried_for_comparable_volume(monkeypatch):
+    now = datetime.fromisoformat("2026-12-10T14:00:00+00:00")
+    schedule = us_market.sessions(now, 8)
+    listing = "NASDAQ:ABC"
+    identity = 'us:["SEC:1:ABC","XNAS","ABC"]'
+    iex = {day: {"open": 10, "high": 11, "low": 9, "close": 10, "volume": 100,
+                 "basis": "provider-split-adjusted", "feed": "alpaca-iex"} for day in schedule}
+    sip = {datetime.fromisoformat(day).date(): {**row, "volume": 200_000}
+           for day, row in iex.items()}
+    monkeypatch.setattr(us_market.market_archive, "read_cached", AsyncMock(return_value={listing: iex}))
+    monkeypatch.setattr(us_market.market_archive, "write_cached", AsyncMock(return_value=0))
+    monkeypatch.setattr(us_market, "history", AsyncMock(return_value={}))
+    fallback = AsyncMock(return_value={listing: sip})
+    monkeypatch.setattr(us_technical, "alpaca_history", fallback)
+    _, selected = await us_market.histories([listing], now, 8, owner=7, identities={listing: identity},
+                                            rule_inputs=True, archive_stats={})
+    assert fallback.await_args.kwargs["feed"] == "sip"
+    assert all(row["feed"] == "alpaca-sip" for row in selected[listing].values())
+    assert price_metrics(selected[listing], schedule)["volume 1week average"] == 200_000
+    assert price_metrics(iex, schedule)["volume"] is None
+    fallback.return_value = {}
+    _, selected = await us_market.histories([listing], now, 8, owner=7, identities={listing: identity},
+                                            rule_inputs=True, archive_stats={})
+    assert price_metrics(selected[listing], schedule)["volume"] is None
+
+
+@pytest.mark.anyio
+async def test_cap_reuses_only_exact_same_owner_session_and_prior_completed_receipt(audit_db):
+    from app.domains.auth.models import ActivityLog
+    from app.domains.scorecards.screener_runs import FINISHED
+
+    cutoff = datetime.fromisoformat("2026-12-22T19:00:00-05:00")
+    earlier = cutoff - timedelta(minutes=30)
+    close = "2026-12-22T16:00:00-05:00"
+    key = {"instrument": "NASDAQ:ABC", "security_id": "SEC:1:ABC",
+           "share_class": "ABC", "listing_mic": "XNAS"}
+    exact = dict(venue="NASDAQ", identity=key, cap=1_000_000_000, as_of="2026-12-22")
+    stale = {**exact, "cap": 2, "as_of": "2026-12-21"}
+    async with audit_db.sessions.begin() as db:
+        for owner, market, receipt_at, record in (
+            (7, close, earlier, exact),
+            (8, close, earlier, {**exact, "cap": 9}),
+            (7, close, cutoff + timedelta(minutes=1), {**exact, "cap": 8}),
+            (7, "2026-12-21T16:00:00-05:00", earlier, {**exact, "cap": 7}),
+            (7, close, earlier, {**exact, "identity": {**key, "security_id": "SEC:2:ABC"}, "cap": 6}),
+        ):
+            db.add(ActivityLog(user_id=owner, action=FINISHED, resource_type=us_rule_screeners.RESOURCE,
+                               created_at=earlier,
+                               details=json.dumps({"market_as_of": market, "finished_at": receipt_at.isoformat(),
+                                                   "universe": [record]})))
+    async with audit_db.sessions() as db:
+        await us_rule_recovery.reuse_saved_cap_metadata(db, 7, [stale], close, cutoff)
+    assert stale["cap"] == 1_000_000_000 and stale["as_of"] == "2026-12-22"

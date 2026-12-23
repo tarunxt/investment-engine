@@ -8754,6 +8754,7 @@ ${zerodhaExecutionMode === "direct_market"
               portfolioStockCount: snapshot.holdings_count,
               portfolioSnapshotAt: snapshot.captured_at,
               runStatus: snapshot.parse_status,
+              partialNotice: snapshot.parse_status === "partial" ? snapshot.parse_warnings?.join("\n") || null : null,
             });
           } else {
             const overview = { latest: workflowSnapshot ?? await retryWorkflowRead(
@@ -8767,6 +8768,7 @@ ${zerodhaExecutionMode === "direct_market"
               portfolioStockCount: overview.latest.holdings_count,
               portfolioSnapshotAt: overview.latest.captured_at,
               runStatus: overview.latest?.parse_status ?? "last snapshot",
+              partialNotice: overview.latest?.parse_status === "partial" ? overview.latest.parse_warnings?.join("\n") || null : null,
             });
           }
         } else {

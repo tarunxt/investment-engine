@@ -24,6 +24,7 @@ const rules: [RegExp, Family, string, string][] = [
   [/next (?:swing|rebalance) output is unavailable|requires .*outputs?|requires .*snapshot|source action is unavailable|no .*output selected/i, "dependency", "⛓", "Required input missing"],
   [/holding_not_in_snapshot|buy_new_existing_holding|action_units|trigger level|settled units|stop.{0,24}target/i, "validation", "±", "Trade values inconsistent"],
   [/citation|unassigned source|confidence.{0,12}(?:invalid|reject)|zero.exposure|conflicting scenarios/i, "validation", "⌕", "Assessment rejected"],
+  [/pasted .*does not fully reconcile|snapshot.*reconcil/i, "validation", "±", "Portfolio totals differ"],
   [/row_width|separator_width|well-formed table|output contract|insufficient recommendations|empty (?:response|output)|malformed|failed to parse|does not cover every/i, "validation", "▤", "Rows rejected"],
   [/stale .*quote|invalid or stale|histor(?:y|ical) (?:available|missing|insufficient)|missing .*sessions|current candles|market evidence|missing .*candle/i, "evidence", "◷", "Price history incomplete"],
   [/missing .*?(?:roce|sales growth|fundamental)|fundamentals? missing/i, "evidence", "◫", "Fundamentals missing"],
