@@ -3,11 +3,13 @@
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import { apiService } from "@/services/api";
+import { ThemeProfileWritableContext } from "./ThemeProfileContext";
 import {
   applyThemePreference,
   getStoredThemePreference,
   isThemePreference,
   persistThemePreference,
+  resolveLoadedThemePreference,
   THEME_CHANGED_EVENT,
   THEME_STORAGE_KEY,
   type ThemePreference,
@@ -15,6 +17,7 @@ import {
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { status } = useSession();
+  const [profileWritable, setProfileWritable] = useState<boolean | undefined>(undefined);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => getStoredThemePreference() ?? "light");
 
   useEffect(() => {
@@ -30,6 +33,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
     let cancelled = false;
 
+    setProfileWritable(undefined);
+
     if (status !== "authenticated") {
       return () => {
         cancelled = true;
@@ -39,15 +44,20 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     async function loadServerThemePreference() {
       try {
         const profile = await apiService.getProfile();
-        const serverTheme = profile.theme_preference;
+        if (cancelled) return;
+        setProfileWritable(profile.preferences_writable);
 
-        if (!isThemePreference(serverTheme) || cancelled) {
-          return;
-        }
+        const preference = resolveLoadedThemePreference(
+          profile.theme_preference,
+          profile.preferences_writable,
+          storedTheme,
+          getStoredThemePreference(),
+        );
+        if (!preference) return;
 
-        setThemePreference(serverTheme);
-        persistThemePreference(serverTheme);
-        applyThemePreference(serverTheme);
+        setThemePreference(preference);
+        persistThemePreference(preference);
+        applyThemePreference(preference);
       } catch (err) {
         console.warn("Failed to load theme preference:", err);
       }
@@ -104,5 +114,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     };
   }, [themePreference]);
 
-  return children;
+  return (
+    <ThemeProfileWritableContext.Provider value={profileWritable}>
+      {children}
+    </ThemeProfileWritableContext.Provider>
+  );
 }
