@@ -81,7 +81,7 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
             </a>
           ))}
         </div>
-        {userId && <PortfolioStrategyMenu builtIns={builtIns} hidden={strategies.hidden} templates={strategies.templates}
+        {showWorkflow && userId && <PortfolioStrategyMenu builtIns={builtIns} hidden={strategies.hidden} templates={strategies.templates}
           setVisible={strategies.setVisible} onAdd={() => { window.location.hash = strategies.addTemplate(); }} />}
       </nav>
       <div aria-hidden="true" className="h-12" />
