@@ -651,3 +651,35 @@ open audit findings. Do not delete older artifacts to make capacity pass.
 * Trend & Pullback, Tight Base, Base & Reclaim and CSV must show a live HH:MM:SS timer whenever their status is Running, including US daily-price retry waits and India fresh capture/chart validation. Use the same effective attempt state as the status icon and the server-persisted start time, never the tab open time or a previous run's duration. A truly queued, not-yet-running stage has no elapsed scan duration.
 * The counter must increase every second without waiting for API polling, survive reload with the same receipt, never restart at a retry or an intermediate capture, and freeze at the recorded end on completion or failure. Missing/invalid live start evidence is explicit (Awaiting start time), not guessed. Verify the same rules for custom/native rule screener tiles and rule scorecards where a per-attempt timestamp is available; never borrow standalone evidence for an active workflow.
 * Regression gate: `frontend/tests/rule-screener-duration-browser.test.mjs` mounts the actual market tiles with deterministic receipts for running, queued recovery, reload, fresh capture and chart recovery, missing/invalid timestamps, completion and failure. CI executes it in the Audit7 offline browser checks. Live acceptance: on both market dashboards observe two successive timer values, reload, and confirm that an active receipt keeps counting while a terminal receipt remains fixed. A missing live start or stalled timer is an audit finding, not a successful scan.
+
+## Stage 2 rule screener performance and freshness acceptance
+
+Compare all three OG scans per market on the same frozen query, exact listing
+identities and session/cutoff. Record request-to-capture, chart verification,
+archive read/write time, retries, unresolved listings, candidate counts and
+33-input coverage. India must retain a separately requested fresh Screener.in
+snapshot for every selected scan; archive reuse is only for compatible chart
+observations, never a previously published scan result. Separate the external
+scheduler capture interval from local chart preparation when identifying delay.
+
+US wide public-bar archive reads use bounded partitions and retain successful
+reads; independent bounded write transactions preserve successful partitions.
+A provider response does not establish archive readiness: unconfirmed write
+partitions are rechecked by closing preparation. Commit public evidence before
+secondary provider calls, and keep usual retry delays for errors, rate limits,
+no progress or first attempts; successive successful sweeps halving the
+unresolved set may retry sooner without increasing the maximum attempt count.
+Do not copy private Alpaca
+observations into the public archive. Do not combine incompatible adjusted-price
+or volume bases, reduce universes or parameters, skip session verification, or
+treat an error as zero unresolved listings. Pending and resolved counts reflect
+the last completed attempt, not an inferred real-time count. For PostgreSQL the
+shared India/US latest-vintage query uses DISTINCT ON with the original stable
+tie-break and observation cutoff; SQLite retains equivalent window ranking.
+
+Regression: `test_rule_archive_io.py`, `test_market_archive.py`,
+`test_us_og_rule_capture.py`, `test_stage2_screener_library.py` and the rule-screener
+browser fixture. Compare warm and cold real runs without paid additional AI work
+or live orders. Targets (not acceptance claims): prepared data 15–30s, cold data
+1–2min; report external source and scheduler delays separately. Release must
+not claim these timings until observed in production with matching coverage.

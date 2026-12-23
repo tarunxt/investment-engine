@@ -20,6 +20,7 @@ from .us_market import sessions as completed_sessions
 ARCHIVE_RESOURCE = "us-og-closing-bars"
 PUBLICATION_DELAY = timedelta(minutes=17)
 RETRY_DELAYS = (45, 120, 240)
+PROGRESS_RETRY_DELAYS = (15, 30, 45)
 ARCHIVE_RETRY_SECONDS = 30 * 60
 log = logging.getLogger(__name__)
 
@@ -116,14 +117,16 @@ async def warm(_owner, data, cutoff, now):
     candidates = requested_listings(data)
     evidence = {}
     schedule, _ = await rules.daily_history(None, candidates, cutoff, observed_at=now, evidence=evidence)
-    pending = []
+    # A provider response is not a successful warmup until the public archive
+    # has retained it. Recheck unconfirmed database partitions on the next sweep.
+    pending = set(evidence["provider_stats"].get("archive_unconfirmed_listings", ()))
     for row in candidates:
         key = listing_key(row)
         first = evidence["first_trades"].get(key)
         expected = sum(day >= first for day in schedule) if first else len(schedule)
         if evidence["window_quality"][key][0] < expected:
-            pending.append(key)
-    return {}, pending, evidence["provider_stats"]
+            pending.add(key)
+    return {}, sorted(pending), evidence["provider_stats"]
 
 
 def pending_rule_inputs(scans):
@@ -225,6 +228,19 @@ async def capture(owner, data, cutoff, now):
     return {"scans": scans}, sorted(pending), evidence["provider_stats"]
 
 
+def retry_delay(attempt, previous_pending, pending, stats, error):
+    delay = RETRY_DELAYS[attempt - 1]
+    # A confirmed shrinking sweep can resume sooner. Never accelerate error,
+    # provider-throttled, deadline-exhausted or first attempts.
+    throttled = any(status in ("http_429", "http_403", "timeout", "request_failed") and count
+                    for outcomes in stats.get("provider_outcomes", {}).values()
+                    for status, count in outcomes.items())
+    if (not error and not throttled and not stats.get("history_deadline_exceeded")
+            and previous_pending and pending and len(pending) * 2 <= previous_pending):
+        return min(delay, PROGRESS_RETRY_DELAYS[attempt - 1])
+    return delay
+
+
 async def execute_job(sessions, record_id, owner, data):
     from .screener_runs import FINISHED, PENDING, RUNNING
 
@@ -237,6 +253,7 @@ async def execute_job(sessions, record_id, owner, data):
     cutoff = datetime.fromisoformat(data["decision_at"])
     close = market_close(cutoff)
     report, pending = data.get("report", {}), data.get("pending_listings") or []
+    previous_pending = len(pending) if data.get("pending_listings") is not None else None
     stats, error = {}, None
     try:
         async with asyncio.timeout(190):
@@ -257,7 +274,8 @@ async def execute_job(sessions, record_id, owner, data):
     due = None
     if pending or error:
         if attempt <= len(RETRY_DELAYS):
-            due = finished + timedelta(seconds=RETRY_DELAYS[attempt - 1])
+            delay = retry_delay(attempt, previous_pending, pending, stats, error)
+            due = finished + timedelta(seconds=delay)
         elif close and data.get("closing_archive"):
             due = finished + timedelta(seconds=ARCHIVE_RETRY_SECONDS)
         if close and data.get("closing_archive") and due and due >= next_window(datetime.fromisoformat(close))[0]:
@@ -268,12 +286,14 @@ async def execute_job(sessions, record_id, owner, data):
     failed = all(item["status"] == "failed" for item in scans.values()) if scans else bool(error)
     count = len(data.get("universe", ()))
     diagnostics = dict(attempt=attempt, market_as_of=close, universe=count, pending=len(pending),
+                        resolved=None if error or not scans else count - len(pending),
                        latest_close_missing=len({item["listing"] for item in scans.values()
                                                  for item in item["listing_coverage"]
                                                  if "current price" in item["missing_fields"]}),
                        next_retry_at=due, provider_stats=stats, error=error)
     previous_checks = data.get("price_history_checks", [])[-7:]
-    data.update(status="queued" if retry else "failed" if failed else "completed", market_as_of=close,
+    terminal = "failed" if failed else "partial" if data.get("closing_archive") and pending else "completed"
+    data.update(status="queued" if retry else terminal, market_as_of=close,
                 report=report, error=error, retry_at=due, pending_listings=data.get("pending_listings") if error else pending,
                 price_history_checks=[*previous_checks, diagnostics], recovery=diagnostics)
     if not retry:
@@ -288,7 +308,9 @@ async def execute_job(sessions, record_id, owner, data):
         if data.get("workflow_id") == row.resource_id and row.resource_id:
             if retry:
                 record(db, row.resource_id, "screeners.price_retry", "screeners", record_id=row.id,
-                       market_as_of=close, attempt=attempt, missing=len(pending), retry_at=due, error=error)
+                       market_as_of=close, attempt=attempt, missing=len(pending), retry_at=due, error=error,
+                       resolved=diagnostics["resolved"], archive_read_seconds=stats.get("archive_read_seconds"),
+                       archive_write_seconds=stats.get("archive_write_seconds"))
             else:
                 for scan, result in scans.items():
                     record(db, row.resource_id, "screener.finished", "screeners", screener_id=scan,

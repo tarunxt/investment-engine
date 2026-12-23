@@ -70,6 +70,10 @@ function PriceHistoryChecks({ checks }: { checks: PriceHistoryCheck[] }) {
       {checks.map(check => <li key={check.attempt}>
         <p>Attempt {check.attempt} · {check.pending} listings still missing required daily inputs</p>
         {check.error && <p className="text-amber-900">{check.error}</p>}
+        {check.provider_stats.archive_read_seconds != null && <p>Archive read: {check.provider_stats.archive_read_seconds}s ·
+          {" "}{check.provider_stats.archive_read_listings_attempted}/{check.provider_stats.archive_read_listings_total} listings attempted</p>}
+        {check.provider_stats.archive_write_seconds != null && <p>Archive write: {check.provider_stats.archive_write_seconds}s ·
+          {" "}{check.provider_stats.archive_unconfirmed_listings?.length ?? 0} listings require archive confirmation</p>}
         {!!check.provider_stats.history_deadline_exceeded && <p>
           {check.provider_stats.history_deadline_exceeded} requests exceeded the scan deadline
         </p>}

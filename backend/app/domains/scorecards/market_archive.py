@@ -160,8 +160,11 @@ async def _write(db, model, values):
     dialect = db.get_bind().dialect.name
     build = {"postgresql": pg_insert, "sqlite": sqlite_insert}[dialect]
     inserted = 0
-    for start in range(0, len(values), 200):
-        statement = build(model.__table__).values(values[start:start + 200]).on_conflict_do_nothing(index_elements=["version"])
+    # PostgreSQL's larger batch reduces round trips while remaining well below
+    # the asyncpg bind-parameter limit for every archive model.
+    batch_size = 500 if dialect == "postgresql" else 200
+    for start in range(0, len(values), batch_size):
+        statement = build(model.__table__).values(values[start:start + batch_size]).on_conflict_do_nothing(index_elements=["version"])
         result = await db.execute(statement)
         inserted += max(0, result.rowcount or 0)
     return inserted
@@ -247,14 +250,21 @@ async def read_bars(db, market, identities, schedule, known_at):
     table = MarketDailyBar.__table__
     bar = table.c
     for start in range(0, len(exact), 100):
-        ranked = select(table, func.row_number().over(
-            partition_by=(bar.listing, bar.session), order_by=(bar.known_at.desc(), bar.received_at.desc(), bar.version),
-        ).label("vintage_rank")).where(
-            bar.market == market, tuple_(bar.listing, bar.security_identity).in_(exact[start:start + 100]),
-            bar.session.between(min(closes), max(closes)), bar.known_at <= known,
-            bar.close_at.in_([value[1] for value in closes.values()]),
-        ).subquery()
-        for row in await db.execute(select(ranked).where(ranked.c.vintage_rank == 1)):
+        condition = and_(bar.market == market, tuple_(bar.listing, bar.security_identity).in_(exact[start:start + 100]),
+                         bar.session.between(min(closes), max(closes)), bar.known_at <= known,
+                         bar.close_at.in_([value[1] for value in closes.values()]))
+        vintage = (bar.known_at.desc(), bar.received_at.desc(), bar.version)
+        if db.get_bind().dialect.name == "postgresql":
+            # DISTINCT ON can use the listing/session archive index and avoids a
+            # window rank for every historical revision. Keep the exact tie-break.
+            query = select(table).where(condition).distinct(bar.listing, bar.session).order_by(
+                bar.listing, bar.session, *vintage)
+        else:
+            ranked = select(table, func.row_number().over(
+                partition_by=(bar.listing, bar.session), order_by=vintage,
+            ).label("vintage_rank")).where(condition).subquery()
+            query = select(ranked).where(ranked.c.vintage_rank == 1)
+        for row in await db.execute(query):
             effective = closes.get(row.session)
             if effective and effective[1] == utc_stamp(row.close_at):
                 result.setdefault(row.listing, {}).setdefault(row.session.isoformat(), restored_bar(row, effective[0]))
