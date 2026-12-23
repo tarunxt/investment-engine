@@ -69,3 +69,37 @@ def test_progress_retry_retains_backoff_for_provider_errors_and_no_progress():
     assert delay(2, 8, ["A", "B"], {"provider_outcomes": {"sip": {"http_429": 1}}}, None) == 120
     assert delay(2, 8, ["A", "B"], {"history_deadline_exceeded": 2}, None) == 120
     assert delay(2, 8, ["A", "B"], {}, "timeout") == 120
+
+
+@pytest.mark.anyio
+async def test_rule_batch_uses_the_frozen_exact_directory_without_retrying_it(monkeypatch):
+    from datetime import datetime, timedelta
+    import httpx
+    from app.domains.indmoney_us import alpaca_quotes
+    from app.domains.scorecards import us_technical
+    monkeypatch.setenv("ALPACA_LTP_OWNER_USER_ID", "7")
+    monkeypatch.setenv("ALPACA_LTP_ENABLED", "true")
+    monkeypatch.setenv("ALPACA_DATA_KEY_ID", "fixture")
+    monkeypatch.setenv("ALPACA_DATA_SECRET_KEY", "fixture")
+    monkeypatch.setenv("ALPACA_LTP_LISTINGS_JSON", "[]")
+    directory = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(alpaca_quotes, "resolve_display_listings", directory)
+    key = "NASDAQ:ABC"
+    row = dict(instrument=key, symbol="ABC", listing_mic="XNAS", share_class="ABC", security_id="SEC:1:ABC")
+    close = datetime.fromisoformat("2026-12-22T16:00:00-05:00")
+    now = close + timedelta(minutes=20)
+    calls = []
+    def request(req):
+        calls.append(req.url.params["symbols"])
+        return httpx.Response(200, json={"bars": {"ABC": [{"t": "2026-12-22T05:00:00Z", "o": 1, "h": 2, "l": 1, "c": 2, "v": 100}]}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(request)) as client:
+        result = await us_technical.alpaca_history(client, 7, {key}, now, {close.date(): close}, feed="sip",
+            identities={key: 'us:["SEC:1:ABC","XNAS","ABC"]'}, discover_verified=True, verified_roster={key: row})
+        assert result[key][close.date()]["close"] == 2
+        assert not await us_technical.alpaca_history(client, 7, {key}, now, {close.date(): close}, feed="sip",
+            identities={key: 'us:["SEC:2:ABC","XNAS","ABC"]'}, discover_verified=True, verified_roster={key: row})
+        assert not await us_technical.alpaca_history(client, 8, {key}, now, {close.date(): close}, feed="sip",
+            identities={key: 'us:["SEC:1:ABC","XNAS","ABC"]'}, discover_verified=True, verified_roster={key: row})
+    directory.assert_not_awaited()
+    assert calls == ["ABC"]
+    assert not alpaca_quotes.frozen_rule_listings(7, [key], {key: row, "NYSE:ABC": {**row, "instrument": "NYSE:ABC"}})

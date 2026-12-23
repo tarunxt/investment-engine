@@ -393,7 +393,8 @@ def archive_observation_cutoff(cutoff, schedule, observed_at):
 
 
 async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None,
-                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None, observed_at=None):
+                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None, observed_at=None,
+                    verified_roster=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     # A 500-listing daily scan can read and write 126,000 candle observations.
@@ -467,6 +468,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             if discovery:
                 options.update(feed=feed, identities=identities, discover_verified=True, telemetry=archive_stats,
                                data_available_at=archive_observation_cutoff(cutoff, schedule, observed_at))
+                if verified_roster is not None:
+                    options["verified_roster"] = verified_roster
             try:
                 if durable:
                     archive_stats["supplemental_history_requests"] += 1

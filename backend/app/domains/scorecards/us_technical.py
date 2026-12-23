@@ -25,7 +25,7 @@ RULE_PAGE_LIMIT = 10_000
 
 
 async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex", identities=None,
-                         discover_verified=False, telemetry=None, data_available_at=None):
+                         discover_verified=False, telemetry=None, data_available_at=None, verified_roster=None):
     if not alpaca_quotes.configured_for(owner):
         return {}
     first, last = min(closes), max(closes)
@@ -40,8 +40,13 @@ async def alpaca_history(client, owner, listings, cutoff, closes, *, feed="iex",
     manifest = alpaca_quotes.read_verified_listings(owner)["listings"]
     if discover_verified:
         try:
-            async with asyncio.timeout(5):
-                manifest = list((await alpaca_quotes.resolve_display_listings(owner, listings)).values())
+            if verified_roster is not None:
+                manifest = list(alpaca_quotes.frozen_rule_listings(owner, listings, verified_roster).values())
+                if telemetry is not None:
+                    telemetry["frozen_vendor_mapping_count"] = len(manifest)
+            else:
+                async with asyncio.timeout(5):
+                    manifest = list((await alpaca_quotes.resolve_display_listings(owner, listings)).values())
         except (TimeoutError, *LOOKUP_ERRORS) as exc:
             if telemetry is not None:
                 from .us_market import source_failure

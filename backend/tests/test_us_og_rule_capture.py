@@ -173,6 +173,7 @@ async def test_tight_base_channel_reuses_the_native_daily_history_batch(monkeypa
 
     histories.assert_awaited_once()
     assert histories.await_args.args[2] == 252
+    assert histories.await_args.kwargs["verified_roster"] == {row["identity"]["instrument"]: row["identity"] for row in listings}
     facts.assert_awaited_once()
     assert facts.await_args.args[0] == ["NASDAQ:BOTTOM"]
 

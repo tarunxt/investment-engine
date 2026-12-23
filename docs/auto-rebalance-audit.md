@@ -683,3 +683,9 @@ browser fixture. Compare warm and cold real runs without paid additional AI work
 or live orders. Targets (not acceptance claims): prepared data 15–30s, cold data
 1–2min; report external source and scheduler delays separately. Release must
 not claim these timings until observed in production with matching coverage.
+
+US recovery should use the already frozen, server-verified Nasdaq/SEC listing
+roster for eligible Alpaca batch symbols rather than re-fetching the directory
+on every fallback. Reject ambiguous symbols, non-simple vendor share classes,
+wrong MIC, mismatched SEC identity, conflicting configured mappings and other
+owners. Only the existing authorized market-data endpoints are used.

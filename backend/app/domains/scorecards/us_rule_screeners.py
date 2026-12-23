@@ -78,6 +78,7 @@ async def daily_history(owner, listings, cutoff, *, observed_at=None, evidence=N
     stats = {}
     schedule, bars = await histories(references, cutoff, SESSION_COUNT, owner=owner, identities=identities,
                                      archive_stats=stats, rule_inputs=True, prior_public=archived, first_trades=first_trades,
+                                     verified_roster=references,
                                      **({"observed_at": observed_at} if observed_at is not None else {}))
     if not schedule:
         raise ValueError("The latest completed US market session could not be established.")
