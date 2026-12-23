@@ -120,3 +120,5 @@ try{
   assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
   console.log(JSON.stringify({themes:2,viewports:2,contrastProbes:probes,externalRequests:requests.length,errors}));
 }finally{await browser.close();}
+
+await import("./theme-preference-recovery-offline.mjs");
