@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeLivePerformance } from "../app/console/dashboard/performance/model.ts";
+import { extendPnlHistory, mergeLivePerformance } from "../app/console/dashboard/performance/model.ts";
 
 for (const market of ["us", "india"]) {
   test(market + " verified close overrides later broker capture and stale benchmark", () => {
@@ -35,5 +35,33 @@ for (const market of ["us", "india"]) {
     assert.equal(merged.live_indices[key].level, 100);
     assert.equal(merged.benchmarks[key], undefined);
     assert.equal(merged.portfolio_pct, null);
+  });
+}
+
+for (const market of ["us", "india"]) {
+  test(market + " benchmark recovery extends cumulative history independently of holdings", () => {
+    const day = "2026-12-23", previous = "2026-12-22", key = market === "us" ? "sp500" : "sensex";
+    const earlier = { day: previous, pnl: 5, cumulative: 5, source: "broker", return_pct: 2, cumulative_pct: 2, market_value: 105 };
+    const history = { start: previous, end: previous, total: 5, total_return_pct: 2, broker_sessions: 1,
+      estimated_sessions: 0, return_sessions: 1, days: [earlier], options: [],
+      benchmarks: [{ key, status: "ready", points: { [previous]: 10 } }] };
+    const session = { day, basis: "intraday", portfolio_pct: null, portfolio_captured_at: null, benchmarks: { [key]: 2 } };
+    const extended = extendPnlHistory(history, session);
+    assert.equal(extended.end, day);
+    assert.ok(Math.abs(extended.benchmarks[0].points[day] - 12.2) < 1e-10);
+    assert.equal(extended.days.at(-1).pnl, null);
+    assert.equal(extended.return_sessions, 1);
+    assert.equal(extended.total, 5);
+    assert.equal(extendPnlHistory(extended, session), extended);
+    assert.equal(extendPnlHistory({ ...history, benchmarks: [{ key, status: "unavailable", points: {} }] }, session).end, previous);
+    // A history response already includes this day, but neither the index nor
+    // holdings may have been available when it was captured.
+    const alreadyDated = { ...history, end: day, days: [...history.days, {
+      day, pnl: null, cumulative: null, source: null, return_pct: null, market_value: null,
+    }] };
+    assert.ok(Math.abs(extendPnlHistory(alreadyDated, session).benchmarks[0].points[day] - 12.2) < 1e-10);
+    // A final verified historical index close must remain authoritative.
+    const final = { ...alreadyDated, benchmarks: [{ key, status: "ready", points: { [previous]: 10, [day]: 11 } }] };
+    assert.equal(extendPnlHistory(final, session), final);
   });
 }
