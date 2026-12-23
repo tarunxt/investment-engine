@@ -50,7 +50,7 @@ const mocks = {
       indmoneyUsSessionSuggestion: async () => ({market_session_date:"2026-12-01"}),
       getAutoRebalanceHistory: async () => ({items:[]}),
       indmoneyVerifiedListings: async () => ({listings:[],reason:null}),
-      indmoneyUsPortfolioSnapshot: async () => (await window.readSource("indmoney")).latest,
+      indmoneyUsPortfolioSnapshot: async () => (await window.readSource("indmoney-basket-snapshot")).latest,
     };`,
   "next/dynamic":
     'import React, {lazy,Suspense} from "react"; export default (load,options) => { const C=lazy(()=>load().then(component=>({default:component.default || component}))); return props=><Suspense fallback={options?.loading ? React.createElement(options.loading):null}><C {...props}/></Suspense> }',
@@ -157,6 +157,9 @@ try {
       const total = {enabled:"₹2.26L", success:"₹2.16L", mixed:"₹2.12L", reference:"₹2.14L", "malformed-basket":"₹2.16L"}[state];
       await board.getByText(total, {exact:true}).waitFor();
       if (state === "malformed-basket") {
+        // Order-basket pricing is intentionally deferred until its section is near
+        // the viewport. Exercise the real user scroll rather than waiting offscreen.
+        await board.getByRole("heading", { name: "Latest action tags", exact: true }).scrollIntoViewIfNeeded();
         await board.getByText(/Saved order basket data is incomplete/).first().waitFor();
         assert.ok(await overview.isVisible());
       }
@@ -365,12 +368,16 @@ try {
   assert.deepEqual(await livePage.evaluate(() => window.reads.filter(read => read.startsWith("distributions-"))), []);
   await livePage.getByRole("button", { name: "Show portfolio distributions", exact: true }).press("Enter");
   await distributions.getByText("₹0.02L holdings", { exact: false }).first().waitFor();
+  // Settle the intentionally lazy basket read before measuring the effect of a
+  // saved snapshot event. It is a separate API from the portfolio overview.
+  await distributions.getByRole("heading", { name: "Latest action tags" }).scrollIntoViewIfNeeded();
+  await livePage.waitForFunction(() => window.reads.includes("indmoney-basket-snapshot"));
   await livePage.getByText("Broker balances and snapshot freshness", { exact: true }).click();
   await livePage.getByText("₹2.16L", { exact: true }).waitFor();
   await livePage.waitForFunction(() => window.reads.filter(read => read === "portfolio-revisions").length >= 1);
   await indiaSession.selectOption("2026-11-30");
   const readUs = () => livePage.evaluate(() =>
-    window.reads.filter(read => ["performance-us", "distributions-us", "indmoney"].includes(read)),
+    window.reads.filter(read => ["performance-us", "distributions-us", "indmoney", "indmoney-basket-snapshot"].includes(read)),
   );
   const initialUsReads = await readUs();
   const firstCapture = await livePage.evaluate(() => window.saveKiteSnapshot());

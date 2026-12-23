@@ -84,14 +84,21 @@ const explanations = {
 async function loadBalance(
   source: Source,
   forceFresh: boolean,
-): Promise<{ balance: Balance; capturedAt?: string }> {
+): Promise<{ balance: Balance; capturedAt?: string; observedIndmoneyRevision?: number }> {
   switch (source) {
     case "zerodha": {
       const overview = await apiService.zerodhaPortfolioOverview();
       return { balance: indiaBalance(overview), capturedAt: overview.latest?.captured_at };
     }
-    case "indmoney":
-      return { balance: usBalance(await apiService.indmoneyUsPortfolioOverview()) };
+    case "indmoney": {
+      const overview = await apiService.indmoneyUsPortfolioOverview();
+      // The initial overview already includes saved revision IDs. Avoid a
+      // second identical read when the first revision notification arrives.
+      return {
+        balance: usBalance(overview),
+        observedIndmoneyRevision: Math.max(0, overview.latest?.id ?? 0, ...overview.history.map(row => row.id)),
+      };
+    }
     case "bullpen":
       return { balance: bullpenBalance(await fetchBullpenPositions(forceFresh)) };
   }
@@ -208,12 +215,14 @@ function Board({
         }));
       }
       try {
-        const { balance: incoming, capturedAt } = await loadBalance(source, forceFresh);
+        const { balance: incoming, capturedAt, observedIndmoneyRevision } = await loadBalance(source, forceFresh);
         if (!mounted.current) return;
         const captured = Date.parse(capturedAt ?? "");
         if (minimumCapture !== null && !(captured >= minimumCapture)) return false;
         if (Number.isFinite(captured)) kiteBalanceCapturedAt.current = captured;
-        if (indmoneyRevision !== undefined) indmoneyBalanceRevision.current = indmoneyRevision;
+        if (source === "indmoney") indmoneyBalanceRevision.current = Math.max(
+          indmoneyBalanceRevision.current, observedIndmoneyRevision ?? 0, indmoneyRevision ?? 0,
+        );
         const hasValues = Object.values(incoming).some(Boolean);
         if (hasValues) saveBalance(userId, source, incoming);
         setRows((current) => ({

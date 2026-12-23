@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { URLs } from "@/lib/urls";
 import { apiService, APIError } from "@/services/api";
 import { evidencePollInterval, evidenceRefreshInterval, type Market, type Snapshot } from "./model";
@@ -40,6 +40,7 @@ export function mergeSavedDistribution(previous: Snapshot | undefined, incoming:
 /** Independent cached reads for both portfolio screens. Heavy work is deduplicated on the server. */
 export function usePortfolioDistribution(market: Market, enabled: boolean, refresh: number, revision: string | number | null) {
   const [state, setState] = useState<DistributionState>({ failed: false });
+  const lastRead = useRef<{ market: Market; refresh: number } | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -64,7 +65,7 @@ export function usePortfolioDistribution(market: Market, enabled: boolean, refre
           // data only on a transport failure, never on a confirmed deletion.
           return {
             data: mergeSavedDistribution(previous.data, data), failed: false,
-            orderBasis: previous.orderBasis?.refresh === refresh && previous.orderBasis?.at === data.at
+            orderBasis: savedOnly && previous.orderBasis?.refresh === refresh
               ? previous.orderBasis : { at: data.at ?? null, refresh },
           };
         });
@@ -80,9 +81,12 @@ export function usePortfolioDistribution(market: Market, enabled: boolean, refre
         if (transient) schedule(attempt < 2 ? 3_000 * 2 ** attempt : 30_000, false, attempt + 1);
       }
     }
-    // Always admit background work on first load, manual refresh or capture revision.
-    // Pending polling is read-only and never queues a provider duplicate.
-    void read(false);
+    // Only a first visible read or explicit refresh immediately admits provider
+    // work. Automatic capture notifications read the saved revision first;
+    // post-commit warming and later bounded retries handle cache misses.
+    const savedFirst = lastRead.current?.market === market && lastRead.current.refresh === refresh;
+    lastRead.current = { market, refresh };
+    void read(savedFirst);
     return () => {
       controller.abort();
       clearTimeout(timer);

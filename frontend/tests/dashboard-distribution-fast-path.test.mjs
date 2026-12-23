@@ -8,13 +8,14 @@ const output = ts.transpileModule(source, { compilerOptions: { module: ts.Module
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function harness(responses) {
-  let state, cleanup;
+  let state, cleanup, ref;
   const calls = [], scheduled = [];
   class APIError extends Error { constructor(status) { super(String(status)); this.status = status; } }
   const require = name => {
     if (name === "react") return {
+      useRef(initial) { ref ??= { current: initial }; return ref; },
       useState(initial) { state ??= initial; return [state, update => { state = update(state); }]; },
-      useEffect(effect) { cleanup = effect(); },
+      useEffect(effect) { cleanup?.(); cleanup = effect(); },
     };
     if (name === "@/lib/urls") return { URLs: { dashboard: { distributions: (market, saved) => ({ market, saved }) } } };
     if (name === "@/services/api") return { APIError, apiService: { get: async (request) => {
@@ -81,5 +82,19 @@ test("temporarily absent classifications preserve dated same-capture facts but n
   assert.deepEqual(h.state().data.rows[0].facts, {});
   assert.equal(h.state().data.rows[0].signal, null);
   assert.equal(h.state().data.history.length, 0);
+  h.stop();
+});
+
+test("automatic capture revision reads saved data first; explicit refresh admits new work", async () => {
+  const first = { market:"india", snapshot:17, at:"2026-12-23T12:00:00Z", evidence_state:"ready" };
+  const next = {...first, at:"2026-12-23T12:10:00Z"};
+  const h = harness([first, next, next]);
+  h.hook("india", true, 0, first.at);
+  await flush();
+  h.hook("india", true, 0, next.at);
+  await flush();
+  h.hook("india", true, 1, next.at);
+  await flush();
+  assert.deepEqual(h.calls.map(x=>x.saved), [false,true,false]);
   h.stop();
 });
