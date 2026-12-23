@@ -34,3 +34,27 @@ Pin the warning to the immutable revision, suppress unreconciled exposure and
 cash, and prohibit all trade recommendations/sizing in every final mode until
 a new reconciled snapshot is available. Missing counts/quantities and unknown
 warnings remain hard failures. This does not write over snapshot 144.
+
+**Run 182 / 353 acceptance follow-up (23 December 2026):** PR #1933
+deployed, but the fresh US native rule batch failed before producing results
+(DBAPIError) and the workflow remained processing after the screeners were
+terminal. Add these regression gates before any follow-up release:
+
+- On a production-equivalent PostgreSQL/asyncpg database, compare the
+  timezone-aware decision cutoff with UTC-naive ActivityLog.created_at using
+  a UTC-naive bound value. Test a non-UTC cutoff crossing midnight, exact
+  ownership/identity/session and the separately verified completion receipt.
+- A terminal failed mandatory rule batch must persist a terminal failed
+  workflow/Actionables receipt with its original Stage 2 error, preserve
+  any completed/skipped Swing receipt, and never publish stale contenders,
+  scorecards, final sizing or a previous basket as the current result.
+  Cover India and US, rule-only and workflows with downstream stages.
+- Recheck the live served release and exact immutable capture IDs. Do not
+  count a failed or missing capture as zero qualified stocks. India #353
+  returned 25/19/4 (4+21, 12+7, 4+0 strict/relaxed), with unresolved
+  chart coverage 7/4/4 and unlinked rows 13/17/1. Its minimum target is
+  still unmet for Base & Reclaim. US #182 did not establish fresh coverage,
+  research-only publication, scorecards or a safe final preview.
+- Leave the audit open until the existing processing workflow has reached an
+  evidence-backed terminal status, selection restoration is verified on
+  reload, and a separately authorized run verifies all downstream gates.
