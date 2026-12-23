@@ -131,6 +131,8 @@ async def test_us_daily_and_total_estimates_require_complete_quotes():
     assert partial.market_value is None
     assert partial.movers.missing_changes == 1
     assert partial.holdings[1].price is None
+    legacy = DashboardLiveData(portfolio=model).model_dump_json(exclude={"portfolio": {"market_value"}})
+    assert live_performance.cached_data(legacy).portfolio.market_value == 325
 
 
 @pytest.mark.asyncio

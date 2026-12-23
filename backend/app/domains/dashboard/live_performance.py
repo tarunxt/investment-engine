@@ -62,10 +62,21 @@ def live_key(owner, market, day, *, final_close=False):
 
 def cached_data(raw):
     try:
-        return DashboardLiveData.model_validate_json(raw) if raw else DashboardLiveData()
+        data = DashboardLiveData.model_validate_json(raw) if raw else DashboardLiveData()
     except ValidationError:
         log.warning("Dashboard live data cache was invalid")
         return DashboardLiveData()
+
+    # Cache entries written before portfolio values were exposed already have
+    # the marked holding rows. They remain usable through a rolling deploy.
+    portfolio = data.portfolio
+    if portfolio and portfolio.holdings and "market_value" not in portfolio.model_fields_set:
+        values = estimated_portfolio_values(portfolio.holdings)
+        portfolio.market_value = values["market_value"]
+        if portfolio.holdings_as_of and portfolio.day_pct is None:
+            portfolio.partial_day_pnl = values.get("partial_day_pnl")
+            portfolio.partial_day_pct = values.get("partial_day_pct")
+    return data
 
 
 async def read_live_performance(owner: int, username: str | None, market: Market, indices=None):
