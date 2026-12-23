@@ -33,6 +33,7 @@ class Holding:
     isin: str | None
     quantity: Decimal | None
     average_price: Decimal | None
+    settled_quantity: Decimal | None = None
 
 
 def _amount(value) -> Decimal | None:
@@ -51,6 +52,7 @@ def _holdings(rows: list[dict], market: Market) -> list[Holding]:
         if not VALID_SYMBOL.fullmatch(symbol) or (market == "india" and exchange not in {"NSE", "BSE"}):
             continue
         quantity = _amount(row.get("quantity"))
+        settled = quantity
         average = _amount(row.get("average_price"))
         if market == "india":
             unsettled = _amount(row.get("t1_quantity", 0))
@@ -63,7 +65,7 @@ def _holdings(rows: list[dict], market: Market) -> list[Holding]:
             continue
         isin = str(row.get("isin") or "").strip().upper() if market == "india" else ""
         result.append(Holding(symbol, f"{exchange}:{symbol}", isin if VALID_ISIN.fullmatch(isin) else None,
-                              quantity, average))
+                              quantity, average, settled))
     return result
 
 

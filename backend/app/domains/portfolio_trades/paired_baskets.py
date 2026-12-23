@@ -9,7 +9,7 @@ from app.domains.scorecards import storage
 from app.domains.zerodha.audit import ZerodhaAuditLog
 
 from .anti_churning import POLICY_VERSION, Policy
-from .anti_churning_settings import PolicyValues
+from .anti_churning_settings import PolicyValues, read_settings
 from .anti_churning_service import CALIBRATION_THRESHOLDS, review
 from .basket_receipts import _events, _lock_owner, _market, _utc
 from .imports import MARKET_TIME, VENUES
@@ -126,8 +126,11 @@ def freeze_lines(body, checked, market, now):
 
 
 async def capture_pair(db, owner, portfolio, body):
+    from .exit_replay import PAIR as EXIT_PAIR, existing, freeze_exit_pair
+
     previous = await db.run_sync(existing_pair, owner, portfolio, body.final_id)
-    if previous:
+    exit_pair = await db.run_sync(existing, owner, portfolio, body.policy_revision or 0, body.final_id)
+    if previous and exit_pair:
         return previous
     now = datetime.now(UTC)
     if not now - MAX_REVIEW_AGE <= body.checked_at <= now + timedelta(seconds=1):
@@ -140,6 +143,9 @@ async def capture_pair(db, owner, portfolio, body):
     workflow = await db.get(storage.Workflow, final.row.workflow_id)
     if workflow.sequence != body.sequence or _utc(final.row.created_at) < now - MAX_DECISION_AGE:
         raise ValueError("This final is too old for a prospective basket capture")
+    revision = await storage.lookup(db, owner, portfolio, "revision", body.revision_id)
+    if not revision or revision.manifest.get("strategy") != "og":
+        raise ValueError("Only an owned OG input can enter the holdout")
     keys = {item.listing for item in body.rows}
     if len(keys) != len(body.rows):
         raise ValueError("Each basket listing may appear only once")
@@ -155,7 +161,16 @@ async def capture_pair(db, owner, portfolio, body):
     if not keys <= frozen | result["rows"].keys():
         raise ValueError("Basket contains listings outside its saved final and broker review")
     outcomes = freeze_lines(body, result, market, now)
+    exit_evidence = freeze_exit_pair(result, outcomes, revision.manifest, portfolio, now)
     await db.run_sync(_lock_owner, owner)
+    # A settings edit and a basket capture share this owner lock. The
+    # production study must never combine different setting revisions.
+    if (await read_settings(db, owner, portfolio))["revision"] != (body.policy_revision or 0):
+        raise ValueError("Anti-churning settings changed. Refresh the basket before capture")
+    exit_pair = await db.run_sync(existing, owner, portfolio, body.policy_revision or 0, body.final_id)
+    if not exit_pair:
+        db.add(ZerodhaAuditLog(user_id=owner, action=EXIT_PAIR, created_at=now, details=exit_evidence))
+        await db.flush()
     previous = await db.run_sync(existing_pair, owner, portfolio, body.final_id)
     if previous:
         return previous

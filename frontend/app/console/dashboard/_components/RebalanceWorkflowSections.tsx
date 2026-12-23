@@ -3301,7 +3301,7 @@ function ScopedZerodhaBasketPreviewDialog({
   const rawGroupById = new Map<string, string>();
   // Allocate only existing free cash, never a rejected exit's hypothetical proceeds.
   const churnAllowed = new Set<string>();
-  const churnSizing = new Map<string, {action: string; units: number}>();
+  const churnSizing = new Map<string, {action: string; units: number; quote?: ReturnType<typeof verifiedFetchedDisplayQuote>}>();
   const churnSizingReasons = new Map<string, string>();
   if (churnEnabled && churn.data && portfolioAssets.totalAssets != null && availableMargin != null) {
     let cash = Math.max(0, Math.min(availableMargin, Number(churn.data.available_cash ?? 0)) - Math.max(portfolioAssets.totalAssets, Number(churn.data.assets ?? 0)) * Math.max(churnCashReservePct, displayCalculations.parameters.cash) / 100);
@@ -3317,6 +3317,20 @@ function ScopedZerodhaBasketPreviewDialog({
       if (!eligible) {
         const reason = directionalBlockerReason(checked, rawAction);
         if (reason) churnSizingReasons.set(key, reason);
+        continue;
+      }
+      if (churn.data.refinement?.enabled && ["routine_trim", "confirmed_exit"].includes(checked.exit_path ?? "") &&
+          (checked.decision === "Trim" || checked.decision === "Sell All")) {
+        const provider = usBasket ? "US vendor Alpaca" : "Upstox ";
+        const quotes = usBasket ? quoteRead.quotes : quoteRead.upstoxQuotes ?? [];
+        const quote = verifiedFetchedDisplayQuote(quotes.filter(item=>item.source.startsWith(provider)), stock.symbol, stock.exchange);
+        const units = Number(checked.max_sell_quantity);
+        if (!quote || !Number.isFinite(units) || units <= 0) {
+          churnSizingReasons.set(key, "Verified broker quote or rounded exit quantity unavailable.");
+          continue;
+        }
+        churnSizing.set(key, {action:checked.decision, units, quote});
+        churnAllowed.add(key);
         continue;
       }
       if (raw.comparison.difference == null || Math.abs(raw.comparison.difference) < churnWeightTolerance ||
@@ -3380,13 +3394,19 @@ function ScopedZerodhaBasketPreviewDialog({
         ? verifiedFetchedDisplayQuote(quoteRead.quotes, stock.symbol, stock.exchange)
         : verifiedFetchedDisplayQuote(quoteRead.upstoxQuotes ?? [], stock.symbol, stock.exchange);
       const provider = usBasket ? "US vendor Alpaca" : "Upstox ";
-      const price = observedQuote?.price === values.actionSizing.price && observedQuote?.source.startsWith(provider) ? observedQuote : null;
+      const price = observedQuote?.source.startsWith(provider) && (!direction || observedQuote.price === values.actionSizing.price)
+        ? observedQuote : null;
       const weight = values.comparison.difference;
+      const currentLimit = Number(captureReview.refinement?.preview[listing]?.current_sell_quantity ?? 0);
+      const currentSell = direction==="SELL" && rawUnits!=null && weight!=null && Math.abs(weight)>=churnWeightTolerance
+        ? Math.min(rawUnits, currentLimit) : 0;
+      const guardUnits = captureReview.refinement?.enabled && direction!=="BUY" ? currentSell
+        : churnSizing.get(listing)?.quote ? 0 : churnSizing.get(listing)?.units ?? 0;
       raw.set(listing, {
         listing, raw_action: direction === "BUY" ? (action === "Buy New" ? action : "Add more")
           : direction === "SELL" ? (action === "Sell All" ? action : "Trim") : action == null ? null : "Hold",
         raw_units: direction && rawUnits != null ? rawUnits.toFixed(8) : direction ? null : "0",
-        guarded_units: (churnSizing.get(listing)?.units ?? 0).toFixed(8),
+        guarded_units: guardUnits.toFixed(8),
         weight_difference: weight != null && Number.isFinite(weight) && Math.abs(weight) <= 2 ? weight.toFixed(12) : null,
         price: price?.price.toFixed(12) ?? null, price_at: price?.asOf ?? null, price_source: price?.source ?? null,
       });
@@ -3417,6 +3437,7 @@ function ScopedZerodhaBasketPreviewDialog({
     const sizing = metrics?.actionSizing;
     const rawAction = displayCalculations.indiaBasis === "scores" ? null : metrics?.comparison.action ?? null;
     const listing = stockIdentity(stock.symbol, stock.exchange);
+    const exitQuote = churnSizing.get(listing)?.quote;
     const protectedTrade = churnEnabled && !churnAllowed.has(listing);
     const action = protectedTrade ? "Hold" : churnSizing.get(listing)?.action ?? rawAction;
     const direction = draftDirection(action);
@@ -3426,8 +3447,8 @@ function ScopedZerodhaBasketPreviewDialog({
       ? sizing.targetShares : undefined;
     const id = existing?.id ?? `basket:${stockIdentity(stock.symbol, stock.exchange)}`;
     rawGroupById.set(id, basketActionGroup(rawAction, metrics?.comparison.current, metrics?.target));
-    draftGroups.set(id, historyGroup ?? (protectedTrade ? (metrics?.comparison.current ? "Hold" : "No Action") : basketActionGroup(action, metrics?.comparison.current, metrics?.target)));
-    const price = indiaEstimateOnly ? null : metrics?.actionSizing.price ?? null;
+    draftGroups.set(id, (!exitQuote && historyGroup) || (protectedTrade ? (metrics?.comparison.current ? "Hold" : "No Action") : basketActionGroup(action, metrics?.comparison.current, metrics?.target)));
+    const price = exitQuote?.price ?? (indiaEstimateOnly ? null : metrics?.actionSizing.price ?? null);
     const snapshotAmount = protectedTrade ? null : usBasket && price === null ? sizing?.amount : null;
     const units = protectedTrade ? 0 : !churn.previewActive && !indiaEstimateOnly && snapshotAmount == null && Object.hasOwn(manualDraftUnits, id)
       ? (churnEnabled ? Math.min(manualDraftUnits[id], suggested ?? 0) : manualDraftUnits[id]) : suggested;
@@ -3442,7 +3463,7 @@ function ScopedZerodhaBasketPreviewDialog({
       percent: direction === 'SELL' && holding?.quantity ? (units ?? 0) / holding.quantity * 100 : usBasket && suggested ? (units ?? 0) / suggested * 100 : 100,
       orderKind: 'Market', wholeShareReview: tradingViewMarket === 'india' ? existing?.wholeShareReview : undefined, stock: existing?.stock ?? row!.stock, detail: existing?.detail ?? row!.detail,
       technicalScan: existing?.technicalScan ?? null,
-      draftContext: { action, directionConflict: sizing && "directionConflict" in sizing ? sizing.directionConflict : false, originalAction: (existing ? existing.detail.calculatedAction : row!.formulaAction) ?? undefined, suggestedUnits: suggested, sharesAlreadyAtTarget, source: tradingViewMarket === "india" ? upstox?.source : displayQuote(stock.symbol, stock.exchange).ltpSource, asOf: tradingViewMarket === "india" ? upstox?.asOf : displayQuote(stock.symbol, stock.exchange).ltpAsOf },
+      draftContext: { action, directionConflict: !exitQuote && sizing && "directionConflict" in sizing ? sizing.directionConflict : false, originalAction: (existing ? existing.detail.calculatedAction : row!.formulaAction) ?? undefined, suggestedUnits: suggested, sharesAlreadyAtTarget, source: exitQuote?.source ?? (tradingViewMarket === "india" ? upstox?.source : displayQuote(stock.symbol, stock.exchange).ltpSource), asOf: exitQuote?.asOf ?? (tradingViewMarket === "india" ? upstox?.asOf : displayQuote(stock.symbol, stock.exchange).ltpAsOf) },
     };
   };
   const basketRows = savedSwingRun ? orders : [
@@ -3502,8 +3523,9 @@ function ScopedZerodhaBasketPreviewDialog({
   const divergent = (order: ZerodhaBasketPreviewOrder) => indiaSource(order)?.modelPrices.some(model => model.price && order.price && Math.abs(order.price / model.price - 1) >= 0.10);
   const kiteNetPositions = isZerodhaPreview ? (detailsData.portfolioSnapshot as ZerodhaPortfolioSnapshotDetail | null)?.positions?.net : undefined;
   const candidateRows = savedSwingRun ? basketRows : isZerodhaPreview ? basketRows.filter(order => {
-    if (churnEnabled && !churnAllowed.has(stockIdentity(order.symbol, order.exchange))) return false;
-    if (indiaEstimateOnly || selectionLocked || historyGroup || unsettledDeliveryBuy(order, kiteNetPositions)) return false;
+    const key = stockIdentity(order.symbol, order.exchange);
+    if (churnEnabled && !churnAllowed.has(key)) return false;
+    if ((!churnSizing.get(key)?.quote && (indiaEstimateOnly || historyGroup)) || selectionLocked || unsettledDeliveryBuy(order, kiteNetPositions)) return false;
     const final = scoreRevision?.finalRows?.get(stockIdentity(order.symbol,order.exchange));
     const stock = calculationStocks.find(row => stockIdentity(row.symbol,row.exchange) === stockIdentity(order.symbol,order.exchange));
     const quotedAt = Date.parse(order.draftContext?.asOf ?? "");
@@ -3518,7 +3540,7 @@ function ScopedZerodhaBasketPreviewDialog({
     const hasEstimate = order.price === null
       ? order.amount != null && order.amount > 0
       : order.baseUnits != null && order.baseUnits > 0;
-    return displayCalculations.historyReady && saved && usableIndiaBasketScore(saved)
+    return (displayCalculations.historyReady || churnSizing.get(stockIdentity(order.symbol,order.exchange))?.quote) && saved && usableIndiaBasketScore(saved)
       && Boolean(order.draftContext?.action && draftDirection(order.draftContext.action))
       && !order.draftContext?.directionConflict && !order.stock.identityIssue
       && order.currentUnits === saved.settled && order.currentUnits != null && hasEstimate;
@@ -3551,6 +3573,8 @@ function ScopedZerodhaBasketPreviewDialog({
   ] as const) : []);
   const selectableIds = selectableRows.map(order => order.id);
   const availableSelection = JSON.stringify(selectableIds);
+  const needsThreatReview = (order: ZerodhaBasketPreviewOrder) =>
+    Boolean(churnRows[stockIdentity(order.symbol,order.exchange)]?.exit_caution);
   const pilot = useBasketSelectionPilot({
     owner: widthOwner, market: basketMarket, open: open && entryEnabled && !selectionLocked && !scoreRevision?.preview && !churn.previewActive && !churnSettingsOpen,
     sequence: scoreRevision?.sequence, finalId: scoreRevision?.finalId,
@@ -3558,17 +3582,18 @@ function ScopedZerodhaBasketPreviewDialog({
     rows: selectableRows.map(order => {
       const status = entryReviews.get(order.id)?.status;
       return { id: order.id, side: order.side, listing: stockIdentity(order.symbol, order.exchange),
-        ready: status === "market-now" || status === "limit-now" };
+        ready: !needsThreatReview(order) && (status === "market-now" || status === "limit-now") };
     }),
   });
-  const bulkSelectableIds = selectableIds.filter(id => !pilot.isParked(id) || selectedIds.has(id));
+  const bulkSelectableIds = selectableRows.filter(order => selectedIds.has(order.id) ||
+    (!needsThreatReview(order) && !pilot.isParked(order.id))).map(order=>order.id);
   const fundSelection = (rows: ZerodhaBasketPreviewOrder[]) => fundedZerodhaSelection(
     [...rows].sort(compareZerodhaBasketOrdersByScore), availableMargin, portfolioAssets.totalAssets, displayCalculations.parameters.cash,
   );
   const finalRows = scoreRevision?.finalRows;
   const defaultRows = !savedSwingRun && finalRows ? selectableRows.filter(order => {
     const row = finalRows.get(stockIdentity(order.symbol, order.exchange));
-    return row?.status === "Complete" && draftDirection(row.action) === order.side
+    return !needsThreatReview(order) && row?.status === "Complete" && draftDirection(row.action) === order.side
       && (!usBasket || row.action === draftGroups.get(order.id));
   }) : selectableRows;
   const defaultSelection = isZerodhaPreview && !savedSwingRun
@@ -4123,6 +4148,8 @@ function ScopedZerodhaBasketPreviewDialog({
                   loading={churn.loading} reviewError={churn.error} disabled={!widthOwner || Boolean(submission) || placing || usOrderReview} onRefresh={churn.retry}
                   onSaved={() => {setChurnDraft(null); selectionEdited.current = true; onDefaultSelection?.(new Set<string>()); setManualDraftUnits({}); setPriceReviews(new Set()); setUsOrderReview(false); churn.retry();}}
                   sizingReasons={churnSizingReasons} sized={churnSizing} cashTarget={displayCalculations.parameters.cash}
+                  rawSellListings={new Set(basketRows.filter(row=>["Trim","Sell All"].includes(rawGroupById.get(row.id) ?? ""))
+                    .map(row=>stockIdentity(row.symbol,row.exchange)))}
                   maximumStocks={displayCalculations.parameters.maximumStocks} maxWeight={displayCalculations.parameters.normalised} selectableCount={candidateRows.length}/>
                 {churn.error && <p role="alert">{churn.error} <button type="button" className="underline" onClick={churn.retry}>Retry</button></p>}
                 <p>Raw model sell/trim proposals: {displayCalculations.loading || quoteRead.loading || loading ? "Checking…" : displayCalculations.error || !displayCalculations.historyReady || displayCalculations.indiaBasis === "scores" ? "Unavailable" : [...rawGroupById.values()].filter(a => a === "Sell All" || a === "Trim").length} · {churn.previewActive ? "Preview candidates" : "Final selectable trades"}: {churn.previewActive ? candidateRows.length : selectableRows.length} · Raw allocations are estimates; final quantities follow evidence and portfolio checks.</p>

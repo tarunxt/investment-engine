@@ -4,6 +4,7 @@ Read only: no broker requests, no AI calls, no changes to historical evidence.
 The published final and actual ledger are the sources of truth. The chart
 archive is refreshed by its existing ingestion workflow, not by opening a basket.
 """
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import replace
 import json
@@ -12,8 +13,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.domains.scorecards import storage, threat_lineage, market_archive
-from app.domains.scorecards.og_advice_sources import archived_windows, manifest_identity
-from app.domains.scorecards.og_chart_advice import chart_summary
+from app.domains.scorecards.og_advice_sources import manifest_identity
 from app.domains.scorecards.technical_sources import session_calendar, read_verified_calendar_events
 from app.domains.scorecards.us_market_sessions import session_schedule
 from app.domains.zerodha.models import ZerodhaPortfolioSnapshot
@@ -21,13 +21,13 @@ from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 
 from .anti_churning import POLICY_VERSION, completed_after, evaluate, open_lots, replacement_review, score, score_signature
 from .anti_churning_settings import PolicyValues, read_settings
+from .exit_evidence import chart_checks, chart_windows, persistence_evidence
 from .imports import MARKET_TIME
 from .models import PortfolioTrade
-from app.domains.scorecards.og_setup_gate import chart_gate, SCANS
-from app.domains.scorecards.og_chart_advice import CHANNEL_HISTORY_SESSIONS
 from app.domains.scorecards.us_market import sessions as us_sessions
 from .provenance import utc
 from .reconciliation import _holdings, last_reconciliation, newer_executions
+from .refined_exits import VERSION as REFINED_VERSION, refined_exit
 from .schemas import HoldingListing
 from .service import read_history
 
@@ -123,6 +123,63 @@ def saved_finals(db, owner, portfolio, predicate):
         .join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio,
           storage.of_kind("final"), Stage.status == "completed", predicate)
         .order_by(Stage.created_at, Stage.id)).all()
+
+
+def completed_session_scores(db, owner, portfolio, now, schedule, purchase_finals, result):
+    """The latest comparable row per holding and close survives a later partial final."""
+    history = []
+    zone = MARKET_TIME["india" if portfolio == "india" else "us"]
+    trading_days = sorted(schedule)
+    if schedule:
+        first = trading_days[-10:][0]  # Maximum configurable confirmation window.
+        start = datetime.combine(first, datetime.min.time(), tzinfo=zone).astimezone(timezone.utc)
+        history = [
+            entry
+            for entry in saved_finals(db, owner, portfolio, Stage.created_at >= start.replace(tzinfo=None))
+            if utc(entry.created_at) <= now
+        ]
+    methods = method_fingerprints(
+        db, owner, portfolio, [result, *(r[2] for r in purchase_finals), *(r[2] for r in history)],
+    )
+    current = with_methods(result, methods)
+    signatures = {key: score_signature(row) for key, row in current.items()}
+    revision_ids = {entry[2]["revision_id"] for entry in history + purchase_finals
+                    if type((entry[2] or {}).get("revision_id")) is int}
+    cutoffs = dict(db.execute(select(Stage.id, Stage.summary_json["manifest"]["as_of"].as_string())
+        .join(Workflow).where(Workflow.user_id == owner, Workflow.portfolio == portfolio,
+                             storage.of_kind("revision"), Stage.id.in_(revision_ids))).all()) if revision_ids else {}
+    daily, seen = {}, defaultdict(set)
+    closes = [schedule[day] for day in trading_days]
+    for entry in history:
+        source = entry[2] or {}
+        stamp = utc(entry.created_at)
+        if type(source.get("revision_id")) is int:
+            cutoff = threat_lineage.cutoff(cutoffs.get(source["revision_id"]))
+            if not cutoff or cutoff > stamp:
+                continue
+            # Assign an observation to its actual completed input session.
+            # An early morning rerun can update yesterday, never add another day.
+            index = bisect_right(closes, cutoff) - 1
+            if index < 0 or stamp - cutoff > timedelta(days=5):
+                continue
+            day = trading_days[index]
+        else:
+            day = stamp.astimezone(zone).date()
+            if day not in schedule or schedule[day] > stamp:
+                continue
+            cutoff = stamp
+        day_rows = daily.setdefault(day, {})
+        for key, observation in with_methods(source, methods).items():
+            if key not in signatures:
+                continue
+            seen[day].add(key)
+            if signatures[key] and score_signature(observation) == signatures[key] and score(observation.get("final")) is not None:
+                day_rows[key] = {**observation, "evidence_final_id": entry.id, "evidence_cutoff": cutoff}
+    purchase_times = {
+        r.id: min(utc(r.created_at), threat_lineage.cutoff(cutoffs.get(r[2].get("revision_id"))) or utc(r.created_at))
+        for r in purchase_finals if isinstance(r[2], dict)
+    }
+    return current, {r.id: with_methods(r[2], methods) for r in purchase_finals}, daily, seen, purchase_times
 
 
 def india_execution_lineage(rows, holdings, manifest):
@@ -222,25 +279,10 @@ def context(db, owner, portfolio, result, now, schedule, manifest=None):
     fills = read_history(db, owner, portfolio, listing_inputs, utc(snap.captured_at) if snap and market == "india" else now) if listing_inputs else {}
     old_ids = {f.purchase_workflow_final_id for items in fills.values() for f in items if f.purchase_workflow_final_id}
     old_finals = saved_finals(db, owner, portfolio, Stage.id.in_(old_ids)) if old_ids else []
-    history = []
-    # Use the latest published final per completed market date, not each scan.
-    daily = {}
-    local_zone = MARKET_TIME[market]
-    if schedule:
-        earliest = min(schedule)
-        start = datetime.combine(earliest, datetime.min.time(), tzinfo=local_zone).astimezone(timezone.utc)
-        history = saved_finals(db, owner, portfolio, Stage.created_at >= start.replace(tzinfo=None))
-        for entry in history:
-            stamp = utc(entry.created_at)
-            day = stamp.astimezone(local_zone).date()
-            # A morning/intraday scan cannot confirm the completed session.
-            if day in schedule and schedule[day] <= stamp <= now:
-                daily[day] = entry[2]
-    methods = method_fingerprints(db, owner, portfolio, [result, *(r[2] for r in old_finals), *daily.values()])
-    previous = {r.id: with_methods(r[2], methods) for r in old_finals}
-    current = with_methods(result, methods)
+    current, previous, daily, daily_seen, purchase_times = completed_session_scores(
+        db, owner, portfolio, now, schedule, old_finals, result,
+    )
     rows.update(project_scores(current, projected))
-    daily = {day: with_methods(value, methods) for day, value in daily.items()}
     rec = last_reconciliation(db, owner, market)
     if not snap:
         stale_reason = "No broker holdings snapshot available"
@@ -273,6 +315,7 @@ def context(db, owner, portfolio, result, now, schedule, manifest=None):
             return None
     cash, total = money(cash), money(total)
     assets = total + cash if total is not None and cash is not None else None
+    local_zone = MARKET_TIME[market]
     week_start = now.astimezone(local_zone).date()
     week_start -= timedelta(days=week_start.weekday())
     sales = db.execute(select(PortfolioTrade.quantity, PortfolioTrade.price).where(
@@ -280,6 +323,7 @@ def context(db, owner, portfolio, result, now, schedule, manifest=None):
         PortfolioTrade.trade_date >= week_start, PortfolioTrade.trade_date <= now.astimezone(local_zone).date())).all()
     weekly_sold = sum((quantity * price for quantity, price in sales), ZERO)
     return dict(weekly_sold=weekly_sold, rows=rows, snap=snap, holdings=holdings, by_key=by_key, fills=fills, daily=daily,
+                daily_seen=daily_seen, purchase_final_times=purchase_times,
                 previous=previous, stale=bool(stale_reason), pending=bool(pending_reason),
                 stale_reason=stale_reason, pending_reason=pending_reason, issues=issues, ambiguous=ambiguous,
                 cash=cash, assets=assets, projected=projected)
@@ -326,7 +370,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
     if revision is None or revision.manifest.get("strategy") != "og":
         raise ValueError("Anti-churning review requires a saved OG workflow")
     latest = await storage.latest_final(db, owner, portfolio)
-    calendar_events = await read_verified_calendar_events(now, db=db) if market == "india" else []
+    calendar_events = await read_verified_calendar_events(now, db=db, sessions=400) if market == "india" else []
     schedule = schedule_for(market, now, calendar_events)
     data = await db.run_sync(context, owner, portfolio, result, now, schedule, revision.manifest)
     identities = {stock["listing"]: manifest_identity(stock, market)
@@ -337,7 +381,9 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
         identities[execution] = identities.get(source_key)
     schedules = ({venue: session_calendar(now, venue, calendar_events, sessions=180) for venue in ("NSE", "BSE")}
                  if market == "india" else {"us": us_sessions(now, 180)})
-    windows = await archived_windows(db, market, identities, now, now, schedules=schedules)
+    held_lots = {key: open_lots(data["fills"].get(key, [])) for key in data["by_key"]}
+    windows = await chart_windows(db, market, identities, now, schedules, calendar_events, data,
+                                  {key: lots for key, (lots, error) in held_lots.items() if not error})
     source = result.get("threats") or {}
     assessment_doc = (await storage.lookup(db, owner, portfolio, "attempt", source["assessment_output_id"])
                       if isinstance(source.get("assessment_output_id"), int) else None)
@@ -358,7 +404,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
         for key in data["projected"]:
             data["rows"][key]["threats"] = risk_rows[key]["threats"]
     grades = final_rows(assessment_doc.result_json) if assessment_doc and assessment_doc.data.get("card") == "threats" else {}
-    rows = {}
+    rows, refined_rows = {}, {}
     shadows = {n: {} for n in CALIBRATION_THRESHOLDS if n != policy.protection_sessions} if calibration else {}
     shadow_policies = {n: replace(policy, protection_sessions=n) for n in shadows}
     ranked = sorted((key for key, row in data["rows"].items() if row.get("status") == "Complete" and score(row.get("final")) is not None),
@@ -391,7 +437,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
         elif row.get("status") != "Complete" or score(row.get("final")) is None:
             issue = "Saved final score unavailable"
         fills = data["fills"].get(key, [])
-        lots, fifo_error = open_lots(fills)
+        lots, fifo_error = held_lots.get(key, ([], None))
         if fifo_error:
             issue = issue or fifo_error
         delivery_netted = any(getattr(fill, "delivery_quantity", None) is not None for fill in fills)
@@ -404,33 +450,10 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
         chart_window = windows.get(key)
         if chart_window and (not row_sessions or chart_window.get("session") != row_sessions[-1].isoformat()):
             chart_window = None
-        chart = chart_summary(chart_window["bars"]) if chart_window else {}
-        status = chart.get("exit_status", "Unverified")
-        # Reuse the exact existing OG setup admission gates for both markets.
         bars = chart_window["bars"] if chart_window else []
-        tags = {value.partition(":")[0] for value in row.get("screener_runs", ())}
-        if status in ("Allocation-led", "Review breakout") and any(
-                chart_gate(scan, bars)["status"] == "Fits" for scan in SCANS if scan in tags):
-            status = "Verified buy setup"
-        # Reconstruct original setup only from comparable adjusted bars preceding
-        # the actual FIFO purchase. Absence of archived history is not invalidation.
-        if lots and len(bars) >= CHANNEL_HISTORY_SESSIONS + 2:
-            first = lots[0][0]
-            prior_row = data["previous"].get(first.purchase_workflow_final_id, {}).get(score_key, {})
-            prior_tags = {value.partition(":")[0] for value in prior_row.get("screener_runs", ())}
-            original = [bar for bar in bars if date.fromisoformat(bar[0]) < first.trade_date]
-            supports = []
-            for scan in SCANS:
-                if scan not in prior_tags:
-                    continue
-                fit = chart_gate(scan, original)
-                if fit["status"] == "Fits":
-                    metrics = fit["metrics"]
-                    support = metrics.get("base_support") or metrics.get("cross_level") or metrics.get("pullback_low")
-                    if support:
-                        supports.append(support)
-            if supports and all(bar[1][3] < min(supports) * .99 for bar in bars[-2:]):
-                status = "Original thesis invalidated"
+        first_id = lots[0][0].purchase_workflow_final_id if lots else None
+        prior = data["previous"].get(first_id, {}).get(score_key, {})
+        status, setup, thesis = chart_checks(row, chart_window, lots, prior, data["purchase_final_times"].get(first_id), market)
         sold = [f.trade_date for f in fills if f.side == "SELL"]
         age = completed_after(max(sold), row_sessions) if sold else None
         recent_sale = (None if age is None else age < policy.reentry_sessions) if sold else None
@@ -438,10 +461,17 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
             recent_sale = False
         inputs = dict(row=row, holding=position, lots=lots, data_issue=issue, sessions=row_sessions,
                             purchase_rows={i: r[score_key] for i, r in data["previous"].items() if score_key in r},
-                            daily_rows={day: r[score_key] for day, r in data["daily"].items() if score_key in r},
+                            daily_rows={day: r[score_key] for day, r in data["daily"].items()
+                                        if score_key in r and day in row_schedule
+                                        and row_schedule[day] <= r[score_key]["evidence_cutoff"]},
                             threat=threat_status(row, result, now, row_schedule, grades.get(score_key)), chart=status,
                             rank=ranks.get(key), max_stocks=max_stocks, recent_sale=recent_sale)
         decision = evaluate(**inputs, policy=policy)
+        decision["entry_setup"] = setup
+        decision["thesis_evidence"] = thesis
+        decision["persistence_evidence"] = persistence_evidence(
+            row, lots, inputs["purchase_rows"], row_sessions, inputs["daily_rows"], data["daily_seen"], score_key, policy,
+        )
         for lot in decision["fifo_lots"]:
             purchase_day = date.fromisoformat(lot["purchase_date"])
             # Today's still-open acquisition session must not count toward its own protection.
@@ -468,9 +498,7 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
         decision["chart_source"] = chart_window.get("source") if chart_window else None
         decision["chart_session"] = chart_window.get("session") if chart_window else None
         decision["threat_output_id"] = assessment_doc.id if assessment_doc else None
-        observed = [data["daily"][day][score_key]["final"] for day in row_sessions[-5:] if score_key in data["daily"].get(day, {})
-                    and score_signature(row) is not None and score_signature(data["daily"][day][score_key]) == score_signature(row)
-                    and score(data["daily"][day][score_key].get("final")) is not None]
+        observed = [inputs["daily_rows"][day]["final"] for day in row_sessions[-5:] if day in inputs["daily_rows"]]
         decision["five_session_mean"] = sum(observed) / len(observed) if observed else None
         decision["five_session_count"] = len(observed)
         decision["reference_price"] = str(bars[-1][1][3]) if bars else None
@@ -495,6 +523,11 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
                 decision["decision"] = "Watchlist"
                 decision["reason"] = portfolio_blockers[0]["reason"]
         rows[key] = decision
+        if position:
+            settled = held[0].settled_quantity if len(held) == 1 else None
+            alternative = refined_exit(decision, row, settled, data["assets"], policy)
+            refined_rows[key] = {**alternative, "checks": dict(alternative["checks"]),
+                                 "exit_blockers": list(alternative["exit_blockers"])}
         for n, shadow in shadows.items():
             # A holding-period change only affects disposals; entries and the
             # re-entry cooldown retain the current policy. Run the same exit
@@ -507,22 +540,34 @@ async def review(db, owner, portfolio, final_id, *, now=None, policy=None, max_s
             }
     budget = max(ZERO, (data["assets"] or ZERO) * policy.weekly_sell_fraction - data["weekly_sold"])
     apply_sale_budget(rows, market, budget, data["weekly_sold"], data["assets"])
+    apply_sale_budget(refined_rows, market, budget, data["weekly_sold"], data["assets"])
     for shadow in shadows.values():
         apply_sale_budget(shadow, market, budget, data["weekly_sold"], data["assets"])
     replay = None
     if not calibration and include_replay:
         from .anti_churning_replay import read_replay
         replay = await db.run_sync(read_replay, owner, market, sessions, policy.protection_sessions)
-    return {"policy": POLICY_VERSION, "policy_revision": policy_revision, "policy_settings": policy_settings,
+    from .exit_replay import passed_replay
+    qualification = (await db.run_sync(passed_replay, owner, portfolio, policy_revision or 0)
+                     if policy_revision is not None and not calibration else None)
+    enabled = bool(qualification) and not calibration
+    refinement = {"version": REFINED_VERSION, "enabled": enabled, "qualified": bool(qualification),
+                  "preview": {key: {**{name: row.get(name) for name in (
+                      "decision", "reason", "max_sell_quantity", "exit_caution", "exit_path",
+                  )}, "current_sell_quantity": (rows[key]["max_sell_quantity"]
+                      if rows[key]["decision"] in ("Trim", "Sell All") else "0")} for key, row in refined_rows.items()}}
+    return {"policy": REFINED_VERSION if enabled else POLICY_VERSION,
+            "policy_revision": policy_revision, "policy_settings": policy_settings, "refinement": refinement,
             "final_id": final_id, "replay": replay, "weekly_sold": str(data["weekly_sold"]),
             "weekly_sell_budget": str(budget),
             "snapshot_id": data["snap"].id if data["snap"] else None,
             "snapshot_at": utc(data["snap"].captured_at).isoformat() if data["snap"] else None,
-            "checked_at": now.isoformat(), "rows": rows,
+            "checked_at": now.isoformat(), "rows": {**rows, **refined_rows} if enabled else rows,
             "available_cash": str(data["cash"]) if data["cash"] is not None else None,
             "assets": str(data["assets"]) if data["assets"] is not None else None,
             "holding_count": len(data["holdings"]), "max_stocks": max_stocks,
-            **({"shadow_rows": shadows, "snapshot_issue": data["stale_reason"] or data["pending_reason"] or data["issues"].get(None)}
+            **({"shadow_rows": shadows, "refined_rows": refined_rows,
+                "snapshot_issue": data["stale_reason"] or data["pending_reason"] or data["issues"].get(None)}
                if calibration else {})}
 
 

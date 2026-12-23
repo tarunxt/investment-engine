@@ -1,5 +1,6 @@
 import asyncio
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -246,7 +247,11 @@ async def observe_paired_basket(
 @router.get("/{portfolio}/anti-churning/calibration")
 async def calibration_status(
     portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+    study: Literal["holding_period", "refined_exits"] = "holding_period",
 ):
+    if study == "refined_exits":
+        from .exit_replay import status
+        return await status(db, user.id, portfolio)
     from .after_cost_calibration import status
     return await db.run_sync(status, user.id, portfolio)
 
@@ -254,8 +259,13 @@ async def calibration_status(
 @router.post("/{portfolio}/anti-churning/calibration")
 async def evaluate_after_cost(
     portfolio: Portfolio, db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+    study: Literal["holding_period", "refined_exits"] = "holding_period",
 ):
-    from .after_cost_calibration import calibrate
-    result = await calibrate(db, user.id, portfolio)
+    if study == "refined_exits":
+        from .exit_replay import replay
+        result = await replay(db, user.id, portfolio)
+    else:
+        from .after_cost_calibration import calibrate
+        result = await calibrate(db, user.id, portfolio)
     await db.commit()
     return result

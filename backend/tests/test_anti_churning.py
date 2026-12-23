@@ -165,6 +165,20 @@ def test_context_reconciles_current_snapshot_and_deduplicates_session_finals():
         assert len(data["daily"])==2 and data["daily"][date(2026,12,18)]["NSE:FIXTURE"]["final"]==57
         assert data["rows"]["NSE:FIXTURE"]["formula_version"] and data["assets"]==Decimal(600)
         assert data["weekly_sold"]==0
+        partial_stamp = capture + timedelta(minutes=20)
+        db.add(Stage(workflow_id=wf.id, stage="sc1.f.partial", status="completed", created_at=partial_stamp,
+                     summary_json={"result": result | {"rows": [row(25) | {"listing": "NSE:OTHER"}]}}))
+        intraday = Stage(workflow_id=wf.id, stage="sc1.r.intraday", status="completed", created_at=capture,
+                         summary_json={"manifest": {"as_of": datetime(2026,12,18,9,tzinfo=timezone.utc).isoformat()}})
+        db.add(intraday)
+        db.flush()
+        db.add(Stage(workflow_id=wf.id, stage="sc1.f.intraday", status="completed", created_at=partial_stamp,
+                     summary_json={"result": result | {"revision_id": intraday.id,
+                                                      "rows": [row(58) | {"listing": "NSE:FIXTURE"}]}}))
+        db.flush()
+        data = context(db, 1, "india", result, now, schedule_for("india", now))
+        assert data["daily"][date(2026,12,18)]["NSE:FIXTURE"]["final"] == 57
+        assert data["daily"][date(2026,12,17)]["NSE:FIXTURE"]["final"] == 58
     engine.dispose()
 
 

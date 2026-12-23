@@ -167,8 +167,9 @@ def test_policy_settings_owner_market_isolation_and_stale_write(db):
         assert changed["revision"] > 0
         assert (await read_settings(session, 1, "indmoney_us"))["values"]["protection_sessions"] == 10
         assert (await read_settings(session, 2, "india"))["values"]["protection_sessions"] == 10
+        assert await save_settings(session, 1, "india", PolicyUpdate(revision=0, values=values)) == changed
         with pytest.raises(PolicyConflict):
-            await save_settings(session, 1, "india", PolicyUpdate(revision=0, values=values))
+            await save_settings(session, 1, "india", PolicyUpdate(revision=0, values=PolicyValues(protection_sessions=4)))
         reset = await save_settings(session, 1, "india", PolicyUpdate(revision=changed["revision"], values=PolicyValues()))
         assert reset["revision"] > changed["revision"] and reset["values"] == default["values"]
 
