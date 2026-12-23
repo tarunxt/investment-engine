@@ -33,8 +33,22 @@ test("a reload keeps the original stage plan, releases the coordinator lock and 
       return typeof window.releaseUs;
     }), "function");
     assert.equal(await page.evaluate(async () => await checkpoint.claimIndmoneyCoordinator(9) === null), true);
+    await page.evaluate(() => {
+      const plan={owner:9,metadata:{auto_rebalance_portfolio:"indmoney_us",auto_rebalance_sequence:38},
+        stages:[],screens:["trend-pullback","tight-base","base-reclaim"],custom:[],merge:false,waitForParameters:false};
+      checkpoint.saveUsRuleCheckpoint(plan);
+      if (checkpoint.isUsRuleOnlyPlan(["sync"],plan.screens,[],false)) throw new Error("Broker sync was allowed");
+      if (checkpoint.isUsRuleOnlyPlan(["swing"],plan.screens,[],false)) throw new Error("AI stage was allowed");
+      if (checkpoint.isUsRuleOnlyPlan([],plan.screens,[],true)) throw new Error("Merge was allowed");
+      if (checkpoint.isUsRuleOnlyPlan([],["bottom"],[],false)) throw new Error("Non-native screener was allowed");
+    });
     await page.reload();
     const result = await page.evaluate(async () => {
+      const us = checkpoint.readUsRuleCheckpoint(9);
+      if (us?.metadata.auto_rebalance_sequence !== 38 || checkpoint.readUsRuleCheckpoint(10) !== null)
+        throw new Error("US rule-only plan lost identity or owner isolation after reload");
+      checkpoint.clearUsRuleCheckpoint(us);
+      if (checkpoint.readUsRuleCheckpoint(9)) throw new Error("US plan was not cleared");
       const plan = checkpoint.readIndiaCheckpoint(9);
       const release = await checkpoint.claimIndiaCoordinator(9);
       if (!release) throw new Error("Refreshed tab did not reclaim the workflow");

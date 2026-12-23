@@ -141,7 +141,7 @@ import {
 } from "@/app/console/_components/FinalActionablesConsole";
 import { PublishedStockFlow } from "@/components/scorecards/PublishedStockFlow";
 import { workflowStartTimestamp, validWorkflowTimestamp } from "@/lib/workflowStartTimestamp";
-import { claimIndiaCoordinator, claimIndmoneyCoordinator, clearIndiaCheckpoint, readIndiaCheckpoint, saveIndiaCheckpoint, type IndiaWorkflowCheckpoint } from "@/lib/indiaWorkflowCheckpoint";
+import { claimIndiaCoordinator, claimIndmoneyCoordinator, clearIndiaCheckpoint, readIndiaCheckpoint, saveIndiaCheckpoint, clearUsRuleCheckpoint, readUsRuleCheckpoint, saveUsRuleCheckpoint, isUsRuleOnlyPlan, type IndiaWorkflowCheckpoint } from "@/lib/indiaWorkflowCheckpoint";
 import { SavedWorkflowControls, activeExecution, workflowControlKey } from "@/components/scorecards/SavedWorkflowControls";
 import { Button } from "@/components/ui/button";
 import { TradingViewSymbolLink, tradingViewText } from "@/components/shared/TradingViewSymbolLink";
@@ -5591,7 +5591,8 @@ export function RebalanceWorkflowSections({
   const [initialPersisted] = useState(() => runtimeOwner ? readPersistedWorkflow("indmoneyUs", runtimeOwner.id) : null);
   // India uses its reserved-run checkpoint. US polling may restore only the
   // initiating tab's snapshot; other tabs follow the broker's saved history.
-  const initialRunningPortfolio = getRestorableRunningPortfolio(initialPersisted) === "indmoneyUs" ? "indmoneyUs" : null;
+  const initialRunningPortfolio = getRestorableRunningPortfolio(initialPersisted) === "indmoneyUs" &&
+    !(runtimeOwner && readUsRuleCheckpoint(runtimeOwner.id)) ? "indmoneyUs" : null;
   const [states, setStates] = useState<Record<WorkflowPortfolio, WorkflowState>>(() =>
     initialRunningPortfolio && initialPersisted
       ? { ...buildInitialStates(), indmoneyUs: restoreCurrentWorkflowStages(initialPersisted.states.indmoneyUs) }
@@ -8371,7 +8372,7 @@ ${zerodhaExecutionMode === "direct_market"
         setPreflightErrors(current => ({ ...current, [portfolio]: [normalizeError(error)] }));
         return;
       }
-      const runSpecificMode = Boolean(recovery) || specificMode[portfolio];
+      const runSpecificMode = Boolean(resume || recovery) || specificMode[portfolio];
       const stagesToRun = new Set<WorkflowStageKey>(resume?.stages ?? (recovery ? [...cards, "actionables"] : selectedStages[portfolio]));
       const board = market === "india" ? indiaBoard : usBoard;
       if (!board) {
@@ -8555,7 +8556,9 @@ ${zerodhaExecutionMode === "direct_market"
             screens: Object.fromEntries(assignedScreens.map(id => [id, "queued"])),
           },
         }));
-        if (portfolio === "zerodha" && board && runtimeOwner) {
+        if (board && runtimeOwner && (portfolio === "zerodha" ||
+            isUsRuleOnlyPlan(STAGE_ORDER.filter(shouldRunCurrentStage), assignedScreens,
+              customToRun.map(item => item.id), mergeSelected, waitForParameters))) {
           checkpoint ??= {
             owner: runtimeOwner.id, metadata: runMetadata, reservationStartedAt, boardVersion: board.version,
             stages: STAGE_ORDER.filter(shouldRunCurrentStage), screens: assignedScreens, merge: mergeSelected, waitForParameters,
@@ -8564,7 +8567,8 @@ ${zerodhaExecutionMode === "direct_market"
             swingPrompt: swingPrompts[portfolio], analysisOnly: suppressRunOutputs, budget: confirmedBudget,
             pairPlanningBudget: pairBudget, policy: cardPolicies[portfolio],
           };
-          saveIndiaCheckpoint(checkpoint);
+          if (portfolio === "zerodha") saveIndiaCheckpoint(checkpoint);
+          else saveUsRuleCheckpoint(checkpoint);
         }
         auditSession = getAuditSession(portfolio, runMetadata);
       } catch (error) {
@@ -9358,7 +9362,10 @@ ${zerodhaExecutionMode === "direct_market"
         // pending audit writes until bounded persistence attempts finish.
         try {
           await auditSession.drain();
-          if (checkpoint) clearIndiaCheckpoint(checkpoint);
+          if (checkpoint) {
+            if (portfolio === "zerodha") clearIndiaCheckpoint(checkpoint);
+            else clearUsRuleCheckpoint(checkpoint);
+          }
         } catch (error) {
           setCompletionEmailWarnings(current => ({ ...current, [portfolio]: normalizeError(error) }));
         } finally {
@@ -9441,6 +9448,19 @@ ${zerodhaExecutionMode === "direct_market"
     restoredIndia.current = latestIndiaWorkflow.sequence;
     void runWorkflow("zerodha", undefined, undefined, undefined, plan);
   }, [runtimeOwner, indiaHistoryReady, indiaBoard, latestIndiaWorkflow, runWorkflow]);
+
+  const restoredUsRule = useRef<number | null>(null);
+  useEffect(() => {
+    if (!runtimeOwner || !usHistoryReady || !usBoard || !latestUsWorkflow || workflowExecution.current.indmoneyUs.executing) return;
+    const plan = readUsRuleCheckpoint(runtimeOwner.id);
+    if (!plan || restoredUsRule.current === plan.metadata.auto_rebalance_sequence) return;
+    if (latestUsWorkflow.sequence !== plan.metadata.auto_rebalance_sequence || !activeExecution(latestUsWorkflow.status)) {
+      clearUsRuleCheckpoint(plan);
+      return;
+    }
+    restoredUsRule.current = latestUsWorkflow.sequence;
+    void runWorkflow("indmoneyUs", undefined, undefined, undefined, plan);
+  }, [runtimeOwner, usHistoryReady, usBoard, latestUsWorkflow, runWorkflow]);
 
   const syncPortfolioNow = useCallback(
     async (

@@ -689,3 +689,15 @@ roster for eligible Alpaca batch symbols rather than re-fetching the directory
 on every fallback. Reject ambiguous symbols, non-simple vendor share classes,
 wrong MIC, mismatched SEC identity, conflicting configured mappings and other
 owners. Only the existing authorized market-data endpoints are used.
+
+### US rule-only workflow refresh acceptance
+
+A same-tab refresh during a native US rule-only capture must resume the exact
+reserved sequence and frozen selected screener IDs, without starting a new
+capture, broker sync, paid LLM, merge, scorecard or actionables. The
+owner/market-scoped checkpoint is eligible only for the three native rule
+playbooks with no other stages. Non-rule-only US workflows keep the existing
+interruption safeguards. Verify the completed capture and terminal parent
+history after refresh, not just the saved tiles. Regression coverage:
+`frontend/tests/india-workflow-checkpoint.test.mjs` and
+`frontend/tests/rebalance-stage-inputs.test.mjs`.
