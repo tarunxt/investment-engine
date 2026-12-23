@@ -197,7 +197,7 @@ def test_sync_notifies_dashboard_after_snapshot_and_trade_history_commit(monkeyp
     snapshots = Mock()
     def save_snapshot(_, data):
         captured_at = data["captured_at"] + timedelta(seconds=1 if superseded else 0)
-        return SimpleNamespace(**{**data, "captured_at": captured_at})
+        return SimpleNamespace(**{**data, "captured_at": captured_at, "id": 7})
 
     snapshots.upsert_snapshot.side_effect = save_snapshot
     monkeypatch.setattr(tasks, "SyncSessionLocal", lambda: session)
@@ -228,14 +228,20 @@ def test_sync_notifies_dashboard_after_snapshot_and_trade_history_commit(monkeyp
     publisher.publish.side_effect = publish
     monkeypatch.setattr(snapshot_updates.redis, "from_url", lambda *args, **kwargs: redis_connection)
 
+    from app.domains.dashboard import distributions
+    warm = AsyncMock(side_effect=lambda *_: db.commit.assert_called_once())
+    monkeypatch.setattr(distributions, "warm_saved_distribution", warm)
+
     result = tasks.sync_portfolio_snapshot_task.run(7, "scheduled")
 
     assert result["status"] == "completed"
     reconcile.assert_called_once_with(7, "india")
     if superseded:
         publisher.publish.assert_not_called()
+        warm.assert_not_awaited()
     else:
         publisher.publish.assert_called_once()
+        warm.assert_awaited_once_with(7, "india", 7, result["captured_at"])
 
 
 def test_kite_snapshot_updates_subscribe_only_to_the_authenticated_owner(monkeypatch):

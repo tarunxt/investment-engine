@@ -141,6 +141,8 @@ async def test_session_attestation_enqueues_read_only_reconciliation_for_new_ide
     assert response.id == 43
     db.commit.assert_awaited_once()
     publish.assert_called_once_with(11, 43)
-    assert len(background.tasks) == 1
+    assert len(background.tasks) == 2
+    assert background.tasks[1].func is routes.warm_saved_distribution
+    assert background.tasks[1].args == (11, "us", 43, snap.captured_at.isoformat())
     assert background.tasks[0].func is routes.enqueue_reconciliation
     assert background.tasks[0].args == (11, "us")

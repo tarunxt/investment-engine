@@ -4,6 +4,8 @@ import json
 from datetime import UTC, date, datetime
 
 FIELDS = {
+    "cap": ("cap", "cap_asof", "cap_source"),
+    "industry": ("industry", "industry_asof", "industry_source", "source_industry"),
     "technical": ("technical", "technical_asof", "technical_source", "close", "sma50", "sma200"),
     "valuation": ("valuation", "valuation_asof", "valuation_source", "valuation_period", "metric", "multiple", "median", "peers"),
 }
@@ -61,7 +63,9 @@ def recent_facts(fields, today):
             seen = date.fromisoformat(fields[family + "_asof"])
         except (KeyError, ValueError, TypeError):
             continue
-        if 0 <= (today - seen).days <= MAX_AGE:
+        # The AMFI publication is a half-year classification, not a daily quote.
+        max_age = 215 if family == "cap" and fields.get("cap_source") == "AMFI half-year classification" else MAX_AGE
+        if 0 <= (today - seen).days <= max_age:
             result.update({key: fields[key] for key in keys if key in fields})
     return result
 

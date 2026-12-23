@@ -27,3 +27,29 @@ and trading paths are unchanged.
 - Escalate repeated first-quote latency above 15 s or zero coverage after three
   eligible refreshes; compare quote-provider timestamps against collection and
   queue timestamps. Do not claim provider-driven live quote freshness from cached data.
+
+## Holdings distributions — India and US (23 Dec 2026)
+
+Baseline: the authenticated dashboard's India distribution GET returned HTTP 504
+at about 4.03/4.11 seconds, blocking Combined charts while US charts rendered.
+The request was doing 90-day holdings/history reads and historical final-action
+JSON expansion synchronously on every evidence poll. Market-provider evidence
+already had a worker; the heavy database path did not.
+
+| ID | Acceptance / prevention | Automated evidence |
+|---|---|---|
+| D1 | One owner-scoped latest holdings read; history, FX and action JSON materialization must not run in the GET, even with a cold/empty cache. Both markets return verified saved amounts immediately; missing detail is explicit. Target warm GET <1 s, never extend the proxy timeout to disguise the issue. | test_fast_distribution_reads_never_expand_historical_rows_and_coalesce |
+| D2 | Market/snapshot/capture identity isolates cache and coalesces refresh across tabs. Saved-only polls must not dispatch provider work. New snapshots never inherit another capture's action tags. | test_fast_distribution_reads_never_expand_historical_rows_and_coalesce |
+| D3 | Per-section task deadlines/logging, retain prior dated successful history on failure, never re-label stale results as current. | test_materialization_keeps_previous_section_on_failure |
+| D4 | Reuse dated public verified cap/industry observations, preserve source identity, expire observations by their source age. | test_cap_and_industry_reuse_respects_source_age_and_preserves_provenance |
+| D5 | Rendering survives failed transient refresh; retry independently, display last saved capture date and incomplete classification status. Broker portfolio distribution read uses the same path; lazy basket calculation only near its chart. | TypeScript check; dashboard rendering and basket calculations regressions |
+| D6 | Post-commit warming is cache-only/SQL-only for recently registered readers, coalesced by revision. No additional paid provider subscriptions, AI or broker writes/orders; no schema migration. | test_warm_saved_distribution_is_registered_coalesced_and_provider_free; deployment and live receipts |
+
+Production acceptance separately: reload authenticated dashboard, capture HTTP
+statuses/durations and compare India/US/Combined holding totals to saved broker
+captures, verify both display styles and allocation history, then refresh and
+reopen. Check explicit pending/failed historical detail and original as-of
+times; verify repeated tabs do not dispatch duplicate worker work. Measure cold
+and warm reads, inspect worker materialization timing and no 504s. Targets
+are not claims until measured in production. Rollback reverts code; cache keys
+remain isolated and expire, no DB schema or trade state changes.

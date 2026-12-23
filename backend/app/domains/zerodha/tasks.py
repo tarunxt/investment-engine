@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 from celery.exceptions import MaxRetriesExceededError
 from datetime import date, datetime, timezone
@@ -158,6 +160,7 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
             result["trade_history_status"] = trade_status
             if trade_status in {"partial", "unavailable"}:
                 audit.log(user_id, "portfolio_trade_history_incomplete", details={"status": trade_status, "source": source})
+            distribution_snapshot_id = snapshot.id
             db.commit()
             enqueue_reconciliation(user_id, "india")
             if trade_status in {"partial", "unavailable"}:
@@ -168,6 +171,13 @@ def sync_portfolio_snapshot_task(self, user_id: int, source: str = "manual"):
                     logger.exception("Could not enqueue Kite trade history recovery for user %s", user_id)
             if not superseded:
                 publish_saved_snapshot(user_id, saved_at)
+                # Warming is read-only and conditional on recent dashboard use.
+                # A cache failure cannot invalidate the committed broker snapshot.
+                from app.domains.dashboard.distributions import warm_saved_distribution
+                try:
+                    asyncio.run(warm_saved_distribution(user_id, "india", distribution_snapshot_id, saved_at.isoformat()))
+                except Exception:
+                    logger.exception("Could not warm saved India distribution")
             logger.info(
                 "Zerodha portfolio snapshot synced for user %s on %s via %s",
                 user_id,

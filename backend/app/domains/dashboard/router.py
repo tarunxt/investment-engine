@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import Response as FastAPIResponse
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -103,11 +103,11 @@ async def portfolio_revisions(response: Response, db=Depends(get_async_db),
 
 
 @router.get("/distributions/{market}")
-async def portfolio_distributions(market: Market, response: Response, db=Depends(get_async_db),
+async def portfolio_distributions(market: Market, response: Response, background: BackgroundTasks, db=Depends(get_async_db),
                                   current_user: User = Depends(get_current_user), saved_only: bool = False):
     response.headers["Cache-Control"] = "private, no-store"
     await require_market_enabled(db, current_user.id, market)
-    return await load_distribution(db, current_user.id, market, saved_only=saved_only)
+    return await load_distribution(db, current_user.id, market, saved_only=saved_only, background=background)
 
 
 async def require_market_enabled(db, user_id: int, market: Market):
