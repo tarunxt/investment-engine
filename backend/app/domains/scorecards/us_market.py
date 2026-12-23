@@ -157,7 +157,7 @@ def source_failure(telemetry, source, error):
 
 
 async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_nasdaq=True, rule_inputs=False,
-                  first_trades=None):
+                  first_trades=None, limited_sources=None):
     if not schedule:
         return {}
     ticker = us_ticker(listing.split(":", 1)[1])
@@ -174,7 +174,16 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
         return all(day in rows for day in schedule if day >= first_day)
 
     best = {}
+
+    def failure(source, error):
+        source_failure(telemetry, source, error)
+        if (limited_sources is not None and isinstance(error, httpx.HTTPStatusError)
+                and error.response.status_code == 429):
+            limited_sources.add(source)
+
     for host in ("query2", "query1"):
+        if limited_sources is not None and "yahoo_chart" in limited_sources:
+            break
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
         try:
             if telemetry is not None:
@@ -184,7 +193,7 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
             rows = chart_records(response.json()["chart"]["result"][0], listing, cutoff, schedule,
                                  str(response.request.url), first_trades=first_trades)
         except ERRORS as exc:
-            source_failure(telemetry, "yahoo_chart", exc)
+            failure("yahoo_chart", exc)
             continue
         source_outcome(telemetry, "yahoo_chart", "received" if latest in rows else "window_close_missing")
         if rule_inputs and reconciled(best, rows):
@@ -193,7 +202,7 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
             best = rows
         if complete(best):
             break
-    if complete(best) or not allow_nasdaq:
+    if complete(best) or not allow_nasdaq or (limited_sources is not None and "nasdaq_history" in limited_sources):
         return best
     venue, symbol = listing.split(":", 1)
     security = "etf" if listing == BENCHMARK or venue == "NYSEARCA" else "stocks"
@@ -208,7 +217,7 @@ async def history(client, listing, cutoff, schedule, *, telemetry=None, allow_na
         response.raise_for_status()
         rows = nasdaq_records(response.json()["data"], listing, cutoff, schedule, str(response.request.url))
     except ERRORS as exc:
-        source_failure(telemetry, "nasdaq_history", exc)
+        failure("nasdaq_history", exc)
         return best
     if first_trades is not None and listing in first_trades:
         rows = {day: row for day, row in rows.items() if day >= first_trades[listing]}
@@ -445,6 +454,43 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
     async with httpx.AsyncClient(timeout=5, headers={"User-Agent": AGENT}, follow_redirects=False,
                                  event_hooks=bottom_metrics.http_hooks()) as client:
         gate = asyncio.Semaphore(8)
+        limited_sources = set() if wide_rule_capture else None
+
+        async def supplemental_history(pending, feed):
+            from .us_technical import RULE_BATCH_TIMEOUT, alpaca_history
+
+            closes = {datetime.fromisoformat(close).date(): datetime.fromisoformat(close) for close in schedule.values()}
+            options = {"feed": feed, "identities": identities} if feed == "sip" else {}
+            discovery = rule_inputs and observed_at is not None and (feed == "sip" or wide_rule_capture)
+            if discovery:
+                options.update(feed=feed, identities=identities, discover_verified=True, telemetry=archive_stats,
+                               data_available_at=archive_observation_cutoff(cutoff, schedule, observed_at))
+            try:
+                if durable:
+                    archive_stats["supplemental_history_requests"] += 1
+                received = await asyncio.wait_for(
+                    alpaca_history(client, owner, pending, cutoff, closes, **options),
+                    timeout=RULE_BATCH_TIMEOUT + 8 if discovery else 9,
+                )
+            except (TimeoutError, *ERRORS) as exc:
+                source_failure(archive_stats, f"alpaca_{feed}", exc)
+                return {}
+            except Exception:
+                log.exception("US fallback price feed unavailable")
+                source_outcome(archive_stats, f"alpaca_{feed}", "unavailable")
+                return {}
+            source_outcome(archive_stats, f"alpaca_{feed}", "received" if received else "unavailable")
+            return {key: captured_history({
+                day.isoformat(): {**bar, "listing": key, "basis": "provider-split-adjusted", "feed": f"alpaca-{feed}"}
+                for day, bar in received[key].items() if bar
+            }, identities.get(key)) for key in pending & received.keys()}
+
+        # A cold, wide watchlist is cheaper to fetch from the verified batch feed
+        # than one symbol at a time. Archive hits can still use their saved bars.
+        batch_first = {key for key in keys if last not in shared.get(key, {}) and last not in archived.get(key, {})}
+        if not (owner is not None and schedule and wide_rule_capture and observed_at is not None and len(batch_first) > 100):
+            batch_first.clear()
+        batched = await supplemental_history(batch_first, "sip") if batch_first else {}
 
         async def load(key):
             if key in cached and not basis_check_at:
@@ -463,6 +509,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             )
             if complete and not recheck_basis:
                 return saved
+            if len(batch := batched.get(key, {})) == len(schedule):
+                return batch
             query = schedule
             incremental = (durable and public and saved and
                            all((row.get("basis"), row.get("feed")) in market_archive.US_FEEDS for row in saved.values()))
@@ -477,6 +525,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             options = {"telemetry": archive_stats} if durable else {}
             if rule_inputs:
                 options.update(rule_inputs=True, first_trades=first_trades)
+            if limited_sources is not None:
+                options["limited_sources"] = limited_sources
             async with gate:
                 fresh = captured_history(await history(client, key, cutoff, query, **options), identity)
                 listing_start = (first_trades or {}).get(key, "")
@@ -519,44 +569,25 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             key: available[key] if key in available else timed_out(key)
             for key in keys
         }
+        for key, rows in batched.items():
+            start = (first_trades or {}).get(key, "")
+            rows = {day: row for day, row in rows.items() if day >= start}
+            if quality(rows) > quality(observed[key]):
+                observed[key] = rows
         if owner is not None and schedule:
-            from .us_technical import alpaca_history
-            closes = {datetime.fromisoformat(close).date(): datetime.fromisoformat(close) for close in schedule.values()}
             # Keep each provider on its own adjustment and volume basis.
             for feed in ("sip", "iex") if rule_inputs else ("iex",):
                 pending = {
                     key for key, rows in observed.items()
                     if (feed == "sip" or not rule_inputs or last not in rows)
+                    and (feed != "sip" or key not in batch_first)
                     and any(day not in rows for day in schedule if day >= (first_trades or {}).get(key, ""))
                 }
                 if not pending:
                     continue
-                options = {"feed": "sip", "identities": identities} if feed == "sip" else {}
-                verified_recovery = feed == "sip" and observed_at is not None
-                if verified_recovery:
-                    options.update(discover_verified=True, telemetry=archive_stats,
-                                   data_available_at=archive_observation_cutoff(cutoff, schedule, observed_at))
-                try:
-                    if durable:
-                        archive_stats["supplemental_history_requests"] += 1
-                    fallback = await asyncio.wait_for(
-                        alpaca_history(client, owner, pending, cutoff, closes, **options), timeout=16 if verified_recovery else 9)
-                except (TimeoutError, *ERRORS) as exc:
-                    source_failure(archive_stats, f"alpaca_{feed}", exc)
-                    fallback = {}
-                except Exception:
-                    log.exception("US fallback price feed unavailable")
-                    source_outcome(archive_stats, f"alpaca_{feed}", "unavailable")
-                    fallback = {}
-                else:
-                    source_outcome(archive_stats, f"alpaca_{feed}", "received" if fallback else "unavailable")
-                for key in pending & fallback.keys():
+                for key, rows in (await supplemental_history(pending, feed)).items():
                     listing_start = (first_trades or {}).get(key, "")
-                    rows = captured_history({
-                        day.isoformat(): {**item, "listing": key, "basis": "provider-split-adjusted",
-                                          "feed": f"alpaca-{feed}"}
-                        for day, item in fallback[key].items() if item and day.isoformat() >= listing_start
-                    }, identities.get(key))
+                    rows = {day: row for day, row in rows.items() if day >= listing_start}
                     if quality(rows) > quality(observed[key]):
                         observed[key] = rows
     short = {key: {day: rows[day] for day in short_schedule if day in rows}

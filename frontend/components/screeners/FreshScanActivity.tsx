@@ -19,7 +19,9 @@ export function FreshScanActivity({ workflow }: { workflow: WorkflowScreens[stri
       {checkingCharts && <span className="block">Recovering verified six-month chart data…</span>}
     </p>
     {capture_overdue && <p className="mt-1 text-xs text-amber-900">
-      {relay_retried ? "Capture delayed. Scheduler retry queued. " : "Capture delayed. "}
+      {relay_retried
+        ? "Scheduler retry requested. Check that the scheduler’s browser is signed in to Cred-X and Screener.in. "
+        : "Capture delayed. "}
       <Link href={portfolioCsvHref("india")} className="font-medium underline">Review pending requests</Link>
     </p>}
     <TileMetrics rows={[["Duration", <RuleTileDuration key="duration" startedAt={started_at} live/>]]}/>

@@ -162,8 +162,8 @@ def india_tight_base_error(coverage):
     return None
 
 
-async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, directory_unavailable=False,
-                                      owner=None, setup=None, recovery=None, priority=None):
+async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=False, allow_network=True,
+                                      directory_unavailable=False, owner=None, setup=None, recovery=None, priority=None):
     from app.domains.bottom_fishing.archive_readiness import archive_scope
     from .research import INDIA
 
@@ -193,7 +193,7 @@ async def india_tight_base_assessment(db, resolutions, captured_at, *, recover=F
         # Evaluate every pending listing against saved evidence before choosing which can use network calls.
         missing = await read({key: isin for key, isin in identities.items() if key not in state.decisions}, known_at,
                              use_cached=recover and owner is not None)
-        if recover and missing:
+        if recover and allow_network and missing:
             from .india_tight_base_archive import index_action_history, repair_india_tight_base_archive
 
             master = (manifest.payload.get("instruments") or {}) if manifest else {}

@@ -1111,6 +1111,7 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                 dataset = await gpt_csv_output.dataset(saved["id"], "india", Response(), db, OWNER, scan=scan)
                 assert dataset["columns"] == list(CSV_HEADERS)
                 if scan == "tight-base":
+                    assert india_assessment.await_args.kwargs["allow_network"] is False
                     assert saved["valid"] == 1
                     assert [row["listing"] for row in dataset["rows"]] == ["NSE:RELIANCE"]
                     assert "126 day channel position <= 25" in dataset["capture"]["required_query"]
@@ -1142,9 +1143,12 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
                     {"NSE:RELIANCE": revised}, {"candidates": 3, "qualified": 1, "unverified": 0, "excluded": 1},
                 )
                 monkeypatch.setattr(tight_base_refresh, "redis_client", lambda: FakeRedis(decode_responses=True))
-                await tight_base_refresh.retry_recent_capture(audit_db.sessions)
+                assert await tight_base_refresh.retry_recent_capture(audit_db.sessions)
+                assert india_assessment.await_args.kwargs.get("allow_network", True)
             else:
                 monkeypatch.setattr(tight_base_refresh, "REPAIR_GRACE", timedelta(0))
+                assert (await workflow_screeners.start_runs(42, req, db, OWNER, selection))["tight-base"]["checking_tight_base_charts"]
+                monkeypatch.setattr(tight_base_refresh, "FIRST_RECHECK_GRACE", timedelta(0))
             outputs = await workflow_screeners.start_runs(42, req, db, OWNER, selection)
             assert {scan: row["count"] for scan, row in outputs.items()} == dict(zip(selected, [1, 2, 1, 0]))
             expected = "completed" if recovered_before_freeze else "partial"
@@ -1173,9 +1177,10 @@ async def test_playbook_queries_and_captures_are_pinned_for_stage3(audit_db, mon
             }, scored, "moving_average")
             assert explanation["inputs"]["channel position"]["value"] == (0.2 if recovered_before_freeze else 0.125)
         assert india_assessment.await_count == (2 if recovered_before_freeze else 1)
-        assert {key: value for key, value in india_assessment.await_args.kwargs.items() if key != "recovery"} == {
-            "recover": True, "directory_unavailable": False, "owner": OWNER.id,
-        }
+        expected_args = {"recover": True, "directory_unavailable": False, "owner": OWNER.id}
+        if not recovered_before_freeze:
+            expected_args.update(allow_network=False, setup=None)
+        assert {key: value for key, value in india_assessment.await_args.kwargs.items() if key != "recovery"} == expected_args
         assert india_assessment.await_args.kwargs["recovery"].batches == 0
         india_assessment.return_value = ({}, {"candidates": 3, "qualified": 0, "unverified": 0, "excluded": 1})
         rechecked = await client.post(recheck_path)
