@@ -184,7 +184,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
     return keys(c).flatMap(key => providers.find(target => target.provider+"::"+target.model===key) ?? []);
   }
   async function launch(c:CardKey, retry?:number, evidenceOnly=false){
-    if(!detail)throw Error("Select a Stage 2 revision first.");
+    if(!detail)throw Error("Select a scoring input revision first.");
     const targets=evidenceOnly || (c==="technical" && broker==="indmoney_us" && !retry) ? [] : configuredTargets(c);
     if (c!=="technical" && keys(c).length!==targets.length) throw Error("Choose available models for "+titles[c]);
     if (!targets.length && (c!=="technical" || retry)) throw Error("Choose a model for "+titles[c]);
@@ -256,7 +256,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
   return <dialog ref={dialog} onCancel={onClose} className="fixed inset-0 m-auto max-h-[94vh] w-[min(96vw,1320px)] max-w-none overflow-auto rounded-2xl border bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-900/40" aria-label="Scorecards">
     <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{titles[stage]}</h2><button className={button} onClick={onClose}>Close</button></div>
     {!launchMode && <nav className="my-3 flex flex-wrap gap-2">{(["source",...cards,"actionables"] as const).map(c=><button className={button} aria-pressed={c===stage} key={c} onClick={()=>{setStage(c);setError("");}}>{titles[c]}</button>)}</nav>}
-    <label>Stage 2 revision <select className={input} value={id} disabled={Boolean(launchMode && revisionId)} onChange={e=>launchMode?setId(Number(e.target.value)):sourceChanged(Number(e.target.value))}><option value={0}>Select a publication</option>{revs.map(r=><option key={r.id} value={r.id}>#{r.id} · Run {r.sequence} · {r.created_at}</option>)}</select></label> {!launchMode&&id>0&&revisionId!==id&&<button className={button} onClick={()=>onRevision(id)}>Use this revision for the workflow</button>}
+    <label>Scoring input revision <select className={input} value={id} disabled={Boolean(launchMode && revisionId)} onChange={e=>launchMode?setId(Number(e.target.value)):sourceChanged(Number(e.target.value))}><option value={0}>Select a publication</option>{revs.map(r=><option key={r.id} value={r.id}>#{r.id} · Run {r.sequence} · {r.created_at}</option>)}</select></label> {!launchMode&&id>0&&revisionId!==id&&<button className={button} onClick={()=>onRevision(id)}>Use this revision for the workflow</button>}
     {error&&<p role="alert" className="my-2 text-red-700">{error}</p>}
     {detail && (stage === "source" || card) && <CsvScorecardInputs key={detail.id} manifest={detail.manifest}
       market={portfolio === "zerodha" ? "india" : "us"}/>}
@@ -365,7 +365,7 @@ export function ScorecardReview({portfolio,stage:initial,revisionId,initialAttem
           <strong>Provisional publication #{final.id}.</strong> Awaiting {final.pending_cards.map(nameOf).join(", ")}. Row coverage refers to the scorecards available in this revision.
         </p>
         : <p role="status">Results available. Waiting for {final.pending_cards.map(nameOf).join(", ")}.</p>)}
-      <p>{final.pending_cards?.length ? "Provisional" : "Final"} #{final.id} · Stage 2 #{final.revision_id} · {meanForFinal
+      <p>{final.pending_cards?.length ? "Provisional" : "Final"} #{final.id} · Scoring input revision #{final.revision_id} · {meanForFinal
         ? "Simple average of available scores for each listing"
         : Object.entries(final.available_weights ?? final.policy.weights).filter(([,w])=>w>0).map(([c,w])=>nameOf(c)+" "+fmt(w)+"%").join(" · ")}</p>
       <dl className="grid gap-2 rounded-lg border border-slate-200 p-3 text-sm sm:grid-cols-2">
