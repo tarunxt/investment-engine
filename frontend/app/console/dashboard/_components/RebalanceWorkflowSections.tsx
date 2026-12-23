@@ -4305,7 +4305,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                   : undefined}>—</td>
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-700">{formatBasketCurrency(estimatePrice ? editableDraftAmount(order.units, estimatePrice.price) : order.amount, basketCurrency)}</td>
                                 <td className="px-4 py-3">
-                                  {hasDraftQuantity ? "Market" : "—"}
+                                  {hasDraftQuantity ? <span>Market</span> : "—"}
                                 </td>
                                 <td className="whitespace-nowrap px-4 py-3 text-xs font-semibold text-slate-600">
                                   {isSkipped ? (
@@ -4396,7 +4396,7 @@ function ScopedZerodhaBasketPreviewDialog({
                                 <td>—</td>{providerPriceCell(row.symbol, row.exchange)}
                                 <td className="whitespace-nowrap px-4 py-3">{useIndiaDraftPrice ? formatBasketCurrency(estimatePrice, basketCurrency) : "—"}</td><td>—</td>
                                 <td className="whitespace-nowrap px-4 py-3">{isZerodhaPreview && !swingRow ? formatBasketCurrency(amount, basketCurrency) : "—"}</td>
-                                <td className="px-4 py-3">—</td>
+                                <td className="px-4 py-3">{isZerodhaPreview && !swingRow && (units ?? 0) > 0 ? "Market" : "—"}</td>
                                 <td className="px-4 text-xs">{row.sizing_reason === "Hold" ? "Review only" : row.sizing_reason ?? "Review only"}</td>
                               </tr>
                               {entryReview && entryDetailsRow(id, entryReview)}
