@@ -568,6 +568,7 @@ test('actual broker preview renders US copy and labels without India routing con
      assert.equal(checkbox.props.disabled,true);
    }
    assert.doesNotMatch(reviewHtml,/No basket rows available/);
+   assert.doesNotMatch(reviewHtml,/>Market</);
    assert.equal(find(review,n=>n.type===Button&&n.props.children==='Place Order').props.disabled,true);
  }
  const listings = [
@@ -604,7 +605,7 @@ test('actual broker preview renders US copy and labels without India routing con
  }
  assert.match(sizedReview, /INR 41904/); // 97 × 432
  assert.match(sizedReview, /INR 5616/); // 13 × 432
- assert.match(sizedReview, />Market</);
+ assert.equal((sizedReview.match(/>Market</g) ?? []).length, 2);
  const unitHooks=hooks(), interactive={exports:{}};
  const interactiveBindings={...bindings,useState:unitHooks.bindings.useState};
  new Function('exports','module','require',...Object.keys(interactiveBindings),output)(interactive.exports,interactive,require,...Object.values(interactiveBindings));
@@ -777,7 +778,11 @@ test('actual broker preview renders US copy and labels without India routing con
  const actions=['Sell All','Trim','Buy New','Add more','Hold'];
  const allocationUniverse=actions.map((action,index)=>({id:`display-${index}`,formulaAction:action,formulaScore:index/10,stock:{key:`NSE:FIXTURE${index}`,symbol:`FIXTURE${index}`,exchange:'NSE',rows:[]},detail:{calculatedScore:index/10}}));
  const display=result.exports.ScopedZerodhaBasketPreviewDialog({...props,orders:[],allocationUniverse,tradingViewMarket:'india',basketBrokerLabel:'Zerodha',onPlaceOrder});
- const displayHtml=renderToStaticMarkup(display);for(let i=0;i<actions.length;i++)assert.ok(displayHtml.includes(`FIXTURE${i}`));assert.equal((displayHtml.match(/aria-label="Select NSE FIXTURE/g)??[]).length,5);assert.match(displayHtml,/>Market</);assert.doesNotMatch(displayHtml,/visible selectable selected|display-only/);
+ const displayHtml=renderToStaticMarkup(display);
+ for(let i=0;i<actions.length;i++)assert.ok(displayHtml.includes(`FIXTURE${i}`));
+ assert.equal((displayHtml.match(/aria-label="Select NSE FIXTURE/g)??[]).length,5);
+ assert.doesNotMatch(displayHtml,/>Market</);
+ assert.doesNotMatch(displayHtml,/visible selectable selected|display-only/);
  const regroupedBindings={...bindings,basketActionGroup:math.basketActionGroup,actionQuantityMatchesDraft:math.actionQuantityMatchesDraft,useBasketDisplayCalculations:()=>({parameters:math.defaultDisplayParameters(),popupOpen:false,showAll:true,lower:-2,upper:1.5,cells:()=>Array.from({length:9},(_,i)=>React.createElement('td',{key:i},'derived')),headers:null,renderDisclosure:()=>null,renderPopup:()=>null,setParameters:()=>{},metrics:stock=>({comparison:{action:stock.symbol==='ABC'?'Sell All':'Trim'},actionSizing:{stocks:-5}}),units:()=>React.createElement('button',{},'-5')})};
  const regrouped={exports:{}};new Function('exports','module','require',...Object.keys(regroupedBindings),output)(regrouped.exports,regrouped,require,...Object.values(regroupedBindings));
  const originalHold={formulaAction:'Hold',formulaScore:1,stock:{key:'NSE:ICICIBANK',symbol:'ICICIBANK',exchange:'NSE',rows:[]},detail:{calculatedScore:1}};
