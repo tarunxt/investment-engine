@@ -177,7 +177,8 @@ import {
 import { getAutoRebalanceRunDisplayLabel, getRunDetailPathFromPrompt } from "@/lib/runPresentation";
 import { apiService as workflowApiService } from "@/services/api";
 import { APIError, NetworkError, apiService } from "@/services/api";
-import { isAnalysisRunForStage } from "@/lib/rebalanceRunIdentity";
+import { getAnalysisRunIdentity, isAnalysisRunForStage } from "@/lib/rebalanceRunIdentity";
+import { loadRebalanceCostRunSummaries, REBALANCE_COST_THREAT_LIMIT } from "@/lib/rebalanceCostHistory";
 import { buildOutputSourceJobs } from "@/lib/outputSourceJobs";
 import {
   AutoRebalanceAuditSession,
@@ -217,6 +218,7 @@ import type {
   WorkflowSpendLimit,
   AutoRebalanceRunMetadata,
   AutoRebalanceStageKey,
+  RunListItem,
   RunResponse,
   ZerodhaThreatAnalysis,
 } from "@/types/api";
@@ -1855,7 +1857,9 @@ function withInrCost(info: Partial<StageInfo>, usdInrRate: number) {
   };
 }
 
-function getLatestRunTimestamp(run: RunResponse) {
+function getLatestRunTimestamp(run: Pick<RunResponse, "updated_at" | "exported_at" | "created_at"> & {
+  run_jobs?: readonly { job?: Pick<JobResponse, "updated_at" | "created_at"> | null }[];
+}) {
   const timestamps = [
     run.updated_at,
     run.exported_at,
@@ -2164,24 +2168,13 @@ function getRunJobDisplayModels(jobs: JobResponse[]) {
   });
 }
 
-function getRunLlmLabel(run: RunResponse) {
-  const jobs = run.run_jobs?.map((link) => link.job).filter(Boolean) ?? [];
-  if (jobs.length === 0) return { provider: "Unknown", model: "No LLM jobs" };
-  if (jobs.length === 1) {
-    return { provider: jobs[0]?.provider ?? "Unknown", model: jobs[0]?.model ?? "Unknown" };
-  }
-  return { provider: `${jobs.length} LLMs`, model: "Model mix" };
-}
-
 function getAutoRebalanceStageForRun(
-  run: RunResponse,
+  run: RunListItem,
   portfolio: WorkflowPortfolio,
 ): AutoRebalanceCostBreakdownItem["stage"] | null {
   const market: SwingTradeMarket = portfolio === "zerodha" ? "india" : "us";
-  if (isCompletedRebalanceRun(run, market)) return "rebalance";
-  if (isCompletedTechnicalScanRun(run, market)) return "technical";
-  if (isAnalysisRunForStage(run, "swing", market)) return "swing";
-  return null;
+  const identity = getAnalysisRunIdentity(run);
+  return identity.market === market && identity.stage !== "threats" ? identity.stage : null;
 }
 
 function buildThreatCostBreakdownItem(
@@ -2206,23 +2199,22 @@ function buildThreatCostBreakdownItem(
 }
 
 function buildRunCostBreakdownItems(
-  run: RunResponse,
+  run: RunListItem,
   portfolio: WorkflowPortfolio,
 ): AutoRebalanceCostBreakdownItem[] {
   const stage = getAutoRebalanceStageForRun(run, portfolio);
   if (!stage) return [];
-  const jobs = run.run_jobs?.map((link) => link.job).filter((job): job is JobResponse => Boolean(job)) ?? [];
+  const jobs = run.run_jobs.map((link) => link.job);
   if (jobs.length === 0) {
-    const { provider, model } = getRunLlmLabel(run);
     return [{
       id: `run:${run.id}:${stage}`,
       stage,
       sourceType: "run",
       runId: run.id,
       timestamp: getLatestRunTimestamp(run),
-      runPrompt: run.prompt,
-      provider,
-      model,
+      runPrompt: run.prompt_preview,
+      provider: "Unknown",
+      model: "No LLM jobs",
       status: run.status,
       costUsd: null,
       llmCount: 0,
@@ -2238,7 +2230,7 @@ function buildRunCostBreakdownItems(
     runId: run.id,
     jobId: job.id,
     timestamp: job.updated_at ?? job.created_at ?? getLatestRunTimestamp(run),
-    runPrompt: run.prompt,
+    runPrompt: run.prompt_preview,
     provider: job.provider,
     model: job.model,
     status: job.status || run.status,
@@ -2251,9 +2243,10 @@ function buildRunCostBreakdownItems(
 }
 
 function buildAutoRebalanceScanGroups(
-  runs: RunResponse[],
+  runs: RunListItem[],
   threatHistory: PortfolioAnalysisHistoryItem[],
   portfolio: WorkflowPortfolio,
+  limited: boolean,
 ): AutoRebalanceScanGroup[] {
   const maxGapMs = 90 * 60 * 1000;
   const items = [
@@ -2334,7 +2327,10 @@ function buildAutoRebalanceScanGroups(
         sequence = explicitSequence;
         canUseExplicitLabel = true;
       }
-      const fallbackLabel = portfolio === "zerodha" ? `India Run #${sequence}` : `IndMoney US Run #${sequence}`;
+      const marketLabel = portfolio === "zerodha" ? "India" : "INDmoney US";
+      const fallbackLabel = limited && !canUseExplicitLabel
+        ? `${marketLabel} · ${getAutoRebalanceItemJobNumber(sortedItems[0])}`
+        : `${marketLabel} Run #${sequence}`;
       const explicitLabel = sortedItems.find((item) => item.autoRebalanceLabel)?.autoRebalanceLabel ?? null;
       const label = canUseExplicitLabel && explicitLabel ? explicitLabel : fallbackLabel;
       return {
@@ -2387,6 +2383,7 @@ function groupAutoRebalanceItemsByStage(items: AutoRebalanceCostBreakdownItem[])
     "swing",
     "rebalance",
     "technical",
+    "pairwise",
   ];
   return stageOrder
     .map((stage) => ({
@@ -4893,7 +4890,9 @@ function AutoRebalanceCostHistoryDialog({
   portfolio,
   groups,
   loading,
+  limited,
   error,
+  onRetry,
   usdInrRate,
   onClose,
 }: {
@@ -4901,7 +4900,9 @@ function AutoRebalanceCostHistoryDialog({
   portfolio: WorkflowPortfolio | null;
   groups: AutoRebalanceScanGroup[];
   loading: boolean;
+  limited: boolean;
   error: string | null;
+  onRetry: () => void;
   usdInrRate: number;
   selectedGroup: AutoRebalanceScanGroup | null;
   onSelectGroup: (group: AutoRebalanceScanGroup) => void;
@@ -4927,6 +4928,9 @@ function AutoRebalanceCostHistoryDialog({
               Each Run button press is tracked as an independent India or IndMoney US run.
               Each run section is split by stage, and each stage can list one or many LLM/source rows.
             </p>
+            <Link href={URLs.routes.console.autoRebalanceRuns(portfolio)} className="mt-2 inline-block text-sm font-semibold text-blue-700 hover:underline">
+              Browse saved workflow runs
+            </Link>
           </div>
           <button
             type="button"
@@ -4939,15 +4943,23 @@ function AutoRebalanceCostHistoryDialog({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">
+          {!loading && !error && limited ? (
+            <p role="status" className="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+              Showing recent saved receipts. Subtotals reflect the rows shown. Browse saved workflow runs for earlier records.
+            </p>
+          ) : null}
           {loading ? (
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 py-12 text-sm text-slate-500">
+            <div role="status" className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 py-12 text-sm text-slate-500">
               <Loader2 className="size-4 animate-spin" /> Loading runs…
             </div>
           ) : error ? (
-            <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>
+            <div className="space-y-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+              <p role="alert">{error}</p>
+              <Button type="button" variant="outline" aria-label="Retry cost history" onClick={onRetry}>Retry</Button>
+            </div>
           ) : groups.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">
-              No previous runs were found for this portfolio yet.
+              {limited ? "No matching receipts were found in the loaded history." : "No previous runs were found for this portfolio yet."}
             </div>
           ) : (
             <div className="space-y-4">
@@ -4988,7 +5000,7 @@ function AutoRebalanceCostHistoryDialog({
                           {formatRebalanceCost(sumRebalanceCosts(group.items, usdInrRate))}
                         </p>
                         <p className="mt-1 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400">
-                          Total incurred
+                          {limited ? "Recorded subtotal" : "Recorded cost"}
                         </p>
                       </div>
                     </div>
@@ -5010,7 +5022,7 @@ function AutoRebalanceCostHistoryDialog({
                               const sectionKey = `${group.id}:${section.stage}`;
                               const sectionCollapsed = collapsedStageKeys.has(sectionKey);
                               const showSectionCost =
-                                section.stage === "swing" || section.stage === "rebalance";
+                                section.stage === "swing" || section.stage === "rebalance" || section.stage === "pairwise";
 
                               return (
                                 <Fragment key={sectionKey}>
@@ -5695,6 +5707,8 @@ export function RebalanceWorkflowSections({
     useState<RebalanceStockFlowPortfolio | null>(null);
   const [costHistoryGroups, setCostHistoryGroups] = useState<AutoRebalanceScanGroup[]>([]);
   const [costHistoryLoading, setCostHistoryLoading] = useState(false);
+  const [costHistoryLimited, setCostHistoryLimited] = useState(false);
+  const costHistoryRequest = useRef<AbortController | null>(null);
   const [costHistoryError, setCostHistoryError] = useState<string | null>(null);
   const [selectedCostGroup, setSelectedCostGroup] = useState<AutoRebalanceScanGroup | null>(null);
   const [outputDialog, setOutputDialog] = useState<{
@@ -5879,27 +5893,40 @@ export function RebalanceWorkflowSections({
   }, [runtimeOwner, runningPortfolios, activeAutoRebalanceMetadata, setWorkflowPaused]);
 
   const openAutoRebalanceCostHistory = useCallback(async (portfolio: WorkflowPortfolio) => {
+    costHistoryRequest.current?.abort();
+    const request = new AbortController();
+    costHistoryRequest.current = request;
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
     setCostHistoryPortfolio(portfolio);
     setSelectedCostGroup(null);
+    setCostHistoryGroups([]);
+    setCostHistoryLimited(false);
     setCostHistoryLoading(true);
     setCostHistoryError(null);
     try {
-      const [runs, threatHistory] = await Promise.all([
-        fetchAllFullRuns(),
+      const [archive, threatHistory] = await Promise.all([
+        loadRebalanceCostRunSummaries((page, limit) => apiService.getRuns({ page, limit, summary: true }, { signal })),
         portfolio === "zerodha"
-          ? apiService.zerodhaThreatsHistory({ limit: 200 })
-          : apiService.indmoneyUsThreatsHistory({ limit: 200 }),
+          ? apiService.zerodhaThreatsHistory({ limit: REBALANCE_COST_THREAT_LIMIT }, { signal })
+          : apiService.indmoneyUsThreatsHistory({ limit: REBALANCE_COST_THREAT_LIMIT }, { signal }),
       ]);
-      setCostHistoryGroups(
-        buildAutoRebalanceScanGroups(runs, threatHistory.history ?? [], portfolio).slice(0, 40),
-      );
+      if (costHistoryRequest.current !== request) return;
+      const threats = threatHistory.history ?? [];
+      const limited = archive.limited || threats.length >= REBALANCE_COST_THREAT_LIMIT;
+      setCostHistoryLimited(limited);
+      setCostHistoryGroups(buildAutoRebalanceScanGroups(archive.runs, threats, portfolio, limited).slice(0, 40));
     } catch (error) {
-      setCostHistoryError(normalizeError(error));
-      setCostHistoryGroups([]);
+      if (costHistoryRequest.current === request) {
+        setCostHistoryError(signal.aborted ? "Saved cost history timed out." : normalizeError(error));
+      }
     } finally {
-      setCostHistoryLoading(false);
+      if (costHistoryRequest.current === request) {
+        costHistoryRequest.current = null;
+        setCostHistoryLoading(false);
+        request.abort();
+      }
     }
-  }, [apiService, ]);
+  }, [apiService]);
 
   const zerodhaBasketHistoricalRows = useMemo(
     () => buildHistoricalDashboardActionRows(
@@ -5973,10 +6000,20 @@ export function RebalanceWorkflowSections({
   }, [localBasketFormula, setScoreMatrixFormulaConfig, zerodhaBasketDetailsData.portfolioSnapshot, zerodhaBasketOpen, zerodhaBasketOrders]);
 
   const closeAutoRebalanceCostHistory = useCallback(() => {
+    costHistoryRequest.current?.abort();
+    costHistoryRequest.current = null;
     setCostHistoryPortfolio(null);
     setSelectedCostGroup(null);
     setCostHistoryError(null);
   }, []);
+
+  useEffect(() => {
+    closeAutoRebalanceCostHistory();
+    return () => {
+      costHistoryRequest.current?.abort();
+      costHistoryRequest.current = null;
+    };
+  }, [runtimeOwner, closeAutoRebalanceCostHistory]);
 
   const zerodhaPreparation = useRef(0);
   const indmoneyPreparation = useRef(0);
@@ -10083,7 +10120,7 @@ ${zerodhaExecutionMode === "direct_market"
     setDialogOpen(false);
     setIndMoneySyncOnly(false);
     setStockFlowPortfolio(null);
-    setCostHistoryPortfolio(null);
+    closeAutoRebalanceCostHistory();
     setLlmDialogStage(null);
     setPromptDialog(null);
     closeOutputDialog();
@@ -10092,7 +10129,7 @@ ${zerodhaExecutionMode === "direct_market"
     setIndmoneyBasketOpen(false);
     outputRequestRef.current += 1;
     llmDialogRequestRef.current += 1;
-  }, [surface?.target, surface?.market, surface?.scorecards?.sequence, surface?.scorecards?.card, closeOutputDialog]);
+  }, [surface?.target, surface?.market, surface?.scorecards?.sequence, surface?.scorecards?.card, closeAutoRebalanceCostHistory, closeOutputDialog]);
 
   const publishedActionables = stockFlowPortfolio ? states[stockFlowPortfolio].actionables : null;
   const stockFlowSequence = surface?.scorecards?.sequence ?? (stockFlowPortfolio
@@ -10172,7 +10209,9 @@ ${zerodhaExecutionMode === "direct_market"
         portfolio={costHistoryPortfolio}
         groups={costHistoryGroups}
         loading={costHistoryLoading}
+        limited={costHistoryLimited}
         error={costHistoryError}
+        onRetry={() => { if (costHistoryPortfolio) void openAutoRebalanceCostHistory(costHistoryPortfolio); }}
         usdInrRate={usdInrRate}
         selectedGroup={selectedCostGroup}
         onSelectGroup={setSelectedCostGroup}
