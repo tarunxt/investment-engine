@@ -17,7 +17,7 @@ from app.domains.dashboard.distribution_reference import NASDAQ_HEADERS, us_tick
 from app.domains.dashboard.distribution_us import sec_directory, sec_download
 from app.domains.indmoney_us.alpaca_quotes import MIC
 from app.domains.zerodha.upstox_quote_guard import redis_client
-from . import bottom_metrics, market_archive
+from . import bottom_metrics, market_archive, rule_archive_io
 from .research import NEW_YORK, bar
 from .threat_passages import document_hash, passages
 from .us_market_sessions import session_schedule
@@ -393,7 +393,8 @@ def archive_observation_cutoff(cutoff, schedule, observed_at):
 
 
 async def histories(listings, cutoff, count, previous=None, *, owner=None, identities=None, bottom_identities=None,
-                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None, observed_at=None):
+                    archive_stats=None, rule_inputs=False, prior_public=None, first_trades=None, observed_at=None,
+                    verified_roster=None):
     schedule = sessions(cutoff, count)
     keys = sorted(set(listings))
     # A 500-listing daily scan can read and write 126,000 candle observations.
@@ -419,8 +420,10 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                  and market_archive.identity_matches("us", key, identities[key])}
         # A later capture may have restated prices around a split.
         known_at = archive_observation_cutoff(cutoff, schedule, observed_at)
-        shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, known_at,
-                                                  timeout=8 if wide_rule_capture else 2)
+        if wide_rule_capture:
+            shared = await rule_archive_io.read(exact, schedule, known_at, archive_stats)
+        else:
+            shared = await market_archive.read_cached(market_archive.read_bars, "us", exact, schedule, known_at, timeout=2)
         shared = {key: rows for key, rows in shared.items() if coherent(rows)}
         if prior_public is not None:
             prior_public.update(shared)
@@ -465,6 +468,8 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             if discovery:
                 options.update(feed=feed, identities=identities, discover_verified=True, telemetry=archive_stats,
                                data_available_at=archive_observation_cutoff(cutoff, schedule, observed_at))
+                if verified_roster is not None:
+                    options["verified_roster"] = verified_roster
             try:
                 if durable:
                     archive_stats["supplemental_history_requests"] += 1
@@ -574,6 +579,11 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
             rows = {day: row for day, row in rows.items() if day >= start}
             if quality(rows) > quality(observed[key]):
                 observed[key] = rows
+        # Persist verified public observations before the secondary provider
+        # calls: a slow fallback must not roll back the closing archive.
+        if durable and rule_inputs and persisted:
+            archive_stats["bars_written"] = await rule_archive_io.write(
+                exact, persisted, archive_stats, budget=25 if wide_rule_capture else 4)
         if owner is not None and schedule:
             # Keep each provider on its own adjustment and volume basis.
             for feed in ("sip", "iex") if rule_inputs else ("iex",):
@@ -596,10 +606,12 @@ async def histories(listings, cutoff, count, previous=None, *, owner=None, ident
                          save_bottom_prices(short_keys, short_schedule, short, cutoff))
     if durable:
         archive_stats["bars_available"] = sum(len(observed[key]) for key in exact)
-        archive_stats["bars_written"] = await market_archive.write_cached(
-            market_archive.store_bars, "us", exact, persisted,
-            timeout=25 if wide_rule_capture else 4,
-        ) if persisted else 0
+        if not rule_inputs:
+            archive_stats["bars_written"] = await market_archive.write_cached(
+                market_archive.store_bars, "us", exact, persisted, timeout=4,
+            ) if persisted else 0
+        else:
+            archive_stats.setdefault("bars_written", 0)
     return schedule, observed
 
 

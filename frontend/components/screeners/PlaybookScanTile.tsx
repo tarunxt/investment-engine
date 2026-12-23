@@ -48,7 +48,10 @@ export function PlaybookScanTile({ scan, market = "india", client, workflow, inf
     actions={[{ label: "Query", onSelect: () => setQueryOpen(true) }]} remove={remove}
     summary={waiting && workflow ? <FreshScanActivity workflow={workflow}/> : <>
       {priceRecovery?.next_retry_at && <p role="status" className="mt-2 text-xs text-amber-900">
-        {priceRecovery.pending ? `Recovering daily data for ${priceRecovery.pending} listings` : "Retrying verified US closing data"}
+        {priceRecovery.error ? "Retrying after a data recovery error" : priceRecovery.pending ?
+          `Recovering daily data for ${priceRecovery.pending} listings` : "Retrying verified US closing data"}
+        {!priceRecovery.error && priceRecovery.resolved != null && priceRecovery.universe > 0 &&
+          <span className="block">{priceRecovery.resolved}/{priceRecovery.universe} listings resolved on last attempt</span>}
       </p>}
       <RuleTileMetrics kind="screener" at={at} llms={market === "us" ? "0" : "GPT Scheduler"} stocks={workflow ? workflow.count : latest?.valid}
         stocksLabel={recovery ? "Stocks used at merge" : undefined}

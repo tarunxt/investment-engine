@@ -138,7 +138,8 @@ def record_upload(db, request, upload):
     request.row.summary_json = {**request.data, "upload_id": upload["id"]}
     record(db, request.row.workflow_id, "fresh_scan.accepted", request.data.get("scan", CSV_SCREENER),
            request_id=request.id, upload_id=upload["id"], requested_at=request.data["requested_at"],
-           capture_at=upload.get("data_as_of"), rows=upload.get("records"), metrics=upload.get("parameters"))
+           capture_at=upload.get("data_as_of"), uploaded_at=upload.get("uploaded_at"),
+           chart_checked_at=upload.get("chart_checked_at"), rows=upload.get("records"), metrics=upload.get("parameters"))
 
 
 async def pending(db, owner):

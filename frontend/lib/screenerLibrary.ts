@@ -85,11 +85,17 @@ export type PriceHistoryCheck = {
   market_as_of: string | null;
   universe: number;
   pending: number;
+  resolved?: number | null;
   latest_close_missing: number;
   next_retry_at: string | null;
   error: string | null;
   provider_stats: {
     history_deadline_exceeded?: number;
+    archive_read_seconds?: number;
+    archive_write_seconds?: number;
+    archive_read_listings_attempted?: number;
+    archive_read_listings_total?: number;
+    archive_unconfirmed_listings?: string[];
     provider_outcomes?: Record<string, Record<string, number>>;
   };
 };

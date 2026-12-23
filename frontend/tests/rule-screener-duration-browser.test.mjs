@@ -28,7 +28,7 @@ test('rule based screener status and elapsed time stay aligned for India and US'
       const workflow={id:42,status:state,error:null,count:terminal?25:0,parameters:33,
         started_at:mode==='missing-start'?undefined:mode==='invalid-start'?'invalid':start,
         finished_at:terminal?finish:undefined,
-        ...(retry?{price_recovery:{pending:31,next_retry_at:'2026-12-22T16:30:00Z'}}:{}),
+        ...(retry?{price_recovery:{pending:31,resolved:453,universe:484,next_retry_at:'2026-12-22T16:30:00Z'}}:{}),
         ...(fresh?{waiting_for_fresh_scan:true,captures_total:1,captures_received:mode==='fresh-wait'?0:1,
           capture_received_at:mode==='fresh-wait'?undefined:'2026-12-22T16:27:00Z',checking_setup_charts:mode==='fresh-charts'}:{})};
       const info={state}; const remove={disabled:true};
@@ -82,6 +82,7 @@ test('rule based screener status and elapsed time stay aligned for India and US'
       await page.clock.runFor(1000);
       await verify('00:02:01');
       await choose('retry');
+      if (market === 'us') await page.getByText('453/484 listings resolved on last attempt').first().waitFor();
       for (const tile of await tiles.all()) await tile.getByText('(Running)',{exact:true}).waitFor();
       await page.clock.runFor(1000);
       await verify('00:02:02');

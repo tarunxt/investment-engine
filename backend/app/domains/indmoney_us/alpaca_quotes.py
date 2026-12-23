@@ -98,6 +98,39 @@ async def resolve_display_listings(user_id, instruments):
     return {key: mappings[key] for key in instruments if key in mappings}
 
 
+def frozen_rule_listings(user_id, instruments, roster):
+    """Resolve the server-frozen Nasdaq/SEC rule roster without another directory call.
+
+    Rule universe selection already rejects ambiguous normalized symbols. Reapply
+    the conservative vendor-mapping restrictions, and never override an
+    operator's mapping or infer a vendor ticker for a non-simple share class.
+    """
+    if str(user_id) != os.getenv("ALPACA_LTP_OWNER_USER_ID", ""):
+        return {}
+    configured = read_verified_listings(user_id)["listings"]
+    mappings = {row["instrument"]: row for row in configured}
+    occupied = {row[field] for row in configured for field in ("symbol", "vendor_symbol")}
+    counts = {}
+    for row in roster.values():
+        symbol = row.get("symbol")
+        counts[symbol] = counts.get(symbol, 0) + 1
+    additions = []
+    for key in instruments:
+        if key in mappings or key not in roster:
+            continue
+        row = roster[key]
+        venue, _, symbol = key.partition(":")
+        if (symbol in occupied or counts.get(symbol) != 1 or not re.fullmatch(r"[A-Z0-9]+", symbol)
+                or row.get("instrument") != key or row.get("symbol") != symbol
+                or row.get("listing_mic") != MIC.get(venue) or venue not in MIC
+                or row.get("share_class") != symbol
+                or not re.fullmatch(r"SEC:[0-9]+:" + re.escape(symbol), row.get("security_id", ""))):
+            continue
+        additions.append({**row, "vendor_symbol": symbol, "currency": "USD", "verified": True})
+    mappings.update(verified_listings(additions))
+    return {key: mappings[key] for key in instruments if key in mappings}
+
+
 def configured_for(user_id):
     # This is an application restraint. Paper keys may still permit paper trades.
     return (os.getenv("ALPACA_LTP_ENABLED") == "true"
