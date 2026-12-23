@@ -1,6 +1,8 @@
 import { useDashboardPreference } from "../preferences";
 import {
   ist,
+  known,
+  marketNames,
   money,
   percent,
   type Basis,
@@ -35,13 +37,22 @@ export function DistributionHistory({
     let total = 0,
       india = 0,
       ok = true;
+    const gaps: string[] = [];
     const times: string[] = [];
-    for (const [market, snapshot] of Object.entries(data)) {
-      const row = snapshot.history?.find((h) => h.day <= day);
-      const rate = market === "us" ? snapshot.fx_history?.[day] : 1;
-      if (!row || row[basis] == null || (cash && row.cash == null) || !rate) {
+    for (const market of ["india", "us"] as const) {
+      const snapshot = data[market];
+      const label = marketNames[market];
+      const row = snapshot?.history?.find((h) => h.day <= day);
+      const rate = market === "us" ? snapshot?.fx_history?.[day] : 1;
+      if (!row) gaps.push(`${label} saved holdings missing`);
+      else {
+        if (!known(row[basis])) gaps.push(`${label} ${basis === "cost" ? "invested cost" : "market value"} missing`);
+        if (cash && !known(row.cash)) gaps.push(`${label} saved cash missing`);
+      }
+      if (!known(rate) || rate <= 0) gaps.push("Verified USD/INR rate missing for this date");
+      if (!row || !known(row[basis]) || (cash && !known(row.cash)) || !known(rate) || rate <= 0) {
         ok = false;
-        break;
+        continue;
       }
       const value = (row[basis]! + (cash ? row.cash! : 0)) * rate;
       total += value;
@@ -59,6 +70,7 @@ export function DistributionHistory({
       india,
       ok: ok && total > 0,
       details: times.join(" · "),
+      gaps: gaps.length ? gaps.join(" · ") : "Non-positive combined value",
     };
   });
   return (
@@ -71,8 +83,7 @@ export function DistributionHistory({
       {expanded && (
         <>
           <p>
-            Historical broker balances use the saved FX rate for each date. Gaps
-            indicate missing inputs.
+            Historical broker balances use the saved FX rate for each date, or a verified observation dated that day. Gaps identify missing inputs.
           </p>
           {values.map((row) => (
             <div className={s.historyRow} key={row.day}>
@@ -101,7 +112,7 @@ export function DistributionHistory({
                   <small>{row.details}</small>
                 </>
               ) : (
-                <small>Unavailable</small>
+                <small>Unavailable · {row.gaps}</small>
               )}
             </div>
           ))}

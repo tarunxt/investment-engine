@@ -457,3 +457,40 @@ def test_warm_saved_distribution_is_registered_coalesced_and_provider_free(monke
                 assert dispatch.await_args.kwargs == {"details_only": True}
                 dispatch.reset_mock()
     asyncio.run(exercise())
+
+
+def test_distribution_history_uses_only_exact_date_verified_fx_fallback():
+    import asyncio
+    from decimal import Decimal
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock, Mock
+    from zoneinfo import ZoneInfo
+    from app.domains.dashboard.distributions import fx_history_for
+
+    current = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    day = current - timedelta(days=4)
+    # A persisted daily portfolio rate wins over an independently verified quote.
+    # A missing earlier date stays missing. Midnight IST is prior-day UTC.
+    def observed(d, hour):
+        return datetime.combine(d, datetime.min.time(), ZoneInfo("Asia/Kolkata")).astimezone(timezone.utc) + timedelta(hours=hour)
+
+    snapshots = Mock()
+    snapshots.all.return_value = [(day, 91.0), (day + timedelta(days=1), None)]
+    quotes = Mock()
+    quotes.all.return_value = [
+        (observed(day + timedelta(days=2), 1), Decimal("NaN")),
+        (observed(day + timedelta(days=1), 6), Decimal("92.25")),
+        (observed(day + timedelta(days=1), 1), Decimal("90.75")),
+        (observed(day, 1), Decimal("92.00")),
+    ]
+    db = AsyncMock()
+    db.execute.side_effect = [snapshots, quotes]
+    assert asyncio.run(fx_history_for(db, 17, current, "india")) == {}
+    assert db.execute.await_count == 0
+    assert asyncio.run(fx_history_for(db, 17, current, "us")) == {
+        day.isoformat(): 91.0, (day + timedelta(days=1)).isoformat(): 92.25,
+    }
+    queries = [str(call.args[0]) for call in db.execute.await_args_list]
+    assert "dashboard_portfolio_daily_snapshots.user_id" in queries[0]
+    assert "fx_rates.verified IS true" in queries[1]
+    assert "fx_rates.source_as_of <=" in queries[1]
