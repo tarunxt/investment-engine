@@ -530,7 +530,11 @@ async def queue_portfolio_sync(
     cred = await repo.get_by_user(current_user.id)
 
     if not cred or cred.expires_at <= datetime.now(tz=timezone.utc):
-        raise HTTPException(401, detail="Zerodha session expired. Please login again.")
+        raise HTTPException(
+            401,
+            detail="Zerodha session expired. Please login again.",
+            headers={"X-CredX-Error": "ZERODHA_SESSION_EXPIRED"},
+        )
 
     snapshot_date = current_snapshot_date()
     try:

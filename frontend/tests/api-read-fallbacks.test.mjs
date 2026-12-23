@@ -63,7 +63,7 @@ function loadUrlsModule() {
 // Exercise the real BFF handler, bounded transport and NextResponse, with
 // synthetic upstream responses only. The actual response constructor rejects
 // even a zero-length ArrayBuffer for statuses that must have no body.
-function loadBackendProxy(upstreamResponse) {
+function loadBackendProxy(upstreamResponse, rotateBackendTokens = async () => { throw new Error("Unexpected refresh"); }) {
   const transport = { exports: {} };
   new Function("exports", "module", transpileTypeScript("../lib/boundedApiTransport.ts", ts.ModuleKind.CommonJS))(transport.exports, transport);
   const loaded = { exports: {} };
@@ -76,7 +76,7 @@ function loadBackendProxy(upstreamResponse) {
     "@/lib/boundedApiTransport": transport.exports,
     "@/app/api/bullpen-ai/_lib/serverBackendSession": {
       createBackendSessionContext: async () => ({ accessToken: "synthetic" }),
-      rotateBackendTokens: async () => { throw new Error("Unexpected refresh"); },
+      rotateBackendTokens,
     },
     "@/app/api/bullpen-ai/_lib/backendBullpenRuntime": { BackendRuntimeHttpError: class extends Error {} },
   };
@@ -91,6 +91,45 @@ function loadBackendProxy(upstreamResponse) {
   );
   return { handlers: loaded.exports, calls };
 }
+
+test("Kite session expiry reaches the dashboard without renewing the Cred-X session", async () => {
+  const { handlers, calls } = loadBackendProxy(() => Response.json(
+    { detail: "Zerodha session expired. Please login again." },
+    { status: 401, headers: { "X-CredX-Error": "ZERODHA_SESSION_EXPIRED" } },
+  ));
+  const path = ["zerodha", "portfolio", "sync"];
+  const request = new NextRequest("https://credx.invalid/backend-api/zerodha/portfolio/sync", { method: "POST" });
+  const result = await handlers.POST(request, { params: Promise.resolve({ path }) });
+
+  assert.equal(result.status, 401);
+  assert.equal(result.headers.get("X-CredX-Error"), "ZERODHA_SESSION_EXPIRED");
+  assert.equal((await result.json()).detail, "Zerodha session expired. Please login again.");
+  assert.equal(calls.length, 1);
+});
+
+test("Kite sync still renews an expired Cred-X session before returning the broker's 401", async () => {
+  let renewals = 0;
+  const { handlers, calls } = loadBackendProxy((_url, { headers }) => {
+    if (headers.get("Authorization") !== "Bearer renewed") {
+      return Response.json({ detail: "Not authenticated" }, { status: 401 });
+    }
+    return Response.json(
+      { detail: "Zerodha session expired. Please login again." },
+      { status: 401, headers: { "X-CredX-Error": "ZERODHA_SESSION_EXPIRED" } },
+    );
+  }, async (session) => {
+    session.accessToken = "renewed";
+    renewals += 1;
+  });
+  const path = ["zerodha", "portfolio", "sync"];
+  const request = new NextRequest("https://credx.invalid/backend-api/zerodha/portfolio/sync", { method: "POST" });
+  const result = await handlers.POST(request, { params: Promise.resolve({ path }) });
+
+  assert.equal(result.status, 401);
+  assert.equal(result.headers.get("X-CredX-Error"), "ZERODHA_SESSION_EXPIRED");
+  assert.equal(renewals, 1);
+  assert.equal(calls.length, 2);
+});
 
 for (const market of ["india", "indmoney_us"]) {
   test(`workflow observation acknowledgement survives the BFF for ${market}`, async () => {

@@ -168,6 +168,7 @@ type ExecuteBoundedApiRequestOptions = {
     signal: AbortSignal,
   ) => Promise<BufferedTransportResponse>;
   refreshAuthentication?: (signal: AbortSignal) => Promise<void>;
+  shouldRefreshAuthentication?: (response: BufferedTransportResponse) => boolean;
   callerSignal?: AbortSignal;
   totalBudgetMs: number;
   primaryAttemptBudgetMs: number;
@@ -249,6 +250,7 @@ export async function executeBoundedApiRequest({
   circuit,
   fetchCandidate,
   refreshAuthentication,
+  shouldRefreshAuthentication,
   callerSignal,
   totalBudgetMs,
   primaryAttemptBudgetMs,
@@ -309,11 +311,12 @@ export async function executeBoundedApiRequest({
           break;
         }
 
-        // A 401 proves that the transport is reachable. Refresh once, on the
-        // same candidate and inside the same absolute logical deadline.
+        // Refresh application authentication once on the same candidate and
+        // within the original deadline when the endpoint can use a renewed session.
         if (
           response.status === 401 &&
           refreshAuthentication &&
+          shouldRefreshAuthentication?.(response) !== false &&
           !authenticationRefreshed
         ) {
           authenticationRefreshed = true;
