@@ -379,3 +379,104 @@ def test_closed_index_uses_daily_bars_not_stale_intraday_metadata(market, key, p
         "indicators": {"quote": [{"close": [previous, closing]}]}}
     mark = yahoo_mark(payload, spec, window, now, final_close=True)
     assert mark and mark.benchmark().change_pct == pytest.approx(100 * (closing / previous - 1))
+
+
+@pytest.mark.parametrize("market,now", [("india", INDIA_NOW), ("us", US_NOW)])
+@pytest.mark.asyncio
+async def test_benchmark_previous_close_exact_date_cache_for_all_selected_indices(market, now):
+    from app.domains.dashboard.pnl_benchmarks import CATALOG
+    from app.domains.dashboard.live_quotes import PUBLIC_COOLDOWN
+    from datetime import timedelta
+
+    window = latest_window(market, now)
+    async with FakeRedis(decode_responses=True) as cache:
+        marks = {}
+        for i, key in enumerate(CATALOG[market]):
+            marks[key] = source_mark(110 + i, None, now, "yahoo_finance", window, now)
+            await cache.set(index_key(market, key), PRICE_MAP.dump_json({
+                window.previous - timedelta(days=1): 50,
+                window.previous: 100 + i,
+                window.day: 110 + i,
+            }))
+        # Cached evidence remains available even under provider cooldown.
+        await cache.set(PUBLIC_COOLDOWN, "1")
+        await live_performance.add_index_closes(cache, None, market, marks, window, now)
+        for i, mark in enumerate(marks.values()):
+            assert mark.previous_close == 100 + i
+            assert mark.benchmark().change_pct == pytest.approx(100 * ((110+i)/(100+i)-1))
+            assert mark.as_of == now
+        key = next(iter(marks))
+        assert marks[key].previous_close == 100
+        marks[key].previous_close = None
+        await cache.set(index_key(market, key), PRICE_MAP.dump_json({
+            window.previous - timedelta(days=1): 50, window.day: 110,
+        }))
+        await live_performance.add_index_closes(cache, None, market, marks, window, now)
+        assert marks[key].previous_close is None
+
+
+@pytest.mark.asyncio
+async def test_missing_previous_close_refreshes_stale_history_once_and_honors_cooldown():
+    import httpx
+    from datetime import timedelta
+    from app.domains.dashboard.live_quotes import PUBLIC_COOLDOWN
+    from app.domains.dashboard.pnl_benchmarks import closing_prices
+
+    now = US_NOW
+    window = latest_window("us", now)
+    spec = INDICES["us"][0]
+    earlier = window.previous - timedelta(days=1)
+    closes = {earlier: window.opening - timedelta(days=2), window.previous: window.opening - timedelta(days=1)}
+    calls = []
+    def reply(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "120"})
+    async with FakeRedis(decode_responses=True) as cache, httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        await cache.set(index_key("us", spec.key), PRICE_MAP.dump_json({earlier: 100}))
+        await cache.set(index_key("us", spec.key) + ":checked", "1")
+        prices = await closing_prices(cache, client, "us", spec, closes, required_day=window.previous)
+        assert prices == {earlier: 100}
+        assert len(calls) == 1
+        assert await cache.get(PUBLIC_COOLDOWN)
+        await closing_prices(cache, client, "us", spec, closes, required_day=window.previous)
+        assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_yahoo_index_live_missing_previous_bar_recovers_from_dated_history():
+    window = latest_window("us", US_NOW)
+    spec = INDICES["us"][0]
+    payload = {"meta": {"symbol": spec.symbol, "exchangeName": spec.exchange,
+        "currency": spec.currency, "instrumentType": "INDEX", "exchangeTimezoneName": spec.zone.key,
+        "regularMarketPrice": 101, "regularMarketTime": int(US_NOW.timestamp())},
+        "timestamp": [int(window.opening.timestamp())],
+        "indicators": {"quote": [{"close": [101]}]}}
+    mark = yahoo_mark(payload, spec, window, US_NOW)
+    assert mark and mark.previous_close is None
+    async with FakeRedis(decode_responses=True) as cache:
+        await cache.set(index_key("us", spec.key), PRICE_MAP.dump_json({window.previous: 100}))
+        await live_performance.add_index_closes(cache, None, "us", {spec.key: mark}, window, US_NOW)
+    assert mark.benchmark().change_pct == pytest.approx(1)
+
+
+@pytest.mark.parametrize("market", ["india", "us"])
+@pytest.mark.asyncio
+async def test_final_benchmarks_recover_verified_pair_without_live_quote(market):
+    from app.domains.dashboard.live_quotes import PUBLIC_COOLDOWN
+    now = datetime(2026, 12, 19, 11, tzinfo=UTC)
+    window = latest_window(market, now)
+    async with FakeRedis(decode_responses=True) as cache:
+        await cache.set(PUBLIC_COOLDOWN, "1")
+        key = INDICES[market][0].key
+        await cache.set(index_key(market, key), PRICE_MAP.dump_json({
+            window.previous: 100, window.day: 103,
+        }))
+        marks = {}
+        await live_performance.add_index_closes(cache, None, market, marks, window, now, final_close=True)
+        assert set(marks) == {key}
+        assert marks[key].as_of == window.close
+        assert marks[key].benchmark().change_pct == pytest.approx(3)
+        no_completed = {}
+        await live_performance.add_index_closes(cache, None, market, no_completed, window,
+                                               window.close, final_close=True)
+        assert not no_completed
