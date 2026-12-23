@@ -20,6 +20,20 @@ export function getStoredThemePreference(): ThemePreference | null {
   return isThemePreference(storedTheme) ? storedTheme : null;
 }
 
+/** Respect a locally selected theme while profile writes are unavailable, and
+ * do not let a delayed profile read overwrite a newer browser selection. */
+export function resolveLoadedThemePreference(
+  serverTheme: unknown,
+  preferencesWritable: boolean | undefined,
+  storedAtRequest: ThemePreference | null,
+  storedNow: ThemePreference | null,
+): ThemePreference | null {
+  if (storedNow && (preferencesWritable === false || storedNow !== storedAtRequest)) {
+    return storedNow;
+  }
+  return isThemePreference(serverTheme) ? serverTheme : storedNow;
+}
+
 export function resolveThemePreference(preference: ThemePreference): "light" | "dark" {
   if (preference !== "system") {
     return preference;
