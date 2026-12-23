@@ -1540,13 +1540,13 @@ class apiServiceClass implements IApiService {
     });
   }
 
-  zerodhaThreatsHistory(params?: { limit?: number }): Promise<ZerodhaThreatHistoryResponse> {
+  zerodhaThreatsHistory(params?: { limit?: number }, options: ApiRequestControl = {}): Promise<ZerodhaThreatHistoryResponse> {
     const qs = new URLSearchParams();
     if (params?.limit) qs.set('limit', String(params.limit));
     const query = qs.toString();
     return this.get<ZerodhaThreatHistoryResponse>(
       `${URLs.zerodha.threatsHistory()}${query ? `?${query}` : ''}`,
-      { timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS },
+      { timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS, ...options },
     );
   }
 
@@ -1710,13 +1710,13 @@ class apiServiceClass implements IApiService {
     );
   }
 
-  indmoneyUsThreatsHistory(params?: { limit?: number }): Promise<IndMoneyUsThreatHistoryResponse> {
+  indmoneyUsThreatsHistory(params?: { limit?: number }, options: ApiRequestControl = {}): Promise<IndMoneyUsThreatHistoryResponse> {
     const qs = new URLSearchParams();
     if (params?.limit) qs.set('limit', String(params.limit));
     const query = qs.toString();
     return this.get<IndMoneyUsThreatHistoryResponse>(
       `${URLs.indmoneyUs.threatsHistory()}${query ? `?${query}` : ''}`,
-      { timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS },
+      { timeoutMs: CAPTURED_DETAILS_READ_TIMEOUT_MS, ...options },
     );
   }
 
