@@ -250,7 +250,9 @@ def recovery_http_allowed(method, path):
     if method == "DELETE" and path == "/zerodha/disconnect":
         return True
     # Presentation and model preferences cannot execute a run.
-    if method == "PUT" and path in {"/auth/profile/workflow-models", "/auth/profile/sidebar-visibility/settings"}:
+    if method == "PUT" and path in {
+        "/auth/profile/workflow-models", "/auth/profile/sidebar-visibility/settings", "/auth/profile/strategy-preferences",
+    }:
         return True
     if method == "PUT" and path in {"/runs/scorecards/india/screeners/bottom-bulk/watchlist",
                                         "/runs/scorecards/indmoney_us/screeners/bottom-bulk/watchlist"}:

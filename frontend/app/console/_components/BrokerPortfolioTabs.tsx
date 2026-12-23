@@ -35,9 +35,6 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
   const broker = market === 'zerodha' ? 'Zerodha' : 'IndMoney';
   const workflowHash = market === 'zerodha' ? '#india-workflow' : '#us-workflow';
   const userId = useContext(AuthContext)?.user?.id;
-  const strategies = usePortfolioStrategyPreferences(userId, market);
-  const builtIns = market === 'zerodha' ? zerodhaStrategies : indmoneyStrategies;
-  const visible = (id: string) => !strategies.hidden.includes(id);
   const preferenceKey = userId ? `credx:broker-tab:${userId}:${market}` : null;
   const hash = useSyncExternalStore(subscribe, () => window.location.hash, () => '');
   const rememberedTab = useSyncExternalStore(subscribe, () => {
@@ -53,6 +50,9 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
   const showWorkflow = hash ? workflowAnchor : rememberedTab === 'rebalance';
   const showCsvOutput = hash ? hash === csvOutputHash : rememberedTab === 'others-csv';
   const showOthers = showCsvOutput || (hash ? hash === othersHash : rememberedTab === 'others');
+  const strategies = usePortfolioStrategyPreferences(userId, market, showWorkflow);
+  const builtIns = market === 'zerodha' ? zerodhaStrategies : indmoneyStrategies;
+  const visible = (id: string) => !strategies.hidden.includes(id);
 
   useEffect(() => {
     if (!hash || !preferenceKey) return;
@@ -82,7 +82,10 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
           ))}
         </div>
         {showWorkflow && userId && <PortfolioStrategyMenu builtIns={builtIns} hidden={strategies.hidden} templates={strategies.templates}
-          setVisible={strategies.setVisible} onAdd={() => { window.location.hash = strategies.addTemplate(); }} />}
+          saving={strategies.saving} refresh={strategies.refresh} setVisible={strategies.setVisible} onAdd={async () => {
+            const id = await strategies.addTemplate();
+            if (id && window.location.hash === hash) window.location.hash = id;
+          }} />}
       </nav>
       <div aria-hidden="true" className="h-12" />
       {userId && !showOthers && <PortfolioTradeReconciliation key={`${userId}:${market}`} market={market === 'zerodha' ? 'india' : 'us'} summaryOnly />}
@@ -104,6 +107,7 @@ export function BrokerPortfolioTabs({ market, children, strategySync }: Props) {
         </div>
       </div>
       <div hidden={!showWorkflow}>
+        {showWorkflow && strategies.error && <p role="alert" className="mb-2 text-sm text-rose-800">{strategies.error}</p>}
         <div hidden={!visible('ogs')}><PortfolioWorkflowSlot market={market} /></div>
         {showWorkflow && market === "zerodha" && userId && <div hidden={!visible('swing')}>
           <SwingPlaybooksBoard key={userId} userId={userId} />

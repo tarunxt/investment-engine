@@ -430,6 +430,7 @@ export const URLs = {
     sidebarSettings: (userId: number | null) =>
       `${resolveApiBaseUrl()}/auth/profile/sidebar-visibility/settings${userId === null ? "" : `?user_id=${userId}`}`,
     workflowModels: () => `${resolveApiBaseUrl()}/auth/profile/workflow-models`,
+    strategyPreferences: (market: "india" | "us") => `${resolveApiBaseUrl()}/auth/profile/strategy-preferences?market=${market}`,
     updateProfile: () => `${resolveApiBaseUrl()}/auth/profile`,
     forgotPassword: () => `${resolveApiBaseUrl()}/auth/forgot-password`,
     resetPassword: () => `${resolveApiBaseUrl()}/auth/reset-password`,
