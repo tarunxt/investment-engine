@@ -287,3 +287,31 @@ test("observed dashboard bootstrap routes have isolated longer read deadlines bu
     assert.equal(getProxyTotalTimeoutMs("POST", path), 8_000);
   }
 });
+
+
+test("exit coverage and archive-only shadow use exact coherent deadlines, not global timeout increases", () => {
+  const proxy = loadProxyBudgets();
+  const { dashboardBootstrapReadBudget } = loadModule("../lib/apiErrors.ts");
+  const scopes = new Set();
+  for (const market of ["india", "us"]) {
+    const route = "portfolio-exit-scans/" + market;
+    for (const method of ["GET", "HEAD"]) {
+      const budget = dashboardBootstrapReadBudget(method, "/backend-api/" + route);
+      assert.equal(budget.attemptMs, 16_000);
+      assert.equal(budget.proxyMs, 18_000);
+      assert.equal(budget.browserMs, 20_000);
+      assert.equal(proxy.getProxyAttemptTimeoutMs(method, route), budget.attemptMs);
+      assert.equal(proxy.getProxyTotalTimeoutMs(method, route), budget.proxyMs);
+      scopes.add(budget.circuitScope);
+    }
+    assert.equal(proxy.getProxyAttemptTimeoutMs("POST", route + "/shadow"), 16_000);
+    assert.equal(proxy.getProxyTotalTimeoutMs("POST", route + "/shadow"), 18_000);
+    assert.equal(proxy.getProxyTotalTimeoutMs("POST", route), 8_000);
+    assert.equal(proxy.getProxyTotalTimeoutMs("GET", route + "/shadow"), 4_000);
+    assert.equal(proxy.getProxyTotalTimeoutMs("POST", route + "/shadow/extra"), 8_000);
+    assert.equal(dashboardBootstrapReadBudget("POST", "/" + route), undefined);
+  }
+  assert.equal(scopes.size, 2);
+  assert.equal(proxy.getProxyTotalTimeoutMs("GET", "portfolio-exit-scans/other"), 4_000);
+  assert.equal(proxy.getProxyTotalTimeoutMs("POST", "portfolio-exit-scans/other/shadow"), 8_000);
+});

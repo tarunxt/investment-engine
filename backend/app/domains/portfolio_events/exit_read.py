@@ -70,7 +70,8 @@ async def add_current_shadow(db, owner, market, snapshot, projection):
 
     projection["shadow_input_revision"] = document.id
     published = None
-    if not any(stock.get("protective_setup_proposals") for stock in manifest.get("stocks", [])):
+    inline_published = any(stock.get("protective_setup_proposals") for stock in manifest.get("stocks", []))
+    if not inline_published:
         from app.domains.portfolio_events.protective_setups import VERSION
 
         receipt = await storage.by_key(db, "protective_shadow", VERSION,
@@ -86,11 +87,41 @@ async def add_current_shadow(db, owner, market, snapshot, projection):
                 stocks[key] = None
             else:
                 stocks[key] = stock.get("protective_setup_proposals")
+    # Published input shadows never imply verified evidence for a different venue,
+    # or for a holding absent from the saved input. Project explicit unverified
+    # card gaps rather than mutate the original immutable receipt.
+    if not (inline_published or published):
+        return projection
+    from .protective_setups import CARDS, VERSION, missing
+    exact, gaps = 0, 0
     for row in projection["rows"]:
-        proposal = stocks.get((row["listing"], row["identity"])) if row["identity"] else None
+        key = (row["listing"], row["identity"])
+        proposal = stocks.get(key) if row["identity"] else None
         if proposal:
+            exact += 1
             row["shadow_proposals"] = {**proposal, "input_revision": document.id,
                                        "receipt_id": published.id if published else document.id}
+            continue
+        gaps += 1
+        alternatives = sorted({listing for listing, identity in stocks
+                               if row["identity"] and identity == row["identity"] and listing != row["listing"]})
+        reason = ("Exact held listing/identity has no unique shadow evidence in the saved input. "
+                  "No other venue or listing's prices have been inherited.")
+        if alternatives:
+            reason += " Same security identifier in other input listing(s): " + ", ".join(alternatives) + "."
+        proposals = {card: missing(card, row["listing"], row["identity"], reason) for card in CARDS}
+        for card in proposals.values():
+            card.update(market=market, currency="INR" if market == "india" else "USD",
+                        holding_status="Held", input_cutoff=manifest.get("as_of"))
+        row["shadow_proposals"] = {
+            "policy": VERSION, "review_only": True, "status": "Evidence Pending",
+            "active_level": None, "initial_level": None, "previous_level": None,
+            "input_revision": document.id, "receipt_id": None,
+            "source_receipt_id": published.id if published else document.id,
+            "projection_only": True, "reason": reason, "proposals": proposals,
+        }
+    projection["shadow_coverage"] = {"exact_matches": exact, "evidence_gaps": gaps,
+                                     "total_rows": len(projection["rows"])}
     return projection
 
 

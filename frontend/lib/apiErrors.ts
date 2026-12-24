@@ -14,12 +14,16 @@ const DASHBOARD_BOOTSTRAP_READS = new Set([
   "/indmoney-us/portfolio",
   "/swing-playbooks",
 ]);
+// Risk coverage reads join immutable holdings and archive receipts; do not
+// extend the budget of other endpoints or the shadow mutation here.
+const EXIT_ARCHIVE_READS = new Set(["/portfolio-exit-scans/india", "/portfolio-exit-scans/us"]);
 export function dashboardBootstrapReadBudget(method: string, url: string) {
   if (method !== "GET" && method !== "HEAD") return undefined;
   let path: string;
   try {
     path = new URL(url, "http://localhost").pathname.replace(/^\/backend-api(?=\/)/, "");
   } catch { return undefined; }
+  if (EXIT_ARCHIVE_READS.has(path)) return { circuitScope: "exit-archive:" + path, attemptMs: 16_000, proxyMs: 18_000, browserMs: 20_000 };
   if (!DASHBOARD_BOOTSTRAP_READS.has(path)) return undefined;
   return { circuitScope: "dashboard-bootstrap:" + path, attemptMs: 7_000, proxyMs: 12_000, browserMs: 15_000 };
 }
@@ -31,7 +35,9 @@ export function apiFailureDiagnostic(method: string, url: string, status: number
   let resource = "other";
   try {
     const path = new URL(url, "http://localhost").pathname.replace(/^\/backend-api(?=\/)/, "");
-    if (dashboardBootstrapReadBudget(method, url) && (path.startsWith("/auth/") || path === "/swing-playbooks")) {
+    if (EXIT_ARCHIVE_READS.has(path) || (method === "POST" && /^\/portfolio-exit-scans\/(india|us)\/shadow$/.test(path))) {
+      resource = path;
+    } else if (dashboardBootstrapReadBudget(method, url) && (path.startsWith("/auth/") || path === "/swing-playbooks")) {
       resource = path;
     } else if (/^\/(runs|zerodha|indmoney-us|dashboard)(?:\/[a-zA-Z0-9_.-]+)*\/?$/.test(path) && path.length <= 160) {
       resource = path.replace(/\/[0-9]+(?=\/|$)/g, "/:id");

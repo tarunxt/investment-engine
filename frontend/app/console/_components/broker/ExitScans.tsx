@@ -19,18 +19,19 @@ export type ExitCoverageRow = {
   active_level: number | null; verified_ltp: number | null; distance_percent: number | null;
   threat_score: number | null; technical_evidence: Evidence | null; filings: Evidence[];
   identity_reason: string | null;
-  shadow_proposals?: {input_revision: number; proposals: Record<string, ProtectiveShadowProposal>};
+  shadow_proposals?: {input_revision: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
 type Track = {status: string; blocker: string; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
+  shadow_coverage?: {exact_matches: number; evidence_gaps: number; total_rows: number};
   technical: Track; threat: Track; urgent_count: number | null; notifications_status: string; rows: ExitCoverageRow[];
 };
 
 export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0) {
   const userId = useContext(AuthContext)?.user?.id;
-  const [state, setState] = useState<{scope: string; data: ExitCoverage | null; error: boolean} | null>(null);
+  const [state, setState] = useState<{scope: string; data: ExitCoverage | null; error: boolean; failure?: string} | null>(null);
   const scope = `${userId}:${market}`;
   useEffect(() => {
     if (!enabled || !userId) return;
@@ -40,8 +41,10 @@ export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0)
       try {
         const data = await apiService.get<ExitCoverage>(URLs.dashboard.exitCoverage(market), {signal: controller.signal});
         if (!controller.signal.aborted) setState({scope, data, error: false});
-      } catch {
-        if (!controller.signal.aborted) setState({scope, data: null, error: true});
+      } catch (error) {
+        const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? error.status : null;
+        const failure = status === 504 ? "Stored evidence read reached its bounded deadline." : status === 503 ? "Stored evidence service is unavailable." : status === 401 ? "Authentication is required." : status ? `HTTP ${status}.` : "Stored evidence request failed.";
+        if (!controller.signal.aborted) setState({scope, data: null, error: true, failure});
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(read, 60_000);
       }
@@ -115,7 +118,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
     <header><h2 className="text-xl font-bold">Exit Scans</h2>
       <p className="text-sm text-slate-700">Independent risk coverage · manual review only. No broker order is authorized here.</p></header>
     {!state && <p role="status">Loading latest saved holdings and risk evidence…</p>}
-    {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. Do not treat this as no risk.</p>}
+    {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. {state.failure} Do not treat this as no risk. <button type="button" className="ml-2 underline font-medium" onClick={()=>setRefresh(value=>value+1)}>Retry coverage</button></p>}
     {data && <>
       <p className="text-sm">Saved holdings capture {time(data.captured_at)} · {data.reconciled_holdings}/{data.expected_holdings} reconciled listings · {data.unaccounted_holdings} unaccounted rows.
         {!data.capture_valid && " Holdings capture missing or invalid; membership is unavailable."} This is not a live broker synchronization.</p>
@@ -124,6 +127,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
         <StateHeader track={data.technical} total={data.expected_holdings}/>
         {data.shadow_input_revision && <div className="flex flex-wrap items-center gap-2 text-sm"><button type="button" disabled={building} onClick={build} className="rounded border border-slate-400 px-3 py-2 font-medium">{building ? "Reading archive…" : "Build / read shadow from saved input"}</button><span>Input revision #{data.shadow_input_revision} · no provider calls or active stop</span></div>}
         {receiptMessage && <p role="status" className="text-xs">{receiptMessage}</p>}
+        {data.shadow_coverage && <p className="text-xs">Exact shadow linkage: {data.shadow_coverage.exact_matches}/{data.shadow_coverage.total_rows} holdings · {data.shadow_coverage.evidence_gaps} explicit evidence gaps. A linked record is not an active stop.</p>}
         <div className="overflow-x-auto"><table className="w-full min-w-[56rem] text-left text-sm">
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Active exit level","Verified LTP","Distance to exit","Status","Historical support evidence"].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr className="border-t border-slate-200 align-top" key={`${row.listing}:${row.identity ?? i}`}>
@@ -132,7 +136,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
             <td className="p-2 text-amber-800">{row.technical_status}</td>
             <td className="p-2">{row.technical_evidence ? <details><summary>{row.technical_evidence.status} · historical only</summary>
               <p>Previous support {price(row.technical_evidence.support, market)} · completed close {price(row.technical_evidence.close, market)}</p><EvidenceDetails evidence={row.technical_evidence}/></details> : "No matching saved check"}
-              {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}</p><ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
+              {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}</p>{row.shadow_proposals.projection_only && <p className="text-xs text-amber-800">Unverified projection, not a saved proposal: {row.shadow_proposals.reason}</p>}<ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
           </tr>)}</tbody>
         </table></div>
       </section>
@@ -168,7 +172,7 @@ export function ExitNotifications() {
     </select></label>
     {states.map(([market, state]) => <section key={market} className="rounded-lg border border-slate-200 p-3">
       <h3 className="font-semibold">{market === "india" ? "Zerodha India" : "INDmoney US"}</h3>
-      <p className="text-sm">{state?.error ? "Coverage read failed." : !state ? "Loading coverage…" : state.data?.captured_at ?
+      <p className="text-sm">{state?.error ? "Coverage read failed. " + (state.failure ?? "") : !state ? "Loading coverage…" : state.data?.captured_at ?
         `${state.data.reconciled_holdings}/${state.data.expected_holdings} reconciled holdings · saved ${time(state.data.captured_at)}` : "Saved holdings unavailable."}</p>
       <a className="text-sm underline text-blue-800" href={exitScansHref(market)}>Open Exit Scans and historical evidence</a>
     </section>)}

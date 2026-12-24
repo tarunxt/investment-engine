@@ -372,12 +372,23 @@ async def test_shadow_receipt_exact_owner_capture_identity_only():
             "stocks":[{"listing":"NSE:ABC","isin":"INABCDEFGHI1","origin":"both",
                        "protective_setup_proposals":{"review_only":True, "active_level":None, "proposals":{}}}]}})
     projection = {"rows":[{"listing":"NSE:ABC","identity":"INABCDEFGHI1"},
-                           {"listing":"NSE:ABC","identity":"INABCDEFGHI2"}]}
+                           {"listing":"NSE:ABC","identity":"INABCDEFGHI2"},
+                           {"listing":"BSE:ABC","identity":"INABCDEFGHI1"},
+                           {"listing":"NSE:OTHER","identity":None}]}
     db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda:[document(owner=2),
         document(capture=at-timedelta(days=1)),document()])))
     result = await add_current_shadow(db, 1, "india", snapshot, projection)
     assert result["rows"][0]["shadow_proposals"]["input_revision"] == 17
-    assert "shadow_proposals" not in result["rows"][1]
+    from app.domains.portfolio_events.protective_setups import CARDS
+    assert result["shadow_coverage"] == {"exact_matches":1,"evidence_gaps":3,"total_rows":4}
+    for row in result["rows"][1:]:
+        gap = row["shadow_proposals"]
+        assert gap["projection_only"] and gap["receipt_id"] is None and gap["source_receipt_id"] == 17
+        assert set(gap["proposals"]) == set(CARDS)
+        for proposal in gap["proposals"].values():
+            assert proposal["identity"] == row["identity"] and proposal["listing"] == row["listing"]
+            assert proposal["status"] == "Unverified" and proposal["support"] is None and proposal["proposed_stop"] is None
+    assert "NSE:ABC" in result["rows"][2]["shadow_proposals"]["reason"]
 
 
 @pytest.mark.asyncio
