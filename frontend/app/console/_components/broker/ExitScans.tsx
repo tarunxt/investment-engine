@@ -13,20 +13,31 @@ type Evidence = {
   source_url?: string; as_of?: string; published_at?: string; received_at?: string;
   close?: number; support?: number;
 };
+type RiskEvent = {
+  id: string; market: ExitMarket; listing: string; track: string; state: string; severity: string;
+  created_at: string; trigger_at: string; acknowledged_at: string | null; resolved_at: string | null;
+  resolution_reason?: string | null; updated_at: string; email_status: string; email_code?: string | null;
+  email_attempts: number; email_accepted_at?: string | null;
+  history?: {kind: string; at: string; evidence: Record<string, unknown>}[];
+  trigger: {price: string; level: string; currency: string; distance_percent: string; feed: string; level_revision: number; source_receipt: string; received_at: string};
+};
 export type ExitCoverageRow = {
   listing: string; identity: string | null; units: number | null; holding_status: string;
   technical_status: string; threat_status: string; risk_exit_status: string;
   active_level: number | null; verified_ltp: number | null; distance_percent: number | null;
   threat_score: number | null; technical_evidence: Evidence | null; filings: Evidence[];
   identity_reason: string | null;
+  events?: RiskEvent[]; active_level_revision?: number; level_effective_at?: string; initial_level?: number | null; previous_level?: number | null;
+  level_evidence?: {support: string; support_date: string; atr14: string; tick: string; baseline_kind: string; selection_reason: string; input_revision: string; shadow_receipt: string};
+  quote_at?: string | null; last_checked_at?: string | null; technical_reason?: string | null;
   shadow_proposals?: {input_revision: number; projection_only?: boolean; reason?: string; proposals: Record<string, ProtectiveShadowProposal>};
 };
-type Track = {status: string; blocker: string; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null};
+type Track = {status: string; blocker: string; assessed: number; legacy_checked_at: string | null; next_scheduled_run?: string | null; ledger?: string};
 type ExitCoverage = {
   market: ExitMarket; mode: string; capture_key: string | null; captured_at: string | null;
   capture_valid: boolean; shadow_input_revision?: number; expected_holdings: number; reconciled_holdings: number; unaccounted_holdings: number;
   shadow_coverage?: {exact_matches: number; evidence_gaps: number; total_rows: number};
-  technical: Track; threat: Track; urgent_count: number | null; notifications_status: string; rows: ExitCoverageRow[];
+  technical: Track; threat: Track; urgent_count: number | null; notifications_status: string; rows: ExitCoverageRow[]; events?: RiskEvent[]; active_events?: number; unread_events?: number;
 };
 
 export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0) {
@@ -77,12 +88,23 @@ function EvidenceDetails({evidence}: {evidence: Evidence}) {
   </div>;
 }
 
+export function ExitRiskBanner({state, market}: {state: ReturnType<typeof useExitCoverage>; market: ExitMarket}) {
+  const active = state?.data?.events?.filter(event => !event.resolved_at) ?? [];
+  return <div className={`mb-3 rounded-lg border p-3 text-sm ${active.length ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
+    <strong>Independent Risk Exit:</strong> {active.length ? "Urgent manual review — not an eligible order." : "Evidence Pending is not a clear signal. Full live monitoring is not qualified."} Existing order safeguards remain unchanged. <a className="underline" href={exitScansHref(market)}>Exit Scans</a>
+    {active.length > 0 && <ul>{active.map(event => <li key={event.id}><strong>{event.listing}</strong> · {event.state} · observed {event.trigger.currency} {event.trigger.price} / level {event.trigger.level} · {event.id}</li>)}</ul>}
+  </div>;
+}
+
 export function ExitRiskCell({state, listing, identity, market}: {state: ReturnType<typeof useExitCoverage>; listing: string; identity?: string | null; market: ExitMarket}) {
   const row = identity ? state?.data?.rows.find(row => row.listing === listing && row.identity === identity) : undefined;
-  const status = state?.error ? "Evidence unavailable" : !state ? "Checking evidence" : "Evidence Pending";
+  const status = state?.error ? "Evidence unavailable" : !state ? "Checking evidence" : row?.risk_exit_status ?? "Evidence Pending";
+  const urgent = status === "Urgent Exit Review";
   return <div className="max-w-[15rem] text-xs">
-    <a href={exitScansHref(market)} className="inline-block rounded-md bg-amber-100 px-2 py-1 font-semibold text-amber-900 underline">{status}</a>
+    <a href={exitScansHref(market)} className={`inline-block rounded-md px-2 py-1 font-semibold underline ${urgent ? "bg-red-100 text-red-900" : "bg-amber-100 text-amber-900"}`}>{status}</a>
     <p>Technical: {row?.technical_status ?? "Unverified"} · Threat: {row?.threat_status ?? "Unverified"}</p>
+    {row?.active_level != null && <p>Level: {price(row.active_level, market)} · LTP: {price(row.verified_ltp, market)} · {row.distance_percent == null ? "Distance unavailable" : row.distance_percent.toFixed(2) + "%"}</p>}
+    {row?.events?.map(event => <p key={event.id}>Risk event {event.id} · {event.state} · {event.email_status}</p>)}
     {row?.technical_evidence && row.technical_evidence.status !== "No alert" && row.technical_evidence.status !== "Unverified" &&
       <details><summary>Historical support review</summary><EvidenceDetails evidence={row.technical_evidence}/></details>}
     {!!row?.filings.length && <details><summary>{row.filings.length} historical filings</summary>{row.filings.map((item, i) => <EvidenceDetails key={i} evidence={item}/>)}</details>}
@@ -92,7 +114,7 @@ export function ExitRiskCell({state, listing, identity, market}: {state: ReturnT
 function StateHeader({track, total}: {track: Track; total: number}) {
   return <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
     <strong>{track.status} · {track.assessed}/{total} holdings independently assessed</strong>
-    <p>{track.blocker}</p>
+    <p>{track.blocker}</p>{track.ledger && <p className="text-xs">{track.ledger}</p>}
     <p className="text-xs">Last legacy check: {time(track.legacy_checked_at)}</p>
   </div>;
 }
@@ -132,10 +154,17 @@ export function ExitScans({market}: {market: ExitMarket}) {
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Active exit level","Verified LTP","Distance to exit","Status","Historical support evidence"].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr className="border-t border-slate-200 align-top" key={`${row.listing}:${row.identity ?? i}`}>
             <td className="p-2"><strong>{row.listing}</strong><small className="block">{row.identity ?? row.identity_reason}</small></td>
-            <td className="p-2">{price(row.active_level, market)}</td><td className="p-2">{price(row.verified_ltp, market)}</td><td className="p-2">Unavailable</td>
-            <td className="p-2 text-amber-800">{row.technical_status}</td>
+            <td className="p-2">{price(row.active_level, market)}</td><td className="p-2">{price(row.verified_ltp, market)}</td><td className="p-2">{row.distance_percent == null ? "Unavailable" : row.distance_percent.toFixed(2) + "%"}</td>
+            <td className={`p-2 ${row.risk_exit_status === "Urgent Exit Review" ? "text-red-800" : "text-amber-800"}`}>{row.risk_exit_status === "Urgent Exit Review" ? row.risk_exit_status : row.technical_status}
+              {row.technical_reason && <p className="text-xs">{row.technical_reason}</p>}
+              {row.last_checked_at && <p className="text-xs">Checked {time(row.last_checked_at)} · Trade {time(row.quote_at)}</p>}
+              {row.events?.map(event => <p key={event.id} className="text-xs">{event.id} · {event.state} · email {event.email_status}</p>)}
+            </td>
             <td className="p-2">{row.technical_evidence ? <details><summary>{row.technical_evidence.status} · historical only</summary>
               <p>Previous support {price(row.technical_evidence.support, market)} · completed close {price(row.technical_evidence.close, market)}</p><EvidenceDetails evidence={row.technical_evidence}/></details> : "No matching saved check"}
+              {row.level_evidence && <details className="text-xs"><summary>Active level revision {row.active_level_revision}</summary>
+                <p>{row.level_evidence.baseline_kind} · support {row.level_evidence.support} on {row.level_evidence.support_date} · ATR {row.level_evidence.atr14} · tick {row.level_evidence.tick}</p>
+                <p>Initial {price(row.initial_level, market)} · previous {price(row.previous_level, market)} · effective {time(row.level_effective_at)} · input #{row.level_evidence.input_revision} · receipt #{row.level_evidence.shadow_receipt}</p><p>{row.level_evidence.selection_reason}</p></details>}
               {row.shadow_proposals && <><p className="text-xs">Stage 3 input revision #{row.shadow_proposals.input_revision}</p>{row.shadow_proposals.projection_only && <p className="text-xs text-amber-800">Unverified projection, not a saved proposal: {row.shadow_proposals.reason}</p>}<ProtectiveShadow compact rows={Object.values(row.shadow_proposals.proposals)}/></>}</td>
           </tr>)}</tbody>
         </table></div>
@@ -157,23 +186,67 @@ export function ExitScans({market}: {market: ExitMarket}) {
   </div>;
 }
 
+function RiskEventCard({event, onChange}: {event: RiskEvent; onChange: () => void}) {
+  const [reason, setReason] = useState("");
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function update(action: "acknowledge" | "resolve") {
+    setError(null); setWorking(true);
+    try {
+      await apiService.post(URLs.dashboard.exitCoverage(event.market) + "/events/" + event.id + "/" + action, action === "resolve" ? {reason} : {});
+      onChange();
+    } catch (err) {setError(err instanceof Error ? err.message : "Risk event update failed.");}
+    finally {setWorking(false);}
+  }
+  return <article className={`rounded-lg border p-3 text-sm ${event.resolved_at ? "border-slate-300" : "border-red-300 bg-red-50 text-red-950"}`}>
+    <h4 className="font-semibold">{event.listing} · {event.severity} · {event.track}</h4>
+    <p>{event.state} · {event.acknowledged_at ? "Acknowledged" : "Unread"} · Trigger {time(event.trigger_at)} · {event.trigger.feed}</p>
+    <p>Observed {event.trigger.currency} {event.trigger.price} · Level {event.trigger.currency} {event.trigger.level} · Distance {Number(event.trigger.distance_percent).toFixed(2)}%</p>
+    <p className="text-xs">Event {event.id} · Level revision {event.trigger.level_revision} · Email {event.email_status} ({event.email_attempts} attempts) {event.email_code ?? ""}</p>
+    {event.trigger.feed === "alpaca-iex-trade" && <p>IEX-only observation; consolidated market coverage is unavailable.</p>}
+    <details className="text-xs"><summary>Trigger evidence and review history</summary>
+      <p>Observed {time(event.trigger_at)} · Received {time(event.trigger.received_at)} · Source qualification {event.trigger.source_receipt}</p>
+      {event.email_accepted_at && <p>SMTP accepted {time(event.email_accepted_at)} (mailbox delivery not verified)</p>}
+      {event.history?.map((item,i)=><p key={i}>{time(item.at)} · {item.kind}</p>)}
+    </details>
+    <a className="underline" href={exitScansHref(event.market)}>Inspect Exit Scans</a>
+    {event.resolved_at ? <p>Resolved {time(event.resolved_at)} · {event.resolution_reason}</p> :
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {!event.acknowledged_at && <button type="button" className="rounded border px-2 py-1" disabled={working} onClick={()=>void update("acknowledge")}>Acknowledge (seen only)</button>}
+        <label>Document decision <input className="rounded border p-1" maxLength={300} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+        <button type="button" className="rounded border px-2 py-1" disabled={working || !reason.trim()} onClick={()=>void update("resolve")}>Resolve review</button>
+      </div>}
+    {error && <p role="alert">{error}</p>}
+  </article>;
+}
+
 export function ExitNotifications() {
-  const india = useExitCoverage("india");
-  const us = useExitCoverage("us");
+  const [refresh, setRefresh] = useState(0);
+  const india = useExitCoverage("india", true, refresh);
+  const us = useExitCoverage("us", true, refresh);
   const [filter, setFilter] = useState<"all" | ExitMarket>("all");
+  const [status, setStatus] = useState<"all" | "active" | "acknowledged" | "resolved">("all");
   const states = ([["india", india], ["us", us]] as const).filter(([market]) => filter === "all" || filter === market);
+  const events = states.flatMap(([, state]) => state?.data?.events ?? []).sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))
+    .filter(event=>status === "all" || (status === "active" && !event.resolved_at) || (status === "acknowledged" && Boolean(event.acknowledged_at) && !event.resolved_at) || (status === "resolved" && Boolean(event.resolved_at)));
   return <section className="space-y-4">
     <h2 className="text-xl font-bold">Notifications</h2>
     <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950">
-      Urgent risk inbox unavailable — independent event generation and email delivery are not activated. No unread count can be verified.
+      Persistent risk review ledger. Independent live monitoring and email dispatch are not yet qualified. Stored counts are not proof of complete risk coverage.
+      {(india?.data?.unread_events == null || us?.data?.unread_events == null) && <span className="block">No unread count can be verified for one or both markets.</span>}
     </p>
     <label className="text-sm">Market <select className="ml-2 rounded border p-2" value={filter} onChange={event => setFilter(event.target.value as typeof filter)}>
       <option value="all">Both markets</option><option value="india">India</option><option value="us">US</option>
     </select></label>
+    <label className="text-sm ml-2">Status <select className="ml-2 rounded border p-2" value={status} onChange={event=>setStatus(event.target.value as typeof status)}>
+      <option value="all">All</option><option value="active">Unresolved</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option>
+    </select></label>
+    {events.map(event=><RiskEventCard key={event.id} event={event} onChange={()=>setRefresh(value=>value+1)}/>)}
     {states.map(([market, state]) => <section key={market} className="rounded-lg border border-slate-200 p-3">
       <h3 className="font-semibold">{market === "india" ? "Zerodha India" : "INDmoney US"}</h3>
       <p className="text-sm">{state?.error ? "Coverage read failed. " + (state.failure ?? "") : !state ? "Loading coverage…" : state.data?.captured_at ?
         `${state.data.reconciled_holdings}/${state.data.expected_holdings} reconciled holdings · saved ${time(state.data.captured_at)}` : "Saved holdings unavailable."}</p>
+      {state?.data?.active_events != null && <p className="text-sm font-medium text-red-800">{state.data.active_events} stored unresolved · {state.data.unread_events == null ? "unread count unavailable" : `${state.data.unread_events} unread`} (ledger only)</p>}
       <a className="text-sm underline text-blue-800" href={exitScansHref(market)}>Open Exit Scans and historical evidence</a>
     </section>)}
   </section>;

@@ -654,6 +654,14 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
     ("HEAD", "/portfolio-exit-scans/us", True),
     ("POST", "/portfolio-exit-scans/india/shadow", True),
     ("POST", "/portfolio-exit-scans/us/shadow", True),
+    ("POST", "/portfolio-exit-scans/india/events/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/acknowledge", True),
+    ("POST", "/portfolio-exit-scans/us/events/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/resolve", True),
+    ("POST", "/portfolio-exit-scans/other/events/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/resolve", False),
+    ("POST", "/portfolio-exit-scans/india/events/123/resolve", False),
+    ("POST", "/portfolio-exit-scans/us/events/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/orders", False),
+    ("PUT", "/portfolio-exit-scans/india/events/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/resolve", False),
+    ("GET", "/portfolio-exit-scans/india/events/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/resolve", False),
+    ("POST", "/portfolio-exit-scans/india/events/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/resolve/extra", False),
     ("GET", "/portfolio-exit-scans/other", False),
     ("GET", "/portfolio-exit-scans/india/shadow", False),
     ("GET", "/portfolio-exit-scans/us/extra", False),
@@ -950,3 +958,12 @@ async def _durable_recovery_fixture(tmp_path, monkeypatch, actor):
         db.add(User(id=actor,email=f"actor{actor}@example.invalid",username=f"actor{actor}",password_hash="synthetic"))
         await db.commit()
     return sessions, engine
+
+
+def test_protective_workers_not_added_to_recovery_allowlist(monkeypatch):
+    from app.core.recovery import RecoveryBlocked, require_task_allowed
+    monkeypatch.setenv("CREDX_RECOVERY_MODE", "1")
+    for task in ("app.domains.portfolio_events.protective_tasks.check",
+                 "app.domains.portfolio_events.protective_tasks.mail"):
+        with pytest.raises(RecoveryBlocked):
+            require_task_allowed(task)

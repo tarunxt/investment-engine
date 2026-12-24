@@ -11,6 +11,9 @@ from app.domains.bottom_fishing.evidence_models import BottomFishingIssuerInput,
 from app.domains.dashboard.models import DashboardPnlBackfill, DashboardUsSessionEstimate
 from app.domains.indmoney_us.models import IndMoneyUsPortfolioSnapshot
 from app.domains.portfolio_events.risk_models import PortfolioRiskSnapshot
+from app.domains.portfolio_events.protective_models import (
+    ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail,
+)
 from app.domains.portfolio_trades.models import PortfolioTrade
 from app.domains.runs.models import AutoRebalanceWorkflowEvent
 from app.domains.swing_playbooks.models import SwingPlaybooksRun, SwingPlaybooksSettings
@@ -31,8 +34,9 @@ PORTFOLIO_PNL = "dashboard_us_pnl_001"
 PNL_BACKFILL = "dashboard_pnl_backfill_001"
 PORTFOLIO_RISK = "portfolio_risk_001"
 BROWSER_SESSION_REFRESH = "browser_session_refresh_001"
+PROTECTIVE_RUNTIME = "protective_runtime_001"
 REVIEWED_LATEST_REVISIONS = (
-    BROWSER_SESSION_REFRESH, PORTFOLIO_RISK, PNL_BACKFILL, PORTFOLIO_PNL, REBALANCE_EVENTS,
+    PROTECTIVE_RUNTIME, BROWSER_SESSION_REFRESH, PORTFOLIO_RISK, PNL_BACKFILL, PORTFOLIO_PNL, REBALANCE_EVENTS,
 )
 APPROVED_UPGRADES = {
     "jobs_admission_dispatch_001": (
@@ -57,7 +61,8 @@ def verify_tables(connection):
                   BottomFishingSessionInput, BottomFishingIssuerInput, PortfolioTrade,
                   ZerodhaPortfolioSnapshot, IndMoneyUsPortfolioSnapshot, SwingPlaybooksRun, SwingPlaybooksSettings,
                   AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill, PortfolioRiskSnapshot,
-                  AuthRefreshIntent):
+                  AuthRefreshIntent, ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent,
+                  ProtectiveEventUpdate, ProtectiveMail):
         connection.execute(select(model.__table__).limit(0))
 
 
@@ -78,22 +83,22 @@ def apply(connection, config):
     else:
         expected = ()
     if expected:
-        path = tuple(revision.revision for revision in graph.iterate_revisions(BROWSER_SESSION_REFRESH, current))
+        path = tuple(revision.revision for revision in graph.iterate_revisions(PROTECTIVE_RUNTIME, current))
         if path != expected:
             raise RuntimeError("Unexpected revision in the contained schema promotion path")
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
         connection.execute(text("SET LOCAL statement_timeout = '45s'"))
         config.attributes["connection"] = connection
         try:
-            command.upgrade(config, BROWSER_SESSION_REFRESH)
+            command.upgrade(config, PROTECTIVE_RUNTIME)
         finally:
             config.attributes.pop("connection", None)
-        if context.get_current_heads() != (BROWSER_SESSION_REFRESH,):
+        if context.get_current_heads() != (PROTECTIVE_RUNTIME,):
             raise RuntimeError("Contained schema revision was not recorded")
-    elif current != BROWSER_SESSION_REFRESH:
+    elif current != PROTECTIVE_RUNTIME:
         # A later compatible release can use these tables without changing its schema.
         try:
-            list(graph.iterate_revisions(current, BROWSER_SESSION_REFRESH))
+            list(graph.iterate_revisions(current, PROTECTIVE_RUNTIME))
         except (CommandError, RevisionError) as exc:
             raise RuntimeError("Database revision is outside the approved contained schema upgrade path") from exc
     verify_tables(connection)

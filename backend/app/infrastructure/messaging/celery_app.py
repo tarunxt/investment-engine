@@ -36,6 +36,7 @@ celery.conf.imports = (
     "app.domains.scorecards.pair_task",
     "app.domains.scorecards.tasks",
     "app.domains.portfolio_events.risk_tasks",
+    "app.domains.portfolio_events.protective_tasks",
     "app.domains.portfolio_trades.tasks",
 )
 
@@ -365,6 +366,18 @@ def reconcile_interrupted_auto_live_runs_after_worker_restart(**_kwargs) -> None
             "Could not schedule delayed Auto-Live restart recovery; no automatic "
             "Stage 3 retry was requested."
         )
+
+# Do not silently add a running scheduler. Existing containment still wins.
+if settings.protective_monitor_enabled and not recovery_mode():
+    celery.conf.beat_schedule["independent-technical-protective-cycle"] = {
+        "task": "app.domains.portfolio_events.protective_tasks.check",
+        "schedule": 30.0, "options": {"queue": "ai", "expires": 25},
+    }
+if settings.protective_mail_enabled and not recovery_mode():
+    celery.conf.beat_schedule["protective-initial-mail-outbox"] = {
+        "task": "app.domains.portfolio_events.protective_tasks.mail",
+        "schedule": 15.0, "options": {"queue": "email", "expires": 12},
+    }
 
 # Apply last so no default route/scheduler overwrites recovery isolation.
 configure_recovery_queue(celery)

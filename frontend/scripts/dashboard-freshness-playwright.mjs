@@ -272,7 +272,7 @@ try {
       await page.getByRole("button",{name:"Top 20 stocks",exact:true}).click();
       await page.getByRole("button",{name:"Tables",exact:true}).click();
       await page.getByRole("tab",{name:"Notifications 🔔",exact:true}).click();
-      await page.getByText(/Urgent risk inbox unavailable/).waitFor();
+      await page.getByText(/Persistent risk review ledger/).waitFor();
       await page.getByRole("heading",{name:"Zerodha India",exact:true}).waitFor();
       await page.getByRole("heading",{name:"INDmoney US",exact:true}).waitFor();
       await page.reload();

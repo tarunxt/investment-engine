@@ -531,6 +531,7 @@ test('actual broker preview renders US copy and labels without India routing con
    useExitCoverage: () => null,
    exitScansHref: market => market === "india" ? "/exit-scans/india" : "/exit-scans/us",
    ExitRiskCell: () => React.createElement("span", {}, "Evidence Pending"),
+   ExitRiskBanner: () => React.createElement("div", {}, "Independent Risk Exit"),
    usePairedBasketCapture: () => ({}),
    captureWorkflowOwner: () => null,
    useBasketSelectionPilot: () => ({ active: false, pending: false, isParked: () => false, restrictDefaults: ids => ids }),

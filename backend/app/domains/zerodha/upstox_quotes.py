@@ -146,6 +146,8 @@ def normalize_quotes(data, requested, now):
             continue
         freshness = "recent last trade" if age <= RECENT_TRADE_AGE else "older last trade; market may be closed or instrument illiquid"
         quotes.append({"instrument": instrument, "isin": key.partition("|")[2], "price": price, "as_of": traded.isoformat(),
+                       "received_at": now.isoformat(), "provider": "Upstox", "currency": "INR",
+                       "price_kind": "last_trade", "instrument_token": key,
                        "source": ("Upstox /market-quote/quotes last_price · exact venue · exchange last trade time · "
                                   f"{freshness} · trade age {int(age)}s · retrieved {now.isoformat()} · display only; not an execution quote")})
     return quotes

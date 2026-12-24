@@ -25,6 +25,8 @@ PORTFOLIO_PNL_REVISION = 'dashboard_us_pnl_001'
 PORTFOLIO_BACKFILL_REVISION = 'dashboard_pnl_backfill_001'
 PORTFOLIO_RISK_REVISION = 'portfolio_risk_001'
 BROWSER_SESSION_REFRESH_REVISION = 'browser_session_refresh_001'
+PROTECTIVE_RUNTIME_REVISION = 'protective_runtime_001'
+PROTECTIVE_TABLES = {'protective_positions', 'protective_level_revisions', 'protective_events', 'protective_event_updates', 'protective_mail_outbox'}
 PORTFOLIO_SNAPSHOT_TABLES = ('zerodha_portfolio_snapshots', 'indmoney_us_portfolio_snapshots')
 SWING_PLAYBOOKS_TABLES = ('swing_playbooks_runs', 'swing_playbooks_settings')
 
@@ -49,6 +51,8 @@ def test_a11_migration_adds_one_revision_to_main_head():
     assert graph.get_revision(PORTFOLIO_BACKFILL_REVISION).down_revision == PORTFOLIO_PNL_REVISION
     assert graph.get_revision(PORTFOLIO_RISK_REVISION).down_revision == PORTFOLIO_BACKFILL_REVISION
     assert graph.get_revision(BROWSER_SESSION_REFRESH_REVISION).down_revision == PORTFOLIO_RISK_REVISION
+    assert graph.get_current_head() == PROTECTIVE_RUNTIME_REVISION
+    assert graph.get_revision(PROTECTIVE_RUNTIME_REVISION).down_revision == BROWSER_SESSION_REFRESH_REVISION
     from app.domains.scorecards.recovery_schema import APPROVED_UPGRADES
     assert APPROVED_UPGRADES[BUY_HISTORY_REVISION] == (REBALANCE_EVENTS_REVISION, SWING_PLAYBOOKS_REVISION, PORTFOLIO_SESSION_REVISION)
     assert APPROVED_UPGRADES[PORTFOLIO_SESSION_REVISION] == (REBALANCE_EVENTS_REVISION, SWING_PLAYBOOKS_REVISION)
@@ -81,7 +85,7 @@ def test_contained_browser_session_upgrade_is_narrow_and_idempotent(monkeypatch,
     value = config()
     recovery_schema.apply(connection, value)
     recovery_schema.apply(connection, value)
-    assert upgrades == [BROWSER_SESSION_REFRESH_REVISION]
+    assert upgrades == [PROTECTIVE_RUNTIME_REVISION]
     assert "connection" not in value.attributes
     selections = [str(item) for item in reads]
     assert sum("FROM portfolio_risk_snapshots" in item for item in selections) == 2
@@ -89,6 +93,8 @@ def test_contained_browser_session_upgrade_is_narrow_and_idempotent(monkeypatch,
     assert sum("FROM dashboard_pnl_backfills" in item for item in selections) == 2
     assert sum("auth_refresh_intents.browser_prepared_at" in item for item in selections) == 2
     assert sum("SET LOCAL" in item for item in selections) == 2
+    for table in PROTECTIVE_TABLES:
+        assert sum(f'FROM {table}' in item for item in selections) == 2
 
 def assert_roadmap_schema(db, baseline_tables):
     from app.models import (AutoRebalanceWorkflowEvent, BottomFishingIssuerInput, BottomFishingSessionInput,
@@ -102,7 +108,7 @@ def assert_roadmap_schema(db, baseline_tables):
                                             TechnicalOutcomeBatch, BottomFishingSessionInput, BottomFishingIssuerInput,
                                             PortfolioTrade, SwingPlaybooksRun, SwingPlaybooksSettings,
                                             AutoRebalanceWorkflowEvent, DashboardUsSessionEstimate, DashboardPnlBackfill, PortfolioRiskSnapshot)]
-    assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables}
+    assert set(inspector.get_table_names()) == baseline_tables | {table.name for table in tables} | PROTECTIVE_TABLES
     for table in tables:
         assert [(col['name'], col['nullable']) for col in inspector.get_columns(table.name)] == [
             (col.name, col.nullable) for col in table.columns
@@ -191,7 +197,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BROWSER_SESSION_REFRESH_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
             assert_roadmap_schema(db, baseline_tables)
         # Exercise the current production starting revision and repeat the
         # contained promotion after the next deploy has nothing to migrate.
@@ -200,7 +206,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             assert 'browser_prepared_at' not in {col['name'] for col in inspect(db).get_columns('auth_refresh_intents')}
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BROWSER_SESSION_REFRESH_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
             assert_roadmap_schema(db, baseline_tables)
         # The previous production recovery release stopped before the risk table.
         command.downgrade(config(), PORTFOLIO_BACKFILL_REVISION)
@@ -208,7 +214,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             assert 'portfolio_risk_snapshots' not in inspect(db).get_table_names()
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BROWSER_SESSION_REFRESH_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
         # Other contained release checkpoints can still upgrade.
@@ -217,21 +223,21 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
             assert REBALANCE_EVENTS_TABLE not in inspect(db).get_table_names()
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BROWSER_SESSION_REFRESH_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), PORTFOLIO_SESSION_REVISION)
         with isolated.begin() as db:
             assert set(SWING_PLAYBOOKS_TABLES).isdisjoint(inspect(db).get_table_names())
             apply_recovery_schema(db, config())
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BROWSER_SESSION_REFRESH_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), BUY_HISTORY_REVISION)
         with isolated.begin() as db:
             for table in PORTFOLIO_SNAPSHOT_TABLES:
                 assert 'market_session_date' not in {col['name'] for col in inspect(db).get_columns(table)}
             apply_recovery_schema(db, config())
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BROWSER_SESSION_REFRESH_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
             assert_roadmap_schema(db, baseline_tables)
         command.downgrade(config(), A11_REVISION)
         with isolated.connect() as db:
@@ -255,7 +261,7 @@ def test_bounded_a11_upgrade_preserves_historical_rows(monkeypatch):
         with isolated.begin() as db:
             apply_recovery_schema(db, config())
         with isolated.connect() as db:
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == BROWSER_SESSION_REFRESH_REVISION
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == PROTECTIVE_RUNTIME_REVISION
             assert_roadmap_schema(db, baseline_tables)
             assert db.scalar(text('SELECT topic FROM outbox WHERE id=:id'), {'id': historical_id}) == 'historical.synthetic'
     finally:

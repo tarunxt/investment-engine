@@ -348,6 +348,27 @@ def main() -> None:
         alembic("upgrade", "head")
         require(revision(engine)==head, "Idempotent upgrade changed head stamp")
         require(baseline_snapshot(engine,exclude_tables=frozenset())==after, "Repeated head upgrade changed schema/data")
+        if head == "protective_runtime_001":
+            # Only the new empty protective ledger is explicitly reversible.
+            from app.domains.portfolio_events.protective_models import (
+                ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail,
+            )
+            inspector = sa.inspect(engine)
+            names = set()
+            for model in (ProtectivePosition, ProtectiveLevelRevision, ProtectiveEvent, ProtectiveEventUpdate, ProtectiveMail):
+                table = model.__table__
+                names.add(table.name)
+                require(set(table.columns.keys()) == {c["name"] for c in inspector.get_columns(table.name)},
+                        f"Protective migration/model mismatch: {table.name}")
+            alembic("downgrade", "browser_session_refresh_001")
+            require(not names.intersection(sa.inspect(engine).get_table_names()), "Empty protective rollback left tables")
+            # Exercise the production containment path, not just ordinary Alembic.
+            from app.domains.scorecards.recovery_schema import apply as apply_recovery_schema
+            with engine.begin() as connection:
+                apply_recovery_schema(connection, Config(str(BACKEND/"alembic.ini")))
+            require(revision(engine) == head, "Protective contained re-upgrade stamp mismatch")
+            require(baseline_snapshot(engine,exclude_tables=frozenset())==after, "Protective roundtrip altered prior schema/data")
+            print("PASS: empty protective ledger migration/downgrade/re-upgrade; no prior data changed.")
         print(f"PASS: named attempt migration roundtrip; complete forward chain stamped {head}; prior synthetic data and schema preserved; repeated upgrade unchanged.")
     finally:
         engine.dispose()

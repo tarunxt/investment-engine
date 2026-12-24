@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     # Advisory portfolio monitoring feature toggles.
     portfolio_overnight_risk_enabled: bool = True
     portfolio_held_risk_enabled: bool = True
+    # Independent technical worker: closed until market-specific reviewed
+    # policy, current membership/denomination and session/feed receipts exist.
+    protective_monitor_enabled: bool = False
+    protective_mail_enabled: bool = False
+    protective_mail_owner_id: int | None = None
+    protective_mail_recipient: str | None = None
 
     # API Keys
     openai_api_key: Optional[str] = None
