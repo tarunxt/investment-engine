@@ -97,6 +97,7 @@ jobs:
       NEXT_PUBLIC_DISABLE_AUTH: ${{ vars.PROD_NEXT_PUBLIC_DISABLE_AUTH || 'false' }}
       NEXT_PUBLIC_DISABLE_API_PROXY: ${{ vars.PROD_NEXT_PUBLIC_DISABLE_API_PROXY || 'false' }}
       NEXT_PUBLIC_API_DEBUG: ${{ vars.PROD_NEXT_PUBLIC_API_DEBUG || 'false' }}
+      NEXT_PUBLIC_BASKET_V2: ${{ vars.PROD_NEXT_PUBLIC_BASKET_V2 || 'true' }}
       NEXT_PUBLIC_RECOMMENDATION_AUDIT_ENABLED: "false"
       NEXTAUTH_URL: ${{ vars.PROD_NEXTAUTH_URL || 'https://cred-x.in' }}
       NEXTAUTH_SECRET: build-only-runtime-secret-is-loaded-on-ec2

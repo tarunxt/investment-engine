@@ -467,7 +467,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     if (means.get(key)?.score == null || !validUsPosition(stock)) return [];
     return [{ setup: us.strategies!.listingTags.get(key), amount: (us.allocation.weights.get(key) ?? 0) * totalAssets - stock.currentValue! }];
   }) : null;
-  const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0) => {
+  const renderDisclosure = (netPurchases: number | null = 0, selectedFees: number | null = 0, presentation: "v1" | "v2" = "v1") => {
     const cashPlan = india?.cashPlan;
     const valuation = allocationValuationBridge(recommendedInvestments, aggregate.roundedAmount);
     return <section aria-label="Allocation disclosure" className="my-3 text-sm">
@@ -477,8 +477,9 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
         {
           investments: assetInputs?.portfolioValue != null && netPurchases != null ? assetInputs.portfolioValue + netPurchases : null,
           cash: assetInputs?.availableMargin != null && netPurchases != null && selectedFees != null ? assetInputs.availableMargin - netPurchases - selectedFees : null,
-        }, totalAssets, market === "india" ? "INR" : "USD", allocationPending,
+        }, totalAssets, market === "india" ? "INR" : "USD", allocationPending, presentation,
       )}
+    <div className="contents" data-basket-v2-section="portfolio audit">
     {india && open && data && !allocationPending && <section className="mb-3 text-sm" aria-label="Whole-share cash allocation">
       {cashPlan && recommendedInvestments != null ? <>
         <p>Preferred cash {parameters.cash}%–{Math.min(100, parameters.cash + 0.25)}% after estimated delivery charges. {cashPlan.reason}</p>
@@ -501,6 +502,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
     {us && us.carried > 0 && <p className="mb-3" aria-label="Unchanged US holdings">
       Recommended investments include {formatBasketDisplayCurrency(us.carried, "USD")} in holdings carried at their saved values.
     </p>}
+    </div>
     {unavailableScores.length > 0 && data ? <section aria-label="Unavailable score reasons" className="mb-3 rounded border border-amber-500 p-3 text-amber-900 dark:text-amber-200">
       <h3 className="font-semibold">{unavailableScores.length} stock(s) need eligible score evidence</h3>
       <p>Selected score window: ({data.window_start}, {data.as_of}] · {data.timezone}. {usFinals ? "Existing holdings without eligible evidence carry forward at their saved value." : "Missing scores are not zero or a recommendation to sell."}</p>
@@ -521,6 +523,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
       {usFinals ? <p>See Saved evidence and configuration for scorecard coverage by workflow.</p>
         : <p>Next: review the source runs in Saved evidence and configuration. Current recommendations need eligible analysis in this window; a new scan requires separate review and may incur LLM costs. Opening this basket does not run a scan or refresh old evidence.</p>}
     </section> : null}
+    <div className="contents" data-basket-v2-section="portfolio audit">
     {comparing && <details open><summary>Saved and current settings compared at the same holdings and prices</summary>
       <SortableDataTable><thead><tr><th>Listing</th><th>Score /100 (saved → current)</th><th>Divisor (saved → current)</th><th>Target shares from workflow history</th></tr></thead>
         <tbody>{stocks.map(stock => {
@@ -529,6 +532,7 @@ export function useBasketDisplayCalculations(open: boolean, market: "india" | "u
             <td>{saved?.divisor ?? "Unavailable"} → {saved?.currentDivisor ?? "Unavailable"}</td>
             <td>{row.shown?.stocks ?? "Unavailable"}</td></tr>;
         })}</tbody></SortableDataTable></details>}
+    </div>
   </section>;
   };
   const units = (stock: Stock, label = market === 'india' ? 'Action Zerodha Stocks' : 'Action Indmoney Stocks', draftUnits?: number | null) => {

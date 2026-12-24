@@ -46,10 +46,10 @@ export function buyHistoryCells(shown: boolean, currency: Currency, metrics?: Bu
   </Fragment>;
 }
 
-export function buyHistoryTransactionRows(history: History | null, currency: Currency, screeners: string[]) {
+export function buyHistoryTransactionRows(history: History | null, currency: Currency, screeners: string[], executable?: boolean) {
   return history?.transactions.map(transaction => {
     const venues = [...new Set(transaction.lots.map(({fill}) => fill.exchange).filter(exchange => exchange !== "US"))].sort();
-    return <tr key={transaction.lots[0]?.fill.trade_date ?? "unattributed"} data-basket-detail="true" className="bg-slate-50/70">
+    return <tr key={transaction.lots[0]?.fill.trade_date ?? "unattributed"} data-basket-detail="true" data-basket-v2-executable={executable ? "true" : undefined} className="bg-slate-50/70">
       <td data-column-label="Stock" className={`${buyHistoryCellClass} pl-7 text-xs text-slate-700`}
         title={transaction.lots.length ? undefined : "Import the broker's executed trades to date these shares."}>
         {transaction.lots.length ? "Buy" : "Buy details unavailable"}

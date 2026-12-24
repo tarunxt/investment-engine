@@ -1280,3 +1280,108 @@ html:not([data-basket-table-details="shown"]) .basket-table-details td[data-bask
     color: var(--dark-info-foreground);
   }
 }
+
+/* Parallel Basket presentation. These styles never alter the original view,
+   preference state, row data, native validation or the broker handoff. */
+.basket-v2.basket-review-panel {
+  width: min(96vw, var(--basket-width, 96vw));
+  max-width: 100%;
+  border-radius: 14px;
+}
+.basket-v2 .basket-review-layout {
+  height: min(var(--basket-height, 92dvh), calc(100dvh - 2rem));
+  max-height: calc(100dvh - 2rem);
+}
+.basket-v2 .basket-review-content {
+  overflow-x: hidden;
+  padding-inline: 16px;
+  background: light-dark(#f5f7fb, var(--background));
+}
+.basket-v2 .basket-review-content > .sticky,
+.basket-v2 .basket-review-content .sticky.left-5 { left: auto; }
+.basket-v2-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.basket-v2-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.basket-v2-tabs button {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: .8rem;
+  font-weight: 600;
+  padding: 7px 10px;
+  border-radius: 6px;
+}
+.basket-v2-tabs button[aria-pressed="true"] {
+  background: light-dark(#eaf4fd,#203b53);
+  color: light-dark(#1765a0,#a8d7ff);
+  border-color: light-dark(#b9d6f1,#4374a2);
+}
+.basket-v2-tabs button:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+.basket-v2-cards {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 10px;
+  margin-block: 8px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.basket-v2-card {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--card-foreground);
+  padding: 12px;
+  min-width: 0;
+}
+.basket-v2-card { border-radius: 9px; border-top: 3px solid #1573b8; }
+.basket-v2-card[data-card="target"] { border-top-color: #7246c4; }
+.basket-v2-card[data-card="recommended"] { border-top-color: #a45c06; }
+.basket-v2-card[data-card="selected"] { border-top-color: #08784e; }
+.basket-v2-card h4 { font-weight: 700; margin: 0; }
+.basket-v2-card p { color: var(--muted-foreground); margin: 4px 0 8px; }
+.basket-v2-card dl { margin: 0; }
+.basket-v2-card dt { color: var(--muted-foreground); }
+.basket-v2-card dd { margin: 0; }
+.basket-v2-card dl > div + div { margin-top: 8px; }
+.basket-v2[data-basket-v2-tab="orders"] [data-basket-v2-section]:not([data-basket-v2-section~="orders"]),
+.basket-v2[data-basket-v2-tab="blocked"] [data-basket-v2-section]:not([data-basket-v2-section~="blocked"]),
+.basket-v2[data-basket-v2-tab="portfolio"] [data-basket-v2-section]:not([data-basket-v2-section~="portfolio"]),
+.basket-v2[data-basket-v2-tab="allocation"] [data-basket-v2-section]:not([data-basket-v2-section~="allocation"]),
+.basket-v2[data-basket-v2-tab="audit"] [data-basket-v2-section]:not([data-basket-v2-section~="audit"]) { display: none; }
+/* A contained horizontal scroll preserves all native fields. When a native
+   detail group is expanded, compact mode automatically displays all columns;
+   native column visibility/order and selection state remain untouched. */
+.basket-v2 .basket-preview-scroll {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 65dvh;
+  overflow: auto;
+  background: var(--card);
+}
+.basket-v2 .basket-preview-scroll > table { min-width: 100%; }
+.basket-v2 .basket-preview-scroll > table > :is(thead,tbody) > tr > :is(th,td) { padding: 8px 9px; font-size: .78rem; }
+.basket-v2 .basket-preview-scroll > table > thead > tr > th { text-transform: none; letter-spacing: 0; }
+.basket-v2 .basket-preview-scroll > table > tbody > tr:nth-child(even) { background: light-dark(#f7f9fc,var(--dark-surface-subtle)); }
+.basket-v2[data-basket-v2-compact="true"] [data-basket-column="Anti-Churning Reason"] { min-width: 12rem; max-width: 18rem; white-space: normal; }
+.basket-v2 .basket-v2-funds { gap: 8px; }
+.basket-v2 .basket-v2-funds > * { padding: 10px 12px; border-radius: 9px; }
+.basket-v2 .basket-v2-footer { flex-wrap: wrap; align-items: center; }
+@media (max-width: 1050px) {
+  .basket-v2-cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 560px) {
+  .basket-v2-cards { grid-template-columns: 1fr; }
+  .basket-v2.basket-review-panel { width: 100%; }
+  .basket-v2 .basket-review-content, .basket-v2-nav { padding-inline: 8px; }
+  .basket-v2 .basket-v2-footer { gap: 6px; padding: 8px; }
+}
+/* Read-only filtering uses only native selection eligibility. Never alter selection. */
+.basket-v2[data-basket-v2-tab="blocked"] tr[data-basket-v2-executable="true"],
+.basket-v2[data-basket-v2-tab="blocked"] [data-basket-v2-bulk="true"] { display: none; }

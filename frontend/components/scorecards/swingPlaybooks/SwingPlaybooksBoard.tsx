@@ -2,6 +2,7 @@
 
 import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { WorkflowDetailTile } from "@/components/shared/WorkflowDetailTile";
+import { basketV2Enabled, type BasketPresentation } from "@/components/BasketV2Presentation";
 import { WorkflowBasketButton } from "@/components/shared/WorkflowBasketButton";
 import { getStageLedgerTone, stageTileBorder, StageStatusIcon, type StageInfo } from "@/components/shared/WorkflowStageTile";
 import type { TileAction } from "@/components/shared/WorkflowTileMenu";
@@ -88,6 +89,7 @@ function SwingPlaybooksForOwner({ owner }: { owner: WorkflowOwner }) {
   const { summary } = progress;
   const [view, setView] = useState<Selection | null>(null);
   const [basket, setBasket] = useState<SwingPlaybooksBasketRun | null>(null);
+  const [basketPresentation, setBasketPresentation] = useState<BasketPresentation>("v1");
   const busy = active || sending;
   const runStatus = sending ? "queued" : run?.status;
   const commonDetails = [["Decision cutoff", time(run?.cutoff)], ["Saved run", run ? "#" + run.id : "—"]] satisfies [string, ReactNode][];
@@ -168,13 +170,16 @@ function SwingPlaybooksForOwner({ owner }: { owner: WorkflowOwner }) {
             ["Basket", result?.basket.status ?? "No saved output"], ...commonDetails,
           ]} />}
         />
-        <WorkflowBasketButton ready={Boolean(summary?.buyNew)} onClick={() => setBasket(basketRun(run))}>View Final Basket</WorkflowBasketButton>
+        <div className="flex flex-wrap gap-2">
+          <WorkflowBasketButton ready={Boolean(summary?.buyNew)} onClick={() => { setBasketPresentation("v1"); setBasket(basketRun(run)); }}>View Final Basket</WorkflowBasketButton>
+          {basketV2Enabled && <WorkflowBasketButton ready={Boolean(summary?.buyNew)} onClick={() => { setBasketPresentation("v2"); setBasket(basketRun(run)); }}>View Final Basket 2</WorkflowBasketButton>}
+        </div>
       </div>
     </div>
     {view && board && <SwingPlaybooksDetails view={view} onView={setView} onClose={() => setView(null)} board={board}
       run={run} loading={busy} refresh={api.refresh} start={api.run} history={api.history} getRun={api.getRun}
       save={api.save} syncPortfolio={api.syncPortfolio} />}
-    {basket && <SwingPlaybooksBasketDialog open run={basket} onClose={() => setBasket(null)} />}
+    {basket && <SwingPlaybooksBasketDialog open run={basket} initialPresentation={basketPresentation} onClose={() => setBasket(null)} />}
   </section>;
 }
 

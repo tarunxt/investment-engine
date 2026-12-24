@@ -746,6 +746,7 @@ export function WorkflowStageTile({
   onOutputClick,
   onSyncNowClick,
   onPlaceOrderClick,
+  onPlaceOrderV2Click,
   placeOrderLabel = "Place Order",
   onCalculationsClick,
   historical = false,
@@ -763,6 +764,7 @@ export function WorkflowStageTile({
   onOutputClick?: () => void;
   onSyncNowClick?: () => void;
   onPlaceOrderClick?: () => void;
+  onPlaceOrderV2Click?: () => void;
   placeOrderLabel?: string;
   onCalculationsClick?: () => void;
 }) {
@@ -914,7 +916,27 @@ export function WorkflowStageTile({
         </button>
       ) : null}
 
-      {onPlaceOrderClick && stage === "actionables" ? (
+      {onPlaceOrderClick && onPlaceOrderV2Click && stage === "actionables" ? (
+        <div className="relative z-20 mt-6 flex flex-wrap items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onPlaceOrderClick();
+          }}
+          className={cn(
+            "relative z-20 inline-flex h-10 items-center justify-center self-center rounded-full px-6 text-sm font-semibold text-white shadow-md transition",
+            isFreshActionables
+              ? "bg-emerald-600 shadow-emerald-600/25 hover:bg-emerald-700"
+              : "bg-blue-600 shadow-blue-600/25 hover:bg-blue-700",
+          )}
+        >
+          {placeOrderLabel}
+        </button>
+          <button type="button" onClick={event => { event.stopPropagation(); onPlaceOrderV2Click(); }}
+            className="relative z-20 inline-flex min-h-10 items-center justify-center rounded-full border border-indigo-500 bg-white px-5 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">View Final Basket 2</button>
+        </div>
+      ) : onPlaceOrderClick && stage === "actionables" ? (
         <button
           type="button"
           onClick={(event) => {
@@ -931,7 +953,6 @@ export function WorkflowStageTile({
           {placeOrderLabel}
         </button>
       ) : null}
-
       <div className="pointer-events-none relative z-10 mt-auto flex w-full items-end justify-between gap-3 pt-5">
         {showPromptShortcut ? (
           <button

@@ -26,11 +26,12 @@ export function basketTableColumns(table: ReactNode): string[] {
 }
 
 /** Preserve every cell/control and handler; visibility never rewrites order data. */
-export function BasketColumnTable({ children, hidden, onOpen, order = [], names = {}, onRequestRename, attached = [] }: { children: ReactElement; hidden: string[]; onOpen: (labels: string[]) => void; order?: string[]; names?: Record<string, string>; onRequestRename?: (id: string) => void; attached?: ColumnAttachment[] }) {
+export function BasketColumnTable({ children, hidden, onOpen, order = [], names = {}, onRequestRename, attached = [], presentationColumns }: { children: ReactElement; hidden: string[]; onOpen: (labels: string[]) => void; order?: string[]; names?: Record<string, string>; onRequestRename?: (id: string) => void; attached?: ColumnAttachment[]; presentationColumns?: readonly string[] }) {
   const allLabels = basketTableColumns(children);
   const attachedLabels = new Set(attached.flatMap(group => group.labels));
   const hiddenColumns = new Set([
     ...hidden.filter(label => !attachedLabels.has(label)),
+    ...(presentationColumns ? allLabels.filter(label => !presentationColumns.includes(label)) : []),
     ...attached.flatMap(group => "after" in group && !group.independent && hidden.includes(group.after) ? group.labels : []),
   ]);
   const labels = allLabels.filter(label => !attachedLabels.has(label));
