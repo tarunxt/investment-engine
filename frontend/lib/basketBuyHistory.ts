@@ -220,7 +220,7 @@ export function recoverSavedUsBuyHoldings(
       || Date.parse(current.captured_at) !== Date.parse(pinned.captured_at)) return holdings;
   const mic: Record<string,string> = {NASDAQ:"XNAS", NYSE:"XNYS", NYSEARCA:"ARCX", NYSEAMERICAN:"XASE"};
   const valid = (row: FrozenUsHolding) => {
-    if (row.origin !== "holding" || row.listing !== stockIdentity(row.symbol, row.exchange)
+    if (!["holding", "both"].includes(row.origin) || row.listing !== stockIdentity(row.symbol, row.exchange)
         || !mic[row.exchange] || !row.identity?.startsWith("us:") || !finite(row.settled)
         || row.settled <= 0 || row.settled !== row.units) return false;
     try {
@@ -264,3 +264,4 @@ export function basketBrokerBuyCoverage(
   if (total > snapshot.holdings.length) identityGaps.push(`${total-snapshot.holdings.length} unparsed broker row(s)`);
   return {...coverage, total, identityGaps};
 }
+

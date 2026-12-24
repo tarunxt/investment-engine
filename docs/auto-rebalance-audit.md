@@ -795,3 +795,14 @@ fallback. A new or inconsistent snapshot, conflicting venue, missing identity
 or trade-lot receipt remains a visible gap. Test 25 synthetic broker rows
 with only four live mappings, including missing execution records, and compare
 both served previews against the authenticated actual roster.
+
+A merged listing with explicit origin `both` (held and contender) is an
+existing holding, not a contender-only row. Regression: US #187, NYSE:ANET,
+has a verified frozen identity plus existing broker buy and partial sells.
+The 24/25 deployed result after the first foundation release exposed an
+incorrect held-only origin predicate. Admit `holding` or `both` only; maintain
+all unique identity, snapshot and exact quantity checks. Reject `contender`
+and unknown roles even if quantity appears to match. Test a dual-role held
+listing with two partial sales and assert full denominator, coverage and
+unchanged quote/guard permissions; do not mark the release accepted until both
+live basket versions report the same verified coverage.

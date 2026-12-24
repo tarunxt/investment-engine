@@ -58,3 +58,30 @@ test("verified saved membership is not equivalent to reconciled trade history",(
   assert.equal(c.missing.length,25);
   assert.deepEqual(c.identityGaps,[]);
 });
+
+
+test("a held listing that is also a contender recovers from the same verified snapshot",()=>{
+  const dual=final.map((r,i)=>i===4?{...r,origin:"both"}:r);
+  const key=dual[4].listing;
+  const purchase={...fills[key][0],quantity:1.3};
+  const sales=[
+    {...purchase,id:"sale1",side:"SELL",trade_date:"2026-12-03",executed_at:"2026-12-03T15:00:00Z",quantity:0.1},
+    {...purchase,id:"sale2",side:"SELL",trade_date:"2026-12-04",executed_at:"2026-12-04T15:00:00Z",quantity:0.2},
+  ];
+  const result=recoverSavedUsBuyHoldings(broker,broker,mapped(),live,dual);
+  const coverage=basketBrokerBuyCoverage(result,{...fills,[key]:[purchase,...sales]},broker,"us");
+  assert.equal(coverage.reconciled,25);
+  assert.equal(coverage.scored,25);
+  assert.deepEqual(coverage.identityGaps,[]);
+  assert.equal(mapped().size,4);
+  assert.equal(live[4].usIdentityIssue,true);
+});
+test("a contender-only or unknown role never admits a holding even if quantity matches",()=>{
+  for(const origin of ["contender","unknown",""]){
+    const rows=final.map((r,i)=>i===4?{...r,origin}:r);
+    const result=recoverSavedUsBuyHoldings(broker,broker,mapped(),live,rows);
+    const coverage=basketBrokerBuyCoverage(result,fills,broker,"us");
+    assert.equal(coverage.reconciled,24);
+    assert.deepEqual(coverage.identityGaps,["TEST4"]);
+  }
+});
