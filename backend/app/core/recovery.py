@@ -182,6 +182,16 @@ def recovery_http_allowed(method, path):
     """Minimal API surface for login, existing data, and INDmoney fanout/results."""
     if method == "OPTIONS":
         return True
+    # Explicit owner-scoped exit coverage and archive-only, idempotent shadow receipt.
+    # Do not broaden this to a prefix: all other methods/markets stay denied.
+    if method in {"GET", "HEAD"} and path in {
+        "/portfolio-exit-scans/india", "/portfolio-exit-scans/us",
+    }:
+        return True
+    if method == "POST" and path in {
+        "/portfolio-exit-scans/india/shadow", "/portfolio-exit-scans/us/shadow",
+    }:
+        return True
     if method in {"GET", "HEAD"} and path in {
         "/auth/google/config", "/dashboard/fx", "/dashboard/portfolio-revisions",
         "/dashboard/distributions/india", "/dashboard/distributions/us",

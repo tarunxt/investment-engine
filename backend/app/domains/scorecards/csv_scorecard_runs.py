@@ -221,6 +221,9 @@ async def save_attempt(db, parent, revision, card, preferences, *, recovered_fro
               "input_count": len(rows), "as_of": revision.manifest.get("as_of"),
               "weights": preferences["weights"], "method": version,
               "attempt_elapsed_seconds": (finished - started).total_seconds()}
+    from .protective_shadow import card_output
+
+    result["technical_protection"] = card_output(revision.manifest, card)
     if no_matches:
         result["no_matches"] = True
     elif not scored:

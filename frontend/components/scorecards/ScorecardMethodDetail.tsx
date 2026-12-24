@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
+import { ProtectiveShadow } from "./ProtectiveShadow";
 import { Grid } from "@/app/console/dashboard/_components/ScorecardResultGrid";
 import { isCard, scorecardApi, type CardResult, type SourceDetail, type SwingListingReview } from "@/lib/independentScorecards";
 import { csvScorecardId, isCsvScorecard, playbookScorecardScans, sourceLabels, type BoardMarket, type Definition, type Method } from "@/lib/scorecardBoard";
@@ -133,6 +134,7 @@ export function ScorecardMethodDetail({ method, definition, market, account, cli
             <p className="flex flex-wrap items-center gap-3">Attempt #{saved.id} <Status value={saved.status}/></p>
             {saved.error && <p role="alert">{saved.error}</p>}
             {listingReview}
+            {saved.technical_protection && <ProtectiveShadow rows={saved.technical_protection.rows}/>}
             {method.id !== "bottom" && <StageCsvExport name={method.id + "-" + saved.id}
               rows={saved.rows.map(row => ({ Listing: row.listing, "Score /100": row.score, Coverage: row.coverage,
                 ...row.output as Record<string, unknown> | undefined }))}/>}
