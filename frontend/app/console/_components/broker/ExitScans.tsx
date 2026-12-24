@@ -123,7 +123,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
         <h3 className="text-lg font-semibold">Live Technical Stop-Loss Monitor</h3>
         <StateHeader track={data.technical} total={data.expected_holdings}/>
         {data.shadow_input_revision && <div className="flex flex-wrap items-center gap-2 text-sm"><button type="button" disabled={building} onClick={build} className="rounded border border-slate-400 px-3 py-2 font-medium">{building ? "Reading archive…" : "Build / read shadow from saved input"}</button><span>Input revision #{data.shadow_input_revision} · no provider calls or active stop</span></div>}
-        {receiptMessage && <p role="status" className="text-xs">{receiptMessage}</p>
+        {receiptMessage && <p role="status" className="text-xs">{receiptMessage}</p>}
         <div className="overflow-x-auto"><table className="w-full min-w-[56rem] text-left text-sm">
           <thead className="bg-slate-50"><tr>{["Holding / listing identity","Active exit level","Verified LTP","Distance to exit","Status","Historical support evidence"].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row, i) => <tr className="border-t border-slate-200 align-top" key={`${row.listing}:${row.identity ?? i}`}>
