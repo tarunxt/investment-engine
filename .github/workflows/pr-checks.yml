@@ -951,3 +951,27 @@ jobs:
           export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(node -p 'require("playwright").chromium.executablePath()')"
           node scripts/native-database-viewer-offline-playwright.mjs
 
+  basket-v2-parity:
+    name: Basket V2 offline parity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --include=dev --prefer-offline --no-audit --fund=false --loglevel=error
+      - run: npx playwright install --with-deps chromium
+      - name: Paired native component and safety tests
+        run: node --test tests/basket-display-calculations.test.mjs tests/basket-submission-safety.test.mjs tests/basket-stable-row-order.test.mjs
+      - name: Responsive presentation and selection parity
+        run: node scripts/basket-v2-presentation-offline.mjs
+      - name: India & US native preview, approval, mock submission and reconciliation parity
+        run: node scripts/basket-v2-india-payload-parity.mjs
+      - name: US native fractional settings and popup tests
+        run: npm run test:indmoney-basket-offline
