@@ -378,3 +378,29 @@ async def test_shadow_receipt_exact_owner_capture_identity_only():
     result = await add_current_shadow(db, 1, "india", snapshot, projection)
     assert result["rows"][0]["shadow_proposals"]["input_revision"] == 17
     assert "shadow_proposals" not in result["rows"][1]
+
+
+@pytest.mark.asyncio
+async def test_manual_shadow_receipt_is_idempotent_and_never_mutates_input(monkeypatch):
+    from app.domains.portfolio_events import exit_read
+    from app.domains.scorecards import protective_shadow, storage
+
+    snapshot = SimpleNamespace(id=42, holdings=[], holdings_count=0)
+    parent = SimpleNamespace(id=12)
+    doc = SimpleNamespace(id=15, workflow_id=12)
+    manifest = {"market":"india","stocks":[{"listing":"NSE:A","isin":"INABCDEFGHI1"}]}
+    original = {"market":"india","stocks":[{"listing":"NSE:A","isin":"INABCDEFGHI1"}]}
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=[snapshot,parent,snapshot,parent]), commit=AsyncMock())
+    monkeypatch.setattr(exit_read, "matching_current_manifest", AsyncMock(return_value=(doc,manifest)))
+    receipt = SimpleNamespace(id=17)
+    monkeypatch.setattr(storage, "by_key", AsyncMock(side_effect=[None,receipt]))
+    monkeypatch.setattr(storage, "append", AsyncMock(return_value=receipt))
+    monkeypatch.setattr(protective_shadow, "freeze_shadow", AsyncMock(return_value=[{"listing":"NSE:A","protective_setup_proposals":{"active_level":None}}]))
+    first = await exit_read.build_current_shadow(db, 1, "india")
+    repeat = await exit_read.build_current_shadow(db, 1, "india")
+    assert first == {"receipt_id":17,"revision_id":15,"reused":False}
+    assert repeat == {"receipt_id":17,"revision_id":15,"reused":True}
+    assert manifest == original
+    storage.append.assert_awaited_once()
+    protective_shadow.freeze_shadow.assert_awaited_once()
+    db.commit.assert_awaited_once()

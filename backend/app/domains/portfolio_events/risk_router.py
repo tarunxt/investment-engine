@@ -112,3 +112,14 @@ async def get_current_exit_coverage(
 
     response.headers["Cache-Control"] = "private, no-store"
     return await current_exit_coverage(db, user.id, market)
+
+
+@router.post("/portfolio-exit-scans/{market}/shadow")
+async def generate_current_exit_shadow(
+    market: Literal["india", "us"], response: Response,
+    db: AsyncSession = Depends(get_async_db), user: User = Depends(get_current_user),
+):
+    from .exit_read import build_current_shadow
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await build_current_shadow(db, user.id, market)

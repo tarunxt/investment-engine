@@ -119,6 +119,7 @@ def record_artifact(db, row, kind: str):
             "rebalance_observation": ("evidence.saved", "rebalance"),
             "parameters_request": ("parameters.requested", "parameters"),
             "fresh_scan_request": ("fresh_scan.requested", "csv"),
+            "protective_shadow": ("protective.shadow_saved", "scorecards"),
         }[kind]
         record(db, row.workflow_id, event_type, stage, **details, requested_at=data.get("requested_at"))
 

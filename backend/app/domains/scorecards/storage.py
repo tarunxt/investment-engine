@@ -45,7 +45,7 @@ class Document:
 def prefix(kind, revision_id=None):
     code = {"revision": "r", "attempt": "a", "final": "f", "packet": "p", "technical_work": "t",
             "pair_work": "w", "rebalance_observation": "o", "parameters_request": "g",
-            "fresh_scan_request": "s", "portfolio_snapshot": "h"}[kind]
+            "fresh_scan_request": "s", "portfolio_snapshot": "h", "protective_shadow": "x"}[kind]
     return "sc1." + code + "." + (f"{revision_id:x}." if revision_id is not None else "")
 
 
