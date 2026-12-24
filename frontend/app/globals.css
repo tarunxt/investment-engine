@@ -1182,7 +1182,10 @@ html:not([data-basket-table-details="shown"]) .basket-table-details td[data-bask
   position: sticky;
   top: 0;
   z-index: 20;
-  background-color: light-dark(rgb(248 250 252), var(--dark-surface-subtle));
+  /* The dark-only token is absent in light mode. An unresolved var() in
+     light-dark() invalidates the entire background, exposing scrolling rows. */
+  background-color: var(--dark-surface-subtle, rgb(248 250 252));
+  box-shadow: inset 0 -1px 0 var(--border, #e2e8f0);
 }
 
 .basket-preview-scroll thead th[data-column-control] {
@@ -1235,7 +1238,7 @@ html:not([data-basket-table-details="shown"]) .basket-table-details td[data-bask
 /* Shared by the India and US workflow basket reviews. */
 @layer components {
   .basket-preview-scroll > table { @apply w-full border-separate border-spacing-0 text-sm; }
-  .basket-preview-scroll > table > thead > tr { @apply bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-600; background-color: light-dark(var(--color-slate-50), var(--dark-surface-subtle)); color: light-dark(var(--color-slate-600), var(--muted-foreground)); }
+  .basket-preview-scroll > table > thead > tr { @apply bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-600; background-color: var(--dark-surface-subtle, var(--color-slate-50)); color: light-dark(var(--color-slate-600), var(--muted-foreground)); }
   .basket-preview-scroll > table > thead > tr > th { @apply px-4 py-3 font-semibold; }
   .basket-preview-scroll > table > tbody { @apply divide-y divide-slate-100; }
   .dark .basket-preview-scroll > table > tbody > :not(:last-child) { border-color: var(--border); }
@@ -1368,7 +1371,7 @@ html:not([data-basket-table-details="shown"]) .basket-table-details td[data-bask
 .basket-v2 .basket-preview-scroll > table { min-width: 100%; }
 .basket-v2 .basket-preview-scroll > table > :is(thead,tbody) > tr > :is(th,td) { padding: 8px 9px; font-size: .78rem; }
 .basket-v2 .basket-preview-scroll > table > thead > tr > th { text-transform: none; letter-spacing: 0; }
-.basket-v2 .basket-preview-scroll > table > tbody > tr:nth-child(even) { background: light-dark(#f7f9fc,var(--dark-surface-subtle)); }
+.basket-v2 .basket-preview-scroll > table > tbody > tr:nth-child(even) { background: var(--dark-surface-subtle, #f7f9fc); }
 .basket-v2[data-basket-v2-compact="true"] [data-basket-column="Anti-Churning Reason"] { min-width: 12rem; max-width: 18rem; white-space: normal; }
 .basket-v2 .basket-v2-funds { gap: 8px; }
 .basket-v2 .basket-v2-funds > * { padding: 10px 12px; border-radius: 9px; }
