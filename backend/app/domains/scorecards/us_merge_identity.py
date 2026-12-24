@@ -71,3 +71,45 @@ def holding_blocked(manifest):
         return False
     return (manifest.get("identity_coverage", {}).get("status") == "blocked" or
             any(row.get("origin") == "holding" for row in manifest.get("unresolved", ())))
+
+
+def corrected_manifest(previous, source):
+    """Replay the original zero-match rule scan plus a verified correction.
+
+    Preserve saved run evidence and its original market cutoff. Never admit an
+    identity, row, or parameter that is not already verified in its source.
+    """
+    if (source.get("market") != "us" or source.get("run_parameters", {}).get("csv")
+            or not source.get("verified_listings") or not previous.get("us_og_rule_capture")
+            or not previous.get("run_parameters", {}).get("csv")
+            or any(previous.get(k) != source.get(k) for k in
+                   ("snapshot_id", "snapshot_at", "swing_job_ids", "sequence", "strategy"))
+            or any(row.get("origin") == "holding" for row in source.get("unresolved", ()))):
+        return None
+    # Only support the saved native rule batch with no qualifying listings.
+    # Other cases need a dedicated replay of the original matching observations.
+    refs = previous.get("screener_runs", {})
+    native = [ref for ref in refs.values() if ref.get("native_capture")]
+    if not native or any(ref.get("total") != 0 for ref in native):
+        return None
+    if any(ref.get("total", 0) for ref in refs.values()):
+        return None
+    old = {row["listing"]: row for row in previous["stocks"]}
+    new = {row["listing"]: row for row in source["stocks"]}
+    if any(key not in new or old[key].get("identity") != new[key].get("identity") for key in old):
+        return None
+    expected = sum(row.get("origin") in ("holding", "both") for row in old.values())
+    expected += sum(row.get("origin") == "holding" for row in previous.get("unresolved", ()))
+    if sum(row.get("origin") in ("holding", "both") for row in new.values()) != expected:
+        return None
+    params = previous["run_parameters"]
+    result = {**source, "as_of": previous["as_of"], "identity_corrected_at": source["as_of"],
+              "identity_coverage": reconciliation(expected, new.values(), source.get("unresolved", ())),
+              "run_parameters": {"sources": params["sources"], "eligible": len(new),
+                                 "rows": {key: row for key, row in params["rows"].items() if key in new}}}
+    for key in ("workflow_screen_batch", "workflow_swing_id", "workflow_screener_runs", "screener_runs",
+                "us_og_rule_capture", "us_rule_market_as_of", "us_rule_decision_at", "portfolio_csv_holdings"):
+        if key in previous:
+            result[key] = previous[key]
+    return result
+
