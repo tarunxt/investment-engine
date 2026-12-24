@@ -137,3 +137,13 @@ test("dashboard bootstrap read budgets are restricted, aligned and independently
   assert.match(clientSource, /primaryAttemptBudgetMs: bootstrap\?\.attemptMs \?\? DEFAULT_API_READ_PRIMARY_ATTEMPT_TIMEOUT_MS/);
 });
 
+
+
+test("exit coverage diagnostics identify only exact known market routes", async () => {
+  const { apiFailureDiagnostic } = await loadApiErrorsModule();
+  for (const market of ["india","us"]) {
+    assert.equal(JSON.parse(apiFailureDiagnostic("GET", "/backend-api/portfolio-exit-scans/"+market+"?secret=private",504,new Headers(),4001)).resource,"/portfolio-exit-scans/"+market);
+    assert.equal(JSON.parse(apiFailureDiagnostic("POST", "/backend-api/portfolio-exit-scans/"+market+"/shadow",503,new Headers(),100)).resource,"/portfolio-exit-scans/"+market+"/shadow");
+  }
+  assert.equal(JSON.parse(apiFailureDiagnostic("GET", "/backend-api/portfolio-exit-scans/private-token",503,new Headers(),100)).resource,"other");
+});

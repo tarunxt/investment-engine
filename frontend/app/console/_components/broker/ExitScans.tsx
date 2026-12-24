@@ -30,7 +30,7 @@ type ExitCoverage = {
 
 export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0) {
   const userId = useContext(AuthContext)?.user?.id;
-  const [state, setState] = useState<{scope: string; data: ExitCoverage | null; error: boolean} | null>(null);
+  const [state, setState] = useState<{scope: string; data: ExitCoverage | null; error: boolean; failure?: string} | null>(null);
   const scope = `${userId}:${market}`;
   useEffect(() => {
     if (!enabled || !userId) return;
@@ -40,8 +40,10 @@ export function useExitCoverage(market: ExitMarket, enabled = true, refresh = 0)
       try {
         const data = await apiService.get<ExitCoverage>(URLs.dashboard.exitCoverage(market), {signal: controller.signal});
         if (!controller.signal.aborted) setState({scope, data, error: false});
-      } catch {
-        if (!controller.signal.aborted) setState({scope, data: null, error: true});
+      } catch (error) {
+        const status = error && typeof error === "object" && "status" in error && typeof error.status === "number" ? error.status : null;
+        const failure = status === 504 ? "Stored evidence read reached its bounded deadline." : status === 503 ? "Stored evidence service is unavailable." : status === 401 ? "Authentication is required." : status ? `HTTP ${status}.` : "Stored evidence request failed.";
+        if (!controller.signal.aborted) setState({scope, data: null, error: true, failure});
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(read, 60_000);
       }
@@ -115,7 +117,7 @@ export function ExitScans({market}: {market: ExitMarket}) {
     <header><h2 className="text-xl font-bold">Exit Scans</h2>
       <p className="text-sm text-slate-700">Independent risk coverage · manual review only. No broker order is authorized here.</p></header>
     {!state && <p role="status">Loading latest saved holdings and risk evidence…</p>}
-    {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. Do not treat this as no risk.</p>}
+    {state?.error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-red-800">Risk coverage could not be loaded. {state.failure} Do not treat this as no risk. <button type="button" className="ml-2 underline font-medium" onClick={()=>setRefresh(value=>value+1)}>Retry coverage</button></p>}
     {data && <>
       <p className="text-sm">Saved holdings capture {time(data.captured_at)} · {data.reconciled_holdings}/{data.expected_holdings} reconciled listings · {data.unaccounted_holdings} unaccounted rows.
         {!data.capture_valid && " Holdings capture missing or invalid; membership is unavailable."} This is not a live broker synchronization.</p>
@@ -168,7 +170,7 @@ export function ExitNotifications() {
     </select></label>
     {states.map(([market, state]) => <section key={market} className="rounded-lg border border-slate-200 p-3">
       <h3 className="font-semibold">{market === "india" ? "Zerodha India" : "INDmoney US"}</h3>
-      <p className="text-sm">{state?.error ? "Coverage read failed." : !state ? "Loading coverage…" : state.data?.captured_at ?
+      <p className="text-sm">{state?.error ? "Coverage read failed. " + (state.failure ?? "") : !state ? "Loading coverage…" : state.data?.captured_at ?
         `${state.data.reconciled_holdings}/${state.data.expected_holdings} reconciled holdings · saved ${time(state.data.captured_at)}` : "Saved holdings unavailable."}</p>
       <a className="text-sm underline text-blue-800" href={exitScansHref(market)}>Open Exit Scans and historical evidence</a>
     </section>)}

@@ -394,6 +394,7 @@ function indmoneyPricingTimeoutMs(method: string, path: string) {
 }
 
 function getProxyAttemptTimeoutMs(method: string, path: string) {
+  if (method === "POST" && /^portfolio-exit-scans\/(india|us)\/shadow$/.test(path)) return 16_000;
   const bootstrap = dashboardBootstrapReadBudget(method, `/${path}`);
   if (bootstrap) return bootstrap.attemptMs;
   const pricingTimeout = indmoneyPricingTimeoutMs(method, path);
@@ -457,6 +458,7 @@ function getProxyAttemptTimeoutMs(method: string, path: string) {
 }
 
 function getProxyTotalTimeoutMs(method: string, path: string) {
+  if (method === "POST" && /^portfolio-exit-scans\/(india|us)\/shadow$/.test(path)) return 18_000;
   const bootstrap = dashboardBootstrapReadBudget(method, `/${path}`);
   if (bootstrap) return bootstrap.proxyMs;
   const pricingTimeout = indmoneyPricingTimeoutMs(method, path);
