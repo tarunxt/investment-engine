@@ -785,3 +785,13 @@ Keep independent protective-exit rule selection and paid admission inactive
 until the frozen release gates are satisfied. Record separate production
 read-back and build SHA, do not certify the Basket V1/V2 denominator fix
 from the legacy risk monitor's coverage.
+
+For US basket acquisition history (both V1/V2), use the complete broker roster
+as denominator, not the successful live directory mappings. Allow the exact
+saved Final Actionables identity to recover historical display only when
+snapshot ID, capture time, unique listing/MIC/class identity and exact
+quantity agree; do not grant quote readiness or trade permissions through this
+fallback. A new or inconsistent snapshot, conflicting venue, missing identity
+or trade-lot receipt remains a visible gap. Test 25 synthetic broker rows
+with only four live mappings, including missing execution records, and compare
+both served previews against the authenticated actual roster.
