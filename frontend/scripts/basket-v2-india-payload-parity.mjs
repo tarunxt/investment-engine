@@ -25,4 +25,5 @@ function deterministic(results){
 }
 assert.deepEqual(deterministic(v2.results),deterministic(v1.results));
 assert.ok(v1.results.some(row=>row.mode==='us-native-final-preview' && row.realOrderRequests===0));
+assert.ok(v1.results.some(row=>row.mode==='india-native-freeze' && row.retainedFreezeOnSwitch && row.realOrderRequests===0));
 console.log(JSON.stringify({markets:['india','us'],modes:v1.results.map(row=>row.mode),exactPayloads:Object.keys(v1.payloads),generatedAttemptReferenceValidated:true,duplicateSafety:true,realOrderRequests:0},null,2));
