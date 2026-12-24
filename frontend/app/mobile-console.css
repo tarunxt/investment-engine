@@ -1,0 +1,244 @@
+/*
+ * Phone presentation only. The portrait tablet breakpoint starts at 768px;
+ * the short-landscape exception covers phones (including 430px-class iPhones).
+ * Keep all desktop/tablet rules, data and event handlers exactly as they are.
+ */
+@media (max-width: 767px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  [data-console-shell] {
+    min-width: 0;
+    padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+    padding-block: calc(56px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-bottom));
+  }
+
+  /* One page gutter: intentionally narrow forms and dialogs are not flattened. */
+  [data-console-shell] > :is(.mx-auto.max-w-7xl, .mx-auto[class~="max-w-[96rem]"], .mx-auto[class~="max-w-[100rem]"]),
+  [data-console-shell] > :is(div, main, section):not(.fixed, [role="dialog"]) > :is(.mx-auto.max-w-7xl, .mx-auto[class~="max-w-[96rem]"], .mx-auto[class~="max-w-[100rem]"]),
+  [data-console-shell] [data-bullpen-workspace] > .mx-auto.max-w-7xl {
+    width: 100%;
+    min-width: 0;
+    padding-inline: 0;
+    padding-block: 0;
+    gap: 12px;
+  }
+
+  /* Flex/grid children containing wide controls or scroll regions must shrink
+     with their parent, not force the whole page to scroll. Do not change table
+     cells, deliberate min-width columns, or overflow-dependent sticky cells. */
+  [data-console-shell] :is(.flex, .grid) > :is(div, section, article, fieldset, form, label):not(table *):not([class*="min-w-"]):not(.fixed) {
+    min-width: 0;
+  }
+  [data-console-shell] :is(.overflow-x-auto, .overflow-auto, [data-slot="tabs"], [data-slot="tabs-content"]),
+  [role="dialog"] :is(.overflow-x-auto, .overflow-auto) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  [data-console-shell] label:has(> select),
+  [data-console-shell] :is(select, input:not([type="checkbox"], [type="radio"]), textarea):not(table *),
+  [role="dialog"] :is(select, input:not([type="checkbox"], [type="radio"]), textarea):not(table *) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* Tabs remain fully reachable without a horizontal page scroll. */
+  :is([data-console-shell], [role="dialog"]) [role="tablist"]:not([aria-orientation="vertical"]) {
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    flex-wrap: wrap;
+    gap: 4px;
+    justify-content: flex-start;
+  }
+  :is([data-console-shell], [role="dialog"]) [role="tablist"]:not([aria-orientation="vertical"]) > [role="tab"] {
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 44px;
+    flex: 0 1 auto;
+    white-space: normal;
+    padding-inline: 8px;
+    text-align: center;
+  }
+  [data-console-shell] [data-slot="card"] {
+    min-width: 0;
+    gap: 12px;
+    padding-block: 12px;
+  }
+  [data-console-shell] :is([data-slot="card-header"], [data-slot="card-content"], [data-slot="card-footer"]) {
+    min-width: 0;
+    padding-inline: 10px;
+  }
+  [data-console-shell] :is([data-slot="card-header"], [data-slot="card-footer"]) {
+    padding-block: 4px;
+  }
+
+  /* Keep the existing navigation opener above page content, rather than
+     obscuring headings and filter controls. Do not alter drawer semantics. */
+  button[aria-controls="console-navigation-drawer"] {
+    top: max(4px, env(safe-area-inset-top));
+    left: max(4px, env(safe-area-inset-left));
+    min-width: 44px;
+    min-height: 44px;
+    display: grid;
+    place-items: center;
+  }
+  #console-navigation-drawer {
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+  }
+  #console-navigation-drawer > div > div:first-child {
+    min-height: 0;
+    padding-block: 8px;
+  }
+  #console-navigation-drawer > div > div:first-child > div {
+    gap: 4px;
+  }
+  #console-navigation-drawer button[aria-label="Close navigation"] {
+    display: grid;
+    place-items: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* The six portfolio destinations wrap and stay visible; the strategy menu
+     retains its existing placement and keyboard behavior. */
+  [data-console-shell]:has(> nav[aria-label$=" views"]) {
+    padding-block-start: env(safe-area-inset-top);
+  }
+  [data-console-shell] > nav[aria-label$=" views"] {
+    position: sticky;
+    inset: auto;
+    top: env(safe-area-inset-top);
+    height: auto;
+    min-height: 52px;
+    padding: 4px 0 4px 46px;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+  [data-console-shell] > nav[aria-label$=" views"] > div:first-child {
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+    overflow: visible;
+  }
+  [data-console-shell] > nav[aria-label$=" views"] > div:first-child > a {
+    min-width: 0;
+    min-height: 44px;
+    padding: 4px 3px;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-console-shell] > nav[aria-label$=" views"] + div[aria-hidden="true"] {
+    height: 8px;
+  }
+  [data-console-shell] > nav[aria-label$=" views"] > :not(:first-child) {
+    max-width: 100%;
+    min-width: 0;
+  }
+  [role="menu"][aria-label="Strategy visibility"] {
+    max-width: min(300px, calc(100vw - 24px));
+    max-height: min(65dvh, 420px);
+    overflow-y: auto;
+  }
+
+  [data-console-shell] > nav[aria-label$=" views"] > :not(:first-child) button {
+    min-height: 44px;
+    height: auto;
+  }
+
+  /* Dashboard's two nested page gutters consumed 114px before content. */
+  [data-performance-usable="dashboard-summary"] {
+    padding: 8px;
+    min-width: 0;
+  }
+  [data-performance-usable="dashboard-summary"] > div:first-of-type {
+    gap: 6px;
+  }
+  [data-performance-usable="dashboard-summary"] [aria-label="Portfolio market performance"] {
+    padding: 8px;
+  }
+  [data-performance-usable="dashboard-summary"] [aria-label="Portfolio market performance"] .min-w-0.p-4,
+  [data-performance-usable="dashboard-summary"] details.p-4 {
+    padding: 8px;
+  }
+  [data-performance-usable="dashboard-summary"] [aria-label="Portfolio market performance"] [role="group"] > .grid > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  [data-performance-usable="dashboard-summary"] [aria-label="Portfolio market performance"] svg[role="img"] {
+    max-width: 100%;
+    height: auto;
+  }
+  [data-performance-usable="dashboard-summary"] svg[role="img"][aria-label$="by trading day"] text,
+  [data-performance-usable="dashboard-summary"] svg[role="img"][aria-label$="by trading day"] g.text-\[14px\] {
+    font-size: 20px;
+  }
+  /* The native range input was keyboard-only visually; make the existing
+     read-only chart scrubber available to touch users as well. */
+  [data-performance-usable="dashboard-summary"] label.sr-only:has(> input[type="range"]) {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+  }
+  [data-performance-usable="dashboard-summary"] label:has(> input[type="range"]) > input {
+    min-height: 32px;
+  }
+  [data-performance-usable="dashboard-summary"] [aria-label="Broker balances and freshness"] th,
+  [data-performance-usable="dashboard-summary"] [aria-label="Broker balances and freshness"] td {
+    padding-inline: 8px;
+  }
+
+  /* Saved GPT-output labels are flex items and their long date options have
+     intrinsic widths; keep the selected value in its own available width. */
+  [data-console-shell] section:has(> div > #gpt-screener-title),
+  [data-console-shell] section:has(> div > #gpt-csv-screener-title) {
+    padding: 8px;
+  }
+
+  /* Body-portalled panels: distinguish the full-viewport overlay from the
+     dialog panel (some legacy dialogs attach role=dialog to the overlay). */
+  [role="dialog"][aria-modal="true"]:not(#console-navigation-drawer):not(.inset-0) {
+    max-width: calc(100vw - max(8px, env(safe-area-inset-left)) - max(8px, env(safe-area-inset-right)));
+    max-height: calc(100dvh - max(8px, env(safe-area-inset-top)) - max(8px, env(safe-area-inset-bottom)));
+  }
+  [role="dialog"][aria-modal="true"].fixed.inset-0,
+  .basket-review-backdrop {
+    padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+  }
+  [role="dialog"][aria-modal="true"]:not(#console-navigation-drawer):not(.inset-0):is(.p-4, .p-5, .p-6) {
+    padding: 10px;
+  }
+  [role="dialog"][aria-modal="true"]:not(#console-navigation-drawer):not(.inset-0).fixed:not(.flex) {
+    overflow-y: auto;
+  }
+
+  /* V1 and V2 use the same review panel, rows and selection model. Preserve
+     the existing scroll/sticky table structure; only reclaim panel gutters. */
+  .basket-review-panel {
+    width: 100%;
+    min-width: 0;
+  }
+  .basket-review-layout {
+    max-height: calc(100dvh - max(6px, env(safe-area-inset-top)) - max(6px, env(safe-area-inset-bottom)));
+  }
+  .basket-review-content, .basket-v2 .basket-review-content, .basket-v2-nav {
+    padding-inline: 8px;
+  }
+  .basket-preview-scroll {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .basket-v2-tabs button {
+    min-height: 44px;
+  }
+  .basket-v2-card, .basket-v2 .basket-v2-funds > * {
+    padding: 8px;
+  }
+}

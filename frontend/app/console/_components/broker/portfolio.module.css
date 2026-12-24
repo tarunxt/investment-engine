@@ -361,3 +361,19 @@
   color: light-dark(#4b2a99, var(--dark-accent-foreground));
   text-decoration: underline;
 }
+
+@media (max-width: 767px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  .board { padding: 8px; }
+  .tabs { flex-wrap: wrap; overflow: visible; margin-bottom: 8px; }
+  .tabs button { min-height: 44px; height: auto; white-space: normal; }
+  .stack, .grid, .metrics { gap: 8px; }
+  .hero, .composition, .card { padding: 8px; gap: 8px; }
+  .composition { flex-wrap: wrap; }
+  .composition table { min-width: 0; }
+  .composition :is(td, th):first-child { overflow-wrap: anywhere; }
+  .metrics > * { min-width: 0; overflow-wrap: anywhere; }
+  .tools label, .tools select { min-width: 0; max-width: 100%; }
+  .scroll, .riskTable { min-width: 0; max-width: 100%; }
+  .movers > button { grid-template-columns: minmax(0, 1fr) minmax(28px, 1fr) auto; gap: 4px; }
+  .movers > button > span { overflow-wrap: anywhere; }
+}

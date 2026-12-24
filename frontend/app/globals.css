@@ -3,6 +3,7 @@
 @import "shadcn/tailwind.css";
 @import "./desktop-density.css";
 @import "./console-layout.css";
+@import "./mobile-console.css";
 
 @custom-variant dark (&:is(.dark *));
 

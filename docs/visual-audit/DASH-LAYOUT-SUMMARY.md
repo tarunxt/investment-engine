@@ -113,3 +113,8 @@ Exact source evidence against baseline `1089c6f1c5dc01c6cb41be1da7b45e9e7a8b805b
 - The removed duplicate top overview was itself unmasked at baseline; market-detail cards also have independent unmasked financial values. This task makes no whole-page privacy guarantee. Expanding masking to chart/history/market cards requires separate scope and is not part of this preservation change.
 
 A safe fixture regression verifies the actual rendered scope: summary amount contains asterisks and no digits when hidden; Show reveals its synthetic India amount; Hide masks it again; the retained history chart continues displaying the same synthetic India amount throughout. Native 1180×757 screenshots are `masking-scope-summary-hidden-1180.png` and `masking-scope-summary-shown-1180.png`. No financial/chart implementation was changed in response to this observation.
+
+
+## 25 Dec 2026 — phone-only regression gate
+
+See [mobile-responsive-acceptance.md](mobile-responsive-acceptance.md) for the pinned source inventory, measured mobile baseline, reproducible isolated fixture checks, and outstanding live route/device acceptance. Do not mark the mobile audit or release complete based on CSS isolation or a partial Dashboard visual test.

@@ -443,6 +443,7 @@ jobs:
       - name: Run dashboard regression tests
         run: >-
           node --test
+          tests/mobile-responsive-scope.test.mjs
           tests/api-read-fallbacks.test.mjs
           tests/api-recovery-controls.test.mjs
           tests/universal-export-retention.test.mjs

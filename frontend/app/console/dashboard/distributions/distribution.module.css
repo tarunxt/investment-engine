@@ -340,3 +340,23 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
 }
+
+/* Phone layouts: the donut and its full legend must not compete for width. */
+@media (max-width: 767px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  .panel { padding: 8px; min-width: 0; }
+  .intro { padding: 8px; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+  .head { margin: 8px 0; }
+  .group { margin: 12px 0; }
+  .card, .history { padding: 8px; min-width: 0; }
+  .inside { grid-template-columns: minmax(0, 1fr); }
+  .ring { width: 100px; margin-inline: auto; }
+  .legend, .balances { width: 100%; }
+  .legend :is(th, td):first-child { overflow-wrap: anywhere; }
+  .legend :is(th, td):not(:first-child), .balances :is(th, td):not(:first-child) { white-space: nowrap; }
+  .balances :is(th, td) { padding-inline: 4px; }
+  .balances :is(th, td):first-child { overflow-wrap: anywhere; }
+  .historyRow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); overflow-wrap: anywhere; }
+  .drawer { padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+  .cardHead select { max-width: 100%; min-width: 0; margin-left: 0; }
+  .control, .switch, .mobile { min-height: 44px; }
+}

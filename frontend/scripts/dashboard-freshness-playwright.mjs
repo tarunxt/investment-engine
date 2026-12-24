@@ -9,13 +9,15 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { createHash } from "node:crypto";
 import postcss from "postcss";
 import tailwind from "@tailwindcss/postcss";
 const require = createRequire(import.meta.url);
 const { build } = require(process.env.DASHBOARD_ESBUILD_PATH || "esbuild");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const mobileLayout = process.argv.includes("--mobile-layout");
 const out = path.resolve(
-  process.env.DASHBOARD_EVIDENCE_DIR || "/tmp/credx-dashboard-evidence",
+  process.env.DASHBOARD_EVIDENCE_DIR || (mobileLayout ? "/tmp/credx-mobile-dashboard-evidence" : "/tmp/credx-dashboard-evidence"),
 );
 await mkdir(out, { recursive: true });
 const fixture = await readFile(
@@ -93,23 +95,44 @@ await build({
     },
   ],
 });
+// The existing behavior fixture does not need CSS modules. The visual acceptance
+// mode must include the real esbuild CSS module output before writing global CSS.
+const moduleCss = mobileLayout ? await readFile(path.join(out, "fixture.css"), "utf8") : "";
 const css = await postcss([tailwind({ base: root })]).process(
   await readFile(path.join(root, "app/globals.css"), "utf8"),
   { from: path.join(root, "app/globals.css") },
 );
-await writeFile(path.join(out, "fixture.css"), css.css);
+const completeCss = css.css + "\n" + moduleCss;
+await writeFile(path.join(out, "fixture.css"), completeCss);
+if (mobileLayout) {
+  // Remove ONLY the new phone media query, including from compiled modules.
+  // This makes the same markup/data/theme a deterministic pre-patch control.
+  const baseline = postcss.parse(completeCss);
+  const phoneQuery = "(max-width:767px),(max-width:932px)and(max-height:500px)and(orientation:landscape)";
+  let removed = 0;
+  baseline.walkAtRules("media", rule => {
+    if (rule.params.replace(/\s/g, "") === phoneQuery) { rule.remove(); removed++; }
+  });
+  assert.ok(removed >= 4, "all new phone stylesheet blocks are present");
+  await writeFile(path.join(out, "before.css"), baseline.toString());
+}
 const server = createServer(async (req, res) => {
   if (req.url === "/kite-login") {
     res.setHeader("Content-Type", "text/html");
     res.end(`<title>Kite sign-in fixture</title><button onclick='opener.kiteConnected = true; opener.postMessage({type:"zerodha_connected"}, location.origin)'>Complete Kite sign-in</button>`);
     return;
   }
-  if (req.url === "/fixture.js" || req.url === "/fixture.css") {
+  if (["/fixture.js", "/fixture.css", "/before.css"].includes(req.url)) {
     res.setHeader(
       "Content-Type",
       req.url.endsWith(".js") ? "text/javascript" : "text/css",
     );
     res.end(await readFile(path.join(out, req.url.slice(1))));
+    return;
+  }
+  if (mobileLayout) {
+    const before = new URL(req.url, "http://fixture.test").searchParams.get("mode") === "before";
+    res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/${before ? "before.css" : "fixture.css"}"></head><body style="font-family:Arial,sans-serif"><main data-console-shell="authenticated" class="px-4 py-6 sm:px-6 lg:py-6"><div class="mx-auto flex w-full max-w-7xl flex-col gap-6 p-6" id="root"></div></main><script type="module" src="/fixture.js"></script></body></html>`);
     return;
   }
   res.end(
@@ -132,7 +155,78 @@ async function newDashboardPage() {
   return page;
 }
 
+async function measureMobileLayout() {
+  const cases = [320,360,375,390,393,414,430,767,768,1280,1440,1920].map(width => ({width,height:844}));
+  cases.push({width:667,height:375},{width:844,height:390},{width:932,height:430},{width:933,height:430});
+  const page = await newDashboardPage();
+  const external = [];
+  await page.route("**/*", route => {
+    if (route.request().url().startsWith(origin)) return route.continue();
+    external.push(route.request().url());
+    return route.abort();
+  });
+  await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+  const failures = [];
+  for (const theme of ["light", "dark"]) {
+    await page.addInitScript(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+    for (const viewport of cases) {
+      const phone = viewport.width <= 767 || (viewport.width <= 932 && viewport.height <= 500);
+      await page.setViewportSize(viewport);
+      const pair = {};
+      for (const mode of ["before", "after"]) {
+        await page.goto(`${origin}/?state=success&mode=${mode}`);
+        await page.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+        const performance = page.getByRole("region", {name:"Portfolio market performance"});
+        await performance.getByRole("table", {name:"India top gainers"}).waitFor();
+        const disclosure = page.getByText("Broker balances and snapshot freshness", {exact:true});
+        if (!(await disclosure.evaluate(e=>e.parentElement.open))) await disclosure.click();
+        await page.getByText("Saved snapshot available", {exact:false}).first().waitFor();
+        const distribution = page.getByRole("button",{name:"Show portfolio distributions",exact:true});
+        const distributionPanel = page.getByRole("region",{name:"Portfolio distributions",exact:true});
+        if (await distribution.isVisible()) {
+          // The fallback may be replaced by the lazy panel as soon as it
+          // scrolls into view; keyboard activation avoids a detached click.
+          try { await distribution.press("Enter", {timeout: 2000}); }
+          catch { await distributionPanel.waitFor(); }
+        }
+        await distributionPanel.waitFor();
+        // Force all lazy distribution content to render in the same viewport.
+        await page.addStyleTag({content:"main [class*=distribution_group] { content-visibility: visible !important }"});
+        await page.getByRole("heading",{name:"Latest action tags",exact:true}).scrollIntoViewIfNeeded();
+        // Both sides must include the settled lazy fixture basket, not compare
+        // one loading placeholder against another side's completed read.
+        await page.waitForFunction(()=>!document.body.textContent.includes("Loading OG Strategy order basket"));
+        await page.locator("main h2").last().scrollIntoViewIfNeeded();
+        await page.evaluate(()=>window.scrollTo(0,0));
+        const name = `${theme}-${viewport.width}x${viewport.height}-${mode}`;
+        console.log("Mobile layout fixture", name);
+        const shot = await page.screenshot({path:path.join(out,name+".png"),animations:"disabled",fullPage:true});
+        pair[mode] = await page.evaluate(() => {
+          const root = document.documentElement, panel = document.querySelector('[data-slot="tabs-content"]:not([hidden])');
+          const bounds = e => {const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(n=>Math.round(n*100)/100)};
+          return {viewport:root.clientWidth,document:root.scrollWidth,tabWidth:panel?.getBoundingClientRect().width,
+            headings:[...document.querySelectorAll("main h1,main h2,main h3")].filter(e=>e.getClientRects().length).map(e=>e.textContent),
+            numbers:[...document.querySelectorAll("main table")].map(e=>e.textContent),
+            geometry:[...document.querySelectorAll("main, main h1,main h2,main [role=tab],main table")].filter(e=>e.getClientRects().length).map(bounds)};
+        });
+        pair[mode].pixelHash = createHash("sha256").update(shot).digest("hex");
+      }
+      if (pair.after.document > pair.after.viewport) failures.push(`${theme} ${viewport.width}: document overflow ${pair.after.document}`);
+      if (phone && pair.after.tabWidth < pair.before.tabWidth) failures.push(`${theme} ${viewport.width}: lost tab width`);
+      if (!phone && (pair.before.pixelHash !== pair.after.pixelHash || JSON.stringify(pair.before.geometry)!==JSON.stringify(pair.after.geometry))) failures.push(`${theme} ${viewport.width}: desktop/tablet pixel or geometry mismatch`);
+      if (JSON.stringify(pair.before.numbers)!==JSON.stringify(pair.after.numbers)) failures.push(`${theme} ${viewport.width}: table content changed`);
+      results.push({theme,viewport,phone,before:pair.before,after:pair.after});
+    }
+  }
+  await page.close();
+  await writeFile(path.join(out,"results.json"),JSON.stringify({results,failures,external},null,2));
+  assert.deepEqual(external,[], "no external requests");
+  assert.deepEqual(failures,[]);
+}
 try {
+  if (mobileLayout) {
+    await measureMobileLayout();
+  } else {
   for (const state of ["success", "loading", "empty", "cached", "mixed", "enabled", "reference", "malformed-basket"]) {
     const page = await newDashboardPage();
     const errors = [];
@@ -597,7 +691,8 @@ try {
   await savedQuantityPage.close();
   results.push({state: "saved-quantity-estimates", passed: true});
 
-  await writeFile(
+  }
+  if (!mobileLayout) await writeFile(
     path.join(out, "results.json"),
     JSON.stringify(results, null, 2),
   );
