@@ -1,6 +1,5 @@
 "use client";
 
-import { ExitNotifications } from "../_components/broker/ExitScans";
 import { RefreshBoard } from "./_components/RefreshBoard";
 import { DashboardPreferences, useDashboardPreference } from "./preferences";
 import dynamic from "next/dynamic";
@@ -38,6 +37,7 @@ import {
 
 const DashboardDetailDialog = dynamic(() => import("./_components/DashboardDetailDialog"));
 const MarketReview = dynamic(() => import("./market-review/MarketReview"));
+const ExitNotifications = dynamic(() => import("../_components/broker/ExitScans").then(module => module.ExitNotifications));
 
 const PortfolioDistributions = dynamic(
   () => import("./distributions/PortfolioDistributions"),

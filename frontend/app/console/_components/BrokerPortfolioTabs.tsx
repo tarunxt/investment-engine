@@ -10,12 +10,13 @@ import { PortfolioWorkflowSlot } from './WorkflowSurfaceSlots';
 import { GptScreenerOutput } from './GptScreenerOutput';
 import { GptCsvScreenerOutput } from './GptCsvScreenerOutput';
 import { scorecardTab } from '@/components/scorecards/ScorecardPresentation';
-import { ExitScans } from "./broker/ExitScans";
+import dynamic from "next/dynamic";
 import { PortfolioTradeReconciliation } from '@/components/PortfolioTradeReconciliation';
 import { PortfolioStrategyMenu } from './ZerodhaStrategyMenu';
 import { PortfolioStrategyTemplate, type ZerodhaTemplateSync } from './ZerodhaStrategyTemplate';
 import { usePortfolioStrategyPreferences, zerodhaStrategies, indmoneyStrategies } from './zerodhaStrategyPreferences';
 
+const ExitScans = dynamic(() => import("./broker/ExitScans").then(module => module.ExitScans));
 const exitHash = '#exit-scans';
 const othersHash = '#gpt-screener-output';
 const csvOutputHash = '#gpt-screener-output-2';
