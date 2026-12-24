@@ -648,6 +648,23 @@ def test_worker_ready_hooks_do_not_dispatch_or_touch_legacy_state(recovery):
 
 
 @pytest.mark.parametrize("method,path,allowed", [
+    ("GET", "/portfolio-exit-scans/india", True),
+    ("GET", "/portfolio-exit-scans/us", True),
+    ("HEAD", "/portfolio-exit-scans/india", True),
+    ("HEAD", "/portfolio-exit-scans/us", True),
+    ("POST", "/portfolio-exit-scans/india/shadow", True),
+    ("POST", "/portfolio-exit-scans/us/shadow", True),
+    ("GET", "/portfolio-exit-scans/other", False),
+    ("GET", "/portfolio-exit-scans/india/shadow", False),
+    ("GET", "/portfolio-exit-scans/us/extra", False),
+    ("POST", "/portfolio-exit-scans/india", False),
+    ("POST", "/portfolio-exit-scans/us", False),
+    ("POST", "/portfolio-exit-scans/other/shadow", False),
+    ("POST", "/portfolio-exit-scans/india/shadow/orders", False),
+    ("PUT", "/portfolio-exit-scans/india/shadow", False),
+    ("DELETE", "/portfolio-exit-scans/us", False),
+    ("PATCH", "/portfolio-exit-scans/india", False),
+    ("POST", "/portfolio-exit-scans/us/shadow/", False),
     ("GET", "/dashboard/fx", True), ("POST", "/dashboard/fx", False),
     ("GET", "/dashboard/summary", False),
     ("GET", "/indmoney-us/portfolio", True), ("GET", "/providers", True), ("POST", "/runs", True),
