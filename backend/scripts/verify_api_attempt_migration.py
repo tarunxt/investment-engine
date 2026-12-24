@@ -362,8 +362,11 @@ def main() -> None:
                         f"Protective migration/model mismatch: {table.name}")
             alembic("downgrade", "browser_session_refresh_001")
             require(not names.intersection(sa.inspect(engine).get_table_names()), "Empty protective rollback left tables")
-            alembic("upgrade", "head")
-            require(revision(engine) == head, "Protective re-upgrade stamp mismatch")
+            # Exercise the production containment path, not just ordinary Alembic.
+            from app.domains.scorecards.recovery_schema import apply as apply_recovery_schema
+            with engine.begin() as connection:
+                apply_recovery_schema(connection, Config(str(BACKEND/"alembic.ini")))
+            require(revision(engine) == head, "Protective contained re-upgrade stamp mismatch")
             require(baseline_snapshot(engine,exclude_tables=frozenset())==after, "Protective roundtrip altered prior schema/data")
             print("PASS: empty protective ledger migration/downgrade/re-upgrade; no prior data changed.")
         print(f"PASS: named attempt migration roundtrip; complete forward chain stamped {head}; prior synthetic data and schema preserved; repeated upgrade unchanged.")
