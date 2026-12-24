@@ -99,6 +99,11 @@ async def add_us_input_directory(owner, requested, registry, now, *, frozen_rost
     return sources
 
 
+async def add_us_holding_directory(owner, holdings, registry, now):
+    """Compatibility entry point for callers that only recover holdings."""
+    return await add_us_input_directory(owner, {us_holding_key(holding) for holding in holdings}, registry, now)
+
+
 async def publish_manifest(db, owner, workflow, body, *, us_screeners=(), verify_us_holdings=False, us_identity_roster=()):
     india = workflow.portfolio == "india"
     market = "india" if india else "us"
